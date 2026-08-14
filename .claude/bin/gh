@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# A `gh` shim that pins the GitHub account to the one that owns `origin`.
+#
+# Why this exists
+# ---------------
+# `gh` resolves which account to use from global state (~/.config/gh/hosts.yml),
+# not from the repository you are standing in. On a machine with more than one
+# authenticated account, the active one may have no access to this repo — and
+# because the repo is private, GitHub answers 404 ("Could not resolve to a
+# Repository") rather than 403. Worse, `gh` still exits 0 in that case:
+#
+#     $ gh issue list --state open
+#     GraphQL: Could not resolve to a Repository with the name 'owner/repo'.
+#     $ echo $?
+#     0
+#
+# So every caller reads "no issues" for a repo that has plenty — followup-tracker
+# dedupes against an empty set and files duplicates, security-review reports every
+# finding as untracked, and /next-issue announces there is nothing to work on.
+# A silent wrong answer, not an error.
+#
+# What it does
+# ------------
+# Resolves the owner from the `origin` remote, looks that account's token up in
+# the gh keyring via `gh auth token --user` (which does NOT require the account to
+# be active), and execs gh with GH_TOKEN set for this invocation only. Nothing
+# global changes and the active account is untouched.
+#
+# On a single-account machine, or when the owner has no separate login, the
+# lookup falls through to the active account and this behaves exactly like plain
+# `gh` — so it is safe to use unconditionally.
+#
+# Usage
+# -----
+#     .claude/bin/gh issue list --state open --limit 200
+#     .claude/bin/gh issue create --title "..." --body-file -
+#
+# Use plain `gh` for `gh auth ...`, which is about account state itself and must
+# not be pinned.
+#
+set -uo pipefail
+
+# Resolve the owner from the origin remote. Handles the https, ssh and scp-like
+# forms: https://host/OWNER/repo.git, ssh://git@host/OWNER/repo, git@host:OWNER/repo.
+owner=""
+remote="$(git remote get-url origin 2>/dev/null || true)"
+if [ -n "$remote" ]; then
+  owner="$(printf '%s' "$remote" \
+    | sed -E 's#^(https?://|ssh://)?([^@]+@)?[^:/]+[:/]+([^/]+)/.*#\3#')"
+  # If the pattern did not match, sed echoes the input back unchanged; treat
+  # anything still looking like a URL as a failed parse rather than an owner.
+  case "$owner" in
+    "$remote" | *[:/]* | "") owner="" ;;
+  esac
+fi
+
+# Prefer the owner's token; fall back to the active account so single-account
+# setups and non-GitHub remotes keep working.
+token=""
+if [ -n "$owner" ]; then
+  token="$(gh auth token --user "$owner" 2>/dev/null || true)"
+fi
+if [ -z "$token" ]; then
+  token="$(gh auth token 2>/dev/null || true)"
+fi
+
+if [ -n "$token" ]; then
+  GH_TOKEN="$token" exec gh "$@"
+fi
+
+# No token at all — let gh report the auth problem itself.
+exec gh "$@"

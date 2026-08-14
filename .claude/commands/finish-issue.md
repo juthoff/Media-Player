@@ -4,26 +4,33 @@ description: Finish the oldest open issue already assigned to me — solve + tes
 
 Work the single **oldest open** GitHub issue **already assigned to me** end to end. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
 
+> **GitHub CLI:** invoke it as `.claude/bin/gh`, never bare `gh`. The shim pins the account to the
+> one that owns `origin`; on a single-account machine it behaves identically. Bare `gh` uses the
+> globally active account, which may have no access to this private repo — GitHub then answers 404
+> rather than 403 while `gh` still exits 0, so an issue query comes back **silently empty**. If a
+> query returns no issues, stop and report it rather than concluding there is no work to do.
+> `gh auth …` is the one exception and stays unpinned.
+
 ## 1. Pick the issue
 - This command does **not** assign anything new — it picks up work that is already on your plate.
 - Find open issues assigned to me and pick the **oldest** one (earliest created / lowest issue number). Priority labels are **not** the selector here — the goal is to clear the longest-outstanding assigned issue first.
 - Command to list candidates:
   ```bash
-  gh issue list --state open --search "assignee:@me sort:created-asc" --json number,title,labels --limit 100
+  .claude/bin/gh issue list --state open --search "assignee:@me sort:created-asc" --json number,title,labels --limit 100
   ```
-- If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking — but first confirm it is open and assigned to me (`gh issue view <number> --json assignees,state`). If it is not assigned to me, say so and stop rather than silently taking over someone else's work.
+- If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking — but first confirm it is open and assigned to me (`.claude/bin/gh issue view <number> --json assignees,state`). If it is not assigned to me, say so and stop rather than silently taking over someone else's work.
 - If there are no open issues assigned to me, report that and stop.
 - Announce which issue you chose and why (that it is your oldest open assigned issue) before proceeding.
 
 ## 2. Confirm it is yours
 - No assignment step is needed — the issue is already assigned to you. Verify it before starting:
   ```bash
-  gh issue view <number> --json number,title,assignees,state
+  .claude/bin/gh issue view <number> --json number,title,assignees,state
   ```
 - If somehow it is no longer assigned to you (e.g. reassigned since you listed it), stop and report rather than proceeding.
 
 ## 3. Solve it
-- Read the issue body fully: `gh issue view <number> --comments`.
+- Read the issue body fully: `.claude/bin/gh issue view <number> --comments`.
 - **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
   - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
   - Ask the user to confirm (or amend) the proposed branch name before creating it. Do not create the branch without their go-ahead.
@@ -80,7 +87,7 @@ Work the single **oldest open** GitHub issue **already assigned to me** end to e
 - Only relevant if the branch was pushed. Ask the user for permission before creating the PR; skip if they decline.
 - When approved, open a PR targeting `main`:
   ```bash
-  gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body "<summary of the change>
+  .claude/bin/gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body "<summary of the change>
 
   Closes #<number>"
   ```
@@ -90,7 +97,7 @@ Work the single **oldest open** GitHub issue **already assigned to me** end to e
 ## 10. Close the issue
 - After the commit is made and tests pass, close it:
   ```bash
-  gh issue close <number> --comment "Resolved in commit <sha> on branch <branch>. <one-line summary>."
+  .claude/bin/gh issue close <number> --comment "Resolved in commit <sha> on branch <branch>. <one-line summary>."
   ```
   (The `Closes #<number>` in the commit will also auto-close it once merged; closing now reflects that the work is done.)
 
@@ -99,12 +106,12 @@ Work the single **oldest open** GitHub issue **already assigned to me** end to e
 - Any follow-up, deferred work, or new problem you discover while working → open a GitHub issue for each, do not silently drop them. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
 - **Compare before creating.** Pull the current open issues and check each candidate follow-up against them:
   ```bash
-  gh issue list --state open --json number,title,labels,body --limit 200
+  .claude/bin/gh issue list --state open --json number,title,labels,body --limit 200
   ```
   A candidate is a **duplicate** if an existing open issue already covers the same underlying problem — match on intent, not exact wording (same file/area + same defect or task counts as already-identified, even if titled differently). When unsure, treat it as a duplicate and reference the existing issue rather than opening a new one.
 - Only open issues for follow-ups that are **genuinely new** (no existing open issue covers them):
   ```bash
-  gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
+  .claude/bin/gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
   ```
 - Pick an appropriate `area:*` label and a conservative `priority:*` label. Mention the parent issue number in the body.
 - In your final summary, list the new follow-up issues you created **and** the candidates you skipped as already-identified (with the existing issue number each matched).

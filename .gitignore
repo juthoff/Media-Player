@@ -5,3 +5,63 @@
 # hooks, settings.json) is shared and tracked.
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
+
+# Build output. Every pattern here is anchored with a leading slash: a
+# slash-less pattern matches directories at any depth, so a bare `bin` would
+# swallow the tracked .claude/bin, and a bare `mediaserver` would hide
+# server/cmd/mediaserver from git entirely.
+/bin/
+/web/dist/
+/server/internal/webui/dist/
+
+# Go build and profiling artifacts. `make check-binaries` is the backstop for
+# whatever these patterns miss.
+*.exe
+*.test
+*.out
+*.prof
+coverage.*
+
+# npm
+node_modules/
+
+# SQLite index and its write-ahead log — runtime state, rebuilt by a scan.
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Secrets. Covers the credential-shaped paths from the Read deny list in
+# .claude/settings.json and from .claude/hooks/guard-local-only-staging.sh, so
+# git refuses them even when a hook is not in play. Keep the three lists in
+# step: a path that only one of them knows about is a path that can be
+# committed.
+.env
+.env.*
+secrets/
+*.key
+*.pem
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+*.smbcredentials
+
+# The add-on's resolved options, which hold the SMB credentials for the NAS
+# mount. Both patterns are needed: the first for the canonical path, the second
+# for a per-environment copy beside it.
+**/addon/options.json
+deploy/addon/**/options.json
+
+# Signed stream URLs are credentials until they expire (see
+# docs/decisions/0006-lan-only-plain-http.md), and the LAN runs plain HTTP, so
+# anything that captures a request captures a working URL.
+*.log
+logs/
+
+# Deliberately NOT ignored, because this repo commits them:
+#   package-lock.json               — `npm ci` needs it
+#   server/go.sum                   — reproducible Go builds
+#   server/internal/api/gen/**      — generated, but committed and reviewed
+#   packages/api-client/**          — same

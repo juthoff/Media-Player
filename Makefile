@@ -1,0 +1,184 @@
+# Build entrypoint for the Media-Player monorepo.
+#
+# Written for GNU make 3.81, which is what macOS ships. Nothing here may use
+# .ONESHELL, .RECIPEPREFIX, !=, $(file ...), ::= or grouped targets (&:) — they
+# are all 3.82-or-later and would break the default toolchain on a Mac.
+#
+# Two toolchains live under one roof. Go is driven with `go -C server` and npm
+# from the repository root with --workspaces, so no recipe ever changes
+# directory.
+#
+# Run `make` with no arguments for the target list.
+
+# bash rather than sh for the compound recipes (fmt-check) and for `command -v`.
+SHELL := /bin/bash
+
+# Prerequisites of the same target otherwise run concurrently under -j, and
+# `build` depends on build-web finishing before build-server starts — once
+# server/internal/webui embeds the bundle, a race there ships a binary with a
+# stale UI. Nothing here takes long enough for parallelism to be worth the
+# hazard.
+.NOTPARALLEL:
+
+# The add-on ships as a static arm64 Linux binary, which is why SQLite goes
+# through modernc.org/sqlite rather than the cgo driver. Forcing this for every
+# go invocation means a cgo dependency fails here rather than at cross-compile
+# time.
+#
+# It has to be `override` on its own line followed by a bare `export`. A plain
+# assignment loses to `make CGO_ENABLED=1`, and on make 3.81 the combined
+# `override export CGO_ENABLED := 0` loses to it as well — only the two-line
+# form actually wins.
+override CGO_ENABLED := 0
+export CGO_ENABLED
+
+# Override hooks, for pinning a toolchain without editing this file:
+# `make GO=go1.25.3 build`.
+GO         ?= go
+GOFMT      ?= gofmt
+NPM        ?= npm
+
+SERVER_DIR := server
+SERVER_PKG := ./cmd/mediaserver
+# Absolute, and it has to stay that way: `go -C server` runs the compiler from
+# server/, so a relative -o would put the binary in server/bin/ instead.
+BIN_DIR    := $(CURDIR)/bin
+BINARY     := $(BIN_DIR)/mediaserver
+
+# A bare `make` lists the targets rather than building anything.
+.DEFAULT_GOAL := help
+
+# No target here writes a file of its own name; build and test only aggregate.
+.PHONY: help generate build build-server build-web build-linux-arm64 \
+        test test-server test-web check-binaries fmt fmt-check vet tidy run clean
+
+# Prints one line per target, read from the `## name: summary` comments below.
+# Adding a target without such a comment hides it from this list.
+## help: list the available targets
+help:
+	@echo "Media-Player — available targets:"
+	@grep -E '^## [a-z0-9-]+:' $(MAKEFILE_LIST) | sed -e 's/^## /  /' | sort
+
+# Rewrites all three generated clients from contracts/openapi.yaml: the Go
+# request/response types and handler interfaces under server/internal/api/gen,
+# the TypeScript client in packages/api-client, and the Swift client in ios.
+# That output is committed, so run this and commit the result together with the
+# contract change that produced it. Never hand-edit a generated tree.
+#
+# It succeeds as a no-op while there is no contract, and fails deliberately once
+# one exists but the generators are still unwired (issue #3).
+## generate: regenerate the Go, TypeScript and Swift clients from the contract
+generate:
+	@bash tools/generate.sh
+
+# Produces everything the add-on image needs: the PWA bundle the server embeds,
+# then the host-platform binary in bin/. The order is load-bearing, which is
+# what .NOTPARALLEL above guarantees.
+## build: build the web assets and the server binary
+build: build-web build-server
+
+# Compiles the entrypoint into bin/mediaserver. -trimpath keeps the building
+# machine's absolute paths out of the binary, which matters because the same
+# flag set produces the artifact shipped to the Pi.
+## build-server: compile the server for this machine into bin/mediaserver
+build-server:
+	@mkdir -p $(BIN_DIR)
+	$(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY) $(SERVER_PKG)
+
+# Builds every workspace that defines a build script. Silently does nothing
+# while web/ is still a stub, and skips outright where npm is not installed so
+# a Go-only contributor can still run the rest.
+#
+# The guard and the command must share one recipe line: each line gets its own
+# shell, so a guard that `exit`s on its own line only ends that shell and make
+# runs npm on the next line anyway.
+#
+# --if-present tolerates a workspace with no build script, but npm still aborts
+# with "No workspaces found" if the globs in package.json resolve to nothing —
+# the web/package.json stub is what keeps this target green.
+## build-web: build the PWA bundle from the npm workspaces
+build-web:
+	@if command -v $(NPM) >/dev/null 2>&1; then \
+	  $(NPM) run build --workspaces --if-present; \
+	else \
+	  echo "npm not found — skipping web build"; \
+	fi
+
+# The deployment target: a Raspberry Pi 4 running a Home Assistant add-on.
+# Kept in the default toolchain rather than behind Docker so the no-cgo
+# constraint is verifiable on any machine. Depends on build-web for the same
+# reason `build` does — once server/internal/webui embeds the bundle, an
+# arm64 build without it would ship a server with no UI.
+## build-linux-arm64: cross-compile the add-on binary for the Raspberry Pi
+build-linux-arm64: build-web
+	@mkdir -p $(BIN_DIR)
+	GOOS=linux GOARCH=arm64 $(GO) build -C $(SERVER_DIR) -trimpath -o $(BINARY)-linux-arm64 $(SERVER_PKG)
+
+# Everything a change has to pass before it is committed. fmt-check and vet are
+# part of the gate rather than optional extras: a constraint nobody runs is not
+# a constraint.
+## test: check formatting, vet, run the Go and web suites, reject tracked binaries
+test: fmt-check vet test-server test-web check-binaries
+
+# Covers the whole module, including the repo-level checks that live at the
+# module root because this is the only Go module in the tree.
+## test-server: run the Go test suite
+test-server:
+	$(GO) test -C $(SERVER_DIR) ./...
+
+# Runs every workspace that defines a test script; see build-web for why the
+# guard and the command share a line, and why web/package.json has to exist.
+## test-web: run the npm workspace test suites
+test-web:
+	@if command -v $(NPM) >/dev/null 2>&1; then \
+	  $(NPM) run test --workspaces --if-present; \
+	else \
+	  echo "npm not found — skipping web tests"; \
+	fi
+
+# .gitignore only helps for the paths it anticipates, so this checks what git
+# actually tracks. The logic lives in a script rather than a recipe so it can
+# use pipefail and a real exit status, the same way `generate` does.
+## check-binaries: fail if a compiled executable is tracked by git
+check-binaries:
+	@bash tools/check-binaries.sh
+
+# The only target that rewrites tracked files; every other quality target is
+# read-only.
+## fmt: rewrite the Go sources in canonical format
+fmt:
+	$(GOFMT) -w $(SERVER_DIR)
+
+# The counterpart to fmt, for the commit gate: -w rewrites and always succeeds,
+# -l only lists, so this is the form that can fail a build.
+## fmt-check: fail if any Go source is not in canonical format
+fmt-check:
+	@unformatted=$$($(GOFMT) -l $(SERVER_DIR)); \
+	if [ -n "$$unformatted" ]; then \
+	  echo "not gofmt-clean — run 'make fmt':"; \
+	  echo "$$unformatted"; \
+	  exit 1; \
+	fi
+
+# The read-only counterpart to fmt, and part of the `test` gate.
+## vet: run the Go static checks
+vet:
+	$(GO) vet -C $(SERVER_DIR) ./...
+
+# Edits go.mod and go.sum and may reach the network to do it, which is why it
+# is not part of `test`.
+## tidy: reconcile server/go.mod and go.sum with the imports in the tree
+tidy:
+	$(GO) mod tidy -C $(SERVER_DIR)
+
+# Runs from source rather than from bin/, so there is nothing to rebuild first.
+## run: start the server from source
+run:
+	$(GO) run -C $(SERVER_DIR) $(SERVER_PKG)
+
+# Removes build output only. Generated clients are committed and survive.
+# web/dist is Vite's output and internal/webui/dist the copy go:embed reads;
+# neither exists until the PWA lands, which rm -rf tolerates.
+## clean: remove build output
+clean:
+	rm -rf $(BIN_DIR) web/dist $(SERVER_DIR)/internal/webui/dist

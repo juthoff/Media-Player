@@ -2,7 +2,7 @@
 
 A self-hosted media server for a personal video library, built to be watched on iPhones and iPads over the home network.
 
-> **Status: planning.** No application code exists yet. The architecture is settled and the work is broken down into [milestones and issues](../../milestones). Implementation begins when an issue is picked up.
+> **Status: scaffolded.** The repository layout, build tooling and [architecture decisions](docs/decisions/README.md) are in place; the server and client themselves are not written yet. Work is broken down into [milestones and issues](../../milestones). Run `make` for the available targets.
 
 ## What this is
 
@@ -141,10 +141,21 @@ Files that cannot be classified at all are recorded with a reason and reported. 
 ### Prerequisites
 
 ```sh
-brew install go ffmpeg
+brew install go node ffmpeg
 ```
 
 Xcode is only needed if the optional iOS client is built.
+
+### Common tasks
+
+```sh
+npm ci                  # install the web workspaces
+make                    # list every target
+make build              # web bundle, then the server binary into bin/
+make test               # Go and web suites, plus the tracked-binary check
+make run                # start the server from source
+make build-linux-arm64  # cross-compile the add-on binary for the Pi
+```
 
 ### Roadmap
 
