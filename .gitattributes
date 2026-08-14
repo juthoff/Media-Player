@@ -1,0 +1,28 @@
+# .editorconfig only advises editors. This is what git enforces: everything it
+# detects as text is stored and checked out with LF, whatever the platform.
+* text=auto eol=lf
+
+# Shell scripts and Makefiles break outright with CRLF.
+*.sh text eol=lf
+Makefile text eol=lf
+
+# Never treated as text, so git cannot line-ending-mangle them.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.mp4 binary
+*.m4v binary
+*.woff binary
+*.woff2 binary
+
+# Generated from contracts/openapi.yaml by `make generate`. Committed and
+# reviewable, but collapsed by default in diffs and excluded from language
+# statistics — they are tool output, not hand-written code.
+server/internal/api/gen/** linguist-generated=true
+packages/api-client/** linguist-generated=true
+
+# Also generated, but by npm from package.json rather than from the contract.
+# Committed so `npm ci` works.
+package-lock.json linguist-generated=true

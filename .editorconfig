@@ -1,0 +1,38 @@
+; Editor defaults for the monorepo. Advisory only — .gitattributes is what
+; actually enforces line endings in git.
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.go]
+indent_style = tab
+indent_size = 4
+
+; Recipe lines must start with a hard tab or make refuses the file.
+[Makefile]
+indent_style = tab
+indent_size = 4
+
+[*.{sh,bash}]
+indent_style = space
+indent_size = 2
+
+; Two trailing spaces are a line break in Markdown, so trimming them changes
+; the rendered output.
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{yaml,yml,json,ts,tsx,js,jsx,html,css}]
+indent_style = space
+indent_size = 2
+
+[*.swift]
+indent_style = space
+indent_size = 4

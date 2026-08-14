@@ -1,0 +1,20 @@
+{
+  "name": "media-player",
+  "private": true,
+  "description": "npm workspace root for the Media-Player web client and its generated API client",
+  "license": "UNLICENSED",
+  "workspaces": [
+    "web",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22",
+    "npm": ">=10"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

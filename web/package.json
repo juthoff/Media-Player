@@ -1,0 +1,7 @@
+{
+  "name": "@media-player/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "React PWA that browses the library and plays it back"
+}
