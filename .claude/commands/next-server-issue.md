@@ -1,0 +1,150 @@
+---
+description: Resume my assigned `area:server` issue, else pick the highest-priority unassigned server-only issue, solve + test + document it, prepare a commit, and close it
+---
+
+Work a single **open, actionable** GitHub issue **scoped to the Go server** end to end — **resuming your own already-assigned `area:server` work first, then picking up unassigned work**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
+
+## 1. Pick the issue
+- **Scope: server-only issues.** An issue is a candidate only if it carries the `area:server` label **and carries neither `area:frontend` nor `area:contract`** — cross-cutting issues belong to a full `/next-issue` run, not this one. `area:contract` disqualifies because an OpenAPI change regenerates the TypeScript client too, so it is never server-only. Other labels (`area:infra`, `documentation`, `priority:*`) do **not** disqualify it.
+- **A `blocked` label means the issue is parked pending a human decision — skip it in both phases below.**
+- The repo encodes priority via labels: `priority:high` > `priority:medium` > `priority:low` > `priority:very-low`. Treat unlabeled-priority issues as lowest — prefer labeled ones. Within the same priority pick the **oldest** (lowest issue number).
+- Count the candidates in each priority tier explicitly before choosing — `gh issue list` sorts by date, not priority, so the first row is not the highest-priority issue.
+- **Selection order — resume your own work before taking new work:**
+  1. **Assigned to you, actionable — resume in-progress work first:**
+     ```bash
+     gh issue list --state open --label "area:server" --assignee @me \
+       --search "-label:blocked sort:created-asc" --json number,title,labels --limit 100
+     ```
+     If one exists (after the non-overlap filter below), work it — it is **already assigned to you, so skip step 2**.
+  2. **Otherwise, unassigned, actionable — pick up new work:**
+     ```bash
+     gh issue list --state open --label "area:server" \
+       --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels --limit 100
+     ```
+     Assign it (step 2) and work it.
+- **Enforce the non-overlap rule on the returned JSON**, not via the search string:
+  ```bash
+  ... --json number,title,labels | jq '[.[] | select(
+      ([.labels[].name] | index("area:frontend") | not) and
+      ([.labels[].name] | index("area:contract")   | not))
+    | {number, title, labels: [.labels[].name]}]'
+  ```
+- If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking. If it is **not** labelled `area:server`, or **also** carries `area:frontend` / `area:contract`, say so and confirm with the user before proceeding.
+- If neither phase yields a candidate, report that — including how many `area:server` issues you excluded as overlapping or `blocked` — and stop.
+- Announce which issue you chose, why (its priority), and **whether you are resuming assigned work or picking up new work**, before proceeding.
+
+## 2. Assign it to me (only when picking up new, unassigned work)
+Skip this step if you selected an issue in phase 1 that is already assigned to you.
+```bash
+gh issue edit <number> --add-assignee @me
+```
+
+## 3. Solve it
+- Read the issue body fully: `gh issue view <number> --comments`.
+- **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
+  - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
+  - Ask the user to confirm (or amend) the proposed branch name before creating it. Do not create the branch without their go-ahead.
+  - Once approved, branch off the up-to-date `main` so the work is generated against current code:
+    ```bash
+    git fetch origin main
+    git checkout -b <type>/issue-<number>-<slug> origin/main
+    ```
+  - If they decline or want to continue on the current branch instead, respect that and note it in the final report.
+- **Investigate with the `Explore` agent** to locate the files and code paths the issue touches — fan out the search and keep the conclusion, not the file dumps. Server work lives in `server/`: the entry point in `cmd/mediaserver`, and the packages under `internal/` — `api` (HTTP handlers, with generated types in `internal/api/gen/`), `config`, `library`, `media` (ffprobe/ffmpeg), `naming` (the episode-number parser), `scanner`, `storage` (SQLite repositories), `streaming` (range serving and signed URLs), `webui` (the embedded web assets) — plus `server/migrations/`.
+- **Design the approach with the `Plan` agent** before writing code: have it produce a step-by-step implementation plan and flag the critical files and trade-offs.
+- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture, the configuration model, the episode-numbering spec and the seven recorded decisions — read it; there is no `CLAUDE.md`.
+  - **`gofmt`-clean and `go vet ./server/...` clean** before you call the change done.
+  - **No cgo.** The add-on binary must cross-compile with `GOOS=linux GOARCH=arm64`, which is why SQLite goes through `modernc.org/sqlite`. A cgo-requiring dependency is a deployment break, not a style choice.
+  - **Contract-first.** Any change to the HTTP surface starts in `contracts/openapi.yaml`, then `make generate`. Never hand-edit `server/internal/api/gen/**`. If the issue turns out to need a contract change, it is no longer server-only — say so, since the TypeScript client regenerates too.
+  - **Paths are confined to their library root.** `filepath.Join` cleans `..` but does not confine; anything derived from a request, a DB row, or a filename needs a containment check. This is the highest-value bug class in this codebase.
+  - **A signed stream URL is a credential until it expires** — never log one, and never log a full request URI on the stream route.
+  - **Don't undo a recorded decision** — no transcoding and direct play only; the NAS mount is read-only, so caches (thumbnails) live on the Pi's SSD; the target is a 1 GB Raspberry Pi, so never read a media file into memory to serve it.
+- **Do not leave any hint in the code that it was AI-generated.** No comments, tags, banners, or attribution like `// AI-generated`, `// Generated by Claude`, `@generated`, or similar. Comments must read like a human author's — explain the *why*, match the surrounding code's comment density and style, and add nothing that references the assistant or the generation process.
+
+## 4. Test the solution
+- Run the affected package's tests, scoped while iterating and then broadly:
+  ```bash
+  go test ./server/internal/<pkg>/ -run <TestName> -v
+  go test ./server/...
+  go vet ./server/...
+  ```
+- **Add `-race` if the change touches concurrency** — the scanner, any worker pool, and anything sharing state between the scan and serve paths. A green non-race run proves nothing there.
+- **Build for the deployment target before you call it done**, since the dev machine is not the Pi:
+  ```bash
+  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./server/...
+  ```
+  A failure here almost always means a dependency pulled in cgo.
+- **Use the `test-author` agent** to plan and add/extend the tests covering the change — it defaults to table-driven Go tests with named subtests, which is what this repo's parser and scanner work needs. Inside this autonomous flow, instruct it to implement the tests directly (skip its plan-approval pause).
+- Do not proceed to commit until tests pass. If they cannot pass, report why and stop.
+
+## 5. Document it
+- **Use the `doc-author` agent** to document the code the change touches; instruct it to implement directly (skip its plan-approval pause). **This repo expects all code to be documented** — in Go that means a doc comment on every `func`, `type`, `const`, `var` and struct field, exported *and* unexported, each starting with the identifier's own name, plus a package comment.
+- If the change touched `contracts/openapi.yaml`, make sure every new operation, schema, property and response carries a description — that prose is the API reference all three generated clients inherit.
+- If the change added a migration, its header comment says what it changes and why.
+- Update any `README.md`, `docs/architecture.md`, or ADR under `docs/decisions/` the change affects.
+- Documentation-type issues (label `documentation`) are themselves the deliverable — make sure the doc output is correct.
+
+## 6. Review the change
+- Run three **read-only** reviewers **in parallel** over the changed `.go` files — issue all three in a single message so they run concurrently:
+  - **`go-best-practices`** — audit error wrapping, resource lifetime, context plumbing, concurrency, HTTP/streaming correctness, path handling, SQL, and the no-cgo/arm64 constraint.
+  - **`maintenance-reviewer`** — surface maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants).
+  - **`security-review`** — the server owns every security-bearing surface in this project: path confinement, stream-token signing, device-token auth, `ffprobe`/`ffmpeg` argument construction, SQL, and range/resource abuse. Run it on every server change, not only on ones that look security-shaped.
+- After they return, apply the confirmed findings. For any maintenance edits the reviewer proposes, instruct it to implement directly (skip its plan-approval pause).
+- **Treat unresolved high-severity `security-review` findings as a hard blocker.** Fix them before committing; if one cannot be resolved within this flow, stop and report it.
+- If you change code here, re-run the affected tests/build before continuing.
+
+## 7. Prepare a commit
+- **Use the `commit-planner` agent** to inspect the final working tree and propose the commit split and message(s). Run it **last**, after every file-writing step above has settled — it only plans, it does not `git add` or `git commit`.
+- Stage only the files relevant to this issue. **Never stage a compiled binary** — a built `mediaserver` was committed by accident once already; if `.gitignore` doesn't cover it, fix that as part of the change.
+- Write a conventional-commit message scoped to the change, e.g. `fix(streaming): ...` / `feat(scanner): ...` / `refactor(storage): ...`, with a **prose body** referencing the issue as `Closes #<number>`.
+- **Match the message convention in `git log`, including the trailer.** There is no conventions section in `README.md`, so the existing history is the specification — don't invent a policy in either direction. Keep AI narration out of the subject and body regardless.
+- Run `git commit`.
+
+## 8. Push the branch (ask first)
+- Ask the user for permission before pushing. Only push if they agree.
+- If they decline, skip this step and the PR step, and note it in the final report.
+- When approved, push the working branch and set upstream:
+  ```bash
+  git push -u origin <branch>
+  ```
+
+## 9. Open a pull request (ask first)
+- Only relevant if the branch was pushed. Ask the user for permission before creating the PR; skip if they decline.
+- When approved, open a PR targeting `main`. Backticks in a `--body` string get shell-expanded — pass the body via a quoted heredoc instead:
+  ```bash
+  gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body-file - <<'EOF'
+  <summary of the change>
+
+  Closes #<number>
+  EOF
+  ```
+- Keep AI narration out of the PR body — describe the change, not how it was produced.
+- Report the PR URL in the final summary.
+
+## 10. Close the issue
+- After the commit is made and tests pass, close it:
+  ```bash
+  gh issue close <number> --comment "Resolved in commit <sha> on branch <branch>. <one-line summary>."
+  ```
+  (The `Closes #<number>` in the commit will also auto-close it once merged; closing now reflects that the work is done.)
+
+## 11. File follow-ups as new issues
+- **Use the `followup-tracker` agent** to record each genuinely-new follow-up as a GitHub issue (it owns the `gh` issue creation). Still apply the dedupe rules below before handing it anything.
+- Any follow-up, deferred work, or new problem you discover while working → open a GitHub issue for each, do not silently drop them. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
+- **Compare before creating.** Pull the current open issues and check each candidate follow-up against them:
+  ```bash
+  gh issue list --state open --json number,title,labels,body --limit 200
+  ```
+  A candidate is a **duplicate** if an existing open issue already covers the same underlying problem — match on intent, not exact wording (same file/area + same defect or task counts as already-identified, even if titled differently). When unsure, treat it as a duplicate and reference the existing issue rather than opening a new one.
+- Only open issues for follow-ups that are **genuinely new** (no existing open issue covers them):
+  ```bash
+  gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
+  ```
+- Pick an appropriate `area:*` label (`area:server`, `area:frontend`, `area:contract`, `area:infra`) and a conservative `priority:*` label. Mention the parent issue number in the body.
+- In your final summary, list the new follow-up issues you created **and** the candidates you skipped as already-identified (with the existing issue number each matched).
+
+### Same rule for commit/PR messages
+- When the commit message or PR body references follow-ups or known-remaining work, only mention follow-ups that are **new** (not already tracked by an open issue). For anything already covered by an existing open issue, reference that issue number (e.g. `See #<n>`) instead of describing it as a fresh follow-up — do not re-list already-identified work as if it were newly discovered.
+
+## Final report
+Summarize: issue worked (and whether it was resumed or newly assigned), what changed, test results, commit SHA + branch, whether the branch was pushed and a PR opened (with its URL), and any follow-up issues created (with their numbers).

@@ -1,0 +1,136 @@
+---
+description: Resume my assigned `area:frontend` issue, else pick the highest-priority unassigned frontend-only issue, solve + test + document it, prepare a commit, and close it
+---
+
+Work a single **open, actionable** GitHub issue **scoped to the web client** end to end — **resuming your own already-assigned `area:frontend` work first, then picking up unassigned work**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
+
+## 1. Pick the issue
+- **Scope: frontend-only issues.** An issue is a candidate only if it carries the `area:frontend` label **and carries neither `area:server` nor `area:contract`** — cross-cutting issues belong to a full `/next-issue` run, not this one. Other labels (`area:infra`, `documentation`, `priority:*`) do **not** disqualify it.
+- **A `blocked` label means the issue is parked pending a human decision — skip it in both phases below.**
+- The repo encodes priority via labels: `priority:high` > `priority:medium` > `priority:low` > `priority:very-low`. Treat unlabeled-priority issues as lowest — prefer labeled ones. Within the same priority pick the **oldest** (lowest issue number).
+- Count the candidates in each priority tier explicitly before choosing — `gh issue list` sorts by date, not priority, so the first row is not the highest-priority issue.
+- **Selection order — resume your own work before taking new work:**
+  1. **Assigned to you, actionable — resume in-progress work first:**
+     ```bash
+     gh issue list --state open --label "area:frontend" --assignee @me \
+       --search "-label:blocked sort:created-asc" --json number,title,labels --limit 100
+     ```
+     If one exists (after the non-overlap filter below), work it — it is **already assigned to you, so skip step 2**.
+  2. **Otherwise, unassigned, actionable — pick up new work:**
+     ```bash
+     gh issue list --state open --label "area:frontend" \
+       --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels --limit 100
+     ```
+     Assign it (step 2) and work it.
+- **Enforce the non-overlap rule on the returned JSON**, not via the search string:
+  ```bash
+  ... --json number,title,labels | jq '[.[] | select(
+      ([.labels[].name] | index("area:server")   | not) and
+      ([.labels[].name] | index("area:contract") | not))
+    | {number, title, labels: [.labels[].name]}]'
+  ```
+- If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking. If it is **not** labelled `area:frontend`, or **also** carries `area:server` / `area:contract`, say so and confirm with the user before proceeding.
+- If neither phase yields a candidate, report that — including how many `area:frontend` issues you excluded as overlapping or `blocked` — and stop.
+- Announce which issue you chose, why (its priority), and **whether you are resuming assigned work or picking up new work**, before proceeding.
+
+## 2. Assign it to me (only when picking up new, unassigned work)
+Skip this step if you selected an issue in phase 1 that is already assigned to you.
+```bash
+gh issue edit <number> --add-assignee @me
+```
+
+## 3. Solve it
+- Read the issue body fully: `gh issue view <number> --comments`.
+- **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
+  - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `feat/issue-42-continue-watching-row`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
+  - Ask the user to confirm (or amend) the proposed branch name before creating it. Do not create the branch without their go-ahead.
+  - Once approved, branch off the up-to-date `main` so the work is generated against current code:
+    ```bash
+    git fetch origin main
+    git checkout -b <type>/issue-<number>-<slug> origin/main
+    ```
+  - If they decline or want to continue on the current branch instead, respect that and note it in the final report.
+- **Investigate with the `Explore` agent** to locate the files and code paths the issue touches — fan out the search and keep the conclusion, not the file dumps. Frontend work lives mainly in `web/src` (React 18 + Vite PWA, played through a `<video>` element in Safari), with the server's types coming from the generated client in `packages/api-client/`. The optional SwiftUI client in `ios/` is an M7 placeholder.
+- **Design the approach with the `Plan` agent** before writing code: have it produce a step-by-step implementation plan and flag the critical files and trade-offs.
+- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture and the seven recorded decisions — read it; there is no `CLAUDE.md`.
+  - **npm workspaces** — use `npm`, never `pnpm` or `yarn`. `web/` imports the API client by its workspace package name, not by a relative path across workspaces.
+  - **All server access goes through the generated client** in `packages/api-client/`. A hand-written `fetch('/api/v1/...')` bypasses the contract and the types. If the API needs to change, that starts in `contracts/openapi.yaml` followed by `make generate` — and then the issue is no longer frontend-only, so say so.
+  - **Never hand-edit generated files** under `packages/api-client/` — `make generate` reverts them silently.
+  - **Don't undo a recorded decision** — no Service Worker (the deployment is LAN-only plain HTTP, and Service Workers need HTTPS); no transcoding or codec fallback in the client, direct play only; iOS pausing web media on screen lock is accepted, so no background-playback workarounds.
+  - **Stream URLs are short-lived signed credentials** — they belong in the `<video>` `src` and nowhere else. Never log or persist one.
+- If the change is visual, verify it in a dev serve (`npm -w web run dev`) rather than relying on tests alone.
+- **Do not leave any hint in the code that it was AI-generated.** No comments, tags, banners, or attribution like `// AI-generated`, `// Generated by Claude`, `@generated`, or similar. Comments must read like a human author's — explain the *why*, match the surrounding code's comment density and style, and add nothing that references the assistant or the generation process.
+
+## 4. Test the solution
+- Run the web tests (`npm -w web run test`) and build the workspace you touched (`npm -w web run build`).
+- **Use the `test-author` agent** to plan and add/extend the tests covering the change. Inside this autonomous flow, instruct it to implement the tests directly (skip its plan-approval pause).
+- Do not proceed to commit until tests pass. If they cannot pass, report why and stop.
+
+## 5. Document it
+- **Use the `doc-author` agent** to document the code the change touches (components, hooks, utilities, types); instruct it to implement directly (skip its plan-approval pause). **This repo expects all code to be documented** — every declaration, exported and unexported.
+- Update any `README.md`, `docs/architecture.md`, or ADR under `docs/decisions/` the change affects.
+- Documentation-type issues (label `documentation`) are themselves the deliverable — make sure the doc output is correct.
+
+## 6. Review the change
+- Run two **read-only** reviewers **in parallel** over the changed `.ts`/`.tsx` files — issue both in a single message so they run concurrently:
+  - **`typescript-best-practices`** — audit typing rigor, null/undefined handling, async correctness, hook rules, module boundaries and media-playback handling.
+  - **`maintenance-reviewer`** — surface maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants).
+- After both return, apply the confirmed findings. For any maintenance edits the reviewer proposes, instruct it to implement directly (skip its plan-approval pause).
+- If the change touches how media titles or filenames are rendered, or where a token or stream URL is stored, also run **`security-review`** — those are the PWA's XSS and credential-handling surfaces.
+- If you change code here, re-run the affected tests/build before continuing.
+
+## 7. Prepare a commit
+- **Use the `commit-planner` agent** to inspect the final working tree and propose the commit split and message(s). Run it **last**, after every file-writing step above has settled — it only plans, it does not `git add` or `git commit`.
+- Stage only the files relevant to this issue. Never stage build output (`web/dist/`, `node_modules/`).
+- Write a conventional-commit message scoped to the change, e.g. `fix(web): ...` / `feat(web): ...`, with a prose body referencing the issue as `Closes #<number>`.
+- **Match the message convention in `git log`, including the trailer.** There is no conventions section in `README.md`, so the existing history is the specification — don't invent a policy in either direction. Keep AI narration out of the subject and body regardless.
+- Run `git commit`.
+
+## 8. Push the branch (ask first)
+- Ask the user for permission before pushing. Only push if they agree.
+- If they decline, skip this step and the PR step, and note it in the final report.
+- When approved, push the working branch and set upstream:
+  ```bash
+  git push -u origin <branch>
+  ```
+
+## 9. Open a pull request (ask first)
+- Only relevant if the branch was pushed. Ask the user for permission before creating the PR; skip if they decline.
+- When approved, open a PR targeting `main`. Backticks in a `--body` string get shell-expanded — pass the body via a quoted heredoc instead:
+  ```bash
+  gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body-file - <<'EOF'
+  <summary of the change>
+
+  Closes #<number>
+  EOF
+  ```
+- Keep AI narration out of the PR body — describe the change, not how it was produced.
+- Report the PR URL in the final summary.
+
+## 10. Close the issue
+- After the commit is made and tests pass, close it:
+  ```bash
+  gh issue close <number> --comment "Resolved in commit <sha> on branch <branch>. <one-line summary>."
+  ```
+  (The `Closes #<number>` in the commit will also auto-close it once merged; closing now reflects that the work is done.)
+
+## 11. File follow-ups as new issues
+- **Use the `followup-tracker` agent** to record each genuinely-new follow-up as a GitHub issue (it owns the `gh` issue creation). Still apply the dedupe rules below before handing it anything.
+- Any follow-up, deferred work, or new problem you discover while working → open a GitHub issue for each, do not silently drop them. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
+- **Compare before creating.** Pull the current open issues and check each candidate follow-up against them:
+  ```bash
+  gh issue list --state open --json number,title,labels,body --limit 200
+  ```
+  A candidate is a **duplicate** if an existing open issue already covers the same underlying problem — match on intent, not exact wording (same file/area + same defect or task counts as already-identified, even if titled differently). When unsure, treat it as a duplicate and reference the existing issue rather than opening a new one.
+- Only open issues for follow-ups that are **genuinely new** (no existing open issue covers them):
+  ```bash
+  gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
+  ```
+- Pick an appropriate `area:*` label (`area:frontend` for web part work) and a conservative `priority:*` label. Mention the parent issue number in the body.
+- In your final summary, list the new follow-up issues you created **and** the candidates you skipped as already-identified (with the existing issue number each matched).
+
+### Same rule for commit/PR messages
+- When the commit message or PR body references follow-ups or known-remaining work, only mention follow-ups that are **new** (not already tracked by an open issue). For anything already covered by an existing open issue, reference that issue number (e.g. `See #<n>`) instead of describing it as a fresh follow-up — do not re-list already-identified work as if it were newly discovered.
+
+## Final report
+Summarize: issue worked (and whether it was resumed or newly assigned), what changed, test results, commit SHA + branch, whether the branch was pushed and a PR opened (with its URL), and any follow-up issues created (with their numbers).
