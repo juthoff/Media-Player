@@ -1,0 +1,1699 @@
+# The Media-Player API, and the only place it is defined.
+#
+# Every client is generated from this file — the Go server types and handler
+# interfaces via oapi-codegen, the TypeScript client via openapi-typescript, and
+# a future Swift client via swift-openapi-generator. `make generate` rewrites all
+# three; see docs/decisions/0007-openapi-as-the-shared-contract.md.
+#
+# Two conventions this file holds to, both load-bearing:
+#
+#   - Every operation, schema, property and response carries a description. That
+#     prose is the API reference all three generated clients inherit, and it is
+#     the only documentation a client author gets.
+#   - Every list response is a named component rather than an inline object, so
+#     each generator emits a usable named type instead of an anonymous one.
+#
+# OpenAPI 3.0.3 rather than 3.1: the streaming and image endpoints return binary
+# bodies, and `type: string, format: binary` is unambiguous in 3.0 and supported
+# by all three generators. 3.1 replaces it with contentMediaType, which the
+# generators handle inconsistently.
+#
+# One consequence of 3.0 worth knowing before adding a field: `nullable: true`
+# is only meaningful next to a `type`, so a property whose schema is a `$ref`
+# cannot be marked nullable. Those properties are left out of `required` and
+# omitted from the response instead of being sent as null — which is also what
+# produces the more natural generated type in all three languages.
+openapi: 3.0.3
+
+info:
+  title: Media-Player API
+  version: 1.0.0
+  license:
+    name: UNLICENSED
+    url: https://github.com/juthoff/Media-Player
+  description: |
+    Indexes a personal video library held on a NAS and serves it to browsers and
+    Apple devices over the home network.
+
+    Two kinds of traffic reach this server and they are deliberately unalike.
+    **Metadata** — browsing, detail pages, playback position — is ordinary JSON
+    under `/api/v1`, answered from a SQLite index without touching the NAS mount.
+    **Media bytes** are served by `GET /stream/{token}` straight from the
+    read-only mount with HTTP range support, and are never re-encoded: the
+    library is already H.264/HEVC + AAC in MP4, so clients direct-play it and
+    seeking is the client asking for the byte ranges it wants.
+
+    The server runs on a LAN over plain HTTP. API calls authenticate with a
+    device bearer token; stream URLs are short-lived and carry an HMAC signature
+    instead, because `<video>` and AVPlayer both want a plain URL they can hand
+    to the platform. A signed stream URL is a credential until it expires.
+
+    List endpoints are unpaginated in v1. A household library is a few thousand
+    titles, and adding `limit`/`offset` later is an additive, non-breaking
+    change.
+
+    One thing every client author needs to know before rendering anything: there
+    is no metadata scraping here, so **every human-readable string in a response
+    is derived from a filename** — titles, series and season names, library
+    names, unmatched-file paths and reasons alike. They are whatever whoever
+    added the file chose to call it, which makes them untrusted input rather than
+    server-authored text. Render them as text. A file named to look like markup
+    becomes markup in a client that interpolates it unescaped.
+
+servers:
+  - url: /
+    description: |
+      The server itself. Paths carry their own prefixes because `/healthz` and
+      `/stream/{token}` deliberately sit outside `/api/v1` — the first so a
+      health probe needs no token, the second because it is authenticated by its
+      signature rather than by a bearer header.
+
+      The URL is relative on purpose: the PWA is embedded in the server binary
+      and served from this same origin, so no host is baked into the generated
+      clients. Responses therefore carry no CORS headers and none should be
+      added. A development client running on its own port belongs behind a dev
+      proxy — a wildcard allowed origin would let any page the household visits
+      drive this API from inside the network.
+
+# Applies to every operation below. The two that are not token-authenticated
+# override this with `security: []`.
+security:
+  - bearerAuth: []
+
+tags:
+  - name: library
+    description: Browsing the indexed library — movies, series, seasons and episodes.
+  - name: playback
+    description: Resolving a playable URL and recording how far through a title the viewer is.
+  - name: media
+    description: Serving the bytes — video streams and thumbnail images.
+  - name: admin
+    description: Operating the server — triggering a library scan and reading its progress.
+  - name: system
+    description: Liveness checks that need no authentication.
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: Report that the server is alive
+      description: |
+        Liveness probe. Answers without touching the index or the NAS mount, so a
+        healthy response means the process is up and serving — not that the
+        library is scanned or the mount is reachable.
+
+        Deliberately unauthenticated and outside `/api/v1`: the Home Assistant
+        add-on supervisor probes this endpoint and has no device token.
+      tags:
+        - system
+      security: []
+      responses:
+        '200':
+          description: The server is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+
+  /api/v1/movies:
+    get:
+      operationId: listMovies
+      summary: List every indexed movie
+      description: |
+        Returns one summary per movie across all configured movie libraries,
+        ordered by title. Summaries omit the per-file media details and the
+        viewer's progress; fetch a single movie for those.
+      tags:
+        - library
+      responses:
+        '200':
+          description: The movies currently in the index.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MovieList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/movies/{id}:
+    get:
+      operationId: getMovie
+      summary: Fetch one movie
+      description: |
+        Returns a single movie with its probed media details and the viewer's
+        playback position, if any has been recorded.
+      tags:
+        - library
+      parameters:
+        - $ref: '#/components/parameters/MovieId'
+      responses:
+        '200':
+          description: The requested movie.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Movie'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/series:
+    get:
+      operationId: listSeries
+      summary: List every indexed series
+      description: |
+        Returns one summary per series across all configured series libraries,
+        ordered by title. Seasons and episodes are not included; fetch a single
+        series for those.
+      tags:
+        - library
+      responses:
+        '200':
+          description: The series currently in the index.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeriesList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/series/{id}:
+    get:
+      operationId: getSeries
+      summary: Fetch one series with its seasons and episodes
+      description: |
+        Returns a series together with every season and, within each season,
+        every episode. Seasons are ordered by season number and episodes by their
+        resolved episode number — which is not the same as sorting the filenames,
+        because a season numbered absolutely is renumbered against the preceding
+        season before it is ordered.
+      tags:
+        - library
+      parameters:
+        - $ref: '#/components/parameters/SeriesId'
+      responses:
+        '200':
+          description: The requested series, with its seasons and episodes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Series'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/episodes/{id}:
+    get:
+      operationId: getEpisode
+      summary: Fetch one episode
+      description: |
+        Returns a single episode with its probed media details and the viewer's
+        playback position, if any has been recorded. Use this rather than the
+        series detail response when only one episode is needed.
+      tags:
+        - library
+      parameters:
+        - $ref: '#/components/parameters/EpisodeId'
+      responses:
+        '200':
+          description: The requested episode.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Episode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/continue-watching:
+    get:
+      operationId: listContinueWatching
+      summary: List titles the viewer has started but not finished
+      description: |
+        Returns partially watched movies and episodes, most recently played
+        first. Titles marked complete are excluded, so this is the row a client
+        can render directly without filtering it further.
+      tags:
+        - playback
+      responses:
+        '200':
+          description: The titles in progress, most recently played first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContinueWatchingList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/progress/{type}/{id}:
+    put:
+      operationId: upsertProgress
+      summary: Record playback position for a movie or episode
+      description: |
+        Creates or replaces the viewer's position in one title. Clients call this
+        periodically during playback and once more when playback stops, so it is
+        idempotent: the last write for a title wins and repeating a write changes
+        nothing.
+      tags:
+        - playback
+      parameters:
+        - $ref: '#/components/parameters/ItemTypePath'
+        - $ref: '#/components/parameters/ItemId'
+      requestBody:
+        required: true
+        description: The position to record.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgressUpdate'
+      responses:
+        '200':
+          description: The stored progress after the update.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Progress'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/items/{type}/{id}/stream-url:
+    get:
+      operationId: createStreamUrl
+      summary: Issue a short-lived signed URL for playing a title
+      description: |
+        Returns a URL under `/stream/{token}` that plays the title's original
+        file, together with the moment the URL stops working.
+
+        A signed URL rather than a bearer header because `<video>` and AVPlayer
+        both want a plain URL they can hand to the platform, and intercepting
+        their requests to attach a header is a lot of machinery to avoid. The
+        consequence is that the returned URL is itself a credential until it
+        expires: do not log it, and fetch a fresh one rather than storing it.
+
+        Titles whose file cannot be direct-played are rejected here rather than
+        at play time, so a client never hands a dead URL to a video element.
+      tags:
+        - playback
+      parameters:
+        - $ref: '#/components/parameters/ItemTypePath'
+        - $ref: '#/components/parameters/ItemId'
+      responses:
+        '200':
+          description: A signed URL that plays the title until it expires.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamUrl'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            The title is indexed but not playable — an unsupported container or
+            codec, or a file that has gone missing from the mount since the last
+            scan. The error message carries the recorded reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /stream/{token}:
+    get:
+      operationId: streamMedia
+      summary: Stream a title's original file, with range support
+      description: |
+        Serves the bytes of the file named by the signed token, exactly as they
+        are on disk. Nothing is re-encoded and nothing is remuxed.
+
+        Range requests are the mechanism seeking is built on: a client asks for
+        the byte ranges it needs and gets `206 Partial Content` with a
+        `Content-Range`. A request without a `Range` header gets the whole file.
+
+        Authenticated by the token's HMAC signature rather than by a bearer
+        header — this endpoint deliberately carries no `security` requirement.
+        Obtain a token from `GET /api/v1/items/{type}/{id}/stream-url`.
+      tags:
+        - media
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/StreamToken'
+        - $ref: '#/components/parameters/RangeHeader'
+        - $ref: '#/components/parameters/IfNoneMatchHeader'
+      responses:
+        '200':
+          description: The complete file, when the request carried no `Range` header.
+          headers:
+            Accept-Ranges:
+              $ref: '#/components/headers/AcceptRanges'
+            Content-Length:
+              $ref: '#/components/headers/ContentLength'
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Last-Modified:
+              $ref: '#/components/headers/LastModified'
+          content:
+            video/mp4:
+              schema:
+                $ref: '#/components/schemas/BinaryBody'
+            video/x-m4v:
+              schema:
+                $ref: '#/components/schemas/BinaryBody'
+        '206':
+          description: |
+            The requested byte range. This is the normal response during
+            playback — clients seek by asking for the ranges they need.
+          headers:
+            Accept-Ranges:
+              $ref: '#/components/headers/AcceptRanges'
+            Content-Length:
+              $ref: '#/components/headers/ContentLength'
+            Content-Range:
+              $ref: '#/components/headers/ContentRange'
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Last-Modified:
+              $ref: '#/components/headers/LastModified'
+          content:
+            video/mp4:
+              schema:
+                $ref: '#/components/schemas/BinaryBody'
+            video/x-m4v:
+              schema:
+                $ref: '#/components/schemas/BinaryBody'
+        '304':
+          description: |
+            The file is unchanged since the version the client already holds. No
+            body is returned.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+        '403':
+          description: |
+            The token's signature is invalid or its expiry has passed. Request a
+            fresh URL rather than retrying this one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: |
+            The token is well-formed and correctly signed, but the file it names
+            is no longer on the mount.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '416':
+          description: |
+            The requested range lies outside the file. The `Content-Range` header
+            reports the actual length so the client can correct itself.
+          headers:
+            Content-Range:
+              $ref: '#/components/headers/ContentRangeUnsatisfied'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/images/{id}:
+    get:
+      operationId: getImage
+      summary: Fetch a title's thumbnail
+      description: |
+        Returns the thumbnail generated for a title at scan time — a single frame
+        grabbed roughly a tenth of the way through the runtime.
+
+        Thumbnails are cached on the server's own SSD rather than beside the
+        media, because the NAS mount is read-only. The image for a given
+        identifier never changes, so responses are safe to cache indefinitely.
+      tags:
+        - media
+      parameters:
+        - $ref: '#/components/parameters/ImageId'
+        - $ref: '#/components/parameters/IfNoneMatchHeader'
+      responses:
+        '200':
+          description: The thumbnail image.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            image/jpeg:
+              schema:
+                $ref: '#/components/schemas/BinaryBody'
+        '304':
+          description: |
+            The image is unchanged since the version the client already holds. No
+            body is returned.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/admin/scan:
+    post:
+      operationId: startScan
+      summary: Start a library scan
+      description: |
+        Triggers an incremental scan and returns immediately — scanning runs in
+        the background, so poll `GET /api/v1/admin/scan/status` for progress.
+
+        A scan walks each configured root, skips files whose size and modification
+        time are unchanged, probes what is new or altered, and drops entries whose
+        files have disappeared. Rescanning an untouched library is close to free.
+      tags:
+        - admin
+      security:
+        - adminAuth: []
+      requestBody:
+        required: false
+        description: Which libraries to scan, and how thoroughly. Omit for an incremental scan of everything.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScanRequest'
+      responses:
+        '202':
+          description: The scan was accepted and is now running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            A scan is already running. Only one runs at a time — poll
+            `GET /api/v1/admin/scan/status` for the state of the run in flight;
+            this response carries only an error, not scan state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/admin/scan/status:
+    get:
+      operationId: getScanStatus
+      summary: Read the state of the current or most recent scan
+      description: |
+        Returns what the scanner is doing now, or what the last run did if none is
+        in flight. Once a run finishes the response also carries its report: the
+        per-library counts, the numbering mode detected for each series, and every
+        file that could not be classified.
+      tags:
+        - admin
+      security:
+        - adminAuth: []
+      responses:
+        '200':
+          description: The current or most recent scan state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        A per-device token, sent as `Authorization: Bearer <token>`. Tokens are
+        stored hashed, so a lost one is revoked rather than recovered.
+
+        Obtaining one is deliberately not part of this contract: a device is
+        paired out of band, against the admin bootstrap token, and no pairing
+        endpoint appears in the v1 surface. A client takes the token as
+        configuration.
+
+        This token grants read access to the library and the right to record
+        playback progress. It does not grant administration — see `adminAuth`.
+
+        Appropriate to a server reachable only from the home LAN — deliberately
+        not OAuth and not sessions. `/healthz` and `/stream/{token}` are the only
+        operations needing no token at all: the first so a supervisor can probe
+        it, the second because it carries its own signature.
+
+    adminAuth:
+      type: http
+      scheme: bearer
+      description: |
+        The admin bootstrap token, sent the same way as a device token. Only the
+        operations under `/api/v1/admin` require it.
+
+        Separate from `bearerAuth` on purpose. A scan is the most expensive thing
+        this server can be asked to do — a full one re-probes every file on the
+        NAS — and the scan report discloses the library's filesystem layout. A
+        tablet that should only browse and play must not be able to trigger
+        either, so the distinction lives in the contract rather than in a
+        middleware that would otherwise accept any valid token on every route.
+
+  parameters:
+    MovieId:
+      name: id
+      in: path
+      required: true
+      description: The movie's identifier, as returned by `listMovies`.
+      schema:
+        $ref: '#/components/schemas/Id'
+
+    SeriesId:
+      name: id
+      in: path
+      required: true
+      description: The series' identifier, as returned by `listSeries`.
+      schema:
+        $ref: '#/components/schemas/Id'
+
+    EpisodeId:
+      name: id
+      in: path
+      required: true
+      description: The episode's identifier, as returned inside a series detail response.
+      schema:
+        $ref: '#/components/schemas/Id'
+
+    ImageId:
+      name: id
+      in: path
+      required: true
+      description: |
+        The image identifier carried by a movie, series or episode as its
+        `imageId`. Content-addressed, so it changes only when the underlying
+        frame does.
+      schema:
+        $ref: '#/components/schemas/Id'
+
+    ItemId:
+      name: id
+      in: path
+      required: true
+      description: The movie or episode identifier, matching the preceding `type`.
+      schema:
+        $ref: '#/components/schemas/Id'
+
+    ItemTypePath:
+      name: type
+      in: path
+      required: true
+      description: Which kind of title `id` refers to.
+      schema:
+        $ref: '#/components/schemas/ItemType'
+
+    StreamToken:
+      name: token
+      in: path
+      required: true
+      description: |
+        The signed token from `createStreamUrl`. Its payload names the item type,
+        the item, the device it was issued to and an expiry — the type alongside
+        the identifier so a token minted for a movie cannot resolve an episode
+        that happens to share one. The whole payload is covered by an
+        HMAC-SHA256 signature. It is a bearer credential for one file until it
+        expires.
+
+        Requirements on the server, because getting any of them wrong is silent:
+        verify the signature with a constant-time comparison over the full,
+        untruncated MAC; evaluate the expiry against the server's own clock and
+        never against a value the caller could restate; verify signature and
+        expiry *before* touching the mount, so a bad token cannot be used to
+        probe which files exist; and take the signing key from configuration with
+        no default. The key is never returned by any endpoint.
+
+        The request URI must be redacted wherever requests are recorded — access
+        logs, metrics labels, traces. The LAN runs plain HTTP, so a token that
+        reaches a log file is a working credential sitting in it for as long as
+        that file is kept, which outlasts the token's own expiry many times over.
+
+        The lifetime is capped at an hour; `StreamUrl.expiresAt` says why. That
+        cap is the only bound on a leaked token, because revocation does not
+        reach one: un-pairing a device stops it obtaining new URLs but cannot
+        invalidate a signature already issued to it, and a request without a
+        `Range` header streams the whole file on a connection opened before the
+        expiry. The device in the payload is therefore for attribution, not for
+        an authorisation check at stream time — this endpoint carries no device
+        credential to check it against.
+
+        The example above is deliberately opaque: the payload encoding is the
+        server's own business, and a worked example would be copied as though it
+        were normative.
+      schema:
+        type: string
+        description: A signed, expiring token; base64url payload and signature.
+        maxLength: 1024
+
+    RangeHeader:
+      name: Range
+      in: header
+      required: false
+      description: |
+        A standard HTTP byte-range specification, for example `bytes=0-1048575`.
+        Omit it to receive the whole file. Clients seek by varying this header.
+
+        A single range only. Safari and AVPlayer both send one, and a request
+        naming several is answered with `416` rather than a multipart body —
+        honouring a long list would mean one seek per range against a network
+        mount, which is the cheapest way to make this server work hard.
+
+        The length bound below describes the contract; it is not self-enforcing.
+        Nothing in an HTTP server applies an OpenAPI constraint to a header, so
+        the server rejects an over-long or multi-range value itself.
+      schema:
+        type: string
+        description: An RFC 7233 byte-range specification naming exactly one range.
+        maxLength: 1024
+
+    IfNoneMatchHeader:
+      name: If-None-Match
+      in: header
+      required: false
+      description: |
+        An `ETag` from an earlier response. The server answers `304 Not Modified`
+        when the resource still matches.
+      schema:
+        type: string
+        description: A previously returned entity tag.
+        maxLength: 256
+
+  headers:
+    AcceptRanges:
+      description: Always `bytes` — this endpoint serves byte ranges.
+      schema:
+        type: string
+        description: The range unit the server accepts.
+
+    ContentLength:
+      description: The number of bytes in this response body, which for a `206` is the length of the range rather than of the file.
+      schema:
+        type: integer
+        format: int64
+        description: Body length in bytes.
+
+    ContentRange:
+      description: Which bytes of the file this response carries, and how long the file is — for example `bytes 0-1048575/734003200`.
+      schema:
+        type: string
+        description: The range served and the total file length.
+
+    ContentRangeUnsatisfied:
+      description: The file's total length, in the unsatisfied-range form `bytes */734003200`, so a client that asked out of bounds can correct itself.
+      schema:
+        type: string
+        description: The total file length in unsatisfied-range form.
+
+    ETag:
+      description: An entity tag for this version of the resource. Send it back as `If-None-Match` to revalidate cheaply.
+      schema:
+        type: string
+        description: The resource's entity tag.
+
+    LastModified:
+      description: When the underlying file was last modified on the mount.
+      schema:
+        type: string
+        description: An HTTP-date.
+
+    CacheControl:
+      description: Caching policy for the image. Thumbnails are content-addressed, so this permits caching for a long time.
+      schema:
+        type: string
+        description: A `Cache-Control` directive.
+
+  responses:
+    BadRequest:
+      description: The request was malformed — a bad path parameter or an invalid body.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    Unauthorized:
+      description: |
+        The token was missing, malformed, unknown or revoked — the device token
+        on most routes, the admin token on `/api/v1/admin`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    Forbidden:
+      description: |
+        The token is valid but does not carry the rights this operation needs — a
+        device token used on an administration route.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    NotFound:
+      description: No such resource in the index.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Id:
+      type: string
+      description: |
+        An opaque, stable identifier. Clients should treat it as an unparsed
+        string: it survives rescans of an unchanged file, but nothing about its
+        internal meaning is guaranteed.
+
+        The character set, however, is a promise the server makes rather than a
+        parsing contract for clients. Identifiers are restricted to unreserved
+        URL characters so that an identifier reaching a filesystem path — the
+        thumbnail cache keys on one — can never contain a separator or a
+        traversal segment. A server must still contain the join; this narrows
+        the input at the one layer all three generated clients share.
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      minLength: 1
+      maxLength: 64
+      example: mv_9f2c1a7b
+
+    BinaryBody:
+      type: string
+      format: binary
+      description: |
+        Raw bytes, streamed rather than decoded. Generated clients should expose
+        this as a stream or a byte buffer and must not attempt to parse it.
+
+    ItemType:
+      type: string
+      description: |
+        The two kinds of title that can be played and can carry playback
+        progress. A series or a season is neither — only the episodes inside it
+        are playable.
+      enum:
+        - movie
+        - episode
+      example: episode
+
+    NumberingMode:
+      type: string
+      description: |
+        How a season's episode numbers were read from its filenames, resolved per
+        season folder rather than per file.
+
+        Leading digits in a filename mean one of two things and both conventions
+        appear in the library: `season-relative` when the season's lowest number
+        is around 1, `absolute` when its lowest number continues on from the
+        previous season's highest. `ambiguous` means neither held — the season is
+        indexed anyway and surfaced in the scan report rather than guessed at.
+
+        Auto-detection is occasionally wrong, so the mode is overridable in
+        configuration at both series and season level.
+      enum:
+        - season-relative
+        - absolute
+        - ambiguous
+      example: season-relative
+
+    LibraryType:
+      type: string
+      description: |
+        What a configured library root holds. Each root declares its own type, so
+        the scanner never infers movie-versus-series from the shape of a path.
+      enum:
+        - movie
+        - series
+      example: series
+
+    ScanState:
+      type: string
+      description: |
+        What the scanner is doing, or how its last run ended.
+
+        - `idle` — no scan is running and none has run since the server started.
+          The counters and the report are absent.
+        - `running` — a scan is in flight. The counters climb as it works and the
+          report is not there yet.
+        - `completed` — the most recent run finished. Unclassifiable files do not
+          make a run fail; they are counted and listed in the report instead.
+        - `failed` — the most recent run stopped early, for instance because a
+          library root was unreachable. `error` says why, and whatever the run
+          managed to index before it stopped is still in the index.
+      enum:
+        - idle
+        - running
+        - completed
+        - failed
+      example: completed
+
+    HealthStatus:
+      type: object
+      description: The server's liveness, and enough build detail to tell versions apart.
+      required:
+        - status
+        - uptimeSeconds
+      properties:
+        status:
+          type: string
+          description: Always `ok` — an unhealthy server does not answer this endpoint at all.
+          enum:
+            - ok
+          example: ok
+        version:
+          type: string
+          description: |
+            The server build's version string. Omitted by a build made outside
+            the release pipeline, which has no version to report.
+          example: 1.0.0
+        uptimeSeconds:
+          type: integer
+          format: int64
+          description: |
+            How long this process has been running, in seconds. Always present
+            once the server is answering at all.
+          example: 86400
+
+    Error:
+      type: object
+      description: |
+        The body of every failed request. The same shape for all status codes, so
+        a client has one error path rather than one per endpoint.
+
+        Neither `message` nor `details` may carry an absolute filesystem path, a
+        token, a signed URL, or a database identifier. The mount layout is not a
+        client's business, and an error body is the easiest place to leak it by
+        passing an internal error through untouched.
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: |
+            A short, stable, machine-readable reason — `not_found`,
+            `unauthorized`, `invalid_request`, `not_playable`, `scan_in_progress`.
+            Safe to branch on, unlike the message.
+
+            The set is open: it grows as the server does, so a client must treat
+            an unrecognised code as a generic failure rather than assuming the
+            list above is exhaustive.
+          example: not_found
+        message:
+          type: string
+          description: |
+            A human-readable explanation, in English. Intended for a log or a
+            developer, not for display to a viewer.
+          example: no movie with that identifier
+        details:
+          type: string
+          description: |
+            Extra context when there is any — the recorded reason a file is not
+            playable, or which field of a request body was rejected.
+          nullable: true
+          example: 'unsupported audio codec: ac3'
+
+    MediaInfo:
+      type: object
+      description: |
+        What `ffprobe` read from the file, once, at scan time. Recorded rather
+        than acted on: the server never re-encodes and never rewrites a file, so
+        this describes the bytes as they are.
+      required:
+        - container
+        - videoCodec
+        - audioCodec
+        - durationSeconds
+        - width
+        - height
+        - playable
+      properties:
+        container:
+          type: string
+          description: The container format, `mp4` or `m4v`.
+          example: mp4
+        videoCodec:
+          type: string
+          description: The video codec, normally `h264` or `hevc`.
+          example: h264
+        audioCodec:
+          type: string
+          description: The audio codec, normally `aac`.
+          example: aac
+        durationSeconds:
+          type: number
+          format: double
+          description: The title's runtime in seconds, as probed from the file.
+          example: 5460.5
+        width:
+          type: integer
+          description: Frame width in pixels.
+          example: 1920
+        height:
+          type: integer
+          description: Frame height in pixels.
+          example: 1080
+        bitrateBps:
+          type: integer
+          format: int64
+          description: Overall bitrate in bits per second, when the file reports one.
+          nullable: true
+          example: 8000000
+        sizeBytes:
+          type: integer
+          format: int64
+          description: |
+            The file's size on the mount, in bytes. Omitted when the last scan
+            could not stat the file.
+          example: 3900000000
+        faststart:
+          type: boolean
+          description: |
+            Whether the `moov` atom sits at the front of the file. When it does
+            not, a player must read to the end before it can start, which is slow
+            over a network mount. Recorded only — the file is never rewritten,
+            because the mount is read-only.
+
+            Omitted when the probe could not locate the atom.
+          example: true
+        playable:
+          type: boolean
+          description: |
+            Whether this file can be direct-played. The library is expected to be
+            uniformly H.264/HEVC with AAC in MP4; anything else is indexed but
+            flagged here rather than failing when a viewer presses play.
+          example: true
+        playabilityReason:
+          type: string
+          description: |
+            Why `playable` is false. Null when the file plays. Nothing is dropped
+            silently, so an unplayable file always carries a reason.
+          nullable: true
+          example: 'unsupported video codec: mpeg4'
+
+    Progress:
+      type: object
+      description: |
+        How far through a title the viewer has watched.
+
+        Progress belongs to a user, and the server resolves which one from the
+        authenticated token. No request carries an identity — there is no user
+        field in any path or body — so a client can neither read nor write
+        anyone else's position, and does not need to know whose it is.
+
+        Today there is one household profile, so every paired device shares a
+        continue-watching row. Named profiles would change which user a token
+        resolves to and nothing else in this contract.
+      required:
+        - itemType
+        - itemId
+        - positionSeconds
+        - durationSeconds
+        - completed
+        - updatedAt
+      properties:
+        itemType:
+          $ref: '#/components/schemas/ItemType'
+        itemId:
+          $ref: '#/components/schemas/Id'
+        positionSeconds:
+          type: number
+          format: double
+          description: The playback position, in seconds from the start of the title.
+          example: 1830.25
+        durationSeconds:
+          type: number
+          format: double
+          description: The title's total runtime, repeated here so a client can render a progress bar without a second request.
+          example: 5460.5
+        completed:
+          type: boolean
+          description: |
+            Whether the viewer finished the title. Completed titles are excluded
+            from continue-watching.
+          example: false
+        updatedAt:
+          type: string
+          format: date-time
+          description: When this position was last written.
+          example: '2026-08-14T20:15:00Z'
+
+    ProgressUpdate:
+      type: object
+      description: |
+        A playback position to record. The body of `upsertProgress`.
+
+        Closed to unknown fields, which is what turns "no request carries an
+        identity" from a sentence in `Progress` into something a request
+        validator enforces: a body that tries to name a user or a device is
+        rejected rather than quietly ignored.
+      additionalProperties: false
+      required:
+        - positionSeconds
+      properties:
+        positionSeconds:
+          type: number
+          format: double
+          description: |
+            The position to store, in seconds from the start of the title. Must
+            not be negative, and must not exceed the title's runtime — a position
+            past the end is rejected with `400`. Only the lower bound is
+            expressible in the schema; the runtime is not known here.
+          minimum: 0
+          example: 1830.25
+        completed:
+          type: boolean
+          description: |
+            Mark the title finished. Omit it to let the server decide from how
+            close the position is to the end; where it draws that line is a
+            server setting and deliberately not part of this contract, so a
+            client that needs a definite answer should send the flag rather than
+            predict it.
+          example: false
+
+    MovieSummary:
+      type: object
+      description: |
+        A movie as it appears in a list — enough to render a poster tile, without
+        the probed media details a detail page needs.
+      required:
+        - id
+        - libraryId
+        - title
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        libraryId:
+          $ref: '#/components/schemas/Id'
+        title:
+          type: string
+          description: The movie's title, parsed from its filename — there is no metadata scraping.
+          example: The Third Man
+        year:
+          type: integer
+          description: The release year, when the filename carried one.
+          nullable: true
+          example: 1949
+        durationSeconds:
+          type: number
+          format: double
+          description: |
+            Runtime in seconds, repeated from the probed media details so a list
+            needs no extra request. Null when the file has not been probed yet or
+            the probe could not read a duration.
+          nullable: true
+          example: 5460.5
+        imageId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
+
+    Movie:
+      allOf:
+        - $ref: '#/components/schemas/MovieSummary'
+        - type: object
+          description: The fields a detail page needs on top of the list summary.
+          required:
+            - mediaInfo
+            - addedAt
+            - updatedAt
+          properties:
+            mediaInfo:
+              $ref: '#/components/schemas/MediaInfo'
+            progress:
+              allOf:
+                - $ref: '#/components/schemas/Progress'
+              description: The viewer's position in this movie. Omitted if they have not started it.
+            addedAt:
+              type: string
+              format: date-time
+              description: When the scanner first indexed this file.
+              example: '2026-08-01T09:00:00Z'
+            updatedAt:
+              type: string
+              format: date-time
+              description: When the index entry last changed, because the file was replaced or re-probed.
+              example: '2026-08-01T09:00:00Z'
+      description: One movie, with everything a detail page and a play button need.
+
+    SeriesSummary:
+      type: object
+      description: |
+        A series as it appears in a list. Carries counts rather than the seasons
+        themselves — fetch the series to get those.
+      required:
+        - id
+        - libraryId
+        - title
+        - seasonCount
+        - episodeCount
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        libraryId:
+          $ref: '#/components/schemas/Id'
+        title:
+          type: string
+          description: The show's title, taken from its folder name under the library root.
+          example: Inspector Morse
+        year:
+          type: integer
+          description: The first-broadcast year, when the folder name carried one.
+          nullable: true
+          example: 1987
+        seasonCount:
+          type: integer
+          description: How many season folders were indexed for this series.
+          example: 8
+        episodeCount:
+          type: integer
+          description: How many episodes were indexed across every season.
+          example: 33
+        imageId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
+
+    Series:
+      allOf:
+        - $ref: '#/components/schemas/SeriesSummary'
+        - type: object
+          description: The seasons and timestamps a detail page needs on top of the list summary.
+          required:
+            - seasons
+            - addedAt
+            - updatedAt
+          properties:
+            seasons:
+              type: array
+              description: Every indexed season, ordered by season number.
+              items:
+                $ref: '#/components/schemas/Season'
+            addedAt:
+              type: string
+              format: date-time
+              description: When the scanner first indexed this series.
+              example: '2026-08-01T09:00:00Z'
+            updatedAt:
+              type: string
+              format: date-time
+              description: When the series or any of its episodes last changed in the index.
+              example: '2026-08-01T09:00:00Z'
+      description: One series, with its seasons and their episodes.
+
+    Season:
+      type: object
+      description: |
+        One season folder, and the episodes found inside it. The season number
+        comes from the folder name — `Season 01` or `Staffel 01` — and a filename
+        never overrides it.
+      required:
+        - id
+        - seriesId
+        - number
+        - numberingMode
+        - episodeCount
+        - episodes
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        seriesId:
+          $ref: '#/components/schemas/Id'
+        number:
+          type: integer
+          description: The season number, read from the containing folder, which is authoritative.
+          example: 4
+        title:
+          type: string
+          description: A season title, when the folder name carried one beyond the number.
+          nullable: true
+          example: The Final Cases
+        numberingMode:
+          $ref: '#/components/schemas/NumberingMode'
+        episodeCount:
+          type: integer
+          description: How many episodes were indexed in this season. Gaps are expected and do not imply a missing file.
+          example: 4
+        episodes:
+          type: array
+          description: The season's episodes, ordered by resolved episode number rather than by filename.
+          items:
+            $ref: '#/components/schemas/EpisodeSummary'
+
+    EpisodeSummary:
+      type: object
+      description: |
+        An episode as it appears inside a season. Carries both numbers the library
+        uses, so a client can display whichever the show is conventionally
+        numbered by.
+      required:
+        - id
+        - seriesId
+        - seasonId
+        - seasonNumber
+        - episodeNumber
+        - title
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        seriesId:
+          $ref: '#/components/schemas/Id'
+        seasonId:
+          $ref: '#/components/schemas/Id'
+        seasonNumber:
+          type: integer
+          description: The season this episode belongs to, from its containing folder.
+          example: 4
+        episodeNumber:
+          type: integer
+          description: |
+            The episode's position within its season, always season-relative. When
+            the season is numbered absolutely this is the filename's number minus
+            the previous season's highest, so `61` in a season following one that
+            ended at `60` is episode 1.
+          example: 1
+        absoluteNumber:
+          type: integer
+          description: |
+            The episode's position within the whole series, kept alongside the
+            season-relative number when the season is numbered absolutely. Null
+            otherwise.
+          nullable: true
+          example: 61
+        title:
+          type: string
+          description: The episode title, parsed from the filename after the leading digits and separator.
+          example: The Wench Is Dead
+        durationSeconds:
+          type: number
+          format: double
+          description: |
+            Runtime in seconds, repeated from the probed media details so a season
+            listing needs no extra request. Null when the file has not been probed
+            yet or the probe could not read a duration.
+          nullable: true
+          example: 5460.5
+        imageId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
+
+    Episode:
+      allOf:
+        - $ref: '#/components/schemas/EpisodeSummary'
+        - type: object
+          description: The fields a detail page needs on top of the season listing summary.
+          required:
+            - seriesTitle
+            - mediaInfo
+            - addedAt
+            - updatedAt
+          properties:
+            seriesTitle:
+              type: string
+              description: |
+                The parent series' title, so an episode fetched on its own can be
+                labelled without a second request. Always present — every episode
+                belongs to a series.
+              example: Inspector Morse
+            mediaInfo:
+              $ref: '#/components/schemas/MediaInfo'
+            progress:
+              allOf:
+                - $ref: '#/components/schemas/Progress'
+              description: The viewer's position in this episode. Omitted if they have not started it.
+            addedAt:
+              type: string
+              format: date-time
+              description: When the scanner first indexed this file.
+              example: '2026-08-01T09:00:00Z'
+            updatedAt:
+              type: string
+              format: date-time
+              description: When the index entry last changed, because the file was replaced or re-probed.
+              example: '2026-08-01T09:00:00Z'
+      description: One episode, with everything a detail page and a play button need.
+
+    ContinueWatchingItem:
+      type: object
+      description: |
+        A partially watched title, flattened so a client can render the row
+        without knowing whether it holds a movie or an episode.
+      required:
+        - itemType
+        - itemId
+        - title
+        - positionSeconds
+        - durationSeconds
+        - updatedAt
+      properties:
+        itemType:
+          $ref: '#/components/schemas/ItemType'
+        itemId:
+          $ref: '#/components/schemas/Id'
+        title:
+          type: string
+          description: The movie title, or the episode title for an episode.
+          example: The Wench Is Dead
+        seriesTitle:
+          type: string
+          description: The parent series' title when this is an episode. Null for a movie.
+          nullable: true
+          example: Inspector Morse
+        seasonNumber:
+          type: integer
+          description: The episode's season number. Null for a movie.
+          nullable: true
+          example: 4
+        episodeNumber:
+          type: integer
+          description: The episode's season-relative number. Null for a movie.
+          nullable: true
+          example: 1
+        imageId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
+        positionSeconds:
+          type: number
+          format: double
+          description: Where the viewer stopped, in seconds from the start.
+          example: 1830.25
+        durationSeconds:
+          type: number
+          format: double
+          description: The title's total runtime, so a progress bar needs no extra request.
+          example: 5460.5
+        updatedAt:
+          type: string
+          format: date-time
+          description: When this title was last played. The list is ordered by this, most recent first.
+          example: '2026-08-14T20:15:00Z'
+
+    StreamUrl:
+      type: object
+      description: A signed, expiring URL for playing one title, and the moment it stops working.
+      required:
+        - url
+        - expiresAt
+      properties:
+        url:
+          type: string
+          description: |
+            The URL to hand to a video element or player, rooted at
+            `/stream/{token}`. It is a credential until it expires: never log it,
+            and request a fresh one rather than persisting this.
+          example: /stream/v1.gPZ8kKqRr2mXbN4w0sYd7fH.9c1e4b7a2f8d3e6c
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            When the signature stops being accepted. Playback already in progress
+            is unaffected for the request it started; a client that seeks after
+            this moment must fetch a new URL.
+
+            The lifetime is short — minutes, not hours — and a server must not
+            extend it beyond an hour. A player re-requests on every seek anyway,
+            so a long expiry buys nothing and widens the window in which a URL
+            observed on the wire still works.
+          example: '2026-08-14T22:15:00Z'
+        itemType:
+          allOf:
+            - $ref: '#/components/schemas/ItemType'
+          description: |
+            The kind of title this URL plays, echoed back so a client holding
+            several in flight can tell them apart without parsing the token.
+        itemId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: The title this URL plays, echoed back for the same reason.
+
+    ScanRequest:
+      type: object
+      description: |
+        Which libraries a scan should cover, and whether to re-probe files it
+        would otherwise skip. Every field is optional; an empty body scans
+        everything incrementally. Closed to unknown fields.
+      additionalProperties: false
+      properties:
+        libraryIds:
+          type: array
+          description: Restrict the scan to these libraries. Omit or leave empty to scan every configured root.
+          maxItems: 64
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/Id'
+        full:
+          type: boolean
+          description: |
+            Re-probe every file rather than skipping those whose size and
+            modification time are unchanged. Slow, and only needed after changing
+            how files are parsed or probed.
+          default: false
+          example: false
+
+    LibraryScanSummary:
+      type: object
+      description: What one library root contributed to a scan.
+      required:
+        - libraryId
+        - name
+        - type
+        - filesSeen
+        - filesAdded
+        - filesUpdated
+        - filesRemoved
+      properties:
+        libraryId:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          description: The library's configured name.
+          example: Series (1)
+        type:
+          $ref: '#/components/schemas/LibraryType'
+        filesSeen:
+          type: integer
+          description: How many matching files the walk found, including those skipped as unchanged.
+          example: 412
+        filesAdded:
+          type: integer
+          description: How many files were indexed for the first time.
+          example: 3
+        filesUpdated:
+          type: integer
+          description: How many existing entries were re-probed because the file had changed.
+          example: 1
+        filesRemoved:
+          type: integer
+          description: How many entries were dropped because their file had disappeared.
+          example: 0
+        ambiguousSeasons:
+          type: integer
+          description: |
+            How many seasons in this library could not be classified as
+            season-relative or absolute. They are indexed anyway; a non-zero count
+            is a prompt to set the mode in configuration. Omitted for a movie
+            library, which has no seasons to classify.
+          example: 0
+
+    UnmatchedFile:
+      type: object
+      description: |
+        A file the parser could not classify. Recorded with a reason rather than
+        dropped — nothing disappears from the library without an explanation.
+      required:
+        - path
+        - reason
+      properties:
+        path:
+          type: string
+          description: |
+            The file's path relative to its library root — always relative, always
+            cleaned, never containing a `..` segment and never a resolved symlink
+            target outside the root. The mount point is deliberately not
+            disclosed.
+
+            The value is attacker-influenced: it is a filename off a shared drive,
+            and whoever adds files chooses it. Render it as text. A UI that puts
+            it into markup unescaped turns a filename into script.
+          example: Inspector Morse/Extras/behind-the-scenes.mp4
+        libraryId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: |
+            The library root the file was found under. Omitted when the walk
+            failed before it could attribute the file to a root.
+        reason:
+          type: string
+          description: Why it could not be indexed — no leading episode number, no season folder, or an unreadable file.
+          example: no season folder above the file
+        seenAt:
+          type: string
+          format: date-time
+          description: When the scan encountered it.
+          example: '2026-08-14T19:00:00Z'
+
+    ScanReport:
+      type: object
+      description: |
+        What a finished scan did. Present once a run has completed, and omitted
+        while one is still in flight.
+      required:
+        - libraries
+        - unmatched
+      properties:
+        libraries:
+          type: array
+          description: Per-library counts, one entry per root the scan covered.
+          items:
+            $ref: '#/components/schemas/LibraryScanSummary'
+        unmatched:
+          type: array
+          description: Every file that could not be classified, with its reason.
+          items:
+            $ref: '#/components/schemas/UnmatchedFile'
+
+    ScanStatus:
+      type: object
+      description: |
+        The state of the current scan, or of the most recent one if none is
+        running. Poll this after `startScan`.
+      required:
+        - state
+      properties:
+        state:
+          $ref: '#/components/schemas/ScanState'
+        startedAt:
+          type: string
+          format: date-time
+          description: When this run began. Null if no scan has ever run.
+          nullable: true
+          example: '2026-08-14T19:00:00Z'
+        finishedAt:
+          type: string
+          format: date-time
+          description: When this run ended. Null while it is still running.
+          nullable: true
+          example: '2026-08-14T19:04:30Z'
+        currentLibraryId:
+          allOf:
+            - $ref: '#/components/schemas/Id'
+          description: The library being walked right now. Omitted unless a scan is running.
+        filesSeen:
+          type: integer
+          description: |
+            How many matching files the run has found so far, across every
+            library. This and the other four counters — `filesAdded`,
+            `filesUpdated`, `filesRemoved` and `unmatchedCount` — are present
+            whenever a scan is running or has finished, and omitted while `state`
+            is `idle`. Absent means "no run to count", which is not the same as
+            zero.
+          example: 1204
+        filesAdded:
+          type: integer
+          description: How many files the run has indexed for the first time. Omitted while `state` is `idle`.
+          example: 3
+        filesUpdated:
+          type: integer
+          description: How many existing entries the run has re-probed. Omitted while `state` is `idle`.
+          example: 1
+        filesRemoved:
+          type: integer
+          description: How many entries the run has dropped because their file had disappeared. Omitted while `state` is `idle`.
+          example: 0
+        unmatchedCount:
+          type: integer
+          description: |
+            How many files the run could not classify. The full list is in the
+            report; this count is here so a client can poll without pulling the
+            whole report down. Omitted while `state` is `idle`.
+          example: 2
+        report:
+          allOf:
+            - $ref: '#/components/schemas/ScanReport'
+          description: The finished run's detail. Omitted while a scan is still in flight.
+        error:
+          type: string
+          description: |
+            Why the run failed, when `state` is `failed`. Null otherwise.
+
+            Names the library rather than its mount point. No message in this API
+            carries an absolute filesystem path, a token, a signed URL or a
+            database identifier.
+          nullable: true
+          example: 'library root unreachable: Series (2)'
+
+    MovieList:
+      type: object
+      description: |
+        A page of movies. Named rather than inline so every generator emits a
+        usable type. Unpaginated in v1 — `total` always equals the length of
+        `items`, and exists so that adding pagination later does not change the
+        response shape.
+      required:
+        - items
+        - total
+      properties:
+        items:
+          type: array
+          description: The movies, ordered by title.
+          items:
+            $ref: '#/components/schemas/MovieSummary'
+        total:
+          type: integer
+          description: How many movies are in the index.
+          example: 214
+
+    SeriesList:
+      type: object
+      description: |
+        A page of series. Named rather than inline so every generator emits a
+        usable type. Unpaginated in v1, on the same terms as `MovieList`.
+      required:
+        - items
+        - total
+      properties:
+        items:
+          type: array
+          description: The series, ordered by title.
+          items:
+            $ref: '#/components/schemas/SeriesSummary'
+        total:
+          type: integer
+          description: How many series are in the index.
+          example: 18
+
+    ContinueWatchingList:
+      type: object
+      description: |
+        The titles the viewer has started but not finished. Named rather than
+        inline so every generator emits a usable type. Unpaginated in v1, on the
+        same terms as `MovieList`.
+      required:
+        - items
+        - total
+      properties:
+        items:
+          type: array
+          description: The partially watched titles, most recently played first.
+          items:
+            $ref: '#/components/schemas/ContinueWatchingItem'
+        total:
+          type: integer
+          description: How many titles are in progress.
+          example: 5

@@ -122,9 +122,27 @@ test: fmt-check vet test-server test-web check-binaries
 
 # Covers the whole module, including the repo-level checks that live at the
 # module root because this is the only Go module in the tree.
+#
+# -count=1 disables the test cache, and it is load-bearing rather than
+# defensive. Two of those repo-level checks read files outside the module —
+# contracts/openapi.yaml and tools/generate.sh.
+#
+# The cache does track files a test opens at runtime, so the flag looks
+# redundant until you know the exception: `go test` deliberately drops any
+# opened path that lies outside the *module* root from the cache key, and caches
+# the result anyway. Both files are above server/. A fixture inside the module
+# but outside the package directory would still invalidate correctly — it is the
+# module boundary that matters, not the package one. Verified rather than
+# assumed: breaking the contract and re-running reports `ok (cached)`, and keeps
+# reporting it until an unrelated Go change happens to evict the entry.
+#
+# It disables caching for the whole suite, not just those two checks. The suite
+# runs in well under a second, so that is not a trade worth optimising. Note
+# this only fixes `make test`: a bare `go test ./...` still caches, so a
+# contract edit verified that way can report a stale pass.
 ## test-server: run the Go test suite
 test-server:
-	$(GO) test -C $(SERVER_DIR) ./...
+	$(GO) test -C $(SERVER_DIR) -count=1 ./...
 
 # Runs every workspace that defines a test script; see build-web for why the
 # guard and the command share a line, and why web/package.json has to exist.
