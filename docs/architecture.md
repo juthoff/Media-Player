@@ -13,8 +13,8 @@ reasoning behind each decision is recorded in full under
 
 Most of these are placeholders today. The table describes what each path is
 *for*, not what it currently contains — the scaffold created the directories so
-that later milestones have somewhere to write, and all but the build tooling and
-this documentation are still empty.
+that later milestones have somewhere to write, and all but the build tooling,
+the contract and this documentation are still empty.
 
 | Path | Responsibility |
 |---|---|
@@ -30,6 +30,7 @@ this documentation are still empty.
 | `server/internal/streaming/` | HTTP range serving and HMAC-signed stream URLs. |
 | `server/internal/webui/` | `go:embed` of the built web assets. |
 | `server/migrations/` | Schema migrations. |
+| `server/*_test.go` | Repo-level checks — the contract and the codegen script. They sit at the module root rather than in a package because their subject is a repository artefact, and this is the only Go module `make test` runs. |
 | `packages/api-client/` | Generated TypeScript client. An npm workspace. |
 | `web/` | The React + Vite PWA. Reaches the server only through `packages/api-client`. |
 | `ios/` | Placeholder for a future SwiftUI client — see [0004](decisions/0004-react-pwa-instead-of-native-ios.md). |
@@ -48,6 +49,19 @@ this documentation are still empty.
 contracts/openapi.yaml ───────┼─► openapi-typescript       ─► packages/api-client/
                               └─► swift-openapi-generator  ─► ios/            (future)
 ```
+
+The contract exists; the generators do not yet. Until they are wired up
+(issue #3), `make generate` fails deliberately rather than reporting success it
+has not earned — a silent no-op would let a contract change ship without the
+client updates that belong with it. That failure is the expected state today,
+not a broken build.
+
+What the contract itself is guarded by is `server/contract_test.go`, which
+`make test` runs: it checks that every endpoint is present with a unique
+`operationId`, that every operation, schema, property, response, parameter and
+header carries the prose [0007](decisions/0007-openapi-as-the-shared-contract.md)
+requires, that each list response resolves to a named component, and that the
+only unauthenticated operations are the two intended ones.
 
 Two rules follow from this. Both are conventions, not mechanisms — nothing
 prevents breaking either one:
