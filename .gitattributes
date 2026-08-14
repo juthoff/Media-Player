@@ -21,7 +21,7 @@ Makefile text eol=lf
 # reviewable, but collapsed by default in diffs and excluded from language
 # statistics — they are tool output, not hand-written code.
 server/internal/api/gen/** linguist-generated=true
-packages/api-client/** linguist-generated=true
+packages/api-client/src/generated/** linguist-generated=true
 
 # Also generated, but by npm from package.json rather than from the contract.
 # Committed so `npm ci` works.

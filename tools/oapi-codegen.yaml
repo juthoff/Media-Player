@@ -1,0 +1,54 @@
+# Configuration for oapi-codegen, invoked by tools/generate.sh.
+#
+# This file is hand-maintained, which is why it lives here rather than beside
+# the code it produces: server/internal/api/gen/ is a generated tree and nothing
+# hand-written may live inside one.
+#
+# The generator version is pinned by the `tool` directive in server/go.mod, not
+# here, so a config change and a generator upgrade stay separately reviewable.
+#
+# Unknown keys are rejected rather than ignored, so a typo below fails the run.
+
+package: gen  # must match the last path segment of the -o flag in tools/generate.sh
+
+# `output:` is deliberately absent. oapi-codegen resolves it against the working
+# directory, and the config value takes precedence over the -o flag rather than
+# the other way round. tools/generate.sh runs the tool with `go tool -C server`,
+# so the working directory is server/ and a repo-relative path here would
+# silently resolve one level too deep. The script passes an absolute -o instead;
+# oapi-codegen creates the parent directory itself.
+
+generate:
+  # Go types for every component schema, plus the per-operation Params structs
+  # carrying query and header parameters.
+  models: true
+
+  # ServerInterface and a net/http ServeMux router built on Go 1.22 method
+  # patterns.
+  #
+  # Not strict-server: its typed response envelope owns the ResponseWriter, and
+  # streamMedia needs the raw one to answer range requests with http.ServeContent
+  # and to return 206, 416 and 304 itself. Non-strict also generates no response
+  # types at all, so the video/mp4 and image/jpeg bodies cost nothing here.
+  std-http-server: true
+
+output-options:
+  # BinaryBody is `type: string, format: binary`, which maps by default to
+  # openapi_types.File — a multipart-upload helper a non-strict server never
+  # constructs. The contract describes these bodies as raw bytes, and []byte says
+  # exactly that.
+  #
+  # This narrows the generated API surface, not the build graph: the generated
+  # code imports oapi-codegen/runtime for parameter binding either way, and that
+  # package pulls in runtime/types (and so google/uuid) on its own.
+  type-mapping:
+    string:
+      formats:
+        binary:
+          type: "[]byte"
+
+# `compatibility:` is deliberately empty. The contract attaches descriptions to
+# $refs by wrapping them in a single-element allOf, and the current defaults
+# handle that correctly: the one-element case returns the referenced type
+# unchanged, so `progress` stays a *Progress rather than becoming an anonymous
+# struct. Enabling old-merge-schemas or old-allof-sibling-merging would undo it.
