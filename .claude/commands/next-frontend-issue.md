@@ -4,21 +4,28 @@ description: Resume my assigned `area:frontend` issue, else pick the highest-pri
 
 Work a single **open, actionable** GitHub issue **scoped to the web client** end to end — **resuming your own already-assigned `area:frontend` work first, then picking up unassigned work**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
 
+> **GitHub CLI:** invoke it as `.claude/bin/gh`, never bare `gh`. The shim pins the account to the
+> one that owns `origin`; on a single-account machine it behaves identically. Bare `gh` uses the
+> globally active account, which may have no access to this private repo — GitHub then answers 404
+> rather than 403 while `gh` still exits 0, so an issue query comes back **silently empty**. If a
+> query returns no issues, stop and report it rather than concluding there is no work to do.
+> `gh auth …` is the one exception and stays unpinned.
+
 ## 1. Pick the issue
 - **Scope: frontend-only issues.** An issue is a candidate only if it carries the `area:frontend` label **and carries neither `area:server` nor `area:contract`** — cross-cutting issues belong to a full `/next-issue` run, not this one. Other labels (`area:infra`, `documentation`, `priority:*`) do **not** disqualify it.
 - **A `blocked` label means the issue is parked pending a human decision — skip it in both phases below.**
 - The repo encodes priority via labels: `priority:high` > `priority:medium` > `priority:low` > `priority:very-low`. Treat unlabeled-priority issues as lowest — prefer labeled ones. Within the same priority pick the **oldest** (lowest issue number).
-- Count the candidates in each priority tier explicitly before choosing — `gh issue list` sorts by date, not priority, so the first row is not the highest-priority issue.
+- Count the candidates in each priority tier explicitly before choosing — `.claude/bin/gh issue list` sorts by date, not priority, so the first row is not the highest-priority issue.
 - **Selection order — resume your own work before taking new work:**
   1. **Assigned to you, actionable — resume in-progress work first:**
      ```bash
-     gh issue list --state open --label "area:frontend" --assignee @me \
+     .claude/bin/gh issue list --state open --label "area:frontend" --assignee @me \
        --search "-label:blocked sort:created-asc" --json number,title,labels --limit 100
      ```
      If one exists (after the non-overlap filter below), work it — it is **already assigned to you, so skip step 2**.
   2. **Otherwise, unassigned, actionable — pick up new work:**
      ```bash
-     gh issue list --state open --label "area:frontend" \
+     .claude/bin/gh issue list --state open --label "area:frontend" \
        --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels --limit 100
      ```
      Assign it (step 2) and work it.
@@ -36,11 +43,11 @@ Work a single **open, actionable** GitHub issue **scoped to the web client** end
 ## 2. Assign it to me (only when picking up new, unassigned work)
 Skip this step if you selected an issue in phase 1 that is already assigned to you.
 ```bash
-gh issue edit <number> --add-assignee @me
+.claude/bin/gh issue edit <number> --add-assignee @me
 ```
 
 ## 3. Solve it
-- Read the issue body fully: `gh issue view <number> --comments`.
+- Read the issue body fully: `.claude/bin/gh issue view <number> --comments`.
 - **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
   - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `feat/issue-42-continue-watching-row`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
   - Ask the user to confirm (or amend) the proposed branch name before creating it. Do not create the branch without their go-ahead.
@@ -98,7 +105,7 @@ gh issue edit <number> --add-assignee @me
 - Only relevant if the branch was pushed. Ask the user for permission before creating the PR; skip if they decline.
 - When approved, open a PR targeting `main`. Backticks in a `--body` string get shell-expanded — pass the body via a quoted heredoc instead:
   ```bash
-  gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body-file - <<'EOF'
+  .claude/bin/gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body-file - <<'EOF'
   <summary of the change>
 
   Closes #<number>
@@ -110,7 +117,7 @@ gh issue edit <number> --add-assignee @me
 ## 10. Close the issue
 - After the commit is made and tests pass, close it:
   ```bash
-  gh issue close <number> --comment "Resolved in commit <sha> on branch <branch>. <one-line summary>."
+  .claude/bin/gh issue close <number> --comment "Resolved in commit <sha> on branch <branch>. <one-line summary>."
   ```
   (The `Closes #<number>` in the commit will also auto-close it once merged; closing now reflects that the work is done.)
 
@@ -119,12 +126,12 @@ gh issue edit <number> --add-assignee @me
 - Any follow-up, deferred work, or new problem you discover while working → open a GitHub issue for each, do not silently drop them. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
 - **Compare before creating.** Pull the current open issues and check each candidate follow-up against them:
   ```bash
-  gh issue list --state open --json number,title,labels,body --limit 200
+  .claude/bin/gh issue list --state open --json number,title,labels,body --limit 200
   ```
   A candidate is a **duplicate** if an existing open issue already covers the same underlying problem — match on intent, not exact wording (same file/area + same defect or task counts as already-identified, even if titled differently). When unsure, treat it as a duplicate and reference the existing issue rather than opening a new one.
 - Only open issues for follow-ups that are **genuinely new** (no existing open issue covers them):
   ```bash
-  gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
+  .claude/bin/gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
   ```
 - Pick an appropriate `area:*` label (`area:frontend` for web part work) and a conservative `priority:*` label. Mention the parent issue number in the body.
 - In your final summary, list the new follow-up issues you created **and** the candidates you skipped as already-identified (with the existing issue number each matched).

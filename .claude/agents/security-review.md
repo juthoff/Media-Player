@@ -89,10 +89,18 @@ secret-handling path directly, and review the *code that consumes* the secret in
 it, return it, or interpolate it into a URL, a query, or a command?
 
 **Bash scope** — read-only inspection only: `git diff`, `git diff main...HEAD`, `git log`,
-`git show`, `rg`/`grep`, `govulncheck ./...`, `npm audit`, and **read-only `gh` issue queries**
-(`gh issue list`, `gh issue view`, `gh search issues`). Never build, install, mutate, or make
+`git show`, `rg`/`grep`, `govulncheck ./...`, `npm audit`, and **read-only issue queries**
+(`.claude/bin/gh issue list`, `.claude/bin/gh issue view`, `.claude/bin/gh search issues`). Never build, install, mutate, or make
 network calls beyond the audit tools; never create, edit, comment on, or close an issue — issue
 *creation* is the calling agent's job, not yours.
+
+**Use `.claude/bin/gh`, never bare `gh`.** It is a thin shim that pins the account to the one owning
+`origin` before exec'ing the real `gh`; on a single-account machine it behaves identically. Bare `gh`
+uses the globally active account, which may have no access to this private repo — and GitHub answers
+404 rather than 403 while `gh` still exits 0. The tracker cross-reference in step 7 would then come
+back empty and you would mark every finding **Untracked**, which is exactly the false-positive class
+this agent exists to avoid. **If an issue query returns nothing, confirm with `.claude/bin/gh repo
+view` before concluding the tracker is empty**, and say so in **Notes** if you cannot.
 
 ## Scope of review
 
@@ -271,8 +279,8 @@ The target is a Raspberry Pi with 1 GB of RAM and one gigabit NIC that carries e
    check whether a risk is already accepted (see **Accepted risks**).
 7. **Cross-reference every finding against the issue tracker — open AND closed.** Before presenting
    a candidate as new, run
-   `gh issue list --state all --limit 200 --json number,title,state,body` (plus `gh search issues` /
-   `gh issue view <n>` for detail) and match on the vulnerable file/symbol, the CWE/category, and
+   `.claude/bin/gh issue list --state all --limit 200 --json number,title,state,body` (plus `.claude/bin/gh search issues` /
+   `.claude/bin/gh issue view <n>` for detail) and match on the vulnerable file/symbol, the CWE/category, and
    the attack path — not just keyword overlap. Tag each finding:
    - **Untracked** — no matching issue exists.
    - **Tracked (open)** — an open issue already describes it; cite the number.

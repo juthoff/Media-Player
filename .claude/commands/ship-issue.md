@@ -4,6 +4,13 @@ description: Resume my own in-progress issue first (else pick the highest-priori
 
 Work the single highest-priority **actionable, open** GitHub issue end to end — **resuming your own already-assigned in-progress work first, then picking up unassigned work** — through to a **merged pull request**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
 
+> **GitHub CLI:** invoke it as `.claude/bin/gh`, never bare `gh`. The shim pins the account to the
+> one that owns `origin`; on a single-account machine it behaves identically. Bare `gh` uses the
+> globally active account, which may have no access to this private repo — GitHub then answers 404
+> rather than 403 while `gh` still exits 0, so an issue query comes back **silently empty**. If a
+> query returns no issues, stop and report it rather than concluding there is no work to do.
+> `gh auth …` is the one exception and stays unpinned.
+
 ## 1. Pick the issue
 - The repo encodes priority via labels: `priority:high` > `priority:medium` > `priority:low` > `priority:very-low`. Within the same priority, pick the **oldest** (lowest issue number). Issues with no priority label rank **below** `priority:high` but **above** `priority:medium` only if explicitly requested — otherwise treat unlabeled as lowest. Prefer labeled issues.
 - **A `blocked` label means the issue is parked pending a human decision — skip it in every phase below** (you apply this label yourself when an issue can't proceed; see [Parking a blocked issue](#parking-a-blocked-issue)).
@@ -11,12 +18,12 @@ Work the single highest-priority **actionable, open** GitHub issue end to end �
 - **Selection order — resume your own work before taking new work:**
   1. **Assigned to you, actionable — resume in-progress work first.** Highest-priority open issue assigned to `@me` that is **not** `blocked`:
      ```bash
-     gh issue list --state open --assignee @me --search "-label:blocked sort:created-asc" --json number,title,labels --limit 100
+     .claude/bin/gh issue list --state open --assignee @me --search "-label:blocked sort:created-asc" --json number,title,labels --limit 100
      ```
      If one exists, work it — it is **already assigned to you, so skip step 2**.
   2. **Otherwise, unassigned, actionable — pick up new work.** Highest-priority open issue with no assignee that is **not** `blocked`:
      ```bash
-     gh issue list --state open --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels --limit 100
+     .claude/bin/gh issue list --state open --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels --limit 100
      ```
      Assign it (step 2) and work it.
 - If neither phase yields an actionable issue, report that — including how many open issues are parked as `blocked` — and stop.
@@ -24,18 +31,18 @@ Work the single highest-priority **actionable, open** GitHub issue end to end �
 
 ### Parking a blocked issue
 If — while picking or while solving — you determine an issue **cannot proceed without a human decision** (a genuine product / UX / design / domain call, or missing information), do **not** guess it onto `main`. Instead park it so it isn't re-picked every run:
-- Add the `blocked` label (create it once if it doesn't exist: `gh label create blocked --description "Parked pending a human decision" --color BFD4F2`) and a comment stating exactly what decision or input is needed to unblock it.
-- Assign it to yourself so it is clearly owned/parked (`gh issue edit <number> --add-assignee @me`), then move on.
+- Add the `blocked` label (create it once if it doesn't exist: `.claude/bin/gh label create blocked --description "Parked pending a human decision" --color BFD4F2`) and a comment stating exactly what decision or input is needed to unblock it.
+- Assign it to yourself so it is clearly owned/parked (`.claude/bin/gh issue edit <number> --add-assignee @me`), then move on.
 - The selection order above skips `blocked` issues, so it stays parked until a human removes the label — at which point phase 1 will **resume** it automatically (it is still assigned to you).
 
 ## 2. Assign it to me (only when picking up new, unassigned work)
 Skip this step if you selected an issue in phase 1 that is already assigned to you.
 ```bash
-gh issue edit <number> --add-assignee @me
+.claude/bin/gh issue edit <number> --add-assignee @me
 ```
 
 ## 3. Solve it
-- Read the issue body fully: `gh issue view <number> --comments`.
+- Read the issue body fully: `.claude/bin/gh issue view <number> --comments`.
 - **Create a working branch off `main` automatically — no confirmation needed.** Always branch from the latest `main`, never from the currently checked-out branch:
   - Derive a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
   - Branch off the up-to-date `main` so the work is generated against current code:
@@ -93,7 +100,7 @@ gh issue edit <number> --add-assignee @me
 - Only relevant if the branch was pushed. Ask the user for permission before creating the PR; skip the rest if they decline.
 - When approved, open a PR targeting `main`:
   ```bash
-  gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body "<summary of the change>
+  .claude/bin/gh pr create --base main --head <branch> --title "<conventional-commit-style title>" --body "<summary of the change>
 
   Closes #<number>"
   ```
@@ -104,13 +111,13 @@ gh issue edit <number> --add-assignee @me
 - Only relevant if the PR was opened. **Ask the user for permission before merging** — merging to `main` is the irreversible step. Skip if they decline and note it in the final report.
 - Before merging, confirm the PR is mergeable: CI/checks are green and there are no conflicts.
   ```bash
-  gh pr checks <number>
-  gh pr view <number> --json mergeable,mergeStateStatus
+  .claude/bin/gh pr checks <number>
+  .claude/bin/gh pr view <number> --json mergeable,mergeStateStatus
   ```
   If checks are failing or the PR is not mergeable, do **not** force it — report the blocker and stop.
 - When approved and mergeable, merge it with a **well-formed merge description that explains *why* the change is being merged**, then delete the remote branch:
   ```bash
-  gh pr merge <number> --merge --delete-branch \
+  .claude/bin/gh pr merge <number> --merge --delete-branch \
     --subject "<conventional-commit-style merge title>" \
     --body "<well-formed rationale for the merge>"
   ```
@@ -121,21 +128,21 @@ gh issue edit <number> --add-assignee @me
 - Keep the merge description **human-authored in tone**: describe the change as it lands on `main`, not the process that produced it. No "generated by" notes, no narration of the session.
 - After merging, confirm `main` advanced and the issue auto-closed via the `Closes #<number>` reference. If for any reason it did not close, close it manually:
   ```bash
-  gh issue close <number> --comment "Merged to main in <merge-sha>. <one-line summary>."
+  .claude/bin/gh issue close <number> --comment "Merged to main in <merge-sha>. <one-line summary>."
   ```
 - Report the merge commit SHA.
 
 ## 11. File follow-ups as new issues
-- **Use the `followup-tracker` agent** to record each genuinely-new follow-up as a GitHub issue (it owns the `gh` issue creation). Still apply the dedupe rules below before handing it anything. The `gh issue create` / `edit` / `comment` / `close` commands are pre-authorized in `.claude/settings.json`, so the tracker runs without a permission prompt — no extra input is needed for it to file follow-ups.
+- **Use the `followup-tracker` agent** to record each genuinely-new follow-up as a GitHub issue (it owns the `gh` issue creation). Still apply the dedupe rules below before handing it anything. The `.claude/bin/gh issue create` / `edit` / `comment` / `close` commands are pre-authorized in `.claude/settings.json`, so the tracker runs without a permission prompt — no extra input is needed for it to file follow-ups.
 - Any follow-up, deferred work, or new problem you discover while working → open a GitHub issue for each, do not silently drop them. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
 - **Compare before creating.** Pull the current open issues and check each candidate follow-up against them:
   ```bash
-  gh issue list --state open --json number,title,labels,body --limit 200
+  .claude/bin/gh issue list --state open --json number,title,labels,body --limit 200
   ```
   A candidate is a **duplicate** if an existing open issue already covers the same underlying problem — match on intent, not exact wording (same file/area + same defect or task counts as already-identified, even if titled differently). When unsure, treat it as a duplicate and reference the existing issue rather than opening a new one.
 - Only open issues for follow-ups that are **genuinely new** (no existing open issue covers them):
   ```bash
-  gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
+  .claude/bin/gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
   ```
 - Pick an appropriate `area:*` label and a conservative `priority:*` label. Mention the parent issue number in the body.
 - In your final summary, list the new follow-up issues you created **and** the candidates you skipped as already-identified (with the existing issue number each matched).

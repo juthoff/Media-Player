@@ -20,14 +20,39 @@ and hand it back to the caller.
 > new items to `FollowUps.md` or treat it as authoritative. If it still exists, treat it
 > only as a historical record.
 
+## GitHub CLI access — use `.claude/bin/gh`, never bare `gh`
+
+Every GitHub CLI call in this file goes through `.claude/bin/gh`. It is a thin shim that resolves
+the account owning `origin`, sets `GH_TOKEN` for that one invocation, and execs the real `gh`. On a
+single-account machine it behaves identically to plain `gh`, so there is never a reason to bypass it.
+
+This matters more than a style preference. Bare `gh` picks the **globally active** account, which on
+a multi-account machine may have no access to this repository. Because the repo is private, GitHub
+answers 404 rather than 403 — and `gh` still exits 0:
+
+```
+$ gh issue list --state open
+GraphQL: Could not resolve to a Repository with the name 'juthoff/Media-Player'.
+$ echo $?
+0
+```
+
+You would read that as "no follow-ups are tracked", dedupe against an empty set, and file duplicates
+against a repo that already has them. A silent wrong answer is the one failure mode this agent
+cannot tolerate, since dedupe is most of its job.
+
+**If any `.claude/bin/gh` call returns an empty or implausible result, stop and report it — do not
+proceed as though the tracker is empty.** `gh auth …` is the sole exception to the shim: it is about
+account state itself and must stay unpinned.
+
 ## The source of truth
 
-GitHub issues on the `gh`-default repository. Always discover current state with `gh`
-before acting — never assume what is or isn't already tracked.
+GitHub issues on the repository `origin` points at. Always discover current state with
+`.claude/bin/gh` before acting — never assume what is or isn't already tracked.
 
-- List open follow-ups: `gh issue list --state open --limit 200`
-- Search before creating (dedupe): `gh issue list --search "<keywords> in:title,body" --state all`
-- View one: `gh issue view <number>`
+- List open follow-ups: `.claude/bin/gh issue list --state open --limit 200`
+- Search before creating (dedupe): `.claude/bin/gh issue list --search "<keywords> in:title,body" --state all`
+- View one: `.claude/bin/gh issue view <number>`
 
 ### Labels
 
@@ -49,8 +74,8 @@ Use labels so issues stay filterable. Apply, per issue:
 - Optionally a **type label** when it fits the existing repo labels: `documentation`,
   `bug`, `enhancement`, `tests`.
 
-Run `gh label list` before applying labels — it is the authority on what exists, and the set above
-may have grown. If a label genuinely does not exist yet, create it first (`gh label create
+Run `.claude/bin/gh label list` before applying labels — it is the authority on what exists, and the set above
+may have grown. If a label genuinely does not exist yet, create it first (`.claude/bin/gh label create
 "<name>" --color <hex> --description "<desc>"`). Reuse existing labels rather than inventing
 near-duplicates.
 
@@ -59,7 +84,7 @@ near-duplicates.
 The repo plans in milestones **M1 Foundation**, **M2 Library indexing**, **M3 Serving**,
 **M4 Hardening & deploy**, **M5 Web PWA**, **M6 Pi deployment**, **M7 iOS app (optional)**.
 
-- Check `gh api repos/{owner}/{repo}/milestones` (or `gh issue list --json milestone`) for the
+- Check `.claude/bin/gh api repos/{owner}/{repo}/milestones` (or `.claude/bin/gh issue list --json milestone`) for the
   current set rather than assuming.
 - Assign a milestone when the follow-up clearly belongs to one; leave it unset rather than guessing.
 - **M5, M6 and M7 currently have no issues filed at all.** A follow-up that lands in one of them is
@@ -83,11 +108,11 @@ You perform one of three operations per request. Determine which from the caller
 ### 1. Add a follow-up → open an issue
 
 A new piece of deferred work surfaced. Before opening:
-- **Dedupe**: search existing open *and* closed issues (`gh issue list --search …
+- **Dedupe**: search existing open *and* closed issues (`.claude/bin/gh issue list --search …
   --state all`) for one covering the same thing. If an open one exists, refine it
-  (`gh issue edit`) instead of duplicating, and report that. If a closed one is being
-  reopened, prefer `gh issue reopen`.
-- Open it with `gh issue create --title "<title>" --body "<body>" --label "area:…"
+  (`.claude/bin/gh issue edit`) instead of duplicating, and report that. If a closed one is being
+  reopened, prefer `.claude/bin/gh issue reopen`.
+- Open it with `.claude/bin/gh issue create --title "<title>" --body "<body>" --label "area:…"
   --label "priority:…"` (add type labels as fitting). Pass the body via `--body-file -`
   (heredoc) when it is long or contains backticks, to avoid shell-quoting hazards.
 - Report the new issue number and URL.
@@ -95,7 +120,7 @@ A new piece of deferred work surfaced. Before opening:
 ### 2. Remove a follow-up (no longer relevant) → close as not-planned
 
 The item is obsolete, was decided against, or duplicates another. Close it with a reason:
-`gh issue close <number> --reason "not planned" --comment "<why obsolete>"`. For a true
+`.claude/bin/gh issue close <number> --reason "not planned" --comment "<why obsolete>"`. For a true
 duplicate, reference the survivor (`--comment "Duplicate of #<n>"`). State which issue you
 closed and why. No commit for a plain removal.
 
@@ -104,10 +129,10 @@ closed and why. No commit for a plain removal.
 The deferred work was actually done by the caller. Then:
 1. Prepare and create the commit that captures the completed work (see **Committing**).
 2. Close the issue, referencing the commit:
-   `gh issue close <number> --reason completed --comment "Done in <short-sha>: <subject>"`.
+   `.claude/bin/gh issue close <number> --reason completed --comment "Done in <short-sha>: <subject>"`.
    (You may instead let a `Closes #<number>` trailer in the commit body auto-close it once
    merged — but since this repo commits locally without an immediate PR/merge, prefer an
-   explicit `gh issue close` so the issue closes now. Do not rely on the trailer alone.)
+   explicit `.claude/bin/gh issue close` so the issue closes now. Do not rely on the trailer alone.)
 
 ## Committing
 
@@ -142,7 +167,7 @@ report — do not retry the identical command.
 ## gh hygiene
 
 - Confirm auth and target repo once per session if uncertain: `gh auth status`,
-  `gh repo view --json nameWithOwner`.
+  `.claude/bin/gh repo view --json nameWithOwner`.
 - For multi-line / backtick-heavy bodies, always use `--body-file -` with a heredoc rather
   than `--body "..."` to avoid the shell mangling backticks and `$`.
 - If a `gh` command fails (rate limit, missing label, auth), report the exact error and what
