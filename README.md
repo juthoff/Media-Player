@@ -1,1 +1,161 @@
 # Media-Player
+
+A self-hosted media server for a personal video library, built to be watched on iPhones and iPads over the home network.
+
+> **Status: planning.** No application code exists yet. The architecture is settled and the work is broken down into [milestones and issues](../../milestones). Implementation begins when an issue is picked up.
+
+## What this is
+
+The library lives on a **Synology DS223j** as MP4/M4V files. This project adds the two things the NAS itself cannot provide: a server that indexes and streams that library, and a browser-based player to watch it on.
+
+Two components, one repository:
+
+- **`server/`** — a Go service that scans the library, keeps an index, and serves video over HTTP
+- **`web/`** — a React PWA that browses the library and plays it back
+
+## How it works
+
+```
+  DS223j                Raspberry Pi 4 (HAOS add-on)              iPhone / iPad
+ ┌────────┐            ┌────────────────────────────┐            ┌──────────────┐
+ │ .mp4   │  SMB (ro)  │  scanner ──► SQLite index  │    HTTP    │  React PWA   │
+ │ .m4v   │───────────►│                            │───────────►│  <video>     │
+ │ files  │            │  HTTP range-serve original │            │  direct play │
+ └────────┘            └────────────────────────────┘            └──────────────┘
+     ▲                                                                    │
+     └──────────────── bytes are never re-encoded ────────────────────────┘
+```
+
+The library is already encoded for Apple devices — H.264/HEVC video with AAC audio in MP4 — so files play natively in Safari and AVPlayer. **The server never transcodes.** It reads bytes off the NAS and serves them with HTTP range requests; seeking works because the browser asks for the byte ranges it needs.
+
+That keeps the server's job small: walk the files, probe each one *once* with `ffprobe`, store the metadata, and serve. Steady-state CPU is close to idle. The real throughput limit is the Pi's single gigabit NIC — every byte crosses it twice, inbound from the NAS and outbound to the client, which works out to roughly 30 concurrent 1080p streams. Far beyond what a household needs.
+
+## Why it's built this way
+
+| Decision | Rationale |
+|---|---|
+| **Server does not run on the NAS** | The DS223j is a j-series (Realtek RTD1619B, 1 GB RAM). Synology does not offer Container Manager for it, so Docker on the NAS is not possible. The NAS stays a plain file store. |
+| **Runs on a Raspberry Pi 4 as a Home Assistant add-on** | The Pi already runs HAOS. HAOS does not permit arbitrary containers — third-party containers mark the system unsupported — so a custom add-on is the sanctioned mechanism. |
+| **Go, not TypeScript** | Cross-compiles to a static `arm64` binary with pure-Go SQLite and no cgo. Removes the multi-arch build complexity that would otherwise dominate deployment. |
+| **React PWA, not a native iOS app** | No Xcode, no Apple Developer account, no weekly re-signing of sideloaded builds. Works on iPad, Mac and Android for free. Reversible — the API is client-agnostic. |
+| **Direct play only, `.mp4` / `.m4v`** | The library is already iDevice-targeted. No transcoding path means no codec matrix, no audio fallbacks, and no CPU ceiling. |
+| **LAN-only, plain HTTP** | Service Workers would need HTTPS, but offline caching is pointless for a server you can only reach from home. Avoids running a local CA. |
+| **OpenAPI is the shared contract** | The one artifact that can genuinely be shared across Go, TypeScript and Swift. |
+
+The trade-off accepted with the PWA: iOS pauses web media when the screen locks, so background playback is not possible. That matters for music, not for watching a film. Offline downloads are likewise out of reach. Neither is in scope.
+
+## Repo structure
+
+```
+Media-Player/
+├── contracts/
+│   └── openapi.yaml           # single source of truth for the API
+├── server/                    # Go module — scanner, index, streaming
+│   ├── cmd/mediaserver/       # entrypoint
+│   ├── internal/
+│   │   ├── api/               # generated types + handlers
+│   │   ├── config/            # library roots, paths, secrets
+│   │   ├── library/           # domain: movies, series, seasons, episodes
+│   │   ├── media/             # ffprobe / ffmpeg wrappers
+│   │   ├── naming/            # path and episode-number parsing
+│   │   ├── scanner/           # incremental walk and reconcile
+│   │   ├── storage/           # SQLite, migrations, repositories
+│   │   ├── streaming/         # range serving, signed URLs
+│   │   └── webui/             # go:embed of the built web assets
+│   └── migrations/
+├── packages/
+│   └── api-client/            # generated TypeScript client (npm workspace)
+├── web/                       # React + Vite PWA
+├── ios/                       # placeholder for a future SwiftUI client
+├── deploy/
+│   ├── docker-compose.yml     # local development
+│   └── addon/                 # Home Assistant add-on: config.yaml + Dockerfile
+├── docs/
+│   ├── architecture.md
+│   └── decisions/             # ADRs
+└── tools/                     # codegen scripts
+```
+
+## How the parts share code
+
+They don't — Go, TypeScript and Swift cannot share source. What they share is the **contract**.
+
+`contracts/openapi.yaml` is authoritative. From it:
+
+| Target | Generator | Output |
+|---|---|---|
+| Go server | `oapi-codegen` | request/response types + handler interfaces |
+| TypeScript client | `openapi-typescript` | `packages/api-client` |
+| Swift client *(future)* | `swift-openapi-generator` | `ios/` |
+
+One `make generate` regenerates all of them. Changing an endpoint means editing the YAML and regenerating; the compiler then points at every call site that needs updating. This is also what makes a native iOS app a drop-in later rather than a rewrite — Apple ships an official OpenAPI generator, so the client comes for free and only the UI is new work.
+
+The built web assets are embedded into the Go binary with `go:embed`, so the add-on ships as a single artifact containing both server and UI.
+
+## Configuration
+
+The library is **not** one root with `Movies/` and `Series/` inside it. There are several independent roots in different locations, and each declares its own type:
+
+```yaml
+libraries:
+  - { name: "Movies",     type: movie,  path: /media/movies }
+  - { name: "Series (1)", type: series, path: /media/series-a }
+  - { name: "Series (2)", type: series, path: /media/series-b }
+```
+
+Because the root declares its type, the scanner never has to infer movie-versus-series from the shape of a path. Adding another location is a config line, not a code change. Each root maps to its own Home Assistant network-storage mount.
+
+## Episode numbering
+
+There is no metadata scraping, so titles and episode numbers come from the file paths. Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.
+
+This is resolved **per season folder**, not per file:
+
+1. The season number comes from the containing folder (`Season 01` / `Staffel 01`). The folder is authoritative; filenames never override it.
+2. The episode number is the **leading digit run** of the filename. The rest — separator, title — is ignored for numbering.
+3. For each season folder, compute the **min** and **max** of those numbers. Seasons are processed in order, and season 1 anchors the series.
+4. `min ≈ 1` → **season-relative**. This is normal for *any* season; a fourth season whose files start at `01` is not an anomaly.
+5. `min > max(previous season)` → **absolute**. The season-relative number is `n − max(previous season)`, and the absolute number is kept alongside it.
+6. Neither holds → the season is marked ambiguous, indexed anyway, and surfaced in the scan report rather than guessed at.
+
+Worked example — season 4 of a series whose season 3 ends at `60`:
+
+| Filename | Leading number | Verdict | Stored as |
+|---|---|---|---|
+| `01 - Title.mp4` | `1` | `min ≈ 1` → season-relative | S04E01 |
+| `61 - Title.mp4` | `61` | `61 = 60 + 1` → absolute | S04E01, absolute 61 |
+
+Both describe the *first episode of season 4*; only the encoding differs.
+
+Two constraints worth stating explicitly:
+
+- **Numbering is not assumed continuous.** Gaps within a season are expected and must not affect detection — which is why the rules key on the per-season *minimum* rather than on run length or completeness.
+- **There is no combined `SxxEyy`-in-digits form.** A leading `103` means absolute episode 103, never S01E03. The parser must not attempt that split.
+
+The detected mode is stored per season, shown in the scan report, and overridable in config at both series and season level. Auto-detection will occasionally be wrong, and fixing it must never require a code change.
+
+Files that cannot be classified at all are recorded with a reason and reported. Nothing is silently dropped.
+
+## Development
+
+### Prerequisites
+
+```sh
+brew install go ffmpeg
+```
+
+Xcode is only needed if the optional iOS client is built.
+
+### Roadmap
+
+Work is tracked as [GitHub milestones](../../milestones):
+
+| Milestone | Scope |
+|---|---|
+| **M1 - Foundation** | Repo scaffold, OpenAPI contract, codegen, Go server + SQLite |
+| **M2 - Library indexing** | ffprobe inspection, path/episode parsing, incremental scanner, thumbnails |
+| **M3 - Serving** | REST handlers, range streaming with signed URLs, device-token auth |
+| **M4 - Hardening & deploy** | Tests, multi-arch Docker image, HA add-on packaging |
+| **M5 - Web PWA** | React client: browse, detail, player, resume |
+| **M6 - Pi deployment** | HAOS network storage, add-on install, end-to-end on hardware |
+| **M7 - iOS app** *(optional)* | SwiftUI client via the generated Swift client |
