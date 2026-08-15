@@ -14,8 +14,12 @@
 # ADRs), plus Makefile and Dockerfile.
 #
 # Deliberately NOT auto-allowed, so an accidental edit still prompts:
-#   - generated trees (server/internal/api/gen/**, packages/api-client/**),
-#     which are rewritten by `make generate` and must never be hand-edited
+#   - generated trees (server/internal/api/gen/**,
+#     packages/api-client/src/generated/**), which are rewritten by
+#     `make generate` and must never be hand-edited. Note the api-client pattern
+#     covers only the generated subdirectory: that package's package.json,
+#     tsconfig.json, src/index.ts and README.md are hand-maintained and cannot be
+#     generated from the contract.
 #   - go.sum and package-lock.json, which are tool-maintained
 #
 set -euo pipefail
@@ -42,9 +46,14 @@ case "$base" in
 esac
 
 # Generated trees are never hand-edited — don't smooth the path to doing so.
+#
+# The same two paths are spelled out in .gitattributes (linguist-generated),
+# .gitignore's "deliberately NOT ignored" block and docs/architecture.md. Keep
+# them in step, the way .gitignore's secrets block says of its own three lists: a
+# tree only one of them knows about is a tree that gets hand-edited.
 case "$file" in
   */server/internal/api/gen/*|server/internal/api/gen/*) exit 0 ;;
-  */packages/api-client/*|packages/api-client/*) exit 0 ;;
+  */packages/api-client/src/generated/*|packages/api-client/src/generated/*) exit 0 ;;
 esac
 
 # Must already be tracked by git. Run inside the project so relative/absolute

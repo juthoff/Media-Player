@@ -1,0 +1,56 @@
+// Type-check settings for @media-player/api-client. See README.md for what the
+// package is and how src/generated/ is produced.
+//
+// This is JSONC — tsc accepts comments here. package.json is strict JSON and
+// must not get them.
+//
+// Nothing here describes a build, because the package has none. `exports` points
+// consumers at ./src/index.ts, so a consumer imports TypeScript source and its
+// own bundler — Vite, once web/ is more than a stub — transpiles it.
+// `npm run typecheck` runs bare `tsc` purely as a gate; there is no output for
+// anything to consume.
+{
+  "compilerOptions": {
+    // No DOM. The package ships types only, so a hand-written helper that
+    // reached for fetch, Blob or window would fail here rather than in whichever
+    // consumer happened to lack that global.
+    "target": "ES2022",
+    "lib": ["ES2022"],
+
+    // Mirrors how the package is resolved in practice — as source, by a bundler
+    // — so a specifier that type-checks here resolves in the consumer too.
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+
+    // Only src/index.ts is hand-written today, and it is a single re-export, so
+    // strict and noUncheckedIndexedAccess constrain nothing yet. They are set so
+    // the first hand-written helper added here is held to the bar the consumers
+    // are, rather than being retrofitted once something depends on it.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+
+    // The consumer's bundler transpiles file by file with no type information, so
+    // a re-export it cannot tell is type-only would survive into emitted JS and
+    // try to import generated/schema.js — a module with no runtime existence.
+    // These two catch the *named* form of that mistake (`export { components }`
+    // is TS1205) but not the wildcard: bare `export * from "./generated/schema.js"`
+    // type-checks clean here and emits a live re-export. So the `type` in
+    // src/index.ts's `export type *` is held in place by discipline, not by the
+    // compiler. Anything enforcing it would have to come from a lint rule.
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+
+    // Emitting would produce a second, stale copy of what consumers already
+    // import from src/. The typecheck script exists for the diagnostics only.
+    "noEmit": true,
+
+    // Declarations shipped by dependencies are their authors' problem; checking
+    // them again here only slows the gate down.
+    "skipLibCheck": true
+  },
+
+  // src/generated/ is included deliberately: the point of the gate is to catch a
+  // regenerated schema.ts that no longer type-checks, before the web workspace
+  // discovers it.
+  "include": ["src"]
+}

@@ -64,4 +64,6 @@ logs/
 #   package-lock.json               — `npm ci` needs it
 #   server/go.sum                   — reproducible Go builds
 #   server/internal/api/gen/**      — generated, but committed and reviewed
-#   packages/api-client/**          — same
+#   packages/api-client/src/generated/**  — same. The rest of that package
+#                                     (package.json, tsconfig.json, src/index.ts,
+#                                     README.md) is hand-written, not generated.

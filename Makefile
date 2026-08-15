@@ -50,7 +50,8 @@ BINARY     := $(BIN_DIR)/mediaserver
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate build build-server build-web build-linux-arm64 \
-        test test-server test-web check-binaries fmt fmt-check vet tidy run clean
+        test test-server test-web typecheck-web check-binaries fmt fmt-check \
+        vet tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
 # Adding a target without such a comment hides it from this list.
@@ -59,15 +60,19 @@ help:
 	@echo "Media-Player — available targets:"
 	@grep -E '^## [a-z0-9-]+:' $(MAKEFILE_LIST) | sed -e 's/^## /  /' | sort
 
-# Rewrites all three generated clients from contracts/openapi.yaml: the Go
+# Rewrites both generated trees from contracts/openapi.yaml: the Go
 # request/response types and handler interfaces under server/internal/api/gen,
-# the TypeScript client in packages/api-client, and the Swift client in ios.
-# That output is committed, so run this and commit the result together with the
-# contract change that produced it. Never hand-edit a generated tree.
+# and the TypeScript types in packages/api-client/src/generated. That output is
+# committed, so run this and commit the result together with the contract change
+# that produced it. Never hand-edit a generated tree.
 #
-# It succeeds as a no-op while there is no contract, and fails deliberately once
-# one exists but the generators are still unwired (issue #3).
-## generate: regenerate the Go, TypeScript and Swift clients from the contract
+# There is no Swift tree. swift-openapi-generator is a SwiftPM build plugin and
+# generates at compile time into .build/, committing nothing — see ios/README.md.
+#
+# Needs `npm ci` to have been run: the TypeScript generator is a devDependency
+# rather than something the script installs behind your back. It says so if it
+# is missing.
+## generate: regenerate the Go and TypeScript clients from the contract
 generate:
 	@bash tools/generate.sh
 
@@ -117,15 +122,16 @@ build-linux-arm64: build-web
 # Everything a change has to pass before it is committed. fmt-check and vet are
 # part of the gate rather than optional extras: a constraint nobody runs is not
 # a constraint.
-## test: check formatting, vet, run the Go and web suites, reject tracked binaries
-test: fmt-check vet test-server test-web check-binaries
+## test: check formatting, vet, type-check and run the Go and web suites, reject tracked binaries
+test: fmt-check vet test-server typecheck-web test-web check-binaries
 
 # Covers the whole module, including the repo-level checks that live at the
 # module root because this is the only Go module in the tree.
 #
 # -count=1 disables the test cache, and it is load-bearing rather than
-# defensive. Two of those repo-level checks read files outside the module —
-# contracts/openapi.yaml and tools/generate.sh.
+# defensive. Those repo-level checks read files outside the module —
+# contracts/openapi.yaml, tools/generate.sh, and the generated TypeScript in
+# packages/api-client/src/generated.
 #
 # The cache does track files a test opens at runtime, so the flag looks
 # redundant until you know the exception: `go test` deliberately drops any
@@ -143,6 +149,28 @@ test: fmt-check vet test-server test-web check-binaries
 ## test-server: run the Go test suite
 test-server:
 	$(GO) test -C $(SERVER_DIR) -count=1 ./...
+
+# The gate for the generated TypeScript. `make generate` can rewrite
+# packages/api-client/src/generated/schema.ts into something that does not
+# compile, and nothing else would notice: test-web only fans out to `test`
+# scripts, and that package deliberately defines none so a contributor without
+# npm still gets a green `make test`.
+#
+# Guarded on node_modules rather than on npm alone, which is the difference from
+# test-web below: the script exists in package.json, so --if-present would run it
+# and fail on a missing tsc rather than skip. Same check tools/generate.sh makes,
+# for the same reason — npm workspaces hoist the devDependency to the root bin.
+#
+# Skipping when the toolchain is absent keeps `make test` honest for a Go-only
+# contributor. It also means the gate silently does nothing on a machine that has
+# never run `npm ci`, which is why it says which of the two it did.
+## typecheck-web: type-check the npm workspaces, including the generated client
+typecheck-web:
+	@if [ -x node_modules/.bin/tsc ]; then \
+	  $(NPM) run typecheck --workspaces --if-present; \
+	else \
+	  echo "node_modules not installed — skipping web type-check (run 'npm ci')"; \
+	fi
 
 # Runs every workspace that defines a test script; see build-web for why the
 # guard and the command share a line, and why web/package.json has to exist.

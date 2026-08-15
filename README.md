@@ -2,7 +2,7 @@
 
 A self-hosted media server for a personal video library, built to be watched on iPhones and iPads over the home network.
 
-> **Status: scaffolded.** The repository layout, build tooling and [architecture decisions](docs/decisions/README.md) are in place; the server and client themselves are not written yet. Work is broken down into [milestones and issues](../../milestones). Run `make` for the available targets.
+> **Status: scaffolded.** The repository layout, build tooling, [architecture decisions](docs/decisions/README.md) and the API contract with its generated clients are in place; the server and client themselves are not written yet. Work is broken down into [milestones and issues](../../milestones). Run `make` for the available targets.
 
 ## What this is
 
@@ -53,7 +53,8 @@ Media-Player/
 ├── server/                    # Go module — scanner, index, streaming
 │   ├── cmd/mediaserver/       # entrypoint
 │   ├── internal/
-│   │   ├── api/               # generated types + handlers
+│   │   ├── api/
+│   │   │   └── gen/           # generated types + handler interfaces
 │   │   ├── config/            # library roots, paths, secrets
 │   │   ├── library/           # domain: movies, series, seasons, episodes
 │   │   ├── media/             # ffprobe / ffmpeg wrappers
@@ -64,9 +65,10 @@ Media-Player/
 │   │   └── webui/             # go:embed of the built web assets
 │   └── migrations/
 ├── packages/
-│   └── api-client/            # generated TypeScript client (npm workspace)
+│   └── api-client/            # TypeScript client (npm workspace)
+│       └── src/generated/     # generated from the contract; the rest is hand-written
 ├── web/                       # React + Vite PWA
-├── ios/                       # placeholder for a future SwiftUI client
+├── ios/                       # notes for a future SwiftUI client; nothing built
 ├── deploy/
 │   ├── docker-compose.yml     # local development
 │   └── addon/                 # Home Assistant add-on: config.yaml + Dockerfile
@@ -84,11 +86,11 @@ They don't — Go, TypeScript and Swift cannot share source. What they share is 
 
 | Target | Generator | Output |
 |---|---|---|
-| Go server | `oapi-codegen` | request/response types + handler interfaces |
-| TypeScript client | `openapi-typescript` | `packages/api-client` |
-| Swift client *(future)* | `swift-openapi-generator` | `ios/` |
+| Go server | `oapi-codegen` | `server/internal/api/gen/` — request/response types + handler interfaces |
+| TypeScript client | `openapi-typescript` | `packages/api-client/src/generated/` |
+| Swift client *(future)* | `swift-openapi-generator` | none — a SwiftPM build plugin, generated at compile time |
 
-One `make generate` regenerates all of them. Changing an endpoint means editing the YAML and regenerating; the compiler then points at every call site that needs updating. This is also what makes a native iOS app a drop-in later rather than a rewrite — Apple ships an official OpenAPI generator, so the client comes for free and only the UI is new work.
+One `make generate` regenerates both committed trees. Changing an endpoint means editing the YAML and regenerating; the compiler then points at every call site that needs updating. This is also what makes a native iOS app a drop-in later rather than a rewrite — Apple ships an official OpenAPI generator, so the client comes for free and only the UI is new work. That one is a build plugin rather than a command-line tool, so it writes nothing into the repository; [`ios/README.md`](ios/README.md) covers what it would take.
 
 The built web assets are embedded into the Go binary with `go:embed`, so the add-on ships as a single artifact containing both server and UI.
 
@@ -151,11 +153,17 @@ Xcode is only needed if the optional iOS client is built.
 ```sh
 npm ci                  # install the web workspaces
 make                    # list every target
+make generate           # rewrite the generated clients from contracts/openapi.yaml
 make build              # web bundle, then the server binary into bin/
 make test               # Go and web suites, plus the tracked-binary check
 make run                # start the server from source
 make build-linux-arm64  # cross-compile the add-on binary for the Pi
 ```
+
+`npm ci` is a prerequisite of `make generate`, not just of the web build: the TypeScript generator is
+a workspace devDependency rather than something the script installs for you. Both generators fetch
+their pinned version on a cold machine, so the first run needs a network — as any Go build or `npm
+ci` here does.
 
 ### Roadmap
 

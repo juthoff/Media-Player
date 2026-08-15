@@ -36,25 +36,34 @@ the contract and this documentation are still empty.
 | `ios/` | Placeholder for a future SwiftUI client — see [0004](decisions/0004-react-pwa-instead-of-native-ios.md). |
 | `deploy/addon/` | Home Assistant add-on: `config.yaml` and Dockerfile. |
 | `deploy/docker-compose.yml` | Local development only — not how the add-on runs. |
-| `tools/` | Codegen entrypoint (`generate.sh`). |
+| `tools/` | Codegen entrypoint (`generate.sh`) and its `oapi-codegen.yaml` config. |
 | `docs/decisions/` | Architecture decision records. |
 
 ## Generated code
 
 `contracts/openapi.yaml` is the source of truth. `make generate` runs
-`tools/generate.sh`, which rewrites three trees:
+`tools/generate.sh`, which rewrites two trees:
 
 ```
                               ┌─► oapi-codegen             ─► server/internal/api/gen/
-contracts/openapi.yaml ───────┼─► openapi-typescript       ─► packages/api-client/
-                              └─► swift-openapi-generator  ─► ios/            (future)
+contracts/openapi.yaml ───────┤
+                              └─► openapi-typescript       ─► packages/api-client/src/generated/
+
+                                  swift-openapi-generator  ─► .build/, at compile time  (future)
 ```
 
-The contract exists; the generators do not yet. Until they are wired up
-(issue #3), `make generate` fails deliberately rather than reporting success it
-has not earned — a silent no-op would let a contract change ship without the
-client updates that belong with it. That failure is the expected state today,
-not a broken build.
+The Swift path is drawn apart because it works differently, not because it is
+unfinished. `swift-openapi-generator` is a SwiftPM *build plugin*: it generates
+during `swift build` and writes into `.build/`, so it commits nothing and there
+is no `ios/` tree for `make generate` to rewrite. The contract still fans out to
+three languages; only two of those fan-outs produce tracked files. See
+[`ios/README.md`](../ios/README.md).
+
+Each generator's version is pinned where its own toolchain can verify it — a
+`tool` directive in `server/go.mod` for oapi-codegen, a `devDependencies` entry
+in `packages/api-client/package.json` for openapi-typescript — so neither can
+drift without a reviewable diff. `make generate` needs `npm ci` to have been run
+first, and says so rather than failing obscurely.
 
 What the contract itself is guarded by is `server/contract_test.go`, which
 `make test` runs: it checks that every endpoint is present with a unique
@@ -68,13 +77,20 @@ prevents breaking either one:
 
 - **Generated trees are never hand-edited.**
   `.claude/hooks/allow-tracked-source-edits.sh` declines to auto-approve writes
-  to `server/internal/api/gen/**` or `packages/api-client/**`, which makes an
-  accidental edit prompt rather than pass silently. It does not deny the write.
+  to `server/internal/api/gen/**` or `packages/api-client/src/generated/**`,
+  which makes an accidental edit prompt rather than pass silently. It does not
+  deny the write. Note the second pattern names a subdirectory: the rest of
+  `packages/api-client/` — its `package.json`, `tsconfig.json`, `src/index.ts`
+  and `README.md` — is hand-maintained, because none of it is derivable from the
+  contract.
 - **Generated output is committed**, alongside the contract change that produced
   it. A clone therefore builds without running any generator, and a diff shows
-  what a contract change did to each client. Enforcing that the committed output
-  matches the contract needs a CI step that regenerates and diffs; there is not
-  one yet.
+  what a contract change did to each client. `server/generated_output_test.go`
+  catches the cheap half of the drift problem offline: every `operationId` in the
+  contract has to appear in both generated trees, and the version stamped in the
+  Go output has to match the one `server/go.mod` pins. Proving the output is
+  byte-for-byte what the contract produces still needs a CI step that regenerates
+  and diffs; there is not one yet.
 
 An API change starts in the YAML. After regenerating, the Go and TypeScript
 compilers point at every call site that needs updating. The reasoning behind
