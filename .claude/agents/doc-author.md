@@ -230,6 +230,13 @@ documentation surface:
 - **ADRs (`docs/decisions/`)** — you may be asked to write these. One decision per file: context,
   the decision, the alternatives rejected and why, and the consequences accepted. The seven
   decisions recorded in `README.md` are the source material.
+- **Directory `README.md`s** — every directory in this repo carries one, covering that directory's
+  **purpose, mechanics and design**, and it is written in the *same commit* that creates the
+  directory. When a plan of yours touches a newly created directory, the missing README is a
+  finding: list it alongside the undocumented declarations. `docs/README.md` holds the required
+  sections, the house style, and the three exceptions — individual Go packages under
+  `server/internal/` (which use a `doc.go` package comment instead), generated trees, and build
+  output.
 
 ## Documentation quality bar
 

@@ -11,6 +11,52 @@ Work a single **open, actionable** GitHub issue **scoped to the Go server** end 
 > query returns no issues, stop and report it rather than concluding there is no work to do.
 > `gh auth …` is the one exception and stays unpinned.
 
+## 0. Plan first — and get the plan approved
+
+**Call the `EnterPlanMode` tool as your very first action** — before any `.claude/bin/gh`, `git`, or file command. Everything up to and including the design is read-only and happens inside plan mode. While plan mode is active, do not assign, label, comment, branch, edit a file, or run any other writing command.
+
+Inside plan mode, in this order:
+1. **Pick the issue** (step 1) — listing and viewing issues is read-only.
+2. **Read it fully:** `.claude/bin/gh issue view <number> --comments`.
+3. **Investigate with the `Explore` agent** — locate the files and code paths the issue touches; fan out the search and keep the conclusion, not the file dumps. Server work lives in `server/`: the entry point in `cmd/mediaserver`, and the packages under `internal/` — `api` (HTTP handlers, with generated types in `internal/api/gen/`), `config`, `library`, `media` (ffprobe/ffmpeg), `naming` (the episode-number parser), `scanner`, `storage` (SQLite repositories), `streaming` (range serving and signed URLs), `webui` (the embedded web assets) — plus `server/migrations/`.
+4. **Design with the `Plan` agent** — a step-by-step approach, the critical files, and the trade-offs.
+5. **Write the plan into the plan file** using exactly the sections below.
+
+Then call `ExitPlanMode` to present it.
+
+**The plan must be actively confirmed.** Never proceed on silence, on an ambiguous reply, or on your own judgement that the change is obviously fine. If `ExitPlanMode` returns anything other than an approval, treat it as a rejection: revise the plan file and call `ExitPlanMode` again. Only after an explicit approval do the writing steps below run — assign the issue, create the branch, implement, test, document, commit. The approval covers the branch name too, so **do not ask about the branch a second time**.
+
+If the investigation shows the issue needs a contract change and is therefore **not server-only**, say so in the plan rather than proceeding — that is a `/next-issue` run, since the TypeScript client regenerates too.
+
+If `EnterPlanMode` is not available in this session, do not skip the gate: post the same plan as a message and wait for an explicit go-ahead before writing anything.
+
+### Plan file structure
+
+Use these sections, in this order:
+
+```markdown
+## Context
+Why this issue is being worked — the problem it solves and the intended outcome.
+
+## Chosen issue
+#<n> <title> — its priority label, why it won the selection, whether this is resuming already-assigned work or picking up new work, and the `area:*` check that qualified it as server-only.
+
+## Branch
+`<type>/issue-<n>-<short-slug>`, and why that type.
+
+## Approach
+Numbered implementation steps.
+
+## Critical files
+Each file to create or modify and what changes in it. Name the existing functions, helpers and patterns to reuse rather than proposing new ones.
+
+## Risks & decisions
+Trade-offs, anything touching a recorded decision in `README.md`, and anything that would widen the issue beyond its stated scope.
+
+## Verification
+The exact commands that prove the change works end to end — `go test ./server/...` (with `-race` when the change touches concurrency), `go vet ./server/...`, and the deployment-target build `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./server/...`.
+```
+
 ## 1. Pick the issue
 - **Scope: server-only issues.** An issue is a candidate only if it carries the `area:server` label **and carries neither `area:frontend` nor `area:contract`** — cross-cutting issues belong to a full `/next-issue` run, not this one. `area:contract` disqualifies because an OpenAPI change regenerates the TypeScript client too, so it is never server-only. Other labels (`area:infra`, `documentation`, `priority:*`) do **not** disqualify it.
 - **A `blocked` label means the issue is parked pending a human decision — skip it in both phases below.**
@@ -41,24 +87,21 @@ Work a single **open, actionable** GitHub issue **scoped to the Go server** end 
 - Announce which issue you chose, why (its priority), and **whether you are resuming assigned work or picking up new work**, before proceeding.
 
 ## 2. Assign it to me (only when picking up new, unassigned work)
-Skip this step if you selected an issue in phase 1 that is already assigned to you.
+Skip this step if you selected an issue in phase 1 that is already assigned to you. Assigning is a **write**, so it cannot run while plan mode is active — do it only after the plan is approved, as the first step of the implementation.
 ```bash
 .claude/bin/gh issue edit <number> --add-assignee @me
 ```
 
 ## 3. Solve it
-- Read the issue body fully: `.claude/bin/gh issue view <number> --comments`.
-- **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
-  - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
-  - Ask the user to confirm (or amend) the proposed branch name before creating it. Do not create the branch without their go-ahead.
-  - Once approved, branch off the up-to-date `main` so the work is generated against current code:
+- You have already read the issue, investigated it with `Explore` and designed the approach with `Plan` in step 0 — work from the approved plan rather than repeating that investigation.
+- **Create the working branch off `main`.** The name was approved as part of the plan, so create it without asking again — and never before the plan is approved. Always branch from the latest `main`, never from the currently checked-out branch:
+  - The name has the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
+  - Branch off the up-to-date `main` so the work is generated against current code:
     ```bash
     git fetch origin main
     git checkout -b <type>/issue-<number>-<slug> origin/main
     ```
-  - If they decline or want to continue on the current branch instead, respect that and note it in the final report.
-- **Investigate with the `Explore` agent** to locate the files and code paths the issue touches — fan out the search and keep the conclusion, not the file dumps. Server work lives in `server/`: the entry point in `cmd/mediaserver`, and the packages under `internal/` — `api` (HTTP handlers, with generated types in `internal/api/gen/`), `config`, `library`, `media` (ffprobe/ffmpeg), `naming` (the episode-number parser), `scanner`, `storage` (SQLite repositories), `streaming` (range serving and signed URLs), `webui` (the embedded web assets) — plus `server/migrations/`.
-- **Design the approach with the `Plan` agent** before writing code: have it produce a step-by-step implementation plan and flag the critical files and trade-offs.
+  - If the approval amended the branch name, or asked you to continue on the current branch instead, respect that and note it in the final report.
 - Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture, the configuration model, the episode-numbering spec and the seven recorded decisions — read it; there is no `CLAUDE.md`.
   - **`gofmt`-clean and `go vet ./server/...` clean** before you call the change done.
   - **No cgo.** The add-on binary must cross-compile with `GOOS=linux GOARCH=arm64`, which is why SQLite goes through `modernc.org/sqlite`. A cgo-requiring dependency is a deployment break, not a style choice.

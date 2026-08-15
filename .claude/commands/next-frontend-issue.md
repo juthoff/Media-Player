@@ -11,6 +11,52 @@ Work a single **open, actionable** GitHub issue **scoped to the web client** end
 > query returns no issues, stop and report it rather than concluding there is no work to do.
 > `gh auth …` is the one exception and stays unpinned.
 
+## 0. Plan first — and get the plan approved
+
+**Call the `EnterPlanMode` tool as your very first action** — before any `.claude/bin/gh`, `git`, or file command. Everything up to and including the design is read-only and happens inside plan mode. While plan mode is active, do not assign, label, comment, branch, edit a file, or run any other writing command.
+
+Inside plan mode, in this order:
+1. **Pick the issue** (step 1) — listing and viewing issues is read-only.
+2. **Read it fully:** `.claude/bin/gh issue view <number> --comments`.
+3. **Investigate with the `Explore` agent** — locate the files and code paths the issue touches; fan out the search and keep the conclusion, not the file dumps. Frontend work lives mainly in `web/src` (React 18 + Vite PWA, played through a `<video>` element in Safari), with the server's types coming from the generated client in `packages/api-client/`. The optional SwiftUI client in `ios/` is an M7 placeholder.
+4. **Design with the `Plan` agent** — a step-by-step approach, the critical files, and the trade-offs.
+5. **Write the plan into the plan file** using exactly the sections below.
+
+Then call `ExitPlanMode` to present it.
+
+**The plan must be actively confirmed.** Never proceed on silence, on an ambiguous reply, or on your own judgement that the change is obviously fine. If `ExitPlanMode` returns anything other than an approval, treat it as a rejection: revise the plan file and call `ExitPlanMode` again. Only after an explicit approval do the writing steps below run — assign the issue, create the branch, implement, test, document, commit. The approval covers the branch name too, so **do not ask about the branch a second time**.
+
+If the investigation shows the issue needs an API change and is therefore **not frontend-only**, say so in the plan rather than proceeding — that change starts in `contracts/openapi.yaml`, so it is a `/next-issue` run.
+
+If `EnterPlanMode` is not available in this session, do not skip the gate: post the same plan as a message and wait for an explicit go-ahead before writing anything.
+
+### Plan file structure
+
+Use these sections, in this order:
+
+```markdown
+## Context
+Why this issue is being worked — the problem it solves and the intended outcome.
+
+## Chosen issue
+#<n> <title> — its priority label, why it won the selection, whether this is resuming already-assigned work or picking up new work, and the `area:*` check that qualified it as frontend-only.
+
+## Branch
+`<type>/issue-<n>-<short-slug>`, and why that type.
+
+## Approach
+Numbered implementation steps.
+
+## Critical files
+Each file to create or modify and what changes in it. Name the existing components, hooks, helpers and patterns to reuse rather than proposing new ones.
+
+## Risks & decisions
+Trade-offs, anything touching a recorded decision in `README.md`, and anything that would widen the issue beyond its stated scope.
+
+## Verification
+The exact commands that prove the change works end to end — `npm -w web run test` and `npm -w web run build`, plus a `npm -w web run dev` visual check when the change is visual.
+```
+
 ## 1. Pick the issue
 - **Scope: frontend-only issues.** An issue is a candidate only if it carries the `area:frontend` label **and carries neither `area:server` nor `area:contract`** — cross-cutting issues belong to a full `/next-issue` run, not this one. Other labels (`area:infra`, `documentation`, `priority:*`) do **not** disqualify it.
 - **A `blocked` label means the issue is parked pending a human decision — skip it in both phases below.**
@@ -41,24 +87,21 @@ Work a single **open, actionable** GitHub issue **scoped to the web client** end
 - Announce which issue you chose, why (its priority), and **whether you are resuming assigned work or picking up new work**, before proceeding.
 
 ## 2. Assign it to me (only when picking up new, unassigned work)
-Skip this step if you selected an issue in phase 1 that is already assigned to you.
+Skip this step if you selected an issue in phase 1 that is already assigned to you. Assigning is a **write**, so it cannot run while plan mode is active — do it only after the plan is approved, as the first step of the implementation.
 ```bash
 .claude/bin/gh issue edit <number> --add-assignee @me
 ```
 
 ## 3. Solve it
-- Read the issue body fully: `.claude/bin/gh issue view <number> --comments`.
-- **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
-  - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `feat/issue-42-continue-watching-row`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
-  - Ask the user to confirm (or amend) the proposed branch name before creating it. Do not create the branch without their go-ahead.
-  - Once approved, branch off the up-to-date `main` so the work is generated against current code:
+- You have already read the issue, investigated it with `Explore` and designed the approach with `Plan` in step 0 — work from the approved plan rather than repeating that investigation.
+- **Create the working branch off `main`.** The name was approved as part of the plan, so create it without asking again — and never before the plan is approved. Always branch from the latest `main`, never from the currently checked-out branch:
+  - The name has the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `feat/issue-42-continue-watching-row`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
+  - Branch off the up-to-date `main` so the work is generated against current code:
     ```bash
     git fetch origin main
     git checkout -b <type>/issue-<number>-<slug> origin/main
     ```
-  - If they decline or want to continue on the current branch instead, respect that and note it in the final report.
-- **Investigate with the `Explore` agent** to locate the files and code paths the issue touches — fan out the search and keep the conclusion, not the file dumps. Frontend work lives mainly in `web/src` (React 18 + Vite PWA, played through a `<video>` element in Safari), with the server's types coming from the generated client in `packages/api-client/`. The optional SwiftUI client in `ios/` is an M7 placeholder.
-- **Design the approach with the `Plan` agent** before writing code: have it produce a step-by-step implementation plan and flag the critical files and trade-offs.
+  - If the approval amended the branch name, or asked you to continue on the current branch instead, respect that and note it in the final report.
 - Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture and the seven recorded decisions — read it; there is no `CLAUDE.md`.
   - **npm workspaces** — use `npm`, never `pnpm` or `yarn`. `web/` imports the API client by its workspace package name, not by a relative path across workspaces.
   - **All server access goes through the generated client** in `packages/api-client/`. A hand-written `fetch('/api/v1/...')` bypasses the contract and the types. If the API needs to change, that starts in `contracts/openapi.yaml` followed by `make generate` — and then the issue is no longer frontend-only, so say so.

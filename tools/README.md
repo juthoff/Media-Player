@@ -1,0 +1,104 @@
+# Build tooling
+
+The scripts `make` shells out to. Logic lives here rather than in Make recipes so it can use
+`set -euo pipefail`, report a real exit status, and be tested — `server/generate_script_test.go`
+runs `generate.sh` against a temporary tree with stubbed prerequisites.
+
+## What's in here
+
+| Path | Invoked by | |
+|---|---|---|
+| `generate.sh` | `make generate` | Rewrites both generated client trees from `contracts/openapi.yaml`. |
+| `oapi-codegen.yaml` | `generate.sh` | Configuration for the Go generator. Hand-maintained, which is why it is here and not inside the tree it produces. |
+| `check-binaries.sh` | `make test`, `make check-binaries` | Fails if a compiled artifact has been committed. |
+
+## How `generate.sh` works
+
+It resolves the repository root from `${BASH_SOURCE[0]}` rather than `$PWD` and changes there
+first, so it behaves identically however it was invoked.
+
+Its exit contract, in full:
+
+| Exit | Meaning |
+|---|---|
+| `0` | There is no `contracts/openapi.yaml` yet — nothing to generate. A fresh scaffold has to stay runnable. |
+| `0` | Both generators ran and rewrote their trees. |
+| `1` | A prerequisite is missing, or a generator failed. |
+
+**All three prerequisites are checked before either generator runs.** `go`, `npm`, and
+`node_modules/.bin/openapi-typescript` are probed up front and reported together. Discovering the
+second one is missing after the first has already written would leave the Go types regenerated
+against a contract the TypeScript types no longer match; a half-updated pair is worse than an
+untouched one. The npm probe looks at the repository root because npm workspaces hoist
+`packages/api-client`'s devDependency there.
+
+Then two steps:
+
+```sh
+go tool -C server oapi-codegen -config tools/oapi-codegen.yaml -o server/internal/api/gen/gen.go contracts/openapi.yaml
+npm run generate --workspace=@media-player/api-client --silent
+```
+
+Three details in the first line are load-bearing:
+
+- **`go tool`** builds oapi-codegen from the version pinned by the `tool` directive in
+  `server/go.mod`. Nothing is installed globally and no generator binary is vendored — which
+  `check-binaries.sh` would reject anyway.
+- **`-C server` must be in first position.** `cmd/go` only honours it there; written after the tool
+  name it is passed through to oapi-codegen instead, which does not understand it.
+- **`-o` is absolute**, because `-C` makes `server/` the working directory. This is also why
+  `oapi-codegen.yaml` deliberately carries no `output:` key: a config value takes precedence over
+  `-o`, and a repo-relative path there would resolve one level too deep.
+
+The TypeScript half is delegated to the workspace's own `generate` script so the flags live next to
+the dependency that implements them, and a developer can reproduce that half from
+`packages/api-client` alone.
+
+There is no Swift step, and there will not be one — see [`../ios/README.md`](../ios/README.md).
+
+## How `oapi-codegen.yaml` works
+
+`package: gen`, which must match the last path segment of `-o`. The settings that are not defaults:
+
+| Setting | Why |
+|---|---|
+| `generate.models: true` | Types for every component schema, plus per-operation `Params` structs. |
+| `generate.std-http-server: true` | A `ServerInterface` and a `net/http` mux using Go 1.22 method patterns. |
+| `output-options.type-mapping`: `string`/`binary` → `[]byte` | The default is `openapi_types.File`, a multipart helper a non-strict server never constructs. |
+| `compatibility:` left empty | The contract wraps `$ref`s in a single-element `allOf` to attach descriptions. `old-merge-schemas` and `old-allof-sibling-merging` would turn those back into anonymous structs — `progress` would stop being a `*Progress`. |
+
+**Not `strict-server`**, and that is the significant one. A strict server's typed response envelope
+owns the `ResponseWriter`, and `streamMedia` needs the raw one to call `http.ServeContent` and to
+emit 206, 416 and 304 itself. Non-strict also generates no response types, so the binary bodies cost
+nothing.
+
+## How `check-binaries.sh` works
+
+Pipes `git ls-files -z` through `file --mime-type` and fails on
+`application/x-{mach-binary,executable,pie-executable,sharedlib,dosexec,archive}`, plus `gzip`, `zip`
+and `wasm`. The type list is a host matrix rather than a guess: macOS Mach-O, the two Linux ELF
+forms, Windows PE — and the archive and compression types, because bundling the binary is the
+obvious way around a check that only looks for binaries.
+
+It hard-fails if `file(1)` is absent. A guard that cannot run must say so rather than succeed.
+
+Two limits worth knowing: it inspects the index, not history, so it catches the commit being made
+and not one already merged; and it cannot see a base64 payload inside a text file.
+
+## Design
+
+**Generator versions are pinned where each toolchain can verify them**, never here — the `tool`
+directive in `server/go.mod` for oapi-codegen, exact `devDependencies` in
+`packages/api-client/package.json` for openapi-typescript and TypeScript. That keeps a generator
+upgrade and a configuration change in separate, separately reviewable diffs, and it means each
+toolchain enforces its own pin rather than trusting a shell script to.
+
+**`make generate` requires `npm ci` first.** The script says so by name rather than failing
+obscurely, because the TypeScript generator is a workspace devDependency and not something a build
+script should be installing behind the developer's back.
+
+## Not covered here
+
+What the generators produce, and the rules the contract has to satisfy, are in
+[`../contracts/README.md`](../contracts/README.md). The Make targets that call these scripts are
+documented in the Makefile itself — `make` with no arguments lists them.

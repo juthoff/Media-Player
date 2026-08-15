@@ -1,0 +1,47 @@
+# Working in this repository
+
+A self-hosted media server: a Go service that indexes and range-serves a video library, and a React
+PWA that plays it back. [`README.md`](README.md) is canonical for what it is and why it is shaped
+that way; [`docs/architecture.md`](docs/architecture.md) is the map of what lives where.
+
+Read the `README.md` of whichever directory you are working in before you change anything in it.
+Each one covers that directory's purpose, mechanics and design.
+
+## Documentation
+
+**Every directory carries a `README.md`** covering its purpose, its mechanics and its design.
+Creating a directory means writing its README in the same commit — not as a follow-up. The full
+convention, its required sections and its three exceptions are in
+[`docs/README.md`](docs/README.md).
+
+Code documentation is separate and stricter: every declaration is documented, exported and
+unexported alike. That standard lives in [`.claude/agents/doc-author.md`](.claude/agents/doc-author.md).
+
+## Generated code
+
+`contracts/openapi.yaml` is the only place the API is defined. Two trees are generated from it,
+committed, and **never hand-edited**:
+
+- `server/internal/api/gen/`
+- `packages/api-client/src/generated/`
+
+Change an endpoint by editing the contract, running `make generate`, and committing the contract
+and both regenerated trees together.
+
+## Build
+
+`make` with no arguments lists every target. Two toolchains, one entrypoint — no recipe ever changes
+directory, so Go runs as `go -C server` and npm from the root with `--workspaces`.
+
+`CGO_ENABLED=0` is forced for every Go invocation: the add-on ships a static `linux/arm64` binary,
+so SQLite goes through `modernc.org/sqlite` and a cgo dependency must fail here rather than at
+cross-compile time.
+
+`make generate` needs `npm ci` to have run first — the TypeScript generator is a workspace
+devDependency, not something the script installs.
+
+## Status
+
+Scaffolded. The build tooling, the contract, the two generated trees and the docs are real. Most
+of `server/internal/` and all of `web/src` are still empty; the directory READMEs describe what
+each path is *for*, which is not always what it currently contains.

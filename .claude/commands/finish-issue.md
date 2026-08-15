@@ -11,6 +11,50 @@ Work the single **oldest open** GitHub issue **already assigned to me** end to e
 > query returns no issues, stop and report it rather than concluding there is no work to do.
 > `gh auth …` is the one exception and stays unpinned.
 
+## 0. Plan first — and get the plan approved
+
+**Call the `EnterPlanMode` tool as your very first action** — before any `.claude/bin/gh`, `git`, or file command. Everything up to and including the design is read-only and happens inside plan mode. While plan mode is active, do not label, comment, branch, edit a file, or run any other writing command.
+
+Inside plan mode, in this order:
+1. **Pick the issue** (step 1) and **confirm it is yours** (step 2) — listing and viewing issues is read-only, and this command assigns nothing.
+2. **Read it fully:** `.claude/bin/gh issue view <number> --comments`.
+3. **Investigate with the `Explore` agent** — locate the files and code paths the issue touches; fan out the search and keep the conclusion, not the file dumps.
+4. **Design with the `Plan` agent** — a step-by-step approach, the critical files, and the trade-offs.
+5. **Write the plan into the plan file** using exactly the sections below.
+
+Then call `ExitPlanMode` to present it.
+
+**The plan must be actively confirmed.** Never proceed on silence, on an ambiguous reply, or on your own judgement that the change is obviously fine. If `ExitPlanMode` returns anything other than an approval, treat it as a rejection: revise the plan file and call `ExitPlanMode` again. Only after an explicit approval do the writing steps below run — create the branch, implement, test, document, commit. The approval covers the branch name too, so **do not ask about the branch a second time**.
+
+If `EnterPlanMode` is not available in this session, do not skip the gate: post the same plan as a message and wait for an explicit go-ahead before writing anything.
+
+### Plan file structure
+
+Use these sections, in this order:
+
+```markdown
+## Context
+Why this issue is being worked — the problem it solves and the intended outcome.
+
+## Chosen issue
+#<n> <title> — that it is the oldest open issue assigned to me (priority labels are not the selector here), and that it is still assigned to me.
+
+## Branch
+`<type>/issue-<n>-<short-slug>`, and why that type.
+
+## Approach
+Numbered implementation steps.
+
+## Critical files
+Each file to create or modify and what changes in it. Name the existing functions, helpers and patterns to reuse rather than proposing new ones.
+
+## Risks & decisions
+Trade-offs, anything touching a recorded decision in `README.md`, and anything that would widen the issue beyond its stated scope.
+
+## Verification
+The exact commands that prove the change works end to end — `go test ./server/...` / `npm -w web run test` (or `make test` for everything), plus `make build`.
+```
+
 ## 1. Pick the issue
 - This command does **not** assign anything new — it picks up work that is already on your plate.
 - Find open issues assigned to me and pick the **oldest** one (earliest created / lowest issue number). Priority labels are **not** the selector here — the goal is to clear the longest-outstanding assigned issue first.
@@ -23,25 +67,22 @@ Work the single **oldest open** GitHub issue **already assigned to me** end to e
 - Announce which issue you chose and why (that it is your oldest open assigned issue) before proceeding.
 
 ## 2. Confirm it is yours
-- No assignment step is needed — the issue is already assigned to you. Verify it before starting:
+- No assignment step is needed — the issue is already assigned to you. This check is read-only, so it happens **inside plan mode**, before the plan is written. Verify it before starting:
   ```bash
   .claude/bin/gh issue view <number> --json number,title,assignees,state
   ```
 - If somehow it is no longer assigned to you (e.g. reassigned since you listed it), stop and report rather than proceeding.
 
 ## 3. Solve it
-- Read the issue body fully: `.claude/bin/gh issue view <number> --comments`.
-- **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
-  - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
-  - Ask the user to confirm (or amend) the proposed branch name before creating it. Do not create the branch without their go-ahead.
-  - Once approved, branch off the up-to-date `main` so the work is generated against current code:
+- You have already read the issue, investigated it with `Explore` and designed the approach with `Plan` in step 0 — work from the approved plan rather than repeating that investigation.
+- **Create the working branch off `main`.** The name was approved as part of the plan, so create it without asking again — and never before the plan is approved. Always branch from the latest `main`, never from the currently checked-out branch:
+  - The name has the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`. This matches the branch this repo is already using; cross-check `git branch -a` if unsure.
+  - Branch off the up-to-date `main` so the work is generated against current code:
     ```bash
     git fetch origin main
     git checkout -b <type>/issue-<number>-<slug> origin/main
     ```
-  - If they decline or want to continue on the current branch instead, respect that and note it in the final report.
-- **Investigate with the `Explore` agent** to locate the files and code paths the issue touches — fan out the search and keep the conclusion, not the file dumps.
-- **Design the approach with the `Plan` agent** before writing code: have it produce a step-by-step implementation plan and flag the critical files and trade-offs.
+  - If the approval amended the branch name, or asked you to continue on the current branch instead, respect that and note it in the final report.
 - Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture, the configuration model, the episode-numbering spec and the seven recorded decisions — read it; there is no `CLAUDE.md`.
   - **Go server** — `gofmt`-clean and `go vet ./server/...` clean. **No cgo**: the add-on binary must cross-compile with `GOOS=linux GOARCH=arm64`, which is why SQLite goes through `modernc.org/sqlite`.
   - **Contract-first** — any API change starts in `contracts/openapi.yaml`, then `make generate`. Never hand-edit `server/internal/api/gen/**` or `packages/api-client/**`, and commit regenerated output together with the spec change that produced it.

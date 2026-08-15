@@ -1,0 +1,95 @@
+# The server
+
+A Go module that scans the library, keeps an index of it, and serves video over HTTP with range
+requests. It also carries the built web assets, embedded into the binary, so the add-on ships as one
+artifact.
+
+**Status: scaffold.** `cmd/mediaserver/main.go` prints a line and exits. The contract, the generated
+API tree, the module-root tests and the build targets are real; everything under `internal/` except
+`api/gen/` is empty.
+
+## What's in here
+
+| Path | |
+|---|---|
+| `cmd/mediaserver/` | The entrypoint. Wiring only: read config, open the index, start the HTTP server. |
+| `internal/` | Everything the server does. See [`internal/README.md`](internal/README.md). |
+| `migrations/` | SQLite schema migrations. Empty. |
+| `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.26. The only Go module in the repository. |
+| `contract_test.go`, `generated_output_test.go`, `generate_script_test.go` | Repository-level checks. See below. |
+
+Two direct dependencies, both deliberate: `github.com/oapi-codegen/runtime` (parameter binding, which
+the generated code is written against) and `gopkg.in/yaml.v3` (used only by the tests, to parse the
+contract — pure Go with no transitive dependencies, so it cannot affect the cross-compile).
+Everything else in `go.mod` is indirect, pulled in by the `tool` directive for oapi-codegen; module
+graph pruning keeps it out of the binary.
+
+## How it works
+
+Every Go invocation runs as `go -C server`, because the repository root is not a Go module:
+
+```sh
+make run                # go run -C server ./cmd/mediaserver
+make build-server       # -trimpath, into bin/mediaserver
+make build-linux-arm64  # GOOS=linux GOARCH=arm64, into bin/mediaserver-linux-arm64
+make test-server        # go test -C server -count=1 ./...
+make vet fmt fmt-check  # go vet, gofmt -w, gofmt -l
+make tidy               # go mod tidy — not part of `make test`; it reaches the network and edits go.mod
+```
+
+`build-linux-arm64` depends on `build-web`, and `.NOTPARALLEL:` in the Makefile is what guarantees
+the ordering: once `internal/webui` embeds the bundle, a race there ships a binary with a stale UI.
+
+`-count=1` on `test-server` is load-bearing, not defensive. The three root tests read files *outside*
+the module — `../contracts/openapi.yaml`, `../tools/generate.sh`,
+`../packages/api-client/src/generated/schema.ts` — and `go test` drops opened paths outside the
+module root from its cache key while still caching the result. A bare `go test ./...` reports a
+stale pass after a contract edit.
+
+## The module-root tests
+
+Three `package server_test` files sit at the module root rather than inside a package, because their
+subject is a *repository* artifact rather than any Go code, and this is the only Go module `make
+test` runs. Each walks up to the repository root and skips loudly if the module was checked out
+without the surrounding repository.
+
+| File | Checks |
+|---|---|
+| `contract_test.go` | The contract describes *this* API: every v1 endpoint present, `operationId`s unique, prose on every node, exactly two unauthenticated operations, list responses resolve to named components. Parses into generic `yaml.Node`s on purpose — typed structs would silently drop the very fields a missing-description check is looking for. |
+| `generated_output_test.go` | Drift. Every `operationId` appears in `ServerInterface` and in `schema.ts`'s `operations`, and the generator versions in both banners match what `go.mod` pins. Fully offline; it never runs a generator. |
+| `generate_script_test.go` | `tools/generate.sh`'s exit contract, by removing each prerequisite in turn from a stubbed `PATH` in a `t.TempDir()` copy. |
+
+The presence checks in `generated_output_test.go` are scoped to a single declaration block and
+compared as sets **in both directions**. Scoped, because openapi-typescript copies contract prose
+into `@description` JSDoc, so a whole-file grep finds `createStreamUrl` inside unrelated
+documentation. Both directions, because a *removed* operation leaves a stale method behind that a
+one-way check passes.
+
+The explicit non-goal is byte-for-byte reproducibility. That needs a regenerate-and-diff job, and
+there is no CI.
+
+## Design
+
+**`CGO_ENABLED=0`, forced by the Makefile for every `go` invocation.** The add-on ships a static
+`linux/arm64` binary, which is why SQLite goes through `modernc.org/sqlite` rather than the cgo
+driver ([ADR 0003](../docs/decisions/0003-write-the-server-in-go.md)). Forcing the variable
+everywhere means an accidental cgo dependency fails on a developer's machine rather than at
+cross-compile time.
+
+**The server never transcodes** ([ADR 0005](../docs/decisions/0005-direct-play-only.md)). It probes
+each file once with `ffprobe`, stores the result, and thereafter reads bytes off the mount and serves
+them with range requests. That is what keeps steady-state CPU near idle on a Pi 4 and removes the
+codec matrix entirely.
+
+**`internal/` everywhere.** Nothing outside this module can import any of it, which is the point:
+the API surface of this repository is the HTTP contract, not a Go package tree.
+
+**The generated tree is committed but never hand-edited.** `internal/api/gen/gen.go` is rewritten in
+full by `make generate`. Fix the contract, not the output.
+
+## Not covered here
+
+The package layout and how the packages depend on each other is in
+[`internal/README.md`](internal/README.md). The contract those handlers implement is in
+[`../contracts/README.md`](../contracts/README.md), and the generators are in
+[`../tools/README.md`](../tools/README.md).

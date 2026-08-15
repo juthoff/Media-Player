@@ -1,0 +1,56 @@
+# Home Assistant add-on
+
+The package the Home Assistant Supervisor installs and runs on the Raspberry Pi. This is how the
+server is actually deployed ([ADR 0002](../../docs/decisions/0002-run-as-a-home-assistant-add-on.md));
+everything else in [`../`](../README.md) is development convenience.
+
+**Status: nothing built.** The directory is a placeholder for M4.
+
+## What will be in here
+
+| Path | |
+|---|---|
+| `config.yaml` | The add-on manifest: name, version, supported architectures, the options schema, port mapping, and the `map:` entries for the library mounts. |
+| `Dockerfile` | Builds the image. A base image plus `ffmpeg`, then a `COPY` of `bin/mediaserver-linux-arm64`. |
+| `run.sh` *(likely)* | Reads `/data/options.json`, translates it into the server's config, and execs the binary. |
+| `options.json` | **Never committed.** Written by the Supervisor at install time; holds the SMB credentials. |
+
+## How it will work
+
+The Supervisor reads `config.yaml`, presents the `options` schema as a form in the Home Assistant
+UI, and writes the resolved answers to `/data/options.json` inside the container. Whatever starts
+the container reads that file and hands the values to the server.
+
+```
+config.yaml  ──schema──►  HA add-on UI  ──user input──►  /data/options.json  ──►  mediaserver
+```
+
+The image is a `COPY` rather than a build, because `make build-linux-arm64` has already produced a
+static `arm64` binary with no cgo and with the PWA embedded. `ffmpeg` is the only runtime dependency
+— `ffprobe` inspects each file once during a scan, and `ffmpeg` extracts thumbnails. Neither is on
+the streaming path; the server never transcodes
+([ADR 0005](../../docs/decisions/0005-direct-play-only.md)).
+
+## Design
+
+**The options schema must mirror `server/internal/config`.** It is a second declaration of the same
+shape, in a different language, that nothing checks. When a config field is added on the Go side, it
+has to be added here too or the Supervisor will never offer it. Treat the two as a pair.
+
+**Each library root is its own mount.** The library is several independent roots, each declaring its
+own type, so each maps to a separate Home Assistant network storage mount and a separate entry in
+the options. The scanner never infers movie-versus-series from a path shape because the root already
+says.
+
+**Mount the library read-only.** The server indexes and serves; it has no reason to write to the NAS,
+and the mount is the cheapest place to guarantee that.
+
+**`options.json` is a credential file.** It is gitignored twice over, denied to `Read` by
+`.claude/settings.json`, and refused by `.claude/hooks/guard-local-only-staging.sh`. Do not copy its
+contents into an issue, a log or a commit message.
+
+## Not covered here
+
+How the binary is produced and why it is static is in [`../README.md`](../README.md) and
+[`../../server/README.md`](../../server/README.md). The configuration model — why there are several
+roots rather than one — is in the root [`README.md`](../../README.md#configuration).
