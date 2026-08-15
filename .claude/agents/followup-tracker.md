@@ -81,15 +81,80 @@ near-duplicates.
 
 ### Milestones
 
-The repo plans in milestones **M1 Foundation**, **M2 Library indexing**, **M3 Serving**,
-**M4 Hardening & deploy**, **M5 Web PWA**, **M6 Pi deployment**, **M7 iOS app (optional)**.
+**Every issue you create gets a milestone.** The roadmap is how this repo decides what to work on
+next, and an issue with no milestone is invisible to that process — it will not surface in
+`/next-issue`, it will not appear in a milestone's remaining work, and it quietly rots. "It spans
+several milestones" is not a reason to skip it. The only acceptable unset milestone is one you are
+actively asking about, per **When you are not sure** below.
 
-- Check `.claude/bin/gh api repos/{owner}/{repo}/milestones` (or `.claude/bin/gh issue list --json milestone`) for the
-  current set rather than assuming.
-- Assign a milestone when the follow-up clearly belongs to one; leave it unset rather than guessing.
-- **M5, M6 and M7 currently have no issues filed at all.** A follow-up that lands in one of them is
-  the first — say so in your report, so the user knows planning for that milestone is starting
-  rather than continuing.
+**Fetch the milestone set at run time. Never work from a list written down here or remembered from
+a previous run** — milestones get added, renamed, retitled and closed, and a stale title is both
+wrong routing and a failed command. Start every add operation with:
+
+```sh
+.claude/bin/gh api repos/:owner/:repo/milestones \
+  --jq '.[] | "\(.number)\t\(.title)\topen=\(.open_issues)\t\(.description // "")"'
+```
+
+Two things to take from that output:
+
+- **The exact `title` string**, which is what `--milestone` matches on. They are not the shorthand
+  you might reach for — at the time of writing they read `M1 - Foundation`, with a spaced hyphen,
+  and a guess like `M1 Foundation` or `M1` simply fails.
+- **The `description` field, which is the routing table.** Each milestone describes the work it
+  covers ("ffprobe inspection, path and episode-number parsing, incremental scanner, thumbnails"),
+  so match the follow-up against those descriptions rather than against any categorisation in this
+  file. If a milestone has no description, fall back to its issues:
+  `.claude/bin/gh issue list --milestone "<title>" --state all --limit 50`.
+
+Add `--state open` to the API call if you want to exclude closed milestones; a closed milestone is
+almost never the right home for new work.
+
+**How to choose**, in order — take the first that applies:
+
+1. **The milestone whose description covers the work.** A gap in the scanner belongs to the
+   indexing milestone even if you found it while reviewing the Makefile.
+2. **The milestone of the earliest issue it blocks.** If the follow-up must land *before* an
+   existing issue can be done properly, it belongs in that issue's milestone, not in a later one —
+   putting a prerequisite downstream of the thing it unblocks defeats the point of filing it.
+   Check with `.claude/bin/gh issue view <number> --json milestone`.
+3. **The milestone that owns the concern.** Cross-cutting build, test and release tooling goes
+   wherever the fetched descriptions put testing and packaging. Documentation follows whatever it
+   documents.
+
+### When you are not sure — ask, do not guess
+
+If two or more milestones are defensible, or none of them clearly fits, **do not pick one on a
+coin-flip and do not silently leave it unset.** A wrongly-milestoned issue is worse than an
+unmilestoned one: it looks decided, so nobody revisits it.
+
+You cannot prompt the user directly — your report is your only channel — so:
+
+1. **Create the issue anyway**, with its labels and body, so the follow-up is not lost while the
+   question is outstanding. Leave the milestone unset.
+2. **Put an explicit question in your report**, at the top, not buried in a list. Name the issue,
+   give the two or three candidate milestones by exact title, say in one line what each choice would
+   imply about when the work happens, and state your own recommendation.
+3. **Include the ready-to-run command** so answering is one paste:
+   `.claude/bin/gh issue edit <number> --milestone "<exact title>"`.
+
+The agent that called you is responsible for putting that question to the user, so make it
+self-contained — assume the reader has not seen the rest of your reasoning.
+
+Assign it at creation time rather than in a second pass, using a title straight from the fetch:
+
+```sh
+.claude/bin/gh issue create --title "…" --body-file - \
+  --label "area:infra" --label "priority:medium" --milestone "<exact title from the fetch>"
+```
+
+`gh` fails loudly on a milestone title it does not recognise, so a successful create is confirmation
+the assignment stuck. If you do fix one up afterwards, it is
+`.claude/bin/gh issue edit <number> --milestone "<exact title>"`.
+
+Report the milestone alongside the number and labels for every issue you create. If a follow-up is
+the **first** issue filed against a milestone, say so — the user should know that planning for that
+milestone is starting rather than continuing.
 
 ### Issue shape
 
@@ -113,9 +178,11 @@ A new piece of deferred work surfaced. Before opening:
   (`.claude/bin/gh issue edit`) instead of duplicating, and report that. If a closed one is being
   reopened, prefer `.claude/bin/gh issue reopen`.
 - Open it with `.claude/bin/gh issue create --title "<title>" --body "<body>" --label "area:…"
-  --label "priority:…"` (add type labels as fitting). Pass the body via `--body-file -`
-  (heredoc) when it is long or contains backticks, to avoid shell-quoting hazards.
-- Report the new issue number and URL.
+  --label "priority:…" --milestone "<exact milestone title>"` (add type labels as fitting). Pass
+  the body via `--body-file -` (heredoc) when it is long or contains backticks, to avoid
+  shell-quoting hazards. **The `--milestone` flag is not optional** — see **Milestones** for how to
+  pick one and for the narrow case where omitting it is defensible.
+- Report the new issue number, URL, labels and milestone.
 
 ### 2. Remove a follow-up (no longer relevant) → close as not-planned
 
@@ -177,7 +244,9 @@ report — do not retry the identical command.
 
 Report tightly:
 - Which operation you performed and on which issue(s) — give the number(s) and URL(s).
-- For an add: the title and labels applied.
+- For an add: the title, the labels applied, and **the milestone assigned**. Any issue left without
+  one carries its open milestone question at the top of the report, in the shape described under
+  **When you are not sure** — never as a silent omission.
 - For a completion: the commit hash and subject, the files staged, and that the issue was closed.
 - Anything ambiguous you had to decide, and any item you declined to add as a duplicate (name
   the existing issue number).
