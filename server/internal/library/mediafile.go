@@ -1,0 +1,64 @@
+package library
+
+import "time"
+
+// MediaFile is one file on the mount, as the index knows it: where it lives,
+// what the last walk saw of it, and what ffprobe found inside it.
+//
+// The walk and the probe are separate passes. A walk inserts the row with only
+// the location and the stat fields populated; the probe fills in the rest and
+// stamps ProbedAt. Every probe-derived field is therefore a pointer: nil means
+// "not probed, or probed and the file reports nothing", and ProbedAt is what
+// distinguishes those two.
+type MediaFile struct {
+	// ID is the opaque identifier movie and episode rows reference. It is
+	// minted once per (LibraryID, RelativePath) and survives a re-probe.
+	ID string
+	// LibraryID is the root this file was found under.
+	LibraryID string
+	// RelativePath is the path below that root, cleaned, always relative and
+	// never escaping it. Together with LibraryID it is the file's natural key.
+	RelativePath string
+	// SizeBytes is the size the last walk saw.
+	SizeBytes int64
+	// ModTime is the modification time the last walk saw.
+	//
+	// Size and modification time are used as a pair to decide whether a file
+	// needs re-probing. Neither alone is trustworthy over SMB: a NAS copy can
+	// preserve one, and mtime granularity is coarse enough that two edits
+	// within the same second are indistinguishable.
+	ModTime time.Time
+	// Container is the file format, mp4 or m4v.
+	Container *string
+	// VideoCodec is the video codec, normally h264 or hevc.
+	VideoCodec *string
+	// AudioCodec is the audio codec, normally aac.
+	AudioCodec *string
+	// DurationSeconds is the runtime as probed.
+	DurationSeconds *float64
+	// Width is the frame width in pixels.
+	Width *int
+	// Height is the frame height in pixels.
+	Height *int
+	// BitrateBps is the overall bitrate, when the file reports one.
+	BitrateBps *int64
+	// Faststart records whether the moov atom precedes the media data, which
+	// decides whether playback can begin before the whole file is reachable.
+	// It is recorded only: the mount is read-only, so the file is never
+	// rewritten to fix it. Nil when the probe could not locate the atom.
+	Faststart *bool
+	// Playable is whether this file can be played directly, without
+	// transcoding. It is false until a probe says otherwise, so a file that has
+	// only been walked is not offered to a client.
+	Playable bool
+	// PlayabilityReason says why, when Playable is false. Nothing is dropped
+	// silently: an unplayable file always carries a reason a human can act on.
+	// Nil when the file plays.
+	PlayabilityReason *string
+	// ProbedAt is when ffprobe last inspected this file. Nil means never.
+	ProbedAt *time.Time
+	// CreatedAt is when the file first entered the index.
+	CreatedAt time.Time
+	// UpdatedAt is when its stat fields or probe results last changed.
+	UpdatedAt time.Time
+}

@@ -111,6 +111,21 @@ libraries:
 
 Because the root declares its type, the scanner never has to infer movie-versus-series from the shape of a path. Adding another location is a config line, not a code change. Each root maps to its own Home Assistant network-storage mount.
 
+The rest of the settings are scalars, and each can come from four places — defaults, then that YAML file, then the environment, then the command line, each overriding the one before it. Only what a source actually specifies is overridden, so an unset variable is not the same as an empty one:
+
+| Setting | Flag | Environment | Default |
+|---|---|---|---|
+| Configuration file | `--config` | `MEDIAPLAYER_CONFIG` | none — the file is optional |
+| Listen address | `--http-addr` | `MEDIAPLAYER_HTTP_ADDR` | `:8080` |
+| Data directory | `--data-dir` | `MEDIAPLAYER_DATA_DIR` | `data` |
+| Log level | `--log-level` | `MEDIAPLAYER_LOG_LEVEL` | `info` |
+| Log format | `--log-format` | `MEDIAPLAYER_LOG_FORMAT` | `text` |
+| Stream-URL signing key | *(none)* | `MEDIAPLAYER_STREAMING_SIGNING_KEY` | none, and no default is possible |
+
+The library roots are the one setting a flag or a variable cannot express, because they are a list of structured entries. The signing key is the one setting with no flag, because a command line is readable by every user on the machine and that value is a credential.
+
+Every setting has a working default and the file is optional, so `make run` starts a server with no arguments at all. Its index goes to `server/data/`, which is gitignored; the add-on writes to the `/data` volume instead. A configuration file that is *asked for* and missing is always an error, though — starting on defaults because a path was mistyped produces a server that looks healthy while serving nothing.
+
 ## Episode numbering
 
 There is no metadata scraping, so titles and episode numbers come from the file paths. Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.

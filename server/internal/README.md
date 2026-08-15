@@ -11,14 +11,14 @@ contains.
 
 | Package | Responsibility | Status |
 |---|---|---|
-| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | empty |
+| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | health only |
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
-| `config/` | Library roots, paths and secrets, as supplied by the add-on options. | empty |
-| `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | empty |
+| `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
+| `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | empty |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | empty |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | empty |
-| `storage/` | SQLite, migrations and repositories. | empty |
+| `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | empty |
 | `webui/` | `go:embed` of the built web assets. | empty |
 

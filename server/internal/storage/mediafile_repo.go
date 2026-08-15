@@ -1,0 +1,213 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+)
+
+// mediaFileColumns is the column list every media_file query selects, in the
+// order scanMediaFile reads them. Writing it once is what keeps that function
+// and its callers from drifting apart as the table grows.
+const mediaFileColumns = `id, library_id, relative_path, size_bytes, mtime_unix_nano,
+	container, video_codec, audio_codec, duration_seconds, width, height, bitrate_bps,
+	faststart, playable, playability_reason, probed_at, created_at, updated_at`
+
+// MediaFileRepo reads and writes the indexed files.
+type MediaFileRepo struct {
+	// db is the open index.
+	db *DB
+}
+
+// Upsert writes a file, minting an identifier for one the index has not seen at
+// that location and reusing the existing one otherwise.
+//
+// Reusing the identifier is the point. It is what makes an identifier stable
+// across a rescan, and therefore what stops a re-probe from orphaning the
+// playback progress recorded against the title this file belongs to. The
+// returned value carries the identifier and timestamps as stored.
+func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (library.MediaFile, error) {
+	var stored library.MediaFile
+
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		now := time.Now()
+		stored = file
+		stored.UpdatedAt = now
+
+		var existingID, existingCreatedAt string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id, created_at FROM media_file WHERE library_id = ? AND relative_path = ?`,
+			file.LibraryID, file.RelativePath).Scan(&existingID, &existingCreatedAt)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			stored.ID = library.NewID(library.PrefixMediaFile)
+			stored.CreatedAt = now
+		case err != nil:
+			return err
+		default:
+			stored.ID = existingID
+			if stored.CreatedAt, err = parseTime(existingCreatedAt); err != nil {
+				return err
+			}
+		}
+
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO media_file (`+mediaFileColumns+`)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET
+				size_bytes = excluded.size_bytes,
+				mtime_unix_nano = excluded.mtime_unix_nano,
+				container = excluded.container,
+				video_codec = excluded.video_codec,
+				audio_codec = excluded.audio_codec,
+				duration_seconds = excluded.duration_seconds,
+				width = excluded.width,
+				height = excluded.height,
+				bitrate_bps = excluded.bitrate_bps,
+				faststart = excluded.faststart,
+				playable = excluded.playable,
+				playability_reason = excluded.playability_reason,
+				probed_at = excluded.probed_at,
+				updated_at = excluded.updated_at`,
+			stored.ID, stored.LibraryID, stored.RelativePath, stored.SizeBytes,
+			stored.ModTime.UnixNano(),
+			nullString(stored.Container), nullString(stored.VideoCodec), nullString(stored.AudioCodec),
+			nullFloat64(stored.DurationSeconds), nullInt(stored.Width), nullInt(stored.Height),
+			nullInt64(stored.BitrateBps), nullBool(stored.Faststart), stored.Playable,
+			nullString(stored.PlayabilityReason), nullTime(stored.ProbedAt),
+			formatTime(stored.CreatedAt), formatTime(stored.UpdatedAt))
+		return err
+	})
+	if err != nil {
+		return library.MediaFile{}, fmt.Errorf("writing an indexed file: %w", err)
+	}
+
+	// Return the timestamps as they were stored rather than as they were
+	// computed, so a caller comparing a returned value against a later read
+	// does not trip over the sub-second precision that storage discards.
+	stored.CreatedAt = stored.CreatedAt.UTC().Truncate(time.Second)
+	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+	return stored, nil
+}
+
+// GetByLocation returns the file at a path under a root, or ErrNotFound.
+//
+// This is the lookup a scan performs per file, to decide from the stored size
+// and modification time whether the file needs probing again.
+func (r *MediaFileRepo) GetByLocation(ctx context.Context, libraryID, relativePath string) (library.MediaFile, error) {
+	row := r.db.reader.QueryRowContext(ctx,
+		`SELECT `+mediaFileColumns+` FROM media_file WHERE library_id = ? AND relative_path = ?`,
+		libraryID, relativePath)
+
+	file, err := scanMediaFile(row)
+	if err != nil {
+		return library.MediaFile{}, fmt.Errorf("reading an indexed file: %w", translate(err))
+	}
+	return file, nil
+}
+
+// Get returns one file by identifier, or ErrNotFound.
+func (r *MediaFileRepo) Get(ctx context.Context, id string) (library.MediaFile, error) {
+	row := r.db.reader.QueryRowContext(ctx,
+		`SELECT `+mediaFileColumns+` FROM media_file WHERE id = ?`, id)
+
+	file, err := scanMediaFile(row)
+	if err != nil {
+		return library.MediaFile{}, fmt.Errorf("reading an indexed file: %w", translate(err))
+	}
+	return file, nil
+}
+
+// ListByLibrary returns every indexed file under a root, ordered by path.
+//
+// A scan uses it to find the files that have disappeared: the paths the index
+// holds, minus the paths the walk saw, are the rows to delete.
+func (r *MediaFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.MediaFile, error) {
+	rows, err := r.db.reader.QueryContext(ctx,
+		`SELECT `+mediaFileColumns+` FROM media_file WHERE library_id = ? ORDER BY relative_path`,
+		libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing indexed files: %w", err)
+	}
+	defer rows.Close()
+
+	var files []library.MediaFile
+	for rows.Next() {
+		file, err := scanMediaFile(rows)
+		if err != nil {
+			return nil, fmt.Errorf("listing indexed files: %w", err)
+		}
+		files = append(files, file)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing indexed files: %w", err)
+	}
+	return files, nil
+}
+
+// Delete removes a file and, by cascade, the movie or episode that played from
+// it. Deleting one that is not there is not an error: a scan removing a file it
+// has already removed has nothing to report.
+func (r *MediaFileRepo) Delete(ctx context.Context, id string) error {
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM media_file WHERE id = ?`, id)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("removing an indexed file: %w", err)
+	}
+	return nil
+}
+
+// scanMediaFile reads one media_file row in mediaFileColumns order.
+func scanMediaFile(row rowScanner) (library.MediaFile, error) {
+	var (
+		file          library.MediaFile
+		mtimeUnixNano int64
+		container     sql.NullString
+		videoCodec    sql.NullString
+		audioCodec    sql.NullString
+		duration      sql.NullFloat64
+		width, height sql.NullInt64
+		bitrate       sql.NullInt64
+		faststart     sql.NullInt64
+		reason        sql.NullString
+		probedAt      sql.NullString
+		createdAt     string
+		updatedAt     string
+	)
+	err := row.Scan(
+		&file.ID, &file.LibraryID, &file.RelativePath, &file.SizeBytes, &mtimeUnixNano,
+		&container, &videoCodec, &audioCodec, &duration, &width, &height, &bitrate,
+		&faststart, &file.Playable, &reason, &probedAt, &createdAt, &updatedAt)
+	if err != nil {
+		return library.MediaFile{}, err
+	}
+
+	file.ModTime = time.Unix(0, mtimeUnixNano).UTC()
+	file.Container = stringPtr(container)
+	file.VideoCodec = stringPtr(videoCodec)
+	file.AudioCodec = stringPtr(audioCodec)
+	file.DurationSeconds = float64Ptr(duration)
+	file.Width = intPtr(width)
+	file.Height = intPtr(height)
+	file.BitrateBps = int64Ptr(bitrate)
+	file.Faststart = boolPtr(faststart)
+	file.PlayabilityReason = stringPtr(reason)
+
+	if file.ProbedAt, err = timePtr(probedAt); err != nil {
+		return library.MediaFile{}, err
+	}
+	if file.CreatedAt, err = parseTime(createdAt); err != nil {
+		return library.MediaFile{}, err
+	}
+	if file.UpdatedAt, err = parseTime(updatedAt); err != nil {
+		return library.MediaFile{}, err
+	}
+	return file, nil
+}

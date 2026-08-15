@@ -1,0 +1,150 @@
+package library
+
+import "time"
+
+// NumberingMode is how the episode numbers in one season folder are to be read.
+// It is resolved per season folder rather than per file, because a folder is
+// numbered one way or the other and a file that disagrees with its neighbours
+// is the interesting case rather than a second convention.
+type NumberingMode string
+
+const (
+	// NumberingSeasonRelative means an episode number restarts at 1 in each
+	// season, which is the ordinary case.
+	NumberingSeasonRelative NumberingMode = "season-relative"
+	// NumberingAbsolute means episode numbers continue across seasons, so the
+	// number on the file is an absolute one and the season-relative number has
+	// to be derived from it.
+	NumberingAbsolute NumberingMode = "absolute"
+	// NumberingAmbiguous means the folder's numbers fit both readings — the
+	// usual cause is a first season, where the two are identical. It is a
+	// resolved value rather than a failure, and configuration can override it.
+	NumberingAmbiguous NumberingMode = "ambiguous"
+)
+
+// Valid reports whether m is one of the three resolved modes.
+func (m NumberingMode) Valid() bool {
+	return m == NumberingSeasonRelative || m == NumberingAbsolute || m == NumberingAmbiguous
+}
+
+// Movie is a film: one media file, standing on its own under a movie root.
+type Movie struct {
+	// ID is the opaque identifier the API exposes.
+	ID string
+	// LibraryID is the root this film was found under.
+	LibraryID string
+	// MediaFileID is the file it plays from. A movie without a file cannot
+	// exist, and deleting the file deletes the movie.
+	MediaFileID string
+	// Title is the display title parsed from the filename.
+	Title string
+	// Year is the release year, when the filename carried one.
+	Year *int
+	// DurationSeconds is the runtime, repeated from the probed media details so
+	// that a list page can render without a second query per row.
+	DurationSeconds *float64
+	// ImageID is the cached thumbnail, absent until a scan has generated one.
+	ImageID *string
+	// AddedAt is when the scanner first indexed this film.
+	AddedAt time.Time
+	// UpdatedAt is when the index entry last changed, because the file was
+	// replaced or re-probed.
+	UpdatedAt time.Time
+}
+
+// Series is a folder of seasons under a series root.
+type Series struct {
+	// ID is the opaque identifier the API exposes.
+	ID string
+	// LibraryID is the root this series was found under.
+	LibraryID string
+	// FolderName is the directory name below the root. It is the series'
+	// natural key — a series is its folder — and is kept separate from Title so
+	// that a parsed or overridden title can change without moving anything.
+	FolderName string
+	// Title is the display title parsed from the folder name.
+	Title string
+	// Year is the first-broadcast year, when the folder name carried one.
+	Year *int
+	// ImageID is the cached thumbnail, absent until a scan has generated one.
+	ImageID *string
+	// AddedAt is when the scanner first indexed this series.
+	AddedAt time.Time
+	// UpdatedAt is when the series or any of its episodes last changed in the
+	// index. The contract specifies it as that aggregate rather than as a row
+	// timestamp, so a client can tell that a series gained an episode without
+	// fetching it.
+	//
+	// Nothing rolls it up yet: the storage layer stamps it when the series row
+	// itself is written, because nothing writes episodes so far. Propagating an
+	// episode's change to its series is the scanner's job, in issue #7.
+	UpdatedAt time.Time
+	// SeasonCount is how many seasons this series has. It is counted at read
+	// time rather than stored: a stored counter has to be corrected on every
+	// scanner path that adds, removes or re-parents an episode.
+	SeasonCount int
+	// EpisodeCount is how many episodes this series has, counted at read time
+	// for the same reason as SeasonCount.
+	EpisodeCount int
+}
+
+// Season is one numbered folder inside a series.
+type Season struct {
+	// ID is the opaque identifier the API exposes.
+	ID string
+	// SeriesID is the series this season belongs to.
+	SeriesID string
+	// Number is the season number read from the containing folder, which is
+	// authoritative — the scanner never infers it from the files inside.
+	Number int
+	// FolderName is the directory name below the series folder.
+	FolderName string
+	// Title is whatever the folder name carried beyond the number. Nil when it
+	// carried nothing else.
+	Title *string
+	// NumberingMode is how this folder's episode numbers are read. Every season
+	// has a resolved mode; ambiguous is a value, not an absence.
+	NumberingMode NumberingMode
+	// EpisodeCount is how many episodes this season has, counted at read time.
+	EpisodeCount int
+	// AddedAt is when the scanner first indexed this season.
+	AddedAt time.Time
+	// UpdatedAt is when the season row last changed.
+	UpdatedAt time.Time
+}
+
+// Episode is one media file inside a season folder.
+type Episode struct {
+	// ID is the opaque identifier the API exposes.
+	ID string
+	// SeriesID is the series this episode belongs to. It is carried alongside
+	// SeasonID rather than reached through it, so that ordering a whole series
+	// by season and episode number is a single-table index scan and so that
+	// fetching one episode on its own can answer without a join.
+	SeriesID string
+	// SeasonID is the season this episode belongs to.
+	SeasonID string
+	// MediaFileID is the file it plays from. Deleting the file deletes the
+	// episode.
+	MediaFileID string
+	// SeasonNumber is the number of the containing season, denormalised for the
+	// same reasons as SeriesID.
+	SeasonNumber int
+	// EpisodeNumber is the resolved episode number, always season-relative,
+	// whichever way the folder itself was numbered.
+	EpisodeNumber int
+	// AbsoluteNumber is the number as written on the file, kept only when the
+	// season is numbered absolutely. Nil otherwise.
+	AbsoluteNumber *int
+	// Title is the display title parsed from the filename.
+	Title string
+	// DurationSeconds is the runtime, repeated from the probed media details so
+	// a season listing needs no extra query per episode.
+	DurationSeconds *float64
+	// ImageID is the cached thumbnail, absent until a scan has generated one.
+	ImageID *string
+	// AddedAt is when the scanner first indexed this episode.
+	AddedAt time.Time
+	// UpdatedAt is when the index entry last changed.
+	UpdatedAt time.Time
+}

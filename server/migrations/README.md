@@ -3,12 +3,27 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: empty.** The index schema arrives with M1; the scanner that fills it, with M2.
+**Status: the initial schema is in place.** `0001_initial_schema.sql` creates all nine tables. The
+scanner that fills them arrives with M2.
 
 ## What's in here
 
-Numbered `.sql` files, applied in filename order. Nothing else — no runner, no rollback scripts. The
-code that applies them lives in [`../internal/README.md`](../internal/README.md) under `storage/`.
+Numbered `.sql` files, applied in filename order, plus `migrations.go`. The code that applies them
+lives in [`../internal/README.md`](../internal/README.md) under `storage/`; there is no runner and no
+rollback script here.
+
+`migrations.go` is the one Go file, and it holds a single `go:embed` and nothing else. It exists
+because `go:embed` cannot reach outside its own package directory, so a package under `internal/`
+cannot embed files from here — the same constraint that makes the build copy `web/dist` into
+`internal/webui/dist`. Embedding rather than reading from disk is what makes the add-on image work:
+it contains the binary and `ffmpeg`, and no migrations directory at all.
+
+The runner enforces the naming convention rather than trusting it. A file that is not
+`NNNN_lowercase_description.sql`, or that repeats a four-digit prefix another file already uses, is
+refused before anything is applied — the second case being what two branches each adding an `0003_`
+would otherwise produce. Each migration is checksummed when it runs, and a checksum that later
+disagrees with the file is a startup failure naming the file: that is the append-only rule below,
+enforced instead of merely documented.
 
 ## How it works
 

@@ -4,9 +4,11 @@ A Go module that scans the library, keeps an index of it, and serves video over 
 requests. It also carries the built web assets, embedded into the binary, so the add-on ships as one
 artifact.
 
-**Status: scaffold.** `cmd/mediaserver/main.go` prints a line and exits. The contract, the generated
-API tree, the module-root tests and the build targets are real; everything under `internal/` except
-`api/gen/` is empty.
+**Status: the foundation runs.** The server reads its configuration, opens and migrates the SQLite
+index, reconciles the configured library roots into it, and answers `GET /healthz`. `config/`,
+`library/`, `storage/` and `api/` are real, and so is the initial schema in `migrations/`. The other
+twelve operations the contract declares answer `501` until their handlers arrive; `media/`,
+`naming/`, `scanner/`, `streaming/` and `webui/` are still empty.
 
 ## What's in here
 
@@ -14,15 +16,17 @@ API tree, the module-root tests and the build targets are real; everything under
 |---|---|
 | `cmd/mediaserver/` | The entrypoint. Wiring only: read config, open the index, start the HTTP server. |
 | `internal/` | Everything the server does. See [`internal/README.md`](internal/README.md). |
-| `migrations/` | SQLite schema migrations. Empty. |
+| `migrations/` | SQLite schema migrations, and the `go:embed` that carries them into the binary. |
 | `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.26. The only Go module in the repository. |
 | `contract_test.go`, `generated_output_test.go`, `generate_script_test.go` | Repository-level checks. See below. |
 
-Two direct dependencies, both deliberate: `github.com/oapi-codegen/runtime` (parameter binding, which
-the generated code is written against) and `gopkg.in/yaml.v3` (used only by the tests, to parse the
-contract — pure Go with no transitive dependencies, so it cannot affect the cross-compile).
-Everything else in `go.mod` is indirect, pulled in by the `tool` directive for oapi-codegen; module
-graph pruning keeps it out of the binary.
+Three direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
+which the generated code is written against), `gopkg.in/yaml.v3` (the configuration file, and the
+tests that parse the contract — pure Go with no transitive dependencies) and `modernc.org/sqlite`
+(the index). The last is the only one with a dependency tree of its own, and every package in it is
+pure Go: that is the point of choosing it over the cgo driver, and `make build-linux-arm64` is what
+proves it still holds. Everything else in `go.mod` is indirect, pulled in by the `tool` directive for
+oapi-codegen; module graph pruning keeps it out of the binary.
 
 ## How it works
 

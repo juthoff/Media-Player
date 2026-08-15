@@ -1,0 +1,147 @@
+package storage
+
+import (
+	"database/sql"
+	"fmt"
+	"time"
+)
+
+// timeLayout is how timestamps are stored: RFC 3339 in UTC, to the second.
+//
+// It sorts lexicographically, so an index on a timestamp column orders
+// correctly, and it is exactly what the API emits, so nothing converts on the
+// way out. Seconds rather than nanoseconds because the contract's date-time
+// fields carry no sub-second precision — storing more than is read back would
+// make a value that has been round-tripped compare unequal to itself.
+const timeLayout = "2006-01-02T15:04:05Z"
+
+// formatTime renders t for storage, in UTC and truncated to the second.
+func formatTime(t time.Time) string {
+	return t.UTC().Truncate(time.Second).Format(timeLayout)
+}
+
+// parseTime reads a stored timestamp back.
+func parseTime(s string) (time.Time, error) {
+	t, err := time.Parse(timeLayout, s)
+	if err != nil {
+		// The value is never echoed: it came out of the database, and an error
+		// from this package can reach an HTTP response, which may not carry a
+		// database value.
+		return time.Time{}, fmt.Errorf("reading a stored timestamp: %w", err)
+	}
+	return t, nil
+}
+
+// The helpers below convert between the pointer fields of the domain types —
+// where nil means the scanner has nothing to record — and the sql.Null* values
+// the driver reads and writes. They exist so that no repository has to spell
+// out the same four-line conversion per nullable column, of which the schema
+// has more than twenty.
+
+// nullString wraps a value for writing.
+func nullString(v *string) sql.NullString {
+	if v == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *v, Valid: true}
+}
+
+// stringPtr unwraps a value that was read.
+func stringPtr(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	return &v.String
+}
+
+// nullInt64 wraps a value for writing.
+func nullInt64(v *int64) sql.NullInt64 {
+	if v == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: *v, Valid: true}
+}
+
+// int64Ptr unwraps a value that was read.
+func int64Ptr(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	return &v.Int64
+}
+
+// nullInt wraps an int for writing. SQLite has one integer type, so int and
+// int64 differ only in what the domain type declares.
+func nullInt(v *int) sql.NullInt64 {
+	if v == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(*v), Valid: true}
+}
+
+// intPtr unwraps an integer that was read into an int.
+func intPtr(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int64)
+	return &n
+}
+
+// nullFloat64 wraps a value for writing.
+func nullFloat64(v *float64) sql.NullFloat64 {
+	if v == nil {
+		return sql.NullFloat64{}
+	}
+	return sql.NullFloat64{Float64: *v, Valid: true}
+}
+
+// float64Ptr unwraps a value that was read.
+func float64Ptr(v sql.NullFloat64) *float64 {
+	if !v.Valid {
+		return nil
+	}
+	return &v.Float64
+}
+
+// nullBool wraps a value for writing. Booleans are stored as 0 or 1 under a
+// CHECK constraint, SQLite having no boolean type of its own.
+func nullBool(v *bool) sql.NullInt64 {
+	if v == nil {
+		return sql.NullInt64{}
+	}
+	n := int64(0)
+	if *v {
+		n = 1
+	}
+	return sql.NullInt64{Int64: n, Valid: true}
+}
+
+// boolPtr unwraps a stored 0 or 1 that was read.
+func boolPtr(v sql.NullInt64) *bool {
+	if !v.Valid {
+		return nil
+	}
+	b := v.Int64 != 0
+	return &b
+}
+
+// nullTime wraps a timestamp for writing, in the stored layout.
+func nullTime(v *time.Time) sql.NullString {
+	if v == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: formatTime(*v), Valid: true}
+}
+
+// timePtr unwraps a stored timestamp that was read.
+func timePtr(v sql.NullString) (*time.Time, error) {
+	if !v.Valid {
+		return nil, nil
+	}
+	t, err := parseTime(v.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
