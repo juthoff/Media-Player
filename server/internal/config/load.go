@@ -1,0 +1,348 @@
+package config
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+)
+
+// Environment variable names. Each mirrors the YAML path it overrides, so the
+// add-on's run.sh can translate one into the other without a lookup table.
+const (
+	// EnvConfig names the configuration file to read.
+	EnvConfig = "MEDIAPLAYER_CONFIG"
+	// EnvHTTPAddr overrides http.addr.
+	EnvHTTPAddr = "MEDIAPLAYER_HTTP_ADDR"
+	// EnvDataDir overrides data.dir.
+	EnvDataDir = "MEDIAPLAYER_DATA_DIR"
+	// EnvLogLevel overrides log.level.
+	EnvLogLevel = "MEDIAPLAYER_LOG_LEVEL"
+	// EnvLogFormat overrides log.format.
+	EnvLogFormat = "MEDIAPLAYER_LOG_FORMAT"
+	// EnvSigningKey overrides streaming.signingKey. It has no flag counterpart:
+	// a command line is readable by every user on the machine.
+	EnvSigningKey = "MEDIAPLAYER_STREAMING_SIGNING_KEY"
+)
+
+// ErrVersionRequested is returned by Load when --version was passed. It is a
+// sentinel rather than a flag on Config because it is not configuration: the
+// caller prints a version and exits successfully, and there is nothing to
+// validate.
+var ErrVersionRequested = errors.New("config: version requested")
+
+// file is the YAML document's shape.
+//
+// It is separate from Config, and every field is a pointer, for two reasons.
+// A pointer distinguishes "the file set this to the zero value" from "the file
+// did not mention it", which is what lets the file override defaults without
+// erasing settings it says nothing about. And the fields that are enums in
+// Config are plain strings here, because yaml.v3 does not consult
+// encoding.TextUnmarshaler — decoding straight into a slog.Level would fail,
+// and decoding into library.Type would accept any string at all. Converting
+// them here is also where a bad value gets an error naming the YAML path the
+// human actually typed.
+type file struct {
+	// HTTP is the http: block, nil when the document has none.
+	HTTP *struct {
+		// Addr overrides HTTP.Addr.
+		Addr *string `yaml:"addr"`
+	} `yaml:"http"`
+	// Data is the data: block, nil when the document has none.
+	Data *struct {
+		// Dir overrides Data.Dir.
+		Dir *string `yaml:"dir"`
+	} `yaml:"data"`
+	// Log is the log: block, nil when the document has none.
+	Log *struct {
+		// Level overrides Log.Level. It is a string rather than a slog.Level
+		// because yaml.v3 does not consult encoding.TextUnmarshaler, so the
+		// name is parsed by applyFile, where a bad value can be reported
+		// against the YAML path the human typed.
+		Level *string `yaml:"level"`
+		// Format overrides Log.Format. A string for the same reason as Level;
+		// its validity is decided by Config.Validate rather than here, so the
+		// error is the same whichever source supplied it.
+		Format *string `yaml:"format"`
+	} `yaml:"log"`
+	// Scan is the scan: block, nil when the document has none.
+	Scan *struct {
+		// Extensions replaces Scan.Extensions outright rather than adding to
+		// the default set, so a document that lists one extension gets one.
+		Extensions *[]string `yaml:"extensions"`
+	} `yaml:"scan"`
+	// Streaming is the streaming: block, nil when the document has none.
+	Streaming *struct {
+		// SigningKey overrides Streaming.SigningKey. It is the one setting a
+		// file should not normally carry: the environment is where a
+		// credential belongs.
+		SigningKey *string `yaml:"signingKey"`
+	} `yaml:"streaming"`
+	// Libraries is the libraries: block. Nil means the document said nothing
+	// and the roots are left alone; an empty list means it said "none", which
+	// is a legal configuration with nothing to index.
+	Libraries *[]struct {
+		// Name is the root's display name. Not a pointer: a list entry is
+		// present or absent as a whole, so there is no "unset" to distinguish.
+		Name string `yaml:"name"`
+		// Type is the root's declared kind, converted to library.Type by
+		// applyFile and rejected by Config.Validate if it is neither movie nor
+		// series. Decoding straight into library.Type would accept any string.
+		Type string `yaml:"type"`
+		// Path is the root's mount point, required to be absolute by
+		// Config.Validate.
+		Path string `yaml:"path"`
+	} `yaml:"libraries"`
+}
+
+// flags holds the values the command line parsed, alongside the flag set that
+// records which of them were actually present.
+//
+// Every value field below holds its zero value unless the corresponding flag
+// was passed: parseFlags declares them with zero defaults rather than the real
+// ones, so reading a field without first checking set.Visit says nothing about
+// what the user asked for. The real defaults come from Defaults.
+type flags struct {
+	// set is the parsed flag set. Its Visit method is what distinguishes a flag
+	// that was passed from one that merely has a default.
+	set *flag.FlagSet
+	// configPath is --config: the YAML file to read.
+	configPath string
+	// httpAddr is --http-addr.
+	httpAddr string
+	// dataDir is --data-dir.
+	dataDir string
+	// logLevel is --log-level.
+	logLevel string
+	// logFormat is --log-format.
+	logFormat string
+	// version is --version.
+	version bool
+}
+
+// Load resolves the configuration from defaults, an optional YAML file, the
+// environment and the command line, in that order of increasing precedence.
+//
+// args is the argument list without the program name, and lookupEnv reads the
+// environment; both are parameters rather than reads of os.Args and os.Getenv
+// so that the whole precedence chain can be exercised without a test having to
+// mutate process-wide state. usage receives the flag package's help output.
+//
+// It returns ErrVersionRequested, and nothing else, when --version was passed.
+func Load(args []string, lookupEnv func(string) (string, bool), usage io.Writer) (Config, error) {
+	f, err := parseFlags(args, usage)
+	if err != nil {
+		return Config{}, err
+	}
+	if f.version {
+		return Config{}, ErrVersionRequested
+	}
+
+	cfg := Defaults()
+
+	// The file has to be located before it can be read, and locating it obeys
+	// the same precedence as everything else: a flag beats the environment.
+	// Nothing at all means no file, which is what keeps a bare `make run`
+	// working; a path that was given and is missing is an error, because
+	// starting on defaults after a typo produces a server that looks healthy
+	// while serving nothing.
+	path, source := "", ""
+	if v, ok := lookupEnv(EnvConfig); ok {
+		path, source = v, EnvConfig
+	}
+	if visited(f.set, "config") {
+		path, source = f.configPath, "--config"
+	}
+	switch {
+	case path != "":
+		if err := applyFile(&cfg, path); err != nil {
+			return Config{}, err
+		}
+	case source != "":
+		// Asked for a file and named none. Treated the same whichever source
+		// said it: an empty MEDIAPLAYER_CONFIG used to mean "no file" while an
+		// empty --config was an error, and one of those had to be wrong.
+		return Config{}, fmt.Errorf("%s: must name a file", source)
+	}
+
+	if err := applyEnv(&cfg, lookupEnv); err != nil {
+		return Config{}, err
+	}
+	if err := applyFlags(&cfg, f); err != nil {
+		return Config{}, err
+	}
+
+	cfg.normalize()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// parseFlags declares the command line and parses args.
+//
+// Every flag is declared with its zero value rather than its real default. The
+// flag package cannot distinguish "not passed" from "passed a value equal to
+// the default", so a flag declared with the real default would override the
+// configuration file on every run, whether or not anyone passed it. The real
+// defaults come from Defaults, and applyFlags consults Visit to apply only what
+// was actually on the command line.
+func parseFlags(args []string, usage io.Writer) (flags, error) {
+	var f flags
+	f.set = flag.NewFlagSet("mediaserver", flag.ContinueOnError)
+	f.set.SetOutput(usage)
+
+	f.set.StringVar(&f.configPath, "config", "", "path to the YAML configuration file")
+	f.set.StringVar(&f.httpAddr, "http-addr", "", "address to listen on (default \":8080\")")
+	f.set.StringVar(&f.dataDir, "data-dir", "", "directory for the index (default \"data\")")
+	f.set.StringVar(&f.logLevel, "log-level", "", "debug, info, warn or error (default \"info\")")
+	f.set.StringVar(&f.logFormat, "log-format", "", "text or json (default \"text\")")
+	f.set.BoolVar(&f.version, "version", false, "print the version and exit")
+
+	if err := f.set.Parse(args); err != nil {
+		// flag has already written the problem and the usage text to usage;
+		// wrapping it again would print it twice.
+		return flags{}, fmt.Errorf("parsing flags: %w", err)
+	}
+	if f.set.NArg() > 0 {
+		return flags{}, fmt.Errorf("unexpected argument %q: this server takes flags only", f.set.Arg(0))
+	}
+	return f, nil
+}
+
+// visited reports whether name was present on the command line, as opposed to
+// merely declared. flag.FlagSet offers no direct lookup for this, only Visit
+// over everything that was set.
+func visited(set *flag.FlagSet, name string) bool {
+	found := false
+	set.Visit(func(fl *flag.Flag) {
+		if fl.Name == name {
+			found = true
+		}
+	})
+	return found
+}
+
+// applyFile reads the YAML document at path and applies whatever it specifies.
+func applyFile(cfg *Config, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening configuration file: %w", err)
+	}
+	defer f.Close()
+
+	var doc file
+	dec := yaml.NewDecoder(f)
+	// An unknown key is an error rather than something to ignore. A typo in a
+	// setting that is silently dropped leaves a server running with a value the
+	// person who configured it believes they changed.
+	dec.KnownFields(true)
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+
+	if doc.HTTP != nil && doc.HTTP.Addr != nil {
+		cfg.HTTP.Addr = *doc.HTTP.Addr
+	}
+	if doc.Data != nil && doc.Data.Dir != nil {
+		cfg.Data.Dir = *doc.Data.Dir
+	}
+	if doc.Log != nil && doc.Log.Level != nil {
+		level, err := parseLevel(*doc.Log.Level)
+		if err != nil {
+			return fmt.Errorf("%s: log.level: %w", path, err)
+		}
+		cfg.Log.Level = level
+	}
+	if doc.Log != nil && doc.Log.Format != nil {
+		cfg.Log.Format = Format(*doc.Log.Format)
+	}
+	if doc.Scan != nil && doc.Scan.Extensions != nil {
+		cfg.Scan.Extensions = *doc.Scan.Extensions
+	}
+	if doc.Streaming != nil && doc.Streaming.SigningKey != nil {
+		cfg.Streaming.SigningKey = Secret(*doc.Streaming.SigningKey)
+	}
+	if doc.Libraries != nil {
+		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
+		for _, entry := range *doc.Libraries {
+			cfg.Libraries = append(cfg.Libraries, Library{
+				Name: entry.Name,
+				Type: library.Type(entry.Type),
+				Path: entry.Path,
+			})
+		}
+	}
+	return nil
+}
+
+// applyEnv applies the environment variables that are present. An unset
+// variable is left alone rather than read as an empty string, so exporting
+// nothing is the same as saying nothing.
+func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
+	if v, ok := lookupEnv(EnvHTTPAddr); ok {
+		cfg.HTTP.Addr = v
+	}
+	if v, ok := lookupEnv(EnvDataDir); ok {
+		cfg.Data.Dir = v
+	}
+	if v, ok := lookupEnv(EnvLogLevel); ok {
+		level, err := parseLevel(v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", EnvLogLevel, err)
+		}
+		cfg.Log.Level = level
+	}
+	if v, ok := lookupEnv(EnvLogFormat); ok {
+		cfg.Log.Format = Format(v)
+	}
+	if v, ok := lookupEnv(EnvSigningKey); ok {
+		cfg.Streaming.SigningKey = Secret(v)
+	}
+	return nil
+}
+
+// applyFlags applies the flags that were present on the command line, which is
+// the last and highest-precedence source.
+func applyFlags(cfg *Config, f flags) error {
+	var err error
+	f.set.Visit(func(fl *flag.Flag) {
+		switch fl.Name {
+		case "http-addr":
+			cfg.HTTP.Addr = f.httpAddr
+		case "data-dir":
+			cfg.Data.Dir = f.dataDir
+		case "log-level":
+			level, parseErr := parseLevel(f.logLevel)
+			if parseErr != nil {
+				err = errors.Join(err, fmt.Errorf("--log-level: %w", parseErr))
+				return
+			}
+			cfg.Log.Level = level
+		case "log-format":
+			cfg.Log.Format = Format(f.logFormat)
+		}
+	})
+	return err
+}
+
+// parseLevel converts a configured level name into a slog.Level.
+//
+// slog.Level.UnmarshalText does the work, including the offset forms such as
+// "warn+1"; this wrapper exists to accept the lowercase names a configuration
+// file would naturally use and to produce an error that lists the valid values
+// rather than repeating the input back.
+func parseLevel(s string) (slog.Level, error) {
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(strings.ToUpper(strings.TrimSpace(s)))); err != nil {
+		return 0, fmt.Errorf("%q is not one of debug, info, warn, error", s)
+	}
+	return level, nil
+}

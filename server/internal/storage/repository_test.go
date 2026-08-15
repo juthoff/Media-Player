@@ -1,0 +1,1239 @@
+// Tests for the nine repositories internal/storage exposes, and for the schema
+// constraints behind them.
+//
+// Every scenario runs against a real, migrated SQLite index in a t.TempDir():
+// the constraints under test — the foreign keys, the unique indexes, the CHECK
+// clauses, the ON DELETE behaviour — live in 0001_initial_schema.sql, and the
+// only way to assert that a migration actually declared one is to try the write
+// it is supposed to refuse. That is also how the SQL file is covered at all:
+// it has no Go declarations of its own.
+//
+// One subtest per table, each with its own index, so a failure names the table
+// it happened in and no two scenarios share state.
+//
+// Timestamps: storage stores RFC 3339 to the second, deliberately, because the
+// contract's date-time fields carry no sub-second precision. So a value read
+// back is the truncated form of what was written, and the assertions below
+// compare against a truncated expectation rather than against time.Now().
+//
+// Scenarios:
+//  1. a library root is minted once and reconciled in place — checks: the ID's
+//     prefix, that a second Sync returns the same ID, CreatedAt and UpdatedAt,
+//     that a renamed root keeps its ID and gains the new Name, that a root
+//     dropped from the configuration is still listed, and that Sync returns the
+//     roots in configured order
+//  2. a root remounted at a new path keeps its identifier — checks: the ID
+//     across the move, the stored Path afterwards, and that a genuinely new
+//     root still gets a fresh ID
+//  3. an indexed file keeps its identifier across a re-probe — checks: the
+//     returned ID before and after, CreatedAt, and every probe-derived field
+//     read back through GetByLocation, including the nil ones
+//  4. a file under a root that does not exist is refused — checks: that the
+//     write returns ErrConflict, which is the foreign key being enforced
+//  5. removing a file removes the title that played from it — checks: that
+//     Movies().Get returns ErrNotFound afterwards, and that removing a file
+//     twice is not an error
+//  6. a movie is keyed on the file it plays from — checks: the returned ID and
+//     AddedAt across two writes, the updated Title, the nullable fields, and
+//     the order and filtering of List
+//  7. a series reports the seasons and episodes it actually has — checks:
+//     Series.SeasonCount, Series.EpisodeCount and Season.EpisodeCount as
+//     episodes are added, and the order of ListBySeason and ListBySeries
+//  8. a season keeps its identifier when its folder is renamed — checks: the
+//     returned ID, FolderName, Title and NumberingMode
+//  9. two files claiming the same episode slot collide — checks: that the
+//     second write returns ErrConflict rather than overwriting the first
+//  10. the household profile is there from the first migration — checks:
+//     User.ID, User.Name, and ErrNotFound for any other profile
+//  11. playback progress is idempotent — checks: the row count after two
+//     writes, and the position, duration and completed flag read back
+//  12. playback progress outlives the title it points at — checks: that
+//     deleting the media file leaves the progress row untouched, that it is
+//     still listed for continue-watching, and that re-indexing the file does
+//     not disturb it
+//  13. a position the schema cannot accept is refused — checks: ErrConflict for
+//     a negative position, an item type that is not playable, and a profile
+//     that does not exist
+//  14. continue-watching excludes finished titles, newest first — checks: the
+//     identifiers returned by ListUnfinished, their order, the effect of a
+//     limit, and the default page a non-positive limit falls back to
+//  15. unmatched files are replaced per root rather than accumulated — checks:
+//     the rows after each replacement, the minted identifiers, the LibraryID
+//     pointer, and ErrConflict for two records of the same path
+//
+// Out of scope:
+//   - Concurrent writers. The writer pool is one connection by construction, so
+//     there is nothing to interleave; a test would be asserting SetMaxOpenConns.
+//   - Two roots sharing a name or a path within one configuration. Validate
+//     refuses that configuration before Sync ever sees it, and config_test.go
+//     tables both cases; asserting here as well would pin which of the two
+//     layers rejects it first.
+//   - Query plans. Whether a listing uses the index built for it is a
+//     performance question, and EXPLAIN QUERY PLAN output is not a stable
+//     contract to assert against.
+package storage_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// ptr returns a pointer to v. The domain types use pointers for everything the
+// scanner may have nothing to record, so building a fully populated value
+// otherwise needs a named variable per field.
+func ptr[T any](v T) *T { return &v }
+
+// storedTime is what a timestamp looks like after a round trip: UTC, truncated
+// to the second. Assertions compare against this rather than against the value
+// they passed in, because storing more precision than is read back would make a
+// round-tripped value compare unequal to itself.
+func storedTime(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
+
+// seedRoot reconciles one library root into the index and returns it as stored.
+func seedRoot(t *testing.T, db *storage.DB, name, path string, kind library.Type) library.Library {
+	t.Helper()
+
+	synced, err := db.Libraries().Sync(t.Context(), []library.Library{
+		{Name: name, Type: kind, Path: path},
+	})
+	if err != nil {
+		t.Fatalf("seeding the library root %q: %v", name, err)
+	}
+	if len(synced) != 1 {
+		t.Fatalf("Sync returned %d roots, want 1", len(synced))
+	}
+	return synced[0]
+}
+
+// seedFile indexes one walked file under a root and returns it as stored. Only
+// the location and stat fields are set, which is exactly what a walk knows
+// before ffprobe has run.
+func seedFile(t *testing.T, db *storage.DB, libraryID, relativePath string) library.MediaFile {
+	t.Helper()
+
+	stored, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    libraryID,
+		RelativePath: relativePath,
+		SizeBytes:    4096,
+		ModTime:      time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("indexing %q: %v", relativePath, err)
+	}
+	return stored
+}
+
+// seedMovie writes a film against a file and returns it as stored.
+func seedMovie(t *testing.T, db *storage.DB, libraryID, mediaFileID, title string) library.Movie {
+	t.Helper()
+
+	stored, err := db.Movies().Upsert(t.Context(), library.Movie{
+		LibraryID:   libraryID,
+		MediaFileID: mediaFileID,
+		Title:       title,
+	})
+	if err != nil {
+		t.Fatalf("writing the movie %q: %v", title, err)
+	}
+	return stored
+}
+
+// seedProgress records a playback position for the household profile.
+func seedProgress(t *testing.T, db *storage.DB, itemType library.ItemType, itemID string, position float64, completed bool) library.Progress {
+	t.Helper()
+
+	stored, err := db.Progress().Upsert(t.Context(), library.Progress{
+		UserID:          library.HouseholdUserID,
+		ItemType:        itemType,
+		ItemID:          itemID,
+		PositionSeconds: position,
+		DurationSeconds: 5400,
+		Completed:       completed,
+	})
+	if err != nil {
+		t.Fatalf("recording progress against %q: %v", itemID, err)
+	}
+	return stored
+}
+
+// TestRepositories checks the nine repositories and the schema constraints they
+// rely on. See the file header for the scenario list.
+func TestRepositories(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a library root is minted once and reconciled in place", func(t *testing.T) {
+		// Attributes checked: Library.ID across three Syncs, Library.CreatedAt,
+		// Library.Name, Library.Path, and the contents of List.
+		t.Parallel()
+
+		db := openIndex(t)
+		configured := []library.Library{
+			{Name: "Filme", Type: library.TypeMovie, Path: "/media/filme"},
+			{Name: "Serien", Type: library.TypeSeries, Path: "/media/serien"},
+		}
+
+		first, err := db.Libraries().Sync(t.Context(), configured)
+		if err != nil {
+			t.Fatalf("the first Sync() = %v, want nil", err)
+		}
+		if len(first) != 2 {
+			t.Fatalf("Sync returned %d roots, want 2 in configured order", len(first))
+		}
+		if first[0].Name != "Filme" || first[1].Name != "Serien" {
+			t.Errorf("Sync returned %q then %q, want them in the order they were configured",
+				first[0].Name, first[1].Name)
+		}
+		for _, root := range first {
+			if got, want := root.ID[:3], library.PrefixLibrary+"_"; got != want {
+				t.Errorf("Library.ID = %q, want it to carry the %q prefix", root.ID, want)
+			}
+			if root.CreatedAt.IsZero() {
+				t.Errorf("Library{%s}.CreatedAt is the zero time", root.Name)
+			}
+		}
+
+		// The identity of a root is its path, because the configuration file has
+		// no identifier field. Reconciling the same configuration twice must
+		// therefore mint nothing: every media_file, movie and series row already
+		// references the identifier from the first run.
+		second, err := db.Libraries().Sync(t.Context(), configured)
+		if err != nil {
+			t.Fatalf("the second Sync() = %v, want nil", err)
+		}
+		for i := range first {
+			if second[i].ID != first[i].ID {
+				t.Errorf("Sync minted a new ID for %q: %q then %q — every row referencing the "+
+					"first one is now orphaned", first[i].Name, first[i].ID, second[i].ID)
+			}
+			if !second[i].CreatedAt.Equal(storedTime(first[i].CreatedAt)) {
+				t.Errorf("Library{%s}.CreatedAt moved from %v to %v across a no-op Sync",
+					first[i].Name, first[i].CreatedAt, second[i].CreatedAt)
+			}
+			// Nothing changed, so nothing is written: restarting the server must
+			// not touch updated_at on every root every time.
+			if !second[i].UpdatedAt.Equal(storedTime(first[i].UpdatedAt)) {
+				t.Errorf("Library{%s}.UpdatedAt moved from %v to %v across a no-op Sync",
+					first[i].Name, first[i].UpdatedAt, second[i].UpdatedAt)
+			}
+		}
+
+		// A root whose name changed in the add-on form is updated in place rather
+		// than replaced, which is the difference between renaming a library and
+		// re-indexing the whole thing.
+		renamed, err := db.Libraries().Sync(t.Context(), []library.Library{
+			{Name: "Spielfilme", Type: library.TypeMovie, Path: "/media/filme"},
+		})
+		if err != nil {
+			t.Fatalf("Sync() after a rename = %v, want nil", err)
+		}
+		if renamed[0].ID != first[0].ID {
+			t.Errorf("renaming a root changed its ID from %q to %q", first[0].ID, renamed[0].ID)
+		}
+		if got, want := renamed[0].Name, "Spielfilme"; got != want {
+			t.Errorf("Library.Name = %q, want %q", got, want)
+		}
+
+		// That last Sync named one root. Dropping a root from the configuration
+		// must not delete anything: a typo in the add-on form would otherwise wipe
+		// an index whose only recovery is a full rescan of the collection.
+		listed, err := db.Libraries().List(t.Context())
+		if err != nil {
+			t.Fatalf("List() = %v, want nil", err)
+		}
+		if len(listed) != 2 {
+			t.Fatalf("List() returned %d roots, want both — a root missing from the "+
+				"configuration is not a root to delete", len(listed))
+		}
+		// Listed by name: "Serien" sorts after "Spielfilme".
+		if listed[0].Name != "Serien" || listed[1].Name != "Spielfilme" {
+			t.Errorf("List() returned %q then %q, want them ordered by name",
+				listed[0].Name, listed[1].Name)
+		}
+
+		got, err := db.Libraries().Get(t.Context(), first[0].ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the renamed root", err)
+		}
+		if got.Name != "Spielfilme" || got.Path != "/media/filme" || got.Type != library.TypeMovie {
+			t.Errorf("Get() = %+v, want the renamed root at its unchanged path", got)
+		}
+		if _, err := db.Libraries().Get(t.Context(), "lb_does_not_exist"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Get() for an unknown root = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("a root remounted at a new path keeps its identifier", func(t *testing.T) {
+		// Attributes checked: Library.ID and CreatedAt across the move, the stored
+		// Path afterwards, the number of rows in the index, and that a genuinely
+		// new root still gets a fresh identifier.
+		t.Parallel()
+
+		// Remounting is a normal thing to do to a NAS — /media/filme becomes
+		// /mnt/filme and the household still calls it "Filme". Matching on path
+		// alone would insert a second row carrying a name the unique index already
+		// holds, so the write would fail, startup would fail, and the supervisor
+		// would restart the container into the same failure forever. Falling back
+		// to the name is what turns that into an update, and keeps the identifier
+		// every media_file row under the root already points at.
+		db := openIndex(t)
+		before := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, before.ID, "Manitu.mp4")
+
+		after, err := db.Libraries().Sync(t.Context(), []library.Library{
+			{Name: "Filme", Type: library.TypeMovie, Path: "/mnt/filme"},
+		})
+		if err != nil {
+			t.Fatalf("Sync() after a remount = %v, want the root updated in place", err)
+		}
+		if after[0].ID != before.ID {
+			t.Errorf("the remounted root has ID %q, was %q — every file indexed under it is "+
+				"now orphaned", after[0].ID, before.ID)
+		}
+		if got, want := after[0].Path, "/mnt/filme"; got != want {
+			t.Errorf("Library.Path = %q, want %q: the root moved and the index has to follow",
+				got, want)
+		}
+		if !after[0].CreatedAt.Equal(storedTime(before.CreatedAt)) {
+			t.Errorf("Library.CreatedAt moved from %v to %v across a remount",
+				before.CreatedAt, after[0].CreatedAt)
+		}
+
+		roots, err := db.Libraries().List(t.Context())
+		if err != nil {
+			t.Fatalf("List() = %v, want nil", err)
+		}
+		if len(roots) != 1 {
+			t.Errorf("List() returned %d roots after a remount, want the one that moved", len(roots))
+		}
+		// The files under it are still attributed to it, which is the point of
+		// keeping the identifier rather than minting a new one.
+		files, err := db.MediaFiles().ListByLibrary(t.Context(), before.ID)
+		if err != nil {
+			t.Fatalf("ListByLibrary() = %v, want nil", err)
+		}
+		if len(files) != 1 || files[0].ID != file.ID {
+			t.Errorf("the remounted root holds %v, want the file indexed before it moved", files)
+		}
+
+		// A root that matches neither an indexed path nor an indexed name is new.
+		fresh, err := db.Libraries().Sync(t.Context(), []library.Library{
+			{Name: "Filme", Type: library.TypeMovie, Path: "/mnt/filme"},
+			{Name: "Serien", Type: library.TypeSeries, Path: "/mnt/serien"},
+		})
+		if err != nil {
+			t.Fatalf("Sync() adding a root = %v, want nil", err)
+		}
+		if fresh[1].ID == fresh[0].ID || fresh[1].ID == "" {
+			t.Errorf("the new root was given ID %q, want one of its own", fresh[1].ID)
+		}
+	})
+
+	t.Run("an indexed file keeps its identifier across a re-probe", func(t *testing.T) {
+		// Attributes checked: MediaFile.ID and CreatedAt across two writes, and
+		// every probe-derived field read back through GetByLocation.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+
+		const path = "Der Schuh des Manitu (2001)/Der Schuh des Manitu.mp4"
+		walked := library.MediaFile{
+			LibraryID:    root.ID,
+			RelativePath: path,
+			SizeBytes:    1_234_567_890,
+			// A modification time with nanoseconds, because this one column is
+			// stored as a Unix nanosecond count rather than as a truncated
+			// timestamp: it is compared and never displayed.
+			ModTime: time.Date(2024, 3, 1, 12, 0, 0, 123456789, time.UTC),
+		}
+
+		first, err := db.MediaFiles().Upsert(t.Context(), walked)
+		if err != nil {
+			t.Fatalf("Upsert() = %v, want nil", err)
+		}
+		if got, want := first.ID[:3], library.PrefixMediaFile+"_"; got != want {
+			t.Errorf("MediaFile.ID = %q, want the %q prefix", first.ID, want)
+		}
+		if first.Playable {
+			t.Error("a file that has only been walked is Playable; an unexamined file must not " +
+				"be offered to a client")
+		}
+
+		// The probe is a separate pass, and it arrives with no identifier of its
+		// own — the file is looked up by (root, relative path). Reusing the
+		// identifier is what stops a re-probe from orphaning the progress recorded
+		// against the title this file belongs to.
+		probed := first
+		probed.ID = ""
+		probed.SizeBytes = 1_234_567_890
+		probed.Container = ptr("mp4")
+		probed.VideoCodec = ptr("h264")
+		probed.AudioCodec = ptr("aac")
+		probed.DurationSeconds = ptr(5432.5)
+		probed.Width = ptr(1920)
+		probed.Height = ptr(1080)
+		probed.BitrateBps = ptr(int64(8_000_000))
+		probed.Faststart = ptr(true)
+		probed.Playable = true
+		probed.ProbedAt = ptr(time.Date(2024, 4, 2, 9, 30, 15, 500_000_000, time.UTC))
+
+		second, err := db.MediaFiles().Upsert(t.Context(), probed)
+		if err != nil {
+			t.Fatalf("the re-probe Upsert() = %v, want nil", err)
+		}
+		if second.ID != first.ID {
+			t.Fatalf("the re-probe minted %q for the file already indexed as %q; identifiers "+
+				"have to survive a rescan", second.ID, first.ID)
+		}
+		if !second.CreatedAt.Equal(first.CreatedAt) {
+			t.Errorf("MediaFile.CreatedAt moved from %v to %v across a re-probe",
+				first.CreatedAt, second.CreatedAt)
+		}
+
+		read, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, path)
+		if err != nil {
+			t.Fatalf("GetByLocation() = %v, want the probed file", err)
+		}
+		if read.ID != first.ID {
+			t.Errorf("GetByLocation().ID = %q, want %q", read.ID, first.ID)
+		}
+		if !read.ModTime.Equal(walked.ModTime) {
+			t.Errorf("MediaFile.ModTime = %v, want %v exactly — change detection compares it "+
+				"against what stat reports", read.ModTime, walked.ModTime)
+		}
+		if read.SizeBytes != walked.SizeBytes {
+			t.Errorf("MediaFile.SizeBytes = %d, want %d", read.SizeBytes, walked.SizeBytes)
+		}
+		if read.Container == nil || *read.Container != "mp4" {
+			t.Errorf("MediaFile.Container = %v, want mp4", read.Container)
+		}
+		if read.VideoCodec == nil || *read.VideoCodec != "h264" {
+			t.Errorf("MediaFile.VideoCodec = %v, want h264", read.VideoCodec)
+		}
+		if read.AudioCodec == nil || *read.AudioCodec != "aac" {
+			t.Errorf("MediaFile.AudioCodec = %v, want aac", read.AudioCodec)
+		}
+		if read.DurationSeconds == nil || *read.DurationSeconds != 5432.5 {
+			t.Errorf("MediaFile.DurationSeconds = %v, want 5432.5", read.DurationSeconds)
+		}
+		if read.Width == nil || *read.Width != 1920 || read.Height == nil || *read.Height != 1080 {
+			t.Errorf("MediaFile frame size = %v x %v, want 1920 x 1080", read.Width, read.Height)
+		}
+		if read.BitrateBps == nil || *read.BitrateBps != 8_000_000 {
+			t.Errorf("MediaFile.BitrateBps = %v, want 8000000", read.BitrateBps)
+		}
+		if read.Faststart == nil || !*read.Faststart {
+			t.Errorf("MediaFile.Faststart = %v, want true — it decides whether playback can "+
+				"begin before the whole file is reachable", read.Faststart)
+		}
+		if !read.Playable {
+			t.Error("MediaFile.Playable = false after a successful probe")
+		}
+		// Nil means "the probe recorded nothing", and it has to survive the round
+		// trip as nil rather than as an empty string: the two mean different things
+		// for a playability reason.
+		if read.PlayabilityReason != nil {
+			t.Errorf("MediaFile.PlayabilityReason = %v, want nil for a file that plays", read.PlayabilityReason)
+		}
+		if read.ProbedAt == nil || !read.ProbedAt.Equal(storedTime(*probed.ProbedAt)) {
+			t.Errorf("MediaFile.ProbedAt = %v, want %v", read.ProbedAt, storedTime(*probed.ProbedAt))
+		}
+
+		// A file that could not be played carries a reason a human can act on.
+		unplayable := seedFile(t, db, root.ID, "Kaputt/Kaputt.mp4")
+		unplayable.Playable = false
+		unplayable.PlayabilityReason = ptr("unsupported audio codec: ac3")
+		if _, err := db.MediaFiles().Upsert(t.Context(), unplayable); err != nil {
+			t.Fatalf("recording an unplayable file: %v", err)
+		}
+		readBack, err := db.MediaFiles().Get(t.Context(), unplayable.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the unplayable file", err)
+		}
+		if readBack.PlayabilityReason == nil || *readBack.PlayabilityReason == "" {
+			t.Error("an unplayable file carries no reason; nothing is dropped silently")
+		}
+
+		// Listing is by path, because a scan compares it against what the walk saw
+		// to find the files that have disappeared.
+		files, err := db.MediaFiles().ListByLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibrary() = %v, want nil", err)
+		}
+		if len(files) != 2 || files[0].RelativePath > files[1].RelativePath {
+			t.Errorf("ListByLibrary() returned %d files, out of path order", len(files))
+		}
+
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, "Nichts.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("GetByLocation() for a path that is not indexed = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("a file under a root that does not exist is refused", func(t *testing.T) {
+		// Attributes checked: that the write returns an error unwrapping to
+		// ErrConflict.
+		t.Parallel()
+
+		db := openIndex(t)
+
+		// SQLite has foreign keys off by default, so this assertion is really about
+		// whether the connection pragma took: without it the row would be accepted
+		// and every ON DELETE CASCADE in the schema would be inert.
+		_, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:    "lb_never_configured",
+			RelativePath: "Irgendwas.mp4",
+			SizeBytes:    1,
+			ModTime:      time.Now(),
+		})
+		if !errors.Is(err, storage.ErrConflict) {
+			t.Errorf("Upsert() under an unknown root = %v, want ErrConflict — the foreign key "+
+				"is not being enforced", err)
+		}
+	})
+
+	t.Run("removing a file removes the title that played from it", func(t *testing.T) {
+		// Attributes checked: ErrNotFound from Movies().Get and MediaFiles().Get
+		// after the delete, and the error from a second delete.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, root.ID, "Manitu.mp4")
+		movie := seedMovie(t, db, root.ID, file.ID, "Der Schuh des Manitu")
+
+		// This cascade is how a scan removes titles for files that have
+		// disappeared: delete the file rows and the movies go with them, in one
+		// statement, with no reconciliation pass to get wrong.
+		if err := db.MediaFiles().Delete(t.Context(), file.ID); err != nil {
+			t.Fatalf("Delete() = %v, want nil", err)
+		}
+		if _, err := db.MediaFiles().Get(t.Context(), file.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() after the delete = %v, want ErrNotFound", err)
+		}
+		if _, err := db.Movies().Get(t.Context(), movie.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Movies().Get() after the file was deleted = %v, want ErrNotFound", err)
+		}
+
+		// A scan removing a file it has already removed has nothing to report.
+		if err := db.MediaFiles().Delete(t.Context(), file.ID); err != nil {
+			t.Errorf("the second Delete() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a movie is keyed on the file it plays from", func(t *testing.T) {
+		// Attributes checked: Movie.ID and AddedAt across two writes, Title, Year,
+		// DurationSeconds, ImageID, and the order and filtering of List.
+		t.Parallel()
+
+		db := openIndex(t)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		classics := seedRoot(t, db, "Klassiker", "/media/klassiker", library.TypeMovie)
+
+		file := seedFile(t, db, films.ID, "Manitu.mp4")
+		first := seedMovie(t, db, films.ID, file.ID, "Der Schuh des Manitu")
+		if got, want := first.ID[:3], library.PrefixMovie+"_"; got != want {
+			t.Errorf("Movie.ID = %q, want the %q prefix", first.ID, want)
+		}
+
+		// One file is one film. Re-parsing the filename has to update the row
+		// rather than put a second film beside it.
+		second, err := db.Movies().Upsert(t.Context(), library.Movie{
+			LibraryID:       films.ID,
+			MediaFileID:     file.ID,
+			Title:           "Der Schuh des Manitu (Director's Cut)",
+			Year:            ptr(2001),
+			DurationSeconds: ptr(5432.5),
+			ImageID:         ptr("img_manitu"),
+		})
+		if err != nil {
+			t.Fatalf("the second Upsert() = %v, want nil", err)
+		}
+		if second.ID != first.ID {
+			t.Errorf("re-parsing minted %q beside %q; the file is the film's identity",
+				second.ID, first.ID)
+		}
+		if !second.AddedAt.Equal(first.AddedAt) {
+			t.Errorf("Movie.AddedAt moved from %v to %v; it records when the scanner first "+
+				"indexed the film", first.AddedAt, second.AddedAt)
+		}
+
+		read, err := db.Movies().Get(t.Context(), first.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the film", err)
+		}
+		if read.Title != "Der Schuh des Manitu (Director's Cut)" {
+			t.Errorf("Movie.Title = %q, want the re-parsed title", read.Title)
+		}
+		if read.Year == nil || *read.Year != 2001 {
+			t.Errorf("Movie.Year = %v, want 2001", read.Year)
+		}
+		if read.DurationSeconds == nil || *read.DurationSeconds != 5432.5 {
+			t.Errorf("Movie.DurationSeconds = %v, want 5432.5 — it is copied from the probe so "+
+				"a listing needs no query per row", read.DurationSeconds)
+		}
+		if read.ImageID == nil || *read.ImageID != "img_manitu" {
+			t.Errorf("Movie.ImageID = %v, want img_manitu", read.ImageID)
+		}
+
+		// Listing is by title across every root, which is why the supporting index
+		// is not scoped to one library.
+		other := seedFile(t, db, classics.ID, "Casablanca.mp4")
+		seedMovie(t, db, classics.ID, other.ID, "Casablanca")
+
+		all, err := db.Movies().List(t.Context(), "")
+		if err != nil {
+			t.Fatalf("List() = %v, want nil", err)
+		}
+		if len(all) != 2 || all[0].Title != "Casablanca" {
+			t.Errorf("List(\"\") returned %d films starting with %q, want both ordered by title",
+				len(all), all[0].Title)
+		}
+
+		filtered, err := db.Movies().List(t.Context(), classics.ID)
+		if err != nil {
+			t.Fatalf("List(libraryID) = %v, want nil", err)
+		}
+		if len(filtered) != 1 || filtered[0].Title != "Casablanca" {
+			t.Errorf("List(%q) returned %v, want only the film under that root", classics.ID, filtered)
+		}
+
+		if _, err := db.Movies().Get(t.Context(), "mv_does_not_exist"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Get() for an unknown film = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("a series reports the seasons and episodes it actually has", func(t *testing.T) {
+		// Attributes checked: Series.SeasonCount and EpisodeCount, Season.
+		// EpisodeCount, Episode.AbsoluteNumber, and the order of ListBySeason and
+		// ListBySeries.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		series, err := db.Series().Upsert(t.Context(), library.Series{
+			LibraryID:  root.ID,
+			FolderName: "Der Tatortreiniger",
+			Title:      "Der Tatortreiniger",
+			Year:       ptr(2011),
+		})
+		if err != nil {
+			t.Fatalf("writing the series: %v", err)
+		}
+
+		// The counts are subqueries rather than stored columns, so a fresh series
+		// reports zero without anything having to initialise a counter.
+		fresh, err := db.Series().Get(t.Context(), series.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the series", err)
+		}
+		if fresh.SeasonCount != 0 || fresh.EpisodeCount != 0 {
+			t.Errorf("a series with nothing under it reports %d seasons and %d episodes, want 0 and 0",
+				fresh.SeasonCount, fresh.EpisodeCount)
+		}
+
+		// Staffel rather than Season: the collection this indexes is German, and
+		// the folder name is stored as written.
+		seasons := make([]library.Season, 0, 2)
+		for _, number := range []int{1, 2} {
+			season, err := db.Seasons().Upsert(t.Context(), library.Season{
+				SeriesID:      series.ID,
+				Number:        number,
+				FolderName:    "Staffel 0" + string(rune('0'+number)),
+				NumberingMode: library.NumberingSeasonRelative,
+			})
+			if err != nil {
+				t.Fatalf("writing season %d: %v", number, err)
+			}
+			seasons = append(seasons, season)
+		}
+
+		// Written out of order so the ordering assertions below mean something.
+		type staged struct {
+			season   library.Season
+			number   int
+			absolute *int
+			title    string
+		}
+		for _, e := range []staged{
+			{season: seasons[1], number: 1, title: "Fest der Liebe"},
+			{season: seasons[0], number: 2, title: "Nicht ohne meinen Anwalt"},
+			{season: seasons[0], number: 1, title: "Der Fluch"},
+		} {
+			file := seedFile(t, db, root.ID, e.title+".mp4")
+			if _, err := db.Episodes().Upsert(t.Context(), library.Episode{
+				SeriesID:       series.ID,
+				SeasonID:       e.season.ID,
+				MediaFileID:    file.ID,
+				SeasonNumber:   e.season.Number,
+				EpisodeNumber:  e.number,
+				AbsoluteNumber: e.absolute,
+				Title:          e.title,
+			}); err != nil {
+				t.Fatalf("writing the episode %q: %v", e.title, err)
+			}
+		}
+
+		counted, err := db.Series().Get(t.Context(), series.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the series", err)
+		}
+		if counted.SeasonCount != 2 {
+			t.Errorf("Series.SeasonCount = %d, want 2", counted.SeasonCount)
+		}
+		if counted.EpisodeCount != 3 {
+			t.Errorf("Series.EpisodeCount = %d, want 3", counted.EpisodeCount)
+		}
+
+		listedSeasons, err := db.Seasons().ListBySeries(t.Context(), series.ID)
+		if err != nil {
+			t.Fatalf("ListBySeries() = %v, want nil", err)
+		}
+		if len(listedSeasons) != 2 || listedSeasons[0].Number != 1 || listedSeasons[1].Number != 2 {
+			t.Fatalf("ListBySeries() returned %d seasons, want them ordered by number", len(listedSeasons))
+		}
+		if listedSeasons[0].EpisodeCount != 2 || listedSeasons[1].EpisodeCount != 1 {
+			t.Errorf("season episode counts are %d and %d, want 2 and 1",
+				listedSeasons[0].EpisodeCount, listedSeasons[1].EpisodeCount)
+		}
+
+		// Ordered by the resolved episode number rather than by filename, which is
+		// the whole reason the number is parsed rather than sorted on.
+		firstSeason, err := db.Episodes().ListBySeason(t.Context(), seasons[0].ID)
+		if err != nil {
+			t.Fatalf("ListBySeason() = %v, want nil", err)
+		}
+		if len(firstSeason) != 2 || firstSeason[0].EpisodeNumber != 1 || firstSeason[1].EpisodeNumber != 2 {
+			t.Errorf("ListBySeason() returned %v, want episodes 1 then 2", firstSeason)
+		}
+		if firstSeason[0].AbsoluteNumber != nil {
+			t.Errorf("Episode.AbsoluteNumber = %v for a season-relative folder, want nil — null "+
+				"is the contract's value for the ordinary case", firstSeason[0].AbsoluteNumber)
+		}
+
+		whole, err := db.Episodes().ListBySeries(t.Context(), series.ID)
+		if err != nil {
+			t.Fatalf("ListBySeries() = %v, want nil", err)
+		}
+		if len(whole) != 3 {
+			t.Fatalf("ListBySeries() returned %d episodes, want 3", len(whole))
+		}
+		wantOrder := []struct{ season, episode int }{{1, 1}, {1, 2}, {2, 1}}
+		for i, want := range wantOrder {
+			if whole[i].SeasonNumber != want.season || whole[i].EpisodeNumber != want.episode {
+				t.Errorf("ListBySeries()[%d] is S%02dE%02d, want S%02dE%02d",
+					i, whole[i].SeasonNumber, whole[i].EpisodeNumber, want.season, want.episode)
+			}
+		}
+
+		// An absolutely numbered season keeps the number as written on the file
+		// alongside the resolved season-relative one.
+		absoluteFile := seedFile(t, db, root.ID, "Absolut.mp4")
+		absolute, err := db.Episodes().Upsert(t.Context(), library.Episode{
+			SeriesID:       series.ID,
+			SeasonID:       seasons[1].ID,
+			MediaFileID:    absoluteFile.ID,
+			SeasonNumber:   2,
+			EpisodeNumber:  2,
+			AbsoluteNumber: ptr(9),
+			Title:          "Absolut",
+		})
+		if err != nil {
+			t.Fatalf("writing an absolutely numbered episode: %v", err)
+		}
+		readAbsolute, err := db.Episodes().Get(t.Context(), absolute.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the episode", err)
+		}
+		if readAbsolute.AbsoluteNumber == nil || *readAbsolute.AbsoluteNumber != 9 {
+			t.Errorf("Episode.AbsoluteNumber = %v, want 9", readAbsolute.AbsoluteNumber)
+		}
+		if readAbsolute.EpisodeNumber != 2 {
+			t.Errorf("Episode.EpisodeNumber = %d, want the resolved season-relative 2",
+				readAbsolute.EpisodeNumber)
+		}
+
+		for name, err := range map[string]error{
+			"series":  errOf(db.Series().Get(t.Context(), "sr_nope")),
+			"season":  errOf(db.Seasons().Get(t.Context(), "sn_nope")),
+			"episode": errOf(db.Episodes().Get(t.Context(), "ep_nope")),
+		} {
+			if !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("Get() for an unknown %s = %v, want ErrNotFound", name, err)
+			}
+		}
+	})
+
+	t.Run("a season keeps its identifier when its folder is renamed", func(t *testing.T) {
+		// Attributes checked: Season.ID across two writes, FolderName, Title and
+		// NumberingMode.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		series, err := db.Series().Upsert(t.Context(), library.Series{
+			LibraryID: root.ID, FolderName: "Dark", Title: "Dark",
+		})
+		if err != nil {
+			t.Fatalf("writing the series: %v", err)
+		}
+
+		// The number rather than the folder name is the key, because the folder is
+		// authoritative for the number. A season renamed from "Season 01" to
+		// "Staffel 01" is the same season, and every episode already points at it.
+		first, err := db.Seasons().Upsert(t.Context(), library.Season{
+			SeriesID:      series.ID,
+			Number:        1,
+			FolderName:    "Season 01",
+			NumberingMode: library.NumberingAmbiguous,
+		})
+		if err != nil {
+			t.Fatalf("writing the season: %v", err)
+		}
+		if got, want := first.ID[:3], library.PrefixSeason+"_"; got != want {
+			t.Errorf("Season.ID = %q, want the %q prefix", first.ID, want)
+		}
+
+		second, err := db.Seasons().Upsert(t.Context(), library.Season{
+			SeriesID:      series.ID,
+			Number:        1,
+			FolderName:    "Staffel 01",
+			Title:         ptr("Ein Anfang und ein Ende"),
+			NumberingMode: library.NumberingSeasonRelative,
+		})
+		if err != nil {
+			t.Fatalf("the second Upsert() = %v, want nil", err)
+		}
+		if second.ID != first.ID {
+			t.Fatalf("renaming the folder minted %q beside %q", second.ID, first.ID)
+		}
+
+		read, err := db.Seasons().Get(t.Context(), first.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the season", err)
+		}
+		if read.FolderName != "Staffel 01" {
+			t.Errorf("Season.FolderName = %q, want the renamed folder", read.FolderName)
+		}
+		if read.Title == nil || *read.Title != "Ein Anfang und ein Ende" {
+			t.Errorf("Season.Title = %v, want what the folder name carried beyond the number", read.Title)
+		}
+		// Ambiguous is a resolved value, and a later scan that resolves it
+		// differently has to be able to say so.
+		if read.NumberingMode != library.NumberingSeasonRelative {
+			t.Errorf("Season.NumberingMode = %q, want %q", read.NumberingMode, library.NumberingSeasonRelative)
+		}
+	})
+
+	t.Run("two files claiming the same episode slot collide", func(t *testing.T) {
+		// Attributes checked: that the second write returns ErrConflict, and that
+		// the first episode is still there afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		series, err := db.Series().Upsert(t.Context(), library.Series{
+			LibraryID: root.ID, FolderName: "Dark", Title: "Dark",
+		})
+		if err != nil {
+			t.Fatalf("writing the series: %v", err)
+		}
+		season, err := db.Seasons().Upsert(t.Context(), library.Season{
+			SeriesID: series.ID, Number: 1, FolderName: "Staffel 01",
+			NumberingMode: library.NumberingSeasonRelative,
+		})
+		if err != nil {
+			t.Fatalf("writing the season: %v", err)
+		}
+
+		episode := func(relativePath string) library.Episode {
+			file := seedFile(t, db, root.ID, relativePath)
+			return library.Episode{
+				SeriesID: series.ID, SeasonID: season.ID, MediaFileID: file.ID,
+				SeasonNumber: 1, EpisodeNumber: 1, Title: relativePath,
+			}
+		}
+
+		kept, err := db.Episodes().Upsert(t.Context(), episode("101 Geheimnisse.mp4"))
+		if err != nil {
+			t.Fatalf("writing the first episode: %v", err)
+		}
+
+		// The loser of the collision is recorded in unmatched_file with a reason a
+		// human can act on, which is strictly better than one of them silently
+		// overwriting the other and the household finding out during an evening.
+		_, err = db.Episodes().Upsert(t.Context(), episode("101 Geheimnisse (Kopie).mp4"))
+		if !errors.Is(err, storage.ErrConflict) {
+			t.Fatalf("the second file resolving to S01E01 = %v, want ErrConflict", err)
+		}
+
+		if _, err := db.Episodes().Get(t.Context(), kept.ID); err != nil {
+			t.Errorf("the episode that got there first is gone: %v", err)
+		}
+		listed, err := db.Episodes().ListBySeason(t.Context(), season.ID)
+		if err != nil {
+			t.Fatalf("ListBySeason() = %v, want nil", err)
+		}
+		if len(listed) != 1 {
+			t.Errorf("the season holds %d episodes, want the one that was accepted", len(listed))
+		}
+	})
+
+	t.Run("the household profile is there from the first migration", func(t *testing.T) {
+		// Attributes checked: User.ID and User.Name from Household, and ErrNotFound
+		// for any other profile.
+		t.Parallel()
+
+		db := openIndex(t)
+
+		// Nothing creates it at startup, deliberately: progress needs a referent
+		// from the moment the schema exists, and a randomly minted identifier would
+		// have to be discovered before the first write.
+		user, err := db.Users().Household(t.Context())
+		if err != nil {
+			t.Fatalf("Household() = %v, want the profile the migration inserted", err)
+		}
+		if user.ID != library.HouseholdUserID {
+			t.Errorf("User.ID = %q, want %q", user.ID, library.HouseholdUserID)
+		}
+		if user.Name == "" {
+			t.Error("User.Name is empty")
+		}
+
+		if _, err := db.Users().Get(t.Context(), "usr_someone_else"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Get() for a profile that does not exist = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("playback progress is idempotent", func(t *testing.T) {
+		// Attributes checked: the number of rows after two writes, and
+		// PositionSeconds, DurationSeconds, Completed and UpdatedAt read back.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, root.ID, "Manitu.mp4")
+		movie := seedMovie(t, db, root.ID, file.ID, "Der Schuh des Manitu")
+
+		// (user, item type, item id) is the table's primary key, so the same
+		// position written twice is one row either way and the last write wins.
+		// A client reports its position every few seconds; anything else would
+		// grow a row per report.
+		seedProgress(t, db, library.ItemMovie, movie.ID, 120, false)
+		stored := seedProgress(t, db, library.ItemMovie, movie.ID, 240.5, false)
+
+		read, err := db.Progress().Get(t.Context(), library.HouseholdUserID, library.ItemMovie, movie.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the recorded position", err)
+		}
+		if read.PositionSeconds != 240.5 {
+			t.Errorf("Progress.PositionSeconds = %v, want the most recent 240.5", read.PositionSeconds)
+		}
+		if read.DurationSeconds != 5400 {
+			t.Errorf("Progress.DurationSeconds = %v, want 5400 — it is repeated here so a client "+
+				"can render a bar without a second request", read.DurationSeconds)
+		}
+		if read.Completed {
+			t.Error("Progress.Completed = true for a title in the middle")
+		}
+		if !read.UpdatedAt.Equal(storedTime(stored.UpdatedAt)) {
+			t.Errorf("Progress.UpdatedAt = %v, want %v", read.UpdatedAt, storedTime(stored.UpdatedAt))
+		}
+
+		unfinished, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, 10)
+		if err != nil {
+			t.Fatalf("ListUnfinished() = %v, want nil", err)
+		}
+		if len(unfinished) != 1 {
+			t.Errorf("ListUnfinished() returned %d rows, want the one title with a position", len(unfinished))
+		}
+
+		if _, err := db.Progress().Get(t.Context(), library.HouseholdUserID,
+			library.ItemMovie, "mv_never_watched"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Get() for an unwatched title = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("playback progress outlives the title it points at", func(t *testing.T) {
+		// Attributes checked: the progress row's PositionSeconds and UpdatedAt
+		// after the movie it names has been deleted and re-created, and its
+		// presence in ListUnfinished throughout.
+		t.Parallel()
+
+		// This is the scenario the whole schema is arranged around. Nothing on
+		// disk records how far into a film somebody watched, so progress is the
+		// one thing a rescan cannot rebuild — and a rescan deletes and re-creates
+		// the movie row it points at as a matter of course. item_id therefore
+		// carries no foreign key: a cascade would destroy the household's viewing
+		// history the moment a scan touched the title.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, root.ID, "Manitu.mp4")
+		movie := seedMovie(t, db, root.ID, file.ID, "Der Schuh des Manitu")
+
+		recorded := seedProgress(t, db, library.ItemMovie, movie.ID, 1800.25, false)
+
+		// A rescan: the file is removed from the index, taking the movie with it.
+		if err := db.MediaFiles().Delete(t.Context(), file.ID); err != nil {
+			t.Fatalf("removing the indexed file: %v", err)
+		}
+		if _, err := db.Movies().Get(t.Context(), movie.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("the movie survived its media file: %v — the rest of this scenario would "+
+				"prove nothing", err)
+		}
+
+		survivor, err := db.Progress().Get(t.Context(), library.HouseholdUserID, library.ItemMovie, movie.ID)
+		if err != nil {
+			t.Fatalf("Progress().Get() after the movie was deleted = %v, want the position still "+
+				"there: it is the one thing a rescan cannot rebuild", err)
+		}
+		if survivor.PositionSeconds != 1800.25 {
+			t.Errorf("Progress.PositionSeconds = %v, want 1800.25 unchanged", survivor.PositionSeconds)
+		}
+		if !survivor.UpdatedAt.Equal(storedTime(recorded.UpdatedAt)) {
+			t.Errorf("Progress.UpdatedAt = %v, want %v unchanged", survivor.UpdatedAt, recorded.UpdatedAt)
+		}
+
+		// Reads left-join and tolerate the miss, so an orphaned row is still
+		// listed rather than dropped by the query that reads it.
+		unfinished, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, 10)
+		if err != nil {
+			t.Fatalf("ListUnfinished() = %v, want nil", err)
+		}
+		if len(unfinished) != 1 || unfinished[0].ItemID != movie.ID {
+			t.Errorf("ListUnfinished() returned %v, want the orphaned position", unfinished)
+		}
+
+		// The scan finds the file again and re-indexes it. The file keeps its
+		// identifier, so the movie does too — which is what makes the position
+		// point back at a title that exists.
+		reindexed := seedFile(t, db, root.ID, "Manitu.mp4")
+		if reindexed.ID != file.ID {
+			t.Logf("the re-indexed file was minted a new identifier (%q, was %q); progress "+
+				"stays put either way", reindexed.ID, file.ID)
+		}
+		recreated := seedMovie(t, db, root.ID, reindexed.ID, "Der Schuh des Manitu")
+
+		after, err := db.Progress().Get(t.Context(), library.HouseholdUserID, library.ItemMovie, movie.ID)
+		if err != nil {
+			t.Fatalf("Progress().Get() after re-indexing = %v, want the position still there", err)
+		}
+		if after.PositionSeconds != 1800.25 {
+			t.Errorf("Progress.PositionSeconds = %v after re-indexing, want 1800.25", after.PositionSeconds)
+		}
+		if recreated.ID == "" {
+			t.Error("the re-created movie has no identifier")
+		}
+	})
+
+	t.Run("a position the schema cannot accept is refused", func(t *testing.T) {
+		t.Parallel()
+
+		db := openIndex(t)
+
+		tests := []struct {
+			name     string
+			progress library.Progress
+		}{
+			{
+				name: "a negative position, which no player can seek to",
+				progress: library.Progress{
+					UserID: library.HouseholdUserID, ItemType: library.ItemMovie,
+					ItemID: "mv_something", PositionSeconds: -1, DurationSeconds: 100,
+				},
+			},
+			{
+				name: "a negative duration",
+				progress: library.Progress{
+					UserID: library.HouseholdUserID, ItemType: library.ItemMovie,
+					ItemID: "mv_something", PositionSeconds: 0, DurationSeconds: -1,
+				},
+			},
+			{
+				name: "an item type that is not a thing anyone can play",
+				progress: library.Progress{
+					UserID: library.HouseholdUserID, ItemType: "series",
+					ItemID: "sr_something", PositionSeconds: 10, DurationSeconds: 100,
+				},
+			},
+			{
+				name: "a profile that does not exist",
+				progress: library.Progress{
+					UserID: "usr_nobody", ItemType: library.ItemMovie,
+					ItemID: "mv_something", PositionSeconds: 10, DurationSeconds: 100,
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that the write returns an error unwrapping to
+				// ErrConflict.
+				t.Parallel()
+
+				if _, err := db.Progress().Upsert(t.Context(), tc.progress); !errors.Is(err, storage.ErrConflict) {
+					t.Errorf("Upsert() = %v, want ErrConflict", err)
+				}
+			})
+		}
+
+		// A position against a title the index does not hold is accepted, which is
+		// the opposite choice and the deliberate one: item_id carries no foreign
+		// key so that a position can outlive a rescan.
+		if _, err := db.Progress().Upsert(t.Context(), library.Progress{
+			UserID: library.HouseholdUserID, ItemType: library.ItemEpisode,
+			ItemID: "ep_not_in_the_index", PositionSeconds: 30, DurationSeconds: 1500,
+		}); err != nil {
+			t.Errorf("Upsert() against a title that is not indexed = %v, want it accepted", err)
+		}
+	})
+
+	t.Run("continue-watching excludes finished titles, newest first", func(t *testing.T) {
+		// Attributes checked: the ItemIDs ListUnfinished returns, their order, and
+		// the effect of the limit.
+		t.Parallel()
+
+		db := openIndex(t)
+
+		// The timestamps are stored to the second, deliberately — the contract's
+		// date-time fields carry no sub-second precision. Two rows written in the
+		// same second are therefore genuinely tied, so the only way to assert the
+		// ordering at all is to let the clock move between them. One second is the
+		// whole cost of pinning the order continue-watching is rendered in.
+		seedProgress(t, db, library.ItemMovie, "mv_watched_first", 100, false)
+		time.Sleep(1100 * time.Millisecond)
+		seedProgress(t, db, library.ItemMovie, "mv_watched_second", 200, false)
+		seedProgress(t, db, library.ItemMovie, "mv_finished", 5400, true)
+
+		unfinished, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, 10)
+		if err != nil {
+			t.Fatalf("ListUnfinished() = %v, want nil", err)
+		}
+		if len(unfinished) != 2 {
+			t.Fatalf("ListUnfinished() returned %d rows, want the two unfinished titles: a "+
+				"finished one is excluded rather than sorted to the bottom", len(unfinished))
+		}
+		if unfinished[0].ItemID != "mv_watched_second" || unfinished[1].ItemID != "mv_watched_first" {
+			t.Errorf("ListUnfinished() returned %q then %q, want the most recently watched first",
+				unfinished[0].ItemID, unfinished[1].ItemID)
+		}
+
+		limited, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, 1)
+		if err != nil {
+			t.Fatalf("ListUnfinished(limit 1) = %v, want nil", err)
+		}
+		if len(limited) != 1 || limited[0].ItemID != "mv_watched_second" {
+			t.Errorf("ListUnfinished(limit 1) returned %v, want only the most recent", limited)
+		}
+
+		// A limit of zero or less is a caller that did not ask for a page size,
+		// not a caller asking for nothing. Passed to SQL unaltered, 0 returns an
+		// empty page and a negative value means unlimited — two different wrong
+		// answers to the same omission, so both fall back to the default page.
+		for _, limit := range []int{0, -1} {
+			defaulted, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, limit)
+			if err != nil {
+				t.Fatalf("ListUnfinished(limit %d) = %v, want nil", limit, err)
+			}
+			if len(defaulted) != 2 {
+				t.Errorf("ListUnfinished(limit %d) returned %d rows, want the %d unfinished "+
+					"titles on a default page", limit, len(defaulted), 2)
+			}
+		}
+	})
+
+	t.Run("unmatched files are replaced per root rather than accumulated", func(t *testing.T) {
+		// Attributes checked: the rows after each replacement, their Path, Reason,
+		// LibraryID and minted ID, and ErrConflict for two records of one path.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		other := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+
+		// Nothing is dropped silently: a library quietly smaller than the disk it
+		// came from gives the household no way to find out what is missing.
+		if err := db.UnmatchedFiles().ReplaceForLibrary(t.Context(), root.ID, []library.UnmatchedFile{
+			{Path: "Dark/Staffel 01/Ohne Nummer.mp4", Reason: "no leading episode number"},
+			{Path: "Dark/Trailer.mkv", Reason: "extension .mkv is not played directly"},
+		}); err != nil {
+			t.Fatalf("ReplaceForLibrary() = %v, want nil", err)
+		}
+
+		listed, err := db.UnmatchedFiles().ListByLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibrary() = %v, want nil", err)
+		}
+		if len(listed) != 2 {
+			t.Fatalf("ListByLibrary() returned %d records, want 2", len(listed))
+		}
+		for _, record := range listed {
+			if got, want := record.ID[:3], library.PrefixUnmatched+"_"; got != want {
+				t.Errorf("UnmatchedFile.ID = %q, want the %q prefix", record.ID, want)
+			}
+			if record.LibraryID == nil || *record.LibraryID != root.ID {
+				t.Errorf("UnmatchedFile.LibraryID = %v, want %q", record.LibraryID, root.ID)
+			}
+			if record.Reason == "" {
+				t.Errorf("the record for %q carries no reason", record.Path)
+			}
+			if record.SeenAt.IsZero() {
+				t.Errorf("the record for %q carries no SeenAt", record.Path)
+			}
+		}
+
+		// A file that has since been renamed correctly has to stop being listed,
+		// which is why the write replaces a root's whole set rather than merging
+		// into it.
+		if err := db.UnmatchedFiles().ReplaceForLibrary(t.Context(), root.ID, []library.UnmatchedFile{
+			{Path: "Dark/Trailer.mkv", Reason: "extension .mkv is not played directly"},
+		}); err != nil {
+			t.Fatalf("the second ReplaceForLibrary() = %v, want nil", err)
+		}
+		listed, err = db.UnmatchedFiles().ListByLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibrary() = %v, want nil", err)
+		}
+		if len(listed) != 1 || listed[0].Path != "Dark/Trailer.mkv" {
+			t.Errorf("ListByLibrary() returned %v, want only the record the second scan reported", listed)
+		}
+
+		// Replacing one root's set leaves every other root's alone.
+		if err := db.UnmatchedFiles().ReplaceForLibrary(t.Context(), other.ID, []library.UnmatchedFile{
+			{Path: "Kaputt.mp4", Reason: "unreadable"},
+		}); err != nil {
+			t.Fatalf("ReplaceForLibrary() for the second root = %v, want nil", err)
+		}
+		if err := db.UnmatchedFiles().ReplaceForLibrary(t.Context(), root.ID, nil); err != nil {
+			t.Fatalf("clearing the first root = %v, want nil", err)
+		}
+		if listed, err = db.UnmatchedFiles().ListByLibrary(t.Context(), root.ID); err != nil || len(listed) != 0 {
+			t.Errorf("ListByLibrary() = %v, %v; want an empty report after a clean scan", listed, err)
+		}
+		if listed, err = db.UnmatchedFiles().ListByLibrary(t.Context(), other.ID); err != nil || len(listed) != 1 {
+			t.Errorf("the other root's report is %v, %v; want it untouched", listed, err)
+		}
+
+		// The whole write is one transaction, so a set that cannot be stored
+		// leaves the previous report intact rather than half-erased.
+		if err := db.UnmatchedFiles().ReplaceForLibrary(t.Context(), other.ID, []library.UnmatchedFile{
+			{Path: "Doppelt.mp4", Reason: "unreadable"},
+			{Path: "Doppelt.mp4", Reason: "reported twice by a buggy walk"},
+		}); !errors.Is(err, storage.ErrConflict) {
+			t.Errorf("ReplaceForLibrary() with a repeated path = %v, want ErrConflict", err)
+		}
+		if listed, err = db.UnmatchedFiles().ListByLibrary(t.Context(), other.ID); err != nil || len(listed) != 1 {
+			t.Errorf("the report is %v, %v after a failed replacement; want the previous one intact",
+				listed, err)
+		}
+	})
+}
+
+// errOf discards a repository read's value and keeps its error, so a scenario
+// can table several "this identifier is not in the index" checks together
+// without a named variable per repository.
+func errOf[T any](_ T, err error) error { return err }

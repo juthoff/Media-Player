@@ -1,0 +1,414 @@
+// Tests for internal/config's resolved Config value: the defaults a bare
+// `make run` starts on, the index path it derives, and the rules Validate
+// enforces.
+//
+// This file is about the rules themselves, exercised by calling Validate
+// directly on a hand-built value. load_test.go is about the wiring — that a
+// YAML file, an environment variable and a flag each reach the right field and
+// that Load refuses to return a configuration Validate rejected. Splitting them
+// that way keeps the rule matrix here readable as a table instead of as sixteen
+// YAML documents, and keeps load_test.go about precedence.
+//
+// Package config_test rather than package config: everything under test is
+// exported, and asserting from outside proves the package is usable the way
+// cmd/mediaserver uses it.
+//
+// Scenarios:
+//  1. the defaults are a configuration the server can start on — checks:
+//     HTTP.Addr, Data.Dir, Log.Level, Log.Format, Scan.Extensions,
+//     Streaming.SigningKey, Libraries, and that Validate accepts the result
+//  2. IndexPath places the index inside the data directory — checks: the
+//     returned path for the default data directory and for a configured one
+//  3. Format accepts only the two rendered forms — checks: Format.Valid for
+//     text, json, the empty string, an uppercase spelling and an unknown one
+//  4. Validate accepts a well-formed configuration with library roots — checks:
+//     that Validate returns nil when every rule is satisfied
+//  5. Validate names each malformed setting — checks, per case: the number of
+//     problems the joined error carries, the substrings identifying the setting
+//     and the index of the offending library, and that unrelated settings are
+//     not mentioned
+//  6. Validate reports every problem at once — checks: the count of joined
+//     problems and that all five expected substrings appear in one error
+//
+// Out of scope:
+//   - normalize, which is unexported and observable only through Load; its one
+//     externally visible consequence — that /media/x and /media/x/ are the same
+//     root — is asserted in load_test.go.
+//   - Whether a configured library path exists on disk. Validate deliberately
+//     does not look: the mount can be down at startup and the server still has
+//     to come up. cmd/mediaserver warns about it instead, which main_test.go
+//     asserts.
+package config_test
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/config"
+	"github.com/juthoff/Media-Player/server/internal/library"
+)
+
+// movieRoot builds a library root that satisfies every rule, so a test case can
+// break exactly one thing and assert that only that thing is reported.
+func movieRoot(name, path string) config.Library {
+	return config.Library{Name: name, Type: library.TypeMovie, Path: path}
+}
+
+// problemCount reports how many problems a joined error carries.
+//
+// errors.Join returns an error whose Unwrap returns a slice, which is the only
+// way to count them without splitting the rendered message on newlines. A
+// non-joined error counts as one, so a case expecting several fails loudly
+// rather than reading as satisfied.
+func problemCount(t *testing.T, err error) int {
+	t.Helper()
+
+	if err == nil {
+		return 0
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return 1
+	}
+	return len(joined.Unwrap())
+}
+
+// manyRoots builds n distinct, individually valid library roots. It is what the
+// maxLibraries boundary case is built from: every root is well formed, so the
+// only thing left for Validate to complain about is how many there are.
+func manyRoots(n int) []config.Library {
+	roots := make([]config.Library, 0, n)
+	for i := range n {
+		roots = append(roots, movieRoot(
+			fmt.Sprintf("Root %d", i),
+			fmt.Sprintf("/media/root-%d", i)))
+	}
+	return roots
+}
+
+// TestConfig checks the Config value's defaults, its derived index path and the
+// rules Validate enforces. See the file header for the scenario list.
+func TestConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the defaults are a configuration the server can start on", func(t *testing.T) {
+		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
+		// Scan.Extensions, Streaming.SigningKey, Libraries, and Validate's result.
+		t.Parallel()
+
+		cfg := config.Defaults()
+
+		if got, want := cfg.HTTP.Addr, ":8080"; got != want {
+			t.Errorf("HTTP.Addr = %q, want %q", got, want)
+		}
+		if got, want := cfg.Data.Dir, "data"; got != want {
+			t.Errorf("Data.Dir = %q, want %q", got, want)
+		}
+		if got, want := cfg.Log.Level.String(), "INFO"; got != want {
+			t.Errorf("Log.Level = %q, want %q", got, want)
+		}
+		if got, want := cfg.Log.Format, config.FormatText; got != want {
+			t.Errorf("Log.Format = %q, want %q — the add-on log pane is read by a human", got, want)
+		}
+		if got, want := strings.Join(cfg.Scan.Extensions, ","), ".mp4,.m4v"; got != want {
+			t.Errorf("Scan.Extensions = %v, want [%s] — this server never transcodes, so the "+
+				"list is the set of containers it can play directly", cfg.Scan.Extensions, want)
+		}
+		// No default is the point: a signing key with a known value is not a
+		// signing key.
+		if got := cfg.Streaming.SigningKey.Reveal(); got != "" {
+			t.Errorf("Streaming.SigningKey is set by default; a shipped default key signs nothing")
+		}
+		if got := len(cfg.Libraries); got != 0 {
+			t.Errorf("len(Libraries) = %d, want 0", got)
+		}
+
+		// The whole point of the defaults: `make run` passes no arguments, so a
+		// default that does not validate is a fresh checkout that cannot start.
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Defaults().Validate() = %v, want nil", err)
+		}
+	})
+
+	t.Run("IndexPath places the index inside the data directory", func(t *testing.T) {
+		// Attributes checked: the path returned by IndexPath for the default data
+		// directory and for a configured one.
+		t.Parallel()
+
+		if got, want := config.Defaults().IndexPath(), filepath.Join("data", "index.db"); got != want {
+			t.Errorf("Defaults().IndexPath() = %q, want %q", got, want)
+		}
+
+		cfg := config.Defaults()
+		cfg.Data.Dir = filepath.Join("/var", "lib", "mediaplayer")
+		if got, want := cfg.IndexPath(), filepath.Join("/var", "lib", "mediaplayer", "index.db"); got != want {
+			t.Errorf("IndexPath() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("Format accepts only the two rendered forms", func(t *testing.T) {
+		// Attributes checked: Format.Valid for each spelling.
+		t.Parallel()
+
+		tests := []struct {
+			name   string
+			format config.Format
+			want   bool
+		}{
+			{name: "text", format: config.FormatText, want: true},
+			{name: "json", format: config.FormatJSON, want: true},
+			{name: "the empty string is not a format", format: "", want: false},
+			{name: "the uppercase spelling is not accepted", format: "TEXT", want: false},
+			{name: "an unknown renderer is rejected", format: "logfmt", want: false},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				if got := tc.format.Valid(); got != tc.want {
+					t.Errorf("Format(%q).Valid() = %t, want %t", tc.format, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("Validate accepts a well-formed configuration with library roots", func(t *testing.T) {
+		// Attributes checked: Validate's result for a configuration that satisfies
+		// every rule, including two roots of different types.
+		t.Parallel()
+
+		cfg := config.Defaults()
+		cfg.Libraries = []config.Library{
+			movieRoot("Films", "/media/films"),
+			{Name: "Shows", Type: library.TypeSeries, Path: "/media/shows"},
+		}
+
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() = %v, want nil", err)
+		}
+	})
+
+	t.Run("Validate names each malformed setting", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			// mutate breaks exactly one thing on a copy of the defaults. It is a
+			// function rather than a literal Config so that every case starts from
+			// the same known-good value and no case can share a slice with another.
+			mutate func(*config.Config)
+			// wantProblems is how many problems the joined error must carry. Each
+			// case below breaks one rule, so anything other than 1 means a rule is
+			// firing twice or a second rule is firing as collateral.
+			wantProblems int
+			// want are substrings that must appear: the setting's path, and the
+			// index of the offending library where there is one.
+			want []string
+			// unwanted are substrings that must not appear, so that a case which
+			// breaks one library cannot pass by reporting all of them.
+			unwanted []string
+		}{
+			{
+				name:         "an empty listen address",
+				mutate:       func(c *config.Config) { c.HTTP.Addr = "" },
+				wantProblems: 1,
+				want:         []string{"http.addr"},
+			},
+			{
+				name:         "an empty data directory",
+				mutate:       func(c *config.Config) { c.Data.Dir = "" },
+				wantProblems: 1,
+				want:         []string{"data.dir"},
+			},
+			{
+				name:         "a log format nothing renders",
+				mutate:       func(c *config.Config) { c.Log.Format = "xml" },
+				wantProblems: 1,
+				want:         []string{"log.format", "xml", "text, json"},
+			},
+			{
+				name:         "no extensions at all, which would index nothing",
+				mutate:       func(c *config.Config) { c.Scan.Extensions = nil },
+				wantProblems: 1,
+				want:         []string{"scan.extensions"},
+			},
+			{
+				name:         "an extension without its leading dot",
+				mutate:       func(c *config.Config) { c.Scan.Extensions = []string{".mp4", "m4v"} },
+				wantProblems: 1,
+				want:         []string{"scan.extensions[1]", "m4v"},
+				unwanted:     []string{"scan.extensions[0]"},
+			},
+			{
+				name:         "an extension in the wrong case, which would never match a walked file",
+				mutate:       func(c *config.Config) { c.Scan.Extensions = []string{".MP4"} },
+				wantProblems: 1,
+				want:         []string{"scan.extensions[0]", "lowercase"},
+			},
+			{
+				name: "a library root with no name",
+				mutate: func(c *config.Config) {
+					c.Libraries = []config.Library{movieRoot("", "/media/films")}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].name"},
+			},
+			{
+				name: "a library root whose type is not one this server has",
+				mutate: func(c *config.Config) {
+					c.Libraries = []config.Library{{Name: "Music", Type: "music", Path: "/media/music"}}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].type", "music", "movie, series"},
+			},
+			{
+				name: "a library root with no path",
+				mutate: func(c *config.Config) {
+					c.Libraries = []config.Library{movieRoot("Films", "")}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].path"},
+			},
+			{
+				name: "a relative library path, which resolves against a directory nobody can see",
+				mutate: func(c *config.Config) {
+					c.Libraries = []config.Library{movieRoot("Films", "media/films")}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].path", "must be absolute"},
+			},
+			{
+				name: "two roots pointing at the same directory",
+				mutate: func(c *config.Config) {
+					c.Libraries = []config.Library{
+						movieRoot("Films", "/media/films"),
+						movieRoot("More films", "/media/films"),
+					}
+				},
+				wantProblems: 1,
+				// The report names both ends of the collision, because a duplicate
+				// is only actionable if you know what it duplicates.
+				want:     []string{"libraries[1].path", "/media/films", "libraries[0]"},
+				unwanted: []string{"libraries[1].name"},
+			},
+			{
+				name: "two roots the scan report would call the same thing",
+				mutate: func(c *config.Config) {
+					c.Libraries = []config.Library{
+						movieRoot("Films", "/media/films"),
+						movieRoot("Films", "/media/more-films"),
+					}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[1].name", "libraries[0]"},
+				unwanted:     []string{"libraries[1].path"},
+			},
+			{
+				name:         "exactly the largest supported number of roots is accepted",
+				mutate:       func(c *config.Config) { c.Libraries = manyRoots(64) },
+				wantProblems: 0,
+			},
+			{
+				name:   "one root more than the scan request can name",
+				mutate: func(c *config.Config) { c.Libraries = manyRoots(65) },
+				// Only the count is wrong: all 65 roots are individually valid, so
+				// a second problem here would mean a rule misfiring at scale.
+				wantProblems: 1,
+				want:         []string{"libraries", "65", "64"},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the number of problems in the joined error and
+				// the substrings naming the setting at fault.
+				t.Parallel()
+
+				cfg := config.Defaults()
+				tc.mutate(&cfg)
+
+				err := cfg.Validate()
+				if tc.wantProblems == 0 {
+					if err != nil {
+						t.Fatalf("Validate() = %v, want nil", err)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatal("Validate() = nil, want a problem reported")
+				}
+
+				if got := problemCount(t, err); got != tc.wantProblems {
+					t.Errorf("Validate() reported %d problem(s), want %d: %v", got, tc.wantProblems, err)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("Validate() = %v, want it to mention %q", err, want)
+					}
+				}
+				for _, unwanted := range tc.unwanted {
+					if strings.Contains(err.Error(), unwanted) {
+						t.Errorf("Validate() = %v, want it not to mention %q — pointing at a "+
+							"setting that is fine sends the reader to fix the wrong thing", err, unwanted)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("Validate reports every problem at once", func(t *testing.T) {
+		// Attributes checked: the number of problems in the joined error, and that
+		// all five expected substrings appear in the single returned error.
+		t.Parallel()
+
+		// This configuration is edited through an add-on form and read back on a
+		// machine somebody has to SSH into. A validator that stopped at the first
+		// problem would turn five typos into five restarts, so the guarantee worth
+		// pinning is that one run surfaces all of them.
+		cfg := config.Defaults()
+		cfg.HTTP.Addr = ""
+		cfg.Log.Format = "xml"
+		cfg.Scan.Extensions = []string{"mp4"}
+		cfg.Libraries = []config.Library{
+			movieRoot("", "relative/path"),
+			{Name: "Shows", Type: "documentary", Path: "/media/shows"},
+		}
+
+		err := cfg.Validate()
+		if err == nil {
+			t.Fatal("Validate() = nil, want several problems reported")
+		}
+
+		want := []string{
+			"http.addr",
+			"log.format",
+			"scan.extensions[0]",
+			"libraries[0].name",
+			"libraries[0].path",
+			"libraries[1].type",
+		}
+		if got := problemCount(t, err); got != len(want) {
+			t.Errorf("Validate() reported %d problem(s), want %d — every problem has to reach "+
+				"the operator in one restart: %v", got, len(want), err)
+		}
+		for _, w := range want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("Validate() = %v, want it to mention %q", err, w)
+			}
+		}
+
+		// errors.Join's rendering is one problem per line; a reader on the console
+		// gets a list rather than a run-on sentence.
+		if got := len(strings.Split(strings.TrimSpace(err.Error()), "\n")); got != len(want) {
+			t.Errorf("the joined error renders on %d line(s), want %d", got, len(want))
+		}
+		if errors.Unwrap(err) != nil {
+			t.Error("errors.Unwrap returned a single error; a joined error unwraps to a slice, " +
+				"and code that assumes otherwise would see only one problem")
+		}
+	})
+}

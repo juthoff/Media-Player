@@ -11,10 +11,12 @@ reasoning behind each decision is recorded in full under
 
 ## Where things live
 
-Most of these are placeholders today. The table describes what each path is
-*for*, not what it currently contains — the scaffold created the directories so
-that later milestones have somewhere to write, and all but the build tooling,
-the contract and this documentation are still empty.
+Several of these are still placeholders. The table describes what each path is
+*for*, not what it currently contains: the scaffold created the directories so
+that later milestones have somewhere to write. Real today are the build tooling,
+the contract, this documentation, and the server foundation — `config/`,
+`library/`, `storage/`, the initial migration, and enough of `api/` to answer
+`GET /healthz`. The rest of `server/internal/` and all of `web/src/` are empty.
 
 | Path | Responsibility |
 |---|---|

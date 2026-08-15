@@ -32,6 +32,12 @@ node_modules/
 *.sqlite
 *.sqlite3
 
+# The default data directory. `make run` passes no arguments, so a bare run in a
+# checkout writes its index to server/data/ rather than to the /data volume the
+# add-on mounts. The patterns above already cover the files inside it; this
+# covers the directory itself.
+/server/data/
+
 # Secrets. Covers the credential-shaped paths from the Read deny list in
 # .claude/settings.json and from .claude/hooks/guard-local-only-staging.sh, so
 # git refuses them even when a hook is not in play. Keep the three lists in
@@ -39,6 +45,16 @@ node_modules/
 # committed.
 .env
 .env.*
+# A local server configuration file. The README documents a `streaming.signingKey`
+# key, so one of these can hold an HMAC credential. Deliberately anchored and
+# named: a bare `config.yaml` would also swallow deploy/addon/config.yaml, which
+# is the add-on manifest and is meant to be tracked.
+/config.yaml
+/config.yml
+/server/config.yaml
+/server/config.yml
+*.local.yaml
+*.local.yml
 secrets/
 *.key
 *.pem
