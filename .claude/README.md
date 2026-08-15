@@ -1,0 +1,111 @@
+# Claude Code configuration
+
+Shared, tracked configuration for Claude Code: the subagents, the slash commands, the permission
+set and the hooks. It is committed deliberately, so that every clone gets the same review agents and
+the same guards rather than whatever each machine happens to have configured.
+
+Two things under here are per-machine and must never be committed — see **Local-only** below.
+
+## What's in here
+
+| Path | |
+|---|---|
+| `settings.json` | Permissions and hook registration. Tracked. |
+| `agents/` | Eight subagent definitions. Markdown with YAML frontmatter (`name`, `description`, `tools`, `model`). |
+| `commands/` | Five slash commands — the issue workflows. |
+| `hooks/` | Three shell hooks, wired up in `settings.json`. |
+| `bin/gh` | A `gh` wrapper that pins the GitHub account to the owner of `origin`. |
+| `settings.local.json` | **Local-only.** Per-machine tool approvals. Gitignored. |
+| `scheduled_tasks.lock` | **Local-only.** Runtime state. Gitignored. |
+
+## How the hooks work
+
+| Event | Hook | |
+|---|---|---|
+| `PreToolUse(Bash)`, only when the command matches `git *` | `guard-local-only-staging.sh` | **Only ever denies.** Blocks staging the two local-only files, blocks credential-shaped paths, and blocks broad adds (`git add .`, `-A`, `--all`) that would sweep in whatever happens to be dirty. |
+| `PreToolUse(Edit\|Write)` | `allow-tracked-source-edits.sh` | **Only ever allows.** Auto-approves an edit when the target is a recognised source or config type *and* is already tracked by git. New files and unrecognised types fall through to the normal permission flow. |
+| `Stop` | `review-nudge.sh` | Inspects the working tree when a task finishes and, if reviewable source changed, blocks the stop to tell the main agent which review subagents to dispatch. |
+
+`review-nudge.sh` is the consequential one. It filters out generated trees, `node_modules`, build
+output, `.d.ts`/`.min.js`/`.map`, `.claude/*` and test files, works out which languages were touched,
+and then asks for `go-best-practices` (only if `.go` changed), `typescript-best-practices` (only if
+`.ts`/`.tsx` changed), `security-review`, `test-author`, `doc-author` and `maintenance-reviewer`
+**in parallel** — and only afterwards, sequentially, `followup-tracker`.
+
+The parallelism rests on two invariants stated in the hook's own header, and both must be
+re-validated before that list is changed:
+
+1. Every agent in the parallel batch is report-only or plan-mode, so nothing writes and they cannot
+   collide.
+2. `doc-author` and `maintenance-reviewer` are lane-split **by position** — doc comments attached to
+   declarations belong to the first, comments inside function bodies to the second. They would
+   otherwise both rewrite the same files.
+
+`followup-tracker` runs last because it has a real information dependency: it records what the other
+agents surfaced.
+
+## `bin/gh`
+
+Always call `.claude/bin/gh`, never bare `gh` — every command file says so. The exception is
+`gh auth …`, which has to stay unpinned.
+
+`gh` resolves its account from `~/.config/gh/hosts.yml`, not from the repository. On a private repo
+an unauthorised account gets a **404 while `gh` still exits 0**, so a caller reads "no issues" for a
+repository full of them — a silent wrong answer, which is the worst kind. The wrapper parses the
+owner out of `git remote get-url origin` (https, ssh and scp forms), looks the token up with
+`gh auth token --user <owner>`, and execs `gh` with `GH_TOKEN` set for that one invocation. On a
+single-account machine it falls through to the active account.
+
+## The agents
+
+Read-only reviewers: `go-best-practices`, `typescript-best-practices`, `security-review`. Plan-mode
+authors that write only after approval: `test-author`, `doc-author`, `maintenance-reviewer`. Two
+that own an artifact: `commit-planner` (proposes commits, never runs `git add` or `git commit`) and
+`followup-tracker` (owns open follow-ups as GitHub issues).
+
+Each carries the project's real constraints rather than generic advice — no cgo and a `linux/arm64`
+cross-compile for the Go reviewer; the Pi's single NIC carrying every byte twice for anything
+performance-shaped; named attacker profiles on a home LAN for the security reviewer.
+
+`agents/doc-author.md` is where this repository's **code** documentation standard lives: every
+declaration documented, exported and unexported alike. It is the longest file here and the one to
+read before writing doc comments.
+
+## The commands
+
+`next-issue`, `next-server-issue`, `next-frontend-issue`, `finish-issue`, `ship-issue`. All share
+one skeleton: enter plan mode as the very first action, pick and investigate the issue, write a plan,
+get it approved, then solve → test → document → review → commit → push → PR → close → file
+follow-ups.
+
+Scope routing is explicit in the two narrow ones: if an issue needs a contract change it is **not**
+server-only and **not** frontend-only, because the other client's types regenerate with it. That is
+a `/next-issue` run.
+
+## Design
+
+**Each hook does exactly one thing in one direction.** `allow-tracked-source-edits.sh` only allows;
+`guard-local-only-staging.sh` only denies. A hook that could do both would make "why did that
+prompt?" unanswerable without reading the script.
+
+**Generated trees are excluded from auto-allow on purpose.** `server/internal/api/gen/**` and
+`packages/api-client/src/generated/**` still prompt, so an accidental hand-edit to a file that
+`make generate` will overwrite has to be confirmed rather than waved through. Note that the
+api-client exclusion covers only `src/generated/` — that package's `package.json`, `tsconfig.json`,
+`src/index.ts` and `README.md` are hand-maintained.
+
+**Three credential lists must be kept in step.** `.gitignore`, the `Read` deny list in
+`settings.json`, and the path list in `guard-local-only-staging.sh` cover the same paths by
+different mechanisms. A path only one of them knows about is a path that can leak past the other
+two.
+
+**The generated-tree rule has four enforcement points and no enforcement.** The hook here,
+`.gitattributes`, `.gitignore`'s "deliberately NOT ignored" block, and
+[`../docs/architecture.md`](../docs/architecture.md) all state it; nothing actually prevents the
+edit. Changing where a generated tree lives means updating all four.
+
+## Not covered here
+
+The repository's own conventions — directory READMEs, the documentation division of labour, the
+house style — are in [`../docs/README.md`](../docs/README.md), and the short version every session
+loads is [`../CLAUDE.md`](../CLAUDE.md).

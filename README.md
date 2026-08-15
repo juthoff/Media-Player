@@ -70,13 +70,17 @@ Media-Player/
 ├── web/                       # React + Vite PWA
 ├── ios/                       # notes for a future SwiftUI client; nothing built
 ├── deploy/
-│   ├── docker-compose.yml     # local development
+│   ├── docker-compose.yml     # local development (not written yet)
 │   └── addon/                 # Home Assistant add-on: config.yaml + Dockerfile
 ├── docs/
 │   ├── architecture.md
 │   └── decisions/             # ADRs
 └── tools/                     # codegen scripts
 ```
+
+Every directory carries its own `README.md` covering that directory's purpose, mechanics and design
+— the local detail this tree deliberately leaves out. The convention, and the three places it does
+not apply, are in [`docs/README.md`](docs/README.md).
 
 ## How the parts share code
 

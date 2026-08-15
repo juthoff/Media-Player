@@ -35,9 +35,13 @@ the contract and this documentation are still empty.
 | `web/` | The React + Vite PWA. Reaches the server only through `packages/api-client`. |
 | `ios/` | Placeholder for a future SwiftUI client — see [0004](decisions/0004-react-pwa-instead-of-native-ios.md). |
 | `deploy/addon/` | Home Assistant add-on: `config.yaml` and Dockerfile. |
-| `deploy/docker-compose.yml` | Local development only — not how the add-on runs. |
+| `deploy/docker-compose.yml` | Local development only — not how the add-on runs. Not written yet. |
 | `tools/` | Codegen entrypoint (`generate.sh`) and its `oapi-codegen.yaml` config. |
 | `docs/decisions/` | Architecture decision records. |
+
+Each of these directories carries a `README.md` with the detail this table leaves out — how it
+works and why it is arranged that way. The table stays the index; the local documentation is the
+place to go deeper. See [`README.md`](README.md) for the convention.
 
 ## Generated code
 

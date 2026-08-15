@@ -1,0 +1,79 @@
+# The web client
+
+A React + Vite PWA that browses the library and plays it back in the browser. It is the only client
+that exists ([ADR 0004](../docs/decisions/0004-react-pwa-instead-of-native-ios.md)), and it ships
+inside the server binary rather than being served separately.
+
+**Status: nothing built.** This directory holds a `package.json` and no source. The client is M5.
+
+## What's in here
+
+| Path | |
+|---|---|
+| `package.json` | `@media-player/web`. A workspace stub: no scripts, no dependencies. |
+
+The stub is not a placeholder that could be deleted. `npm run build --workspaces --if-present`
+tolerates a workspace with no `build` script, but npm aborts with *"No workspaces found"* if the
+globs in the root `package.json` resolve to nothing. This file is what keeps `make build-web` and
+`make test-web` green on a scaffold.
+
+## How it works
+
+```
+web/src ──vite build──► web/dist ──copy──► server/internal/webui/dist ──go:embed──► bin/mediaserver
+```
+
+The copy is not incidental: `go:embed` cannot reach outside its own package directory, so the bundle
+has to be moved next to the directive rather than pointed at across the tree. `make clean` removes
+both.
+
+```sh
+make build-web       # npm run build --workspaces --if-present
+make typecheck-web   # tsc across the workspaces
+make test-web        # npm run test --workspaces --if-present
+```
+
+`.NOTPARALLEL:` in the Makefile is what guarantees `build-web` finishes before `build-server` starts.
+Without it, a `-j` build would race and ship a binary embedding a stale UI.
+
+The three targets guard differently, and the difference matters. `build-web` and `test-web` guard on
+`command -v npm`; `typecheck-web` guards on `[ -x node_modules/.bin/tsc ]` instead, because the
+`typecheck` script *does* exist, so `--if-present` would run it and fail on a missing `tsc` rather
+than skip. All three skip rather than fail so that a contributor who has never run `npm ci` still
+gets a green `make test`.
+
+## Design
+
+**It reaches the server only through `@media-player/api-client`.** No hand-written request or
+response shapes, anywhere. When the contract changes, `make generate` rewrites those types and
+`tsc` points at every call site that no longer compiles — that is the entire mechanism keeping the
+client honest, and a hand-written shape opts out of it silently. See
+[`../packages/api-client/README.md`](../packages/api-client/README.md), including the one wart:
+binary response bodies are typed `string`, and must be read as a `Blob` if anything ever fetches
+one.
+
+**No Service Worker, despite "PWA".** Service Workers require HTTPS, the LAN runs plain HTTP
+([ADR 0006](../docs/decisions/0006-lan-only-plain-http.md)), and offline caching is pointless for a
+server you can only reach from home. The PWA part is the install-to-home-screen manifest, not the
+offline story.
+
+**Playback is a plain `<video src>` pointed at a signed stream URL.** The server never transcodes
+([ADR 0005](../docs/decisions/0005-direct-play-only.md)); the library is already H.264/HEVC + AAC in
+MP4, so Safari plays it natively and issues its own range requests for seeking. The client hands
+over a URL and gets out of the way — it never pulls media bytes through a typed call.
+
+Two consequences accepted rather than worked around: iOS pauses web media when the screen locks, so
+there is no background playback, and offline downloads are out of reach. Both matter for music, not
+for watching a film.
+
+**Every human-readable string from the API is derived from a filename.** There is no metadata
+scraping. Treat titles as untrusted input and render them as text.
+
+**Same-origin, always.** The bundle is embedded and served by the same binary, so responses carry no
+CORS headers and none should be added.
+
+## Not covered here
+
+The API surface is documented in the contract itself —
+[`../contracts/README.md`](../contracts/README.md). The embedding step lives on the Go side, in
+[`../server/internal/README.md`](../server/internal/README.md).
