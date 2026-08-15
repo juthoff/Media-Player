@@ -1,0 +1,375 @@
+// Tests for internal/media against a real ffprobe, over files a real ffmpeg
+// produced.
+//
+// The canned documents in probe_test.go prove the package reads ffprobe's output
+// correctly. They cannot prove that what ffprobe actually prints still looks like
+// those documents — a field renamed upstream would leave every one of them green
+// while the scanner indexed nothing. These scenarios close that gap, at the price
+// of needing both binaries and of being able to cover only what this machine's
+// ffmpeg can encode.
+//
+// Everything here skips rather than fails when a tool or an encoder is missing:
+// `make test` has to stay green for a contributor with no ffmpeg, and the add-on
+// image is where the real guarantee lives. Every scenario that can skip has a
+// canned twin in probe_test.go, so a skip narrows the evidence without erasing
+// the coverage.
+//
+// Package media_test: see media_test.go.
+//
+// Scenarios:
+//  1. a file ffmpeg produced to be playable is read as playable — checks:
+//     Container, VideoCodec, AudioCodec, Width, Height, DurationSeconds,
+//     BitrateBps, Faststart and Playable
+//  2. the moov position is read from the bytes, not from ffprobe — checks:
+//     Info.Faststart for the same content muxed with and without
+//     -movflags +faststart
+//  3. the extension is what separates the two containers — checks:
+//     Info.Container for an .m4v holding the same MP4 bytes
+//  4. a file this server cannot direct-play is indexed with a reason — checks:
+//     Playable and PlayabilityReason for AC-3 audio, MPEG-4 video, a file with
+//     no audio track, and a Matroska file behind an .mp4 name
+//  5. a file that is not media at all is refused — checks: that Probe returns a
+//     *ProbeError, and that neither the error nor the log-free path of it names
+//     the file
+//
+// Out of scope:
+//   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
+//     ffprobe reports for its output is not something these scenarios could
+//     confirm without a FairPlay file to compare against, and a test built on a
+//     guess is worse than none. probe_test.go covers the reported shape.
+//   - The malformed box layouts in faststart_test.go, which no muxer produces.
+package media_test
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/media"
+)
+
+// The two synthetic sources every fixture is built from. One second at a small
+// frame size keeps the whole file well under a hundred kilobytes, which matters
+// because a dozen of them are encoded on every run.
+var (
+	// videoSource is ffmpeg's test pattern.
+	videoSource = []string{"-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=1"}
+	// audioSource is a 440 Hz tone.
+	audioSource = []string{"-f", "lavfi", "-i", "sine=frequency=440:duration=1"}
+)
+
+// ffmpegEncoders returns ffmpeg's encoder listing, read once per test binary.
+// libx264 and libx265 are build-time options rather than guarantees, so a
+// scenario that needs one has to ask first.
+var ffmpegEncoders = sync.OnceValue(func() string {
+	out, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+})
+
+// hasEncoder reports whether this ffmpeg can encode with the named encoder. The
+// listing pads each name with spaces, so matching on a padded name avoids
+// libx264 answering for libx264rgb.
+func hasEncoder(name string) bool {
+	return strings.Contains(ffmpegEncoders(), " "+name+" ")
+}
+
+// requireTools skips the calling test unless both binaries are present, and
+// returns a Prober wired to the real ffprobe.
+func requireTools(t *testing.T) *media.Prober {
+	t.Helper()
+
+	for _, binary := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(binary); err != nil {
+			t.Skipf("skipping: %s is not on PATH", binary)
+		}
+	}
+
+	prober, err := media.New(media.Options{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("New() = %v, want a Prober: ffprobe was found on PATH a moment ago", err)
+	}
+	return prober
+}
+
+// requireEncoder skips the calling test unless this ffmpeg carries the encoder.
+func requireEncoder(t *testing.T, name string) {
+	t.Helper()
+
+	if !hasEncoder(name) {
+		t.Skipf("skipping: this ffmpeg was built without %s; probe_test.go covers the same case "+
+			"against a canned document", name)
+	}
+}
+
+// encode produces one fixture and returns its path.
+//
+// A failure skips rather than fails: ffmpeg's encoders, muxers and option
+// spellings vary between builds, and a fixture this build cannot produce is not
+// evidence that the package is wrong.
+func encode(t *testing.T, name string, args ...string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), name)
+	argv := append([]string{"-nostdin", "-loglevel", "error", "-y"}, args...)
+	argv = append(argv, path)
+
+	cmd := exec.CommandContext(t.Context(), "ffmpeg", argv...)
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	if err := cmd.Run(); err != nil {
+		t.Skipf("skipping: this ffmpeg could not produce %s (%v): %s", name, err, diagnostics.String())
+	}
+
+	stat, err := os.Stat(path)
+	if err != nil || stat.Size() == 0 {
+		t.Skipf("skipping: ffmpeg reported success but wrote no %s", name)
+	}
+	return path
+}
+
+// h264AAC returns the arguments for the canonical playable encode, to which a
+// scenario appends whatever it is varying.
+func h264AAC() []string {
+	args := append([]string{}, videoSource...)
+	args = append(args, audioSource...)
+	return append(args,
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-shortest")
+}
+
+// TestIntegrationPlayable covers a file that should read as playable in every
+// field. See scenario 1 in the file header.
+func TestIntegrationPlayable(t *testing.T) {
+	// Attributes checked: every field of Info except PlayabilityReason, which is
+	// nil for a playable file and asserted through Playable.
+	t.Parallel()
+
+	prober := requireTools(t)
+	requireEncoder(t, "libx264")
+
+	path := encode(t, "Der Schuh des Manitu.mp4", append(h264AAC(), "-movflags", "+faststart")...)
+
+	got, err := prober.Probe(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+
+	checkInfo(t, got, media.Info{
+		Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+		DurationSeconds: got.DurationSeconds, BitrateBps: got.BitrateBps,
+		Width: ptr(320), Height: ptr(240), Faststart: ptr(true), Playable: true,
+	})
+	// Duration and bitrate depend on the encoder's exact output, so they are
+	// checked for plausibility rather than for a value.
+	if got.DurationSeconds == nil || *got.DurationSeconds < 0.5 || *got.DurationSeconds > 2 {
+		t.Errorf("Info.DurationSeconds = %s, want roughly one second", show(got.DurationSeconds))
+	}
+	if got.BitrateBps == nil || *got.BitrateBps <= 0 {
+		t.Errorf("Info.BitrateBps = %s, want a positive bitrate", show(got.BitrateBps))
+	}
+}
+
+// TestIntegrationHEVC covers the second codec direct play allows. See scenario 1
+// in the file header.
+func TestIntegrationHEVC(t *testing.T) {
+	// Attributes checked: Info.VideoCodec and Info.Playable. HEVC is playable by
+	// decision rather than by browser support — ADR 0005 records that this
+	// library was encoded for Apple devices in the first place.
+	t.Parallel()
+
+	prober := requireTools(t)
+	requireEncoder(t, "libx265")
+
+	args := append([]string{}, videoSource...)
+	args = append(args, audioSource...)
+	args = append(args,
+		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-shortest")
+
+	path := encode(t, "Manitu.mp4", args...)
+	got, err := prober.Probe(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+	if !equal(got.VideoCodec, ptr("hevc")) {
+		t.Errorf("Info.VideoCodec = %s, want hevc", show(got.VideoCodec))
+	}
+	if !got.Playable {
+		t.Errorf("Info.Playable = false (%s), want true", show(got.PlayabilityReason))
+	}
+}
+
+// TestIntegrationFaststart covers the box walk against files a real muxer laid
+// out. See scenario 2 in the file header.
+func TestIntegrationFaststart(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		extra []string
+		want  bool
+	}{
+		{
+			name:  "a file muxed with +faststart carries its moov at the front",
+			extra: []string{"-movflags", "+faststart"},
+			want:  true,
+		},
+		{
+			name: "the mp4 muxer leaves moov at the end when it is not asked otherwise",
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: Info.Faststart, which is the one field ffprobe
+			// does not report and this package reads for itself.
+			t.Parallel()
+
+			prober := requireTools(t)
+			requireEncoder(t, "libx264")
+
+			path := encode(t, "Manitu.mp4", append(h264AAC(), tc.extra...)...)
+			got, err := prober.Probe(t.Context(), path)
+			if err != nil {
+				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+			}
+			if !equal(got.Faststart, &tc.want) {
+				t.Errorf("Info.Faststart = %s, want %t", show(got.Faststart), tc.want)
+			}
+		})
+	}
+}
+
+// TestIntegrationContainerFromExtension covers the one thing ffprobe cannot tell
+// this package. See scenario 3 in the file header.
+func TestIntegrationContainerFromExtension(t *testing.T) {
+	// Attributes checked: Info.Container and Info.Playable for MP4 bytes behind
+	// an .m4v name. One demuxer serves both, so ffprobe reports the same format
+	// for each and only the extension separates them.
+	t.Parallel()
+
+	prober := requireTools(t)
+	requireEncoder(t, "libx264")
+
+	path := encode(t, "Manitu.m4v", append(h264AAC(), "-f", "mp4", "-movflags", "+faststart")...)
+
+	got, err := prober.Probe(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+	if !equal(got.Container, ptr("m4v")) {
+		t.Errorf("Info.Container = %s, want m4v", show(got.Container))
+	}
+	if !got.Playable {
+		t.Errorf("Info.Playable = false (%s), want true", show(got.PlayabilityReason))
+	}
+}
+
+// TestIntegrationUnplayable covers the files that are indexed with a reason. See
+// scenario 4 in the file header.
+func TestIntegrationUnplayable(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		encoder    string
+		file       string
+		args       []string
+		wantReason string
+	}{
+		{
+			name:    "AC-3 audio, which is what a European release most often carries",
+			encoder: "libx264",
+			file:    "Manitu.mp4",
+			args: append(append(append([]string{}, videoSource...), audioSource...),
+				"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+				"-c:a", "ac3", "-shortest"),
+			wantReason: "unsupported audio codec: ac3",
+		},
+		{
+			name:    "MPEG-4 part 2 video, which Safari will not decode",
+			encoder: "mpeg4",
+			file:    "Manitu.mp4",
+			args: append(append(append([]string{}, videoSource...), audioSource...),
+				"-c:v", "mpeg4", "-c:a", "aac", "-shortest"),
+			wantReason: "unsupported video codec: mpeg4",
+		},
+		{
+			name:    "a file with a picture and no sound",
+			encoder: "libx264",
+			file:    "Manitu.mp4",
+			args: append(append([]string{}, videoSource...),
+				"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"),
+			wantReason: "no audio stream",
+		},
+		{
+			name:       "Matroska behind an mp4 name, which the extension alone would not catch",
+			encoder:    "libx264",
+			file:       "Manitu.mp4",
+			args:       append(h264AAC(), "-f", "matroska"),
+			wantReason: "unsupported container: matroska,webm",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that Probe returned no error — an unplayable
+			// file is still indexed — and Info.Playable with its reason.
+			t.Parallel()
+
+			prober := requireTools(t)
+			requireEncoder(t, tc.encoder)
+
+			path := encode(t, tc.file, tc.args...)
+			got, err := prober.Probe(t.Context(), path)
+			if err != nil {
+				t.Fatalf("Probe() = %v, want a verdict rather than an error", err)
+			}
+			if got.Playable {
+				t.Error("Info.Playable = true, want false")
+			}
+			if got.PlayabilityReason == nil || *got.PlayabilityReason != tc.wantReason {
+				t.Errorf("Info.PlayabilityReason = %s, want %q", show(got.PlayabilityReason), tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestIntegrationNotMedia covers a file real ffprobe refuses. See scenario 5 in
+// the file header.
+func TestIntegrationNotMedia(t *testing.T) {
+	// Attributes checked: that the error is a *ProbeError carrying ffprobe's own
+	// code and message, and that its text names neither the directory nor the
+	// file — which is what the -show_error object buys over stderr, asserted here
+	// against the real thing rather than against a fake.
+	t.Parallel()
+
+	prober := requireTools(t)
+	path := mediaFile(t, "Manitu.mp4", []byte("this is not a video\n"))
+
+	_, err := prober.Probe(t.Context(), path)
+
+	var probeErr *media.ProbeError
+	if !errors.As(err, &probeErr) {
+		t.Fatalf("Probe() = %v, want a *media.ProbeError", err)
+	}
+	if probeErr.ExitCode == 0 {
+		t.Error("ProbeError.ExitCode = 0, want a non-zero status")
+	}
+	if probeErr.Message == "" {
+		t.Error("ProbeError.Message is empty, want ffprobe's own description of the fault")
+	}
+	if dir := filepath.Dir(path); strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "Manitu") {
+		t.Errorf("Probe() error = %q, want it to disclose neither the directory %q nor the file name",
+			err.Error(), dir)
+	}
+}

@@ -44,6 +44,7 @@ devDependency, not something the script installs.
 
 The server foundation runs. On top of the build tooling, the contract, the two generated trees and
 the docs, `server/` now reads its configuration, migrates a SQLite index and answers `GET /healthz`;
-`config/`, `library/`, `storage/` and part of `api/` are real. The remaining twelve operations answer
-`501`, the rest of `server/internal/` and all of `web/src` are still empty, and the directory READMEs
+`config/`, `library/`, `storage/` and part of `api/` are real, and `media/` probes a file with
+`ffprobe` and rules on whether it can be direct-played. The remaining twelve operations answer `501`,
+the rest of `server/internal/` and all of `web/src` are still empty, and the directory READMEs
 describe what each path is *for*, which is not always what it currently contains.

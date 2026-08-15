@@ -6,9 +6,10 @@ artifact.
 
 **Status: the foundation runs.** The server reads its configuration, opens and migrates the SQLite
 index, reconciles the configured library roots into it, and answers `GET /healthz`. `config/`,
-`library/`, `storage/` and `api/` are real, and so is the initial schema in `migrations/`. The other
-twelve operations the contract declares answer `501` until their handlers arrive; `media/`,
-`naming/`, `scanner/`, `streaming/` and `webui/` are still empty.
+`library/`, `storage/` and `api/` are real, and so is the initial schema in `migrations/`.
+`media/` inspects a file with `ffprobe` and rules on whether it can be direct-played; the thumbnail
+half of that package is not written. The other twelve operations the contract declares answer `501`
+until their handlers arrive, and `naming/`, `scanner/`, `streaming/` and `webui/` are still empty.
 
 ## What's in here
 
