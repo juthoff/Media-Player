@@ -16,7 +16,7 @@ contains.
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | probe only |
-| `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | empty |
+| `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | empty |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | empty |

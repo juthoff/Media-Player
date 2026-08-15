@@ -1,0 +1,425 @@
+package naming
+
+import (
+	"cmp"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+)
+
+// ParseMovie derives a film from the path of one file below a movie root.
+//
+// relativePath is relative to that root and slash-separated. Only the base name
+// is read: a movie root holds files, so reaching for the containing folder
+// would be right for one library layout and wrong for the one this server is
+// built around.
+//
+// Exactly one of the two results is meaningful. The Unmatched is nil when the
+// film was parsed, and otherwise says why the path could not be placed.
+func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
+	cleaned, ok := cleanRelative(relativePath)
+	if !ok {
+		return ParsedMovie{}, &Unmatched{Reason: ReasonPathNotRelative}
+	}
+
+	title, year := parseTitleAndYear(stripExtension(path.Base(cleaned)))
+	if title == "" {
+		return ParsedMovie{}, &Unmatched{Path: cleaned, Reason: ReasonNoTitle}
+	}
+
+	return ParsedMovie{Title: title, Year: year}, nil
+}
+
+// ParseSeries resolves one series folder in full: its title, each season
+// folder's number and numbering mode, every episode's resolved number, and
+// every path below it that could not be placed.
+//
+// folderName is the directory directly below a series root — the series'
+// natural key, and so a single path segment. filePaths are the media files
+// below it, relative to that folder ("Staffel 01/01 - Titel.mp4"), in any
+// order.
+//
+// The whole series is the unit because the rules need it. Deciding how one
+// season folder is numbered requires the previous season's highest number, and
+// "previous" requires the seasons in order; taking one folder at a time would
+// put both on the caller, where getting either wrong produces a wrong answer
+// rather than a failure. Everything returned is ordered, and the ordering does
+// not depend on the order filePaths arrived in.
+//
+// A folderName that is not a single relative segment is refused outright: the
+// series is returned empty and every path below it is reported. It is the
+// prefix of every path this function builds, so validating it here is what
+// makes the containment promise a property of this package rather than an
+// obligation on its callers.
+//
+// Every path handed in comes back exactly once, either as an episode or as an
+// unmatched file — counting a path handed in twice as two paths.
+func ParseSeries(folderName string, filePaths []string) (ParsedSeries, []Unmatched) {
+	folder, ok := cleanSegment(folderName)
+	if !ok {
+		return ParsedSeries{}, rejectAll(filePaths)
+	}
+
+	title, year := parseTitleAndYear(folder)
+	if title == "" {
+		// A folder named only in separators — "..." or "---" — normalises away
+		// to nothing. A series always has a folder to show, so it is shown
+		// verbatim rather than indexed under a blank, which would sort first in
+		// the title index and render as an unclickable tile.
+		title = folder
+	}
+
+	parsed := ParsedSeries{FolderName: folder, Title: title, Year: year}
+
+	groups, unmatched := groupBySeason(folder, filePaths)
+
+	// Mandatory rather than tidy: groupBySeason returns its groups in map order,
+	// which Go randomises. Without this the anchor chain below reads the seasons
+	// in a different order on every run and the modes vary between scans of one
+	// unchanged library.
+	slices.SortFunc(groups, func(a, b *seasonGroup) int { return cmp.Compare(a.number, b.number) })
+
+	prevMax := 0
+	for _, group := range groups {
+		season, rejected := group.resolve(prevMax)
+		unmatched = append(unmatched, rejected...)
+
+		if season == nil {
+			continue
+		}
+
+		parsed.Seasons = append(parsed.Seasons, *season)
+
+		// The anchor is the highest number as written, not the highest
+		// resolved: for an absolute season those differ, and it is the written
+		// one that the next season continues from. It is replaced rather than
+		// accumulated, so a short season lowers it — which is what "the maximum
+		// of the previous season" means. Season 0 is skipped because specials
+		// are numbered independently of the run of episodes, so a bonus disc
+		// must not decide how season 1 reads.
+		if group.number > 0 {
+			prevMax = group.highest
+		}
+	}
+
+	slices.SortFunc(unmatched, func(a, b Unmatched) int { return cmp.Compare(a.Path, b.Path) })
+
+	return parsed, unmatched
+}
+
+// seasonGroup is one season folder's files, collected before any of them are
+// numbered. The numbering rules are per folder, so nothing can be resolved
+// until every file below the folder has been seen.
+type seasonGroup struct {
+	// number is the season number from the folder name.
+	number int
+	// folderName is the directory name that won the folder for this number.
+	folderName string
+	// title is what that folder name carried beyond the number.
+	title *string
+	// files are the files inside it, in the order the caller's paths sorted in,
+	// so that every tie is broken the same way on every run.
+	files []seasonFile
+	// highest is the largest number written on one of those files, and the
+	// anchor the next season is compared against. Zero when none of them
+	// yielded a number.
+	//
+	// It counts every file that yielded a number, including one later dropped
+	// as a duplicate — a duplicate carries the same written number as the file
+	// that beat it, so it can never be the reason this value moved.
+	highest int
+}
+
+// seasonFile is one file inside a season folder, with the number and title read
+// off its name.
+type seasonFile struct {
+	// path is the file's path relative to the library root.
+	path string
+	// written is the number as it appears at the front of the filename.
+	written int
+	// title is what followed that number.
+	title string
+}
+
+// seasonClaim is a folder's bid to own a season number, kept while the bids are
+// still being compared.
+type seasonClaim struct {
+	// folderName is the directory name that made the bid.
+	folderName string
+	// title is whatever it carried beyond the number, which is what decides the
+	// bid: a folder with no title is the plain form of the season.
+	title *string
+}
+
+// groupBySeason sorts every path below a series folder into the season folder
+// that owns it, reporting the ones that have no season folder above them, whose
+// filename yields no usable number, or whose folder lost a season number to
+// another folder.
+//
+// The groups come back in map order, which is randomised. Ordering them is the
+// caller's job, which is what makes the season order a property of ParseSeries
+// rather than of however the disk was walked.
+func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []Unmatched) {
+	// Sorting up front is what makes the tie-breaks deterministic: the first
+	// file to claim an episode number keeps it, decided by this order rather
+	// than by the order the caller walked the disk in.
+	sorted := slices.Sorted(slices.Values(filePaths))
+
+	claims := claimSeasonFolders(sorted)
+
+	var (
+		unmatched []Unmatched
+		bySeason  = map[int]*seasonGroup{}
+	)
+
+	for _, filePath := range sorted {
+		cleaned, ok := cleanRelative(filePath)
+		if !ok {
+			unmatched = append(unmatched, Unmatched{Reason: ReasonPathNotRelative})
+
+			continue
+		}
+
+		// Reported relative to the library root, which is what the index stores
+		// and what a scan report shows.
+		rooted := path.Join(seriesFolder, cleaned)
+
+		folderName, fileName, ok := seasonSegments(cleaned)
+		if !ok {
+			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonNoSeasonFolder})
+
+			continue
+		}
+
+		number, _, ok := parseSeasonFolder(folderName)
+		if !ok {
+			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonNoSeasonFolder})
+
+			continue
+		}
+
+		// Two folders spelling one season number — "Season 1" beside
+		// "Staffel 01", or beside "Season 1 extras" — cannot both be indexed,
+		// because a series numbers each season once. claimSeasonFolders already
+		// picked which one owns the number; everything under the others is
+		// reported, since this is a condition to surface rather than one to
+		// resolve silently.
+		claim := claims[number]
+		if claim.folderName != folderName {
+			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonDuplicateSeasonFolder})
+
+			continue
+		}
+
+		written, episodeTitle, reason, ok := leadingNumber(stripExtension(fileName))
+		if !ok {
+			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: reason})
+
+			continue
+		}
+
+		group, seen := bySeason[number]
+		if !seen {
+			group = &seasonGroup{number: number, folderName: claim.folderName, title: claim.title}
+			bySeason[number] = group
+		}
+
+		group.files = append(group.files, seasonFile{path: rooted, written: written, title: episodeTitle})
+		group.highest = max(group.highest, written)
+	}
+
+	return slices.Collect(maps.Values(bySeason)), unmatched
+}
+
+// claimSeasonFolders decides which folder owns each season number, before any
+// file is attributed to one.
+//
+// It is a pass of its own because the answer has to be known for the first file
+// as well as the last: assigning files as they arrive and demoting a folder
+// later would mean re-reporting files already placed.
+func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
+	claims := map[int]seasonClaim{}
+
+	for _, filePath := range sortedPaths {
+		cleaned, ok := cleanRelative(filePath)
+		if !ok {
+			continue
+		}
+
+		folderName, _, ok := seasonSegments(cleaned)
+		if !ok {
+			continue
+		}
+
+		number, title, ok := parseSeasonFolder(folderName)
+		if !ok {
+			continue
+		}
+
+		if best, seen := claims[number]; !seen || beatsClaim(folderName, title, best) {
+			claims[number] = seasonClaim{folderName: folderName, title: title}
+		}
+	}
+
+	return claims
+}
+
+// beatsClaim reports whether a folder should take a season number off the
+// folder currently holding it.
+//
+// A folder carrying no title wins, because that is the plain form of a season
+// and a folder carrying one is the sibling that happens to parse — "Season 1
+// extras" is season 1 as far as the grammar is concerned, and a household that
+// creates one should not lose the season it sits beside. Between two folders of
+// the same kind the earlier name wins, which is arbitrary but fixed.
+func beatsClaim(folderName string, title *string, best seasonClaim) bool {
+	if (title == nil) != (best.title == nil) {
+		return title == nil
+	}
+
+	return folderName < best.folderName
+}
+
+// seasonSegments splits a path below a series folder into its season folder and
+// its filename, and reports whether it had exactly that shape.
+//
+// Anything else — a file loose in the series folder, or one buried under an
+// extras directory — has no season folder above it.
+func seasonSegments(cleaned string) (string, string, bool) {
+	folderName, fileName, found := strings.Cut(cleaned, "/")
+	if !found || strings.Contains(fileName, "/") {
+		return "", "", false
+	}
+
+	return folderName, fileName, true
+}
+
+// resolve turns one season folder's collected files into a season, given the
+// highest number written in the previous season that produced one.
+//
+// It returns nil when the folder yielded no episodes at all, because a season
+// with nothing in it is not a fact worth a row. Its files are still reported,
+// and its caller leaves the anchor untouched, so the next season compares
+// against the last season that did produce a number.
+func (g *seasonGroup) resolve(prevMax int) (*ParsedSeason, []Unmatched) {
+	if len(g.files) == 0 {
+		return nil, nil
+	}
+
+	// The other half of the pair is g.highest, accumulated while the files were
+	// grouped. Both are needed by the rules in the package comment, and they are
+	// computed in different places, so a change to what counts toward one has to
+	// be made to the other.
+	lowest := g.files[0].written
+	for _, file := range g.files {
+		lowest = min(lowest, file.written)
+	}
+
+	mode := resolveMode(lowest, prevMax)
+
+	var (
+		unmatched []Unmatched
+		episodes  []ParsedEpisode
+		taken     = map[int]bool{}
+	)
+
+	for _, file := range g.files {
+		number, absolute := resolveNumber(file.written, prevMax, mode)
+
+		// The index makes (season, episode number) unique, so a second file
+		// resolving to a slot already taken cannot be stored. Deciding it here
+		// rather than letting the insert collide keeps the whole series in one
+		// answer instead of a half-written transaction. g.files is in sorted
+		// path order, so the winner is the file whose path sorts first.
+		if taken[number] {
+			unmatched = append(unmatched, Unmatched{Path: file.path, Reason: ReasonDuplicateEpisode})
+
+			continue
+		}
+		taken[number] = true
+
+		episodes = append(episodes, ParsedEpisode{
+			Path:           file.path,
+			SeasonNumber:   g.number,
+			EpisodeNumber:  number,
+			AbsoluteNumber: absolute,
+			Title:          file.title,
+		})
+	}
+
+	// Unreachable while the only per-file rejection is the duplicate check,
+	// since the first file cannot collide with an empty taken. It is the
+	// contract rather than dead weight: a season with no episodes is never
+	// emitted, whatever future rejection empties it.
+	if len(episodes) == 0 {
+		return nil, unmatched
+	}
+
+	// The contract serves a season's episodes ordered by resolved number rather
+	// than by filename, which is the order they are watched in.
+	slices.SortFunc(episodes, func(a, b ParsedEpisode) int { return cmp.Compare(a.EpisodeNumber, b.EpisodeNumber) })
+
+	return &ParsedSeason{
+		Number:        g.number,
+		FolderName:    g.folderName,
+		Title:         g.title,
+		NumberingMode: mode,
+		Episodes:      episodes,
+	}, unmatched
+}
+
+// rejectAll reports every path as not being below the library root, which is
+// what a series folder that is not a single relative segment makes all of them.
+func rejectAll(filePaths []string) []Unmatched {
+	if len(filePaths) == 0 {
+		return nil
+	}
+
+	unmatched := make([]Unmatched, 0, len(filePaths))
+	for range filePaths {
+		unmatched = append(unmatched, Unmatched{Reason: ReasonPathNotRelative})
+	}
+
+	return unmatched
+}
+
+// cleanSegment normalises a name that has to be a single directory below a
+// root, and reports whether it is one.
+//
+// It is stricter than cleanRelative by exactly one rule — no separator — which
+// is what a series folder is: the directory a series is, rather than a path to
+// one.
+func cleanSegment(name string) (string, bool) {
+	cleaned, ok := cleanRelative(name)
+	if !ok || strings.Contains(cleaned, "/") {
+		return "", false
+	}
+
+	return cleaned, true
+}
+
+// cleanRelative normalises a slash-separated path and reports whether it stays
+// below the root it was given relative to.
+//
+// The empty string, an absolute path, and one climbing out with ".." are all
+// refused rather than repaired. Nothing upstream should produce any of them,
+// and refusing here is what makes "no mount point reaches a stored path" a
+// property of this package instead of a habit of its callers.
+//
+// The cleaning is lexical, so the result is a key rather than a safe path to
+// open: "Season 01/../x.mp4" cleans to "x.mp4", which names a different file if
+// the season folder is a symlink. A walk never produces an interior "..", and
+// resolving symlinks belongs to whatever opens the file.
+func cleanRelative(p string) (string, bool) {
+	if p == "" || path.IsAbs(p) {
+		return "", false
+	}
+
+	cleaned := path.Clean(p)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", false
+	}
+
+	return cleaned, true
+}

@@ -1,0 +1,63 @@
+package naming
+
+// Why a path could not be placed.
+//
+// These are persisted in unmatched_file.reason and served to clients as
+// UnmatchedFile.reason, which makes them API text rather than diagnostics. They
+// live together for the same reason internal/media keeps its playability
+// reasons in one file: changing one leaves rows written by an older build
+// reading differently, so the set is easier to hold to if it is visible at
+// once.
+//
+// Two of them are byte-identical to strings this repository already ships —
+// ReasonNoSeasonFolder is the example in contracts/openapi.yaml, and
+// ReasonNoEpisodeNumber is what storage's repository test writes. Matching them
+// costs nothing and keeps the documentation honest.
+//
+// None of them contains a path, a folder name, or any value copied out of a
+// filename, including the offending number: Unmatched.Path already names the
+// file, and a filename on a shared drive is written by whoever can write to
+// that drive. A string that is persisted and then served is the wrong place to
+// discover that.
+const (
+	// ReasonNoTitle is a file whose name leaves nothing behind once its
+	// extension and its punctuation are taken off — ".mp4", or "- -.mp4" — so
+	// there is no title to index it under.
+	ReasonNoTitle = "no title in the filename"
+
+	// ReasonNoSeasonFolder is a file that is not exactly one season folder
+	// below its series: loose in the series folder, under a directory that is
+	// not a season folder, or nested deeper than that.
+	ReasonNoSeasonFolder = "no season folder above the file"
+
+	// ReasonNoEpisodeNumber is a filename that does not begin with digits.
+	// There is nowhere else to look — the number is the leading run or it is
+	// not there.
+	ReasonNoEpisodeNumber = "no leading episode number"
+
+	// ReasonEpisodeNumberZero is a leading run of digits that reads as zero.
+	// Episodes are counted from one, so this is a recap or a trailer named as
+	// though it were an episode.
+	ReasonEpisodeNumberZero = "the leading episode number is zero"
+
+	// ReasonEpisodeNumberTooLarge is a run of digits too long to be an episode
+	// number, which is what a file named after a date produces.
+	ReasonEpisodeNumberTooLarge = "the leading number is too large to be an episode number"
+
+	// ReasonDuplicateEpisode is a second file resolving to a slot another file
+	// in the same season already took. Only one of them can be indexed, because
+	// a season numbers each episode once.
+	ReasonDuplicateEpisode = "another file in this season already has this episode number"
+
+	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a
+	// season number another folder already took, which is what a series holding
+	// both "Season 1" and "Staffel 01" produces.
+	ReasonDuplicateSeasonFolder = "another folder in this series already has this season number"
+
+	// ReasonPathNotRelative is a path that is empty, absolute, or climbing out
+	// of the library root, or a series folder that is not a single directory
+	// below it. Nothing upstream should produce one; rejecting them all here is
+	// what makes "no mount point reaches a stored path" a property of this
+	// package rather than a habit of its callers.
+	ReasonPathNotRelative = "the path is not below the library root"
+)
