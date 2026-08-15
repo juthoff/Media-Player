@@ -16,7 +16,8 @@ Several of these are still placeholders. The table describes what each path is
 that later milestones have somewhere to write. Real today are the build tooling,
 the contract, this documentation, and the server foundation — `config/`,
 `library/`, `storage/`, the initial migration, and enough of `api/` to answer
-`GET /healthz`. The rest of `server/internal/` and all of `web/src/` are empty.
+`GET /healthz`. `media/` carries its `ffprobe` half, but not its `ffmpeg` one.
+The rest of `server/internal/` and all of `web/src/` are empty.
 
 | Path | Responsibility |
 |---|---|
