@@ -4,8 +4,8 @@ import "time"
 
 // NumberingMode is how the episode numbers in one season folder are to be read.
 // It is resolved per season folder rather than per file, because a folder is
-// numbered one way or the other and a file that disagrees with its neighbours
-// is the interesting case rather than a second convention.
+// numbered one way or the other: the numbers inside it are read together, and a
+// single file is never evidence of a second convention.
 type NumberingMode string
 
 const (
@@ -16,9 +16,16 @@ const (
 	// number on the file is an absolute one and the season-relative number has
 	// to be derived from it.
 	NumberingAbsolute NumberingMode = "absolute"
-	// NumberingAmbiguous means the folder's numbers fit both readings — the
-	// usual cause is a first season, where the two are identical. It is a
-	// resolved value rather than a failure, and configuration can override it.
+	// NumberingAmbiguous means the folder's numbers fit neither reading: too
+	// high to be counting from the start of their own season, but not high
+	// enough to be continuing from the previous one. A season numbered from 05
+	// after a season that reached 63 is the shape of it, and so is any such
+	// folder with no previous season to continue from at all.
+	//
+	// It is a resolved value rather than a failure — the season is indexed with
+	// its numbers as written and surfaced in the scan report, rather than
+	// guessed at. Configuration is to be able to override it, at series and
+	// season level; that is issue #45 and is not built yet.
 	NumberingAmbiguous NumberingMode = "ambiguous"
 )
 

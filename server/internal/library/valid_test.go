@@ -112,10 +112,10 @@ func TestValid(t *testing.T) {
 		}{
 			{name: "season-relative", value: library.NumberingSeasonRelative, want: true},
 			{name: "absolute", value: library.NumberingAbsolute, want: true},
-			// Ambiguous is a resolved answer — the usual cause is a first season,
-			// where both readings give the same numbers — rather than a failure to
-			// decide. A Valid that rejected it would make the scanner unable to
-			// record what it actually concluded.
+			// Ambiguous is a resolved answer — the season's numbers fit neither
+			// reading, so it is indexed as written and reported — rather than a
+			// failure to decide. A Valid that rejected it would make the scanner
+			// unable to record what it actually concluded.
 			{name: "ambiguous, which is an answer rather than an absence", value: library.NumberingAmbiguous, want: true},
 			{name: "the empty string, which is what an unset column reads as", value: "", want: false},
 			{name: "a spelling that differs only in case", value: "Absolute", want: false},

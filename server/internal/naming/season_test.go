@@ -1,0 +1,888 @@
+// Tests for the shapes internal/naming.ParseSeries accepts and the ones it
+// declines: the series title, the season folder, the path below it, and the
+// filename it reads an episode number off. The numbering rules those numbers
+// then go through are numbering_test.go's subject.
+//
+// Every case here is one series built from string literals, because that is what
+// ParseSeries takes — a folder name and the paths below it, in any order. The
+// tables are deliberately one-file-per-case wherever the case is about a single
+// shape: a folder that is or is not a season needs exactly one file below it to
+// answer, and a series with one file makes the expected result small enough to
+// read at a glance.
+//
+// The reasons are asserted as the exported constants rather than as their text.
+// They are API surface — persisted in unmatched_file.reason and served through
+// the contract's UnmatchedFile schema — so a test that spelled them out again
+// would pass while the wrong one was reported, and fail when the wording was
+// improved.
+//
+// Scenarios:
+//  1. a series takes its title and year from its own folder name — checks:
+//     ParsedSeries.FolderName, ParsedSeries.Title, ParsedSeries.Year
+//  2. a series folder that is not a single directory below the root is refused
+//     outright — checks: ParsedSeries.FolderName, ParsedSeries.Seasons,
+//     Unmatched.Reason and Unmatched.Path for every path handed in
+//  3. the folder names read as a season, and the ones declined — checks:
+//     ParsedSeason.Number, ParsedSeason.FolderName, ParsedSeason.Title, and
+//     Unmatched.Reason for the declined ones
+//  4. a file that is not exactly one season folder below the series — checks:
+//     Unmatched.Reason, Unmatched.Path relative to the library root
+//  5. a path that is not below the library root — checks: Unmatched.Reason,
+//     Unmatched.Path being empty
+//  6. a path is read from its cleaned form — checks: ParsedEpisode.Path
+//  7. the leading digits that are an episode number and the ones that are not —
+//     checks: ParsedEpisode.EpisodeNumber, Unmatched.Reason
+//  8. an episode title is what follows the digits, tidied the way a film's is —
+//     checks: ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
+//  9. a whole series comes back as a tree keyed by path — checks: every field of
+//     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
+//
+// Out of scope:
+//   - The numbering rules, the anchor chain, duplicates and ordering, which are
+//     numbering_test.go's.
+//   - ParseMovie and the title rules it shares with this half, in naming_test.go.
+package naming_test
+
+import (
+	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
+)
+
+// TestParseSeriesTitle checks what a series folder name on its own yields. No
+// files are handed in, because the title is read off the folder and nothing
+// below it can change the answer.
+func TestParseSeriesTitle(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		folder     string
+		wantFolder string
+		want       string
+		year       *int
+	}{
+		{
+			name:       "a folder carrying a bracketed year",
+			folder:     "Tatort (1970)",
+			wantFolder: "Tatort (1970)",
+			want:       "Tatort",
+			year:       ptr(1970),
+		},
+		{
+			name:       "a folder carrying a year in square brackets",
+			folder:     "Der Tatortreiniger [2011]",
+			wantFolder: "Der Tatortreiniger [2011]",
+			want:       "Der Tatortreiniger",
+			year:       ptr(2011),
+		},
+		{
+			name:       "a folder with no year at all",
+			folder:     "Dark",
+			wantFolder: "Dark",
+			want:       "Dark",
+			year:       nil,
+		},
+		{
+			name:       "a dotted folder name, whose separator is the dot",
+			folder:     "Die.Sendung.mit.der.Maus",
+			wantFolder: "Die.Sendung.mit.der.Maus",
+			want:       "Die Sendung mit der Maus",
+			year:       nil,
+		},
+		{
+			// The same accepted cost the film half pays: an abbreviation
+			// written without spaces cannot be told from a dotted title.
+			name:       "an abbreviation written with dots and no spaces",
+			folder:     "S.W.A.T.",
+			wantFolder: "S.W.A.T.",
+			want:       "S W A T",
+			year:       nil,
+		},
+		{
+			name:       "a series whose title is a number",
+			folder:     "24",
+			wantFolder: "24",
+			want:       "24",
+			year:       nil,
+		},
+		{
+			name:       "a series whose title ends in a year-shaped number",
+			folder:     "Babylon 5 (1993)",
+			wantFolder: "Babylon 5 (1993)",
+			want:       "Babylon 5",
+			year:       ptr(1993),
+		},
+		{
+			// A series always has a folder to show, so a name that tidies away
+			// to nothing keeps the folder verbatim rather than being indexed
+			// under a blank that would sort first and render as a nameless tile.
+			name:       "a folder named in dots alone, which parses to nothing",
+			folder:     "...",
+			wantFolder: "...",
+			want:       "...",
+			year:       nil,
+		},
+		{
+			name:       "a folder named in dashes alone",
+			folder:     "---",
+			wantFolder: "---",
+			want:       "---",
+			year:       nil,
+		},
+		{
+			// The folder is cleaned before it becomes the prefix of every path
+			// this package builds, so two spellings of one directory cannot
+			// produce two series.
+			name:       "a folder name that cleans to a single segment",
+			folder:     "./Dark",
+			wantFolder: "Dark",
+			want:       "Dark",
+			year:       nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ParsedSeries.FolderName, ParsedSeries.Title,
+			// ParsedSeries.Year, and that a series with no files below it yields
+			// no seasons and no report entries.
+			t.Parallel()
+
+			series, unmatched := naming.ParseSeries(tc.folder, nil)
+			checkSeriesInvariants(t, nil, series, unmatched)
+
+			if series.FolderName != tc.wantFolder {
+				t.Errorf("ParsedSeries.FolderName = %q, want %q — the folder is the natural key and "+
+					"is kept apart from the title so that a parsed title can change without "+
+					"anything moving on disk", series.FolderName, tc.wantFolder)
+			}
+			if series.Title != tc.want {
+				t.Errorf("ParsedSeries.Title = %q, want %q — it is the whole of what the index "+
+					"knows about a series beyond its files", series.Title, tc.want)
+			}
+			if !equalPtr(series.Year, tc.year) {
+				t.Errorf("ParsedSeries.Year = %s, want %s", showPtr(series.Year), showPtr(tc.year))
+			}
+			if len(series.Seasons) != 0 {
+				t.Errorf("ParsedSeries.Seasons has %d entries, want none — an empty series folder "+
+					"has no file to attribute a season to", len(series.Seasons))
+			}
+		})
+	}
+}
+
+// TestParseSeriesFolderName checks what happens when the series folder itself is
+// not a single directory below the series root. It is the prefix of every path
+// ParseSeries builds, so validating it is what makes the containment promise a
+// property of this package rather than an obligation on the scanner.
+func TestParseSeriesFolderName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		folder string
+	}{
+		{
+			name:   "an absolute path, which is what a mount point reaches",
+			folder: "/mnt/nas/Serie",
+		},
+		{
+			name:   "a path of two segments rather than the directory a series is",
+			folder: "Serien/Tatort",
+		},
+		{
+			name:   "a folder climbing out of the series root",
+			folder: "../Tatort",
+		},
+		{
+			name:   "the parent directory on its own",
+			folder: "..",
+		},
+		{
+			name:   "the root itself",
+			folder: ".",
+		},
+		{
+			name:   "the empty string, which is what an unset field reads as",
+			folder: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ParsedSeries.FolderName, ParsedSeries.Title,
+			// ParsedSeries.Seasons, and Unmatched.Reason and Unmatched.Path for
+			// every path handed in.
+			t.Parallel()
+
+			files := []string{
+				"Season 01/01 - Der Wald.mp4",
+				"Season 01/02 - Die Nacht.mp4",
+			}
+
+			series, unmatched := naming.ParseSeries(tc.folder, files)
+			checkSeriesInvariants(t, files, series, unmatched)
+
+			if series.FolderName != "" || series.Title != "" || len(series.Seasons) != 0 {
+				t.Errorf("ParseSeries(%q, …) = %+v, want an empty series — a folder that is not a "+
+					"single directory below the root would prefix every path this package builds, "+
+					"and one of them would then name a file outside the library", tc.folder, series)
+			}
+
+			// Every path below it is refused rather than dropped: the files are
+			// perfectly ordinary, and the household has to be told that the
+			// library root is what is wrong.
+			checkUnmatched(t, unmatched, []naming.Unmatched{
+				{Path: "", Reason: naming.ReasonPathNotRelative},
+				{Path: "", Reason: naming.ReasonPathNotRelative},
+			})
+		})
+	}
+}
+
+// TestParseSeriesSeasonFolders checks the closed set of directory names that are
+// read as a season. Each case puts one ordinary episode below the folder, so
+// that the only thing deciding the answer is the folder name itself.
+func TestParseSeriesSeasonFolders(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		folder     string
+		wantSeason bool
+		wantNumber int
+		wantTitle  *string
+	}{
+		{
+			name:       "the English spelling",
+			folder:     "Season 01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			name:       "the German spelling, which half this library uses",
+			folder:     "Staffel 01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			name:       "the English spelling in capitals",
+			folder:     "SEASON 01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			name:       "the German spelling with an underscore for a separator",
+			folder:     "staffel_04",
+			wantSeason: true,
+			wantNumber: 4,
+		},
+		{
+			name:       "no separator at all between the word and the number",
+			folder:     "Season4",
+			wantSeason: true,
+			wantNumber: 4,
+		},
+		{
+			name:       "a dot for a separator",
+			folder:     "Season.4",
+			wantSeason: true,
+			wantNumber: 4,
+		},
+		{
+			name:       "a dash for a separator",
+			folder:     "Season-4",
+			wantSeason: true,
+			wantNumber: 4,
+		},
+		{
+			// The folder is authoritative and 0 is a number. What season 0 does
+			// not do is anchor the numbering chain, which numbering_test.go
+			// covers.
+			name:       "season zero, which is where the specials live",
+			folder:     "Season 0",
+			wantSeason: true,
+			wantNumber: 0,
+		},
+		{
+			name:       "padding, which is not part of the number",
+			folder:     "Season 0001",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			// Padding is stripped before the run is measured, so a folder padded
+			// past the digit bound is still the season it reads as.
+			name:       "padding longer than a season number may be",
+			folder:     "Staffel 00012",
+			wantSeason: true,
+			wantNumber: 12,
+		},
+		{
+			name:       "the longest run of digits accepted",
+			folder:     "Season 9999",
+			wantSeason: true,
+			wantNumber: 9999,
+		},
+		{
+			name:       "leading whitespace on the directory name",
+			folder:     " Season 01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			name:       "a folder carrying a title beyond its number",
+			folder:     "Season 04 - The Final Cases",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("The Final Cases"),
+		},
+		{
+			name:       "a German folder whose title is set off by an en dash",
+			folder:     "Staffel 02 – Die zweite Staffel",
+			wantSeason: true,
+			wantNumber: 2,
+			wantTitle:  ptr("Die zweite Staffel"),
+		},
+		{
+			name:       "a folder whose title follows the number with only a space",
+			folder:     "Season 10 Extra",
+			wantSeason: true,
+			wantNumber: 10,
+			wantTitle:  ptr("Extra"),
+		},
+		{
+			// Every shape a parser accepts is a folder it can then misread, so
+			// the abbreviation is declined and reported rather than guessed at.
+			name:   "the S-prefixed abbreviation",
+			folder: "S01",
+		},
+		{
+			name:   "a bare number, which any folder could be",
+			folder: "01",
+		},
+		{
+			name:   "Specials, which is a word rather than a number",
+			folder: "Specials",
+		},
+		{
+			name:   "Extras",
+			folder: "Extras",
+		},
+		{
+			name:   "the word on its own, with no number after it",
+			folder: "Season",
+		},
+		{
+			name:   "the word with a separator but still no number",
+			folder: "Season ",
+		},
+		{
+			name:   "a number written in Roman numerals",
+			folder: "Season XI",
+		},
+		{
+			name:   "a word that merely begins with the season word",
+			folder: "Seasonal 4",
+		},
+		{
+			name:   "another word beginning with the season word",
+			folder: "SeasonFinale",
+		},
+		{
+			// The reason the list is closed: a resolution folder would otherwise
+			// become season 1080.
+			name:   "a resolution, which a looser parser would read as a season number",
+			folder: "1080p",
+		},
+		{
+			name:   "a run of digits longer than any season number",
+			folder: "Season 12345",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ParsedSeason.Number, ParsedSeason.FolderName
+			// and ParsedSeason.Title for a folder that is read as a season, and
+			// Unmatched.Reason and Unmatched.Path for one that is not.
+			t.Parallel()
+
+			files := []string{tc.folder + "/01 - Titel.mp4"}
+
+			series, unmatched := naming.ParseSeries("Serie", files)
+			checkSeriesInvariants(t, files, series, unmatched)
+
+			if !tc.wantSeason {
+				if len(series.Seasons) != 0 {
+					t.Fatalf("ParseSeries() read %q as season %d, want it declined — every shape "+
+						"this package accepts is a folder it can misread, and a declined one is "+
+						"reported so the household can rename it", tc.folder, series.Seasons[0].Number)
+				}
+				checkUnmatched(t, unmatched, []naming.Unmatched{{
+					Path:   "Serie/" + tc.folder + "/01 - Titel.mp4",
+					Reason: naming.ReasonNoSeasonFolder,
+				}})
+
+				return
+			}
+
+			if len(series.Seasons) != 1 {
+				t.Fatalf("ParseSeries() returned %d seasons for %q, want 1 — the folder is the only "+
+					"thing that says which season a file belongs to", len(series.Seasons), tc.folder)
+			}
+			checkUnmatched(t, unmatched, nil)
+
+			season := series.Seasons[0]
+			if season.Number != tc.wantNumber {
+				t.Errorf("ParsedSeason.Number = %d, want %d — the folder is authoritative and "+
+					"nothing in a filename overrides it", season.Number, tc.wantNumber)
+			}
+			if season.FolderName != tc.folder {
+				t.Errorf("ParsedSeason.FolderName = %q, want %q — it is the directory as it is on "+
+					"disk, which is what a person has to rename to change anything",
+					season.FolderName, tc.folder)
+			}
+			if !equalPtr(season.Title, tc.wantTitle) {
+				t.Errorf("ParsedSeason.Title = %s, want %s — whatever the folder carried beyond its "+
+					"number is the only season title there is",
+					showPtr(season.Title), showPtr(tc.wantTitle))
+			}
+		})
+	}
+}
+
+// TestParseSeriesPaths checks the path shapes below a series folder: the one
+// shape that is a season, and everything else, which is reported rather than
+// dropped.
+func TestParseSeriesPaths(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a file that is not exactly one season folder below the series", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			file string
+			want string
+		}{
+			{
+				name: "a file loose in the series folder",
+				file: "Trailer.mp4",
+				want: "Serie/Trailer.mp4",
+			},
+			{
+				name: "a file under a directory that is not a season folder",
+				file: "Extras/Featurette.mp4",
+				want: "Serie/Extras/Featurette.mp4",
+			},
+			{
+				name: "a file under Specials, which this package does not read as a season",
+				file: "Specials/01 - Weihnachten.mp4",
+				want: "Serie/Specials/01 - Weihnachten.mp4",
+			},
+			{
+				name: "a file nested one level below a season folder",
+				file: "Season 01/Extras/01 - Der Wald.mp4",
+				want: "Serie/Season 01/Extras/01 - Der Wald.mp4",
+			},
+			{
+				name: "a season folder nested below another directory",
+				file: "Extras/Season 01/01 - Der Wald.mp4",
+				want: "Serie/Extras/Season 01/01 - Der Wald.mp4",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Unmatched.Reason, Unmatched.Path relative
+				// to the library root, and that no season was emitted.
+				t.Parallel()
+
+				files := []string{tc.file}
+
+				series, unmatched := naming.ParseSeries("Serie", files)
+				checkSeriesInvariants(t, files, series, unmatched)
+
+				if len(series.Seasons) != 0 {
+					t.Fatalf("ParseSeries(%q) produced %d seasons, want none — a file with no "+
+						"season folder above it cannot be attributed to one",
+						tc.file, len(series.Seasons))
+				}
+				checkUnmatched(t, unmatched, []naming.Unmatched{{
+					Path:   tc.want,
+					Reason: naming.ReasonNoSeasonFolder,
+				}})
+			})
+		}
+	})
+
+	t.Run("a path that is not below the library root is reported without a path at all", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			file string
+		}{
+			{
+				name: "an absolute path, which is what a mount point reaches",
+				file: "/mnt/nas/Serie/Season 01/01 - Der Wald.mp4",
+			},
+			{
+				name: "a path climbing out into another series",
+				file: "../Andere Serie/Season 01/01 - Der Wald.mp4",
+			},
+			{
+				name: "a path that cleans out to the series folder itself",
+				file: "Season 01/..",
+			},
+			{
+				name: "the empty string, which is what an unset field reads as",
+				file: "",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Unmatched.Reason, Unmatched.Path being
+				// empty, and that no season was emitted.
+				t.Parallel()
+
+				files := []string{tc.file}
+
+				series, unmatched := naming.ParseSeries("Serie", files)
+				checkSeriesInvariants(t, files, series, unmatched)
+
+				if len(series.Seasons) != 0 {
+					t.Fatalf("ParseSeries(%q) produced %d seasons, want none — a path that is not "+
+						"below the library root must not reach the index at all",
+						tc.file, len(series.Seasons))
+				}
+
+				// Not even the base name is kept: any part of such a path is a
+				// piece of a mount point in a row that is served to clients, and
+				// the reason already says what happened.
+				checkUnmatched(t, unmatched, []naming.Unmatched{{
+					Path:   "",
+					Reason: naming.ReasonPathNotRelative,
+				}})
+			})
+		}
+	})
+
+	t.Run("a path is read from its cleaned form", func(t *testing.T) {
+		// Attributes checked: ParsedEpisode.Path, ParsedEpisode.SeasonNumber.
+		t.Parallel()
+
+		files := []string{"Extras/../Season 01/./01 - Der Wald.mp4"}
+
+		series, unmatched := naming.ParseSeries("Serie", files)
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+
+		if len(series.Seasons) != 1 || len(series.Seasons[0].Episodes) != 1 {
+			t.Fatalf("ParseSeries() = %+v, want one season holding one episode — a path that "+
+				"cleans to a season folder is one, and refusing it would report a file that is "+
+				"perfectly placed", series.Seasons)
+		}
+		if got, want := series.Seasons[0].Episodes[0].Path, "Serie/Season 01/01 - Der Wald.mp4"; got != want {
+			t.Errorf("ParsedEpisode.Path = %q, want %q — the stored path is the cleaned one, so "+
+				"that two spellings of one file cannot become two rows", got, want)
+		}
+	})
+}
+
+// TestParseSeriesEpisodeNames checks what a filename inside a season folder
+// yields: the leading run of digits as a number, and everything after it as a
+// title.
+func TestParseSeriesEpisodeNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the leading digits that are an episode number and the ones that are not", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name       string
+			file       string
+			wantNumber int
+			wantReason string
+		}{
+			{
+				name:       "an ordinary padded number",
+				file:       "01 - Der Wald.mp4",
+				wantNumber: 1,
+			},
+			{
+				name:       "padding that is longer than the number",
+				file:       "0001 - Der Wald.mp4",
+				wantNumber: 1,
+			},
+			{
+				name:       "the longest run of significant digits accepted",
+				file:       "9999 - Das Ende.mp4",
+				wantNumber: 9999,
+			},
+			{
+				// Padding is removed before the length is judged, so a heavily
+				// padded number is still the number it reads as.
+				name:       "the longest run accepted, buried in padding",
+				file:       "00009999 - Das Ende.mp4",
+				wantNumber: 9999,
+			},
+			{
+				// There is no combined form. Splitting these digits would need
+				// to know which convention wrote the file, and guessing it
+				// renumbers a whole series silently.
+				name:       "a leading hundred and three, which is episode 103 and never S01E03",
+				file:       "103 - Der Wald.mp4",
+				wantNumber: 103,
+			},
+			{
+				name:       "the SxxEyy form written out, which begins with a letter",
+				file:       "S01E03.mp4",
+				wantReason: naming.ReasonNoEpisodeNumber,
+			},
+			{
+				name:       "a file named for what it is rather than where it sits",
+				file:       "Trailer.mp4",
+				wantReason: naming.ReasonNoEpisodeNumber,
+			},
+			{
+				name:       "digits that are in the name but not at the front of it",
+				file:       "Der 01 Wald.mp4",
+				wantReason: naming.ReasonNoEpisodeNumber,
+			},
+			{
+				// Episodes are counted from one everywhere, so a genuine episode
+				// zero needs the per-season override rather than a second floor.
+				name:       "a padded zero, which is what a recap is named",
+				file:       "00 - Rückblick.mp4",
+				wantReason: naming.ReasonEpisodeNumberZero,
+			},
+			{
+				name:       "a bare zero",
+				file:       "0.mp4",
+				wantReason: naming.ReasonEpisodeNumberZero,
+			},
+			{
+				name:       "a longer run of zeros",
+				file:       "000 - Vorschau.mp4",
+				wantReason: naming.ReasonEpisodeNumberZero,
+			},
+			{
+				name:       "one significant digit past the longest run accepted",
+				file:       "10000 - Zu groß.mp4",
+				wantReason: naming.ReasonEpisodeNumberTooLarge,
+			},
+			{
+				// The case the bound is really for: a file named after its
+				// broadcast date, indexed as episode twenty million otherwise.
+				name:       "a file named after a date",
+				file:       "20240115 - Nachrichten.mp4",
+				wantReason: naming.ReasonEpisodeNumberTooLarge,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedEpisode.EpisodeNumber for a filename
+				// that yields one, and Unmatched.Reason and Unmatched.Path for
+				// one that does not.
+				t.Parallel()
+
+				files := []string{"Season 01/" + tc.file}
+
+				series, unmatched := naming.ParseSeries("Serie", files)
+				checkSeriesInvariants(t, files, series, unmatched)
+
+				if tc.wantReason != "" {
+					if len(series.Seasons) != 0 {
+						t.Fatalf("ParseSeries(%q) indexed the file, want it reported — a season "+
+							"whose only file yields no number is not a season worth a row", tc.file)
+					}
+					checkUnmatched(t, unmatched, []naming.Unmatched{{
+						Path:   "Serie/Season 01/" + tc.file,
+						Reason: tc.wantReason,
+					}})
+
+					return
+				}
+
+				if len(series.Seasons) != 1 || len(series.Seasons[0].Episodes) != 1 {
+					t.Fatalf("ParseSeries(%q) = %+v, want one season holding one episode",
+						tc.file, series.Seasons)
+				}
+				checkUnmatched(t, unmatched, nil)
+
+				if got := series.Seasons[0].Episodes[0].EpisodeNumber; got != tc.wantNumber {
+					t.Errorf("ParsedEpisode.EpisodeNumber = %d, want %d — the number is the leading "+
+						"run of digits and nothing else, so any other reading is one this package "+
+						"invented", got, tc.wantNumber)
+				}
+			})
+		}
+	})
+
+	t.Run("an episode title is what follows the digits, tidied the way a film's is", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name      string
+			file      string
+			wantTitle string
+		}{
+			{
+				name:      "the ordinary dash-separated form",
+				file:      "01 - Der Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				name:      "an underscore for the separator",
+				file:      "01_Der Wald.mkv",
+				wantTitle: "Der Wald",
+			},
+			{
+				name:      "an en dash for the separator",
+				file:      "01 – Der Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// The same tidy-up a film title gets, so that "01.Der.Wald.mp4"
+				// and "Der.Wald.mp4" do not come back spelled differently in one
+				// library.
+				name:      "a dotted name, whose dots become spaces",
+				file:      "01.Der.Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				name:      "a dotted name whose title is several words",
+				file:      "01.Der.Wald.Teil.1.mp4",
+				wantTitle: "Der Wald Teil 1",
+			},
+			{
+				// Nothing is synthesised from the number, because "Episode 7" is
+				// a label this package invented rather than one anybody wrote.
+				name:      "a file named nothing but its number",
+				file:      "07.mp4",
+				wantTitle: "",
+			},
+			{
+				name:      "a file named its number and a dangling separator",
+				file:      "01 - .mp4",
+				wantTitle: "",
+			},
+			{
+				name:      "a title that itself contains a separator",
+				file:      "01 - Der Wald - Teil 1.mp4",
+				wantTitle: "Der Wald - Teil 1",
+			},
+			{
+				// No year is lifted out of an episode title. The bracket rule
+				// belongs to the film and series names, which is where a release
+				// year is written.
+				name:      "a bracketed year inside an episode title",
+				file:      "01 - Die Tote (1982).mp4",
+				wantTitle: "Die Tote (1982)",
+			},
+			{
+				// An accepted consequence of the leading-digits rule: a title
+				// that starts with a number loses it to the numbering.
+				name:      "a title that begins with a number of its own",
+				file:      "12 Monkeys.mp4",
+				wantTitle: "Monkeys",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedEpisode.Title.
+				t.Parallel()
+
+				files := []string{"Season 01/" + tc.file}
+
+				series, unmatched := naming.ParseSeries("Serie", files)
+				checkSeriesInvariants(t, files, series, unmatched)
+				checkUnmatched(t, unmatched, nil)
+
+				if len(series.Seasons) != 1 || len(series.Seasons[0].Episodes) != 1 {
+					t.Fatalf("ParseSeries(%q) = %+v, want one season holding one episode",
+						tc.file, series.Seasons)
+				}
+				if got := series.Seasons[0].Episodes[0].Title; got != tc.wantTitle {
+					t.Errorf("ParsedEpisode.Title = %q, want %q — the title is what the household "+
+						"wrote after the number, and it is all a client has to name the episode by",
+						got, tc.wantTitle)
+				}
+			})
+		}
+	})
+}
+
+// TestParseSeriesTree asserts the whole answer for one small series, field by
+// field. The other scenarios each hold one thing constant and vary another; this
+// one is the shape they are all reading a part of, including the paths every
+// result carries relative to the library root rather than to the series folder.
+func TestParseSeriesTree(t *testing.T) {
+	// Attributes checked: every field of ParsedSeries, ParsedSeason and
+	// ParsedEpisode, plus Unmatched.Path and Unmatched.Reason.
+	t.Parallel()
+
+	files := []string{
+		"Staffel 01/01 - Der Wald.mp4",
+		"Staffel 01/02 - Die Nacht.mkv",
+		"Staffel 02 - Die Rückkehr/01 - Das Dorf.mp4",
+		"Extras/Trailer.mp4",
+	}
+
+	series, unmatched := naming.ParseSeries("Kommissar Beck (1997)", files)
+	checkSeriesInvariants(t, files, series, unmatched)
+
+	checkParsedSeries(t, series, naming.ParsedSeries{
+		FolderName: "Kommissar Beck (1997)",
+		Title:      "Kommissar Beck",
+		Year:       ptr(1997),
+		Seasons: []naming.ParsedSeason{
+			{
+				Number:        1,
+				FolderName:    "Staffel 01",
+				Title:         nil,
+				NumberingMode: library.NumberingSeasonRelative,
+				Episodes: []naming.ParsedEpisode{
+					{
+						Path:          "Kommissar Beck (1997)/Staffel 01/01 - Der Wald.mp4",
+						SeasonNumber:  1,
+						EpisodeNumber: 1,
+						Title:         "Der Wald",
+					},
+					{
+						Path:          "Kommissar Beck (1997)/Staffel 01/02 - Die Nacht.mkv",
+						SeasonNumber:  1,
+						EpisodeNumber: 2,
+						Title:         "Die Nacht",
+					},
+				},
+			},
+			{
+				Number:        2,
+				FolderName:    "Staffel 02 - Die Rückkehr",
+				Title:         ptr("Die Rückkehr"),
+				NumberingMode: library.NumberingSeasonRelative,
+				Episodes: []naming.ParsedEpisode{
+					{
+						Path:          "Kommissar Beck (1997)/Staffel 02 - Die Rückkehr/01 - Das Dorf.mp4",
+						SeasonNumber:  2,
+						EpisodeNumber: 1,
+						Title:         "Das Dorf",
+					},
+				},
+			},
+		},
+	})
+
+	checkUnmatched(t, unmatched, []naming.Unmatched{{
+		Path:   "Kommissar Beck (1997)/Extras/Trailer.mp4",
+		Reason: naming.ReasonNoSeasonFolder,
+	}})
+}

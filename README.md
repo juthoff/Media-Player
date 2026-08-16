@@ -153,6 +153,8 @@ Two constraints worth stating explicitly:
 - **Numbering is not assumed continuous.** Gaps within a season are expected and must not affect detection — which is why the rules key on the per-season *minimum* rather than on run length or completeness.
 - **There is no combined `SxxEyy`-in-digits form.** A leading `103` means absolute episode 103, never S01E03. The parser must not attempt that split.
 
+`server/internal/naming` implements this, and pins down three things the rules above leave open. The `min ≈ 1` of rule 4 is `min ≤ 3`, so that a season missing its first episode or two still counts from its own start. A `Season 0` folder is indexed but never anchors rule 5 — specials are numbered independently of the run of episodes, so a bonus disc must not decide how season 1 reads. And rule 5 needs a previous season that actually produced a number: with no anchor there is nothing for an absolute reading to continue from, so a first season starting at `10` is ambiguous rather than absolute on the technicality that `10` exceeds nothing.
+
 The detected mode is stored per season, shown in the scan report, and overridable in config at both series and season level. Auto-detection will occasionally be wrong, and fixing it must never require a code change.
 
 Files that cannot be classified at all are recorded with a reason and reported. Nothing is silently dropped.

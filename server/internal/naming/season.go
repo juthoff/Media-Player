@@ -1,0 +1,90 @@
+package naming
+
+import "strings"
+
+// seasonWords are the folder words that introduce a season number. The library
+// is bilingual, and these are the two words it uses.
+//
+// The list is deliberately closed. "S01", a bare "01" and "Specials" are all
+// shapes a parser could be taught, and each one is a folder it can then
+// misread — a directory named "1080p" would become season 1080. A folder this
+// package declines is reported rather than dropped, so the household finds out
+// and can rename it.
+var seasonWords = []string{"season", "staffel"}
+
+// maxSeasonDigits bounds the run of digits after the word. Four is past any
+// television series and short enough that no run of digits overflows the
+// conversion.
+const maxSeasonDigits = 4
+
+// numberSeparators are the characters skipped between the season word and its
+// number, so that "Season 4", "Season_04" and "Season.4" all read alike.
+const numberSeparators = " \t-–—_."
+
+// parseSeasonFolder reads a season number, and any title beyond it, out of a
+// directory name.
+//
+// The number is authoritative: it is what every file inside the folder is
+// attributed to, and nothing in a filename overrides it. Season 0 is accepted —
+// the folder says 0 and 0 is a number — but never anchors the numbering chain,
+// which ParseSeries is where to see.
+//
+// ok is false for any name that is not one of the season words followed by
+// digits, which is the whole of what this package recognises as a season
+// folder.
+func parseSeasonFolder(name string) (int, *string, bool) {
+	rest, ok := cutSeasonWord(strings.TrimSpace(name))
+	if !ok {
+		return 0, nil, false
+	}
+
+	rest = strings.TrimLeft(rest, numberSeparators)
+
+	digits := leadingDigits(rest)
+	if digits == "" {
+		return 0, nil, false
+	}
+
+	// Padding is stripped before the run is measured, the same way leadingNumber
+	// treats an episode number: "Staffel 00012" is season 12, not a folder too
+	// long to be a season.
+	number, ok := boundedNumber(digits, maxSeasonDigits)
+	if !ok {
+		return 0, nil, false
+	}
+
+	title := strings.Trim(rest[len(digits):], titleSeparators)
+	if title == "" {
+		return number, nil, true
+	}
+
+	return number, &title, true
+}
+
+// cutSeasonWord removes a leading season word, comparing without case so that
+// "SEASON 01" and "staffel 01" read the same as the spellings a household
+// actually types.
+func cutSeasonWord(name string) (string, bool) {
+	for _, word := range seasonWords {
+		if len(name) >= len(word) && strings.EqualFold(name[:len(word)], word) {
+			return name[len(word):], true
+		}
+	}
+
+	return "", false
+}
+
+// leadingDigits returns the run of ASCII digits s begins with, empty when it
+// begins with anything else.
+//
+// ASCII rather than unicode.IsDigit, which also accepts digits from other
+// scripts that strconv.Atoi then refuses — a mismatch that turns a folder this
+// package claimed to recognise into a conversion failure.
+func leadingDigits(s string) string {
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+
+	return s[:end]
+}

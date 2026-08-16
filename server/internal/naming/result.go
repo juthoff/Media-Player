@@ -1,0 +1,114 @@
+package naming
+
+import "github.com/juthoff/Media-Player/server/internal/library"
+
+// ParsedMovie is a film, as its filename describes it.
+//
+// It is what ParseMovie could learn from a path, which is less than a
+// library.Movie holds: no identifier, no timestamps and no duration, because
+// those are minted by the scanner, stamped by its clock, or read out of the
+// file by internal/media.
+type ParsedMovie struct {
+	// Title is the display title. It is never empty — a name that leaves
+	// nothing behind is reported as unmatched instead, so that no film is
+	// indexed under a blank.
+	Title string
+	// Year is the release year, and only when the name carried it in brackets.
+	// Nil is the ordinary case rather than the exception: most names have no
+	// year, and a trailing four-digit number is deliberately not read as one.
+	Year *int
+}
+
+// ParsedSeries is one series folder and everything indexable below it.
+type ParsedSeries struct {
+	// FolderName is the directory name below the series root, cleaned but not
+	// otherwise rewritten. It is the series' natural key — a series is its
+	// folder — and is kept apart from Title so that a parsed title can change
+	// without anything moving.
+	FolderName string
+	// Title is the display title parsed from the folder name. It is never
+	// empty: a folder whose name is nothing but separators parses to nothing,
+	// and falls back to the folder name verbatim rather than being indexed
+	// under a blank that would sort first and render as a nameless tile.
+	Title string
+	// Year is the first-broadcast year, when the folder name carried one in
+	// brackets.
+	Year *int
+	// Seasons are the season folders that yielded at least one episode,
+	// ascending by Number. Empty means nothing below the folder could be
+	// placed, in which case every path is accounted for in the unmatched files
+	// ParseSeries returned alongside this.
+	Seasons []ParsedSeason
+}
+
+// ParsedSeason is one season folder with its numbering mode resolved.
+type ParsedSeason struct {
+	// Number is the season number read from the folder name, which is
+	// authoritative — nothing in a filename overrides it.
+	Number int
+	// FolderName is the directory name below the series folder, verbatim as it
+	// is on disk. It is also what settles a season number claimed by two
+	// folders: only one of them can own the number, and this is the one that
+	// did.
+	FolderName string
+	// Title is whatever the folder name carried beyond the number, so that
+	// "Season 04 - The Final Cases" keeps its second half. Nil when it carried
+	// nothing else.
+	Title *string
+	// NumberingMode is how this folder's numbers were read. It is always one of
+	// the three resolved modes and never the zero value: ambiguous is an
+	// answer, not the absence of one.
+	NumberingMode library.NumberingMode
+	// Episodes are the files that yielded a usable number, ascending by
+	// EpisodeNumber. It is never empty — a season with no episodes is not
+	// emitted at all.
+	Episodes []ParsedEpisode
+}
+
+// ParsedEpisode is one file inside a season folder.
+type ParsedEpisode struct {
+	// Path is the file's path relative to the library root, slash-separated.
+	// It is what the scanner keys a media_file row by, and the reason this
+	// package returns its own type rather than a library.Episode, which carries
+	// a MediaFileID a parser cannot know.
+	Path string
+	// SeasonNumber is the number of the containing folder, carried here so that
+	// an episode read on its own says which season it belongs to.
+	SeasonNumber int
+	// EpisodeNumber is the position within the season. It is always
+	// season-relative, whichever way the folder itself was numbered: for an
+	// absolute season it is the filename's number less the previous season's
+	// highest.
+	//
+	// For an ambiguous season it is the number as written, untransformed.
+	// Subtracting an anchor that was never established would invent data; the
+	// season's mode is what discloses that the number may be wrong.
+	EpisodeNumber int
+	// AbsoluteNumber is the number as written on the file, kept only when the
+	// season is numbered absolutely. Nil otherwise, which is what the contract
+	// specifies for the ordinary case.
+	AbsoluteNumber *int
+	// Title is what followed the leading digits and their separator. It may be
+	// empty, for a file named nothing but its number — nothing is synthesised
+	// from the number, because "Episode 7" is a label this package invented
+	// rather than anything the household wrote.
+	Title string
+}
+
+// Unmatched is a path that could not be placed, and why.
+//
+// It is the parsed half of a library.UnmatchedFile: the scanner adds the
+// library it was found under and the time it was seen. Nothing is dropped
+// silently, so every path handed to this package comes back either indexed or
+// reported here.
+type Unmatched struct {
+	// Path is the file's path relative to the library root, slash-separated.
+	//
+	// It is empty for a path that was not relative to begin with. Reporting
+	// even the base name of such a path would put a piece of a mount point in a
+	// row that is served to clients, and Reason already says what happened.
+	Path string
+	// Reason is one of this package's Reason constants, saying why the file
+	// could not be placed in terms a person reading a scan report can act on.
+	Reason string
+}

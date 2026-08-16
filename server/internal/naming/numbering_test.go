@@ -1,0 +1,1175 @@
+// Tests for the numbering half of internal/naming.ParseSeries: how one season
+// folder's leading digits are read, what is carried from one season to the next,
+// and what happens when two files claim one slot.
+//
+// This is the package's one piece of cross-file reasoning, and it is where a
+// wrong answer is most expensive: a mode resolved wrongly renumbers a whole
+// season, the result is persisted, and nothing downstream can tell it from a
+// library that was named that way. So the cases are built as whole series rather
+// than as single folders — the rules are not per file and not even per folder,
+// and a case that handed over one folder would be exercising a function that
+// does not exist.
+//
+// Each case is a list of paths and an expectation per season: the number, the
+// resolved mode, and every episode's resolved number with the absolute number
+// kept alongside it. Paths and titles are left out of that expectation on
+// purpose; season_test.go asserts every field of the tree once, and repeating
+// them here would bury the numbers these cases exist for. The two scenarios that
+// are about which file won a slot spell the path out, because there it is the
+// whole point.
+//
+// Scenarios:
+//  1. a season's mode is resolved from its own minimum and the previous
+//     season's highest — checks: ParsedSeason.NumberingMode,
+//     ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber,
+//     ParsedEpisode.SeasonNumber, over the ordinary shapes, the threshold, the
+//     precedence between the two rules that both claim a short first season, the
+//     ambiguous fallback, gaps, and a leading 103
+//  2. the value carried between seasons is the highest number as written —
+//     checks: the same attributes across two absolute seasons in a row, a season
+//     zero, and a season whose files all failed to yield a number
+//  3. one series carrying all three modes at once — checks: the same attributes
+//     for six consecutive season folders
+//  4. the season-relative threshold is exactly MaxSeasonRelativeStart — checks:
+//     ParsedSeason.NumberingMode at the constant and one past it
+//  5. two files resolving to one slot — checks: ParsedEpisode.Path of the file
+//     that won it, Unmatched.Path and Unmatched.Reason for the ones that did
+//     not, ParsedSeason.Episodes length
+//  6. two folders claiming one season number — checks: ParsedSeason.FolderName,
+//     ParsedSeason.Title, Unmatched.Reason, and that the number appears once
+//  7. the answer does not depend on the order the paths arrived in — checks: the
+//     season order, the episode order, the unmatched order, the whole tree
+//     against a run over permuted input, and that the caller's slice is not
+//     reordered
+//  8. every path handed in comes back exactly once — checks: the episode and
+//     report counts against the input length, and the full report for a series
+//     hitting every reason at once
+//
+// Out of scope:
+//   - The folder and filename shapes that feed these rules, in season_test.go.
+//   - The per-series and per-season override that will supply a mode instead of
+//     detecting it: it is issue #45, this package reads no configuration, and
+//     there is nothing to call yet.
+package naming_test
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
+)
+
+// seasonWant is the part of a ParsedSeason a numbering scenario is about.
+type seasonWant struct {
+	// number is the season number the folder is expected to yield.
+	number int
+	// folderName is the directory expected to have won that number. It is only
+	// checked when set, because only the tie-breaking scenarios are about it.
+	folderName string
+	// mode is the numbering mode the folder is expected to resolve to.
+	mode library.NumberingMode
+	// episodes are the resolved episodes, in the order they are expected back.
+	episodes []episodeWant
+}
+
+// episodeWant is one resolved episode, without the fields season_test.go already
+// asserts in full.
+type episodeWant struct {
+	// number is the season-relative number the index stores.
+	number int
+	// absolute is the number as written, kept only for an absolute season.
+	absolute *int
+	// path is the file expected to have won this slot. It is only checked when
+	// set, because only the tie-breaking scenarios are about it.
+	path string
+}
+
+// checkSeasons compares the resolved seasons of a series against a scenario's
+// expectation, reporting every disagreement separately so that one wrong number
+// does not hide the rest.
+func checkSeasons(t *testing.T, got []naming.ParsedSeason, want []seasonWant) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		numbers := make([]int, 0, len(got))
+		for _, season := range got {
+			numbers = append(numbers, season.Number)
+		}
+		t.Fatalf("ParseSeries() returned %d seasons %v, want %d — a folder that yields episodes has "+
+			"to be emitted and one that yields none must not be", len(got), numbers, len(want))
+	}
+
+	for i, wantSeason := range want {
+		gotSeason := got[i]
+
+		if gotSeason.Number != wantSeason.number {
+			t.Errorf("Seasons[%d].Number = %d, want %d — the number comes from the folder, and the "+
+				"order they come back in is what the anchor chain was resolved in",
+				i, gotSeason.Number, wantSeason.number)
+		}
+		if wantSeason.folderName != "" && gotSeason.FolderName != wantSeason.folderName {
+			t.Errorf("season %d FolderName = %q, want %q — the folder that keeps a contested season "+
+				"number decides which files are indexed at all",
+				wantSeason.number, gotSeason.FolderName, wantSeason.folderName)
+		}
+		if gotSeason.NumberingMode != wantSeason.mode {
+			t.Errorf("season %d NumberingMode = %q, want %q — the mode is stored per season and "+
+				"says how every number below it was read, so a wrong one renumbers the whole folder",
+				wantSeason.number, gotSeason.NumberingMode, wantSeason.mode)
+		}
+
+		if len(gotSeason.Episodes) != len(wantSeason.episodes) {
+			t.Errorf("season %d has %d episodes, want %d — every file that yielded a number is "+
+				"indexed and every one that did not is reported",
+				wantSeason.number, len(gotSeason.Episodes), len(wantSeason.episodes))
+
+			continue
+		}
+
+		for j, wantEpisode := range wantSeason.episodes {
+			gotEpisode := gotSeason.Episodes[j]
+
+			if gotEpisode.SeasonNumber != wantSeason.number {
+				t.Errorf("season %d Episodes[%d].SeasonNumber = %d, want %d — an episode read on "+
+					"its own has to say which season it belongs to",
+					wantSeason.number, j, gotEpisode.SeasonNumber, wantSeason.number)
+			}
+			if gotEpisode.EpisodeNumber != wantEpisode.number {
+				t.Errorf("season %d Episodes[%d].EpisodeNumber = %d, want %d — it is always "+
+					"season-relative, whichever way the folder itself was numbered",
+					wantSeason.number, j, gotEpisode.EpisodeNumber, wantEpisode.number)
+			}
+			if !equalPtr(gotEpisode.AbsoluteNumber, wantEpisode.absolute) {
+				t.Errorf("season %d Episodes[%d].AbsoluteNumber = %s, want %s — it is kept only for "+
+					"an absolute season, and it is the only record left of the number the file "+
+					"actually carried", wantSeason.number, j,
+					showPtr(gotEpisode.AbsoluteNumber), showPtr(wantEpisode.absolute))
+			}
+			if wantEpisode.path != "" && gotEpisode.Path != wantEpisode.path {
+				t.Errorf("season %d Episodes[%d].Path = %q, want %q — when two files claim one slot "+
+					"the one whose name sorts first is indexed, and which one that is has to be "+
+					"the same on every run", wantSeason.number, j, gotEpisode.Path, wantEpisode.path)
+			}
+		}
+	}
+}
+
+// TestParseSeriesNumbering checks the rules that decide how one season folder's
+// numbers are read. See the file header for the scenario list.
+func TestParseSeriesNumbering(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a season's mode is resolved from its own minimum and the previous season's highest", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name  string
+			files []string
+			want  []seasonWant
+		}{
+			{
+				name: "a first season starting at one, which is the ordinary shape",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/03 - Der Fluss.mp4",
+				},
+				want: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				}},
+			},
+			{
+				// The reason the threshold is three rather than one: a household
+				// library has holes in it, and a season whose first two episodes
+				// were never ripped still starts its own count.
+				name: "a first season whose first two episodes were never ripped",
+				files: []string{
+					"Season 01/03 - Der Fluss.mp4",
+					"Season 01/04 - Das Dorf.mp4",
+				},
+				want: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 3}, {number: 4},
+					},
+				}},
+			},
+			{
+				// One past the threshold with nothing to measure against: the
+				// folder is indexed with its numbers as written and surfaced,
+				// rather than guessed at in either direction.
+				name: "a first season starting one past the threshold, with no previous season",
+				files: []string{
+					"Season 01/04 - Das Dorf.mp4",
+					"Season 01/05 - Die Stadt.mp4",
+				},
+				want: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingAmbiguous,
+					episodes: []episodeWant{
+						{number: 4}, {number: 5},
+					},
+				}},
+			},
+			{
+				name: "a later season that restarts at one, which is not an anomaly",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/03 - Der Fluss.mp4",
+					"Season 02/01 - Das Dorf.mp4",
+					"Season 02/02 - Die Stadt.mp4",
+				},
+				want: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2}, {number: 3},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2},
+						},
+					},
+				},
+			},
+			{
+				name: "a season continuing the count from where the previous one stopped",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/03 - Der Fluss.mp4",
+					"Season 02/04 - Das Dorf.mp4",
+					"Season 02/05 - Die Stadt.mp4",
+				},
+				want: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2}, {number: 3},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingAbsolute,
+						episodes: []episodeWant{
+							{number: 1, absolute: ptr(4)},
+							{number: 2, absolute: ptr(5)},
+						},
+					},
+				},
+			},
+			{
+				// Both readings fit: season-relative starting at three, or
+				// absolute continuing from two. The precedence is the
+				// specification's order rather than whatever falls out of the
+				// conditions, because the answer is persisted.
+				name: "a two-episode first season followed by a season starting at the threshold",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 02/03 - Der Fluss.mp4",
+					"Season 02/04 - Das Dorf.mp4",
+				},
+				want: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 3}, {number: 4},
+						},
+					},
+				},
+			},
+			{
+				// The absolute rule needs the minimum to be strictly past the
+				// previous maximum; equal to it is the episode number appearing
+				// twice, which is not a continuing count.
+				name: "a season starting exactly at the previous season's highest",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/05 - Die Nacht.mp4",
+					"Season 02/05 - Das Dorf.mp4",
+					"Season 02/06 - Die Stadt.mp4",
+				},
+				want: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 5},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingAmbiguous,
+						episodes: []episodeWant{
+							{number: 5}, {number: 6},
+						},
+					},
+				},
+			},
+			{
+				name: "a season starting below the previous season's highest but above the threshold",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/10 - Die Nacht.mp4",
+					"Season 02/05 - Das Dorf.mp4",
+					"Season 02/06 - Die Stadt.mp4",
+				},
+				want: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 10},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingAmbiguous,
+						episodes: []episodeWant{
+							{number: 5}, {number: 6},
+						},
+					},
+				},
+			},
+			{
+				// Every rule keys on the minimum rather than on run length or
+				// completeness, so a season missing three episodes in the middle
+				// detects exactly as one that is not.
+				name: "gaps inside both seasons, which detection looks past",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/07 - Der Fluss.mp4",
+					"Season 01/08 - Das Moor.mp4",
+					"Season 02/09 - Das Dorf.mp4",
+					"Season 02/12 - Die Stadt.mp4",
+					"Season 02/15 - Der Berg.mp4",
+				},
+				want: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2}, {number: 7}, {number: 8},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingAbsolute,
+						episodes: []episodeWant{
+							{number: 1, absolute: ptr(9)},
+							{number: 4, absolute: ptr(12)},
+							{number: 7, absolute: ptr(15)},
+						},
+					},
+				},
+			},
+			{
+				name:  "a single-file season starting at one",
+				files: []string{"Season 01/01 - Der Wald.mp4"},
+				want: []seasonWant{{
+					number:   1,
+					mode:     library.NumberingSeasonRelative,
+					episodes: []episodeWant{{number: 1}},
+				}},
+			},
+			{
+				// Read as S01E03 this would be episode 3 of season 1. It is
+				// episode 103 of a season nothing anchors, and the mode is what
+				// discloses that the number may be wrong.
+				name:  "a single file numbered a hundred and three",
+				files: []string{"Season 01/103 - Der Wald.mp4"},
+				want: []seasonWant{{
+					number:   1,
+					mode:     library.NumberingAmbiguous,
+					episodes: []episodeWant{{number: 103}},
+				}},
+			},
+			{
+				name: "a hundred and three continuing an absolute count",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 02/103 - Das Dorf.mp4",
+				},
+				want: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2},
+						},
+					},
+					{
+						number:   2,
+						mode:     library.NumberingAbsolute,
+						episodes: []episodeWant{{number: 101, absolute: ptr(103)}},
+					},
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedSeason.Number,
+				// ParsedSeason.NumberingMode, ParsedEpisode.SeasonNumber,
+				// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber.
+				t.Parallel()
+
+				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				checkSeriesInvariants(t, tc.files, series, unmatched)
+				checkUnmatched(t, unmatched, nil)
+				checkSeasons(t, series.Seasons, tc.want)
+			})
+		}
+	})
+
+	t.Run("the value carried between seasons is the highest number as written", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name          string
+			files         []string
+			wantSeasons   []seasonWant
+			wantUnmatched []naming.Unmatched
+		}{
+			{
+				// The single most natural way to get this wrong is to chain the
+				// resolved numbers, which works perfectly until the second
+				// absolute season in a row: season 3 would then be compared
+				// against season 2's resolved 3 rather than its written 6, and
+				// come out numbered from 4.
+				name: "two absolute seasons in a row",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/03 - Der Fluss.mp4",
+					"Season 02/04 - Das Dorf.mp4",
+					"Season 02/05 - Die Stadt.mp4",
+					"Season 02/06 - Der Berg.mp4",
+					"Season 03/07 - Die Insel.mp4",
+					"Season 03/08 - Der Hafen.mp4",
+				},
+				wantSeasons: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2}, {number: 3},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingAbsolute,
+						episodes: []episodeWant{
+							{number: 1, absolute: ptr(4)},
+							{number: 2, absolute: ptr(5)},
+							{number: 3, absolute: ptr(6)},
+						},
+					},
+					{
+						number: 3,
+						mode:   library.NumberingAbsolute,
+						episodes: []episodeWant{
+							{number: 1, absolute: ptr(7)},
+							{number: 2, absolute: ptr(8)},
+						},
+					},
+				},
+			},
+			{
+				// Specials are numbered independently of the run of episodes, so
+				// letting a bonus disc set the anchor would make season 1
+				// answerable to it. Here that would read season 1 as an absolute
+				// continuation of the specials.
+				name: "a season zero, which is indexed but never anchors the chain",
+				files: []string{
+					"Season 0/01 - Weihnachten.mp4",
+					"Season 0/02 - Silvester.mp4",
+					"Season 01/05 - Der Wald.mp4",
+					"Season 01/06 - Die Nacht.mp4",
+					"Season 01/07 - Der Fluss.mp4",
+				},
+				wantSeasons: []seasonWant{
+					{
+						number: 0,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2},
+						},
+					},
+					{
+						number: 1,
+						mode:   library.NumberingAmbiguous,
+						episodes: []episodeWant{
+							{number: 5}, {number: 6}, {number: 7},
+						},
+					},
+				},
+			},
+			{
+				// The folder produced no number, so it produces no season and no
+				// anchor: season 3 compares against season 1, which is the last
+				// season that did produce one. Resetting the anchor instead
+				// would leave season 3 ambiguous.
+				name: "a season whose files all failed to yield a number",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/03 - Der Fluss.mp4",
+					"Season 02/Hinter den Kulissen.mp4",
+					"Season 02/Trailer.mp4",
+					"Season 03/04 - Das Dorf.mp4",
+					"Season 03/05 - Die Stadt.mp4",
+				},
+				wantSeasons: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2}, {number: 3},
+						},
+					},
+					{
+						number: 3,
+						mode:   library.NumberingAbsolute,
+						episodes: []episodeWant{
+							{number: 1, absolute: ptr(4)},
+							{number: 2, absolute: ptr(5)},
+						},
+					},
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 02/Hinter den Kulissen.mp4", Reason: naming.ReasonNoEpisodeNumber},
+					{Path: "Serie/Season 02/Trailer.mp4", Reason: naming.ReasonNoEpisodeNumber},
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedSeason.Number,
+				// ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber,
+				// ParsedEpisode.AbsoluteNumber, Unmatched.Path,
+				// Unmatched.Reason.
+				t.Parallel()
+
+				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				checkSeriesInvariants(t, tc.files, series, unmatched)
+				checkUnmatched(t, unmatched, tc.wantUnmatched)
+				checkSeasons(t, series.Seasons, tc.wantSeasons)
+			})
+		}
+	})
+
+	t.Run("one series carrying all three modes at once", func(t *testing.T) {
+		// Attributes checked: ParsedSeason.Number, ParsedSeason.NumberingMode,
+		// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber, for six
+		// consecutive season folders of one series.
+		t.Parallel()
+
+		// Modes are resolved per season folder rather than per series, and this
+		// is the shape that proves it: a specials folder, two season-relative
+		// seasons that are not adjacent, two absolute seasons in a row, a gap,
+		// and a season that overlaps its predecessor and is therefore ambiguous.
+		files := []string{
+			"Season 0/01 - Weihnachtsspecial.mp4",
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/02 - Die Nacht.mp4",
+			"Season 01/03 - Der Fluss.mp4",
+			"Season 02/04 - Das Dorf.mp4",
+			"Season 02/05 - Die Stadt.mp4",
+			"Season 02/06 - Der Berg.mp4",
+			"Season 03/07 - Die Insel.mp4",
+			"Season 03/08 - Der Hafen.mp4",
+			"Season 04/01 - Neustart.mp4",
+			"Season 04/02 - Rückkehr.mp4",
+			"Season 04/10 - Das Ende.mp4",
+			"Season 05/05 - Der Verdacht.mp4",
+			"Season 05/06 - Das Urteil.mp4",
+		}
+
+		series, unmatched := naming.ParseSeries("Tatort (1970)", files)
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+
+		checkSeasons(t, series.Seasons, []seasonWant{
+			{
+				number:   0,
+				mode:     library.NumberingSeasonRelative,
+				episodes: []episodeWant{{number: 1}},
+			},
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 1}, {number: 2}, {number: 3},
+				},
+			},
+			{
+				number: 2,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 1, absolute: ptr(4)},
+					{number: 2, absolute: ptr(5)},
+					{number: 3, absolute: ptr(6)},
+				},
+			},
+			{
+				number: 3,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 1, absolute: ptr(7)},
+					{number: 2, absolute: ptr(8)},
+				},
+			},
+			{
+				number: 4,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 1}, {number: 2}, {number: 10},
+				},
+			},
+			{
+				number: 5,
+				mode:   library.NumberingAmbiguous,
+				episodes: []episodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+		})
+	})
+
+	t.Run("the season-relative threshold is exactly MaxSeasonRelativeStart", func(t *testing.T) {
+		t.Parallel()
+
+		// Derived from the constant rather than from the number three, because
+		// the threshold is exported so that a scan report can name it: a case
+		// that hard-coded the number would keep passing after the constant moved
+		// and the report started saying something else.
+		tests := []struct {
+			name   string
+			lowest int
+			want   library.NumberingMode
+		}{
+			{
+				name:   "a first season whose lowest number is the threshold itself",
+				lowest: naming.MaxSeasonRelativeStart,
+				want:   library.NumberingSeasonRelative,
+			},
+			{
+				name:   "a first season whose lowest number is one past the threshold",
+				lowest: naming.MaxSeasonRelativeStart + 1,
+				want:   library.NumberingAmbiguous,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedSeason.NumberingMode.
+				t.Parallel()
+
+				files := []string{
+					fmt.Sprintf("Season 01/%02d - Der Wald.mp4", tc.lowest),
+					fmt.Sprintf("Season 01/%02d - Die Nacht.mp4", tc.lowest+1),
+				}
+
+				series, unmatched := naming.ParseSeries("Serie", files)
+				checkSeriesInvariants(t, files, series, unmatched)
+				checkUnmatched(t, unmatched, nil)
+
+				if len(series.Seasons) != 1 {
+					t.Fatalf("ParseSeries() returned %d seasons, want 1", len(series.Seasons))
+				}
+				if got := series.Seasons[0].NumberingMode; got != tc.want {
+					t.Errorf("NumberingMode for a season starting at %d = %q, want %q — the "+
+						"threshold is exported so that a scan report can say which number "+
+						"classified a season, and it has to be the number that actually did",
+						tc.lowest, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("two files resolving to one slot", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name          string
+			files         []string
+			wantSeasons   []seasonWant
+			wantUnmatched []naming.Unmatched
+		}{
+			{
+				// The index makes (season, episode number) unique, so deciding
+				// this here rather than letting the insert collide keeps the
+				// whole series in one answer instead of a half-written
+				// transaction.
+				name: "two files carrying the same number",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// The winner is decided by the path, not by which spelling looks
+				// tidier, so the padded name wins here purely because "0" sorts
+				// before "1".
+				name: "a padded and an unpadded spelling of one number",
+				files: []string{
+					"Season 01/1 - Der Wald.mp4",
+					"Season 01/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/1 - Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				name: "a collision inside an absolute season, where the surviving numbers are the transformed ones",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/03 - Der Fluss.mp4",
+					"Season 02/04 - Das Dorf.mp4",
+					"Season 02/04 - Die Stadt.mp4",
+					"Season 02/05 - Der Berg.mp4",
+				},
+				wantSeasons: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2}, {number: 3},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingAbsolute,
+						episodes: []episodeWant{
+							{number: 1, absolute: ptr(4), path: "Serie/Season 02/04 - Das Dorf.mp4"},
+							{number: 2, absolute: ptr(5), path: "Serie/Season 02/05 - Der Berg.mp4"},
+						},
+					},
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 02/04 - Die Stadt.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				name: "the same path handed in twice",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - Der Wald.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedEpisode.Path of the file that won
+				// the slot, ParsedEpisode.EpisodeNumber,
+				// ParsedEpisode.AbsoluteNumber, Unmatched.Path,
+				// Unmatched.Reason.
+				t.Parallel()
+
+				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				checkSeriesInvariants(t, tc.files, series, unmatched)
+				checkUnmatched(t, unmatched, tc.wantUnmatched)
+				checkSeasons(t, series.Seasons, tc.wantSeasons)
+			})
+		}
+	})
+
+	t.Run("two folders claiming one season number", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name          string
+			files         []string
+			wantSeasons   []seasonWant
+			wantTitle     *string
+			wantUnmatched []naming.Unmatched
+		}{
+			{
+				// A series numbers each season once, so a bilingual library that
+				// grew both spellings of one season is a condition to surface
+				// rather than one to resolve silently.
+				name: "an English and a German spelling of one season number",
+				files: []string{
+					"Season 1/01 - Der Wald.mp4",
+					"Staffel 01/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 1",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 1/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// Two spellings of the same word, to show the tie is broken by
+				// sort order rather than by which language the folder is in.
+				name: "two German spellings of one season number",
+				files: []string{
+					"Staffel 1/01 - Der Wald.mp4",
+					"Staffel 01/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Staffel 01",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Staffel 01/01 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 1/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// The losing folder's files are reported even where they would
+				// have fitted, because indexing them would attribute two
+				// directories to one season and leave nothing saying so.
+				name: "the losing folder holding an episode the winner does not",
+				files: []string{
+					"Season 1/01 - Der Wald.mp4",
+					"Staffel 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 1",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 1/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01/02 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// The folder carrying no title of its own wins, whichever way
+				// the two names sort: a "Season 1 extras" beside a "Season 1" is
+				// season 1 as far as the grammar is concerned, and letting it
+				// take the number would leave the real season reported.
+				name: "a titled folder that sorts first, beside the plain form of the season",
+				files: []string{
+					"Season 01 - Die Anfänge/01 - Der Wald.mp4",
+					"Staffel 01/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Staffel 01",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Staffel 01/01 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// With no plain form to prefer, the earlier name wins and the
+				// season keeps that folder's title.
+				name: "two titled folders, where the tie falls back to the earlier name",
+				files: []string{
+					"Season 01 - Die Anfänge/01 - Der Wald.mp4",
+					"Staffel 01 - Der Anfang/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01 - Die Anfänge",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4"},
+					},
+				}},
+				wantTitle: ptr("Die Anfänge"),
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01 - Der Anfang/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// Which folder owns the number is settled before any file is
+				// placed, so the winner keeps it even when nothing below it
+				// yields an episode. Demoting it afterwards would mean
+				// re-reporting files already indexed.
+				name: "the winning folder holding nothing that yields a number",
+				files: []string{
+					"Season 01/Trailer.mp4",
+					"Staffel 01/01 - Die Nacht.mp4",
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/Trailer.mp4", Reason: naming.ReasonNoEpisodeNumber},
+					{Path: "Serie/Staffel 01/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedSeason.FolderName,
+				// ParsedSeason.Number, ParsedSeason.Title, ParsedEpisode.Path,
+				// Unmatched.Path, Unmatched.Reason.
+				t.Parallel()
+
+				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				checkSeriesInvariants(t, tc.files, series, unmatched)
+				checkUnmatched(t, unmatched, tc.wantUnmatched)
+				checkSeasons(t, series.Seasons, tc.wantSeasons)
+
+				if len(series.Seasons) == 1 && !equalPtr(series.Seasons[0].Title, tc.wantTitle) {
+					t.Errorf("ParsedSeason.Title = %s, want %s — the season takes its title from the "+
+						"folder that won the number, not from the one that lost it",
+						showPtr(series.Seasons[0].Title), showPtr(tc.wantTitle))
+				}
+			})
+		}
+	})
+}
+
+// TestParseSeriesDeterminism checks that the answer is a function of the paths
+// and not of the order they arrived in. The scanner's walk order is whatever the
+// filesystem gave it, and a library that indexed differently on a rescan would
+// renumber itself for no reason anybody could see.
+func TestParseSeriesDeterminism(t *testing.T) {
+	t.Parallel()
+
+	// Every ordering here is observable: sorted by path the seasons would come
+	// out 1, 10, 2 and season 1's episodes 1, 10, 2, while the duplicate is
+	// discovered last and would be reported last if the report were not sorted.
+	files := []string{
+		"Season 1/10 - Zehn.mp4",
+		"Season 1/2 - Zwei.mp4",
+		"Season 1/1 - Eins.mp4",
+		"Season 1/01 - Eins doppelt.mp4",
+		"Season 2/1 - Eins.mp4",
+		"Season 10/1 - Eins.mp4",
+		"Zzz Trailer.mp4",
+		"Extras/Aaa Featurette.mp4",
+	}
+
+	wantSeasons := []seasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []episodeWant{
+				{number: 1, path: "Serie/Season 1/01 - Eins doppelt.mp4"},
+				{number: 2, path: "Serie/Season 1/2 - Zwei.mp4"},
+				{number: 10, path: "Serie/Season 1/10 - Zehn.mp4"},
+			},
+		},
+		{
+			number:   2,
+			mode:     library.NumberingSeasonRelative,
+			episodes: []episodeWant{{number: 1, path: "Serie/Season 2/1 - Eins.mp4"}},
+		},
+		{
+			number:   10,
+			mode:     library.NumberingSeasonRelative,
+			episodes: []episodeWant{{number: 1, path: "Serie/Season 10/1 - Eins.mp4"}},
+		},
+	}
+
+	wantUnmatched := []naming.Unmatched{
+		{Path: "Serie/Extras/Aaa Featurette.mp4", Reason: naming.ReasonNoSeasonFolder},
+		{Path: "Serie/Season 1/1 - Eins.mp4", Reason: naming.ReasonDuplicateEpisode},
+		{Path: "Serie/Zzz Trailer.mp4", Reason: naming.ReasonNoSeasonFolder},
+	}
+
+	t.Run("seasons, episodes and report entries come back in the documented order", func(t *testing.T) {
+		// Attributes checked: the order of ParsedSeries.Seasons by Number, of
+		// ParsedSeason.Episodes by EpisodeNumber, and of the report by Path,
+		// plus ParsedEpisode.Path for each slot.
+		t.Parallel()
+
+		series, unmatched := naming.ParseSeries("Serie", files)
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkSeasons(t, series.Seasons, wantSeasons)
+		checkUnmatched(t, unmatched, wantUnmatched)
+	})
+
+	t.Run("a permuted input produces the identical tree", func(t *testing.T) {
+		// Attributes checked: every field of ParsedSeries, ParsedSeason and
+		// ParsedEpisode, and every Unmatched, against the answer for the same
+		// paths in a different order.
+		t.Parallel()
+
+		baseline, baselineUnmatched := naming.ParseSeries("Serie", files)
+
+		// Rotations and a reversal rather than a random shuffle: a seed would
+		// have to be pinned to keep a failure reproducible, and these already
+		// move every path to a different position.
+		permutations := [][]string{slices.Clone(files)}
+		slices.Reverse(permutations[0])
+		for offset := 1; offset < len(files); offset++ {
+			permutations = append(permutations, append(slices.Clone(files[offset:]), files[:offset]...))
+		}
+
+		for i, permuted := range permutations {
+			t.Run(fmt.Sprintf("permutation %d, beginning with %q", i, permuted[0]), func(t *testing.T) {
+				t.Parallel()
+
+				handedIn := slices.Clone(permuted)
+
+				series, unmatched := naming.ParseSeries("Serie", permuted)
+				checkSeriesInvariants(t, permuted, series, unmatched)
+				checkParsedSeries(t, series, baseline)
+				checkUnmatched(t, unmatched, baselineUnmatched)
+
+				if !slices.Equal(permuted, handedIn) {
+					t.Errorf("ParseSeries() reordered the slice it was handed to %v, want it left "+
+						"as %v — the caller's slice is the scanner's own walk, and sorting it in "+
+						"place changes what the scanner sees next", permuted, handedIn)
+				}
+			})
+		}
+	})
+}
+
+// TestParseSeriesAccountsForEveryPath checks the promise that makes the scan
+// report trustworthy: nothing is dropped. A file that is neither indexed nor
+// reported is one the household never finds out about, and no other assertion in
+// this package would notice it.
+func TestParseSeriesAccountsForEveryPath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a series with nothing below it", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name  string
+			files []string
+		}{
+			{name: "a nil slice, which is what a caller with nothing to hand over passes", files: nil},
+			{name: "an empty slice", files: []string{}},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedSeries.Seasons, the report length,
+				// and that the series itself still came back named.
+				t.Parallel()
+
+				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				checkSeriesInvariants(t, tc.files, series, unmatched)
+
+				if len(series.Seasons) != 0 || len(unmatched) != 0 {
+					t.Errorf("ParseSeries() = %d seasons and %d report entries, want none of either "+
+						"— an empty season folder is invisible to this package, because there is no "+
+						"file to report", len(series.Seasons), len(unmatched))
+				}
+				if series.Title != "Serie" {
+					t.Errorf("ParsedSeries.Title = %q, want %q — the folder is parsed whether or not "+
+						"anything below it could be placed", series.Title, "Serie")
+				}
+			})
+		}
+	})
+
+	t.Run("a series hitting every reason at once", func(t *testing.T) {
+		// Attributes checked: the full report — Unmatched.Path and
+		// Unmatched.Reason for each of the seven reasons a series can produce,
+		// the eighth being ReasonNoTitle, which only a film's name reaches — the
+		// one episode that survived, and the count of both against the input.
+		t.Parallel()
+
+		files := []string{
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/01 - Die Nacht.mp4",
+			"Season 01/S01E03.mp4",
+			"Season 01/00 - Rückblick.mp4",
+			"Season 01/20240115 - Nachrichten.mp4",
+			"Season 01/Extras/Featurette.mp4",
+			"Staffel 01/02 - Die Stadt.mp4",
+			"Specials/01 - Weihnachten.mp4",
+			"Extras/Featurette.mp4",
+			"Trailer.mp4",
+			"/mnt/nas/Serie/Season 01/02 - Die Nacht.mp4",
+		}
+
+		series, unmatched := naming.ParseSeries("Serie", files)
+		checkSeriesInvariants(t, files, series, unmatched)
+
+		checkSeasons(t, series.Seasons, []seasonWant{{
+			number:     1,
+			folderName: "Season 01",
+			mode:       library.NumberingSeasonRelative,
+			episodes: []episodeWant{
+				{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+			},
+		}})
+
+		// The report is ordered by path, which is why the one entry with no path
+		// at all — the absolute one, of which not even the base name is kept,
+		// since any part of it is a piece of a mount point in a row served to
+		// clients — sorts to the front.
+		checkUnmatched(t, unmatched, []naming.Unmatched{
+			{Path: "", Reason: naming.ReasonPathNotRelative},
+			{Path: "Serie/Extras/Featurette.mp4", Reason: naming.ReasonNoSeasonFolder},
+			{Path: "Serie/Season 01/00 - Rückblick.mp4", Reason: naming.ReasonEpisodeNumberZero},
+			{Path: "Serie/Season 01/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateEpisode},
+			{Path: "Serie/Season 01/20240115 - Nachrichten.mp4", Reason: naming.ReasonEpisodeNumberTooLarge},
+			{Path: "Serie/Season 01/Extras/Featurette.mp4", Reason: naming.ReasonNoSeasonFolder},
+			{Path: "Serie/Season 01/S01E03.mp4", Reason: naming.ReasonNoEpisodeNumber},
+			{Path: "Serie/Specials/01 - Weihnachten.mp4", Reason: naming.ReasonNoSeasonFolder},
+			{Path: "Serie/Staffel 01/02 - Die Stadt.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+			{Path: "Serie/Trailer.mp4", Reason: naming.ReasonNoSeasonFolder},
+		})
+	})
+}

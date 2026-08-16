@@ -1,0 +1,235 @@
+// Package naming derives titles and episode numbers from paths.
+//
+// There is no metadata scraping in this server, so a path is the only thing a
+// title can come from. That makes this package the whole of what the index
+// knows about a film beyond its bytes, and the reason it is deliberately
+// conservative: a parser that guesses is a library that is quietly wrong, and
+// nothing downstream can tell the difference.
+//
+// Nothing here touches a filesystem. The functions take path strings and return
+// values — no os, no io/fs, no context, no clock, no configuration. The scanner
+// walks the mount and hands over what it found; this package decides what it
+// means. That is what makes every rule below exercisable without a disk.
+//
+// # There are no errors, only answers
+//
+// Neither entry point returns an error, and the package declares no sentinels.
+// A pure function over strings has nothing to fail at: every input produces an
+// answer, and "this could not be placed, and here is why" is one of the answers
+// rather than a failure to produce one. It is the same line internal/media
+// draws when it calls an unplayable file a verdict rather than an error.
+//
+// # The unit of work is a whole series
+//
+// ParseMovie takes one path because a film is one file. ParseSeries takes a
+// series folder and every path below it at once, because the numbering rules
+// are not per-file and not even per-folder: deciding how one season folder is
+// numbered requires the previous season's highest number, and "previous"
+// requires the seasons in order.
+//
+// Handing over one season folder at a time would put both of those on the
+// caller — feed the folders out of order, or forget to carry the anchor, and
+// the modes come out wrong with nothing to notice it. Taking the whole series
+// lets this package sort the seasons itself, which is what makes the ordering
+// rule unbreakable from outside. The cost is holding one series' filenames in
+// memory, which is a few hundred strings.
+//
+// The shape a series must have is <Season folder>/<file>, exactly two segments
+// below the series folder. A file loose in the series folder, a file under a
+// directory that is not a season folder, and a file nested deeper are all the
+// same answer: there is no season folder above it, so it cannot be placed.
+//
+// # Titles, and the years this package refuses to find
+//
+// A title is the name with its extension removed, tidied. Dots and underscores
+// become spaces only when the name contains no whitespace at all, so that
+// Blade.Runner.(1982) is repaired while Mr. Robot - 01_extended is left alone.
+// An episode title is tidied the same way, so that one library does not spell
+// the same words two ways — but no year is lifted out of it, because an episode
+// has nowhere to put one and "01 - Die Tote (1982)" is a title with a number in
+// it rather than a release.
+//
+// A trailing dot-segment is only an extension when it is short and unspaced,
+// which is what stops Mr. Robot losing its surname.
+//
+// A year is recognised only inside brackets — (1982) or [1982] — and only when
+// removing it leaves a title behind. A bare four-digit token at the end of a
+// name is never read as a year, which is the deliberate half of this: there is
+// a film called Blade Runner 2049 and one called 1917, and a parser that reads
+// the trailing number as a year gets both wrong every single time it runs. The
+// price is that a scene-style name loses an optional field. The alternative
+// corrupts a required one.
+//
+// Nothing is stripped as a release tag. Film.1080p.x264.GERMAN keeps all of it.
+// An allowlist of tags to remove is a list that is never finished, and a wrong
+// entry mutilates a real title; this library is curated by the household that
+// owns it, so the fix for an ugly title is to rename the file.
+//
+// # Season folders
+//
+// A season folder is the word "season" or the word "staffel", in any case,
+// followed by digits — the library is bilingual and those are the two words it
+// uses. Nothing else is accepted: not S01, not a bare 01, not Specials. Every
+// shape a parser accepts is a folder it can misread, and a folder this package
+// declines is reported rather than dropped, so the household finds out.
+//
+// Whatever follows the number becomes the season title, which is where
+// "Season 04 - The Final Cases" gets its second half.
+//
+// Season 0 is accepted, because the folder is authoritative and 0 is a number.
+// It is excluded from the anchor chain, though: specials are numbered
+// independently of the run of episodes, and letting a bonus disc set the anchor
+// would make season 1 answerable to it.
+//
+// # Episode numbering
+//
+// The episode number is the leading run of digits in the filename and nothing
+// else. The rest of the name is a title, never a number. In particular there is
+// no combined form: a leading 103 is episode 103, never season 1 episode 3.
+// Splitting digits that way is unresolvable without knowing which convention
+// wrote the file, and guessing it silently renumbers a whole series.
+//
+// Those digits mean one of two things — the position within the season, or the
+// position within the whole series — and which one is resolved per season
+// folder, from the numbers themselves:
+//
+//   - The season number comes from the folder. A filename never overrides it.
+//   - For each folder, take the minimum and the maximum of its numbers.
+//   - A minimum at or below MaxSeasonRelativeStart reads as season-relative.
+//   - A minimum above the previous season's maximum reads as absolute, and the
+//     season-relative number is that number minus the previous maximum. This
+//     needs a previous season that produced a number: with no anchor there is
+//     nothing for an absolute reading to continue from, so a first season
+//     starting at 10 is not absolute on the technicality that 10 exceeds
+//     nothing.
+//   - Neither: the folder is ambiguous. It is still indexed, with its numbers
+//     as written, and it is surfaced in the scan report.
+//
+// The order of those last three is the precedence and is fixed. A short first
+// season followed by a season starting at 3 satisfies both readings, and
+// resolveMode settles it the way the specification lists it rather than the way
+// the code happens to fall out — an emergent order is one that changes when
+// somebody tidies a switch.
+//
+// Numbering is never assumed continuous. Gaps inside a season are ordinary, and
+// every rule keys on the minimum rather than on run length or completeness, so
+// a season missing three episodes in the middle detects exactly as one that is
+// not.
+//
+// # The anchor is the number as written
+//
+// The value carried from one season to the next is the highest number that
+// appeared on a file, not the highest number this package resolved. For an
+// absolute season those differ, and the raw one is the continuing count the
+// next season has to be compared against. Chaining resolved numbers instead is
+// the single most natural way to get this wrong: it works perfectly until the
+// second absolute season in a row.
+//
+// It is the previous season's maximum rather than a running one, so each season
+// replaces it and a short season lowers it. That is what the rule says, and it
+// is what lets a series go back to season-relative numbering partway through.
+//
+// Two seasons contribute no anchor: season 0, and any season whose files all
+// failed to yield a number. In both cases the next season compares against the
+// last season that did produce one.
+//
+// # Reasons are API text
+//
+// A file that cannot be placed becomes an Unmatched, and its Reason is
+// persisted in unmatched_file.reason and served to clients through the
+// contract's UnmatchedFile schema. That makes these strings part of the API
+// surface rather than diagnostics: they live together in reasons.go, changing
+// one leaves rows written by an older build reading differently, and they are
+// written for somebody reading a scan report rather than for a log.
+//
+// No reason contains a path, a folder name, or any value copied out of a
+// filename — not even the offending number, which Unmatched.Path already makes
+// visible. Filenames on a shared drive are written by whoever has write access
+// to it, and a string that is persisted and then served is the wrong place to
+// find out that this was not considered.
+//
+// # Where a configuration override would apply
+//
+// Detection is expected to be wrong occasionally, and the specification says
+// fixing it must never need a code change. That override — per series and per
+// season — is issue #45 and is deliberately not built here: this package reads
+// no configuration at all.
+//
+// The seam is resolveMode. Mode resolution is a pure step over a minimum and
+// the previous maximum, so an override is an entry point that supplies the mode
+// instead of detecting it, and the rest of the resolution is unchanged. No
+// result field is needed for it either, because the number as written is always
+// recoverable from what is returned: EpisodeNumber carries it for a
+// season-relative or ambiguous season, AbsoluteNumber for an absolute one.
+//
+// # The results are this package's own types
+//
+// ParsedMovie and its siblings mirror the parsed half of the library types
+// without being them, for the same reason media.Info mirrors the probed half of
+// library.MediaFile: the fields this package cannot fill are not absent, they
+// are somebody else's. An identifier is minted once per natural key when the
+// scanner first reconciles a file, and a timestamp comes from the scanner's
+// clock — an empty string is not an unminted identifier, it is an invalid one.
+//
+// Two more reasons are specific here. Every result carries the file's path
+// relative to the library root, because that is the scanner's key back to a
+// media_file row, and library.Episode has no field for it. And what comes back
+// is a tree, because detection is a tree walk, while the library types are flat
+// rows joined by parent identifiers.
+//
+// library.NumberingMode is the exception and is used verbatim. It is the one
+// library declaration that is a pure parse output with no identity attached, so
+// borrowing it costs nothing and keeps one spelling of the three modes. The
+// dependency direction is unchanged: this package imports library, and library
+// imports nothing.
+//
+// The cost is a mapping layer in the scanner, and it is the same cost media
+// already pays: a field added here has to be added there too, and nothing in
+// the compiler will say so.
+//
+// # Known and accepted limits
+//
+// Paths are slash-separated and handled with path rather than path/filepath, so
+// this package behaves identically on the machine it is developed on and on the
+// Pi it runs on. That is a constraint on the scanner, which has to supply
+// slash-separated relative paths — which it must anyway, since they are what
+// gets stored and served.
+//
+// An empty season folder is invisible. This package only ever sees files, so a
+// folder with nothing in it produces no season and no report entry. There is no
+// file to report, and a season row with no episodes is not a fact worth
+// keeping.
+//
+// An episode number of zero is not an episode. 00 - Recap is reported rather
+// than indexed, which keeps 1 as the floor everywhere instead of having one
+// floor for detection and another for storage. A genuine episode 0 therefore
+// needs the override in #45; it shows up in the scan report until then. Leading
+// zeros themselves are only padding — 0001 is episode 1.
+//
+// A digit run longer than four significant digits is not an episode either,
+// which is what a date-named file produces — 20240115 - News is reported rather
+// than indexed as episode twenty million.
+//
+// Two files that resolve to the same slot cannot both be indexed, because the
+// index makes (season, episode number) unique. The one whose path sorts first
+// wins and the rest are reported.
+//
+// Two folders claiming one season number are the same problem a level up, which
+// is what a series holding both "Season 1" and "Staffel 01" produces. There the
+// folder carrying no title of its own wins, so that a "Season 1 extras" beside
+// a "Season 1" cannot take the number and leave the real season reported; ties
+// beyond that go to the earlier name.
+//
+// A path handed in twice counts as two files, so the second one is reported as
+// a duplicate of the first. A walk does not produce that, and de-duplicating
+// here would hide a caller sending the same file twice rather than fix it.
+//
+// A movie takes its title from its own filename only. A file named movie.mp4
+// inside a folder named Blade Runner (1982) is titled "movie", because reaching
+// for the folder is right for exactly one library layout and wrong for the one
+// this server is built around, where a movie root holds files.
+//
+// Output is deterministic and does not depend on the order the paths arrive in:
+// seasons come back ascending by number, episodes ascending by resolved number,
+// and unmatched files ascending by path.
+package naming
