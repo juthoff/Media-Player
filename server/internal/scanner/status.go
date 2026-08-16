@@ -1,0 +1,177 @@
+package scanner
+
+import (
+	"slices"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+)
+
+// Request is what a caller asks a scan to cover.
+//
+// Both fields are optional, and the zero value is the ordinary request: every
+// configured root, incrementally.
+type Request struct {
+	// LibraryIDs restricts the scan to these roots. Empty scans every
+	// configured root. An identifier the index does not hold refuses the whole
+	// request rather than scanning the rest.
+	LibraryIDs []string
+	// Full re-probes every file rather than skipping those whose size and
+	// modification time are unchanged. It changes nothing else: no extra
+	// removals, no re-minted identifiers, and the same walk.
+	Full bool
+}
+
+// State is what the scanner is doing, or how its last run ended.
+//
+// The values are the contract's ScanState verbatim, so that the handler mapping
+// this onto the wire is a conversion rather than a translation table.
+type State string
+
+const (
+	// StateIdle means no scan is running and none has run since the server
+	// started. Scan state is deliberately not persisted, so a restart returns
+	// here — which is exactly what the contract specifies this value to mean.
+	StateIdle State = "idle"
+	// StateRunning means a scan is in flight. The counters climb as it works
+	// and there is no report yet.
+	StateRunning State = "running"
+	// StateCompleted means the most recent run finished. Files that could not
+	// be classified do not make a run fail; they are counted and listed in the
+	// report instead.
+	StateCompleted State = "completed"
+	// StateFailed means the most recent run did not complete cleanly — an
+	// unreachable root, an ffprobe that is not there, or a shutdown. Error says
+	// which, and whatever the run indexed is still in the index.
+	//
+	// It does not mean the run terminated at the first problem. A root that
+	// cannot be reached does not stop the roots after it, so a failed run may
+	// have reconciled some roots and not others, and its report describes the
+	// ones it did.
+	StateFailed State = "failed"
+)
+
+// Counts are a run's totals across every root it covered.
+//
+// They are separate from Status rather than inlined into it because the
+// contract omits all five while no run has happened: absent means "no run to
+// count", which is not the same as zero.
+type Counts struct {
+	// FilesSeen is how many files with an indexed extension the walk found,
+	// including those skipped as unchanged.
+	FilesSeen int
+	// FilesAdded is how many files were indexed for the first time.
+	FilesAdded int
+	// FilesUpdated is how many existing entries were re-probed because the file
+	// had changed, or because the run was asked for a full one.
+	FilesUpdated int
+	// FilesRemoved is how many entries were dropped because their file had
+	// disappeared.
+	//
+	// A file ffprobe read and refused is counted here too, because its entry is
+	// dropped the same way. The contract words this field as disappearance
+	// alone; the wider reading is deliberate, since the alternative is an entry
+	// that has silently gone from the index without appearing in any count.
+	FilesRemoved int
+	// Unmatched is how many files could not be classified. The full list is in
+	// the report; this is here so a client can poll without pulling it down.
+	Unmatched int
+}
+
+// Status is the state of the current scan, or of the most recent one if none is
+// running.
+//
+// The pointer fields are the contract's optional ones, and nil means the field
+// is omitted rather than sent as a zero. Every slice reachable from here is a
+// copy: a caller holding a Status cannot see a run in flight mutate underneath
+// it, and cannot mutate what the scanner will hand to the next caller.
+type Status struct {
+	// State is what the scanner is doing, or how its last run ended.
+	State State
+	// StartedAt is when this run began. Nil if no scan has run.
+	StartedAt *time.Time
+	// FinishedAt is when this run ended. Nil while it is still running.
+	FinishedAt *time.Time
+	// CurrentLibraryID is the root being walked right now. Nil unless a scan is
+	// running, and briefly nil at the very start of one.
+	CurrentLibraryID *string
+	// Counts are the run's totals so far. Nil while no run has happened.
+	Counts *Counts
+	// Report is the finished run's detail. Nil while a scan is in flight, and
+	// nil for a run refused before it walked anything — a deployment with no
+	// ffprobe. A run that was interrupted or whose roots all failed reports an
+	// empty Report rather than none, because it did begin.
+	Report *Report
+	// Error says why the run failed, and is empty otherwise. It names a library
+	// rather than its mount point: no message this package produces carries an
+	// absolute filesystem path or a database identifier.
+	//
+	// Several roots can fail in one run, in which case their reasons are joined
+	// with "; ". A client rendering this as one sentence will get two.
+	Error string
+}
+
+// Report is what a finished scan did.
+type Report struct {
+	// Libraries are the per-root counts, one entry per root the scan covered,
+	// ordered by library name. The order does not depend on how the request was
+	// written, so two scans of one library report alike.
+	Libraries []LibrarySummary
+	// Unmatched is every file that could not be classified, with its reason,
+	// deduplicated and ordered by path so that two scans of an unchanged
+	// library produce the same report.
+	Unmatched []library.UnmatchedFile
+}
+
+// LibrarySummary is what one root contributed to a scan.
+type LibrarySummary struct {
+	// LibraryID is the root's identifier in the index.
+	LibraryID string
+	// Name is the root's configured name, which is what a scan report shows a
+	// human and what an error names instead of a mount point.
+	Name string
+	// Type is what the root holds.
+	Type library.Type
+	// FilesSeen is how many files with an indexed extension the walk found
+	// under this root, including those skipped as unchanged.
+	FilesSeen int
+	// FilesAdded is how many of them were indexed for the first time.
+	FilesAdded int
+	// FilesUpdated is how many existing entries were re-probed.
+	FilesUpdated int
+	// FilesRemoved is how many entries were dropped because their file had
+	// disappeared.
+	FilesRemoved int
+	// AmbiguousSeasons is how many seasons under this root could not be
+	// classified as season-relative or absolute. They are indexed anyway; a
+	// non-zero count is a prompt to set the mode in configuration. Nil for a
+	// movie root, which has no seasons to classify, and which the contract
+	// omits the field for.
+	AmbiguousSeasons *int
+}
+
+// add folds one root's totals into a run's aggregate. Unmatched is not folded
+// here: it is counted once over the deduplicated list, because one file can
+// fail in more than one way and the report shows it once.
+func (c *Counts) add(summary LibrarySummary) {
+	c.FilesSeen += summary.FilesSeen
+	c.FilesAdded += summary.FilesAdded
+	c.FilesUpdated += summary.FilesUpdated
+	c.FilesRemoved += summary.FilesRemoved
+}
+
+// clone returns a copy of a report whose slices are its own, so that the
+// scanner can keep the original and hand callers something they may hold.
+//
+// The copy is one level deep, which is enough: the only pointer below it is
+// LibrarySummary.AmbiguousSeasons, and a summary is built once and never
+// written to again.
+func (r *Report) clone() *Report {
+	if r == nil {
+		return nil
+	}
+	return &Report{
+		Libraries: slices.Clone(r.Libraries),
+		Unmatched: slices.Clone(r.Unmatched),
+	}
+}

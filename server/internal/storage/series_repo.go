@@ -83,6 +83,59 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 	return stored, nil
 }
 
+// Touch moves a series' updated_at to at, and changes nothing else.
+//
+// Series.UpdatedAt is specified as an aggregate — the last time the series or
+// any of its episodes changed — so that a client can tell a series gained an
+// episode without fetching it. Nothing else in this repository can express
+// that: Upsert rewrites title, year and image, so re-stamping through it would
+// make the scanner write three values it did not intend to write in order to
+// move the one it did, and would report an episode having moved as a change to
+// the series' own content.
+//
+// A series that is not there is not an error. The scanner only touches series
+// it has just written, and a row that vanished underneath it has nothing left
+// to stamp.
+func (r *SeriesRepo) Touch(ctx context.Context, id string, at time.Time) error {
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`UPDATE series SET updated_at = ? WHERE id = ?`, formatTime(at), id)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("stamping a series as changed: %w", err)
+	}
+	return nil
+}
+
+// DeleteEmptyForLibrary removes every series under a root that holds no
+// seasons, and reports how many rows went.
+//
+// The counterpart of SeasonRepo.DeleteEmptyForLibrary, and it has to run after
+// it: a series becomes empty only once its last season has gone, so pruning in
+// the other order leaves every series whose seasons were about to be removed.
+// The same restriction applies — this is safe only after a walk that completed.
+func (r *SeriesRepo) DeleteEmptyForLibrary(ctx context.Context, libraryID string) (int, error) {
+	var removed int64
+
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			DELETE FROM series
+			 WHERE library_id = ?
+			   AND NOT EXISTS (SELECT 1 FROM season WHERE season.series_id = series.id)`,
+			libraryID)
+		if err != nil {
+			return err
+		}
+		removed, err = result.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("removing empty series: %w", err)
+	}
+	return int(removed), nil
+}
+
 // Get returns one series by identifier, with its counts, or ErrNotFound.
 func (r *SeriesRepo) Get(ctx context.Context, id string) (library.Series, error) {
 	row := r.db.reader.QueryRowContext(ctx,

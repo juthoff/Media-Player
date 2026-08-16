@@ -4,7 +4,7 @@ Everything the server actually does, split so that the domain holds no I/O and t
 domain rules. `internal/` means nothing outside this module can import any of it — the API surface
 of this repository is the HTTP contract, not a Go package tree.
 
-Most of these are placeholders. The table says what each package is *for*, not what it currently
+Some of these are placeholders. The table says what each package is *for*, not what it currently
 contains.
 
 ## The packages
@@ -17,7 +17,7 @@ contains.
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | probe only |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
-| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | empty |
+| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | real, uncalled |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | empty |
 | `webui/` | `go:embed` of the built web assets. | empty |
@@ -40,6 +40,10 @@ contains.
 
       library/  ─── types only; imported by the packages above, imports none of them
 ```
+
+One arrow in that diagram is not built yet. `api/ ──► scanner/` is what `startScan` will be, and
+`startScan` still answers `501` — so `cmd/mediaserver` constructs the scanner and shuts it down
+without anything ever asking it to run. That is why `scanner/` reads "real, uncalled" above.
 
 The direction is the design. `library/` is the vocabulary every other package speaks and it performs
 no I/O, so it can be exercised without a filesystem, a database or an HTTP server. `config/` is read

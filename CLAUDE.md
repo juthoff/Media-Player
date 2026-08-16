@@ -42,10 +42,11 @@ devDependency, not something the script installs.
 
 ## Status
 
-The server foundation runs. On top of the build tooling, the contract, the two generated trees and
-the docs, `server/` now reads its configuration, migrates a SQLite index and answers `GET /healthz`;
+The library indexes. On top of the build tooling, the contract, the two generated trees and the
+docs, `server/` reads its configuration, migrates a SQLite index and answers `GET /healthz`;
 `config/`, `library/`, `storage/` and part of `api/` are real, `media/` probes a file with
-`ffprobe` and rules on whether it can be direct-played, and `naming/` turns paths into titles,
-seasons and episode numbers. The remaining twelve operations answer `501`, the rest of
-`server/internal/` and all of `web/src` are still empty, and the directory READMEs describe what
-each path is *for*, which is not always what it currently contains.
+`ffprobe` and rules on whether it can be direct-played, `naming/` turns paths into titles, seasons
+and episode numbers, and `scanner/` walks the configured roots and reconciles them into the index.
+Nothing triggers a scan yet — the twelve remaining operations, `startScan` among them, still answer
+`501` — `streaming/`, `webui/` and all of `web/src` are still empty, and the directory READMEs
+describe what each path is *for*, which is not always what it currently contains.

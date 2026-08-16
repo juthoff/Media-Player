@@ -1,0 +1,389 @@
+package scanner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// Options configures New.
+type Options struct {
+	// DB is the open index. Required.
+	DB *storage.DB
+	// Prober inspects a file with ffprobe. Nil is legal and means this
+	// deployment has no ffprobe: the server runs, the already-indexed library
+	// stays serveable, and a scan fails immediately saying so rather than
+	// walking the mount to no purpose.
+	Prober *media.Prober
+	// Extensions are the file extensions to index, lowercase and leading-dot,
+	// as config.Scan supplies them. Required and non-empty — a scanner that
+	// indexes nothing would report a full library as unmatched.
+	Extensions []string
+	// Logger receives what a scan did and what it could not do. Required.
+	Logger *slog.Logger
+	// ProbeConcurrency is how many files may be probed at once. Zero or
+	// negative selects defaultProbeConcurrency.
+	ProbeConcurrency int
+}
+
+// Scanner reconciles the files on the mount against the index.
+//
+// One scan runs at a time, on its own goroutine, and Status reports on it while
+// it does. A Scanner is safe for concurrent use, and is meant to be built once
+// at startup and shut down once at the end: the run it owns outlives whichever
+// request asked for it, so it holds its own context rather than borrowing one.
+type Scanner struct {
+	// db is the open index.
+	db *storage.DB
+	// prober inspects files, or is nil when this deployment has no ffprobe.
+	prober *media.Prober
+	// extensions is the configured list, as a set for the walk to test against.
+	extensions map[string]struct{}
+	// logger receives the scan's own account of itself.
+	logger *slog.Logger
+	// probeConcurrency bounds how many ffprobes run at once.
+	probeConcurrency int
+
+	// ctx is the lifetime of every scan this Scanner runs. It is stored rather
+	// than passed in because a scan belongs to the process and not to the
+	// request that triggered it: deriving a run from an HTTP request's context
+	// would cancel the scan the instant the 202 was written.
+	ctx context.Context
+	// cancel stops the run in flight. Shutdown is its only caller.
+	cancel context.CancelFunc
+
+	// mu guards everything below it.
+	mu sync.Mutex
+	// closed records that Shutdown has been called, so that no further scan is
+	// admitted against an index that is about to be closed.
+	closed bool
+	// done is closed when the run in flight finishes, and is nil when none is.
+	// It is both the "a scan is running" flag and what Shutdown waits on.
+	done chan struct{}
+	// state is what the scanner is doing, or how its last run ended.
+	state State
+	// startedAt and finishedAt bound the current or most recent run. startedAt
+	// is zero only before the first run; finishedAt is zero while one is going.
+	startedAt, finishedAt time.Time
+	// currentLibrary is the root being walked, and is empty otherwise.
+	currentLibrary string
+	// counts are the run's totals so far.
+	counts Counts
+	// counted records that a run has happened, which is what separates the
+	// contract's "no counters" from a run whose counters are all zero.
+	counted bool
+	// report is the finished run's detail, and nil until one finishes.
+	report *Report
+	// failure is why the run failed, and empty otherwise.
+	failure string
+}
+
+// New builds a Scanner over an open index.
+func New(opts Options) (*Scanner, error) {
+	switch {
+	case opts.DB == nil:
+		return nil, errors.New("scanner: an index is required")
+	case opts.Logger == nil:
+		return nil, errors.New("scanner: a logger is required")
+	case len(opts.Extensions) == 0:
+		return nil, errors.New("scanner: at least one file extension is required")
+	}
+
+	extensions := make(map[string]struct{}, len(opts.Extensions))
+	for _, extension := range opts.Extensions {
+		extensions[strings.ToLower(extension)] = struct{}{}
+	}
+
+	concurrency := opts.ProbeConcurrency
+	if concurrency <= 0 {
+		concurrency = defaultProbeConcurrency
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	return &Scanner{
+		db:               opts.DB,
+		prober:           opts.Prober,
+		extensions:       extensions,
+		logger:           opts.Logger,
+		probeConcurrency: concurrency,
+		ctx:              ctx,
+		cancel:           cancel,
+		state:            StateIdle,
+	}, nil
+}
+
+// Start admits a scan and returns the status describing it.
+//
+// ctx bounds the admission checks and nothing else. The run itself uses the
+// Scanner's own context, so a caller that returns as soon as the scan is
+// accepted — which is what the contract's 202 is — does not take the scan with
+// it.
+//
+// It returns ErrScanInProgress when one is already running, ErrNoSuchLibrary
+// when the request names a root the index does not hold, and ErrClosed after
+// Shutdown — or, if the index itself would not answer, whatever storage said,
+// wrapped. A scan that is admitted and then fails reports that through
+// Status.Error instead; by then the caller has already been told it began.
+func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
+	// Resolved before the lock is taken, because it reads the index and holding
+	// a mutex across a query would block every Status poll for its duration. Two
+	// callers racing here both resolve and one then loses the flag below, which
+	// is the same outcome as resolving under the lock.
+	roots, err := s.resolveRoots(ctx, req.LibraryIDs)
+	if err != nil {
+		return Status{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case s.closed:
+		return Status{}, ErrClosed
+	case s.done != nil:
+		return Status{}, ErrScanInProgress
+	}
+
+	s.state = StateRunning
+	s.startedAt = time.Now()
+	s.finishedAt = time.Time{}
+	s.currentLibrary = ""
+	s.counts = Counts{}
+	s.counted = true
+	s.report = nil
+	s.failure = ""
+	s.done = make(chan struct{})
+
+	done := s.done
+	go s.run(roots, req.Full, done)
+
+	return s.snapshotLocked(), nil
+}
+
+// Status returns a snapshot of the current or most recent run.
+func (s *Scanner) Status() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.snapshotLocked()
+}
+
+// Shutdown cancels the run in flight and waits for it to stop, or for ctx to
+// expire.
+//
+// It has to return before the index is closed. A scan still writing into a
+// handle that has gone away is the one failure mode this package can cause
+// outside itself, which is why cmd/mediaserver declares this deferred call after
+// the index's own — deferred calls run in reverse, so this one runs first.
+//
+// What a cancelled run leaves behind is deliberate. Every media_file row it
+// already wrote stays, because each is a true statement about a file; and no
+// root whose walk did not finish reaches its removal pass, so nothing is deleted
+// for a root that was not fully walked. A root that was already past its walk
+// can lose part of a removal it had begun, and each of those deletions is
+// individually correct. The next scan reconciles from there and costs nothing
+// extra, since the files it already indexed are unchanged.
+//
+// The wait is best-effort in one direction: if ctx expires first this returns
+// ctx.Err with the run still going, and the caller has to decide whether to
+// close the index anyway.
+func (s *Scanner) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.closed = true
+	done := s.done
+	s.mu.Unlock()
+
+	s.cancel()
+
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// resolveRoots returns the roots a request covers, ordered by name.
+//
+// By name because that is the order storage lists them in, and the property that
+// matters is only that it does not depend on the request: two scans of the same
+// library have to produce the same report whichever way the request was written,
+// and a repeated identifier has to scan a root once.
+//
+// A request naming a root the index does not hold is refused whole rather than
+// scanned for the ones it does: a caller that mistyped one identifier asked for
+// something this server cannot do, and reporting a partial scan as a success
+// hides that.
+func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.Library, error) {
+	all, err := s.db.Libraries().List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolving the libraries to scan: %w", err)
+	}
+	if len(wanted) == 0 {
+		return all, nil
+	}
+
+	wantedIDs := make(map[string]struct{}, len(wanted))
+	for _, id := range wanted {
+		wantedIDs[id] = struct{}{}
+	}
+
+	// Selected by walking storage's order rather than the requested one, so that
+	// a report reads the same however the request was written, and so that a
+	// repeated identifier does not scan a root twice.
+	roots := make([]library.Library, 0, len(wantedIDs))
+	for _, root := range all {
+		if _, asked := wantedIDs[root.ID]; asked {
+			roots = append(roots, root)
+			delete(wantedIDs, root.ID)
+		}
+	}
+	if len(wantedIDs) > 0 {
+		return nil, ErrNoSuchLibrary
+	}
+	return roots, nil
+}
+
+// run scans every root and records how it went.
+//
+// It is the only writer of the terminal state, and it closes done last of all —
+// after the lock is released — so that anything waiting on the channel observes
+// a Status that is already final.
+func (s *Scanner) run(roots []library.Library, full bool, done chan struct{}) {
+	defer close(done)
+
+	report, failure := s.scanAll(roots, full)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.finishedAt = time.Now()
+	s.currentLibrary = ""
+	s.report = report
+	// Cleared here, before the deferred close above fires, which is why run
+	// holds the channel as a parameter rather than reading it back off the
+	// Scanner: doing that would close a nil channel and panic on every scan.
+	s.done = nil
+
+	if failure != "" {
+		s.state = StateFailed
+		s.failure = failure
+		s.logger.ErrorContext(s.ctx, "the library scan did not complete", "error", failure)
+		return
+	}
+
+	s.state = StateCompleted
+	s.logger.InfoContext(s.ctx, "library scan finished",
+		"seen", s.counts.FilesSeen, "added", s.counts.FilesAdded,
+		"updated", s.counts.FilesUpdated, "removed", s.counts.FilesRemoved,
+		"unmatched", s.counts.Unmatched)
+}
+
+// scanAll walks the roots in turn and assembles the report.
+//
+// A root that fails does not stop the ones after it. Refusing to scan the third
+// root because the second one's NAS is down is the same mistake cmd/mediaserver
+// already declines to make at startup, and the contract's failed state is
+// explicit that whatever a run managed to index before it stopped stays indexed.
+//
+// A cancelled run is the one exception: there is no point walking the remaining
+// roots when the process is leaving.
+func (s *Scanner) scanAll(roots []library.Library, full bool) (*Report, string) {
+	if s.prober == nil {
+		// Refused before anything is walked. Every file would fail its probe
+		// identically, which would fill the report with thousands of entries
+		// saying one thing about the machine.
+		return nil, failureProbeUnavailable
+	}
+
+	report := &Report{}
+	var failures []string
+
+	for _, root := range roots {
+		if s.ctx.Err() != nil {
+			failures = append(failures, failureInterrupted)
+			break
+		}
+
+		s.beginRoot(root)
+
+		summary, unmatched, err := s.scanRoot(s.ctx, root, full)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				failures = append(failures, failureInterrupted)
+				break
+			}
+			s.logger.ErrorContext(s.ctx, "a library root could not be scanned",
+				"library", root.Name, "error", err)
+			failures = append(failures, rootFailure(root, err))
+			continue
+		}
+
+		report.Libraries = append(report.Libraries, summary)
+		report.Unmatched = append(report.Unmatched, unmatched...)
+		s.finishRoot(summary, len(unmatched))
+	}
+
+	return report, strings.Join(failures, "; ")
+}
+
+// beginRoot records which root is being walked, so that a poll during a long
+// scan can say where it has got to.
+func (s *Scanner) beginRoot(root library.Library) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.currentLibrary = root.ID
+}
+
+// finishRoot folds a root's totals into the run's.
+//
+// Unmatched is added per root rather than counted over the whole report,
+// because deduplication happens per root — unmatched_file is unique on
+// (library_id, path), so two roots may legitimately report the same path.
+func (s *Scanner) finishRoot(summary LibrarySummary, unmatched int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.counts.add(summary)
+	s.counts.Unmatched += unmatched
+}
+
+// snapshotLocked builds the value Status hands out. The caller holds mu.
+//
+// Everything reachable from the result is a copy, including the timestamps
+// behind the pointers, so a caller can hold a Status across a whole scan and see
+// the moment it was taken rather than a value shifting underneath it.
+func (s *Scanner) snapshotLocked() Status {
+	status := Status{State: s.state, Error: s.failure, Report: s.report.clone()}
+
+	if !s.startedAt.IsZero() {
+		startedAt := s.startedAt
+		status.StartedAt = &startedAt
+	}
+	if !s.finishedAt.IsZero() {
+		finishedAt := s.finishedAt
+		status.FinishedAt = &finishedAt
+	}
+	if s.currentLibrary != "" {
+		currentLibrary := s.currentLibrary
+		status.CurrentLibraryID = &currentLibrary
+	}
+	if s.counted {
+		counts := s.counts
+		status.Counts = &counts
+	}
+	return status
+}

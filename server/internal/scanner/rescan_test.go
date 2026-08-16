@@ -1,0 +1,774 @@
+// Tests for what a second scan does about a library that changed underneath it:
+// files added, removed and renamed, folders emptied, and files that cannot be
+// placed at all.
+//
+// The index is derived state — everything in it can be rebuilt by deleting the
+// database and scanning again — which is why this package is as willing to
+// delete as it is, and why the scenarios below are mostly about deletion being
+// exactly as wide as it should be. A removal that reaches one row too far takes
+// a title away from the household; one that reaches one row too few leaves a
+// tile that plays nothing.
+//
+// Every scenario runs two scans against one directory tree, changing the tree
+// in between, which is the only way to assert on reconciliation at all: the
+// first scan is the state, the second is the subject. See scanner_test.go for
+// the helpers.
+//
+// Package scanner_test: see scanner_test.go.
+//
+// Scenarios:
+//  1. a removed file drops its row and the title that played from it — checks:
+//     FilesRemoved, ErrNotFound from MediaFiles().Get, Movies().Get and
+//     Episodes().Get, and the neighbouring rows' identifiers and UpdatedAt
+//  2. a renamed file is one removal and one addition — checks: FilesAdded and
+//     FilesRemoved, the new MediaFile.ID against the old, ErrNotFound for the
+//     old one, and the resulting Episode.EpisodeNumber and Title
+//  3. an emptied series folder leaves no orphan rows — checks: Series().List,
+//     Seasons().ListBySeries and Series().Get for the emptied series, and the
+//     other series' identifier and EpisodeCount
+//  4. unmatched files are replaced rather than accumulated — checks: the Path
+//     and Reason of each root's report entries after both scans, Counts.
+//     Unmatched, and the episode the offending file became
+//  5. two files claiming one episode slot are reported rather than resolved —
+//     checks: the season's episodes, the loser's report entry and its Reason,
+//     that the loser keeps its media_file row, and that a later unreadable
+//     probe replaces its reason rather than adding a second entry
+//  6. a file ffprobe refuses is reported and not indexed — checks: ErrNotFound
+//     from MediaFiles().GetByLocation, the report entry's Reason and that it
+//     carries no path, and that the rest of the root is indexed
+//  7. a symbolic link is reported rather than followed — checks: the report
+//     entries and their Reason for a link to a file and a link to a directory,
+//     Counts.FilesSeen, and that nothing below the linked directory was indexed
+//  8. a probe that outlives its deadline costs one file rather than the title —
+//     checks: the report entry's Reason, that the file keeps its media_file row
+//     and its previously probed fields, and that nothing was removed
+//  9. a series is stamped as changed when it gains or loses an episode —
+//     checks: Series.UpdatedAt after an addition, after a removal, and after a
+//     rescan that changed nothing
+//  10. a root that walks to nothing is refused rather than emptied — checks:
+//     Status.State and Status.Error, that every media_file, movie and
+//     unmatched_file row survives, Counts.FilesRemoved, that a second root in
+//     the same run is still reconciled, and that a full scan is what lets the
+//     removal through
+//
+// Out of scope:
+//   - The first scan itself and the incremental skip, which scan_test.go
+//     drives.
+//   - A file that changes between the walk and the probe. It is one of the four
+//     dispositions classifyProbeFailure decides, and reproducing the race needs
+//     a filesystem hook rather than a scenario.
+//   - Numbering-mode overrides (#45), which would let a household resolve the
+//     duplicate below by hand.
+package scanner_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// TestRescan checks how a scan reconciles a library that changed. See the file
+// header for the scenario list.
+func TestRescan(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a removed file drops its row and the title that played from it", func(t *testing.T) {
+		// Attributes checked: Counts.FilesRemoved and FilesSeen; ErrNotFound from
+		// MediaFiles().Get, Movies().Get and Episodes().Get; and the surviving
+		// film's and episode's ID and UpdatedAt.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series},
+		)
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+
+		gone := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		var goneFilm library.Movie
+		var keptFilm library.Movie
+		for _, film := range moviesUnder(t, db, roots[0].ID) {
+			if film.MediaFileID == gone.ID {
+				goneFilm = film
+			} else {
+				keptFilm = film
+			}
+		}
+		dark := seriesNamed(t, db, roots[1].ID, "Dark")
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("the first scan indexed %d episodes, want 2", len(episodesBefore))
+		}
+
+		removeUnder(t, films, "Casablanca.mp4")
+		removeUnder(t, series, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, removed: 2})
+
+		// Deleting the media_file row is the whole of the removal: the schema
+		// cascades from it to the movie or episode that played from it, in one
+		// statement, with no reconciliation pass to get wrong.
+		if _, err := db.MediaFiles().Get(t.Context(), gone.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the deleted file = %v, want ErrNotFound — a row "+
+				"for a file that is not there is a tile that plays nothing", err)
+		}
+		if _, err := db.Movies().Get(t.Context(), goneFilm.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Movies().Get() after its file was deleted = %v, want ErrNotFound", err)
+		}
+		if _, err := db.Episodes().Get(t.Context(), episodesBefore[0].ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Episodes().Get() after its file was deleted = %v, want ErrNotFound", err)
+		}
+
+		// A removal that reached the neighbours would be the worst kind of bug
+		// here: it costs the household titles nothing on disk went missing from.
+		filmsAfter := moviesUnder(t, db, roots[0].ID)
+		if len(filmsAfter) != 1 {
+			t.Fatalf("the movie root holds %d films after one was deleted, want 1", len(filmsAfter))
+		}
+		if filmsAfter[0].ID != keptFilm.ID {
+			t.Errorf("the surviving film is %q, was %q", filmsAfter[0].ID, keptFilm.ID)
+		}
+		if !filmsAfter[0].UpdatedAt.Equal(keptFilm.UpdatedAt) {
+			t.Errorf("Movie{%s}.UpdatedAt moved from %v to %v because a different film was "+
+				"deleted", keptFilm.Title, keptFilm.UpdatedAt, filmsAfter[0].UpdatedAt)
+		}
+
+		episodesAfter := episodesOf(t, db, dark.ID)
+		if len(episodesAfter) != 1 {
+			t.Fatalf("Dark holds %d episodes after one was deleted, want 1", len(episodesAfter))
+		}
+		if episodesAfter[0].ID != episodesBefore[1].ID {
+			t.Errorf("the surviving episode is %q, was %q", episodesAfter[0].ID, episodesBefore[1].ID)
+		}
+		if episodesAfter[0].EpisodeNumber != 2 {
+			t.Errorf("Episode.EpisodeNumber = %d, want 2 unchanged — a deletion must not "+
+				"renumber the episodes that are still there", episodesAfter[0].EpisodeNumber)
+		}
+		if seasons := seasonsOf(t, db, dark.ID); len(seasons) != 1 || seasons[0].EpisodeCount != 1 {
+			t.Errorf("the season is %v, want it kept with one episode left", seasons)
+		}
+	})
+
+	t.Run("a renamed file is one removal and one addition", func(t *testing.T) {
+		// Attributes checked: Counts.FilesAdded and FilesRemoved, the new
+		// MediaFile.ID against the old, ErrNotFound for the old one, and the
+		// resulting Episode.EpisodeNumber and Episode.Title.
+		t.Parallel()
+
+		// A file's identity is its path, so this is the documented cost of a
+		// rename: a new identifier, and the playback progress recorded against the
+		// old one orphaned. The alternative — an identifier derived from content —
+		// costs a full read of every file on every scan, over the network.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		before := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+
+		// Renamed to a number the season does not hold, which is what somebody
+		// correcting a mis-numbered file does.
+		renameUnder(t, series,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/03 - Geheimnisse.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1})
+
+		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file at "+
+				"that path is not there any more", err)
+		}
+		after := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/03 - Geheimnisse.mp4")
+		if after.ID == before.ID {
+			t.Errorf("the renamed file kept the identifier %q; a path is what this index keys "+
+				"a file by, so a rename mints a new one", after.ID)
+		}
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 2 {
+			t.Fatalf("Dark holds %d episodes after the rename, want 2", len(episodes))
+		}
+		if episodes[0].EpisodeNumber != 2 || episodes[1].EpisodeNumber != 3 {
+			t.Errorf("the season holds episodes %d and %d, want 2 and 3 — the number is read "+
+				"from the new name, not carried over from the old one",
+				episodes[0].EpisodeNumber, episodes[1].EpisodeNumber)
+		}
+		if episodes[1].Title != "Geheimnisse" || episodes[1].MediaFileID != after.ID {
+			t.Errorf("episode 3 is %q playing from %q, want %q playing from the renamed file",
+				episodes[1].Title, episodes[1].MediaFileID, "Geheimnisse")
+		}
+	})
+
+	t.Run("an emptied series folder leaves no orphan rows", func(t *testing.T) {
+		// Attributes checked: Series().List and Series().Get for the emptied
+		// series, Seasons().ListBySeries for it, and the other series' ID and
+		// EpisodeCount.
+		t.Parallel()
+
+		// The cascade from media_file reaches an episode but not the season it
+		// hung from, so without the prune an emptied folder leaves a season row a
+		// series listing still counts — a series that claims two seasons and shows
+		// one.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+			"Der Tatortreiniger (2011)/Staffel 01/01 - Der Fluch.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		tatort := seriesNamed(t, db, roots[0].ID, "Der Tatortreiniger (2011)")
+
+		// The files go and the directories stay, which is what a household
+		// clearing a series out actually leaves behind: nothing observes a folder
+		// disappearing, only the files that are no longer in it.
+		removeUnder(t, series, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		removeUnder(t, series, "Dark/Staffel 01/02 - Lügen.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 1, removed: 2})
+
+		remaining := seriesUnder(t, db, roots[0].ID)
+		if len(remaining) != 1 || remaining[0].ID != tatort.ID {
+			t.Fatalf("the root holds %v, want only the series that still has files — an empty "+
+				"series is a tile the household cannot open", remaining)
+		}
+		if remaining[0].EpisodeCount != 1 {
+			t.Errorf("the surviving series reports %d episodes, want 1 untouched",
+				remaining[0].EpisodeCount)
+		}
+		if _, err := db.Series().Get(t.Context(), dark.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Series().Get() for the emptied series = %v, want ErrNotFound", err)
+		}
+		if seasons := seasonsOf(t, db, dark.ID); len(seasons) != 0 {
+			t.Errorf("the emptied series still has the seasons %v — seasons are pruned before "+
+				"series, because a series is empty only once its last season has gone", seasons)
+		}
+	})
+
+	t.Run("unmatched files are replaced rather than accumulated", func(t *testing.T) {
+		// Attributes checked: the Path and Reason of each root's report entries
+		// after the first scan and after the second, Counts.Unmatched, and the
+		// episode the offending file became.
+		t.Parallel()
+
+		// Nothing is dropped silently: a library quietly smaller than the disk it
+		// came from gives the household no way to discover what is missing. The
+		// other half of that promise is that the report empties again once the
+		// household has acted on it, which is why a root's whole set is replaced
+		// rather than merged into.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Der Schuh des Manitu (2001).mp4")
+		writeUnder(t, films, "Der Schuh des Manitu (2001).srt", []byte("1\n00:00:01,000 --> 00:00:02,000\nHallo\n"))
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Lose Datei.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series},
+		)
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		// The loose file has an extension this server indexes, so the walk counts
+		// it and the probe reads it; what it has not got is a season folder above
+		// it. The subtitle beside the film is neither seen nor indexed, only
+		// reported.
+		checkCounts(t, status.Counts, counts{seen: 3, added: 3, unmatched: 2})
+
+		filmReport := unmatchedFor(t, db, roots[0].ID)
+		if len(filmReport) != 1 {
+			t.Fatalf("the movie root reports %v, want the subtitle beside the film", filmReport)
+		}
+		if filmReport[0].Path != "Der Schuh des Manitu (2001).srt" {
+			t.Errorf("UnmatchedFile.Path = %q, want the path relative to the root",
+				filmReport[0].Path)
+		}
+		if filmReport[0].Reason != scanner.ReasonUnplayableExtension {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q", filmReport[0].Reason,
+				scanner.ReasonUnplayableExtension)
+		}
+
+		seriesReport := unmatchedFor(t, db, roots[1].ID)
+		if len(seriesReport) != 1 {
+			t.Fatalf("the series root reports %v, want the file lying loose in it", seriesReport)
+		}
+		if seriesReport[0].Path != "Lose Datei.mp4" {
+			t.Errorf("UnmatchedFile.Path = %q, want %q", seriesReport[0].Path, "Lose Datei.mp4")
+		}
+		if seriesReport[0].Reason != naming.ReasonNoSeasonFolder {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the reason is what tells the "+
+				"household which folder to make", seriesReport[0].Reason, naming.ReasonNoSeasonFolder)
+		}
+
+		// The household reads the report and acts on it.
+		removeUnder(t, films, "Der Schuh des Manitu (2001).srt")
+		renameUnder(t, series, "Lose Datei.mp4", "Dark/Staffel 01/02 - Jetzt richtig.mp4")
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, removed: 1})
+
+		if report := unmatchedFor(t, db, roots[0].ID); len(report) != 0 {
+			t.Errorf("the movie root still reports %v after the subtitle was deleted — a report "+
+				"that only grows is one nobody can clear", report)
+		}
+		if report := unmatchedFor(t, db, roots[1].ID); len(report) != 0 {
+			t.Errorf("the series root still reports %v after the file was filed correctly", report)
+		}
+		if len(status.Report.Unmatched) != 0 {
+			t.Errorf("the run's report lists %v, want nothing", status.Report.Unmatched)
+		}
+
+		dark := seriesNamed(t, db, roots[1].ID, "Dark")
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 2 || episodes[1].EpisodeNumber != 2 || episodes[1].Title != "Jetzt richtig" {
+			t.Errorf("Dark holds %v, want the reported file to have become episode 2", episodes)
+		}
+	})
+
+	t.Run("two files claiming one episode slot are reported rather than resolved", func(t *testing.T) {
+		// Attributes checked: the season's episodes and the winner's Title and ID,
+		// the loser's report entry and its Reason, that the loser keeps its
+		// media_file row, and the report entry after the loser becomes unreadable.
+		t.Parallel()
+
+		// One of them silently overwriting the other is the alternative, and the
+		// household would find out during an evening. The winner is decided by
+		// path order so that two scans of an unchanged library agree.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/01 - Zweitkopie.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2, unmatched: 1})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 1 {
+			t.Fatalf("the season holds %d episodes, want the one that took the slot", len(episodes))
+		}
+		if episodes[0].Title != "Anfang" {
+			t.Errorf("Episode.Title = %q, want %q — the file whose path sorts first takes the "+
+				"slot, so that two scans of the same folder agree", episodes[0].Title, "Anfang")
+		}
+
+		const loser = "Dark/Staffel 01/01 - Zweitkopie.mp4"
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != loser {
+			t.Fatalf("the root reports %v, want the one file that could not take a slot", report)
+		}
+		if report[0].Reason != naming.ReasonDuplicateEpisode {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q", report[0].Reason, naming.ReasonDuplicateEpisode)
+		}
+		// It is still a file on the mount, so it is still an indexed file; what it
+		// has not got is an episode to play from it.
+		loserFile := mediaFileAt(t, db, roots[0].ID, loser)
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping the rest: running as root, which can read a file with no read bit")
+		}
+
+		// One file can fail in more than one way, and one root's report shows it
+		// once. Made unreadable and given a new modification time so that the next
+		// scan probes it and fails, on top of the duplicate it already was: the
+		// probe's reason wins, because "the file could not be read" is more
+		// actionable than "another file has this number".
+		loserPath := filepath.Join(series, filepath.FromSlash(loser))
+		if err := os.Chmod(loserPath, 0o000); err != nil {
+			t.Fatalf("making the file unreadable: %v", err)
+		}
+		t.Cleanup(func() {
+			// Restored so the temporary directory can be cleaned up whatever the
+			// scenario did inside it.
+			_ = os.Chmod(loserPath, 0o600)
+		})
+		moved := time.Date(2021, 6, 5, 4, 3, 2, 0, time.UTC)
+		if err := os.Chtimes(loserPath, moved, moved); err != nil {
+			t.Fatalf("moving the modification time: %v", err)
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, unmatched: 1})
+
+		report = unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 {
+			t.Fatalf("the root reports %v, want one entry for the one file — unmatched_file is "+
+				"unique on (library, path), so a second entry would have taken the whole "+
+				"report down with it", report)
+		}
+		if report[0].Reason != scanner.ReasonUnreadableFile {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the first reason wins, in "+
+				"walk-then-probe-then-parse order", report[0].Reason, scanner.ReasonUnreadableFile)
+		}
+		if after := mediaFileAt(t, db, roots[0].ID, loser); after.ID != loserFile.ID {
+			t.Errorf("the unreadable file is now %q, was %q — a file nobody can read this "+
+				"minute is not a file that has gone", after.ID, loserFile.ID)
+		}
+		if kept := episodesOf(t, db, dark.ID); len(kept) != 1 || kept[0].ID != episodes[0].ID {
+			t.Errorf("the season holds %v, want the winner's episode untouched", kept)
+		}
+	})
+
+	t.Run("a file ffprobe refuses is reported and not indexed", func(t *testing.T) {
+		// Attributes checked: Counts.FilesAdded and Unmatched, ErrNotFound from
+		// MediaFiles().GetByLocation, the report entry's Path and Reason and that
+		// the reason carries no filesystem path, and the film indexed beside it.
+		t.Parallel()
+
+		// ffprobe read the file and refused it, so this is a fact about the file
+		// rather than about the machine: it is not a title, and the removal pass
+		// is allowed to take whatever the index held for it. The reason is
+		// ffprobe's own -show_error text, which names the fault without naming the
+		// file — the stderr line that does name it is logged inside internal/media
+		// and goes no further.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		fake.refuses(t, "Kaputt.mp4", "Invalid data found when processing input")
+		films := writeTree(t, "Gut.mp4", "Kaputt.mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Errorf("Status.State = %q (%s), want %q — one broken file is not a failed scan",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 2, added: 1, unmatched: 1})
+
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Kaputt.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("GetByLocation() for the refused file = %v, want ErrNotFound — a file "+
+				"ffprobe would not read must not reach a client as a playable title", err)
+		}
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Kaputt.mp4" {
+			t.Fatalf("the root reports %v, want the one file ffprobe refused", report)
+		}
+		if got, want := report[0].Reason,
+			"ffprobe rejected the file: Invalid data found when processing input"; got != want {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — it carries ffprobe's own description "+
+				"of the fault, which is the only part a household can act on", got, want)
+		}
+		if strings.Contains(report[0].Reason, films) || strings.Contains(report[0].Reason, "/") {
+			t.Errorf("UnmatchedFile.Reason = %q, want no filesystem path in it: this string is "+
+				"persisted and served to clients", report[0].Reason)
+		}
+
+		// The rest of the root is indexed regardless: one file ffprobe cannot read
+		// says nothing about the file beside it.
+		gut := mediaFileAt(t, db, roots[0].ID, "Gut.mp4")
+		if !gut.Playable {
+			t.Errorf("MediaFile{Gut.mp4}.Playable = false with reason %s, want the file beside "+
+				"the broken one indexed normally", show(gut.PlayabilityReason))
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].Title != "Gut" {
+			t.Errorf("the root holds %v, want the one film that probed cleanly", films)
+		}
+	})
+
+	t.Run("a symbolic link is reported rather than followed", func(t *testing.T) {
+		// Attributes checked: the report entries' Path and Reason for a link to a
+		// file and a link to a directory, Counts.FilesSeen and FilesAdded, and
+		// that the file below the linked directory was not indexed.
+		t.Parallel()
+
+		// Links are never followed. One out of the root would produce a stored
+		// path that is not below it, and one back into the root a cycle the walk
+		// has no defence against — so both are reported as what they are. The link
+		// with no extension proves the order of the checks: a symbolic link is
+		// reported as a link rather than as a file with an unrecognised extension.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4")
+		elsewhere := writeTree(t, "Versteckt.mp4")
+
+		if err := os.Symlink(filepath.Join(films, "Casablanca.mp4"),
+			filepath.Join(films, "Verweis.mp4")); err != nil {
+			t.Fatalf("staging a link to a file: %v", err)
+		}
+		if err := os.Symlink(elsewhere, filepath.Join(films, "Anderswo")); err != nil {
+			t.Fatalf("staging a link to a directory: %v", err)
+		}
+
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 1, added: 1, unmatched: 2})
+
+		wantEntries := []struct{ path, reason string }{
+			{path: "Anderswo", reason: scanner.ReasonNotRegularFile},
+			{path: "Verweis.mp4", reason: scanner.ReasonNotRegularFile},
+		}
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != len(wantEntries) {
+			t.Fatalf("the root reports %v, want both links — nothing below a root is dropped "+
+				"silently, links included", report)
+		}
+		for i, want := range wantEntries {
+			if report[i].Path != want.path || report[i].Reason != want.reason {
+				t.Errorf("the report's entry %d is %q because %q, want %q because %q",
+					i, report[i].Path, report[i].Reason, want.path, want.reason)
+			}
+		}
+
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Anderswo/Versteckt.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("the file below the linked directory = %v, want ErrNotFound: descending "+
+				"into it would store a path that is not below the root", err)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].Title != "Casablanca" {
+			t.Errorf("the root holds %v, want the one real film — a link indexed alongside its "+
+				"target is the same film twice", films)
+		}
+	})
+
+	t.Run("a probe that outlives its deadline costs one file rather than the title", func(t *testing.T) {
+		// Attributes checked: the report entry's Path and Reason, the five
+		// counters, and the file's MediaFile.ID and DurationSeconds afterwards.
+		t.Parallel()
+
+		// A wedged mount is what this looks like from here, and the timeout says
+		// nothing about the file's content — so the file stays present, keeps
+		// whatever the index already held for it, and is reported rather than
+		// removed. Removing it would cost the household a title because the NAS
+		// was busy.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		// The first scan runs with the ordinary per-probe deadline, so that what it
+		// indexes does not depend on how loaded the machine is.
+		runScan(t, newScanner(t, db, fake), scanner.Request{})
+		before := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+
+		// Slow enough to outlive any deadline, and re-stamped so that the second
+		// scan probes it at all.
+		fake.dawdles(t, 30)
+		moved := time.Date(2021, 6, 5, 4, 3, 2, 0, time.UTC)
+		if err := os.Chtimes(filepath.Join(films, "Casablanca.mp4"), moved, moved); err != nil {
+			t.Fatalf("moving the modification time: %v", err)
+		}
+
+		// A second scanner over the same index, with a deadline short enough that
+		// the scenario need not wait out the thirty seconds a real deployment
+		// allows one file.
+		s := scannerFor(t, db, fake.proberWithTimeout(t, 500*time.Millisecond))
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Errorf("Status.State = %q (%s), want %q — one file's deadline is not the run's",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, unmatched: 1})
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Casablanca.mp4" {
+			t.Fatalf("the root reports %v, want the one file that timed out", report)
+		}
+		if report[0].Reason != scanner.ReasonProbeTimedOut {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — a timeout is a fact about the mount, "+
+				"and the reason has to say so rather than blame the file's contents",
+				report[0].Reason, scanner.ReasonProbeTimedOut)
+		}
+
+		after := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		if after.ID != before.ID {
+			t.Errorf("the file is now %q, was %q", after.ID, before.ID)
+		}
+		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+			t.Errorf("MediaFile.DurationSeconds = %s, want the %v the earlier probe read: a "+
+				"probe that never finished has nothing to write", show(after.DurationSeconds), defaultDuration)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 {
+			t.Errorf("the root holds %d films after a probe timed out, want the one it already "+
+				"had", len(films))
+		}
+	})
+
+	t.Run("a series is stamped as changed when it gains or loses an episode", func(t *testing.T) {
+		// Attributes checked: Series.UpdatedAt after an episode is added, after
+		// one is removed, and after a rescan that changed nothing.
+		t.Parallel()
+
+		// The contract specifies Series.UpdatedAt as an aggregate — the last time
+		// the series or any of its episodes changed — so that a client can tell a
+		// series gained an episode without fetching it.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t, "Dark/Staffel 01/01 - Anfang.mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		indexed := seriesNamed(t, db, roots[0].ID, "Dark")
+
+		// Timestamps are stored to the second, so the clock has to move for any of
+		// the three comparisons below to mean anything.
+		time.Sleep(1100 * time.Millisecond)
+		writeMedia(t, series, "Dark/Staffel 01/02 - Mehr davon.mp4", defaultFiller)
+		runScan(t, s, scanner.Request{})
+
+		afterAdd := seriesNamed(t, db, roots[0].ID, "Dark")
+		if !afterAdd.UpdatedAt.After(indexed.UpdatedAt) {
+			t.Errorf("Series.UpdatedAt = %v after an episode was added, want it later than %v — "+
+				"a client polling for changes would never fetch the new episode",
+				afterAdd.UpdatedAt, indexed.UpdatedAt)
+		}
+
+		time.Sleep(1100 * time.Millisecond)
+		removeUnder(t, series, "Dark/Staffel 01/02 - Mehr davon.mp4")
+		runScan(t, s, scanner.Request{})
+
+		afterRemove := seriesNamed(t, db, roots[0].ID, "Dark")
+		if !afterRemove.UpdatedAt.After(afterAdd.UpdatedAt) {
+			t.Errorf("Series.UpdatedAt = %v after an episode was removed, want it later than "+
+				"%v — the mapping is taken before the removal pass deletes the rows that carry "+
+				"it, precisely so that this works", afterRemove.UpdatedAt, afterAdd.UpdatedAt)
+		}
+
+		time.Sleep(1100 * time.Millisecond)
+		runScan(t, s, scanner.Request{})
+
+		afterNoop := seriesNamed(t, db, roots[0].ID, "Dark")
+		if !afterNoop.UpdatedAt.Equal(afterRemove.UpdatedAt) {
+			t.Errorf("Series.UpdatedAt moved from %v to %v across a rescan that changed nothing "+
+				"— a timestamp that moves every scan tells a client everything changed",
+				afterRemove.UpdatedAt, afterNoop.UpdatedAt)
+		}
+	})
+}
+
+// TestEmptiedRoot covers scenario 10 in the file header: a root the walk finds
+// nothing in, which on this deployment is far likelier to be a mount that has
+// not come back than a library somebody emptied.
+func TestEmptiedRoot(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a root that walks to nothing is refused rather than emptied", func(t *testing.T) {
+		// Attributes checked: Status.State, Status.Error, Counts.FilesRemoved,
+		// the surviving media_file and movie rows, the surviving report entries,
+		// that a second root in the same run is still reconciled, and that a
+		// full scan lets the removal through.
+		t.Parallel()
+
+		movies := writeTree(t, "Kalt ist der Abendhauch (2019).mp4", "Nachtblende.mp4")
+		writeUnder(t, movies, "Beiwerk.srt", []byte("1\n"))
+		series := writeTree(t, "Dark/Staffel 01/01 - Gestern und heute.mp4")
+
+		db := openIndex(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: movies},
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series},
+		)
+		fake := newFFprobe(t)
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		indexed := mediaFileAt(t, db, roots[0].ID, "Kalt ist der Abendhauch (2019).mp4")
+
+		// What a Home Assistant network-storage mount looks like when the NAS is
+		// down: the directory is there and readable, and holds nothing.
+		removeUnder(t, movies, "Kalt ist der Abendhauch (2019).mp4")
+		removeUnder(t, movies, "Nachtblende.mp4")
+		removeUnder(t, movies, "Beiwerk.srt")
+
+		refused := runScan(t, s, scanner.Request{})
+
+		if refused.State != scanner.StateFailed {
+			t.Errorf("Status.State = %q, want %q — a root that walks to nothing has to fail "+
+				"loudly, because the alternative is deleting the household's whole library "+
+				"every time a mount is slow to come back", refused.State, scanner.StateFailed)
+		}
+		if !strings.Contains(refused.Error, "Filme") {
+			t.Errorf("Status.Error = %q, want it to name the Filme root — the operator has to "+
+				"know which mount to go and look at", refused.Error)
+		}
+		if strings.Contains(refused.Error, movies) {
+			t.Errorf("Status.Error = %q, want it to disclose no mount point — this string is "+
+				"served to clients and the contract forbids an absolute path in one", refused.Error)
+		}
+
+		survived := mediaFileAt(t, db, roots[0].ID, "Kalt ist der Abendhauch (2019).mp4")
+		if survived.ID != indexed.ID {
+			t.Errorf("MediaFile.ID = %q after the refused scan, want %q — the row has to be "+
+				"the one the first scan wrote, untouched", survived.ID, indexed.ID)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
+			t.Errorf("Movies().List returned %d films after the refused scan, want 2 — the "+
+				"refusal exists precisely so that neither of them is deleted", len(films))
+		}
+		if entries := unmatchedFor(t, db, roots[0].ID); len(entries) != 1 {
+			t.Errorf("the Filme root has %d report entries after the refused scan, want 1 — a "+
+				"root that was not reconciled must keep the previous scan's report rather "+
+				"than a half-erased one", len(entries))
+		}
+		if refused.Counts != nil && refused.Counts.FilesRemoved != 0 {
+			t.Errorf("Counts.FilesRemoved = %d, want 0 — nothing may be removed for a root the "+
+				"scan refused to reconcile", refused.Counts.FilesRemoved)
+		}
+
+		// The other root is untouched by the first one's refusal, which is the
+		// same judgement cmd/mediaserver makes about an unreachable mount at
+		// startup: one bad root does not take the rest with it.
+		if episodes := episodesOf(t, db, seriesUnder(t, db, roots[1].ID)[0].ID); len(episodes) != 1 {
+			t.Errorf("the Serien root has %d episodes after the refused scan, want 1 — a root "+
+				"that failed must not stop the roots after it", len(episodes))
+		}
+
+		// A full scan is how an operator says the root really was emptied.
+		emptied := runScan(t, s, scanner.Request{Full: true})
+
+		if emptied.State != scanner.StateCompleted {
+			t.Errorf("Status.State = %q for a full scan of the emptied root, want %q — a full "+
+				"scan is the escape hatch, so it has to actually let the removal through",
+				emptied.State, scanner.StateCompleted)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 0 {
+			t.Errorf("Movies().List returned %d films after the full scan, want 0 — a root the "+
+				"operator confirmed is empty has to end up empty", len(films))
+		}
+		if entries := unmatchedFor(t, db, roots[0].ID); len(entries) != 0 {
+			t.Errorf("the Filme root has %d report entries after the full scan, want 0 — the "+
+				"previous scan's report describes files that are no longer there", len(entries))
+		}
+	})
+}

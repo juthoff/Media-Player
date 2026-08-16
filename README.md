@@ -2,7 +2,7 @@
 
 A self-hosted media server for a personal video library, built to be watched on iPhones and iPads over the home network.
 
-> **Status: scaffolded.** The repository layout, build tooling, [architecture decisions](docs/decisions/README.md) and the API contract with its generated clients are in place; the server and client themselves are not written yet. Work is broken down into [milestones and issues](../../milestones). Run `make` for the available targets.
+> **Status: the library indexes.** The repository layout, build tooling, [architecture decisions](docs/decisions/README.md) and the API contract with its generated clients are in place, and the server boots, migrates its index, and can walk the configured roots to reconcile them into it. What it cannot yet do is serve any of that — every operation but `GET /healthz` answers `501`, which is also why nothing triggers a scan yet. The web client is not written. Work is broken down into [milestones and issues](../../milestones). Run `make` for the available targets.
 
 ## What this is
 
