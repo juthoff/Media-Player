@@ -109,7 +109,7 @@ func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, into any, me
 // bug into a five-second diagnosis, and the response cannot carry it.
 func (s *Server) rejectBody(w http.ResponseWriter, r *http.Request, err error, message string) {
 	s.logger.WarnContext(r.Context(), "rejected a request body",
-		"path", redactPath(r.URL.Path), "error", err)
+		"path", redactPath(r), "error", err)
 
 	s.invalid(w, r, message, "")
 }

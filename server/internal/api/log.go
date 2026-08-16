@@ -46,7 +46,7 @@ func levelFor(status int) slog.Level {
 func attrs(r *http.Request, rec *recorder, elapsed time.Duration) []slog.Attr {
 	return []slog.Attr{
 		slog.String("method", r.Method),
-		slog.String("path", redactPath(r.URL.Path)),
+		slog.String("path", redactPath(r)),
 		slog.Int("status", rec.status),
 		slog.Int64("bytes", rec.bytes),
 		slog.Int64("duration_ms", elapsed.Milliseconds()),

@@ -21,6 +21,16 @@ const (
 	// codeNotImplemented is an operation the contract declares that this build
 	// does not serve yet.
 	codeNotImplemented = "not_implemented"
+	// codeNotPlayable is a title the index holds whose file cannot be played as
+	// it is — an unsupported container or codec, or a file that has left the
+	// mount since the last scan. Named by the contract.
+	codeNotPlayable = "not_playable"
+	// codeForbidden is a stream token that does not verify or has expired.
+	//
+	// Not codeNotFound, which would deny that the route exists, and not
+	// codeInvalidRequest, which would invite the caller to retry with a
+	// different request when the only useful answer is to fetch a fresh URL.
+	codeForbidden = "forbidden"
 	// codeInternal is an unexpected failure. The detail stays in the log.
 	codeInternal = "internal_error"
 	// codeScanInProgress is a second scan asked for while one is running.
@@ -44,7 +54,7 @@ func (s *Server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v
 
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		s.logger.ErrorContext(r.Context(), "writing a response body failed",
-			"path", redactPath(r.URL.Path), "error", err)
+			"path", redactPath(r), "error", err)
 	}
 }
 
@@ -96,7 +106,7 @@ func (s *Server) invalid(w http.ResponseWriter, r *http.Request, message, detail
 // alternative is one careless %w away from serving the schema.
 func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error, operation string) {
 	s.logger.ErrorContext(r.Context(), "an operation failed",
-		"operation", operation, "path", redactPath(r.URL.Path), "error", err)
+		"operation", operation, "path", redactPath(r), "error", err)
 
 	s.writeError(w, r, http.StatusInternalServerError, codeInternal,
 		"the request could not be completed", "")
@@ -121,7 +131,7 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 // rejects it while parsing the request line, before any handler runs.
 func (s *Server) handleBindError(w http.ResponseWriter, r *http.Request, err error) {
 	s.logger.WarnContext(r.Context(), "rejected a malformed request",
-		"path", redactPath(r.URL.Path), "error", err)
+		"path", redactPath(r), "error", err)
 
 	s.writeError(w, r, http.StatusBadRequest, codeInvalidRequest,
 		"the request could not be understood", "")

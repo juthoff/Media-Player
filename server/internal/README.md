@@ -11,7 +11,7 @@ contains.
 
 | Package | Responsibility | Status |
 |---|---|---|
-| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | metadata served |
+| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | all but images |
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
@@ -19,7 +19,7 @@ contains.
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
-| `streaming/` | HTTP range serving and HMAC-signed stream URLs. | empty |
+| `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |
 | `webui/` | `go:embed` of the built web assets. | empty |
 
 ## How it fits together
@@ -41,11 +41,12 @@ contains.
       library/  ─── types only; imported by the packages above, imports none of them
 ```
 
-Two arrows in that diagram are not built yet. `api/ ──► streaming/` and `api/ ──► webui/` are the
-three operations still answering `501`: `createStreamUrl` and `streamMedia` need `streaming/`, which
-is empty, and `getImage` needs thumbnails no scan generates. Everything else is wired —
-`cmd/mediaserver` hands `api/` the open index and the scanner, and `startScan` is what asks the
-scanner to run.
+One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA
+exists. One operation is unserved for an unrelated reason — `getImage` answers `501` because no scan
+generates thumbnails, so `image_id` is null on every row and there would be nothing to return.
+Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner and the
+streamer, `startScan` is what asks the scanner to run, and `createStreamUrl` and `streamMedia` are
+what ask the streamer to mint a signed URL and serve the bytes behind it.
 
 The direction is the design. `library/` is the vocabulary every other package speaks and it performs
 no I/O, so it can be exercised without a filesystem, a database or an HTTP server. `config/` is read
@@ -71,9 +72,16 @@ directory, which is why `make build-web` copies `web/dist` to `webui/dist` inste
 directive at the sibling. The copy step is not incidental.
 
 **`streaming/` gets the raw `ResponseWriter`.** The Go generator is configured as a non-strict
-server precisely for this: `http.ServeContent` and the 206/416/304 responses need the writer
-directly, and a strict server's typed response envelope owns it. See
+server precisely for this: `http.ServeContent` writes the 200, 206 and 304 itself and needs the
+writer directly, which a strict server's typed response envelope owns. See
 [`../../tools/README.md`](../../tools/README.md).
+
+**`streaming/` writes only what succeeds.** Every refusal — a rejected token, a file gone from the
+mount, an unsatisfiable range — comes back to `api/` as an error and is rendered there in the
+contract's error shape, so that shape is defined in one place and `streaming/` never imports
+`api/gen/`. That holds even mid-copy: `http.ServeContent` returns nothing and discards its own copy
+error, so there is no error to report after the handoff and every error `Serve` can return is raised
+before a byte is written.
 
 ## No READMEs below this point
 

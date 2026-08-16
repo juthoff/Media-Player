@@ -1,6 +1,6 @@
-// Tests for internal/api's HTTP surface: the health endpoint, the three
-// operations this build does not serve yet, and what a request that matches no
-// route gets back.
+// Tests for internal/api's HTTP surface: the health endpoint, the one operation
+// this build does not serve yet, and what a request that matches no route gets
+// back.
 //
 // Every scenario drives the real handler — the generated routing table, the
 // fallback and the whole middleware chain — through httptest, rather than
@@ -14,8 +14,9 @@
 // from inside the package in middleware_test.go and log_test.go, which say why.
 //
 // This file also holds the harness the rest of the external tests share: the
-// handler builder, the request helpers, a real index in a temporary directory
-// and the scanner stub. handlers_test.go builds on all four.
+// handler builder, the request helpers, a real index in a temporary directory,
+// the scanner stub and the streamer builder. handlers_test.go and
+// stream_test.go build on all five.
 //
 // Scenarios:
 //  1. New refuses to build a server missing a dependency — checks, per missing
@@ -26,9 +27,8 @@
 //  3. the version is omitted when the build has none and present when it does —
 //     checks: the presence of the `version` key in the decoded body, and its
 //     value
-//  4. every operation this build does not serve answers 501 — checks, per
-//     route: the status code, the Content-Type, and the decoded Error's Code
-//     and Details
+//  4. the operation this build does not serve answers 501 — checks: the status
+//     code, the Content-Type, and the decoded Error's Code and Details
 //  5. a path that matches no route answers in the contract's error shape —
 //     checks: the status code, the Content-Type, and the decoded Error.Code
 //  6. the request log carries the request and never the stream token — checks:
@@ -37,16 +37,18 @@
 //     response body either
 //
 // Out of scope:
-//   - The bind-error handler. Every parameter the contract declares binds to a
-//     string, and a string cannot fail to parse, so nothing can reach it
-//     through a request today; net/http rejects a malformed percent-escape
-//     before any handler runs. It is wired so the first typed parameter does
-//     not silently inherit the generated plain-text default.
+//   - The bind-error handler, which stream_test.go covers. Every parameter the
+//     contract declares still binds to a string, and a string cannot fail to
+//     parse — but streamMedia is the first operation to take header parameters,
+//     and the generated wrapper refuses a header sent twice before any handler
+//     runs, which is what made the handler reachable.
 //   - Authentication. No middleware enforces it yet; the contract test asserts
 //     which operations are declared to require it.
 //   - The nine operations that read and write the index. They are
 //     handlers_test.go's subject, which seeds the index this file only needs to
 //     exist.
+//   - The two playback operations. They are stream_test.go's subject, which
+//     needs a real file under a real root as well as an index row.
 package api_test
 
 import (
@@ -67,6 +69,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
 // stubScanner is an api.Scanner whose answers a scenario sets directly.
@@ -142,6 +145,43 @@ func openIndex(t *testing.T) *storage.DB {
 	return db
 }
 
+// testSigningKey is what every scenario that does not care about signing signs
+// with. A fixed value, because a token minted here is only ever verified here.
+const testSigningKey = "test-signing-key-of-a-reasonable-length"
+
+// newStreamer builds a real streamer over db, logging to logger.
+//
+// The real thing rather than a stub, because every branch it has is reachable
+// with a temporary directory and the index these tests already build — and the
+// two seams a stub would exist for, the clock and the URL lifetime, are options
+// on it. An empty key is passed through as an empty key: that is the
+// unconfigured server, and it is a scenario rather than a mistake.
+//
+// logger may be nil, meaning discard. A scenario asserting that no token reaches
+// a log has to pass the same logger it gave the server: this package redacts the
+// request path, but the streamer holds a logger of its own and a record written
+// through that one would go unseen.
+func newStreamer(t *testing.T, db *storage.DB, key string, now func() time.Time, logger *slog.Logger) *streaming.Streamer {
+	t.Helper()
+
+	if db == nil {
+		db = openIndex(t)
+	}
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	stream, err := streaming.New(streaming.Options{
+		DB:         db,
+		Logger:     logger,
+		SigningKey: []byte(key),
+		Now:        now,
+	})
+	if err != nil {
+		t.Fatalf("streaming.New() = %v, want a streamer", err)
+	}
+	return stream
+}
+
 // newHandler builds the server's real handler, including the middleware chain.
 //
 // Anything opts leaves unset is filled with what New requires but the scenario
@@ -158,6 +198,9 @@ func newHandler(t *testing.T, opts api.Options) http.Handler {
 	}
 	if opts.Scanner == nil {
 		opts.Scanner = &stubScanner{current: scanner.Status{State: scanner.StateIdle}}
+	}
+	if opts.Streamer == nil {
+		opts.Streamer = newStreamer(t, opts.DB, testSigningKey, nil, opts.Logger)
 	}
 	server, err := api.New(opts)
 	if err != nil {
@@ -196,11 +239,14 @@ func TestServer(t *testing.T) {
 	t.Run("New refuses to build a server missing a dependency", func(t *testing.T) {
 		t.Parallel()
 
-		// All three are required, including for a server that would only ever be
-		// asked for /healthz. One built without an index or a scanner would answer
-		// every library operation with a panic while still reporting itself
-		// healthy, and the supervisor would keep it running — which is a worse
-		// failure than refusing to start.
+		// All four are required, including for a server that would only ever be
+		// asked for /healthz. One built without an index, a scanner or a streamer
+		// would answer every library operation with a panic while still reporting
+		// itself healthy, and the supervisor would keep it running — which is a
+		// worse failure than refusing to start.
+		//
+		// A streamer with no signing key is a different thing and is accepted:
+		// that server starts and browses, and only playback fails.
 		db := openIndex(t)
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -213,18 +259,23 @@ func TestServer(t *testing.T) {
 		}{
 			{
 				name: "no logger, which would send every request and panic nowhere",
-				opts: api.Options{DB: db, Scanner: &stubScanner{}},
+				opts: api.Options{DB: db, Scanner: &stubScanner{}, Streamer: newStreamer(t, db, testSigningKey, nil, nil)},
 				want: "logger",
 			},
 			{
 				name: "no index, which every library operation reads",
-				opts: api.Options{Logger: logger, Scanner: &stubScanner{}},
+				opts: api.Options{Logger: logger, Scanner: &stubScanner{}, Streamer: newStreamer(t, db, testSigningKey, nil, nil)},
 				want: "index",
 			},
 			{
 				name: "no scanner, which the two admin operations drive",
-				opts: api.Options{Logger: logger, DB: db},
+				opts: api.Options{Logger: logger, DB: db, Streamer: newStreamer(t, db, testSigningKey, nil, nil)},
 				want: "scanner",
+			},
+			{
+				name: "no streamer, which both playback operations go through",
+				opts: api.Options{Logger: logger, DB: db, Scanner: &stubScanner{}},
+				want: "streamer",
 			},
 		}
 
@@ -322,13 +373,14 @@ func TestServer(t *testing.T) {
 		// has to be moved out deliberately, and one whose route was mistyped
 		// answers 404 instead of 501, which is the difference this catches.
 		//
-		// It was twelve rows and is now three. The nine that left are served
-		// against the index and are handlers_test.go's subject; the three that
-		// remain are each waiting on something outside this package — a thumbnail
-		// cache for getImage, and internal/streaming for the other two.
+		// It was twelve rows and is now one. The nine that left first are served
+		// against the index and are handlers_test.go's subject; the two playback
+		// operations left with internal/streaming and are stream_test.go's. What
+		// remains is waiting on something outside this package: a thumbnail cache,
+		// without which image_id is null on every row.
 		//
-		// The identifiers in the paths are shaped like real ones but name nothing;
-		// no handler reads them, and the routing is what is under test.
+		// The identifier in the path is shaped like a real one but names nothing;
+		// no handler reads it, and the routing is what is under test.
 		tests := []struct {
 			method string
 			target string
@@ -337,8 +389,6 @@ func TestServer(t *testing.T) {
 			// reached without mapping a path back to the specification.
 			operation string
 		}{
-			{http.MethodGet, "/api/v1/items/movie/mv_abc123/stream-url", "createStreamUrl"},
-			{http.MethodGet, "/stream/a-signed-token", "streamMedia"},
 			{http.MethodGet, "/api/v1/images/im_abc123", "getImage"},
 		}
 
@@ -444,7 +494,9 @@ func TestServer(t *testing.T) {
 		if strings.Contains(record, "download=1") {
 			t.Errorf("the request log contains the query string: %s", record)
 		}
-		for _, want := range []string{`"method":"GET"`, `"status":501`, `"bytes":`, `"duration_ms":`} {
+		// 403: the token above is not a signature this server minted, which is
+		// what a token picked off a log file months later would also be.
+		for _, want := range []string{`"method":"GET"`, `"status":403`, `"bytes":`, `"duration_ms":`} {
 			if !strings.Contains(record, want) {
 				t.Errorf("the request log is %s, want it to contain %s", record, want)
 			}

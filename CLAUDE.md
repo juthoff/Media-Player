@@ -42,11 +42,12 @@ devDependency, not something the script installs.
 
 ## Status
 
-The library is indexed and served. On top of the build tooling, the contract, the two generated
-trees and the docs, `server/` reads its configuration, migrates a SQLite index and answers the
-contract's metadata operations; `config/`, `library/`, `storage/`, `api/` and `scanner/` are real,
-`media/` probes a file with `ffprobe` and rules on whether it can be direct-played, and `naming/`
-turns paths into titles, seasons and episode numbers. Three operations still answer `501` —
-`createStreamUrl` and `streamMedia` wait on `streaming/`, `getImage` on thumbnails — nothing
-authenticates yet, `streaming/`, `webui/` and all of `web/src` are still empty, and the directory
-READMEs describe what each path is *for*, which is not always what it currently contains.
+The library is indexed, served and playable. On top of the build tooling, the contract, the two
+generated trees and the docs, `server/` reads its configuration, migrates a SQLite index and answers
+the contract's metadata operations; `config/`, `library/`, `storage/`, `api/`, `scanner/` and
+`streaming/` are real, `media/` probes a file with `ffprobe` and rules on whether it can be
+direct-played, and `naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs
+expiring stream URLs and range-serves the files behind them. One operation still answers `501` —
+`getImage`, waiting on thumbnails — nothing authenticates yet, `webui/` and all of `web/src` are
+still empty, and the directory READMEs describe what each path is *for*, which is not always what it
+currently contains.
