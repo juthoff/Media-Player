@@ -60,6 +60,15 @@
 //  15. unmatched files are replaced per root rather than accumulated — checks:
 //     the rows after each replacement, the minted identifiers, the LibraryID
 //     pointer, and ErrConflict for two records of the same path
+//  16. an empty season is pruned while a populated one survives — checks: the
+//     count DeleteEmptyForLibrary returns, the seasons ListBySeries reports
+//     afterwards, and that a season under another root is untouched
+//  17. an empty series is pruned only once its seasons have gone — checks: the
+//     count from Series().DeleteEmptyForLibrary before and after the seasons
+//     were pruned, and Series().List after each
+//  18. Touch moves a series' UpdatedAt and nothing else — checks: UpdatedAt
+//     before and after, Title, Year and AddedAt across it, and the error for an
+//     identifier the index does not hold
 //
 // Out of scope:
 //   - Concurrent writers. The writer pool is one connection by construction, so
@@ -75,6 +84,7 @@ package storage_test
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -138,6 +148,60 @@ func seedMovie(t *testing.T, db *storage.DB, libraryID, mediaFileID, title strin
 	})
 	if err != nil {
 		t.Fatalf("writing the movie %q: %v", title, err)
+	}
+	return stored
+}
+
+// seedSeries writes a series under a root, keyed on its folder, and returns it
+// as stored.
+func seedSeries(t *testing.T, db *storage.DB, libraryID, folderName string) library.Series {
+	t.Helper()
+
+	stored, err := db.Series().Upsert(t.Context(), library.Series{
+		LibraryID:  libraryID,
+		FolderName: folderName,
+		Title:      folderName,
+	})
+	if err != nil {
+		t.Fatalf("writing the series %q: %v", folderName, err)
+	}
+	return stored
+}
+
+// seedSeason writes a numbered season under a series and returns it as stored.
+// It carries no episodes, which is what the prune scenarios are about.
+func seedSeason(t *testing.T, db *storage.DB, seriesID string, number int) library.Season {
+	t.Helper()
+
+	stored, err := db.Seasons().Upsert(t.Context(), library.Season{
+		SeriesID:      seriesID,
+		Number:        number,
+		FolderName:    "Staffel " + strconv.Itoa(number),
+		NumberingMode: library.NumberingSeasonRelative,
+	})
+	if err != nil {
+		t.Fatalf("writing season %d: %v", number, err)
+	}
+	return stored
+}
+
+// seedEpisode indexes a file and writes an episode playing from it, which is
+// what makes a season non-empty.
+func seedEpisode(t *testing.T, db *storage.DB, libraryID, seriesID, seasonID string,
+	seasonNumber, episodeNumber int, title string) library.Episode {
+	t.Helper()
+
+	file := seedFile(t, db, libraryID, title+".mp4")
+	stored, err := db.Episodes().Upsert(t.Context(), library.Episode{
+		SeriesID:      seriesID,
+		SeasonID:      seasonID,
+		MediaFileID:   file.ID,
+		SeasonNumber:  seasonNumber,
+		EpisodeNumber: episodeNumber,
+		Title:         title,
+	})
+	if err != nil {
+		t.Fatalf("writing the episode %q: %v", title, err)
 	}
 	return stored
 }
@@ -1229,6 +1293,172 @@ func TestRepositories(t *testing.T) {
 		if listed, err = db.UnmatchedFiles().ListByLibrary(t.Context(), other.ID); err != nil || len(listed) != 1 {
 			t.Errorf("the report is %v, %v after a failed replacement; want the previous one intact",
 				listed, err)
+		}
+	})
+
+	t.Run("an empty season is pruned while a populated one survives", func(t *testing.T) {
+		// Attributes checked: the count DeleteEmptyForLibrary returns, the seasons
+		// ListBySeries reports afterwards, and the empty season under another root.
+		t.Parallel()
+
+		// The cascade from media_file reaches an episode but not the season it
+		// hung from, so a season folder emptied on the mount would otherwise leave
+		// a row a series listing still counts. Nothing observes a folder
+		// disappearing — the walk only observes the files that are still there —
+		// which is why this is a sweep rather than a delete beside each removal.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		other := seedRoot(t, db, "Kinderserien", "/media/kinder", library.TypeSeries)
+
+		dark := seedSeries(t, db, root.ID, "Dark")
+		emptied := seedSeason(t, db, dark.ID, 1)
+		populated := seedSeason(t, db, dark.ID, 2)
+		seedEpisode(t, db, root.ID, dark.ID, populated.ID, 2, 1, "Ein Anfang")
+
+		// A second root with an empty season of its own: the prune is scoped to
+		// the root a scan reconciled, because that is the only root whose walk
+		// completed.
+		sandmann := seedSeries(t, db, other.ID, "Unser Sandmännchen")
+		seedSeason(t, db, sandmann.ID, 1)
+
+		removed, err := db.Seasons().DeleteEmptyForLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("DeleteEmptyForLibrary() = %v, want nil", err)
+		}
+		if removed != 1 {
+			t.Errorf("DeleteEmptyForLibrary() removed %d seasons, want 1 — the count is what a "+
+				"scan logs, so a wrong one hides a prune that did too much", removed)
+		}
+
+		seasons, err := db.Seasons().ListBySeries(t.Context(), dark.ID)
+		if err != nil {
+			t.Fatalf("ListBySeries() = %v, want nil", err)
+		}
+		if len(seasons) != 1 || seasons[0].ID != populated.ID {
+			t.Errorf("the series holds %v, want only the season that still has an episode", seasons)
+		}
+		if _, err := db.Seasons().Get(t.Context(), emptied.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Get() for the pruned season = %v, want ErrNotFound", err)
+		}
+
+		elsewhere, err := db.Seasons().ListBySeries(t.Context(), sandmann.ID)
+		if err != nil {
+			t.Fatalf("ListBySeries() for the other root = %v, want nil", err)
+		}
+		if len(elsewhere) != 1 {
+			t.Errorf("the other root holds %d seasons, want its empty one untouched — pruning "+
+				"a root whose walk never ran would delete what nobody looked at", len(elsewhere))
+		}
+	})
+
+	t.Run("an empty series is pruned only once its seasons have gone", func(t *testing.T) {
+		// Attributes checked: the count Series().DeleteEmptyForLibrary returns
+		// before and after the seasons were pruned, and Series().List after each.
+		t.Parallel()
+
+		// The ordering is the whole point: a series is empty only once its last
+		// season has gone, so pruning in the other order leaves every series whose
+		// seasons were about to be removed.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		dark := seedSeries(t, db, root.ID, "Dark")
+		seedSeason(t, db, dark.ID, 1)
+		empty := seedSeries(t, db, root.ID, "Nur ein Ordner")
+
+		removed, err := db.Series().DeleteEmptyForLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("DeleteEmptyForLibrary() = %v, want nil", err)
+		}
+		if removed != 1 {
+			t.Errorf("DeleteEmptyForLibrary() removed %d series, want 1 — only the one with no "+
+				"seasons at all", removed)
+		}
+		listed, err := db.Series().List(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("List() = %v, want nil", err)
+		}
+		if len(listed) != 1 || listed[0].ID != dark.ID {
+			t.Errorf("the root holds %v, want the series whose season is still there", listed)
+		}
+		if _, err := db.Series().Get(t.Context(), empty.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Get() for the pruned series = %v, want ErrNotFound", err)
+		}
+
+		// Now the seasons go, which is what makes the remaining series empty.
+		if _, err := db.Seasons().DeleteEmptyForLibrary(t.Context(), root.ID); err != nil {
+			t.Fatalf("pruning the seasons: %v", err)
+		}
+		removed, err = db.Series().DeleteEmptyForLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("the second DeleteEmptyForLibrary() = %v, want nil", err)
+		}
+		if removed != 1 {
+			t.Errorf("DeleteEmptyForLibrary() removed %d series after its seasons were pruned, "+
+				"want 1 — a series left behind is a tile the household cannot open", removed)
+		}
+		if listed, err = db.Series().List(t.Context(), root.ID); err != nil || len(listed) != 0 {
+			t.Errorf("List() = %v, %v; want the root empty once nothing is left below it", listed, err)
+		}
+	})
+
+	t.Run("Touch moves a series' UpdatedAt and nothing else", func(t *testing.T) {
+		// Attributes checked: Series.UpdatedAt before and after, Title, Year and
+		// AddedAt across it, and the error for an identifier the index does not
+		// hold.
+		t.Parallel()
+
+		// Series.UpdatedAt is specified as an aggregate — the last time the series
+		// or any of its episodes changed — and nothing else in this repository can
+		// express that: Upsert rewrites title, year and image, so re-stamping
+		// through it would report an episode having moved as a change to the
+		// series' own content.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		before, err := db.Series().Upsert(t.Context(), library.Series{
+			LibraryID:  root.ID,
+			FolderName: "Dark",
+			Title:      "Dark",
+			Year:       ptr(2017),
+		})
+		if err != nil {
+			t.Fatalf("writing the series: %v", err)
+		}
+
+		// An explicit time rather than a slept-through one: the column stores
+		// whole seconds, so a value the test chose is the only way to tell a stamp
+		// that moved from one that was written twice inside a second.
+		at := time.Date(2030, 5, 4, 12, 0, 0, 0, time.UTC)
+		if err := db.Series().Touch(t.Context(), before.ID, at); err != nil {
+			t.Fatalf("Touch() = %v, want nil", err)
+		}
+
+		after, err := db.Series().Get(t.Context(), before.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v, want the stamped series", err)
+		}
+		if !after.UpdatedAt.Equal(storedTime(at)) {
+			t.Errorf("Series.UpdatedAt = %v, want %v — a client polling for changes learns that "+
+				"a series gained an episode from this field alone", after.UpdatedAt, storedTime(at))
+		}
+		if after.Title != before.Title {
+			t.Errorf("Series.Title = %q, want %q unchanged: stamping a series is not editing it",
+				after.Title, before.Title)
+		}
+		if after.Year == nil || *after.Year != 2017 {
+			t.Errorf("Series.Year = %v, want 2017 unchanged", after.Year)
+		}
+		if !after.AddedAt.Equal(storedTime(before.AddedAt)) {
+			t.Errorf("Series.AddedAt moved from %v to %v; it records when the scanner first "+
+				"indexed the series", before.AddedAt, after.AddedAt)
+		}
+
+		// The scanner only touches series it has just written, so a row that
+		// vanished underneath it has nothing left to stamp — and failing there
+		// would abort a scan over a series somebody deleted mid-run.
+		if err := db.Series().Touch(t.Context(), "sr_does_not_exist", at); err != nil {
+			t.Errorf("Touch() for an unknown series = %v, want nil", err)
 		}
 	})
 }

@@ -1,0 +1,853 @@
+// Tests for internal/scanner.New, for the state a Scanner reports before and
+// after a run, and for the helpers the other external test files in this
+// package share.
+//
+// A scan is the one operation in this server that touches everything at once,
+// so every scenario in this package runs against the real things rather than
+// against stand-ins: a migrated SQLite index in a t.TempDir(), a real directory
+// tree of real (tiny) MP4 files, and a real child process standing in for
+// ffprobe. The only substitution is that process — a #!/bin/sh script injected
+// through the public media.Options{Binary: ...} field, exactly as
+// internal/media's own tests inject it. It writes one line per invocation into
+// a log file, prints a canned ffprobe document, and can be told to refuse a
+// named file or to dawdle. That log is the instrument the central claim of this
+// package rests on: a rescan of a library nobody touched must not add a line to
+// it. Production code gains no test-only seam.
+//
+// The MP4 files are built byte by byte rather than muxed, because what
+// internal/media reads out of them is the top-level box layout and eight bytes
+// of moov followed by a short mdat is enough to answer that. Every one of them
+// is about a hundred bytes; nothing in this repository commits library content,
+// and there is no testdata directory.
+//
+// Package scanner_test: New, Start, Status, Shutdown, the three errors and the
+// four reason constants are the whole surface, and asserting from outside
+// proves the HTTP handlers of issue #9 can drive it the way they will. Nothing
+// unexported is reached for.
+//
+// The suite needs a POSIX shell for the fake ffprobe, so TestMain skips it
+// whole on Windows.
+//
+// Scenarios:
+//  1. a scanner that has not run reports the contract's idle state — checks:
+//     Status.State, and that Counts, StartedAt, FinishedAt, CurrentLibraryID
+//     and Report are all absent
+//  2. New refuses what it cannot work without — checks: the error message for a
+//     missing index, a missing logger and an empty extension list, and that no
+//     Scanner came back with any of them
+//  3. a deployment with no ffprobe fails every scan and changes nothing —
+//     checks: that New still succeeds, Status.State, Status.Error,
+//     Status.Report, the five counters, and that the rows an earlier scan wrote
+//     are all still there
+//
+// Out of scope:
+//   - The indexing itself, which scan_test.go and rescan_test.go drive.
+//   - Start's admission rules and what a shutdown leaves behind, which
+//     status_test.go drives.
+//   - The HTTP operations that will call Start and Status. They still answer
+//     501; issue #9 is where they stop.
+//   - Thumbnails (#8), dotfile and AppleDouble skipping (#50), the resource
+//     bounds of #51 and the numbering-mode overrides of #45. None of them is
+//     built.
+//   - Real ffprobe, covered by internal/media's integration_test.go, and the
+//     numbering rules themselves, covered by internal/naming.
+package scanner_test
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// TestMain skips the whole package on Windows. Every scenario stands ffprobe up
+// as a shell script, and several of them also rely on POSIX file modes.
+func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" {
+		fmt.Println("skipping internal/scanner: the scenarios need a POSIX shell")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// indexedExtensions is what config.Scan supplies a real Scanner: lowercase and
+// leading-dot. Every scenario uses the same list, so that a file with any other
+// extension is a deliberate choice rather than an accident of configuration.
+var indexedExtensions = []string{".mp4", ".m4v"}
+
+// scanDeadline bounds how long a scenario waits for a run to leave the running
+// state. Generous on purpose: the scans here are a handful of files against a
+// local disk, so anything approaching this is a scanner that has stopped rather
+// than one that is slow.
+const scanDeadline = 60 * time.Second
+
+// ptr returns a pointer to v. The domain types use pointers for everything a
+// probe or a filename may say nothing about, so building an expected value
+// otherwise needs a named variable per field.
+func ptr[T any](v T) *T { return &v }
+
+// discardLogger is a logger that records nothing. New requires one, and no
+// scenario here is about what it says.
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// openIndex opens a migrated, empty index inside the test's own temporary
+// directory and closes it when the test ends.
+//
+// Cleanup is registered with t.Cleanup rather than deferred by the caller,
+// because this helper returns long before the test does. SQLite is embedded, so
+// this is the real driver against a real file: the schema's cascades and unique
+// indexes are half of what a scan relies on, and a fake would prove that the
+// fake behaves.
+func openIndex(t *testing.T) *storage.DB {
+	t.Helper()
+
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Logger: discardLogger(),
+	})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+	return db
+}
+
+// seedRoots reconciles library roots into the index and returns them as stored,
+// in the order they were configured.
+func seedRoots(t *testing.T, db *storage.DB, configured ...library.Library) []library.Library {
+	t.Helper()
+
+	stored, err := db.Libraries().Sync(t.Context(), configured)
+	if err != nil {
+		t.Fatalf("seeding %d library roots: %v", len(configured), err)
+	}
+	if len(stored) != len(configured) {
+		t.Fatalf("Sync returned %d roots, want %d", len(stored), len(configured))
+	}
+	return stored
+}
+
+// writeFile writes data to path, failing the test rather than the scenario.
+func writeFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+}
+
+// writeUnder writes data at a slash-separated path below root, creating the
+// directories above it, and returns the absolute path it wrote.
+func writeUnder(t *testing.T, root, relPath string, data []byte) string {
+	t.Helper()
+
+	path := filepath.Join(root, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("creating the directories above %s: %v", relPath, err)
+	}
+	writeFile(t, path, data)
+	return path
+}
+
+// box builds a top-level MP4 box: a big-endian uint32 length covering the
+// header as well, then the four-character type, then the payload.
+func box(typ string, payload []byte) []byte {
+	out := make([]byte, 8, 8+len(payload))
+	binary.BigEndian.PutUint32(out[:4], uint32(8+len(payload)))
+	copy(out[4:8], typ)
+	return append(out, payload...)
+}
+
+// defaultFiller is how many bytes of mdat a fixture file carries when the
+// scenario does not care about its size.
+const defaultFiller = 64
+
+// minimalMP4 returns the bytes of a small, well-formed, faststart MP4: brand,
+// then moov, then a filler mdat.
+//
+// The layout is load-bearing rather than decorative. internal/media reads the
+// top-level boxes itself to decide Info.Faststart, so a file of arbitrary bytes
+// would store that field as nil and a scenario could not tell "the layout says
+// playback can begin immediately" from "the layout could not be read". filler
+// sizes the mdat, which is what a scenario varies when it needs the file's size
+// to change without its name changing.
+func minimalMP4(filler int) []byte {
+	var out []byte
+	out = append(out, box("ftyp", []byte("isomiso2avc1mp41"))...)
+	out = append(out, box("moov", make([]byte, 8))...)
+	out = append(out, box("mdat", make([]byte, filler))...)
+	return out
+}
+
+// writeMedia writes a minimal MP4 at a slash-separated path below root and
+// returns its absolute path.
+func writeMedia(t *testing.T, root, relPath string, filler int) string {
+	t.Helper()
+
+	return writeUnder(t, root, relPath, minimalMP4(filler))
+}
+
+// writeTree writes a minimal MP4 at each of the given paths below a fresh
+// temporary directory, and returns that directory. It is how a scenario states
+// a library's layout as the list of files it is.
+func writeTree(t *testing.T, relPaths ...string) string {
+	t.Helper()
+
+	root := t.TempDir()
+	for _, relPath := range relPaths {
+		writeMedia(t, root, relPath, defaultFiller)
+	}
+	return root
+}
+
+// removeUnder deletes a file at a slash-separated path below root, which is
+// what a household emptying a folder looks like to the next scan.
+func removeUnder(t *testing.T, root, relPath string) {
+	t.Helper()
+
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(relPath))); err != nil {
+		t.Fatalf("removing %s: %v", relPath, err)
+	}
+}
+
+// renameUnder moves a file from one slash-separated path below root to another,
+// creating the directories above the destination.
+func renameUnder(t *testing.T, root, from, to string) {
+	t.Helper()
+
+	destination := filepath.Join(root, filepath.FromSlash(to))
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		t.Fatalf("creating the directories above %s: %v", to, err)
+	}
+	if err := os.Rename(filepath.Join(root, filepath.FromSlash(from)), destination); err != nil {
+		t.Fatalf("renaming %s to %s: %v", from, to, err)
+	}
+}
+
+// The canned ffprobe fragments the fake prints, in the shape a real ffprobe
+// does — including the two things that catch a naive decoder out: every numeric
+// format field arrives as a JSON string, while a stream's width and height
+// arrive as JSON numbers.
+const (
+	// h264Stream is an ordinary H.264 video track.
+	h264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"duration":"1500.000000",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// aacStream is an ordinary AAC audio track.
+	aacStream = `{"index":1,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
+		`"duration":"1500.000000","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// defaultDuration is the runtime the fake reports unless a scenario changes
+	// the document. It is what every indexed title's DurationSeconds is compared
+	// against.
+	defaultDuration = 1500.0
+)
+
+// mp4Format is the container block of an MP4 lasting the given number of
+// seconds. The demuxer names the whole family it serves, which is why the
+// file's own extension is what Container ends up reporting.
+func mp4Format(duration float64) string {
+	return fmt.Sprintf(`{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"%f",`+
+		`"size":"112","bit_rate":"222536"}`, duration)
+}
+
+// probeJSON renders an ffprobe document from a format block and the stream
+// blocks that follow it.
+func probeJSON(format string, streams ...string) string {
+	return `{"programs":[],"streams":[` + strings.Join(streams, ",") + `],"format":` + format + `}`
+}
+
+// playableMP4JSON is the document a plain, playable H.264/AAC MP4 produces. It
+// is what the fake prints for every file no scenario has said anything else
+// about.
+func playableMP4JSON(duration float64) string {
+	return probeJSON(mp4Format(duration), h264Stream, aacStream)
+}
+
+// fakeFFprobe is a shell script standing in for ffprobe, together with the
+// control files that decide what it does and the log it records every
+// invocation in.
+//
+// It is a child process rather than an injected interface because that is what
+// the scanner really drives: the failure modes worth covering — a non-zero exit
+// carrying ffprobe's own -show_error object, a probe that outlives a shutdown —
+// are the failure modes a process has.
+type fakeFFprobe struct {
+	// dir holds the script, the control files and the log.
+	dir string
+	// binary is the script itself, for media.Options{Binary: ...}.
+	binary string
+	// argvLog is the file the script appends one line to per invocation, naming
+	// the file it was asked about.
+	argvLog string
+}
+
+// newFFprobe stands ffprobe up as a shell script that logs what it is asked
+// about and prints a canned document.
+//
+// Everything it needs lives in the test's own temporary directory, so two fakes
+// in one test cannot see each other's files. The canned document is kept in its
+// own file rather than inside the script, so that no amount of quoting can
+// corrupt it.
+func newFFprobe(t *testing.T) *fakeFFprobe {
+	t.Helper()
+
+	dir := t.TempDir()
+	fake := &fakeFFprobe{
+		dir:     dir,
+		binary:  filepath.Join(dir, "ffprobe"),
+		argvLog: filepath.Join(dir, "argv.log"),
+	}
+
+	if err := os.Mkdir(filepath.Join(dir, "refused"), 0o755); err != nil {
+		t.Fatalf("staging the fake ffprobe: %v", err)
+	}
+	fake.printsDocument(t, playableMP4JSON(defaultDuration))
+
+	// ffprobe is invoked as "-v error ... -- <path>", so the last argument is
+	// the file. The diagnostic on stderr deliberately names it: ffprobe glues
+	// the absolute path into every one of its messages, and a scenario asserting
+	// that the stored reason carries no path is only worth writing if the fake
+	// behaves the same way.
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\n")
+	script.WriteString("for arg in \"$@\"; do target=\"$arg\"; done\n")
+	fmt.Fprintf(&script, "printf '%%s\\n' \"$target\" >> '%s'\n", fake.argvLog)
+	fmt.Fprintf(&script, "if [ -f '%s' ]; then sleep \"$(cat '%s')\"; fi\n",
+		filepath.Join(dir, "delay"), filepath.Join(dir, "delay"))
+	script.WriteString("name=$(basename \"$target\")\n")
+	fmt.Fprintf(&script, "if [ -f '%s'/\"$name\" ]; then\n", filepath.Join(dir, "refused"))
+	fmt.Fprintf(&script, "\tcat '%s'/\"$name\"\n", filepath.Join(dir, "refused"))
+	script.WriteString("\tprintf '%s: Invalid data found when processing input\\n' \"$target\" >&2\n")
+	script.WriteString("\texit 1\n")
+	script.WriteString("fi\n")
+	fmt.Fprintf(&script, "cat '%s'\n", filepath.Join(dir, "document.json"))
+	script.WriteString("exit 0\n")
+
+	if err := os.WriteFile(fake.binary, []byte(script.String()), 0o755); err != nil {
+		t.Fatalf("staging the fake ffprobe: %v", err)
+	}
+	return fake
+}
+
+// prober returns a media.Prober that runs the fake with the package's own
+// per-probe timeout.
+func (f *fakeFFprobe) prober(t *testing.T) *media.Prober {
+	t.Helper()
+
+	return f.proberWithTimeout(t, 0)
+}
+
+// proberWithTimeout returns a media.Prober that runs the fake and gives up on
+// one file after the given timeout. Zero selects internal/media's own default,
+// which is what every scenario but the timeout one wants.
+func (f *fakeFFprobe) proberWithTimeout(t *testing.T, timeout time.Duration) *media.Prober {
+	t.Helper()
+
+	prober, err := media.New(media.Options{
+		Binary:  f.binary,
+		Timeout: timeout,
+		Logger:  discardLogger(),
+	})
+	if err != nil {
+		t.Fatalf("media.New() with the fake ffprobe = %v, want nil", err)
+	}
+	return prober
+}
+
+// printsDocument sets what the fake prints for every file it has not been told
+// to refuse. A scenario calls it between two scans when it needs the second
+// probe of a file to report something different from the first.
+func (f *fakeFFprobe) printsDocument(t *testing.T, document string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.dir, "document.json"), []byte(document))
+}
+
+// refuses makes the fake reject one file by base name, printing the
+// -show_error object a real ffprobe prints for a file it cannot demux and
+// exiting non-zero.
+//
+// Keyed on the base name because that is what a shell script can match on
+// cheaply; a scenario using it therefore gives the file a name no sibling
+// shares.
+func (f *fakeFFprobe) refuses(t *testing.T, baseName, message string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.dir, "refused", baseName),
+		[]byte(`{"error":{"code":-1094995529,"string":"`+message+`"}}`))
+}
+
+// dawdles makes every probe sleep for the given whole number of seconds, which
+// is how a scenario keeps a run going long enough to observe it.
+func (f *fakeFFprobe) dawdles(t *testing.T, seconds int) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.dir, "delay"), []byte(fmt.Sprintf("%d", seconds)))
+}
+
+// probes returns the absolute paths the fake was asked about, in the order it
+// recorded them, and nil when it never ran.
+//
+// This is the instrument behind the claim that a rescan of an untouched library
+// is nearly free: the file does not exist until the first probe, and its length
+// is the number of times ffprobe has been forked since the scanner was built.
+func (f *fakeFFprobe) probes(t *testing.T) []string {
+	t.Helper()
+
+	raw, err := os.ReadFile(f.argvLog)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the fake ffprobe's log: %v", err)
+	}
+	trimmed := strings.TrimSuffix(string(raw), "\n")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+// probesAfter returns the paths the fake was asked about since a scenario took
+// the earlier log, which is how a rescan's probes are told apart from the first
+// scan's.
+func probesAfter(t *testing.T, fake *fakeFFprobe, earlier []string) []string {
+	t.Helper()
+
+	all := fake.probes(t)
+	if len(all) < len(earlier) {
+		t.Fatalf("the fake ffprobe's log went from %d lines to %d; it only ever grows",
+			len(earlier), len(all))
+	}
+	return all[len(earlier):]
+}
+
+// probedNames returns the base names the fake was asked about, sorted, so that
+// a scenario can say which files were probed without depending on the order two
+// concurrent workers happened to finish in.
+func (f *fakeFFprobe) probedNames(t *testing.T) []string {
+	t.Helper()
+
+	var names []string
+	for _, path := range f.probes(t) {
+		names = append(names, filepath.Base(path))
+	}
+	slices.Sort(names)
+	return names
+}
+
+// newScanner builds a Scanner over an index and a fake ffprobe, and shuts it
+// down when the test ends.
+//
+// The shutdown is registered here rather than deferred by the caller for the
+// usual reason, and it matters more than usual: a run still writing into an
+// index handle that has gone away is the one failure this package can cause
+// outside itself. openIndex registered its Close first, and cleanups run in
+// reverse, so this one runs before it — the same ordering cmd/mediaserver
+// declares.
+func newScanner(t *testing.T, db *storage.DB, fake *fakeFFprobe) *scanner.Scanner {
+	t.Helper()
+
+	return scannerFor(t, db, fake.prober(t))
+}
+
+// scannerFor builds a Scanner over an index and a prober the scenario
+// configured itself, and shuts it down when the test ends.
+func scannerFor(t *testing.T, db *storage.DB, prober *media.Prober) *scanner.Scanner {
+	t.Helper()
+
+	s, err := scanner.New(scanner.Options{
+		DB:         db,
+		Prober:     prober,
+		Extensions: indexedExtensions,
+		Logger:     discardLogger(),
+	})
+	if err != nil {
+		t.Fatalf("scanner.New() = %v, want a Scanner", err)
+	}
+	t.Cleanup(func() {
+		// Not t.Context(): that one is cancelled just before the cleanups run,
+		// and Shutdown would then return without waiting for the run it just
+		// cancelled — which is the case this call exists to prevent.
+		ctx, cancel := context.WithTimeout(context.Background(), scanDeadline)
+		defer cancel()
+
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("shutting the scanner down: %v", err)
+		}
+	})
+	return s
+}
+
+// runScan starts a scan and waits for it to finish.
+//
+// Start is asynchronous by design — it admits the run, launches it and returns
+// the 202 the contract specifies — so every scenario that wants to assert on
+// what a scan did has to wait for one. Polling Status is how a client waits
+// too, which makes this the same loop the web app will run.
+func runScan(t *testing.T, s *scanner.Scanner, req scanner.Request) scanner.Status {
+	t.Helper()
+
+	if _, err := s.Start(t.Context(), req); err != nil {
+		t.Fatalf("Start() = %v, want the scan admitted", err)
+	}
+	return awaitScan(t, s)
+}
+
+// awaitScan polls Status until the run in flight leaves the running state, and
+// fails with what it last saw if it never does.
+func awaitScan(t *testing.T, s *scanner.Scanner) scanner.Status {
+	t.Helper()
+
+	deadline := time.Now().Add(scanDeadline)
+	for {
+		status := s.Status()
+		if status.State != scanner.StateRunning {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the scan was still running after %s, last state %q with counters %+v — "+
+				"a scan that never finishes leaves the household's library frozen at whatever "+
+				"the last completed run indexed", scanDeadline, status.State, status.Counts)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// counts are the five totals a run reports, in a shape a scenario can write out
+// in one line.
+type counts struct {
+	// seen is FilesSeen: every file with an indexed extension the walk found.
+	seen int
+	// added is FilesAdded.
+	added int
+	// updated is FilesUpdated.
+	updated int
+	// removed is FilesRemoved.
+	removed int
+	// unmatched is Unmatched.
+	unmatched int
+}
+
+// checkCounts compares a run's counters against an expectation field by field,
+// reporting each disagreement separately so that one wrong total does not hide
+// the rest.
+func checkCounts(t *testing.T, got *scanner.Counts, want counts) {
+	t.Helper()
+
+	if got == nil {
+		t.Fatalf("Status.Counts = nil, want %+v — absent means no run has happened, which is "+
+			"not the same as a run that counted nothing", want)
+	}
+	if got.FilesSeen != want.seen {
+		t.Errorf("Counts.FilesSeen = %d, want %d — this is what tells the household the scan "+
+			"looked at the whole library rather than half of it", got.FilesSeen, want.seen)
+	}
+	if got.FilesAdded != want.added {
+		t.Errorf("Counts.FilesAdded = %d, want %d — a wrong count here is a scan report that "+
+			"disagrees with what the library page shows", got.FilesAdded, want.added)
+	}
+	if got.FilesUpdated != want.updated {
+		t.Errorf("Counts.FilesUpdated = %d, want %d — an update counted for a file nobody "+
+			"touched means the scan re-probed the whole mount for nothing", got.FilesUpdated, want.updated)
+	}
+	if got.FilesRemoved != want.removed {
+		t.Errorf("Counts.FilesRemoved = %d, want %d — a removal counted in error is a title "+
+			"that has just disappeared from the household's library", got.FilesRemoved, want.removed)
+	}
+	if got.Unmatched != want.unmatched {
+		t.Errorf("Counts.Unmatched = %d, want %d — this is the number a household checks to "+
+			"find out what the scan could not place", got.Unmatched, want.unmatched)
+	}
+}
+
+// unmatchedFor reads back one root's report entries, which is where a scan
+// records everything it could not index.
+func unmatchedFor(t *testing.T, db *storage.DB, libraryID string) []library.UnmatchedFile {
+	t.Helper()
+
+	listed, err := db.UnmatchedFiles().ListByLibrary(t.Context(), libraryID)
+	if err != nil {
+		t.Fatalf("listing the unmatched files of %q: %v", libraryID, err)
+	}
+	return listed
+}
+
+// mediaFileAt reads back the row for one path under a root, failing the test
+// when the index does not hold it.
+func mediaFileAt(t *testing.T, db *storage.DB, libraryID, relPath string) library.MediaFile {
+	t.Helper()
+
+	file, err := db.MediaFiles().GetByLocation(t.Context(), libraryID, relPath)
+	if err != nil {
+		t.Fatalf("reading the indexed file %q: %v", relPath, err)
+	}
+	return file
+}
+
+// moviesUnder reads back a movie root's films, ordered by title.
+func moviesUnder(t *testing.T, db *storage.DB, libraryID string) []library.Movie {
+	t.Helper()
+
+	movies, err := db.Movies().List(t.Context(), libraryID)
+	if err != nil {
+		t.Fatalf("listing the films under %q: %v", libraryID, err)
+	}
+	return movies
+}
+
+// seriesUnder reads back a series root's series, ordered by title.
+func seriesUnder(t *testing.T, db *storage.DB, libraryID string) []library.Series {
+	t.Helper()
+
+	all, err := db.Series().List(t.Context(), libraryID)
+	if err != nil {
+		t.Fatalf("listing the series under %q: %v", libraryID, err)
+	}
+	return all
+}
+
+// seasonsOf reads back one series' seasons, ordered by number.
+func seasonsOf(t *testing.T, db *storage.DB, seriesID string) []library.Season {
+	t.Helper()
+
+	seasons, err := db.Seasons().ListBySeries(t.Context(), seriesID)
+	if err != nil {
+		t.Fatalf("listing the seasons of %q: %v", seriesID, err)
+	}
+	return seasons
+}
+
+// episodesOf reads back one series' episodes, ordered by season and then by
+// resolved episode number.
+func episodesOf(t *testing.T, db *storage.DB, seriesID string) []library.Episode {
+	t.Helper()
+
+	episodes, err := db.Episodes().ListBySeries(t.Context(), seriesID)
+	if err != nil {
+		t.Fatalf("listing the episodes of %q: %v", seriesID, err)
+	}
+	return episodes
+}
+
+// seriesNamed returns the one series under a root whose folder name matches,
+// failing the test when the index does not hold it.
+func seriesNamed(t *testing.T, db *storage.DB, libraryID, folderName string) library.Series {
+	t.Helper()
+
+	for _, series := range seriesUnder(t, db, libraryID) {
+		if series.FolderName == folderName {
+			return series
+		}
+	}
+	t.Fatalf("the index holds no series in the folder %q", folderName)
+	return library.Series{}
+}
+
+// show renders an optional value for a failure message.
+func show[T any](p *T) string {
+	if p == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("%v", *p)
+}
+
+// equal reports whether two optional values agree, counting nil as a value: the
+// difference between "the probe found nothing" and "the probe found zero" is
+// what these fields exist to carry.
+func equal[T comparable](got, want *T) bool {
+	switch {
+	case got == nil && want == nil:
+		return true
+	case got == nil || want == nil:
+		return false
+	}
+	return *got == *want
+}
+
+// TestNew checks how a Scanner is built and what it reports before and without
+// a usable ffprobe. See the file header for the scenario list.
+func TestNew(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a scanner that has not run reports the contract's idle state", func(t *testing.T) {
+		// Attributes checked: Status.State, Status.Counts, Status.StartedAt,
+		// Status.FinishedAt, Status.CurrentLibraryID, Status.Report and
+		// Status.Error.
+		t.Parallel()
+
+		// Scan state is deliberately not persisted, so this is also the state a
+		// restarted server reports — which is exactly what the contract defines
+		// idle to mean. The absent counters are the load-bearing half: absent
+		// means "no run to count", which a client renders differently from a run
+		// whose totals were all zero.
+		status := newScanner(t, openIndex(t), newFFprobe(t)).Status()
+
+		if status.State != scanner.StateIdle {
+			t.Errorf("Status.State = %q, want %q — a fresh server claiming to have scanned "+
+				"would show the household a report it never produced", status.State, scanner.StateIdle)
+		}
+		if status.Counts != nil {
+			t.Errorf("Status.Counts = %+v, want nil — the contract omits all five counters "+
+				"until a run has produced them", status.Counts)
+		}
+		if status.StartedAt != nil || status.FinishedAt != nil {
+			t.Errorf("Status has StartedAt %v and FinishedAt %v, want both absent",
+				status.StartedAt, status.FinishedAt)
+		}
+		if status.CurrentLibraryID != nil {
+			t.Errorf("Status.CurrentLibraryID = %v, want nil while nothing is being walked",
+				status.CurrentLibraryID)
+		}
+		if status.Report != nil {
+			t.Errorf("Status.Report = %+v, want nil before any run", status.Report)
+		}
+		if status.Error != "" {
+			t.Errorf("Status.Error = %q, want empty", status.Error)
+		}
+	})
+
+	t.Run("New refuses what it cannot work without", func(t *testing.T) {
+		t.Parallel()
+
+		db := openIndex(t)
+
+		tests := []struct {
+			name string
+			opts scanner.Options
+			want string
+		}{
+			{
+				name: "no index, which would panic on the first query rather than at startup",
+				opts: scanner.Options{Logger: discardLogger(), Extensions: indexedExtensions},
+				want: "index",
+			},
+			{
+				name: "no logger, which would silence everything a scan could not do",
+				opts: scanner.Options{DB: db, Extensions: indexedExtensions},
+				want: "logger",
+			},
+			{
+				name: "no extensions, which would report a whole library as unmatched",
+				opts: scanner.Options{DB: db, Logger: discardLogger()},
+				want: "extension",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the returned error and its message, and that
+				// no Scanner came back with it.
+				t.Parallel()
+
+				s, err := scanner.New(tc.opts)
+				if err == nil {
+					t.Fatal("New() = nil, want an error — a Scanner missing one of its three " +
+						"requirements fails at the first scan instead, by which time the " +
+						"household has already pressed the button")
+				}
+				if s != nil {
+					t.Error("New() returned a Scanner alongside the error")
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("New() = %v, want the message to mention %q so that an operator "+
+						"can see which option was missing", err, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("a deployment with no ffprobe fails every scan and changes nothing", func(t *testing.T) {
+		// Attributes checked: the error from New, Status.State, Status.Error,
+		// Status.Report, the five counters, and the media_file and movie rows an
+		// earlier scan wrote.
+		t.Parallel()
+
+		// The add-on supervisor restarts a container that exits, so cmd/mediaserver
+		// warns about a missing ffmpeg rather than refusing to start — which would
+		// turn a broken image into a restart loop and take an already-indexed
+		// library away from a household that can still watch it. This is the other
+		// half of that decision: the server runs, the library stays serveable, and
+		// the scan says why it cannot run.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		root := writeTree(t, "Der Schuh des Manitu (2001).mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		if completed := runScan(t, newScanner(t, db, fake), scanner.Request{}); completed.State != scanner.StateCompleted {
+			t.Fatalf("the first scan ended %q (%s), want it to index the library the second "+
+				"one must leave alone", completed.State, completed.Error)
+		}
+		indexed := mediaFileAt(t, db, roots[0].ID, "Der Schuh des Manitu (2001).mp4")
+
+		withoutProbe, err := scanner.New(scanner.Options{
+			DB: db, Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+		if err != nil {
+			t.Fatalf("New() with no Prober = %v, want a Scanner: a deployment without ffprobe "+
+				"still has to serve what it already indexed", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), scanDeadline)
+			defer cancel()
+
+			if err := withoutProbe.Shutdown(ctx); err != nil {
+				t.Errorf("shutting the scanner down: %v", err)
+			}
+		})
+
+		status := runScan(t, withoutProbe, scanner.Request{})
+		if status.State != scanner.StateFailed {
+			t.Errorf("Status.State = %q, want %q", status.State, scanner.StateFailed)
+		}
+		if got, want := status.Error, "ffprobe is not installed on the server"; got != want {
+			t.Errorf("Status.Error = %q, want %q — an operator reading this has to be able to "+
+				"tell a missing package from a library full of broken files", got, want)
+		}
+		if strings.Contains(status.Error, "scanner:") {
+			t.Errorf("Status.Error = %q, want a sentence rather than a package-prefixed "+
+				"diagnostic: the contract serves this string to clients", status.Error)
+		}
+		if status.Report != nil {
+			t.Errorf("Status.Report = %+v, want nil for a run that walked nothing", status.Report)
+		}
+		checkCounts(t, status.Counts, counts{})
+
+		// Refused before anything is walked, so the previous scan's work is
+		// untouched: filling the report with one entry per file, all saying the
+		// same thing about the machine, would be the alternative.
+		if after := mediaFileAt(t, db, roots[0].ID, "Der Schuh des Manitu (2001).mp4"); after.ID != indexed.ID {
+			t.Errorf("the indexed file is now %q, was %q — a scan that cannot run must not "+
+				"disturb the index it cannot rebuild", after.ID, indexed.ID)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 {
+			t.Errorf("the library holds %d films after a scan with no ffprobe, want the one "+
+				"the earlier scan indexed", len(films))
+		}
+		if probes := fake.probes(t); len(probes) != 1 {
+			t.Errorf("ffprobe was run %d times, want the one probe of the first scan — the "+
+				"second scanner has no ffprobe to run at all", len(probes))
+		}
+	})
+}

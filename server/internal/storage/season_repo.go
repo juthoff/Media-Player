@@ -112,6 +112,39 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 	return seasons, nil
 }
 
+// DeleteEmptyForLibrary removes every season under a root that holds no
+// episodes, and reports how many rows went.
+//
+// Cascading from media_file is the only removal this index has, and it reaches
+// an episode but not the season it hung from: a season folder emptied on the
+// mount would otherwise leave a row behind that a series listing still counts.
+// A season is emptied rather than deleted directly because nothing observes a
+// folder disappearing — the walk only observes the files that are still there.
+//
+// Scoped to a root because that is the unit a scan reconciles, and safe only
+// after a walk that completed: a walk cut short has seen none of the episodes
+// it had not reached yet, and every season below that point would look empty.
+func (r *SeasonRepo) DeleteEmptyForLibrary(ctx context.Context, libraryID string) (int, error) {
+	var removed int64
+
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			DELETE FROM season
+			 WHERE series_id IN (SELECT id FROM series WHERE library_id = ?)
+			   AND NOT EXISTS (SELECT 1 FROM episode WHERE episode.season_id = season.id)`,
+			libraryID)
+		if err != nil {
+			return err
+		}
+		removed, err = result.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("removing empty seasons: %w", err)
+	}
+	return int(removed), nil
+}
+
 // scanSeason reads one season row in seasonColumns order.
 func scanSeason(row rowScanner) (library.Season, error) {
 	var (

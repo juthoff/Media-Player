@@ -11,14 +11,16 @@ reasoning behind each decision is recorded in full under
 
 ## Where things live
 
-Several of these are still placeholders. The table describes what each path is
+Some of these are still placeholders. The table describes what each path is
 *for*, not what it currently contains: the scaffold created the directories so
 that later milestones have somewhere to write. Real today are the build tooling,
-the contract, this documentation, and the server foundation — `config/`,
-`library/`, `storage/`, the initial migration, and enough of `api/` to answer
-`GET /healthz`. `media/` carries its `ffprobe` half, but not its `ffmpeg` one,
-and `naming/` parses paths but has nothing walking them yet. The rest of
-`server/internal/` and all of `web/src/` are empty.
+the contract, this documentation, and the indexing half of the server —
+`config/`, `library/`, `storage/`, the initial migration, `naming/`, `scanner/`,
+and enough of `api/` to answer `GET /healthz`. `media/` carries its `ffprobe`
+half, but not its `ffmpeg` one. Nothing triggers a scan yet: `startScan` is one
+of the twelve operations still answering `501`, so the scanner is built at
+startup and shut down at exit without being asked to run. `streaming/`,
+`webui/` and all of `web/src/` are empty.
 
 | Path | Responsibility |
 |---|---|

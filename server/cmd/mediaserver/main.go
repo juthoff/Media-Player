@@ -23,6 +23,8 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
@@ -129,6 +131,34 @@ func run(
 		return err
 	}
 
+	prober, err := newProber(ctx, logger)
+	if err != nil {
+		return err
+	}
+
+	scan, err := scanner.New(scanner.Options{
+		DB:         db,
+		Prober:     prober,
+		Extensions: cfg.Scan.Extensions,
+		Logger:     logger,
+	})
+	if err != nil {
+		return err
+	}
+	// Declared after the index's own deferred Close, so that it runs before it:
+	// deferred calls run in reverse, and a scan still writing into a handle that
+	// has gone away is the one thing the scanner can break outside itself.
+	defer func() {
+		// Derived without cancellation because ctx is already done on the
+		// shutdown path, which is the path this matters on.
+		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+		defer cancel()
+
+		if err := scan.Shutdown(drainCtx); err != nil {
+			logger.Error("stopping the scanner failed", "error", err)
+		}
+	}()
+
 	server, err := api.New(api.Options{
 		Logger:    logger,
 		Version:   version,
@@ -216,6 +246,38 @@ func newLogger(cfg config.Log, w io.Writer) *slog.Logger {
 		handler = slog.NewTextHandler(w, opts)
 	}
 	return slog.New(handler)
+}
+
+// newProber resolves ffprobe once, and treats its absence as a warning rather
+// than a failure.
+//
+// The same judgement warnAboutConfiguration makes about an unreachable library
+// root, for the same reason: the add-on supervisor restarts a container that
+// exits, so refusing to start over a missing ffmpeg package would turn a broken
+// image into a restart loop. Nothing in the serving path needs ffprobe either —
+// browsing and range-serving read the index and the mount — so refusing to boot
+// would take an already-indexed library away from a household that can still
+// watch it. A scan reports the absence through the contract's failed state
+// instead, and internal/scanner accepts a nil Prober precisely so it can.
+//
+// Any other error from media.New is a programming fault rather than a
+// deployment one, and is returned.
+func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) {
+	prober, err := media.New(media.Options{Logger: logger})
+	switch {
+	case errors.Is(err, media.ErrProbeUnavailable):
+		// The error itself is not logged: it names the binary and repeats
+		// exec.LookPath's cause, neither of which tells an operator anything
+		// this sentence does not.
+		logger.WarnContext(ctx,
+			"ffprobe was not found; library scans will fail until ffmpeg is installed")
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+
+	logger.InfoContext(ctx, "media inspection is ready", "ffprobe", prober.Binary())
+	return prober, nil
 }
 
 // versionString renders the build's version for --version.

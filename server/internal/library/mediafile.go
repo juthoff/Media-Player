@@ -5,11 +5,15 @@ import "time"
 // MediaFile is one file on the mount, as the index knows it: where it lives,
 // what the last walk saw of it, and what ffprobe found inside it.
 //
-// The walk and the probe are separate passes. A walk inserts the row with only
-// the location and the stat fields populated; the probe fills in the rest and
-// stamps ProbedAt. Every probe-derived field is therefore a pointer: nil means
-// "not probed, or probed and the file reports nothing", and ProbedAt is what
-// distinguishes those two.
+// The location and stat fields come from the walk; everything below them comes
+// from the probe, which also stamps ProbedAt. Every probe-derived field is a
+// pointer: nil means "not probed, or probed and the file reports nothing", and
+// ProbedAt is what distinguishes those two.
+//
+// The schema keeps the two separable — a row with a location and no probe is
+// legal — though the scanner does not currently write one: it probes a new or
+// changed file before writing its row at all, so a file it could not inspect has
+// no row rather than a half-filled one.
 type MediaFile struct {
 	// ID is the opaque identifier movie and episode rows reference. It is
 	// minted once per (LibraryID, RelativePath) and survives a re-probe.

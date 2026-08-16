@@ -1,0 +1,155 @@
+// Package scanner reconciles the files on the mount against the index.
+//
+// It is the one place the other three parts of the indexing problem meet:
+// internal/naming turns a path into a title and an episode number, internal/media
+// turns a file into what ffprobe read from it, and internal/storage holds the
+// result. This package walks the configured roots, decides what has changed, and
+// writes the difference.
+//
+// The index is derived state. Everything it holds can be rebuilt by deleting the
+// database and scanning again — with the single exception of playback progress,
+// which nothing on disk records. That is why the schema goes out of its way to
+// let a title be deleted and re-created without taking its progress row with it,
+// and why this package can be as willing to delete as it is.
+//
+// # One scan at a time, in the background
+//
+// Start admits a scan, launches it and returns. A second Start while one is
+// running is refused with ErrScanInProgress rather than queued: a second scan of
+// the same tree is the same work, and the household's trigger for one is a
+// button.
+//
+// A run belongs to the process rather than to whatever asked for it, so the
+// Scanner holds its own context and Shutdown is what cancels it. Deriving a run
+// from an HTTP request's context would cancel the scan the instant the response
+// was written.
+//
+// Status reports on the run in flight and on the most recent one after it, and
+// every value it hands out is a copy. There is deliberately no scan-state table:
+// the contract defines the idle state as "no scan is running and none has run
+// since the server started", so a restart is meant to return there.
+//
+// # What the walk decides
+//
+// Each root is walked with filepath.WalkDir, which reads a directory once and
+// answers "is this a directory" without a stat. A file is statted only when its
+// extension is one the configuration lists, so a root full of subtitles, artwork
+// and sidecar files costs one directory read per directory and nothing more.
+//
+// Symbolic links are never followed. A link out of the root would produce a
+// stored path that is not below it, and a link back into the root a cycle the
+// walk has no defence against; both are reported as what they are instead.
+//
+// A directory that cannot be read aborts the whole root, and the root is left
+// exactly as the index already had it. Treating an unreadable directory as an
+// empty one would make a mount that hiccuped indistinguishable from a library
+// somebody emptied, and the removal pass would then delete every title below it.
+//
+// A root that walks cleanly but finds nothing where the index holds files is
+// refused for the same reason and is the likelier shape of it here: a Home
+// Assistant network-storage mount that has not come back is a directory that
+// exists, is readable, and is empty. A full scan is how an operator says a root
+// really was emptied.
+//
+// A file is re-examined immediately before it is probed, rather than trusted
+// from the walk. The share is writable by the household and a scan takes
+// minutes; between the two, a file can become a symbolic link to something
+// outside the root, which would then be indexed under an in-root path.
+//
+// # Change detection is size and modification time
+//
+// A file is handed to ffprobe when it is new, when its recorded size or
+// modification time disagrees with the mount, when a previous run indexed it
+// without ever probing it, or when the request asked for a full scan. Otherwise
+// nothing about it is written at all — not the row, not its timestamp, not its
+// identifier.
+//
+// The two are compared as a pair because neither is trustworthy alone across
+// SMB: a NAS-side copy can preserve the modification time, and its granularity
+// is coarse enough to hide two edits within a second. A restore that preserves
+// both will read as unchanged, and a full scan is the way out of that.
+//
+// "Nearly free" means no probes, and no writes to any file or title row — not a
+// row rewritten, not a timestamp moved, not an identifier re-minted. It does not
+// mean no I/O and it does not mean no writes at all: a no-op rescan still reads
+// every directory and stats every media file over the network, and it still
+// rewrites the root's whole unmatched set, because that set is replaced rather
+// than reconciled.
+//
+// # The order the passes run in
+//
+// Per root: walk, load what the index holds, probe what changed, write those
+// rows, remove the files that have gone, write the titles, prune what nothing
+// points at, and record the unmatched set last. None of those commutes.
+//
+// Removal before titles is what makes a renumbered season work. An episode slot
+// is unique within a season, so a file that has gone has to give its slot up
+// before another file can take it. What is left after that is a shift: a season
+// whose numbering moved carries every episode with it, into slots the files that
+// have not moved yet still hold. A shift is a chain rather than a cycle, so
+// writing from the end of it frees the next link — and because the scanner
+// cannot know which end that is, the retry passes alternate direction. Whatever
+// still cannot be placed once neither direction frees anything is reported.
+//
+// The whole series is queued before any of it is written, because an episode can
+// move between seasons and a queue scoped to one season could not see the write
+// that would free its slot.
+//
+// The unmatched set last, and in one transaction, so that a root which failed
+// anywhere above leaves the previous scan's report intact rather than a
+// half-erased one.
+//
+// # Nothing is dropped silently
+//
+// Every file below a root comes back either indexed or reported: a wrong
+// extension, a symbolic link, a file that could not be read, a file ffprobe
+// refused, a name with no leading episode number, a season slot another file
+// already holds. A library that is quietly smaller than the disk it came from
+// gives the household no way to discover what is missing.
+//
+// There is one exception, and it is deliberate: a file that disappears between
+// the walk and its probe is dropped with no report entry. Naming it would tell
+// the household about a file that is no longer there, which the next scan could
+// not corroborate.
+//
+// The reasons are persisted in unmatched_file.reason and served to clients, so
+// they are API text. None of them contains a path, a folder name or a mount
+// point; the entry's own path names the file, and it is always relative to the
+// root it was found under.
+//
+// One file can fail in more than one way, and one root's report shows it once:
+// the first reason wins, in walk-then-probe-then-parse order, because "the file
+// could not be read" is more actionable than "it has no leading episode number".
+//
+// # When ffprobe is missing
+//
+// A Scanner built with no Prober is legal, and every scan against it fails
+// immediately with a reason, before anything is walked and without changing a
+// row. That is the deliberate half of the decision: cmd/mediaserver warns at
+// startup rather than refusing to run, because the add-on supervisor restarts a
+// container that exits — so refusing to start over a missing ffmpeg package
+// would turn a broken image into a restart loop, and would take an
+// already-indexed library away from a household that can still watch it.
+//
+// # Known and accepted limits
+//
+// A file's identity is its path. Renaming a file is a removal and an addition,
+// which mints a new identifier and orphans the playback progress recorded
+// against the old one. The alternative — deriving an identifier from content —
+// costs a full read of every file on every scan, over the network.
+//
+// Peak memory scales with the largest root: the walk's file list and the index's
+// rows for that root are both held at once, and a whole series folder is handed
+// to the parser in one go because the numbering rules need it. Issue #51 is
+// where a bound on that goes.
+//
+// Dotfiles and AppleDouble resource forks are walked and reported like anything
+// else, which on a Mac-authored share is a great many report entries. Issue #50
+// is where they stop being.
+//
+// Thumbnails are not generated here; image identifiers already in the index are
+// carried across a rewrite rather than cleared, so that issue #8 can fill them
+// in without this package needing to know. Numbering-mode overrides are issue
+// #45. The HTTP operations that drive this package are issue #9 — nothing calls
+// Start yet.
+package scanner
