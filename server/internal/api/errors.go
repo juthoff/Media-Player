@@ -11,25 +11,33 @@ import (
 // client treats an unrecognised code as a generic failure; these are the ones
 // that exist today.
 const (
-	// codeNotFound is a path that matches no route, or a title that is not in
-	// the index.
+	// codeNotFound is a path that matches no route, or a title or library the
+	// index does not hold.
 	codeNotFound = "not_found"
-	// codeInvalidRequest is a request the server could not bind — a path
-	// parameter of the wrong shape, or a malformed header.
+	// codeInvalidRequest is a request the server understood and will not act
+	// on: a parameter it could not bind, a body it could not decode, or a value
+	// that breaks a rule the contract states and no schema check covers.
 	codeInvalidRequest = "invalid_request"
 	// codeNotImplemented is an operation the contract declares that this build
 	// does not serve yet.
 	codeNotImplemented = "not_implemented"
 	// codeInternal is an unexpected failure. The detail stays in the log.
 	codeInternal = "internal_error"
+	// codeScanInProgress is a second scan asked for while one is running.
+	codeScanInProgress = "scan_in_progress"
 )
 
 // writeJSON writes v as a JSON response with the given status.
 //
 // An encoding failure cannot be reported to the client: the status line and
 // headers have already gone out by the time the encoder runs, so there is no
-// way to turn a partial body into an error response. It is logged instead,
-// which is the only remaining honest option.
+// way to turn the result into an error response. It is logged instead, which is
+// the only remaining honest option. What the client sees is a status and a
+// content type with an empty body rather than a truncated one — Encode marshals
+// the whole value into a buffer and writes it in a single call, so a value it
+// cannot marshal never reaches the wire — and the one value that could produce
+// it, a non-finite float, is refused where it enters: by ffprobe's parser on the
+// way into the index, and by upsertProgress on the way in from a request.
 func (s *Server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -61,6 +69,37 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status int, 
 // error shape, including the ones the contract does not describe.
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 	s.writeError(w, r, http.StatusNotFound, codeNotFound, "no such endpoint", "")
+}
+
+// missing answers a request for a title the index does not hold.
+//
+// The identifier is not echoed back. It came from the caller, and reflecting it
+// into a response body is how an error becomes a way to probe what a server
+// holds — the same reason handleBindError below keeps the value it rejected in
+// the log instead.
+func (s *Server) missing(w http.ResponseWriter, r *http.Request, message string) {
+	s.writeError(w, r, http.StatusNotFound, codeNotFound, message, "")
+}
+
+// invalid answers a request the server understood and will not act on. detail
+// names the field at fault and must never quote its value.
+func (s *Server) invalid(w http.ResponseWriter, r *http.Request, message, detail string) {
+	s.writeError(w, r, http.StatusBadRequest, codeInvalidRequest, message, detail)
+}
+
+// internalError logs a failure and answers with a body that says nothing about
+// it.
+//
+// Everything reaching here is a wrapped storage error, and those name tables,
+// columns and identifiers — all of which the contract forbids in an error body.
+// So the cause goes to the log and the caller gets a fixed sentence: the
+// alternative is one careless %w away from serving the schema.
+func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error, operation string) {
+	s.logger.ErrorContext(r.Context(), "an operation failed",
+		"operation", operation, "path", redactPath(r.URL.Path), "error", err)
+
+	s.writeError(w, r, http.StatusInternalServerError, codeInternal,
+		"the request could not be completed", "")
 }
 
 // handleBindError answers a request whose path parameters or headers the

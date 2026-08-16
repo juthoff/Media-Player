@@ -42,11 +42,11 @@ devDependency, not something the script installs.
 
 ## Status
 
-The library indexes. On top of the build tooling, the contract, the two generated trees and the
-docs, `server/` reads its configuration, migrates a SQLite index and answers `GET /healthz`;
-`config/`, `library/`, `storage/` and part of `api/` are real, `media/` probes a file with
-`ffprobe` and rules on whether it can be direct-played, `naming/` turns paths into titles, seasons
-and episode numbers, and `scanner/` walks the configured roots and reconciles them into the index.
-Nothing triggers a scan yet — the twelve remaining operations, `startScan` among them, still answer
-`501` — `streaming/`, `webui/` and all of `web/src` are still empty, and the directory READMEs
-describe what each path is *for*, which is not always what it currently contains.
+The library is indexed and served. On top of the build tooling, the contract, the two generated
+trees and the docs, `server/` reads its configuration, migrates a SQLite index and answers the
+contract's metadata operations; `config/`, `library/`, `storage/`, `api/` and `scanner/` are real,
+`media/` probes a file with `ffprobe` and rules on whether it can be direct-played, and `naming/`
+turns paths into titles, seasons and episode numbers. Three operations still answer `501` —
+`createStreamUrl` and `streamMedia` wait on `streaming/`, `getImage` on thumbnails — nothing
+authenticates yet, `streaming/`, `webui/` and all of `web/src` are still empty, and the directory
+READMEs describe what each path is *for*, which is not always what it currently contains.

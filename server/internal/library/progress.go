@@ -75,3 +75,42 @@ type Progress struct {
 	// ordered by this, most recent first.
 	UpdatedAt time.Time
 }
+
+// ContinueWatchingItem is an unfinished title, with enough of the title itself
+// to render a row without a second request.
+//
+// It is a read model rather than a stored one: nothing writes a
+// ContinueWatchingItem, and no table holds one. Progress carries an ItemID and
+// an ItemType and deliberately no reference to the row they name, so the title,
+// its series and its numbers have to be joined back on at read time. Doing that
+// here rather than in the caller is what keeps it one query instead of one per
+// unfinished title.
+//
+// A position whose title has since been deleted produces no item at all. That is
+// not an error: progress is written to outlive a rescan that removes and
+// re-creates a row, so the gap is expected and the row is simply not shown.
+type ContinueWatchingItem struct {
+	// ItemType is whether ItemID names a movie or an episode.
+	ItemType ItemType
+	// ItemID is the title watched.
+	ItemID string
+	// Title is the movie's or the episode's own title.
+	Title string
+	// SeriesTitle is the series an episode belongs to, and nil for a movie.
+	SeriesTitle *string
+	// SeasonNumber is the episode's season, and nil for a movie.
+	SeasonNumber *int
+	// EpisodeNumber is the episode's season-relative number, and nil for a
+	// movie.
+	EpisodeNumber *int
+	// ImageID is the title's thumbnail, and nil until a scan has generated one.
+	ImageID *string
+	// PositionSeconds is how far in playback had reached.
+	PositionSeconds float64
+	// DurationSeconds is the runtime the position was recorded against. It comes
+	// from the progress row rather than from the title, so a rescan that changes
+	// a runtime cannot make a stored position render as past the end.
+	DurationSeconds float64
+	// UpdatedAt is when the position was last written, and the order key.
+	UpdatedAt time.Time
+}

@@ -4,14 +4,16 @@ A Go module that scans the library, keeps an index of it, and serves video over 
 requests. It also carries the built web assets, embedded into the binary, so the add-on ships as one
 artifact.
 
-**Status: the library indexes.** The server reads its configuration, opens and migrates the SQLite
-index, reconciles the configured library roots into it, and answers `GET /healthz`. `config/`,
-`library/`, `storage/`, `naming/` and `scanner/` are real, and so is the initial schema in
-`migrations/`; `api/` serves health and nothing else. `media/` inspects a file with `ffprobe` and
-rules on whether it can be direct-played, but the thumbnail half of that package is not written.
-Nothing triggers a scan yet: the other twelve operations the contract declares, `startScan` among
-them, answer `501` until their handlers arrive, so the scanner is built at startup and shut down at
-exit without being asked to run. `streaming/` and `webui/` are still empty.
+**Status: the library is indexed and served.** The server reads its configuration, opens and migrates
+the SQLite index, reconciles the configured library roots into it, and answers the contract's
+metadata operations: the movie and series listings, the three detail operations, continue-watching,
+the progress write, and the admin scan trigger and its status. `config/`, `library/`, `storage/`,
+`naming/`, `scanner/` and `api/` are real, and so is the initial schema in `migrations/`. `media/`
+inspects a file with `ffprobe` and rules on whether it can be direct-played, but the thumbnail half
+of that package is not written. Three operations still answer `501` — `createStreamUrl` and
+`streamMedia` wait on `streaming/`, and `getImage` on thumbnails — and nothing authenticates yet, so
+`streaming/` and `webui/` are still empty and the contract's two security schemes are declared and
+unenforced.
 
 ## What's in here
 
