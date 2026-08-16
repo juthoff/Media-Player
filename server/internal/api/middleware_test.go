@@ -45,6 +45,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,6 +54,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
 // idleScanner is an api.Scanner that has never run anything.
@@ -95,11 +97,22 @@ func testServer(t *testing.T) (*Server, *bytes.Buffer) {
 		}
 	})
 
+	stream, err := streaming.New(streaming.Options{
+		DB:     db,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// No signing key. Nothing in this file reaches a playback handler — the
+		// middleware is the subject — so the streamer only has to exist.
+	})
+	if err != nil {
+		t.Fatalf("streaming.New() = %v, want a streamer", err)
+	}
+
 	var logged bytes.Buffer
 	server, err := New(Options{
-		Logger:  slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		DB:      db,
-		Scanner: idleScanner{},
+		Logger:   slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		DB:       db,
+		Scanner:  idleScanner{},
+		Streamer: stream,
 	})
 	if err != nil {
 		t.Fatalf("New() = %v, want a server", err)
@@ -153,6 +166,17 @@ type readerFromWriter struct {
 func (w *readerFromWriter) ReadFrom(src io.Reader) (int64, error) {
 	w.used = true
 	return io.Copy(w.ResponseWriter, src)
+}
+
+// requestFor builds a request whose URL carries exactly the path given.
+//
+// Assigned rather than parsed, so that a scenario can hand redactPath a path no
+// URL parser would produce — an empty one, or a doubled separator — and get the
+// bytes it wrote rather than something normalised on the way in. Path and
+// EscapedPath agree for every case here, which is the point: the divergence
+// between them is what the routing scenario below is about.
+func requestFor(requestPath string) *http.Request {
+	return &http.Request{URL: &url.URL{Path: requestPath}}
 }
 
 // TestMiddleware checks the four unexported pieces of the request chain. See
@@ -237,7 +261,7 @@ func TestMiddleware(t *testing.T) {
 				// Attributes checked: the string redactPath returns.
 				t.Parallel()
 
-				if got := redactPath(tc.path); got != tc.want {
+				if got := redactPath(requestFor(tc.path)); got != tc.want {
 					t.Errorf("redactPath(%q) = %q, want %q", tc.path, got, tc.want)
 				}
 			})

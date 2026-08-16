@@ -8,12 +8,16 @@
 //
 // Everything the index can answer: the movie and series listings, the three
 // detail operations, continue-watching, the progress write, and the two admin
-// scan operations, alongside GetHealth. The remaining three — getImage,
-// createStreamUrl and streamMedia — answer 501 with the contract's error body,
-// which is the honest status for a route that exists and is not served yet: 404
-// would deny the route exists, 500 would claim something failed, and 503 would
-// invite a client to retry forever. Each is a single line calling
-// notImplemented, so finding what is outstanding is one grep.
+// scan operations, alongside GetHealth. Playback is served too — createStreamUrl
+// mints a signed URL and streamMedia serves the bytes behind it, both through
+// internal/streaming.
+//
+// getImage is the one operation left answering 501 with the contract's error
+// body, and what it waits on is thumbnails no scan generates rather than work
+// here; see notimplemented.go. 501 is the honest status for a route that exists
+// and is not served yet: 404 would deny the route exists, 500 would claim
+// something failed, and 503 would invite a client to retry forever. It is a
+// single line calling notImplemented, so what is outstanding stays one grep.
 //
 // Note that the contract declares no 501 anywhere, so this server can currently
 // answer with a status the contract does not describe. That is tracked with the
@@ -43,6 +47,27 @@
 // required field or an array bound that only one operation can state, stays in
 // the handler that takes it.
 //
+// # The streaming seam
+//
+// Two packages write a streaming response between them, and the split is by
+// outcome rather than by step. internal/streaming writes only what succeeds —
+// 200, 206 and 304, all of them produced by http.ServeContent, which is why the
+// generated server is the non-strict one and StreamMedia can hand the raw
+// ResponseWriter over. Every refusal comes back as an error and is rendered
+// here through writeError, so the contract's error shape stays defined in one
+// place and internal/streaming never imports gen.
+//
+// What makes that total rather than merely tidy is that http.ServeContent
+// returns nothing and discards its own copy error: there is no error to report
+// after the handoff even in principle. Every error Serve can return is therefore
+// raised before a byte is written, which is the whole reason StreamMedia can
+// still put a status line on a response it has already handed away.
+//
+// The write deadline is split along the same seam. The middleware below skips
+// /stream/ entirely, because no single number suits both a JSON response and a
+// feature film, and internal/streaming sets its own rolling idle deadline as it
+// copies instead.
+//
 // # What does not authenticate
 //
 // Nothing does, yet. The contract declares bearerAuth on the library operations
@@ -53,6 +78,11 @@
 // filesystem layout. The deployment is LAN-only by recorded decision 0006, and
 // the exemption for the two intentionally unauthenticated routes has a place to
 // go: see the middleware note below.
+//
+// /stream/{token} is not part of that gap. The contract declares no security on
+// it because it is authenticated by the token's HMAC signature, which
+// internal/streaming checks on every request — a route that carries its own
+// credential is a different thing from a declared bearerAuth nothing enforces.
 //
 // One half of that exposure is not #13's to close and is tracked as #65. The
 // full flag on a scan request is what lets the scanner reconcile a root that
@@ -81,7 +111,9 @@
 // The request log records the path with anything under /stream/ collapsed to
 // /stream/{token}, and never records a query string. A signed stream URL is a
 // credential until it expires, the LAN runs plain HTTP, and a log file outlives
-// the token in it by a wide margin. That holds whether or not signing exists
-// yet, because a log line added later is exactly the kind of change nobody
-// re-audits.
+// the token in it by a wide margin. Every playback now arrives with a working
+// credential in its path, so this is the control that keeps it out of the log
+// rather than a precaution against one: internal/streaming is written never to
+// name a token in anything it produces, and the request path is the one place it
+// cannot redact for itself.
 package api

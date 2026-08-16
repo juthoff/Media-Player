@@ -10,6 +10,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
 // Scanner is the part of internal/scanner the two admin operations drive.
@@ -33,7 +34,7 @@ type Scanner interface {
 // per request without any locking here; a mutable field added later would
 // break that silently. The two dependencies below are themselves safe for
 // concurrent use: storage.DB is a pair of pools, and the scanner guards its run
-// state with a mutex.
+// state with a mutex, as does the streamer by holding nothing mutable at all.
 type Server struct {
 	// logger records requests and panics.
 	logger *slog.Logger
@@ -46,6 +47,16 @@ type Server struct {
 	db *storage.DB
 	// scan is what the admin operations trigger and report on.
 	scan Scanner
+	// stream mints the signed URLs createStreamUrl hands out and serves the
+	// bytes behind them.
+	//
+	// The concrete type rather than an interface, unlike Scanner above. Every
+	// branch it has is reachable with a temporary directory and the same
+	// migrated index these tests already build, so a fake would only prove that
+	// the fake returned what the test put in it — and the two seams a stub would
+	// otherwise exist for, the clock and the URL lifetime, are options on the
+	// real thing.
+	stream *streaming.Streamer
 	// version is the build's version string, empty for a build made outside a
 	// release pipeline.
 	version string
@@ -62,6 +73,8 @@ type Options struct {
 	DB *storage.DB
 	// Scanner is what the admin operations drive. Required.
 	Scanner Scanner
+	// Streamer issues signed URLs and serves media bytes. Required.
+	Streamer *streaming.Streamer
 	// Version is reported by the health endpoint. An empty value is omitted
 	// from the response, which is what the contract specifies for a build with
 	// no version to report.
@@ -77,10 +90,14 @@ var _ gen.ServerInterface = (*Server)(nil)
 
 // New returns a Server ready to serve.
 //
-// The index and the scanner are required rather than optional, even though
-// /healthz needs neither. A Server built without them would answer every
-// library operation with a panic or a 500 while still reporting itself healthy,
-// which is a worse failure than refusing to start.
+// The index, the scanner and the streamer are required rather than optional,
+// even though /healthz needs none of them. A Server built without them would
+// answer every library operation with a panic or a 500 while still reporting
+// itself healthy, which is a worse failure than refusing to start.
+//
+// A streamer with no signing key is a different matter and is not refused here:
+// internal/streaming builds one deliberately, and playback rather than the
+// server is what fails.
 func New(opts Options) (*Server, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("api: a logger is required")
@@ -91,6 +108,9 @@ func New(opts Options) (*Server, error) {
 	if opts.Scanner == nil {
 		return nil, errors.New("api: a scanner is required")
 	}
+	if opts.Streamer == nil {
+		return nil, errors.New("api: a streamer is required")
+	}
 	startedAt := opts.StartedAt
 	if startedAt.IsZero() {
 		startedAt = time.Now()
@@ -99,6 +119,7 @@ func New(opts Options) (*Server, error) {
 		logger:    opts.Logger,
 		db:        opts.DB,
 		scan:      opts.Scanner,
+		stream:    opts.Streamer,
 		version:   opts.Version,
 		startedAt: startedAt,
 	}, nil

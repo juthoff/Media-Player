@@ -44,21 +44,31 @@ const jsonWriteTimeout = 30 * time.Second
 //
 // Identifiers elsewhere in a path are opaque but not secret, and are logged as
 // they are; without them a log line cannot say which title a request was for.
-func redactPath(requestPath string) string {
-	if isStreamPath(requestPath) {
+func redactPath(r *http.Request) string {
+	if isStreamPath(r) {
 		return redactedStreamPath
 	}
-	return requestPath
+	return r.URL.Path
 }
 
-// isStreamPath reports whether a request path names the streaming route,
+// isStreamPath reports whether a request will be routed to the streaming route,
 // whatever spelling it arrived in.
 //
 // Both callers have to agree on this: the request log redacts on it, and the
 // write deadline is skipped on it. A path that one recognised and the other did
 // not would either log a credential or cut a stream short.
-func isStreamPath(requestPath string) bool {
-	cleaned := path.Clean(requestPath)
+//
+// The test is on EscapedPath rather than Path, because that is what net/http
+// routes on — it cleans the escaped form and only unescapes the matched wildcard
+// afterwards. Classifying on the decoded path instead lets the two disagree:
+// a request to /api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx carries no
+// literal ".." for the router to collapse, so it reaches GetSeries, while its
+// decoded path cleans to /stream/x. That would record an ordinary metadata probe
+// as a playback request and skip the deadline on a handler that is not
+// streaming. Both spellings a client actually produces — a doubled separator, a
+// base URL joined with a trailing slash — survive this test unchanged.
+func isStreamPath(r *http.Request) bool {
+	cleaned := path.Clean(r.URL.EscapedPath())
 	return cleaned == strings.TrimSuffix(streamPrefix, "/") ||
 		strings.HasPrefix(cleaned, streamPrefix)
 }
@@ -159,7 +169,7 @@ func (s *Server) recoverPanic(next http.Handler) http.Handler {
 			}
 
 			s.logger.ErrorContext(r.Context(), "handler panicked",
-				"method", r.Method, "path", redactPath(r.URL.Path), "panic", recovered)
+				"method", r.Method, "path", redactPath(r), "panic", recovered)
 
 			// Nothing useful can be sent once bytes have gone out: the status
 			// line is already on the wire. Dropping the connection is the
@@ -205,7 +215,7 @@ func (s *Server) logRequest(next http.Handler) http.Handler {
 // serves it decides on as it copies.
 func (s *Server) writeDeadline(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isStreamPath(r.URL.Path) {
+		if !isStreamPath(r) {
 			// A failure here means the writer does not support deadlines, which
 			// is the case under httptest. The request is still served; it
 			// simply runs without the bound. It is logged rather than dropped
@@ -215,7 +225,7 @@ func (s *Server) writeDeadline(next http.Handler) http.Handler {
 			if err := http.NewResponseController(w).SetWriteDeadline(
 				time.Now().Add(jsonWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 				s.logger.WarnContext(r.Context(), "could not set a write deadline",
-					"path", redactPath(r.URL.Path), "error", err)
+					"path", redactPath(r), "error", err)
 			}
 		}
 		next.ServeHTTP(w, r)

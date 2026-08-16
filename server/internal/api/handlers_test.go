@@ -221,12 +221,25 @@ func arrayAt(t *testing.T, object map[string]any, key string) []any {
 	return array
 }
 
-// seedRoot reconciles one library root into the index.
+// seedRoot reconciles one library root into the index, at a path that does not
+// exist.
+//
+// Nothing here reads the mount: these scenarios serve metadata out of the index,
+// and a path that cannot be opened is a fair description of the machine a unit
+// test runs on. A scenario that does need a file behind the root asks for one
+// with seedRootAt.
 func seedRoot(t *testing.T, db *storage.DB, name string, kind library.Type) library.Library {
 	t.Helper()
 
+	return seedRootAt(t, db, name, kind, "/media/"+strings.ToLower(name))
+}
+
+// seedRootAt reconciles one library root into the index at a given path.
+func seedRootAt(t *testing.T, db *storage.DB, name string, kind library.Type, path string) library.Library {
+	t.Helper()
+
 	synced, err := db.Libraries().Sync(t.Context(), []library.Library{
-		{Name: name, Type: kind, Path: "/media/" + strings.ToLower(name)},
+		{Name: name, Type: kind, Path: path},
 	})
 	if err != nil {
 		t.Fatalf("seeding the library root %q: %v", name, err)

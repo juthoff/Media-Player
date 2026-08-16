@@ -28,6 +28,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
 // version is the build's version, stamped at link time by a release build and
@@ -57,6 +58,19 @@ const (
 	// maxHeaderBytes bounds the header block.
 	maxHeaderBytes = 1 << 16
 )
+
+// minSigningKeyBytes is the shortest stream-URL signing key worth having.
+//
+// `openssl rand -base64 32` yields 44 characters, comfortably above it. The
+// margin is deliberate: the recipe the README recommends should never trip the
+// warning, and the value is compared as configured text rather than decoded, so
+// a threshold set at the recipe's own length would be a coin toss.
+//
+// A warning rather than a requirement, for the same reason nothing else in
+// warnAboutConfiguration is fatal: turning a short key into a boot failure would
+// take an upgrade and make it an outage. Below this a key is short enough to be
+// worth attacking rather than guessing around.
+const minSigningKeyBytes = 32
 
 // shutdownTimeout bounds the graceful drain after a signal.
 //
@@ -161,10 +175,24 @@ func run(
 		}
 	}()
 
+	// Reveal is the one way to get at a Secret, named so that every use of one
+	// is obvious in a diff. This is the only place this particular value is
+	// unwrapped, and it goes straight into the streamer without passing through
+	// anything that formats or logs.
+	stream, err := streaming.New(streaming.Options{
+		DB:         db,
+		Logger:     logger,
+		SigningKey: []byte(cfg.Streaming.SigningKey.Reveal()),
+	})
+	if err != nil {
+		return err
+	}
+
 	server, err := api.New(api.Options{
 		Logger:    logger,
 		DB:        db,
 		Scanner:   scan,
+		Streamer:  stream,
 		Version:   version,
 		StartedAt: time.Now(),
 	})
@@ -319,9 +347,18 @@ func configuredLibraries(cfg config.Config) []library.Library {
 // a restart loop, and the health endpoint deliberately reports on the process
 // rather than the library.
 func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config.Config) {
-	if cfg.Streaming.SigningKey.Reveal() == "" {
+	switch key := cfg.Streaming.SigningKey.Reveal(); {
+	case key == "":
 		logger.WarnContext(ctx,
 			"no stream-URL signing key is configured; playback URLs cannot be signed")
+	// The length of the configured text, which is the key material itself:
+	// nothing base64-decodes it on the way to the signer.
+	case len(key) < minSigningKeyBytes:
+		// The length is safe to report where the key is not: it says the value
+		// is too short without narrowing what it is.
+		logger.WarnContext(ctx,
+			"the stream-URL signing key is shorter than recommended; playback signatures are weaker than they could be",
+			"bytes", len(key), "recommended", minSigningKeyBytes)
 	}
 	if len(cfg.Libraries) == 0 {
 		logger.WarnContext(ctx,

@@ -1,0 +1,510 @@
+package streaming
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// streamPathPrefix is where a signed URL is rooted, matching the contract's
+// /stream/{token} and the prefix the api package's request log redacts on.
+const streamPathPrefix = "/stream/"
+
+// notPlayableGone is the reason reported when the index holds a playable file
+// that is not on the mount any more. The contract's 409 covers this case
+// explicitly — "a file that has gone missing from the mount since the last
+// scan" — and the sentence names no path.
+const notPlayableGone = "the file is no longer on the mount"
+
+// Options configures New.
+type Options struct {
+	// DB is the open index, used to resolve a title to a file and a root.
+	// Required.
+	DB *storage.DB
+	// Logger records the little this package has to say. Required.
+	Logger *slog.Logger
+	// SigningKey is the HMAC secret for stream tokens. It may be empty, in
+	// which case both operations fail closed; see New.
+	SigningKey []byte
+	// Lifetime is how long an issued URL lives. Zero means DefaultLifetime;
+	// longer than MaxLifetime is an error.
+	Lifetime time.Duration
+	// IdleTimeout bounds how long a stream may make no progress. Zero means
+	// defaultIdleTimeout.
+	IdleTimeout time.Duration
+	// Now is the clock expiry is minted and checked against. Nil means
+	// time.Now.
+	Now func() time.Time
+}
+
+// Streamer issues signed URLs for titles and serves the bytes behind them.
+//
+// The two halves are one type because they are one secret: a signer without a
+// verifier mints credentials nothing checks, and a verifier without a signer
+// accepts credentials nothing issues.
+//
+// It is safe for concurrent use. Every field is set once by New and never
+// written again, the same rule api.Server documents and for the same reason;
+// storage.DB is a pair of pools and Signer holds a private key copy.
+type Streamer struct {
+	// db is the index a title is resolved through.
+	db *storage.DB
+	// logger receives the deadline warning below and nothing else.
+	logger *slog.Logger
+	// signer mints and verifies tokens. Nil when no signing key is configured,
+	// which is the one state both operations check for first.
+	signer *Signer
+	// lifetime is how long an issued URL lives.
+	lifetime time.Duration
+	// idleTimeout bounds how long a stream may stall.
+	idleTimeout time.Duration
+	// now is the clock, kept alongside the signer's copy so that Issue can
+	// compute the expiry it reports without asking the signer to.
+	now func() time.Time
+}
+
+// New returns a Streamer ready to use.
+//
+// An empty signing key is accepted rather than refused, which is a deliberate
+// choice about where a misconfigured deployment fails. The add-on supervisor
+// restarts a container that exits, so refusing to build here would turn a
+// missing environment variable into a restart loop and take browsing away from
+// a household that could still browse — the same judgement main.go records for
+// a missing mount and a missing ffprobe. Playback alone fails: Issue returns
+// ErrUnsigned, and Serve refuses every token before computing anything.
+func New(opts Options) (*Streamer, error) {
+	if opts.DB == nil {
+		return nil, errors.New("streaming: an index is required")
+	}
+	if opts.Logger == nil {
+		return nil, errors.New("streaming: a logger is required")
+	}
+	if opts.Lifetime > MaxLifetime {
+		return nil, fmt.Errorf("streaming: a URL lifetime of %s exceeds the %s cap", opts.Lifetime, MaxLifetime)
+	}
+	if opts.Lifetime < 0 {
+		return nil, fmt.Errorf("streaming: a URL lifetime of %s is negative", opts.Lifetime)
+	}
+
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	lifetime := opts.Lifetime
+	if lifetime == 0 {
+		lifetime = DefaultLifetime
+	}
+
+	// The cap is applied here, where a lifetime is chosen, rather than in
+	// Verify. The same key only ever signs this server's own tokens, so a
+	// verify-side cap would guard against nothing and would turn a clock
+	// adjustment into a run of unexplained 403s.
+	s := &Streamer{
+		db:          opts.DB,
+		logger:      opts.Logger,
+		lifetime:    lifetime,
+		idleTimeout: opts.IdleTimeout,
+		now:         now,
+	}
+
+	if len(opts.SigningKey) > 0 {
+		signer, err := NewSigner(opts.SigningKey, now)
+		if err != nil {
+			return nil, err
+		}
+		s.signer = signer
+	}
+	return s, nil
+}
+
+// Grant is a signed URL and the moment it stops working.
+type Grant struct {
+	// URL plays one title until ExpiresAt. It is a bearer credential for that
+	// file: it must never be written to a log, a metric label or a trace, and a
+	// client should fetch a fresh one rather than persist this.
+	URL string
+	// ExpiresAt is the expiry inside the token, to the second.
+	ExpiresAt time.Time
+}
+
+// Issue returns a signed URL that plays one title.
+//
+// Whether the file is actually there is checked here rather than at play time.
+// The contract asks for that twice over — the operation "rejects titles whose
+// file cannot be direct-played here rather than at play time, so a client never
+// hands a dead URL to a video element", and its 409 names a file that has gone
+// missing since the last scan. The cost is one stat per playback, not per range
+// request; the exposure is that a wedged mount makes this block for the mount's
+// own timeout rather than failing fast, which is the same exposure the scanner
+// already carries.
+//
+// device is recorded in the token for attribution only. See UnpairedDevice.
+//
+// Returns ErrUnsigned when no signing key is configured, ErrTitleNotFound when
+// the index holds no such title, and a *NotPlayableError both when the last
+// probe refused the file and when it has left the mount since — the contract
+// puts both in the same 409. Anything else is an index fault and must not be
+// rendered as a 404. ctx bounds the index queries only; the existence check runs
+// against the mount without one.
+func (s *Streamer) Issue(ctx context.Context, itemType library.ItemType, itemID, device string) (Grant, error) {
+	if s.signer == nil {
+		return Grant{}, ErrUnsigned
+	}
+
+	file, root, err := s.locate(ctx, itemType, itemID)
+	if err != nil {
+		return Grant{}, err
+	}
+	if !file.Playable {
+		return Grant{}, &NotPlayableError{Reason: playabilityReason(file)}
+	}
+	if err := statInRoot(root.Path, file.RelativePath); err != nil {
+		// A 409 rather than the 404 Serve would give, because the title itself
+		// is indexed and a client asking for it was not wrong; what has changed
+		// is the mount, and the contract puts that case here.
+		return Grant{}, &NotPlayableError{Reason: notPlayableGone}
+	}
+
+	expiresAt := s.now().Add(s.lifetime).UTC().Truncate(time.Second)
+	token, err := s.signer.Sign(Claims{
+		ItemType:  itemType,
+		ItemID:    itemID,
+		Device:    device,
+		ExpiresAt: expiresAt,
+	})
+	if err != nil {
+		return Grant{}, err
+	}
+	return Grant{URL: streamPathPrefix + token, ExpiresAt: expiresAt}, nil
+}
+
+// Serve writes the bytes of the file a token names, with range support.
+//
+// It writes only responses that succeed — 200, 206 and 304, all of them by
+// http.ServeContent. Every refusal is returned instead, for the api package to
+// render in the contract's error shape, so that shape stays defined in one
+// place and this package never imports the generated types.
+//
+// That division survives a failure mid-copy for a stronger reason than tidiness:
+// http.ServeContent returns nothing and discards the copy error itself, so there
+// is no error to report after the handoff even in principle. Every error this
+// function can return is therefore raised before a byte is written.
+//
+// Two qualifications on "writes only what succeeds". It sets ETag, Content-Type
+// and Cache-Control before the range check can still refuse, so a 416 rendered
+// by the caller carries the entity tag of the file it was refused against. And
+// it modifies r: a Range header the request may not use is stripped, as are
+// If-Match and If-Unmodified-Since, so that this package's verdict and
+// ServeContent's own can never be two different verdicts.
+//
+// Returns ErrTokenRejected for a token that is malformed, badly signed or
+// expired, and for every token when no signing key is configured; ErrFileGone
+// when the token no longer resolves to bytes; and a *RangeError, carrying the
+// file's length, for a Range header this server will not serve. Anything else is
+// a fault in this package and must reach the caller as a 500 rather than a 403.
+func (s *Streamer) Serve(w http.ResponseWriter, r *http.Request, token string) error {
+	// Before anything else, including any hashing. An HMAC over an empty key is
+	// a perfectly valid HMAC, so a server with no key configured would otherwise
+	// accept tokens minted by anyone who knows this format — a hole that looks
+	// exactly like a working server from the outside.
+	if s.signer == nil {
+		return ErrTokenRejected
+	}
+
+	claims, err := s.signer.Verify(token)
+	if err != nil {
+		if rejected(err) {
+			return ErrTokenRejected
+		}
+		// Not a bad token but a fault in this package. Laundering it into a 403
+		// would hide it behind the status a forger already expects.
+		return err
+	}
+
+	// Only now is the mount touched. Signature and expiry are both settled
+	// above, which is what stops a bad token being used to probe which files
+	// exist.
+	file, root, err := s.locate(r.Context(), claims.ItemType, claims.ItemID)
+	if err != nil {
+		if errors.Is(err, ErrTitleNotFound) {
+			// The token is good and the title has since left the index. To the
+			// caller that is indistinguishable from the file being gone, and the
+			// contract has one status for it.
+			return ErrFileGone
+		}
+		return err
+	}
+
+	f, info, err := openInRoot(root.Path, file.RelativePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	// Size, modification time and therefore the entity tag come from the open
+	// descriptor, never from the index row. A row the last scan left stale would
+	// otherwise produce a Content-Range whose total disagrees with the bytes
+	// actually sent, which is worse than being out of date.
+	etag := entityTag(info)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Content-Type", contentTypeFor(file.RelativePath))
+
+	// The URL that reached here is a bearer credential, so the response is not
+	// something to leave in a shared cache keyed on it. private rather than
+	// no-store: the client may keep the bytes, which is what makes a seek cheap,
+	// but nothing between here and it may.
+	w.Header().Set("Cache-Control", "private")
+
+	// If-Match and If-Unmodified-Since are dropped rather than honoured. The
+	// contract declares neither on this operation, and ServeContent answers both
+	// with a bare 412 — a status nothing here can shape into the contract's error
+	// body, because ServeContent writes it itself. Dropping them keeps the
+	// promise that this package produces only 200, 206 and 304; a client that
+	// sends one is not a client of this API, and gets the file.
+	r.Header.Del("If-Match")
+	r.Header.Del("If-Unmodified-Since")
+
+	// A validator that does not match means the range is disregarded and the
+	// whole file is sent. Stripping the header here is what keeps this
+	// package's verdict and ServeContent's own the same one.
+	if !ifRangeMatches(r, etag, info.ModTime()) {
+		r.Header.Del("Range")
+	}
+
+	decision, err := checkRange(r.Header.Get("Range"), info.Size())
+	if err != nil {
+		return err
+	}
+	if decision == rangeIgnored {
+		r.Header.Del("Range")
+	}
+
+	dw := newDeadlineWriter(w, s.idleTimeout)
+	// Armed once here so that a 304 or a small first write is bounded too, and
+	// so a writer that cannot take a deadline is reported once per request
+	// rather than once per chunk. ErrNotSupported is the httptest case and is
+	// already absorbed; anything else means a wrapper was added without an
+	// Unwrap method, which would silently unbound every stream.
+	if err := dw.arm(); err != nil {
+		s.logger.WarnContext(r.Context(), "could not set a write deadline on a stream", "error", err)
+	}
+
+	// The name is empty on purpose. ServeContent uses it only to guess a content
+	// type, which is already set above, and passing a filename would put a
+	// fragment of the mount's layout one bug away from a response header.
+	//
+	// Everything the contract asks for on 200, 206 and 304 comes from here:
+	// Accept-Ranges, Content-Length, Content-Range, Last-Modified, and a 304
+	// that keeps the ETag while dropping the content headers.
+	http.ServeContent(dw, r, "", info.ModTime(), pinnedFile{File: f, size: info.Size()})
+	return nil
+}
+
+// pinnedFile reports one fixed length however the file underneath it changes.
+//
+// http.ServeContent does not take a size; it measures the content by seeking to
+// the end. That is a second measurement, taken after the one checkRange was
+// given, and the mount is writable by anyone on the share — so a file truncated
+// in between leaves this package having approved a range that ServeContent then
+// refuses with a text/plain body of its own, stripping the entity tag on the way
+// out. Both measurements come from the same stat instead.
+//
+// The file shrinking under a request it has already approved is still a short
+// body, which nothing can prevent. What this removes is the mis-shaped refusal.
+//
+// It embeds *os.File rather than wrapping it in an io.SectionReader because
+// net.sendFile type-asserts the reader to syscall.Conn: embedding promotes
+// SyscallConn and the kernel copy survives, where a SectionReader would fail the
+// assertion and quietly send every byte through userspace.
+type pinnedFile struct {
+	*os.File
+	// size is the length reported for a seek to the end, taken from the stat
+	// that also produced the entity tag.
+	size int64
+}
+
+// Seek answers a seek to the end from the recorded size, and forwards every
+// other seek. ServeContent asks for the end only to measure, and always seeks
+// back to a real offset before reading, so the file position is never left
+// where this answer implies.
+func (f pinnedFile) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekEnd {
+		return f.size + offset, nil
+	}
+	return f.File.Seek(offset, whence)
+}
+
+// locate resolves a title to its file and the root that file lives under.
+//
+// storage.ErrNotFound is deliberately not passed through. Only the title lookup
+// can legitimately miss; a media file or a library row that a title still
+// references is an index inconsistency the schema's foreign keys should make
+// impossible, and answering it with a 404 would present corruption as an empty
+// shelf. Those are formatted with %v rather than %w, which flattens the sentinel
+// out of the chain: errors.Is against storage.ErrNotFound is false by the time
+// the api package sees them, so they fall through to internalError and are
+// logged as the faults they are.
+func (s *Streamer) locate(ctx context.Context, itemType library.ItemType, itemID string) (library.MediaFile, library.Library, error) {
+	fileID, err := s.mediaFileID(ctx, itemType, itemID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return library.MediaFile{}, library.Library{}, ErrTitleNotFound
+		}
+		return library.MediaFile{}, library.Library{}, err
+	}
+
+	// Both lookups below format with %v, not %w. errors.Is against
+	// storage.ErrNotFound has to stay false from here, or api renders index
+	// corruption as a 404 — an empty shelf rather than the fault it is.
+	file, err := s.db.MediaFiles().Get(ctx, fileID)
+	if err != nil {
+		return library.MediaFile{}, library.Library{}, fmt.Errorf("streaming: reading the file a title references: %v", err)
+	}
+
+	root, err := s.db.Libraries().Get(ctx, file.LibraryID)
+	if err != nil {
+		return library.MediaFile{}, library.Library{}, fmt.Errorf("streaming: reading the root a file lives under: %v", err)
+	}
+	return file, root, nil
+}
+
+// mediaFileID returns the file a movie or an episode plays from.
+//
+// An episode carries no library of its own, so both kinds have to reach the root
+// through the media file; the dispatch exists because they reach the media file
+// differently.
+func (s *Streamer) mediaFileID(ctx context.Context, itemType library.ItemType, itemID string) (string, error) {
+	switch itemType {
+	case library.ItemMovie:
+		movie, err := s.db.Movies().Get(ctx, itemID)
+		if err != nil {
+			return "", err
+		}
+		return movie.MediaFileID, nil
+	case library.ItemEpisode:
+		episode, err := s.db.Episodes().Get(ctx, itemID)
+		if err != nil {
+			return "", err
+		}
+		return episode.MediaFileID, nil
+	default:
+		// Unreachable: a type reaching here has been through ItemType.Valid,
+		// either in the api handler or in decodeClaims. Failing loudly rather
+		// than falling through, because the fallthrough would answer a
+		// programming error with a plausible-looking 404.
+		return "", fmt.Errorf("streaming: unknown item type %q", itemType)
+	}
+}
+
+// playabilityReason is the recorded verdict for a file that does not play.
+//
+// The scanner always writes one alongside Playable=false, so the fallback is
+// defence against an index written by something else rather than a live path.
+func playabilityReason(file library.MediaFile) string {
+	if file.PlayabilityReason != nil && *file.PlayabilityReason != "" {
+		return *file.PlayabilityReason
+	}
+	return "the file cannot be played directly"
+}
+
+// openInRoot opens a stored relative path beneath a library root and returns it
+// with the stat it was opened as.
+//
+// os.Root rather than a filepath.Join and a check afterwards. The mount is
+// writable by anyone on the share, and a join validates the path this process
+// composed while the kernel resolves the one that is actually on disk — every
+// component of which could have become a symlink since the scan. os.Root
+// refuses an escape at each component as it resolves, which is a guarantee a
+// check cannot reconstruct. The scanner's own equivalent says as much about
+// itself: its comment admits the re-check "does not close the window".
+//
+// A new root per request, not a cached one. A cached *os.Root is a descriptor to
+// a directory, and a directory survives an SMB remount as a handle to the old
+// filesystem — serving a household stale bytes from an unmounted share is a far
+// worse outcome than one extra openat per playback.
+//
+// Every failure is ErrFileGone, including a permission error. The contract's 404
+// is "well-formed and correctly signed, but the file it names is no longer on the
+// mount", and a caller holding a valid token should learn that and nothing more:
+// distinguishing "not there" from "there but unreadable" tells them something
+// about the mount they have no business knowing.
+func openInRoot(rootPath, relPath string) (*os.File, fs.FileInfo, error) {
+	root, name, err := enterRoot(rootPath, relPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+
+	// Lstat rather than Stat, and IsRegular rather than !IsDir: this refuses a
+	// directory, a device node, a socket, a FIFO, and a symlink as the final
+	// component even one that stays inside the root. Deliberately stricter than
+	// os.Root's own policy, because what the scanner indexed and probed was a
+	// regular file, and anything else in its place is a substitution.
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, nil, ErrFileGone
+	}
+
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, nil, ErrFileGone
+	}
+	// Stat the descriptor now open, which narrows the window between the check
+	// above and the open — the same reasoning the scanner records — and supplies
+	// the size, modification time and entity tag in the same call.
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, ErrFileGone
+	}
+	return f, info, nil
+}
+
+// statInRoot reports whether a stored relative path is a regular file beneath a
+// library root, applying openInRoot's rules without opening anything.
+//
+// It exists for Issue, which needs to know the file is there and does not need
+// its bytes. Not opening is the point: opening a FIFO blocks, and this runs on
+// the metadata path.
+func statInRoot(rootPath, relPath string) error {
+	root, name, err := enterRoot(rootPath, relPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return ErrFileGone
+	}
+	return nil
+}
+
+// enterRoot opens a library root and converts a stored relative path into a name
+// to resolve beneath it.
+//
+// The stored path is generated by this server's own walk and is documented as
+// always relative and never escaping its root, so IsLocal should never fail. It
+// is checked anyway, because the value has been through a database since then
+// and a corrupt row should become an ordinary 404 rather than a syscall.
+func enterRoot(rootPath, relPath string) (*os.Root, string, error) {
+	name := filepath.FromSlash(relPath)
+	if !filepath.IsLocal(name) {
+		return nil, "", ErrFileGone
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, "", ErrFileGone
+	}
+	return root, name, nil
+}
