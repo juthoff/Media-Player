@@ -2,7 +2,9 @@
 //
 // It reads its configuration, opens and migrates the SQLite index, reconciles
 // the configured library roots into it, and serves the API on the configured
-// address until it is interrupted. Everything it does beyond that lives in
+// address until it is interrupted. Nothing walks the mount on the way up: the
+// roots are reconciled as rows, and the files under them are indexed when a scan
+// is asked for through the admin API. Everything it does beyond that lives in
 // internal/: this package is wiring, and deliberately holds no logic worth
 // testing on its own.
 package main
@@ -161,6 +163,8 @@ func run(
 
 	server, err := api.New(api.Options{
 		Logger:    logger,
+		DB:        db,
+		Scanner:   scan,
 		Version:   version,
 		StartedAt: time.Now(),
 	})
@@ -194,8 +198,8 @@ func run(
 
 	// Serve returning an error stops the accept loop but leaves handler
 	// goroutines running, and run's deferred db.Close would then pull the index
-	// out from under them. Harmless while no handler touches it; not harmless
-	// once one does.
+	// out from under them. Every library operation reads the index, so this is
+	// load-bearing rather than a precaution.
 	defer srv.Close()
 
 	// Buffered so the goroutine can send and exit even on the shutdown path

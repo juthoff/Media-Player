@@ -500,7 +500,10 @@ type LibraryScanSummary struct {
 	// Example: 412
 	FilesSeen int `json:"filesSeen"`
 
-	// FilesUpdated How many existing entries were re-probed because the file had changed.
+	// FilesUpdated How many existing entries were re-probed, either because the file had
+	// changed or because the run was asked for a full one, which re-probes
+	// files that have not changed.
+	//
 	//
 	// Example: 1
 	FilesUpdated int `json:"filesUpdated"`
@@ -886,9 +889,12 @@ type ScanRequest struct {
 //     report is not there yet.
 //   - `completed` — the most recent run finished. Unclassifiable files do not
 //     make a run fail; they are counted and listed in the report instead.
-//   - `failed` — the most recent run stopped early, for instance because a
-//     library root was unreachable. `error` says why, and whatever the run
-//     managed to index before it stopped is still in the index.
+//   - `failed` — the most recent run did not complete cleanly, for instance
+//     because a library root was unreachable. `error` says why, and whatever
+//     the run managed to index is still in the index. It does not mean the
+//     run stopped at the first problem: a root that fails does not stop the
+//     roots after it, so a failed run may have reconciled some roots and not
+//     others, and its report describes the ones it did.
 //
 // Example: completed
 type ScanState string
@@ -956,9 +962,12 @@ type ScanStatus struct {
 	//   report is not there yet.
 	// - `completed` — the most recent run finished. Unclassifiable files do not
 	//   make a run fail; they are counted and listed in the report instead.
-	// - `failed` — the most recent run stopped early, for instance because a
-	//   library root was unreachable. `error` says why, and whatever the run
-	//   managed to index before it stopped is still in the index.
+	// - `failed` — the most recent run did not complete cleanly, for instance
+	//   because a library root was unreachable. `error` says why, and whatever
+	//   the run managed to index is still in the index. It does not mean the
+	//   run stopped at the first problem: a root that fails does not stop the
+	//   roots after it, so a failed run may have reconciled some roots and not
+	//   others, and its report describes the ones it did.
 	//
 	//
 	// Example: completed

@@ -11,13 +11,13 @@ contains.
 
 | Package | Responsibility | Status |
 |---|---|---|
-| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | health only |
+| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | metadata served |
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | probe only |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
-| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | real, uncalled |
+| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | empty |
 | `webui/` | `go:embed` of the built web assets. | empty |
@@ -41,9 +41,11 @@ contains.
       library/  ─── types only; imported by the packages above, imports none of them
 ```
 
-One arrow in that diagram is not built yet. `api/ ──► scanner/` is what `startScan` will be, and
-`startScan` still answers `501` — so `cmd/mediaserver` constructs the scanner and shuts it down
-without anything ever asking it to run. That is why `scanner/` reads "real, uncalled" above.
+Two arrows in that diagram are not built yet. `api/ ──► streaming/` and `api/ ──► webui/` are the
+three operations still answering `501`: `createStreamUrl` and `streamMedia` need `streaming/`, which
+is empty, and `getImage` needs thumbnails no scan generates. Everything else is wired —
+`cmd/mediaserver` hands `api/` the open index and the scanner, and `startScan` is what asks the
+scanner to run.
 
 The direction is the design. `library/` is the vocabulary every other package speaks and it performs
 no I/O, so it can be exercised without a filesystem, a database or an HTTP server. `config/` is read

@@ -1,0 +1,109 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// ListSeries serves every indexed series, ordered by title.
+//
+// The season and episode counts come back from the same query as the rows,
+// which is why a list of a hundred series is still one query.
+func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
+	all, err := s.db.Series().List(r.Context(), "")
+	if err != nil {
+		s.internalError(w, r, err, "listSeries")
+		return
+	}
+
+	items := make([]gen.SeriesSummary, 0, len(all))
+	for _, series := range all {
+		items = append(items, seriesSummary(series))
+	}
+	s.writeJSON(w, r, http.StatusOK, gen.SeriesList{Items: items, Total: len(items)})
+}
+
+// GetSeries serves one series with its seasons and every episode inside them.
+//
+// Three queries whatever the size of the series: the series row, its seasons in
+// number order, and all of its episodes in one call ordered by season and then
+// by episode number. Asking for each season's episodes separately would be the
+// obvious shape and would put a query per season on a database with one writer
+// and an SD card underneath it.
+//
+// The order the contract requires is the order the index already holds. The
+// scanner resolved each season's numbering mode when it wrote the rows, so
+// episode_number is the season-relative number and sorting by it is sorting by
+// the resolved number — which is not what sorting the filenames would give for
+// an absolutely numbered season.
+func (s *Server) GetSeries(w http.ResponseWriter, r *http.Request, id gen.SeriesId) {
+	ctx := r.Context()
+
+	series, err := s.db.Series().Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			s.missing(w, r, "no series with that identifier")
+			return
+		}
+		s.internalError(w, r, err, "getSeries")
+		return
+	}
+
+	seasons, err := s.db.Seasons().ListBySeries(ctx, series.ID)
+	if err != nil {
+		s.internalError(w, r, err, "getSeries")
+		return
+	}
+
+	episodes, err := s.db.Episodes().ListBySeries(ctx, series.ID)
+	if err != nil {
+		s.internalError(w, r, err, "getSeries")
+		return
+	}
+
+	s.writeJSON(w, r, http.StatusOK, seriesDetail(series, seasons, episodes))
+}
+
+// GetEpisode serves one episode with its probed media details and the
+// household's position in it.
+//
+// The series is fetched for its title alone, which the contract requires on an
+// episode so that a player opened straight from a continue-watching row can name
+// the series without a second request.
+func (s *Server) GetEpisode(w http.ResponseWriter, r *http.Request, id gen.EpisodeId) {
+	ctx := r.Context()
+
+	episode, err := s.db.Episodes().Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			s.missing(w, r, "no episode with that identifier")
+			return
+		}
+		s.internalError(w, r, err, "getEpisode")
+		return
+	}
+
+	series, err := s.db.Series().Get(ctx, episode.SeriesID)
+	if err != nil {
+		s.internalError(w, r, err, "getEpisode")
+		return
+	}
+
+	file, err := s.db.MediaFiles().Get(ctx, episode.MediaFileID)
+	if err != nil {
+		s.internalError(w, r, err, "getEpisode")
+		return
+	}
+
+	progress, err := s.progressFor(ctx, library.ItemEpisode, episode.ID)
+	if err != nil {
+		s.internalError(w, r, err, "getEpisode")
+		return
+	}
+
+	s.writeJSON(w, r, http.StatusOK, episodeDetail(episode, series.Title, file, progress))
+}

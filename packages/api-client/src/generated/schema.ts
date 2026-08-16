@@ -176,6 +176,15 @@ export interface paths {
          *     periodically during playback and once more when playback stops, so it is
          *     idempotent: the last write for a title wins and repeating a write changes
          *     nothing.
+         *
+         *     `400` covers everything about the request the server will not act on: a
+         *     `type` that is neither `movie` nor `episode`, a body that is not a
+         *     `ProgressUpdate`, an absent `positionSeconds`, and a position that falls
+         *     outside the title's runtime. A title the index holds no runtime for is
+         *     refused the same way — there is nothing to hold the position against, and
+         *     storing it would mean returning a `durationSeconds` of zero, which shows
+         *     as a finished title rather than an unknown one. `404` means the title
+         *     itself is not indexed.
          */
         put: operations["upsertProgress"];
         post?: never;
@@ -286,6 +295,11 @@ export interface paths {
          *     A scan walks each configured root, skips files whose size and modification
          *     time are unchanged, probes what is new or altered, and drops entries whose
          *     files have disappeared. Rescanning an untouched library is close to free.
+         *
+         *     `400` is a body that is not a `ScanRequest`, or a `libraryIds` that breaks
+         *     one of its bounds: more than 64 entries, or the same identifier twice.
+         *     Both are refused rather than trimmed, since a request quietly reduced to
+         *     something else is reported back as a scan of what was asked for.
          */
         post: operations["startScan"];
         delete?: never;
@@ -381,9 +395,12 @@ export interface components {
          *       report is not there yet.
          *     - `completed` — the most recent run finished. Unclassifiable files do not
          *       make a run fail; they are counted and listed in the report instead.
-         *     - `failed` — the most recent run stopped early, for instance because a
-         *       library root was unreachable. `error` says why, and whatever the run
-         *       managed to index before it stopped is still in the index.
+         *     - `failed` — the most recent run did not complete cleanly, for instance
+         *       because a library root was unreachable. `error` says why, and whatever
+         *       the run managed to index is still in the index. It does not mean the
+         *       run stopped at the first problem: a root that fails does not stop the
+         *       roots after it, so a failed run may have reconciled some roots and not
+         *       others, and its report describes the ones it did.
          * @example completed
          * @enum {string}
          */
@@ -891,7 +908,9 @@ export interface components {
              */
             filesAdded: number;
             /**
-             * @description How many existing entries were re-probed because the file had changed.
+             * @description How many existing entries were re-probed, either because the file had
+             *     changed or because the run was asked for a full one, which re-probes
+             *     files that have not changed.
              * @example 1
              */
             filesUpdated: number;
@@ -1649,6 +1668,20 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            /**
+             * @description `libraryIds` named a library the index does not hold. The request is
+             *     refused whole rather than scanned for the roots that do exist, since
+             *     a caller that mistyped one identifier asked for something this server
+             *     cannot do, and a partial scan reported as a success hides that.
+             */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /**
              * @description A scan is already running. Only one runs at a time — poll
              *     `GET /api/v1/admin/scan/status` for the state of the run in flight;

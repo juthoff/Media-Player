@@ -56,17 +56,24 @@
 //     that does not exist
 //  14. continue-watching excludes finished titles, newest first — checks: the
 //     identifiers returned by ListUnfinished, their order, the effect of a
-//     limit, and the default page a non-positive limit falls back to
-//  15. unmatched files are replaced per root rather than accumulated — checks:
+//     limit, and, against more unfinished titles than one page holds, the rows
+//     a zero limit returns against the rows NoLimit does
+//  15. a continue-watching row carries the title it names — checks: the ItemIDs
+//     ListContinueWatching returns and their order, the Title, SeriesTitle,
+//     SeasonNumber and EpisodeNumber on a movie row and on an episode row, the
+//     exclusion of a finished title, the exclusion of one whose title has been
+//     deleted, and, against more titles in progress than one page holds, the
+//     rows a zero limit returns against the rows NoLimit does
+//  16. unmatched files are replaced per root rather than accumulated — checks:
 //     the rows after each replacement, the minted identifiers, the LibraryID
 //     pointer, and ErrConflict for two records of the same path
-//  16. an empty season is pruned while a populated one survives — checks: the
+//  17. an empty season is pruned while a populated one survives — checks: the
 //     count DeleteEmptyForLibrary returns, the seasons ListBySeries reports
 //     afterwards, and that a season under another root is untouched
-//  17. an empty series is pruned only once its seasons have gone — checks: the
+//  18. an empty series is pruned only once its seasons have gone — checks: the
 //     count from Series().DeleteEmptyForLibrary before and after the seasons
 //     were pruned, and Series().List after each
-//  18. Touch moves a series' UpdatedAt and nothing else — checks: UpdatedAt
+//  19. Touch moves a series' UpdatedAt and nothing else — checks: UpdatedAt
 //     before and after, Title, Year and AddedAt across it, and the error for an
 //     identifier the index does not hold
 //
@@ -91,6 +98,14 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
+
+// defaultPage is how many rows the two continue-watching listings return to a
+// caller that names no limit.
+//
+// It is restated here because the package's own constant is unexported and
+// these scenarios assert from outside it — which is the point: a page size only
+// the package knows about is not one a caller can be shown to get.
+const defaultPage = 50
 
 // ptr returns a pointer to v. The domain types use pointers for everything the
 // scanner may have nothing to record, so building a fully populated value
@@ -1194,19 +1209,207 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("ListUnfinished(limit 1) returned %v, want only the most recent", limited)
 		}
 
-		// A limit of zero or less is a caller that did not ask for a page size,
-		// not a caller asking for nothing. Passed to SQL unaltered, 0 returns an
-		// empty page and a negative value means unlimited — two different wrong
-		// answers to the same omission, so both fall back to the default page.
-		for _, limit := range []int{0, -1} {
-			defaulted, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, limit)
-			if err != nil {
-				t.Fatalf("ListUnfinished(limit %d) = %v, want nil", limit, err)
+		// Zero is a caller that did not ask for a page size, not a caller asking
+		// for nothing: passed to SQL unaltered it returns an empty page, which is
+		// the wrong answer to an omission. NoLimit is the caller that did ask for
+		// everything. The two only tell each other apart once there is more in
+		// progress than one page holds, so there is: a household that watches a
+		// few minutes of everything it owns is the case the API serves unpaged.
+		for i := range defaultPage + 10 {
+			seedProgress(t, db, library.ItemMovie, "mv_page_"+strconv.Itoa(i), 30, false)
+		}
+		total := defaultPage + 12
+
+		paged, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, 0)
+		if err != nil {
+			t.Fatalf("ListUnfinished(limit 0) = %v, want nil", err)
+		}
+		if len(paged) != defaultPage {
+			t.Errorf("ListUnfinished(limit 0) returned %d rows of %d unfinished, want the default "+
+				"page of %d", len(paged), total, defaultPage)
+		}
+
+		everything, err := db.Progress().ListUnfinished(t.Context(), library.HouseholdUserID, storage.NoLimit)
+		if err != nil {
+			t.Fatalf("ListUnfinished(NoLimit) = %v, want nil", err)
+		}
+		if len(everything) != total {
+			t.Errorf("ListUnfinished(NoLimit) returned %d rows, want all %d unfinished titles",
+				len(everything), total)
+		}
+	})
+
+	t.Run("a continue-watching row carries the title it names", func(t *testing.T) {
+		// Attributes checked: the ItemIDs ListContinueWatching returns and their
+		// order; ItemType, Title, SeriesTitle, SeasonNumber, EpisodeNumber,
+		// PositionSeconds, DurationSeconds and UpdatedAt per row; and the page a
+		// limit of zero falls back to.
+		t.Parallel()
+
+		// The progress table holds an item type and an item id and deliberately no
+		// foreign key, so a row on its own cannot say what it is a position in. This
+		// query is where the title, its series and its numbers are joined back on —
+		// once, rather than one query per unfinished title against a database with a
+		// single writer and an SD card underneath it.
+		db := openIndex(t)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		serien := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		file := seedFile(t, db, films.ID, "Manitu.mp4")
+		manitu := seedMovie(t, db, films.ID, file.ID, "Der Schuh des Manitu")
+		finished := seedMovie(t, db, films.ID,
+			seedFile(t, db, films.ID, "Casablanca.mp4").ID, "Casablanca")
+		removed := seedMovie(t, db, films.ID,
+			seedFile(t, db, films.ID, "Verschwunden.mp4").ID, "Verschwunden")
+
+		dark := seedSeries(t, db, serien.ID, "Dark")
+		season := seedSeason(t, db, dark.ID, 2)
+		episode := seedEpisode(t, db, serien.ID, dark.ID, season.ID, 2, 1, "Anfänge")
+
+		// Ordered by a timestamp stored to the second, so two rows written inside
+		// one second are genuinely tied and the clock has to move between them.
+		// One second is the whole cost of pinning the order a household sees.
+		seedProgress(t, db, library.ItemMovie, manitu.ID, 1800.25, false)
+		time.Sleep(1100 * time.Millisecond)
+		seedProgress(t, db, library.ItemEpisode, episode.ID, 600, false)
+
+		// Neither of these may come back, for different reasons: one is finished,
+		// and the other's title has gone from the index. The position itself is
+		// still there and still correct — progress outlives a rescan that removes
+		// and re-creates a title — but there is nothing to render for it.
+		seedProgress(t, db, library.ItemMovie, finished.ID, 5400, true)
+		seedProgress(t, db, library.ItemMovie, removed.ID, 90, false)
+		if err := db.MediaFiles().Delete(t.Context(), removed.MediaFileID); err != nil {
+			t.Fatalf("removing the file behind a watched title: %v", err)
+		}
+
+		watching, err := db.Progress().ListContinueWatching(t.Context(), library.HouseholdUserID, 10)
+		if err != nil {
+			t.Fatalf("ListContinueWatching() = %v, want nil", err)
+		}
+		if len(watching) != 2 {
+			t.Fatalf("ListContinueWatching() returned %d rows, want the two unfinished titles "+
+				"whose rows still exist: %+v", len(watching), watching)
+		}
+		if watching[0].ItemID != episode.ID || watching[1].ItemID != manitu.ID {
+			t.Fatalf("the rows are %q then %q, want the most recently watched first",
+				watching[0].ItemID, watching[1].ItemID)
+		}
+
+		// An episode row carries enough to render "Dark — S02E01 Anfänge" without a
+		// second query, which is the whole point of the read model.
+		if got := watching[0]; got.ItemType != library.ItemEpisode || got.Title != "Anfänge" {
+			t.Errorf("the episode row is a %q titled %q, want an episode titled Anfänge",
+				got.ItemType, got.Title)
+		}
+		if got := watching[0].SeriesTitle; got == nil || *got != "Dark" {
+			t.Errorf("ContinueWatchingItem.SeriesTitle = %v, want Dark", got)
+		}
+		if got := watching[0].SeasonNumber; got == nil || *got != 2 {
+			t.Errorf("ContinueWatchingItem.SeasonNumber = %v, want 2", got)
+		}
+		if got := watching[0].EpisodeNumber; got == nil || *got != 1 {
+			t.Errorf("ContinueWatchingItem.EpisodeNumber = %v, want the season-relative 1", got)
+		}
+		if watching[0].PositionSeconds != 600 || watching[0].DurationSeconds != 5400 {
+			t.Errorf("the episode row is at %v of %v seconds, want 600 of 5400",
+				watching[0].PositionSeconds, watching[0].DurationSeconds)
+		}
+		if watching[0].UpdatedAt.IsZero() {
+			t.Error("ContinueWatchingItem.UpdatedAt is the zero time, and it is the order key")
+		}
+
+		// A film has no series and no numbers, and the three fields stay nil so the
+		// handler can omit them rather than send zeroes a client would render.
+		film := watching[1]
+		if film.ItemType != library.ItemMovie || film.Title != "Der Schuh des Manitu" {
+			t.Errorf("the movie row is a %q titled %q, want a movie titled Der Schuh des Manitu",
+				film.ItemType, film.Title)
+		}
+		if film.SeriesTitle != nil || film.SeasonNumber != nil || film.EpisodeNumber != nil {
+			t.Errorf("the movie row carries series %v, season %v and episode %v; want none of the "+
+				"three", film.SeriesTitle, film.SeasonNumber, film.EpisodeNumber)
+		}
+		if film.PositionSeconds != 1800.25 {
+			t.Errorf("the movie row is at %v seconds, want 1800.25", film.PositionSeconds)
+		}
+
+		for _, row := range watching {
+			if row.ItemID == finished.ID {
+				t.Error("a finished title is listed; completed rows are excluded rather than " +
+					"sorted to the bottom")
 			}
-			if len(defaulted) != 2 {
-				t.Errorf("ListUnfinished(limit %d) returned %d rows, want the %d unfinished "+
-					"titles on a default page", limit, len(defaulted), 2)
+			if row.ItemID == removed.ID {
+				t.Error("a position whose title has been deleted is listed; the join has nothing " +
+					"to show for it until a scan brings the file back")
 			}
+		}
+
+		// Zero is a caller that did not ask for a page size, not one asking for
+		// nothing: passed to SQL unaltered it would return an empty list to somebody
+		// who had watched plenty.
+		defaulted, err := db.Progress().ListContinueWatching(t.Context(), library.HouseholdUserID, 0)
+		if err != nil {
+			t.Fatalf("ListContinueWatching(limit 0) = %v, want nil", err)
+		}
+		if len(defaulted) != 2 {
+			t.Errorf("ListContinueWatching(limit 0) returned %d rows, want the 2 on a default page",
+				len(defaulted))
+		}
+
+		limited, err := db.Progress().ListContinueWatching(t.Context(), library.HouseholdUserID, 1)
+		if err != nil {
+			t.Fatalf("ListContinueWatching(limit 1) = %v, want nil", err)
+		}
+		if len(limited) != 1 || limited[0].ItemID != episode.ID {
+			t.Errorf("ListContinueWatching(limit 1) returned %+v, want only the most recent", limited)
+		}
+
+		// Another profile's list is empty, which is what makes this query safe to
+		// serve without the request naming a user.
+		other, err := db.Progress().ListContinueWatching(t.Context(), "usr_nobody", 10)
+		if err != nil {
+			t.Fatalf("ListContinueWatching() for another profile = %v, want nil", err)
+		}
+		if len(other) != 0 {
+			t.Errorf("a profile that has watched nothing gets %+v, want an empty list", other)
+		}
+
+		// A page and everything are the same list until there is more in progress
+		// than one page holds, so the rest of a page is seeded here — after the
+		// ordering assertions above, which these rows would otherwise tie with,
+		// since updated_at is stored to the second.
+		//
+		// Films rather than bare positions: this listing joins, and a position
+		// whose title the index does not hold is dropped before any limit applies,
+		// so rows with nothing to render would prove nothing about either.
+		for i := range defaultPage {
+			title := "Film " + strconv.Itoa(i)
+			extra := seedMovie(t, db, films.ID, seedFile(t, db, films.ID, title+".mp4").ID, title)
+			seedProgress(t, db, library.ItemMovie, extra.ID, 60, false)
+		}
+		total := defaultPage + 2
+
+		paged, err := db.Progress().ListContinueWatching(t.Context(), library.HouseholdUserID, 0)
+		if err != nil {
+			t.Fatalf("ListContinueWatching(limit 0) = %v, want nil", err)
+		}
+		if len(paged) != defaultPage {
+			t.Errorf("ListContinueWatching(limit 0) returned %d rows of %d in progress, want the "+
+				"default page of %d", len(paged), total, defaultPage)
+		}
+
+		// NoLimit is what the continue-watching endpoint asks for: the contract
+		// gives it no paging parameter and defines total as how many titles are in
+		// progress, so a capped query would under-report it with no way for a
+		// client to discover the rest.
+		everything, err := db.Progress().ListContinueWatching(t.Context(), library.HouseholdUserID, storage.NoLimit)
+		if err != nil {
+			t.Fatalf("ListContinueWatching(NoLimit) = %v, want nil", err)
+		}
+		if len(everything) != total {
+			t.Errorf("ListContinueWatching(NoLimit) returned %d rows, want all %d unfinished "+
+				"titles whose row still exists", len(everything), total)
 		}
 	})
 

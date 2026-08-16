@@ -38,27 +38,68 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage"
 )
+
+// idleScanner is an api.Scanner that has never run anything.
+//
+// New requires a scanner, and none of the scenarios below reaches a handler that
+// drives one: they exercise the chain around the routing table rather than what
+// is behind it.
+type idleScanner struct{}
+
+// Start admits nothing, because nothing here asks it to.
+func (idleScanner) Start(context.Context, scanner.Request) (scanner.Status, error) {
+	return scanner.Status{State: scanner.StateIdle}, nil
+}
+
+// Status reports a server on which no scan has run.
+func (idleScanner) Status() scanner.Status {
+	return scanner.Status{State: scanner.StateIdle}
+}
 
 // testServer builds a Server whose log is captured, so a scenario can assert on
 // what a middleware recorded as well as on what it wrote.
+//
+// The index is a real, migrated SQLite file in the test's own temporary
+// directory. New requires one and no scenario in this file reads it, but a
+// handler reached through the chain may: the deadline scenario drives
+// /api/v1/movies.
 func testServer(t *testing.T) (*Server, *bytes.Buffer) {
 	t.Helper()
 
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+
 	var logged bytes.Buffer
 	server, err := New(Options{
-		Logger: slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:  slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		DB:      db,
+		Scanner: idleScanner{},
 	})
 	if err != nil {
 		t.Fatalf("New() = %v, want a server", err)

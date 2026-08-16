@@ -1,4 +1,4 @@
-// Tests for internal/api's HTTP surface: the health endpoint, the twelve
+// Tests for internal/api's HTTP surface: the health endpoint, the three
 // operations this build does not serve yet, and what a request that matches no
 // route gets back.
 //
@@ -13,9 +13,14 @@
 // chain — redactPath, levelFor, recoverPanic and the recorder — are asserted
 // from inside the package in middleware_test.go and log_test.go, which say why.
 //
+// This file also holds the harness the rest of the external tests share: the
+// handler builder, the request helpers, a real index in a temporary directory
+// and the scanner stub. handlers_test.go builds on all four.
+//
 // Scenarios:
-//  1. New refuses to build a server that cannot log — checks: the returned
-//     error, and that no Server came back with it
+//  1. New refuses to build a server missing a dependency — checks, per missing
+//     option: the returned error, the part of the message that names what is
+//     missing, and that no Server came back with it
 //  2. /healthz reports that the process is up — checks: the status code, the
 //     Content-Type, the decoded HealthStatus.Status and UptimeSeconds
 //  3. the version is omitted when the build has none and present when it does —
@@ -39,29 +44,120 @@
 //     not silently inherit the generated plain-text default.
 //   - Authentication. No middleware enforces it yet; the contract test asserts
 //     which operations are declared to require it.
+//   - The nine operations that read and write the index. They are
+//     handlers_test.go's subject, which seeds the index this file only needs to
+//     exist.
 package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
+// stubScanner is an api.Scanner whose answers a scenario sets directly.
+//
+// Every branch the two admin handlers have is a sentinel Start returns, and
+// reaching them through the real scanner would mean a mounted library, an
+// ffprobe on the machine and a race with a background goroutine for each one.
+// The interface exists precisely so a test does not need any of that.
+type stubScanner struct {
+	// mu guards the fields below, because a scenario may drive one handler from
+	// several requests and the recorded requests are read after they land.
+	mu sync.Mutex
+	// startErr is what Start refuses a scan with. Nil admits it.
+	startErr error
+	// startStatus is what Start returns when it admits a scan.
+	startStatus scanner.Status
+	// current is what Status reports.
+	current scanner.Status
+	// requests are the scans Start was asked for, in the order they arrived.
+	requests []scanner.Request
+}
+
+// Start records the request and answers with whatever the scenario configured.
+func (s *stubScanner) Start(_ context.Context, req scanner.Request) (scanner.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.requests = append(s.requests, req)
+	if s.startErr != nil {
+		return scanner.Status{}, s.startErr
+	}
+	return s.startStatus, nil
+}
+
+// Status reports the run the scenario configured.
+func (s *stubScanner) Status() scanner.Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.current
+}
+
+// asked returns the requests Start was handed.
+func (s *stubScanner) asked() []scanner.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]scanner.Request(nil), s.requests...)
+}
+
+// openIndex opens a migrated, empty index in the test's own temporary directory
+// and closes it when the test ends.
+//
+// A real SQLite file rather than a fake: the index is embedded, the handlers are
+// query-then-convert with nothing in between, and a mocked repository would
+// prove that the mock returns what the test put in it. Cleanup is registered
+// with t.Cleanup because this helper returns long before the test does.
+func openIndex(t *testing.T) *storage.DB {
+	t.Helper()
+
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+	return db
+}
+
 // newHandler builds the server's real handler, including the middleware chain.
+//
+// Anything opts leaves unset is filled with what New requires but the scenario
+// does not care about: a logger that discards, an empty index, and a scanner
+// reporting a server on which nothing has run.
 func newHandler(t *testing.T, opts api.Options) http.Handler {
 	t.Helper()
 
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if opts.DB == nil {
+		opts.DB = openIndex(t)
+	}
+	if opts.Scanner == nil {
+		opts.Scanner = &stubScanner{current: scanner.Status{State: scanner.StateIdle}}
 	}
 	server, err := api.New(opts)
 	if err != nil {
@@ -97,21 +193,58 @@ func decodeJSON(t *testing.T, rec *httptest.ResponseRecorder, v any) {
 func TestServer(t *testing.T) {
 	t.Parallel()
 
-	t.Run("New refuses to build a server that cannot log", func(t *testing.T) {
-		// Attributes checked: the returned error and its message, and that no
-		// Server came back with it.
+	t.Run("New refuses to build a server missing a dependency", func(t *testing.T) {
 		t.Parallel()
 
-		server, err := api.New(api.Options{})
-		if err == nil {
-			t.Fatal("New() = nil, want an error: a server whose panics and requests go nowhere " +
-				"is worse than one that refuses to start")
+		// All three are required, including for a server that would only ever be
+		// asked for /healthz. One built without an index or a scanner would answer
+		// every library operation with a panic while still reporting itself
+		// healthy, and the supervisor would keep it running — which is a worse
+		// failure than refusing to start.
+		db := openIndex(t)
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+		tests := []struct {
+			name string
+			opts api.Options
+			// want is the part of the message that has to name what is missing, so
+			// that the operator reading a startup failure knows which one it was.
+			want string
+		}{
+			{
+				name: "no logger, which would send every request and panic nowhere",
+				opts: api.Options{DB: db, Scanner: &stubScanner{}},
+				want: "logger",
+			},
+			{
+				name: "no index, which every library operation reads",
+				opts: api.Options{Logger: logger, Scanner: &stubScanner{}},
+				want: "index",
+			},
+			{
+				name: "no scanner, which the two admin operations drive",
+				opts: api.Options{Logger: logger, DB: db},
+				want: "scanner",
+			},
 		}
-		if server != nil {
-			t.Error("New() returned a server alongside the error")
-		}
-		if !strings.Contains(err.Error(), "logger") {
-			t.Errorf("New() = %v, want the message to name the logger", err)
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the returned error and its message, and that no
+				// Server came back with it.
+				t.Parallel()
+
+				server, err := api.New(tc.opts)
+				if err == nil {
+					t.Fatal("New() = nil, want an error")
+				}
+				if server != nil {
+					t.Error("New() returned a server alongside the error")
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("New() = %v, want the message to mention %q", err, tc.want)
+				}
+			})
 		}
 	})
 
@@ -189,8 +322,13 @@ func TestServer(t *testing.T) {
 		// has to be moved out deliberately, and one whose route was mistyped
 		// answers 404 instead of 501, which is the difference this catches.
 		//
+		// It was twelve rows and is now three. The nine that left are served
+		// against the index and are handlers_test.go's subject; the three that
+		// remain are each waiting on something outside this package — a thumbnail
+		// cache for getImage, and internal/streaming for the other two.
+		//
 		// The identifiers in the paths are shaped like real ones but name nothing;
-		// no handler reads them yet, and the routing is what is under test.
+		// no handler reads them, and the routing is what is under test.
 		tests := []struct {
 			method string
 			target string
@@ -199,18 +337,9 @@ func TestServer(t *testing.T) {
 			// reached without mapping a path back to the specification.
 			operation string
 		}{
-			{http.MethodGet, "/api/v1/movies", "listMovies"},
-			{http.MethodGet, "/api/v1/movies/mv_abc123", "getMovie"},
-			{http.MethodGet, "/api/v1/series", "listSeries"},
-			{http.MethodGet, "/api/v1/series/sr_abc123", "getSeries"},
-			{http.MethodGet, "/api/v1/episodes/ep_abc123", "getEpisode"},
-			{http.MethodGet, "/api/v1/continue-watching", "listContinueWatching"},
-			{http.MethodPut, "/api/v1/progress/movie/mv_abc123", "upsertProgress"},
 			{http.MethodGet, "/api/v1/items/movie/mv_abc123/stream-url", "createStreamUrl"},
 			{http.MethodGet, "/stream/a-signed-token", "streamMedia"},
 			{http.MethodGet, "/api/v1/images/im_abc123", "getImage"},
-			{http.MethodPost, "/api/v1/admin/scan", "startScan"},
-			{http.MethodGet, "/api/v1/admin/scan/status", "getScanStatus"},
 		}
 
 		handler := newHandler(t, api.Options{})

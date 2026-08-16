@@ -24,6 +24,19 @@ const progressColumns = `user_id, item_type, item_id, position_seconds,
 // plenty.
 const defaultContinueWatchingLimit = 50
 
+// NoLimit asks a listing for every row rather than for a page of them.
+//
+// It exists because the two ways SQL expresses "everything" are both traps
+// here: omitting the clause means writing a second query, and a negative LIMIT
+// is SQLite reading "no limit" from the same value another database reads as an
+// error. Naming it keeps that decision at the call site, where a reader can see
+// that the caller meant it.
+//
+// Both listings here honour it, and they have to: a constant that meant "every
+// row" to one method taking a limit and "a default page" to the other beside it
+// would be read once and misused thereafter.
+const NoLimit = -1
+
 // ProgressRepo reads and writes playback positions.
 //
 // This is the one repository whose rows a rescan cannot rebuild. Nothing on
@@ -93,13 +106,14 @@ func (r *ProgressRepo) Get(ctx context.Context, userID string, itemType library.
 // to the bottom, and the ordering and filter together are exactly what the
 // supporting index is built for.
 //
-// A non-positive limit selects this package's default page size rather than
-// reaching SQL, where the two non-positive values mean opposite things and
-// neither is what a caller wants: zero returns no rows at all, and a negative
-// limit means no limit. A handler that defaults an absent query parameter to
-// the zero value therefore gets a page, not an empty list.
+// A zero limit selects this package's default page size rather than reaching
+// SQL, where zero returns no rows at all — so a handler that defaults an absent
+// query parameter to the zero value gets a page, not an empty list. NoLimit
+// returns every unfinished title, on the same terms as ListContinueWatching:
+// one exported constant that meant a page here and everything there would be
+// worse than either rule on its own.
 func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit int) ([]library.Progress, error) {
-	if limit <= 0 {
+	if limit == 0 {
 		limit = defaultContinueWatchingLimit
 	}
 
@@ -126,6 +140,103 @@ func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit 
 		return nil, fmt.Errorf("listing continue-watching: %w", err)
 	}
 	return all, nil
+}
+
+// ListContinueWatching returns a profile's unfinished titles with the title
+// itself joined on, most recently watched first, at most limit of them.
+//
+// It answers the same question as ListUnfinished and is what the API serves.
+// The difference is that a continue-watching row has to show a title, and for an
+// episode its series and its numbers, none of which the progress table holds:
+// item_id names a movie or an episode and carries no foreign key, deliberately,
+// so that a position survives a rescan that deletes and re-creates the row. So
+// the join has to be written out by hand, once, here — the alternative is a
+// caller fetching each title in turn, which is one query per unfinished title
+// against a database with a single writer and a household's worth of SD-card IO.
+//
+// Two left joins rather than one because item_type decides which table item_id
+// points into, and a third for the series an episode belongs to. A row whose
+// title has since been deleted matches neither, and the WHERE clause drops it:
+// the position is still in the index and still correct, but there is nothing to
+// show for it until a scan brings the file back.
+//
+// A zero limit selects the package default and NoLimit returns every unfinished
+// title, which is what the unpaginated continue-watching endpoint asks for.
+func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, limit int) ([]library.ContinueWatchingItem, error) {
+	if limit == 0 {
+		limit = defaultContinueWatchingLimit
+	}
+
+	rows, err := r.db.reader.QueryContext(ctx, `
+		SELECT p.item_type, p.item_id,
+		       COALESCE(m.title, e.title),
+		       s.title,
+		       e.season_number, e.episode_number,
+		       COALESCE(m.image_id, e.image_id),
+		       p.position_seconds, p.duration_seconds, p.updated_at
+		FROM progress p
+		-- The item_type tests belong in ON rather than WHERE. In WHERE they
+		-- would stop being join conditions and start filtering the result,
+		-- which discards every episode row, since m.* is NULL for those.
+		LEFT JOIN movie m ON p.item_type = 'movie' AND m.id = p.item_id
+		LEFT JOIN episode e ON p.item_type = 'episode' AND e.id = p.item_id
+		LEFT JOIN series s ON s.id = e.series_id
+		WHERE p.user_id = ? AND p.completed = 0
+		-- Also what keeps the COALESCE above non-null: the title is scanned
+		-- into a plain string, so an orphaned position must not reach it.
+		  AND (m.id IS NOT NULL OR e.id IS NOT NULL)
+		ORDER BY p.updated_at DESC
+		LIMIT ?`,
+		userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing continue-watching: %w", err)
+	}
+	defer rows.Close()
+
+	var all []library.ContinueWatchingItem
+	for rows.Next() {
+		item, err := scanContinueWatching(rows)
+		if err != nil {
+			return nil, fmt.Errorf("listing continue-watching: %w", err)
+		}
+		all = append(all, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing continue-watching: %w", err)
+	}
+	return all, nil
+}
+
+// scanContinueWatching reads one joined continue-watching row.
+func scanContinueWatching(row rowScanner) (library.ContinueWatchingItem, error) {
+	// Nullable because of the joins, not because of the schema: series.title,
+	// season_number and episode_number are all NOT NULL on their own tables, but
+	// a movie row matches no episode and so matches no series either.
+	var (
+		item          library.ContinueWatchingItem
+		itemType      string
+		seriesTitle   sql.NullString
+		seasonNumber  sql.NullInt64
+		episodeNumber sql.NullInt64
+		imageID       sql.NullString
+		updated       string
+	)
+	err := row.Scan(&itemType, &item.ItemID, &item.Title, &seriesTitle,
+		&seasonNumber, &episodeNumber, &imageID,
+		&item.PositionSeconds, &item.DurationSeconds, &updated)
+	if err != nil {
+		return library.ContinueWatchingItem{}, err
+	}
+
+	item.ItemType = library.ItemType(itemType)
+	item.SeriesTitle = stringPtr(seriesTitle)
+	item.SeasonNumber = intPtr(seasonNumber)
+	item.EpisodeNumber = intPtr(episodeNumber)
+	item.ImageID = stringPtr(imageID)
+	if item.UpdatedAt, err = parseTime(updated); err != nil {
+		return library.ContinueWatchingItem{}, err
+	}
+	return item, nil
 }
 
 // scanProgress reads one progress row in progressColumns order.
