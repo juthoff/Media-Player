@@ -17,8 +17,10 @@ import (
 // restart the container, so making it depend on the mount would turn a NAS
 // reboot into a restart loop.
 //
-// It is one of the two operations the contract leaves unauthenticated, because
-// the supervisor has no device token.
+// It is one of the four operations the contract leaves unauthenticated, because
+// the supervisor has no device token. The others are streamMedia, which carries
+// its own signature, and the two pairing operations a device reaches before it
+// has a token to send.
 func (s *Server) GetHealth(w http.ResponseWriter, r *http.Request) {
 	status := gen.HealthStatus{
 		Status:        gen.Ok,

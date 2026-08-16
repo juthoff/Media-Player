@@ -12,9 +12,9 @@ continue-watching, the progress write, and the admin scan trigger and its status
 never re-encoding anything. `config/`, `library/`, `storage/`, `naming/`, `scanner/`, `api/` and
 `streaming/` are real, and so is the initial schema in `migrations/`. `media/` inspects a file with
 `ffprobe` and rules on whether it can be direct-played, but the thumbnail half of that package is not
-written. One operation still answers `501` — `getImage`, which waits on those thumbnails — and
-nothing authenticates yet, so `webui/` is still empty and the contract's two security schemes are
-declared and unenforced.
+written. Six operations still answer `501` — `getImage`, which waits on those thumbnails, and the
+five pairing operations, which wait on a token store — and nothing authenticates yet, so `webui/` is
+still empty and the contract's two security schemes are declared and unenforced.
 
 ## What's in here
 

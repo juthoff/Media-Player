@@ -42,8 +42,10 @@ contains.
 ```
 
 One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA
-exists. One operation is unserved for an unrelated reason — `getImage` answers `501` because no scan
-generates thumbnails, so `image_id` is null on every row and there would be nothing to return.
+exists. Six operations are unserved for unrelated reasons — `getImage` answers `501` because no scan
+generates thumbnails, so `image_id` is null on every row and there would be nothing to return, and
+the five pairing operations answer `501` because the device-token store they issue into does not
+exist yet.
 Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner and the
 streamer, `startScan` is what asks the scanner to run, and `createStreamUrl` and `streamMedia` are
 what ask the streamer to mint a signed URL and serve the bytes behind it.

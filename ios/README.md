@@ -73,8 +73,11 @@ has exercised either yet.
 
 ## What has to be settled first
 
-- **Authentication.** The PWA holds a bearer token; how a native client pairs and stores one is
-  unresolved — see [#28](https://github.com/juthoff/Media-Player/issues/28) for the pairing,
-  issuance and revocation endpoints the contract does not yet specify.
+- **Authentication.** The contract specifies the pairing, issuance and revocation endpoints as of
+  [#28](https://github.com/juthoff/Media-Player/issues/28), so a generated Swift client gets them for
+  free and the device-authorisation shape suits a TV or a phone better than a password field would.
+  What is unresolved is where a native client *stores* the token it is issued — the Keychain, and on
+  which access class — and that no server implements the flow yet
+  ([#13](https://github.com/juthoff/Media-Player/issues/13)).
 - **Playback.** `AVPlayer` sends its own range requests and expects a stable URL. Signed stream URLs
   expire, so the client needs a policy for renewing one mid-playback.
