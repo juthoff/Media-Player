@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -108,7 +107,13 @@ func New(opts Options) (*Prober, error) {
 func (p *Prober) Binary() string { return p.binary }
 
 // Probe inspects one file and returns what ffprobe read from it, together with
-// a verdict on whether it can be direct-played. path must be absolute.
+// a verdict on whether it can be direct-played.
+//
+// The file is named the way the index holds it: rootPath is the library root's
+// absolute mount point, relPath the slash-relative path beneath it that the
+// scanner's walk produced. They are taken separately rather than joined by the
+// caller because this package opens the file beneath that root, so a component
+// that has become a symbolic link out of the library cannot be read.
 //
 // A file that reads fine but will not play is not an error — it comes back with
 // Playable false and a reason, because ADR 0005 requires such a file to be
@@ -116,13 +121,25 @@ func (p *Prober) Binary() string { return p.binary }
 // inspect at all, and it is one of:
 //
 //   - *ProbeError, matched with errors.As, when ffprobe ran and refused the file
+//   - ErrNotRegularFile, when something other than a regular file stands where
+//     the walk saw one — the last component of relPath only; see below
 //   - ErrOutputTooLarge, when ffprobe printed more than the cap allows
+//   - ErrMalformedOutput, when it exited cleanly and printed something that is
+//     not the document this package reads
+//   - ErrProbeInterrupted, when a signal killed it before it could exit
 //   - an fs error, matching fs.ErrNotExist or fs.ErrPermission, when the file
 //     could not be opened
 //   - context.DeadlineExceeded when the probe outlived Options.Timeout, or
 //     context.Canceled when the caller cancelled it
-//   - a plain error for a relative path, a directory, or output that will not
-//     decode
+//   - a plain error for a root that is not absolute, a stored path that leaves
+//     it, or an ffprobe that could not be started at all
+//
+// One kind of substitution has no entry of its own there: a directory along
+// relPath that has become a link out of the root. os.Root refuses it as it
+// resolves, so nothing outside the library is read, but the refusal carries
+// neither ErrNotRegularFile nor an fs sentinel and so arrives as a plain error.
+// The scanner then records the file as unreadable rather than as substituted —
+// both true, and not the more useful of the two. Issue #96.
 //
 // No error it returns names the file. The scanner records these against an
 // unmatched_file row whose reason reaches clients, and the contract forbids
@@ -131,10 +148,21 @@ func (p *Prober) Binary() string { return p.binary }
 //
 // The whole call is bounded by Options.Timeout, applied to a context derived
 // from ctx, so a caller that cancels earlier still wins.
-func (p *Prober) Probe(ctx context.Context, path string) (Info, error) {
-	if !filepath.IsAbs(path) {
-		return Info{}, errors.New("media: an absolute path is required")
+func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, error) {
+	if !filepath.IsAbs(rootPath) {
+		return Info{}, errors.New("media: an absolute library root is required")
 	}
+	// The stored form: slash-relative and never escaping, as the scanner's walk
+	// produces it. Checked anyway, because the value has been through a database
+	// since then and a corrupt row should be a refusal rather than a syscall.
+	name := filepath.FromSlash(relPath)
+	if !filepath.IsLocal(name) {
+		return Info{}, errors.New("media: a path inside the library root is required")
+	}
+	// An absolute root joined with a local name is absolute, which is what the
+	// trailing -- in probeArgs relies on: it can neither begin with a dash nor be
+	// read as a protocol prefix.
+	path := filepath.Join(rootPath, name)
 
 	// Derived once, here rather than around the exec alone, so that the box walk
 	// below is bounded by the same deadline. Its reads are individually cheap but
@@ -143,22 +171,11 @@ func (p *Prober) Probe(ctx context.Context, path string) (Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
-	file, err := os.Open(path)
+	file, stat, err := openInRoot(rootPath, name)
 	if err != nil {
-		return Info{}, pathFree("opening the file", err)
+		return Info{}, err
 	}
 	defer file.Close()
-
-	stat, err := file.Stat()
-	if err != nil {
-		return Info{}, pathFree("reading the file's size", err)
-	}
-	// Not merely "is it a directory": a FIFO would have blocked the Open above
-	// with no deadline covering it, and a device node would give ffprobe an
-	// endless stream to read.
-	if !stat.Mode().IsRegular() {
-		return Info{}, errors.New("media: the path is not a regular file")
-	}
 
 	output, err := p.output(ctx, path)
 	if err != nil {
@@ -170,8 +187,10 @@ func (p *Prober) Probe(ctx context.Context, path string) (Info, error) {
 	switch {
 	case isMP4:
 		// One demuxer serves the whole MP4 family, so ffprobe cannot tell an
-		// .mp4 from an .m4v and the extension is the only thing that can.
-		container = containerFromExtension(path)
+		// .mp4 from an .m4v and the extension is the only thing that can. Taken
+		// from the stored name rather than from anything the filesystem
+		// resolved, so it describes the file the index names.
+		container = containerFromExtension(name)
 	case container == "":
 		container = unknownContainer
 	}

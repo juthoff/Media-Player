@@ -1,0 +1,330 @@
+//go:build unix
+
+// Tests for what a scan does about a file that stops being a file between the
+// walk that found it and the probe that reads it.
+//
+// A separate file, and build-tagged, because staging the substitutions needs
+// mkfifo(1) and symbolic links. The scenarios in scan_test.go and rescan_test.go
+// change the tree between two scans, which is a different subject: this one
+// changes it during one, through the hook fakeFFprobe.afterProbing installs.
+//
+// The ordering is deterministic rather than merely likely, and it is worth
+// stating exactly why. The walk yields files in lexical order; probeAll starts
+// them in that order behind a semaphore of ProbeConcurrency slots; and the hook
+// runs before the fake ffprobe exits, so the file it fires on is still holding
+// its slot while the substitution happens. Installing the hook on the first
+// ProbeConcurrency files therefore stops every later probe from starting until
+// one of them has finished, and each of those hooks performs every substitution
+// the scenario needs. Whichever finishes first, the mount has already changed
+// before any of the files it changed can be reached. That is why the hooks below
+// sit on the lexically first files and the substituted ones on the last, and why
+// there is no sleep anywhere in this file.
+//
+// Package scanner_test: see scanner_test.go for the index, the tree builders,
+// the fake ffprobe and the counters.
+//
+// Scenarios:
+//  1. a file substituted between the walk and the probe is reported rather than
+//     followed — checks: the report entries' Path and Reason for a named pipe
+//     and for a symbolic link out of the root, that neither has a media_file
+//     row, that the fake ffprobe's argv log names neither of them, that the
+//     untouched files are indexed with their movie rows, the five counters, and
+//     that no reason in the report carries a path separator
+//  2. two named pipes do not take the probe pool with them — checks:
+//     Status.State after a run whose two substituted files fill the whole probe
+//     pool, the report entries for both, and that a second Start is admitted
+//     rather than refused with ErrScanInProgress
+//
+// Out of scope:
+//   - The window between the check and the open inside one probe.
+//     internal/media reproduces that with a renaming goroutine, against the two
+//     stats and the O_NONBLOCK open that close it; from here it is one
+//     indistinguishable error.
+//   - A file substituted before the walk rather than after it, which
+//     rescan_test.go covers as an ordinary symbolic link.
+package scanner_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// scannerWithConcurrency builds a Scanner whose probe pool is a size the
+// scenario chose, and shuts it down when the test ends.
+//
+// The size is stated rather than defaulted because it is half of what makes the
+// ordering above deterministic: the hooks have to cover every slot in the pool.
+func scannerWithConcurrency(t *testing.T, db *storage.DB, fake *fakeFFprobe, concurrency int) *scanner.Scanner {
+	t.Helper()
+
+	s, err := scanner.New(scanner.Options{
+		DB:               db,
+		Prober:           fake.prober(t),
+		Extensions:       indexedExtensions,
+		Logger:           discardLogger(),
+		ProbeConcurrency: concurrency,
+	})
+	if err != nil {
+		t.Fatalf("scanner.New() = %v, want a Scanner", err)
+	}
+	t.Cleanup(func() {
+		// Not t.Context(), for the reason scannerFor records: that one is
+		// cancelled just before the cleanups run, and Shutdown would then return
+		// without waiting for the run it just cancelled.
+		ctx, cancel := context.WithTimeout(context.Background(), scanDeadline)
+		defer cancel()
+
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("shutting the scanner down: %v", err)
+		}
+	})
+	return s
+}
+
+// pipeOver renders the shell that puts a named pipe where the file at path is.
+//
+// Staged under a name of its own and renamed into place rather than removed and
+// recreated: rename(2) is atomic, so the name resolves to a file or to a pipe at
+// every instant and never to nothing. That matters because "nothing" is a
+// different disposition — the scan forgets the file rather than reporting it —
+// so a hook that left even a moment's gap would make the scenario prove
+// something other than what it claims. Two hooks running at once want two
+// staging names for the same reason.
+func pipeOver(path, staging string) string {
+	return fmt.Sprintf("mkfifo '%s'\nmv '%s' '%s'\n", staging, staging, path)
+}
+
+// linkOver renders the shell that puts a symbolic link to target where the file
+// at path is, staged and renamed for the reason pipeOver records.
+func linkOver(target, path, staging string) string {
+	return fmt.Sprintf("ln -s '%s' '%s'\nmv '%s' '%s'\n", target, staging, staging, path)
+}
+
+// under joins a slash-separated relative path onto a root, for building the
+// absolute paths a shell script needs.
+func under(root, relPath string) string {
+	return filepath.Join(root, filepath.FromSlash(relPath))
+}
+
+// reportEntry returns the report entry for one path under a root, failing the
+// test when the scan recorded none.
+func reportEntry(t *testing.T, db *storage.DB, libraryID, relPath string) library.UnmatchedFile {
+	t.Helper()
+
+	for _, entry := range unmatchedFor(t, db, libraryID) {
+		if entry.Path == relPath {
+			return entry
+		}
+	}
+	t.Fatalf("the scan report holds no entry for %q — a file the scan could not read must be "+
+		"recorded rather than dropped, or the household has no way to find out it is missing", relPath)
+	return library.UnmatchedFile{}
+}
+
+// TestSubstitutedFile covers a mount that changes while a scan is probing it.
+// See scenario 1 in the file header.
+func TestSubstitutedFile(t *testing.T) {
+	// Attributes checked: the two report entries' Path and Reason, ErrNotFound
+	// from MediaFiles().GetByLocation for both, the fake ffprobe's argv log, the
+	// untouched files' media_file and movie rows, the five counters, and that no
+	// reason carries a path separator.
+	t.Parallel()
+
+	// The names carry the ordering: the walk yields lexically, so the trigger
+	// must sort ahead of both substituted files. Renaming one breaks it silently.
+	const (
+		trigger = "Anfang (2001).mp4"
+		pipe    = "Zwei Pfeifen (2020).mp4"
+		link    = "Zwielicht (1996).mp4"
+	)
+
+	db := openIndex(t)
+	fake := newFFprobe(t)
+	root := writeTree(t,
+		trigger,
+		"Casablanca (1942).mp4",
+		"Metropolis (1927).mp4",
+		pipe,
+		link,
+	)
+	// The file the link points at is a real, playable MP4 outside the library.
+	// If anything ever followed the link, the scan would index a title from a
+	// directory nobody configured — which is the outcome the argv assertion
+	// below rules out at the only place it could happen, the child process.
+	outside := writeMedia(t, t.TempDir(), "Geheim.mp4", defaultFiller)
+
+	fake.afterProbing(t, trigger,
+		pipeOver(under(root, pipe), under(root, ".staging-pipe"))+
+			linkOver(outside, under(root, link), under(root, ".staging-link")))
+
+	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+	// One slot, so the pool is strictly sequential: no probe after the trigger's
+	// can start until the trigger's own has returned, and the hook has run by
+	// then.
+	status := runScan(t, scannerWithConcurrency(t, db, fake, 1), scanner.Request{})
+
+	if status.State != scanner.StateCompleted {
+		t.Fatalf("Status.State = %q (%s), want %q — a file that changed under the scan is one "+
+			"file's problem, not the library's", status.State, status.Error, scanner.StateCompleted)
+	}
+
+	for _, relPath := range []string{pipe, link} {
+		entry := reportEntry(t, db, roots[0].ID, relPath)
+		if entry.Reason != scanner.ReasonNotRegularFile {
+			t.Errorf("the report entry for %q reads %q, want %q", relPath, entry.Reason,
+				scanner.ReasonNotRegularFile)
+		}
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound — nothing was read, "+
+				"so there is nothing to record about it", relPath, err)
+		}
+	}
+
+	// The assertion the rest of the scenario rests on. ffprobe is a child process
+	// handed a filename; a name that resolves outside the library reaching it is
+	// the whole exposure, and the log is one line per invocation.
+	for _, probed := range fake.probes(t) {
+		if name := filepath.Base(probed); name == pipe || name == link {
+			t.Errorf("ffprobe was asked about %q, want it never to have been started for a file "+
+				"that is no longer a regular file", name)
+		}
+	}
+
+	// The other three are ordinary files that never changed, and a scan that
+	// reported two substitutions by giving up on the root would pass every
+	// assertion above.
+	for _, relPath := range []string{trigger, "Casablanca (1942).mp4", "Metropolis (1927).mp4"} {
+		file := mediaFileAt(t, db, roots[0].ID, relPath)
+		if file.ProbedAt == nil {
+			t.Errorf("the indexed file %q has no ProbedAt, want the probe that wrote it", relPath)
+		}
+	}
+	if films := moviesUnder(t, db, roots[0].ID); len(films) != 3 {
+		t.Errorf("the library holds %d films, want the 3 whose files were still files", len(films))
+	}
+
+	checkCounts(t, status.Counts, counts{seen: 5, added: 3, unmatched: 2})
+
+	// Every reason in this package is a constant precisely so that no path
+	// reaches a client through one; UnmatchedFile.Path already names the file.
+	for _, entry := range unmatchedFor(t, db, roots[0].ID) {
+		if strings.Contains(entry.Reason, "/") {
+			t.Errorf("the report entry for %q reads %q, want a reason carrying no path",
+				entry.Path, entry.Reason)
+		}
+	}
+}
+
+// TestSubstitutedPipesFreeThePool covers a scan whose every probe slot lands on
+// a named pipe. See scenario 2 in the file header.
+func TestSubstitutedPipesFreeThePool(t *testing.T) {
+	// Attributes checked: Status.State, the report entries for both pipes, and
+	// the error from a second Start.
+	t.Parallel()
+
+	// Both triggers sort ahead of both pipes, for the reason the file header
+	// gives; renaming any of the four breaks the ordering silently.
+	const (
+		firstTrigger  = "Anfang (2001).mp4"
+		secondTrigger = "Auftakt (2003).mp4"
+		firstPipe     = "Zwei Pfeifen (2020).mp4"
+		secondPipe    = "Zwielicht (1996).mp4"
+	)
+
+	db := openIndex(t)
+	fake := newFFprobe(t)
+	root := writeTree(t,
+		firstTrigger,
+		secondTrigger,
+		"Casablanca (1942).mp4",
+		"Metropolis (1927).mp4",
+		firstPipe,
+		secondPipe,
+	)
+
+	// Both triggers perform both substitutions, each through staging names of its
+	// own. Either one finishing is what frees the first slot, so whichever it is,
+	// the mount has already changed before the third probe starts.
+	for index, trigger := range []string{firstTrigger, secondTrigger} {
+		fake.afterProbing(t, trigger,
+			pipeOver(under(root, firstPipe), under(root, fmt.Sprintf(".staging-%d-1", index)))+
+				pipeOver(under(root, secondPipe), under(root, fmt.Sprintf(".staging-%d-2", index))))
+	}
+
+	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+	// Two, stated rather than defaulted: it is production's own ProbeConcurrency,
+	// and it is exactly the number of pipes this scenario substitutes. Before
+	// issue #56 both slots would have been taken by an open(2) waiting for a
+	// writer that never comes, the run would never leave the running state, and
+	// every later scan would be refused with ErrScanInProgress for the life of
+	// the process.
+	s := scannerWithConcurrency(t, db, fake, 2)
+
+	status := awaitBounded(t, s, scanner.Request{})
+	if status.State != scanner.StateCompleted {
+		t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+	}
+	for _, relPath := range []string{firstPipe, secondPipe} {
+		if entry := reportEntry(t, db, roots[0].ID, relPath); entry.Reason != scanner.ReasonNotRegularFile {
+			t.Errorf("the report entry for %q reads %q, want %q", relPath, entry.Reason,
+				scanner.ReasonNotRegularFile)
+		}
+	}
+
+	// The symptom the issue was reported as. A run that never finishes holds the
+	// flag Start admits against, so the household's scan button answers 409
+	// forever and the library freezes at whatever the last completed run indexed.
+	second := awaitBounded(t, s, scanner.Request{})
+	if second.State != scanner.StateCompleted {
+		t.Errorf("the second run ended %q (%s), want %q", second.State, second.Error,
+			scanner.StateCompleted)
+	}
+}
+
+// awaitBounded starts a scan and waits for it to leave the running state, giving
+// up after scanDeadline rather than waiting for the whole package's timeout.
+//
+// The wait runs on a goroutine of its own and the bound is a select, because the
+// failure this file is about does not fail — it hangs. A probe parked in open(2)
+// on a named pipe has nothing to interrupt it, so a poll loop on this goroutine
+// would take the package's timeout and print a stack instead of a scenario.
+func awaitBounded(t *testing.T, s *scanner.Scanner, req scanner.Request) scanner.Status {
+	t.Helper()
+
+	if _, err := s.Start(t.Context(), req); err != nil {
+		t.Fatalf("Start() = %v, want the scan admitted — a run that never finished would refuse "+
+			"this one with ErrScanInProgress", err)
+	}
+
+	// Buffered, so that the goroutine can finish and be collected even after the
+	// bound below has already failed the test.
+	finished := make(chan scanner.Status, 1)
+	go func() {
+		for {
+			status := s.Status()
+			if status.State != scanner.StateRunning {
+				finished <- status
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+
+	select {
+	case status := <-finished:
+		return status
+	case <-time.After(scanDeadline):
+		t.Fatalf("the scan was still running after %s — a probe blocked on a named pipe holds "+
+			"its slot, and the run it belongs to, until the process restarts", scanDeadline)
+		return scanner.Status{}
+	}
+}

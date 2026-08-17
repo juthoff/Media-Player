@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -418,20 +419,31 @@ func playabilityReason(file library.MediaFile) string {
 }
 
 // openInRoot opens a stored relative path beneath a library root and returns it
-// with the stat it was opened as.
+// with the stat of the descriptor it opened.
+//
+// The caller owns the file and must close it; nothing is left open when an error
+// comes back. Size, modification time and therefore the entity tag are read off
+// that stat rather than off the index row, so they describe the bytes about to
+// be served.
 //
 // os.Root rather than a filepath.Join and a check afterwards. The mount is
 // writable by anyone on the share, and a join validates the path this process
 // composed while the kernel resolves the one that is actually on disk — every
 // component of which could have become a symlink since the scan. os.Root
 // refuses an escape at each component as it resolves, which is a guarantee a
-// check cannot reconstruct. The scanner's own equivalent says as much about
-// itself: its comment admits the re-check "does not close the window".
+// check cannot reconstruct.
 //
 // A new root per request, not a cached one. A cached *os.Root is a descriptor to
 // a directory, and a directory survives an SMB remount as a handle to the old
 // filesystem — serving a household stale bytes from an unmounted share is a far
 // worse outcome than one extra openat per playback.
+//
+// The open cannot be made to wait for a writer. A named pipe standing where the
+// indexed file was would otherwise park the request in open(2): no context
+// reaches here, the write deadline is not armed until Serve holds the
+// descriptor, and there is no Server.WriteTimeout by design — so one request
+// would cost a goroutine, a descriptor and an SMB handle until the process
+// restarts.
 //
 // Every failure is ErrFileGone, including a permission error. The contract's 404
 // is "well-formed and correctly signed, but the file it names is no longer on the
@@ -439,29 +451,44 @@ func playabilityReason(file library.MediaFile) string {
 // distinguishing "not there" from "there but unreadable" tells them something
 // about the mount they have no business knowing.
 func openInRoot(rootPath, relPath string) (*os.File, fs.FileInfo, error) {
+	// The same three steps as media.openInRoot, deliberately not shared: a probe
+	// has to tell its failures apart, and every failure here is ErrFileGone.
 	root, name, err := enterRoot(rootPath, relPath)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer root.Close()
 
-	// Lstat rather than Stat, and IsRegular rather than !IsDir: this refuses a
-	// directory, a device node, a socket, a FIFO, and a symlink as the final
-	// component even one that stays inside the root. Deliberately stricter than
-	// os.Root's own policy, because what the scanner indexed and probed was a
-	// regular file, and anything else in its place is a substitution.
+	// Lstat rather than Stat, and IsRegular rather than !IsDir: this states the
+	// policy, refusing a directory, a device node, a socket, a named pipe, and a
+	// symlink as the final component even one that stays inside the root. It is
+	// the only thing that refuses that last case — os.Root follows a link landing
+	// back inside itself and refuses only an escape — and what the scanner
+	// indexed and probed was a regular file, so anything else in its place is a
+	// substitution. The O_NOFOLLOW os.Root adds does not do it either: it catches
+	// its own ELOOP and retries against the target (os/root_unix.go,
+	// rootOpenFileNolog).
 	info, err := root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, nil, ErrFileGone
 	}
 
-	f, err := root.Open(name)
+	// O_NONBLOCK because the check above is advisory by construction: between it
+	// and this call the entry can become a named pipe, and open(2) on one waits
+	// for a writer with nothing to interrupt it. No context reaches here, the api
+	// package's write deadline is not armed until Serve has the descriptor, and
+	// there is no Server.WriteTimeout by design — so a single such request would
+	// hold a goroutine, a descriptor and an SMB handle until the process
+	// restarts. On a regular file the flag is a no-op for reads and for sendfile.
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, ErrFileGone
 	}
-	// Stat the descriptor now open, which narrows the window between the check
-	// above and the open — the same reasoning the scanner records — and supplies
-	// the size, modification time and entity tag in the same call.
+	// Stat the descriptor now open. This is what closes the window between the
+	// check above and the open rather than merely narrowing it — whatever was
+	// substituted in between, what this returns is a regular file inside the root
+	// or nothing — and it supplies the size, modification time and entity tag in
+	// the same call.
 	info, err = f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		f.Close()
@@ -474,8 +501,13 @@ func openInRoot(rootPath, relPath string) (*os.File, fs.FileInfo, error) {
 // library root, applying openInRoot's rules without opening anything.
 //
 // It exists for Issue, which needs to know the file is there and does not need
-// its bytes. Not opening is the point: opening a FIFO blocks, and this runs on
-// the metadata path.
+// its bytes, so an extra openat per metadata call would buy nothing. That makes
+// it advisory, which is correct here: Issue hands out no bytes, and Serve
+// re-decides on the descriptor it opens.
+//
+// Returns nil for a regular file and ErrFileGone for everything else, on
+// openInRoot's rule that a caller learns whether it can play the title and
+// nothing further about the mount.
 func statInRoot(rootPath, relPath string) error {
 	root, name, err := enterRoot(rootPath, relPath)
 	if err != nil {
@@ -497,6 +529,11 @@ func statInRoot(rootPath, relPath string) error {
 // always relative and never escaping its root, so IsLocal should never fail. It
 // is checked anyway, because the value has been through a database since then
 // and a corrupt row should become an ordinary 404 rather than a syscall.
+//
+// The caller closes the returned root. Both failures — a path that is not local,
+// and a root that will not open, which on this deployment means the mount has
+// gone — come back as ErrFileGone and nothing more specific, for the reason
+// openInRoot records.
 func enterRoot(rootPath, relPath string) (*os.Root, string, error) {
 	name := filepath.FromSlash(relPath)
 	if !filepath.IsLocal(name) {

@@ -191,7 +191,8 @@ func TestFaststart(t *testing.T) {
 			}
 			fake := newFake(t, fakeOptions{stdout: document})
 
-			got, err := fake.prober.Probe(t.Context(), mediaFile(t, "Manitu.mp4", tc.layout))
+			root, rel := mediaFile(t, "Manitu.mp4", tc.layout)
+			got, err := fake.prober.Probe(t.Context(), root, rel)
 			if err != nil {
 				t.Fatalf("Probe() = %v, want a probe that ran to completion: an unreadable "+
 					"box layout is a nil field, not a broken file", err)

@@ -54,9 +54,10 @@
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
 //     drives.
-//   - A file that changes between the walk and the probe. It is one of the four
-//     dispositions classifyProbeFailure decides, and reproducing the race needs
-//     a filesystem hook rather than a scenario.
+//   - A file that changes between the walk and the probe of one run, which
+//     substitution_unix_test.go drives through the fake ffprobe's afterProbing
+//     hook. The scenarios here change the tree between two scans instead, which
+//     is the household's own editing rather than a race.
 //   - Numbering-mode overrides (#45), which would let a household resolve the
 //     duplicate below by hand.
 package scanner_test

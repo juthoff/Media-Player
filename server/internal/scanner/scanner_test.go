@@ -10,9 +10,10 @@
 // through the public media.Options{Binary: ...} field, exactly as
 // internal/media's own tests inject it. It writes one line per invocation into
 // a log file, prints a canned ffprobe document, and can be told to refuse a
-// named file or to dawdle. That log is the instrument the central claim of this
-// package rests on: a rescan of a library nobody touched must not add a line to
-// it. Production code gains no test-only seam.
+// named file, to dawdle, or to run a script of the scenario's own while a probe
+// is in flight. That log is the instrument the central claim of this package
+// rests on: a rescan of a library nobody touched must not add a line to it.
+// Production code gains no test-only seam.
 //
 // The MP4 files are built byte by byte rather than muxed, because what
 // internal/media reads out of them is the top-level box layout and eight bytes
@@ -44,6 +45,8 @@
 //   - The indexing itself, which scan_test.go and rescan_test.go drive.
 //   - Start's admission rules and what a shutdown leaves behind, which
 //     status_test.go drives.
+//   - A file that stops being a file while the scan is probing, which
+//     substitution_unix_test.go drives through the afterProbing hook below.
 //   - The HTTP operations that will call Start and Status. They still answer
 //     501; issue #9 is where they stop.
 //   - Thumbnails (#8), dotfile and AppleDouble skipping (#50), the resource
@@ -319,8 +322,10 @@ func newFFprobe(t *testing.T) *fakeFFprobe {
 		argvLog: filepath.Join(dir, "argv.log"),
 	}
 
-	if err := os.Mkdir(filepath.Join(dir, "refused"), 0o755); err != nil {
-		t.Fatalf("staging the fake ffprobe: %v", err)
+	for _, control := range []string{"refused", "after"} {
+		if err := os.Mkdir(filepath.Join(dir, control), 0o755); err != nil {
+			t.Fatalf("staging the fake ffprobe: %v", err)
+		}
 	}
 	fake.printsDocument(t, playableMP4JSON(defaultDuration))
 
@@ -333,9 +338,14 @@ func newFFprobe(t *testing.T) *fakeFFprobe {
 	script.WriteString("#!/bin/sh\n")
 	script.WriteString("for arg in \"$@\"; do target=\"$arg\"; done\n")
 	fmt.Fprintf(&script, "printf '%%s\\n' \"$target\" >> '%s'\n", fake.argvLog)
+	script.WriteString("name=$(basename \"$target\")\n")
+	// Run before the fake answers and therefore before the probe of this file
+	// returns, which is what lets a scenario change the mount while a scan is
+	// looking at it. See afterProbing.
+	fmt.Fprintf(&script, "if [ -f '%s'/\"$name\" ]; then sh '%s'/\"$name\"; fi\n",
+		filepath.Join(dir, "after"), filepath.Join(dir, "after"))
 	fmt.Fprintf(&script, "if [ -f '%s' ]; then sleep \"$(cat '%s')\"; fi\n",
 		filepath.Join(dir, "delay"), filepath.Join(dir, "delay"))
-	script.WriteString("name=$(basename \"$target\")\n")
 	fmt.Fprintf(&script, "if [ -f '%s'/\"$name\" ]; then\n", filepath.Join(dir, "refused"))
 	fmt.Fprintf(&script, "\tcat '%s'/\"$name\"\n", filepath.Join(dir, "refused"))
 	script.WriteString("\tprintf '%s: Invalid data found when processing input\\n' \"$target\" >&2\n")
@@ -396,6 +406,26 @@ func (f *fakeFFprobe) refuses(t *testing.T, baseName, message string) {
 
 	writeFile(t, filepath.Join(f.dir, "refused", baseName),
 		[]byte(`{"error":{"code":-1094995529,"string":"`+message+`"}}`))
+}
+
+// afterProbing makes the fake run a shell script when it is asked about one
+// file, after it has logged its argv and before it answers.
+//
+// It is the hook a scenario needs to reproduce a mount changing under a scan.
+// The walk has classified every file by then, this file's probe is in flight and
+// holding one of the probe pool's slots, and the script substitutes something
+// else for a file the pass has not reached yet — which is the race the walk and
+// the probe are two separate passes over.
+//
+// What makes the ordering deterministic rather than likely is where the
+// substituted files sit: see substitution_unix_test.go, the only caller.
+//
+// Keyed on the base name for the same reason refuses is, and with the same
+// consequence: a scenario using it gives the file a name no sibling shares.
+func (f *fakeFFprobe) afterProbing(t *testing.T, baseName, script string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.dir, "after", baseName), []byte(script))
 }
 
 // dawdles makes every probe sleep for the given whole number of seconds, which

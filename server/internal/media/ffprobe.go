@@ -37,9 +37,10 @@ const (
 // human can act on — which needs ffprobe to say what it actually is.
 //
 // The trailing -- guards a filename that begins with a dash. It is the second
-// line of defence rather than the first: Probe requires an absolute path, which
-// can neither start with a dash nor be read as a protocol prefix, and that
-// holds on every ffmpeg version rather than only the ones that honour --.
+// line of defence rather than the first: Probe requires an absolute root and a
+// local name, so the path it joins is absolute and can neither start with a dash
+// nor be read as a protocol prefix, and that holds on every ffmpeg version
+// rather than only the ones that honour --.
 //
 // Deliberately not using -show_entries to trim the output. Its selector syntax
 // is version-sensitive enough to fail open — a mistyped selector silently omits

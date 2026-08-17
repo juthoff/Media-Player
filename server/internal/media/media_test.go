@@ -233,17 +233,18 @@ func writeFile(t *testing.T, path string, data []byte) {
 }
 
 // mediaFile writes data to a file named name inside the test's own temporary
-// directory and returns its absolute path.
+// directory and returns that directory and the name, in the two parts Probe
+// takes them.
 //
-// Probe requires an absolute path and opens the file before ffprobe runs, so
-// every scenario needs something real on disk even when the fake ffprobe ignores
-// what is in it.
-func mediaFile(t *testing.T, name string, data []byte) string {
+// Probe requires an absolute root and a local name, and opens the file beneath
+// that root before ffprobe runs, so every scenario needs something real on disk
+// even when the fake ffprobe ignores what is in it.
+func mediaFile(t *testing.T, name string, data []byte) (root, rel string) {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), name)
-	writeFile(t, path, data)
-	return path
+	root = t.TempDir()
+	writeFile(t, filepath.Join(root, name), data)
+	return root, name
 }
 
 // notMP4 is a byte sequence that is plainly not an MP4 file: the first four
@@ -470,9 +471,9 @@ func TestNew(t *testing.T) {
 				t.Parallel()
 
 				fake := newFake(t, fakeOptions{stdout: minimalMP4JSON, timeout: tc.timeout})
-				path := mediaFile(t, "Manitu.mp4", notMP4)
+				root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
-				info, err := fake.prober.Probe(t.Context(), path)
+				info, err := fake.prober.Probe(t.Context(), root, rel)
 				if err != nil {
 					t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 				}

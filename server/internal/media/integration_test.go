@@ -109,15 +109,17 @@ func requireEncoder(t *testing.T, name string) {
 	}
 }
 
-// encode produces one fixture and returns its path.
+// encode produces one fixture and returns the directory it wrote it in
+// alongside its name, in the two parts Probe takes them.
 //
 // A failure skips rather than fails: ffmpeg's encoders, muxers and option
 // spellings vary between builds, and a fixture this build cannot produce is not
 // evidence that the package is wrong.
-func encode(t *testing.T, name string, args ...string) string {
+func encode(t *testing.T, name string, args ...string) (root, rel string) {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), name)
+	root = t.TempDir()
+	path := filepath.Join(root, name)
 	argv := append([]string{"-nostdin", "-loglevel", "error", "-y"}, args...)
 	argv = append(argv, path)
 
@@ -132,7 +134,7 @@ func encode(t *testing.T, name string, args ...string) string {
 	if err != nil || stat.Size() == 0 {
 		t.Skipf("skipping: ffmpeg reported success but wrote no %s", name)
 	}
-	return path
+	return root, name
 }
 
 // h264AAC returns the arguments for the canonical playable encode, to which a
@@ -155,9 +157,9 @@ func TestIntegrationPlayable(t *testing.T) {
 	prober := requireTools(t)
 	requireEncoder(t, "libx264")
 
-	path := encode(t, "Der Schuh des Manitu.mp4", append(h264AAC(), "-movflags", "+faststart")...)
+	root, rel := encode(t, "Der Schuh des Manitu.mp4", append(h264AAC(), "-movflags", "+faststart")...)
 
-	got, err := prober.Probe(t.Context(), path)
+	got, err := prober.Probe(t.Context(), root, rel)
 	if err != nil {
 		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 	}
@@ -194,8 +196,8 @@ func TestIntegrationHEVC(t *testing.T) {
 		"-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1", "-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-shortest")
 
-	path := encode(t, "Manitu.mp4", args...)
-	got, err := prober.Probe(t.Context(), path)
+	root, rel := encode(t, "Manitu.mp4", args...)
+	got, err := prober.Probe(t.Context(), root, rel)
 	if err != nil {
 		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 	}
@@ -237,8 +239,8 @@ func TestIntegrationFaststart(t *testing.T) {
 			prober := requireTools(t)
 			requireEncoder(t, "libx264")
 
-			path := encode(t, "Manitu.mp4", append(h264AAC(), tc.extra...)...)
-			got, err := prober.Probe(t.Context(), path)
+			root, rel := encode(t, "Manitu.mp4", append(h264AAC(), tc.extra...)...)
+			got, err := prober.Probe(t.Context(), root, rel)
 			if err != nil {
 				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 			}
@@ -260,9 +262,9 @@ func TestIntegrationContainerFromExtension(t *testing.T) {
 	prober := requireTools(t)
 	requireEncoder(t, "libx264")
 
-	path := encode(t, "Manitu.m4v", append(h264AAC(), "-f", "mp4", "-movflags", "+faststart")...)
+	root, rel := encode(t, "Manitu.m4v", append(h264AAC(), "-f", "mp4", "-movflags", "+faststart")...)
 
-	got, err := prober.Probe(t.Context(), path)
+	got, err := prober.Probe(t.Context(), root, rel)
 	if err != nil {
 		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 	}
@@ -329,8 +331,8 @@ func TestIntegrationUnplayable(t *testing.T) {
 			prober := requireTools(t)
 			requireEncoder(t, tc.encoder)
 
-			path := encode(t, tc.file, tc.args...)
-			got, err := prober.Probe(t.Context(), path)
+			root, rel := encode(t, tc.file, tc.args...)
+			got, err := prober.Probe(t.Context(), root, rel)
 			if err != nil {
 				t.Fatalf("Probe() = %v, want a verdict rather than an error", err)
 			}
@@ -354,9 +356,9 @@ func TestIntegrationNotMedia(t *testing.T) {
 	t.Parallel()
 
 	prober := requireTools(t)
-	path := mediaFile(t, "Manitu.mp4", []byte("this is not a video\n"))
+	root, rel := mediaFile(t, "Manitu.mp4", []byte("this is not a video\n"))
 
-	_, err := prober.Probe(t.Context(), path)
+	_, err := prober.Probe(t.Context(), root, rel)
 
 	var probeErr *media.ProbeError
 	if !errors.As(err, &probeErr) {
@@ -368,8 +370,8 @@ func TestIntegrationNotMedia(t *testing.T) {
 	if probeErr.Message == "" {
 		t.Error("ProbeError.Message is empty, want ffprobe's own description of the fault")
 	}
-	if dir := filepath.Dir(path); strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "Manitu") {
+	if strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "Manitu") {
 		t.Errorf("Probe() error = %q, want it to disclose neither the directory %q nor the file name",
-			err.Error(), dir)
+			err.Error(), root)
 	}
 }
