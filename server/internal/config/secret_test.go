@@ -1,5 +1,13 @@
-// Tests for internal/config.Secret, the wrapper that keeps the stream-URL
-// signing key out of everything that renders a value.
+// Tests for internal/config.Secret, the wrapper that keeps a credential out of
+// everything that renders a value.
+//
+// Two settings are Secrets: the stream-URL signing key and the admin token. The
+// scenarios below are generic over the type rather than over the settings, since
+// what protects either is the four methods on Secret and not anything at the
+// field — so a third credential of this type is covered the day it is declared.
+// The two that exist are set together in the scenarios that render a whole
+// Config, which is the realistic accident: nobody prints a key on its own, they
+// print the configuration while debugging startup.
 //
 // The type exists because remembering at each call site that this particular
 // string is a credential fails exactly once and then sits in a log file for as
@@ -16,9 +24,10 @@
 //
 // Scenarios:
 //  1. every fmt verb renders the placeholder — checks: the output of %v, %s,
-//     %q, %+v and %#v for the value, a pointer to it, and a struct holding one
-//  2. encoding/json marshals the placeholder — checks: the JSON of the value
-//     and of the Streaming group that holds it
+//     %q, %+v and %#v for the value, a pointer to it, and a Config holding one
+//     in each of its two credential fields
+//  2. encoding/json marshals the placeholder — checks: the JSON of the value,
+//     of the Streaming group that holds it, and of a Config holding both
 //  3. slog records the placeholder — checks: the rendered record from the text
 //     and JSON handlers, for the value passed directly and as a group attribute
 //  4. Reveal returns the value unchanged — checks: the returned string
@@ -88,10 +97,14 @@ func TestSecret(t *testing.T) {
 		}
 
 		// The realistic accident is not printing the key on its own; it is
-		// printing the configuration that holds it while debugging startup.
+		// printing the configuration that holds it while debugging startup. Both
+		// credentials carry the same value here, so a field that rendered its own
+		// contents would be caught whichever of the two it was.
 		cfg := config.Defaults()
 		cfg.Streaming.SigningKey = secret
+		cfg.Admin.Token = secret
 		assertRedacted(t, "fmt.Sprintf(\"%+v\", cfg)", fmt.Sprintf("%+v", cfg))
+		assertRedacted(t, "fmt.Sprint(cfg.Admin)", fmt.Sprint(cfg.Admin))
 		assertRedacted(t, "fmt.Sprintf(\"%#v\", cfg)", fmt.Sprintf("%#v", cfg))
 		assertRedacted(t, "fmt.Sprint(cfg.Streaming)", fmt.Sprint(cfg.Streaming))
 	})
@@ -111,6 +124,7 @@ func TestSecret(t *testing.T) {
 
 		cfg := config.Defaults()
 		cfg.Streaming.SigningKey = secret
+		cfg.Admin.Token = secret
 		body, err = json.Marshal(cfg)
 		if err != nil {
 			t.Fatalf("json.Marshal(cfg) = %v, want nil", err)

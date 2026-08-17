@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api"
+	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
@@ -71,6 +72,16 @@ const (
 // take an upgrade and make it an outage. Below this a key is short enough to be
 // worth attacking rather than guessing around.
 const minSigningKeyBytes = 32
+
+// minAdminTokenBytes is the shortest admin token worth having, on the same
+// reasoning as minSigningKeyBytes and deliberately the same number.
+//
+// The two credentials are attacked differently — a signing key is guessed
+// offline against an observed signature, an admin token online against this
+// server — but the recipe an operator is given for both is the same
+// `openssl rand -base64 32`, and a threshold that differed between them would
+// only invite someone to work out which one they were looking at.
+const minAdminTokenBytes = 32
 
 // shutdownTimeout bounds the graceful drain after a signal.
 //
@@ -188,11 +199,24 @@ func run(
 		return err
 	}
 
+	// The second and last Reveal in this file, for the same reason as the first:
+	// the value goes straight into the component that needs it, without passing
+	// through anything that formats or logs.
+	credentials, err := auth.New(auth.Options{
+		DB:         db,
+		Logger:     logger,
+		AdminToken: cfg.Admin.Token.Reveal(),
+	})
+	if err != nil {
+		return err
+	}
+
 	server, err := api.New(api.Options{
 		Logger:    logger,
 		DB:        db,
 		Scanner:   scan,
 		Streamer:  stream,
+		Auth:      credentials,
 		Version:   version,
 		StartedAt: time.Now(),
 	})
@@ -359,6 +383,20 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 		logger.WarnContext(ctx,
 			"the stream-URL signing key is shorter than recommended; playback signatures are weaker than they could be",
 			"bytes", len(key), "recommended", minSigningKeyBytes)
+	}
+	switch token := cfg.Admin.Token.Reveal(); {
+	case token == "":
+		// The consequence is spelled out rather than left to be discovered: an
+		// operator who reads "no admin token" and shrugs will not connect it to a
+		// device that cannot be approved half an hour later, on the machine
+		// furthest from anyone able to fix it.
+		logger.WarnContext(ctx,
+			"no admin token is configured; the administration routes will refuse every request, "+
+				"so no device can be approved and nothing can pair")
+	case len(token) < minAdminTokenBytes:
+		logger.WarnContext(ctx,
+			"the admin token is shorter than recommended; it is the credential that approves every device",
+			"bytes", len(token), "recommended", minAdminTokenBytes)
 	}
 	if len(cfg.Libraries) == 0 {
 		logger.WarnContext(ctx,

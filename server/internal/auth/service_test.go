@@ -1,0 +1,1039 @@
+// Tests for auth.Service: the pairing flow that issues a device token, the
+// checks that accept one back, and the admin credential beside it.
+//
+// Package auth_test, from outside the package. New, Start, Pending, Claim,
+// Approve, List, Revoke, Device and Admin are the whole surface internal/api
+// touches, and every scenario below is reachable through it — which is the point
+// of asserting from out here: what is pinned is what a caller can be shown to
+// get, not how it is assembled. The pieces underneath are unexported and are
+// covered in codes_test.go, which says why it lives inside the package.
+//
+// Every scenario runs against a real, migrated SQLite index in a t.TempDir().
+// The flow's safety properties are constraints — the unique index on the user
+// code, the conditional write that consumes an attempt, the NULL token hash on a
+// device that has been approved and has not polled — and a fake repository would
+// assert that the fake returned what the test put in it. Two scenarios read the
+// index back through a connection of their own, because "the row is gone" and
+// "the row is refused" are different facts and only one of them is what the
+// contract asks for.
+//
+// The clock is injected. Every expiry in this package is minted and checked
+// against Options.Now, so an attempt is expired by advancing a variable rather
+// than by sleeping through five minutes, and the boundary second is assertable
+// rather than approximate.
+//
+// Scenarios:
+//  1. New refuses a service it could not run and fills in what it may — checks,
+//     per case: the returned error and that no Service came back with it; and,
+//     for the defaults, Session.PollInterval and Session.ExpiresAt
+//  2. a device pairs and its token authenticates — checks: Session.UserCode
+//     against the contract's pattern, Session.DeviceCode, Session.ExpiresAt,
+//     Session.PollInterval; Device.Name, Device.ID and a null Device.PairedAt on
+//     approval; the token Claim returns and the non-null PairedAt with it; and
+//     the Device.ID that token resolves to
+//  3. a device polling before approval is told to keep polling — checks: that
+//     Claim returns ErrPendingApproval, and Pending.ExpiresAt and
+//     Pending.PollInterval alongside it
+//  4. a token is collected exactly once — checks: the error from the second
+//     Claim, and that the first token still authenticates afterwards
+//  5. an expired attempt is unknown to both halves of the flow — checks:
+//     Claim's and Approve's errors at the expiry second and past it, and that
+//     both are the same error an unknown code gets
+//  6. approving twice is refused rather than repeated — checks: the second
+//     Approve's error, and that the first approval's device is unaffected
+//  7. a code nobody issued is refused — checks: Approve's and Claim's errors,
+//     and Pending's
+//  8. a code typed the way a person types it still approves — checks: the
+//     Device.ID returned for a lower-case, space-separated retyping
+//  9. the global cap refuses rather than evicts — checks: the third Start's
+//     error, and that both earlier attempts are still approvable and claimable
+//  10. an expired attempt is deleted rather than merely refused — checks: the
+//     rows in pairing_attempt after the clock passes an attempt's expiry and
+//     another is opened
+//  11. a credential that is not a device's is refused — checks: Device's error
+//     for an empty token, an unknown one and a revoked one
+//  12. an approved device's null token hash matches nothing — checks: Device's
+//     error for the empty token and for an arbitrary one while exactly one
+//     device row exists with no hash, and that List still reports that device
+//  13. revoking reaches an approved device and the attempt waiting on it —
+//     checks: Revoke's error for an unknown identifier, that a revoked token
+//     stops authenticating, and that the attempt behind a revoked unclaimed
+//     device is no longer claimable
+//  14. List reports every device, newest first — checks: the order of
+//     Device.ID, and that a device with a null PairedAt is among them
+//  15. the admin token is checked, and refuses everything when unset — checks:
+//     Admin's error for the configured token, a wrong one, an empty one, and
+//     for all three against a service configured with no token at all
+//  16. a device's last request is recorded at most once an interval — checks:
+//     Device.LastSeenAt read back after a first call, an immediate second, and
+//     one past the interval
+//
+// Out of scope:
+//   - Which HTTP status each refusal becomes. internal/api decides that by
+//     matching on these sentinels, and api/pairing_test.go asserts the mapping.
+//   - The rate limit. It is per-address and therefore lives where the address
+//     is, which is internal/api; the global cap is here, in scenario 9.
+//   - Storage failing mid-flow. The index is embedded and a repository error
+//     needs a broken database rather than a fixture; the sentinels this package
+//     translates are asserted in storage's own tests.
+package auth_test
+
+import (
+	"database/sql"
+	"errors"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	// The pure-Go SQLite driver, imported for its side effect: two scenarios
+	// open a connection of their own to count rows the package's repositories
+	// have no reason to expose a count of.
+	_ "modernc.org/sqlite"
+
+	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+const (
+	// testAdminToken is what a service in these scenarios is configured with. A
+	// fixed value, because it is configured rather than issued and is only ever
+	// checked here.
+	testAdminToken = "test-admin-token-of-a-reasonable-length"
+	// testDeviceName is what a pairing device calls itself.
+	testDeviceName = "Living room iPad"
+	// seenInterval is how stale a device's last-seen timestamp may get before it
+	// is written again. Restated here because the package's own constant is
+	// unexported and these scenarios assert from outside it — which is the point:
+	// a throttle only the package knows about is not one a caller can be shown to
+	// get.
+	seenInterval = 5 * time.Minute
+)
+
+// contractUserCode is the pattern the contract puts on PairingApproval.userCode.
+// A displayed code that did not match it would be one this server could not be
+// given back.
+var contractUserCode = regexp.MustCompile(`^[A-Za-z0-9 -]{8,32}$`)
+
+// contractDeviceCode is the pattern the contract puts on PairingClaim.deviceCode.
+var contractDeviceCode = regexp.MustCompile(`^[A-Za-z0-9_-]{22,256}$`)
+
+// baseTime is when every scenario that cares about the clock starts. A whole
+// second in UTC, because storage truncates what it stores to the second and an
+// expectation carrying more precision would not compare equal to itself.
+var baseTime = time.Date(2026, 3, 1, 20, 15, 0, 0, time.UTC)
+
+// testClock is an injected clock a scenario moves by hand.
+//
+// Guarded by a mutex because Service reads it from whichever goroutine is
+// serving a request, and one scenario claims from two at once.
+type testClock struct {
+	// mu guards at.
+	mu sync.Mutex
+	// at is the instant the clock currently reports.
+	at time.Time
+}
+
+// newClock returns a clock reading baseTime.
+func newClock() *testClock { return &testClock{at: baseTime} }
+
+// now reports the current instant. It is what is passed as auth.Options.Now.
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.at
+}
+
+// advance moves the clock forward by d.
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.at = c.at.Add(d)
+}
+
+// discardLogger is a logger that records nothing. New requires one, and no
+// scenario here is about what it says.
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// openIndex opens a migrated, empty index in the test's own temporary directory
+// and returns it with the path it lives at.
+//
+// The path is returned because two scenarios read the file back through a
+// connection of their own. Cleanup is registered with t.Cleanup, since this
+// helper returns long before the test does.
+func openIndex(t *testing.T) (*storage.DB, string) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "index.db")
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+	return db, path
+}
+
+// newService builds a Service over a fresh index, filling in whatever opts
+// leaves unset: the index, a discarding logger and testAdminToken.
+//
+// It returns the service, the clock it reads and the path of the index, so a
+// scenario can move time forward and, where it matters, look at the rows behind
+// the answers.
+func newService(t *testing.T, opts auth.Options) (*auth.Service, *testClock, string) {
+	t.Helper()
+
+	db, path := openIndex(t)
+	clock := newClock()
+
+	if opts.DB == nil {
+		opts.DB = db
+	}
+	if opts.Logger == nil {
+		opts.Logger = discardLogger()
+	}
+	if opts.AdminToken == "" {
+		opts.AdminToken = testAdminToken
+	}
+	if opts.Now == nil {
+		opts.Now = clock.now
+	}
+
+	service, err := auth.New(opts)
+	if err != nil {
+		t.Fatalf("auth.New() = %v, want a service", err)
+	}
+	return service, clock, path
+}
+
+// countRows returns how many rows a table holds, read through a connection of
+// this test's own.
+//
+// It is how a scenario tells "the row was deleted" from "the row was refused",
+// which the repositories deliberately give no way to ask: both look identical
+// through the service, and only one of them is what the contract requires of an
+// expired attempt.
+func countRows(t *testing.T, path, table string) int {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("opening %s directly: %v", path, err)
+	}
+	defer db.Close()
+
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil {
+		t.Fatalf("counting %s: %v", table, err)
+	}
+	return count
+}
+
+// pair runs a whole pairing through service and returns the issued token and the
+// device holding it. Most scenarios need a paired device rather than the pairing
+// itself, and driving the real flow is what makes that device one the flow can
+// actually produce.
+func pair(t *testing.T, service *auth.Service, name string) (string, string) {
+	t.Helper()
+
+	session, err := service.Start(t.Context(), name)
+	if err != nil {
+		t.Fatalf("Start() = %v, want a session", err)
+	}
+	if _, err := service.Approve(t.Context(), session.UserCode); err != nil {
+		t.Fatalf("Approve() = %v, want the device it approved", err)
+	}
+	token, device, err := service.Claim(t.Context(), session.DeviceCode)
+	if err != nil {
+		t.Fatalf("Claim() = %v, want a token", err)
+	}
+	return token, device.ID
+}
+
+// TestService checks the credential lifecycle end to end. See the file header
+// for the scenario list.
+func TestService(t *testing.T) {
+	t.Parallel()
+
+	t.Run("New refuses a service it could not run and fills in what it may", func(t *testing.T) {
+		t.Parallel()
+
+		db, _ := openIndex(t)
+
+		refusals := []struct {
+			name string
+			opts auth.Options
+			// want is the part of the message that has to name what is wrong, so an
+			// operator reading a startup failure knows which setting to look at.
+			want string
+		}{
+			{
+				name: "no index, which every credential is stored in",
+				opts: auth.Options{Logger: discardLogger()},
+				want: "index",
+			},
+			{
+				name: "no logger, which would silence every approval and revocation",
+				opts: auth.Options{DB: db},
+				want: "logger",
+			},
+			{
+				name: "a lifetime past the cap, which stops being the short-lived thing the flow rests on",
+				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: auth.MaxLifetime + time.Second},
+				want: "lifetime",
+			},
+			{
+				name: "a negative lifetime, which would mint attempts that were never claimable",
+				opts: auth.Options{DB: db, Logger: discardLogger(), Lifetime: -time.Minute},
+				want: "lifetime",
+			},
+			{
+				name: "a negative poll interval, which a device would be told to wait",
+				opts: auth.Options{DB: db, Logger: discardLogger(), PollInterval: -time.Second},
+				want: "poll interval",
+			},
+		}
+
+		for _, tc := range refusals {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the returned error and its message, and that no
+				// Service came back with it.
+				t.Parallel()
+
+				service, err := auth.New(tc.opts)
+				if err == nil {
+					t.Fatal("New() = nil, want an error")
+				}
+				if service != nil {
+					t.Error("New() returned a service alongside the error")
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("New() = %v, want the message to mention %q", err, tc.want)
+				}
+			})
+		}
+
+		t.Run("an unset lifetime and poll interval take the documented defaults", func(t *testing.T) {
+			// Attributes checked: Session.PollInterval and Session.ExpiresAt against
+			// DefaultPollInterval and DefaultLifetime.
+			t.Parallel()
+
+			// The defaults are not decoration: the poll interval is reported to the
+			// device and is what the rate limit is sized against, and the lifetime is
+			// how long an unauthenticated route to a token stays open.
+			service, _, _ := newService(t, auth.Options{})
+
+			session, err := service.Start(t.Context(), testDeviceName)
+			if err != nil {
+				t.Fatalf("Start() = %v, want a session", err)
+			}
+			if got, want := session.PollInterval, auth.DefaultPollInterval; got != want {
+				t.Errorf("Session.PollInterval = %s, want %s", got, want)
+			}
+			if got, want := session.ExpiresAt, baseTime.Add(auth.DefaultLifetime); !got.Equal(want) {
+				t.Errorf("Session.ExpiresAt = %s, want %s", got, want)
+			}
+		})
+
+		t.Run("a negative attempt cap means unbounded, which is for tests", func(t *testing.T) {
+			// Attributes checked: that three Starts in a row all return a session.
+			t.Parallel()
+
+			service, _, _ := newService(t, auth.Options{MaxOpenAttempts: -1})
+
+			for i := range 3 {
+				if _, err := service.Start(t.Context(), testDeviceName); err != nil {
+					t.Fatalf("Start() number %d = %v, want a session under an unbounded cap", i+1, err)
+				}
+			}
+		})
+	})
+
+	t.Run("a device pairs and its token authenticates", func(t *testing.T) {
+		// Attributes checked: Session.UserCode, DeviceCode, ExpiresAt and
+		// PollInterval; Device.Name, ID and PairedAt on approval and on the claim;
+		// the token Claim returns; and the device that token resolves to.
+		t.Parallel()
+
+		const lifetime = 4 * time.Minute
+		service, _, _ := newService(t, auth.Options{Lifetime: lifetime, PollInterval: 7 * time.Second})
+		ctx := t.Context()
+
+		session, err := service.Start(ctx, testDeviceName)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		if !contractUserCode.MatchString(session.UserCode) {
+			t.Errorf("Session.UserCode = %q, which the contract's userCode pattern refuses — the "+
+				"code this server displays has to be one it will accept back", session.UserCode)
+		}
+		if !contractDeviceCode.MatchString(session.DeviceCode) {
+			t.Errorf("Session.DeviceCode = %q, which the contract's deviceCode pattern refuses",
+				session.DeviceCode)
+		}
+		if session.UserCode == session.DeviceCode {
+			t.Error("Session.UserCode and Session.DeviceCode are the same value; the flow issues " +
+				"two codes precisely so the string read aloud is not the string that mints the token")
+		}
+		if got, want := session.ExpiresAt, baseTime.Add(lifetime); !got.Equal(want) {
+			t.Errorf("Session.ExpiresAt = %s, want %s — expiry is minted against this server's "+
+				"clock and nothing else", got, want)
+		}
+		if got, want := session.PollInterval, 7*time.Second; got != want {
+			t.Errorf("Session.PollInterval = %s, want %s", got, want)
+		}
+
+		approved, err := service.Approve(ctx, session.UserCode)
+		if err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+		if got, want := approved.Name, testDeviceName; got != want {
+			t.Errorf("Device.Name = %q, want %q — it is the only thing an approver knows about "+
+				"what they are letting in", got, want)
+		}
+		if approved.ID == "" {
+			t.Error("Device.ID is empty; it is the identifier a mis-approval is revoked by")
+		}
+		// Null until the token is collected. Dating it at approval would make a
+		// device that has not polled indistinguishable from one that really paired.
+		if approved.Paired() {
+			t.Errorf("Device.PairedAt = %s on approval, want nil until the token is collected",
+				approved.PairedAt)
+		}
+
+		token, claimed, err := service.Claim(ctx, session.DeviceCode)
+		if err != nil {
+			t.Fatalf("Claim() = %v, want a token", err)
+		}
+		if !contractDeviceCode.MatchString(token) {
+			t.Errorf("the issued token is %q, which the contract's own bound on a credential of "+
+				"this kind refuses", token)
+		}
+		if token == session.DeviceCode {
+			t.Error("the issued token is the device code; the code is a one-time redemption and " +
+				"the token is permanent, so reusing it would leave a spent code working for ever")
+		}
+		if got, want := claimed.ID, approved.ID; got != want {
+			t.Errorf("Claim returned device %q, want %q — the approval is what mints the device "+
+				"the token is issued to", got, want)
+		}
+		if !claimed.Paired() {
+			t.Error("Device.PairedAt is nil after the token was collected, so a paired device " +
+				"reads as one still waiting")
+		}
+
+		resolved, err := service.Device(ctx, token)
+		if err != nil {
+			t.Fatalf("Device() = %v, want the device the token was issued to", err)
+		}
+		if got, want := resolved.ID, approved.ID; got != want {
+			t.Errorf("Device() resolved to %q, want %q", got, want)
+		}
+	})
+
+	t.Run("a device polling before approval is told to keep polling", func(t *testing.T) {
+		// Attributes checked: Claim's error, and Pending.ExpiresAt and
+		// Pending.PollInterval.
+		t.Parallel()
+
+		service, _, _ := newService(t, auth.Options{Lifetime: 3 * time.Minute})
+		ctx := t.Context()
+
+		session, err := service.Start(ctx, testDeviceName)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+
+		// Not a refusal. Answering this as one would end the device's polling loop
+		// before the person at the other end could ever approve it.
+		if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrPendingApproval) {
+			t.Fatalf("Claim() before approval = %v, want ErrPendingApproval", err)
+		}
+
+		pending, err := service.Pending(ctx, session.DeviceCode)
+		if err != nil {
+			t.Fatalf("Pending() = %v, want the attempt's deadline", err)
+		}
+		if got, want := pending.ExpiresAt, session.ExpiresAt; !got.Equal(want) {
+			t.Errorf("Pending.ExpiresAt = %s, want %s — the deadline does not move because the "+
+				"device polled", got, want)
+		}
+		if got, want := pending.PollInterval, session.PollInterval; got != want {
+			t.Errorf("Pending.PollInterval = %s, want %s", got, want)
+		}
+
+		// An approved attempt is claimed rather than reported on, so it is not this
+		// caller's business any more.
+		if _, err := service.Approve(ctx, session.UserCode); err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+		if _, err := service.Pending(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Pending() after approval = %v, want ErrUnknownAttempt", err)
+		}
+	})
+
+	t.Run("a token is collected exactly once", func(t *testing.T) {
+		// Attributes checked: the second Claim's error, and that the first token
+		// still resolves to its device afterwards.
+		t.Parallel()
+
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		session, err := service.Start(ctx, testDeviceName)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		if _, err := service.Approve(ctx, session.UserCode); err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+		token, device, err := service.Claim(ctx, session.DeviceCode)
+		if err != nil {
+			t.Fatalf("the first Claim() = %v, want a token", err)
+		}
+
+		// The attempt is consumed by the write that succeeded. A second claim of a
+		// code somebody else copied has to find nothing, and must not be told that
+		// it was close.
+		if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("the second Claim() = %v, want ErrUnknownAttempt — the code is spent, and "+
+				"a second token minted from it would be one nobody approved", err)
+		}
+
+		resolved, err := service.Device(ctx, token)
+		if err != nil {
+			t.Fatalf("Device() after the refused second claim = %v, want the paired device", err)
+		}
+		if got, want := resolved.ID, device.ID; got != want {
+			t.Errorf("Device() resolved to %q, want %q — a refused second claim must not disturb "+
+				"the credential the first one issued", got, want)
+		}
+	})
+
+	t.Run("an expired attempt is unknown to both halves of the flow", func(t *testing.T) {
+		t.Parallel()
+
+		const lifetime = 5 * time.Minute
+
+		t.Run("a claim at the expiry second is already too late", func(t *testing.T) {
+			// Attributes checked: Claim's error one second before the expiry and at
+			// the expiry second itself.
+			t.Parallel()
+
+			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
+			ctx := t.Context()
+
+			session, err := service.Start(ctx, testDeviceName)
+			if err != nil {
+				t.Fatalf("Start() = %v, want a session", err)
+			}
+			if _, err := service.Approve(ctx, session.UserCode); err != nil {
+				t.Fatalf("Approve() = %v, want the device it approved", err)
+			}
+
+			// One second short of the deadline the device was given. Still good, or
+			// the deadline in the response was a lie.
+			clock.advance(lifetime - time.Second)
+			if _, _, err := service.Claim(ctx, session.DeviceCode); err != nil {
+				t.Fatalf("Claim() one second before the expiry = %v, want a token", err)
+			}
+		})
+
+		t.Run("a claim past the expiry is refused as an unknown code", func(t *testing.T) {
+			// Attributes checked: Claim's error at the expiry second.
+			t.Parallel()
+
+			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
+			ctx := t.Context()
+
+			session, err := service.Start(ctx, testDeviceName)
+			if err != nil {
+				t.Fatalf("Start() = %v, want a session", err)
+			}
+			if _, err := service.Approve(ctx, session.UserCode); err != nil {
+				t.Fatalf("Approve() = %v, want the device it approved", err)
+			}
+
+			clock.advance(lifetime)
+			if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+				t.Errorf("Claim() at the expiry second = %v, want ErrUnknownAttempt — expired, "+
+					"unknown and already claimed are one answer so that a wrong guess yields nothing", err)
+			}
+		})
+
+		t.Run("an approval past the expiry is refused the same way", func(t *testing.T) {
+			// Attributes checked: Approve's error past the expiry, and Claim's for the
+			// same attempt afterwards.
+			t.Parallel()
+
+			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
+			ctx := t.Context()
+
+			session, err := service.Start(ctx, testDeviceName)
+			if err != nil {
+				t.Fatalf("Start() = %v, want a session", err)
+			}
+
+			clock.advance(lifetime + time.Second)
+			if _, err := service.Approve(ctx, session.UserCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+				t.Errorf("Approve() past the expiry = %v, want ErrUnknownAttempt — an attempt "+
+					"nobody approved in time is an unauthenticated route to a token if it survives", err)
+			}
+			if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+				t.Errorf("Claim() after the refused approval = %v, want ErrUnknownAttempt", err)
+			}
+		})
+	})
+
+	t.Run("approving twice is refused rather than repeated", func(t *testing.T) {
+		// Attributes checked: the second Approve's error, and the Device.ID the
+		// attempt is still bound to afterwards.
+		t.Parallel()
+
+		// The second approval is likelier to be a second device showing a colliding
+		// code than the same person clicking twice, so it is refused rather than
+		// treated as idempotent.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		session, err := service.Start(ctx, testDeviceName)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		first, err := service.Approve(ctx, session.UserCode)
+		if err != nil {
+			t.Fatalf("the first Approve() = %v, want the device it approved", err)
+		}
+
+		if _, err := service.Approve(ctx, session.UserCode); !errors.Is(err, auth.ErrAlreadyResolved) {
+			t.Errorf("the second Approve() = %v, want ErrAlreadyResolved — the caller is "+
+				"authenticated and is being told about their own action rather than probing", err)
+		}
+
+		_, claimed, err := service.Claim(ctx, session.DeviceCode)
+		if err != nil {
+			t.Fatalf("Claim() after the refused second approval = %v, want a token", err)
+		}
+		if got, want := claimed.ID, first.ID; got != want {
+			t.Errorf("the claim issued a token to device %q, want %q — a refused second approval "+
+				"must not have minted a second device", got, want)
+		}
+	})
+
+	t.Run("a code nobody issued is refused", func(t *testing.T) {
+		// Attributes checked: Approve's, Claim's and Pending's errors for codes
+		// that name nothing.
+		t.Parallel()
+
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		if _, err := service.Approve(ctx, "ZZZZ-ZZZZ"); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Approve() with an unissued code = %v, want ErrUnknownAttempt", err)
+		}
+		if _, err := service.Approve(ctx, ""); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Approve(\"\") = %v, want ErrUnknownAttempt — an empty code must not match "+
+				"an attempt, whatever hashing an empty string produces", err)
+		}
+		if _, _, err := service.Claim(ctx, "not-a-device-code"); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Claim() with an unissued code = %v, want ErrUnknownAttempt", err)
+		}
+		if _, err := service.Pending(ctx, ""); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Pending(\"\") = %v, want ErrUnknownAttempt", err)
+		}
+	})
+
+	t.Run("a code typed the way a person types it still approves", func(t *testing.T) {
+		// Attributes checked: the Device.ID Approve returns for a retyped code.
+		t.Parallel()
+
+		// The person approving read the code off a screen across a room. Lower case
+		// and spaces instead of hyphens is what they will type, and refusing it
+		// would fail a pairing for a reason nobody could see.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		session, err := service.Start(ctx, testDeviceName)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+
+		retyped := strings.ToLower(strings.ReplaceAll(session.UserCode, "-", " "))
+		if retyped == session.UserCode {
+			t.Fatalf("the displayed code %q is unchanged by lower-casing and respacing, so this "+
+				"scenario is asserting nothing", session.UserCode)
+		}
+
+		device, err := service.Approve(ctx, retyped)
+		if err != nil {
+			t.Fatalf("Approve(%q) = %v, want the device it approved", retyped, err)
+		}
+		if device.ID == "" {
+			t.Error("Approve returned a device with no identifier")
+		}
+	})
+
+	t.Run("the global cap refuses rather than evicts", func(t *testing.T) {
+		// Attributes checked: the third Start's error, and that both earlier
+		// attempts are still approvable and claimable afterwards.
+		t.Parallel()
+
+		// Evicting the oldest would let a flood push out the pairing a person is
+		// standing in front of, which is the attack the cap exists to stop. So what
+		// matters is not only that the third is refused but that the first two
+		// survive intact.
+		service, _, _ := newService(t, auth.Options{MaxOpenAttempts: 2})
+		ctx := t.Context()
+
+		first, err := service.Start(ctx, "First device")
+		if err != nil {
+			t.Fatalf("the first Start() = %v, want a session", err)
+		}
+		second, err := service.Start(ctx, "Second device")
+		if err != nil {
+			t.Fatalf("the second Start() = %v, want a session", err)
+		}
+
+		if _, err := service.Start(ctx, "Third device"); !errors.Is(err, auth.ErrTooManyAttempts) {
+			t.Fatalf("the third Start() = %v, want ErrTooManyAttempts", err)
+		}
+
+		for _, session := range []struct {
+			name    string
+			session auth.Session
+		}{
+			{name: "First device", session: first},
+			{name: "Second device", session: second},
+		} {
+			if _, err := service.Approve(ctx, session.session.UserCode); err != nil {
+				t.Fatalf("Approve() for %s = %v, want the device it approved — the refused third "+
+					"attempt must not have evicted it", session.name, err)
+			}
+			_, device, err := service.Claim(ctx, session.session.DeviceCode)
+			if err != nil {
+				t.Fatalf("Claim() for %s = %v, want a token", session.name, err)
+			}
+			if got, want := device.Name, session.name; got != want {
+				t.Errorf("the token went to a device called %q, want %q", got, want)
+			}
+		}
+	})
+
+	t.Run("an expired attempt is deleted rather than merely refused", func(t *testing.T) {
+		// Attributes checked: the rows in pairing_attempt after the clock passes an
+		// attempt's expiry and another attempt is opened.
+		t.Parallel()
+
+		// Refusing an expired attempt at read time would leave its row — and with it
+		// its user code — held against the uniqueness rule for ever, and would let
+		// the global cap fill up with pairings nobody is waiting on. The count is
+		// the only way to tell the two designs apart.
+		const lifetime = 5 * time.Minute
+		service, clock, path := newService(t, auth.Options{Lifetime: lifetime})
+		ctx := t.Context()
+
+		if _, err := service.Start(ctx, "Abandoned device"); err != nil {
+			t.Fatalf("the first Start() = %v, want a session", err)
+		}
+		if got, want := countRows(t, path, "pairing_attempt"), 1; got != want {
+			t.Fatalf("pairing_attempt holds %d rows after one Start, want %d", got, want)
+		}
+
+		clock.advance(lifetime + time.Second)
+		if _, err := service.Start(ctx, "Later device"); err != nil {
+			t.Fatalf("the second Start() = %v, want a session", err)
+		}
+
+		if got, want := countRows(t, path, "pairing_attempt"), 1; got != want {
+			t.Errorf("pairing_attempt holds %d rows, want %d — the expired attempt was refused "+
+				"rather than purged, so its user code stays taken and the cap stays spent", got, want)
+		}
+	})
+
+	t.Run("a credential that is not a device's is refused", func(t *testing.T) {
+		// Attributes checked: Device's error for an empty token, an unknown one and
+		// a revoked one.
+		t.Parallel()
+
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		token, id := pair(t, service, testDeviceName)
+
+		if _, err := service.Device(ctx, ""); !errors.Is(err, auth.ErrUnauthenticated) {
+			t.Errorf("Device(\"\") = %v, want ErrUnauthenticated", err)
+		}
+		if _, err := service.Device(ctx, "not-a-token"); !errors.Is(err, auth.ErrUnauthenticated) {
+			t.Errorf("Device() with an unknown token = %v, want ErrUnauthenticated", err)
+		}
+
+		if err := service.Revoke(ctx, id); err != nil {
+			t.Fatalf("Revoke() = %v, want nil", err)
+		}
+		// The whole point of revocation: the next request that presents it is
+		// refused, without the device being told which of the four reasons it was.
+		if _, err := service.Device(ctx, token); !errors.Is(err, auth.ErrUnauthenticated) {
+			t.Errorf("Device() with a revoked token = %v, want ErrUnauthenticated", err)
+		}
+	})
+
+	t.Run("an approved device's null token hash matches nothing", func(t *testing.T) {
+		// Attributes checked: Device's error for the empty token and for an
+		// arbitrary one while the only device row has no hash, and that List still
+		// reports that device.
+		t.Parallel()
+
+		// This is the one that matters. A device approved and not yet claimed has a
+		// NULL token_hash, and a lookup that compared a presented value against NULL
+		// the wrong way — or that treated "no rows" as "matched the empty one" —
+		// would hand that device's identity to anyone sending an empty header.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		session, err := service.Start(ctx, testDeviceName)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		approved, err := service.Approve(ctx, session.UserCode)
+		if err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+
+		for _, presented := range []string{"", " ", "null", "NULL"} {
+			if _, err := service.Device(ctx, presented); !errors.Is(err, auth.ErrUnauthenticated) {
+				t.Errorf("Device(%q) = %v, want ErrUnauthenticated — a device that has been "+
+					"approved and has not collected its token holds no credential yet", presented, err)
+			}
+		}
+
+		// The refusals above have to be because the hash is null rather than
+		// because there is no device at all, or the scenario asserts nothing.
+		devices, err := service.List(ctx)
+		if err != nil {
+			t.Fatalf("List() = %v, want the approved device", err)
+		}
+		if len(devices) != 1 || devices[0].ID != approved.ID {
+			t.Fatalf("List() = %v, want exactly the approved device %q", devices, approved.ID)
+		}
+		if devices[0].Paired() {
+			t.Errorf("Device.PairedAt = %s, want nil for a device that has not claimed",
+				devices[0].PairedAt)
+		}
+	})
+
+	t.Run("revoking reaches an approved device and the attempt waiting on it", func(t *testing.T) {
+		// Attributes checked: Revoke's error for an unknown identifier, and Claim's
+		// error for the attempt behind a revoked but unclaimed device.
+		t.Parallel()
+
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		if err := service.Revoke(ctx, "dv_nosuchdevice"); !errors.Is(err, auth.ErrUnknownDevice) {
+			t.Errorf("Revoke() with an unknown identifier = %v, want ErrUnknownDevice — reporting "+
+				"success would tell an operator that a device they still want gone has been dealt with", err)
+		}
+
+		session, err := service.Start(ctx, testDeviceName)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		approved, err := service.Approve(ctx, session.UserCode)
+		if err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+
+		// Undoing a mis-approval before the device it approved ever polls. An undo
+		// that left the attempt claimable would undo nothing.
+		if err := service.Revoke(ctx, approved.ID); err != nil {
+			t.Fatalf("Revoke() on an approved, unclaimed device = %v, want nil", err)
+		}
+		if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Claim() after the approval was revoked = %v, want ErrUnknownAttempt — the "+
+				"attempt has to go with the device, or the undo left a token still collectable", err)
+		}
+	})
+
+	t.Run("List reports every device, newest first", func(t *testing.T) {
+		// Attributes checked: the order of Device.ID, and the presence of a device
+		// with a null PairedAt.
+		t.Parallel()
+
+		service, clock, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		// A second apart, because the index stores timestamps to the second and two
+		// devices minted in the same second have no order to assert.
+		_, oldest := pair(t, service, "Oldest device")
+		clock.advance(time.Second)
+		_, middle := pair(t, service, "Middle device")
+		clock.advance(time.Second)
+
+		session, err := service.Start(ctx, "Approved but unclaimed")
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		newest, err := service.Approve(ctx, session.UserCode)
+		if err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+
+		devices, err := service.List(ctx)
+		if err != nil {
+			t.Fatalf("List() = %v, want three devices", err)
+		}
+
+		var ids []string
+		for _, device := range devices {
+			ids = append(ids, device.ID)
+		}
+		want := []string{newest.ID, middle, oldest}
+		if len(ids) != len(want) {
+			t.Fatalf("List() returned %d devices, want %d", len(ids), len(want))
+		}
+		for i := range want {
+			if ids[i] != want[i] {
+				t.Errorf("List()[%d] = %q, want %q — newest first, including the row an operator "+
+					"is looking for after a mis-approval", i, ids[i], want[i])
+			}
+		}
+		if devices[0].Paired() {
+			t.Error("the approved but unclaimed device reports a PairedAt, so an operator cannot " +
+				"tell it from one that really paired")
+		}
+	})
+
+	t.Run("the admin token is checked, and refuses everything when unset", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("a configured token is accepted and nothing else is", func(t *testing.T) {
+			// Attributes checked: Admin's error for the configured token, for a wrong
+			// one and for an empty one.
+			t.Parallel()
+
+			service, _, _ := newService(t, auth.Options{AdminToken: testAdminToken})
+
+			if err := service.Admin(testAdminToken); err != nil {
+				t.Errorf("Admin() with the configured token = %v, want nil", err)
+			}
+			for _, presented := range []string{"", "wrong", testAdminToken + "x", testAdminToken[:10]} {
+				if err := service.Admin(presented); !errors.Is(err, auth.ErrUnauthenticated) {
+					t.Errorf("Admin(%q) = %v, want ErrUnauthenticated", presented, err)
+				}
+			}
+		})
+
+		t.Run("no configured token refuses every request, the empty one included", func(t *testing.T) {
+			// Attributes checked: Admin's error for an empty presented token and for a
+			// non-empty one, against a service configured with none.
+			t.Parallel()
+
+			// The fail-closed half of New's decision to start without one. An empty
+			// configured value compared against an empty presented one would be
+			// satisfied by any request at all carrying a bearer header the server
+			// never looks at closely — which is the whole administration surface,
+			// including the operation that approves a pairing.
+			//
+			// Built through auth.New directly, because newService fills an unset
+			// token in with testAdminToken and this scenario is about the one
+			// deployment that has none.
+			db, _ := openIndex(t)
+			blank, err := auth.New(auth.Options{DB: db, Logger: discardLogger()})
+			if err != nil {
+				t.Fatalf("auth.New() with no admin token = %v, want a service — the add-on "+
+					"supervisor restarts a container that exits, so a missing variable must not "+
+					"become a restart loop", err)
+			}
+
+			for _, presented := range []string{"", " ", "anything", testAdminToken} {
+				if err := blank.Admin(presented); !errors.Is(err, auth.ErrNoAdminToken) {
+					t.Errorf("Admin(%q) against an unconfigured service = %v, want ErrNoAdminToken",
+						presented, err)
+				}
+			}
+		})
+	})
+
+	t.Run("a device's last request is recorded at most once an interval", func(t *testing.T) {
+		// Attributes checked: Device.LastSeenAt read back after a first call, an
+		// immediate second, and one past the interval.
+		t.Parallel()
+
+		// The index has a single writer connection and a scan can hold it, so a
+		// write per authenticated request would put every page load behind whatever
+		// the scanner is doing. Five minutes of staleness is what that buys, and the
+		// field's purpose — spotting a device that has gone quiet for days — pays it
+		// easily.
+		service, clock, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		token, id := pair(t, service, testDeviceName)
+
+		// lastSeen reads the stored timestamp back through List, which is the only
+		// place it is visible; Device returns the row as it stood before its own
+		// write.
+		lastSeen := func() *time.Time {
+			t.Helper()
+
+			devices, err := service.List(ctx)
+			if err != nil {
+				t.Fatalf("List() = %v, want the paired device", err)
+			}
+			for _, device := range devices {
+				if device.ID == id {
+					return device.LastSeenAt
+				}
+			}
+			t.Fatalf("List() no longer holds device %q", id)
+			return nil
+		}
+
+		if got := lastSeen(); got != nil {
+			t.Errorf("Device.LastSeenAt = %s before the device made a request, want nil", got)
+		}
+
+		if _, err := service.Device(ctx, token); err != nil {
+			t.Fatalf("the first Device() = %v, want the paired device", err)
+		}
+		first := lastSeen()
+		if first == nil {
+			t.Fatal("Device.LastSeenAt is still nil after the device's first authenticated " +
+				"request; an operator has no way to tell which device went quiet")
+		}
+		if !first.Equal(baseTime) {
+			t.Errorf("Device.LastSeenAt = %s, want %s — the timestamp is this server's clock", first, baseTime)
+		}
+
+		clock.advance(seenInterval - time.Second)
+		if _, err := service.Device(ctx, token); err != nil {
+			t.Fatalf("the second Device() = %v, want the paired device", err)
+		}
+		second := lastSeen()
+		if second == nil || !second.Equal(*first) {
+			t.Errorf("Device.LastSeenAt = %s after a request one second inside the interval, "+
+				"want it unchanged at %s — a write per request is what the throttle exists to avoid",
+				second, first)
+		}
+
+		clock.advance(2 * time.Second)
+		if _, err := service.Device(ctx, token); err != nil {
+			t.Fatalf("the third Device() = %v, want the paired device", err)
+		}
+		third, want := lastSeen(), baseTime.Add(seenInterval+time.Second)
+		if third == nil || !third.Equal(want) {
+			t.Errorf("Device.LastSeenAt = %s after a request past the interval, want %s — the "+
+				"timestamp is throttled, not frozen", third, want)
+		}
+	})
+}

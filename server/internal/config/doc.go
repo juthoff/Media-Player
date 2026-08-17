@@ -29,6 +29,7 @@
 //	MEDIAPLAYER_LOG_LEVEL              --log-level    debug, info, warn, error
 //	MEDIAPLAYER_LOG_FORMAT             --log-format   text or json
 //	MEDIAPLAYER_STREAMING_SIGNING_KEY  (no flag)      HMAC key for stream URLs
+//	MEDIAPLAYER_ADMIN_TOKEN            (no flag)      credential for /api/v1/admin
 //
 // The variable names are derived mechanically from the YAML paths they mirror,
 // so translating one into the other needs no lookup table. That matters because
@@ -37,20 +38,26 @@
 // the more mechanical the correspondence, the less room there is for them to
 // drift. Adding a setting here means adding it there.
 //
-// The signing key has no flag on purpose. A flag is visible in the process
-// list to every user on the machine, and this one is a credential.
+// Neither credential has a flag, on purpose. A flag is visible in the process
+// list to every user on the machine, and both of these are secrets.
 //
 // # What is deliberately permissive, and why
 //
 // Every setting has a working default and the configuration file is optional,
 // because `make run` passes no arguments and has to produce a running server.
 //
-// The stream-URL signing key is the one setting with no default, but an empty
-// one is currently permitted — it is warned about at startup rather than
-// refused. Nothing signs a URL yet; the endpoint that will is issue #10, and
-// that is where an empty key becomes a hard startup failure. Refusing it now
-// would mean the server could not start until a key existed for a feature that
-// does not.
+// The two credentials are the settings with no default, and neither can have
+// one: a signing key with a known value is not a signing key, and an admin token
+// with a known value is not a credential. Both are nevertheless permitted to be
+// empty, and both are warned about at startup rather than refused.
+//
+// That is a decision about where a misconfigured deployment fails, not an
+// oversight. The add-on supervisor restarts a container that exits, so refusing
+// to start over a missing variable would turn one unset value into a restart
+// loop. Each fails closed in its own half instead, and only in that half: with
+// no signing key, browsing works and playback does not; with no admin token,
+// everything already paired keeps working and nothing new can pair, because
+// approving is the only route from no credential to a credential.
 //
 // A configuration file that was asked for and is not there is always an error,
 // though. Silently starting with defaults because a path was mistyped is how a

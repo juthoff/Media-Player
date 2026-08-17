@@ -4,17 +4,18 @@ A Go module that scans the library, keeps an index of it, and serves video over 
 requests. It also carries the built web assets, embedded into the binary, so the add-on ships as one
 artifact.
 
-**Status: the library is indexed, served and playable.** The server reads its configuration, opens
-and migrates the SQLite index, reconciles the configured library roots into it, and answers the
-contract's metadata operations: the movie and series listings, the three detail operations,
-continue-watching, the progress write, and the admin scan trigger and its status. It also plays:
-`streaming/` issues short-lived HMAC-signed URLs and range-serves the original files behind them,
-never re-encoding anything. `config/`, `library/`, `storage/`, `naming/`, `scanner/`, `api/` and
-`streaming/` are real, and so is the initial schema in `migrations/`. `media/` inspects a file with
-`ffprobe` and rules on whether it can be direct-played, but the thumbnail half of that package is not
-written. Six operations still answer `501` — `getImage`, which waits on those thumbnails, and the
-five pairing operations, which wait on a token store — and nothing authenticates yet, so `webui/` is
-still empty and the contract's two security schemes are declared and unenforced.
+**Status: the library is indexed, served, playable and behind a credential.** The server reads its
+configuration, opens and migrates the SQLite index, reconciles the configured library roots into it,
+and answers the contract's metadata operations: the movie and series listings, the three detail
+operations, continue-watching, the progress write, and the admin scan trigger and its status. It
+plays: `streaming/` issues short-lived HMAC-signed URLs and range-serves the original files behind
+them, never re-encoding anything. And it now authenticates: `auth/` runs the contract's two-code
+pairing flow, stores each device's token as a hash, and checks the credential on every request that
+needs one, with the admin token kept separate from a device's. `config/`, `library/`, `storage/`,
+`naming/`, `scanner/`, `api/`, `streaming/` and `auth/` are real, and so are both schema migrations.
+`media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, but the
+thumbnail half of that package is not written. One operation still answers `501` — `getImage`, which
+waits on those thumbnails — and `webui/` is still empty.
 
 ## What's in here
 
@@ -65,7 +66,7 @@ without the surrounding repository.
 
 | File | Checks |
 |---|---|
-| `contract_test.go` | The contract describes *this* API: every v1 endpoint present, `operationId`s unique, prose on every node, exactly two unauthenticated operations, list responses resolve to named components. Parses into generic `yaml.Node`s on purpose — typed structs would silently drop the very fields a missing-description check is looking for. |
+| `contract_test.go` | The contract describes *this* API: every v1 endpoint present, `operationId`s unique, prose on every node, exactly four unauthenticated operations, list responses resolve to named components. Parses into generic `yaml.Node`s on purpose — typed structs would silently drop the very fields a missing-description check is looking for. |
 | `generated_output_test.go` | Drift. Every `operationId` appears in `ServerInterface` and in `schema.ts`'s `operations`, and the generator versions in both banners match what `go.mod` pins. Fully offline; it never runs a generator. |
 | `generate_script_test.go` | `tools/generate.sh`'s exit contract, by removing each prerequisite in turn from a stubbed `PATH` in a `t.TempDir()` copy. |
 

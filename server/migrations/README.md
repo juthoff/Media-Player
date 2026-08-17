@@ -3,8 +3,13 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: the initial schema is in place.** `0001_initial_schema.sql` creates all nine tables. The
-scanner that fills them arrives with M2.
+**Status: two migrations, both applied.** `0001_initial_schema.sql` creates the nine tables the
+index is built on, and `0002_device_pairing.sql` adds the two that device pairing needs — `device`
+and `pairing_attempt`. `0001` reserved them by name and said why they were not written yet: their
+shape depended on how pairing worked, which the contract settled first.
+
+The thumbnail cache is the one table still outstanding, on the same terms. It waits on a decision
+about how images are addressed.
 
 ## What's in here
 

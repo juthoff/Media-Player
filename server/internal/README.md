@@ -13,6 +13,7 @@ contains.
 |---|---|---|
 | `api/` | HTTP handlers, implementing the interfaces generated from the contract. | all but images |
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
+| `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | probe only |
@@ -30,6 +31,7 @@ contains.
         ▼
       api/  ────implements────►  api/gen.ServerInterface   (generated from the contract)
         │
+        ├──► auth/ ──────► storage/   (check a token, run the pairing flow)
         ├──► scanner/ ──► media/    (ffprobe)
         │        └─────► naming/    (path and episode parsing)
         │        └─────► storage/   (reconcile against the index)
@@ -42,20 +44,25 @@ contains.
 ```
 
 One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA
-exists. Six operations are unserved for unrelated reasons — `getImage` answers `501` because no scan
-generates thumbnails, so `image_id` is null on every row and there would be nothing to return, and
-the five pairing operations answer `501` because the device-token store they issue into does not
-exist yet.
-Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner and the
-streamer, `startScan` is what asks the scanner to run, and `createStreamUrl` and `streamMedia` are
-what ask the streamer to mint a signed URL and serve the bytes behind it.
+exists. One operation is unserved — `getImage` answers `501` because no scan generates thumbnails,
+so `image_id` is null on every row and there would be nothing to return.
+Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner, the streamer
+and the authenticator, `startScan` is what asks the scanner to run, `createStreamUrl` and
+`streamMedia` are what ask the streamer to mint a signed URL and serve the bytes behind it, and the
+five pairing operations are what drive `auth/`.
+
+`auth/` and `streaming/` are the two halves of one problem, split by what a client can carry.
+`streaming/` secures the bytes with a signature inside a URL, because a video element will not
+attach a header; `auth/` secures everything else with a bearer token, because everything else is
+fetched by code that will. Neither knows about the other, and `api/` is where a request that has
+been authenticated by one is attributed to a token minted by it in the other.
 
 The direction is the design. `library/` is the vocabulary every other package speaks and it performs
 no I/O, so it can be exercised without a filesystem, a database or an HTTP server. `config/` is read
 once and passed down rather than reached for, so nothing below it depends on where its values came
 from.
 
-`api/` implements `api/gen.ServerInterface` — thirteen methods, one per `operationId`. When the
+`api/` implements `api/gen.ServerInterface` — eighteen methods, one per `operationId`. When the
 contract gains an operation, `make generate` adds a method to that interface and the compiler points
 at the handler that does not exist yet. That is the whole mechanism by which a contract change
 propagates.

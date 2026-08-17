@@ -10,17 +10,18 @@
 // detail operations, continue-watching, the progress write, and the two admin
 // scan operations, alongside GetHealth. Playback is served too — createStreamUrl
 // mints a signed URL and streamMedia serves the bytes behind it, both through
-// internal/streaming.
+// internal/streaming. So is the whole credential lifecycle: the two pairing
+// routes a device reaches before it has a token, the approval behind the admin
+// token, the device listing and the revocation, all of them driving
+// internal/auth.
 //
-// Six operations answer 501 with the contract's error body, and each waits on
+// One operation answers 501 with the contract's error body, and it waits on
 // something outside this package rather than on work here; see
-// notimplemented.go. getImage waits on thumbnails no scan generates. The five
-// pairing operations — startPairing, claimPairing, approvePairing, listDevices
-// and revokeDevice — wait on a device-token store. 501 is the honest status for
-// a route that exists and is not served yet: 404 would deny the route exists,
-// 500 would claim something failed, and 503 would invite a client to retry
-// forever. Each is a single line calling notImplemented, so what is outstanding
-// stays one grep.
+// notimplemented.go. getImage waits on thumbnails no scan generates. 501 is the
+// honest status for a route that exists and is not served yet: 404 would deny
+// the route exists, 500 would claim something failed, and 503 would invite a
+// client to retry forever. It is a single line calling notImplemented, so what
+// is outstanding stays one grep.
 //
 // Note that the contract declares no 501 anywhere, so this server can currently
 // answer with a status the contract does not describe. That is tracked with the
@@ -71,30 +72,41 @@
 // feature film, and internal/streaming sets its own rolling idle deadline as it
 // copies instead.
 //
-// # What does not authenticate
+// # What authenticates, and where
 //
-// Nothing does, yet. The contract declares bearerAuth on the library operations
-// and a separate adminAuth on the scan and pairing-administration ones, and no
-// middleware enforces either — that is issue #13. The endpoints that issue and
-// revoke a device token are specified as of #28 and answer 501 here, so the
-// contract now describes the whole credential lifecycle that no code implements.
-// Until it does, any client on the network can trigger a scan, which is the
-// server's most expensive operation, and read the scan report, which discloses
-// the library's filesystem layout. The deployment is LAN-only by recorded
-// decision 0006, and the exemption for the four intentionally unauthenticated
-// routes has a place to go: see the middleware note below.
+// Every route does, except four. The authenticate middleware refuses a request
+// that does not carry what its route requires, and hands the device it
+// authenticated to the handlers that need one; internal/auth owns the
+// credentials themselves and this package owns only the decision about which
+// route needs which.
 //
-// /stream/{token} is not part of that gap. The contract declares no security on
-// it because it is authenticated by the token's HMAC signature, which
-// internal/streaming checks on every request — a route that carries its own
-// credential is a different thing from a declared bearerAuth nothing enforces.
+// That decision is not made from the request path. It is asked of the mux the
+// middleware wraps, so the classifier and the router are one matcher over one
+// request. See authenticate in auth.go, which says why a path test would be a
+// worse mechanism here than it already is for redaction.
 //
-// One half of that exposure is not #13's to close and is tracked as #65. The
+// The four exemptions are the contract's, not this package's: /healthz, so the
+// add-on supervisor can probe a container; /stream/{token}, which carries an
+// HMAC signature internal/streaming checks instead — a route with its own
+// credential is a different thing from an unenforced one; and the two pairing
+// routes, because a device with no token cannot present one to ask for one.
+// Those two are the only route this API has from no credential to a credential,
+// which is why they are also the only ones under a rate limit. server's
+// contract_test.go asserts the same four against the specification, so the list
+// in auth.go and the contract cannot drift apart quietly.
+//
+// A device token and the admin token are indistinguishable on the wire — the
+// contract declares both as bearer — so the split lives in the route table
+// rather than in the credential. A valid device token on an administration route
+// is 403 rather than 401, which is the contract's distinction between a
+// credential that is no good and one that is real and does not reach that far.
+//
+// One exposure authentication narrows without closing is tracked as #65. The
 // full flag on a scan request is what lets the scanner reconcile a root that
 // walked to nothing, and identifiers are minted rather than derived from a path,
 // so the delete-and-recreate that follows orphans every progress row for good —
-// the one thing in the index a rescan cannot rebuild. Authentication narrows who
-// can send that flag; it does not stop the flag from meaning this.
+// the one thing in the index a rescan cannot rebuild. Requiring the admin token
+// narrows who can send that flag; it does not stop the flag from meaning this.
 //
 // # Why the middleware wraps the mux
 //
@@ -107,11 +119,11 @@
 // func(http.Handler) http.Handler values that can be tested without touching
 // generated code.
 //
-// It also leaves one place to exempt the four unauthenticated routes when
-// bearer-token authentication arrives: /healthz, which the add-on supervisor
-// probes without a token; /stream/{token}, which authenticates itself; and the
-// two pairing routes a device reaches before it has a token to send, which
-// cannot require the credential they exist to hand out.
+// It is also what makes the authentication middleware possible in the shape it
+// has. Generated middleware runs inside a per-route wrapper, after the router
+// has already chosen — so it could not refuse a request before routing, and it
+// is applied uniformly to every operation, which is exactly the thing a control
+// that has to tell three route classes apart cannot be.
 //
 // # Redaction
 //

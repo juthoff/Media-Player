@@ -1,0 +1,477 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+const (
+	// DefaultLifetime is how long a pairing attempt stays claimable.
+	//
+	// The contract asks for "minutes, not hours": a person is standing at the
+	// device while this runs, and an attempt left open is an unauthenticated
+	// route to a token for as long as it lasts.
+	DefaultLifetime = 5 * time.Minute
+
+	// MaxLifetime is the longest a pairing attempt may be configured to live.
+	// Past this it stops being the short-lived thing the flow's safety rests on.
+	MaxLifetime = 30 * time.Minute
+
+	// DefaultPollInterval is how long a device waits between claim polls. It is
+	// reported to the device, and polling faster than it is what the rate limit
+	// answers.
+	DefaultPollInterval = 5 * time.Second
+
+	// DefaultMaxOpenAttempts bounds how many pairings may be in flight at once
+	// across the whole server.
+	//
+	// A household pairs one device at a time, so sixteen is generous. The bound
+	// exists because the per-address rate limit is not sufficient by itself on a
+	// LAN, where one machine can help itself to as many source addresses as it
+	// likes.
+	DefaultMaxOpenAttempts = 16
+
+	// codeAttempts is how many times a colliding user code is regenerated before
+	// the attempt is given up on.
+	//
+	// The contract requires generation to retry on collision. Three is far more
+	// than enough: with the cap above, at most sixteen codes are outstanding out
+	// of a trillion, so a first collision is already a once-in-a-lifetime event
+	// and a third in a row is a broken entropy source rather than bad luck.
+	codeAttempts = 3
+
+	// seenInterval is how stale a device's last-seen timestamp is allowed to get
+	// before it is written again.
+	//
+	// The index has a single writer connection and a scan can hold it, so a write
+	// per authenticated request would put every page load behind whatever the
+	// scanner is doing. The field exists so an operator can spot a device that
+	// has gone quiet for days; five minutes of staleness costs that nothing.
+	seenInterval = 5 * time.Minute
+)
+
+// Options configures New.
+type Options struct {
+	// DB is the open index. Required.
+	DB *storage.DB
+	// Logger records approvals, revocations and refused claims. Required.
+	Logger *slog.Logger
+	// AdminToken is the bootstrap credential the administration routes take. It
+	// may be empty, in which case those routes refuse every request; see New.
+	//
+	// A plain string rather than a config.Secret, so that this package does not
+	// depend on where its configuration came from — the same seam
+	// streaming.Options draws for its signing key, unwrapped by cmd/mediaserver
+	// at the one call site where Reveal is visible in a diff.
+	AdminToken string
+	// Lifetime is how long a pairing attempt stays claimable. Zero means
+	// DefaultLifetime; negative, or longer than MaxLifetime, is an error rather
+	// than a value New clamps — a deployment that asked for an hour should be
+	// told it cannot have one, not given thirty minutes and no explanation.
+	Lifetime time.Duration
+	// PollInterval is what a polling device is told to wait. Zero means
+	// DefaultPollInterval; negative is an error, since it reaches the device as
+	// the interval it is asked to honour.
+	PollInterval time.Duration
+	// MaxOpenAttempts bounds concurrently-open attempts. Zero means
+	// DefaultMaxOpenAttempts; negative means unbounded, which is for tests.
+	MaxOpenAttempts int
+	// Now is the clock every expiry is minted and checked against. Nil means
+	// time.Now.
+	Now func() time.Time
+}
+
+// Service is the whole device-credential lifecycle: issuing tokens through the
+// pairing flow, checking the ones presented, and ending them.
+//
+// The two halves are one type because they are one set of secrets. A flow that
+// issued tokens nothing checked would be theatre, and a check with no issuer
+// would have nothing to accept.
+//
+// It is safe for concurrent use. Every field but seen is set once by New and
+// never written again — the rule api.Server and streaming.Streamer both
+// document — and seen guards itself with a mutex.
+type Service struct {
+	// db is the index devices and attempts are stored in.
+	db *storage.DB
+	// logger records what happens to a credential, and never a credential.
+	logger *slog.Logger
+	// adminToken is the configured bootstrap credential, empty when none is set.
+	adminToken string
+	// lifetime is how long an attempt stays claimable.
+	lifetime time.Duration
+	// pollInterval is what a polling device is told to wait.
+	pollInterval time.Duration
+	// maxOpenAttempts bounds concurrently-open attempts.
+	maxOpenAttempts int
+	// now is the clock.
+	now func() time.Time
+	// seen throttles the last-seen write. See seenInterval.
+	seen *seenTracker
+}
+
+// New returns a Service ready to use.
+//
+// An empty admin token is accepted rather than refused, and that is a deliberate
+// choice about where a misconfigured deployment fails. The add-on supervisor
+// restarts a container that exits, so refusing to build here would turn a
+// missing variable into a restart loop and take browsing away from a household
+// that could still browse. It fails closed instead: every administration route
+// answers 401, so nothing can be approved and therefore nothing can pair. What
+// already works keeps working.
+//
+// The empty token is checked for rather than compared against, because an empty
+// configured value would otherwise be satisfied by an empty presented one —
+// which is to say by any request at all with a bearer header the server never
+// looks at closely. That is the same failure the streaming package refuses for
+// an empty signing key, and for the same reason.
+func New(opts Options) (*Service, error) {
+	if opts.DB == nil {
+		return nil, errors.New("auth: an index is required")
+	}
+	if opts.Logger == nil {
+		return nil, errors.New("auth: a logger is required")
+	}
+
+	lifetime := opts.Lifetime
+	if lifetime == 0 {
+		lifetime = DefaultLifetime
+	}
+	if lifetime < 0 || lifetime > MaxLifetime {
+		return nil, fmt.Errorf("auth: pairing lifetime %s is outside 0 to %s", lifetime, MaxLifetime)
+	}
+
+	pollInterval := opts.PollInterval
+	if pollInterval == 0 {
+		pollInterval = DefaultPollInterval
+	}
+	// A whole number of seconds, and at least one. The contract carries this to
+	// the device as an integer `pollIntervalSeconds`, so a fractional value is
+	// truncated on the way out and anything under a second reaches the device as
+	// zero — an instruction to poll as fast as it can, against the rate limit that
+	// exists to stop exactly that.
+	if pollInterval < time.Second || pollInterval%time.Second != 0 {
+		return nil, fmt.Errorf(
+			"auth: poll interval %s must be a whole number of seconds, at least one", pollInterval)
+	}
+
+	maxOpen := opts.MaxOpenAttempts
+	if maxOpen == 0 {
+		maxOpen = DefaultMaxOpenAttempts
+	}
+
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+
+	return &Service{
+		db:              opts.DB,
+		logger:          opts.Logger,
+		adminToken:      opts.AdminToken,
+		lifetime:        lifetime,
+		pollInterval:    pollInterval,
+		maxOpenAttempts: maxOpen,
+		now:             now,
+		seen:            newSeenTracker(),
+	}, nil
+}
+
+// Session is an open pairing attempt as the device that opened it sees it: the
+// two codes, and when they stop working.
+//
+// This is the only time either code exists outside a hash. Nothing logs a
+// Session, and the response that carries one is the last the server knows of
+// them.
+type Session struct {
+	// UserCode is the code to display, hyphenated for a person to read aloud.
+	UserCode string
+	// DeviceCode is the code to keep and send to Claim.
+	DeviceCode string
+	// ExpiresAt is when both stop being accepted.
+	ExpiresAt time.Time
+	// PollInterval is how long to wait between claims.
+	PollInterval time.Duration
+}
+
+// Start opens a pairing attempt for a device calling itself deviceName.
+//
+// It mints both codes, stores a hash of each and returns the pair. A user code
+// that collides with an open attempt's is regenerated rather than reported: the
+// contract requires that, and the collision is detected by the unique index
+// rather than by a preceding read, which is what makes two concurrent calls
+// safe.
+//
+// ErrTooManyAttempts reports the global cap. Nothing else here is a refusal.
+func (s *Service) Start(ctx context.Context, deviceName string) (Session, error) {
+	now := s.now()
+	// Minted once: only the user code is retried below, and storage reports every
+	// unique violation on the insert as ErrCodeTaken whichever column collided.
+	deviceCode := newSecret()
+
+	for range codeAttempts {
+		userCode := newUserCode()
+
+		attempt, err := s.db.PairingAttempts().Open(ctx, storage.NewPairingAttempt{
+			DeviceName:     deviceName,
+			UserCodeHash:   hash(userCode),
+			DeviceCodeHash: hash(deviceCode),
+			ExpiresAt:      now.Add(s.lifetime),
+		}, s.maxOpenAttempts, now)
+
+		switch {
+		case errors.Is(err, storage.ErrCodeTaken):
+			continue
+		case errors.Is(err, storage.ErrTooManyAttempts):
+			s.logger.WarnContext(ctx, "refused a pairing attempt: too many are already open",
+				"max", s.maxOpenAttempts)
+			return Session{}, ErrTooManyAttempts
+		case err != nil:
+			return Session{}, err
+		}
+
+		s.logger.InfoContext(ctx, "a device asked to pair", "attempt", attempt.ID)
+		return Session{
+			UserCode:     formatUserCode(userCode),
+			DeviceCode:   deviceCode,
+			ExpiresAt:    attempt.ExpiresAt,
+			PollInterval: s.pollInterval,
+		}, nil
+	}
+	// Every generated code collided. The count and the cap say what happened
+	// without naming a code.
+	return Session{}, fmt.Errorf("auth: could not mint an unused pairing code in %d attempts", codeAttempts)
+}
+
+// Pending is what a device is told while its attempt waits for approval.
+type Pending struct {
+	// ExpiresAt is when the attempt stops being claimable, unchanged from Start.
+	ExpiresAt time.Time
+	// PollInterval is how long to wait before asking again.
+	PollInterval time.Duration
+}
+
+// Pending reports what a device polling an unapproved attempt should be told.
+//
+// It exists as a second call rather than as a payload on Claim's refusal so that
+// the write path stays one conditional statement with nothing else riding on it.
+// The read that follows can go stale — the attempt can expire between the two —
+// and that is handled rather than raced: this answers ErrUnknownAttempt, and the
+// caller renders the 404 it would have rendered a moment later anyway.
+func (s *Service) Pending(ctx context.Context, deviceCode string) (Pending, error) {
+	attempt, err := s.db.PairingAttempts().Pending(ctx, hash(deviceCode), s.now())
+	if errors.Is(err, storage.ErrNotFound) {
+		return Pending{}, ErrUnknownAttempt
+	}
+	if err != nil {
+		return Pending{}, err
+	}
+	return Pending{ExpiresAt: attempt.ExpiresAt, PollInterval: s.pollInterval}, nil
+}
+
+// Claim collects the device token for an approved attempt, exactly once.
+//
+// The attempt is consumed by the write that succeeds, so the token is issued to
+// the first caller presenting the code and to no other. It returns the token and
+// the device it belongs to; the server keeps only a hash, so this return value
+// is the only copy that will ever exist.
+//
+// ErrPendingApproval means keep polling. ErrUnknownAttempt covers a code that
+// was never issued, one that expired and one already claimed, indistinguishably.
+func (s *Service) Claim(ctx context.Context, deviceCode string) (string, library.Device, error) {
+	now := s.now()
+	token := newSecret()
+
+	device, err := s.db.PairingAttempts().Claim(ctx, hash(deviceCode), hash(token), now)
+	switch {
+	case errors.Is(err, storage.ErrPendingApproval):
+		return "", library.Device{}, ErrPendingApproval
+	case errors.Is(err, storage.ErrNotFound):
+		// Worth a line, as the contract asks: a claim arriving for an attempt
+		// that is not there is either a device that waited too long or somebody
+		// working through codes, and neither is visible any other way. The code
+		// is not logged — it is live until it expires, and this is the one place
+		// that would be tempted to record it.
+		s.logger.WarnContext(ctx, "refused a pairing claim: no matching open attempt")
+		return "", library.Device{}, ErrUnknownAttempt
+	case err != nil:
+		return "", library.Device{}, err
+	}
+
+	s.logger.InfoContext(ctx, "a device collected its token", "device", device.ID)
+	return token, device, nil
+}
+
+// Approve turns a waiting attempt into an issued credential, naming it by the
+// code the device is displaying.
+//
+// The code is normalised before it is looked up — upper-cased, spaces and
+// hyphens removed — so a person retyping what they read succeeds whichever way
+// they space it. It returns the device the token will be issued to, so a
+// mis-approval can be revoked before that device ever polls.
+//
+// Approving does not issue anything on its own: the token is minted for whoever
+// presents the matching device code, so approving a code read off the wrong
+// screen pairs the wrong device.
+func (s *Service) Approve(ctx context.Context, userCode string) (library.Device, error) {
+	now := s.now()
+
+	device, err := s.db.PairingAttempts().Approve(ctx, hash(normalizeUserCode(userCode)), now)
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		s.logger.WarnContext(ctx, "refused a pairing approval: no matching open attempt")
+		return library.Device{}, ErrUnknownAttempt
+	case errors.Is(err, storage.ErrAmbiguousCode):
+		return library.Device{}, ErrAmbiguousCode
+	case errors.Is(err, storage.ErrConflict):
+		return library.Device{}, ErrAlreadyResolved
+	case err != nil:
+		return library.Device{}, err
+	}
+
+	s.logger.InfoContext(ctx, "a pairing attempt was approved", "device", device.ID)
+	return device, nil
+}
+
+// List returns every device holding a token, newest first, including one
+// approved a moment ago whose token has not been collected yet.
+func (s *Service) List(ctx context.Context) ([]library.Device, error) {
+	return s.db.Devices().List(ctx)
+}
+
+// Revoke ends a device's token, so it stops being accepted on the next request
+// that presents it. It answers ErrUnknownDevice for a device that is not there.
+//
+// It reaches an approved-but-unclaimed device too, which is what makes an
+// approval undoable: the attempt waiting on that device goes with it, so an undo
+// does not leave something still claimable.
+//
+// Revocation does not reach a stream URL already signed for that device. Those
+// carry their own signature and are checked against the signing key rather than
+// against the device, so every URL it minted stays good for up to its remaining
+// lifetime, capped at an hour.
+func (s *Service) Revoke(ctx context.Context, id string) error {
+	err := s.db.Devices().Revoke(ctx, id)
+	if errors.Is(err, storage.ErrNotFound) {
+		return ErrUnknownDevice
+	}
+	if err != nil {
+		return err
+	}
+
+	s.seen.forget(id)
+	s.logger.InfoContext(ctx, "a device was revoked", "device", id)
+	return nil
+}
+
+// Device resolves a presented bearer token to the device holding it.
+//
+// The token is hashed and the hash looked up, so the work is one indexed read
+// whatever the token is and nothing is compared candidate by candidate. An empty
+// token is refused before the index is touched: it cannot be a valid credential,
+// and hashing it would make an unauthenticated request cost a query.
+//
+// It also records that the device has been seen, at most once every
+// seenInterval — see seenTracker. That write is best-effort: the request has
+// already been authenticated, and failing it because a timestamp could not be
+// updated would turn a busy writer into an outage.
+func (s *Service) Device(ctx context.Context, token string) (library.Device, error) {
+	if token == "" {
+		return library.Device{}, ErrUnauthenticated
+	}
+
+	device, err := s.db.Devices().ByToken(ctx, hash(token))
+	if errors.Is(err, storage.ErrNotFound) {
+		return library.Device{}, ErrUnauthenticated
+	}
+	if err != nil {
+		return library.Device{}, err
+	}
+
+	now := s.now()
+	if s.seen.due(device.ID, device.LastSeenAt, now) {
+		if err := s.db.Devices().Seen(ctx, device.ID, now); err != nil {
+			s.logger.WarnContext(ctx, "could not record a device's last request",
+				"device", device.ID, "error", err)
+		}
+	}
+	return device, nil
+}
+
+// Admin checks a presented bearer token against the configured admin token.
+//
+// It refuses everything when none is configured, which is the fail-closed half
+// of New's decision to start without one. The comparison is constant-time and
+// over digests, so neither the token's length nor how far along a guess first
+// diverged is observable from the outside.
+func (s *Service) Admin(token string) error {
+	if s.adminToken == "" {
+		return ErrNoAdminToken
+	}
+	if token == "" || !equal(token, s.adminToken) {
+		return ErrUnauthenticated
+	}
+	return nil
+}
+
+// seenTracker remembers when each device's last-seen timestamp was last written,
+// so that the write happens about once per seenInterval per device rather than
+// once per request.
+//
+// In memory rather than in the index because it is a throttle rather than a
+// fact: losing it on a restart costs one extra write per device, and keeping it
+// in the index would need the very write it exists to avoid.
+type seenTracker struct {
+	// mu guards written. This is the one piece of mutable state in the package,
+	// and it is why Service can be shared across every request goroutine while
+	// every other field stays write-once.
+	mu sync.Mutex
+	// written maps a device identifier to when its timestamp was last stored.
+	written map[string]time.Time
+}
+
+// newSeenTracker returns an empty tracker.
+func newSeenTracker() *seenTracker {
+	return &seenTracker{written: make(map[string]time.Time)}
+}
+
+// due reports whether a device's last-seen timestamp should be written now, and
+// records that it is about to be.
+//
+// stored is what the index holds, which is what makes the first request after a
+// restart write immediately rather than waiting out an interval this process has
+// no memory of.
+func (t *seenTracker) due(id string, stored *time.Time, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	last, tracked := t.written[id]
+	if !tracked {
+		if stored == nil {
+			t.written[id] = now
+			return true
+		}
+		last = *stored
+	}
+	if now.Sub(last) < seenInterval {
+		return false
+	}
+	t.written[id] = now
+	return true
+}
+
+// forget drops a device from the tracker, so a revoked device leaves nothing
+// behind. Without it the map would grow by one entry per device ever paired,
+// which on a household server is small but is still a leak with no upper bound.
+func (t *seenTracker) forget(id string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.written, id)
+}

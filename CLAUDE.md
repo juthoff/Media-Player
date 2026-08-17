@@ -42,13 +42,15 @@ devDependency, not something the script installs.
 
 ## Status
 
-The library is indexed, served and playable. On top of the build tooling, the contract, the two
-generated trees and the docs, `server/` reads its configuration, migrates a SQLite index and answers
-the contract's metadata operations; `config/`, `library/`, `storage/`, `api/`, `scanner/` and
-`streaming/` are real, `media/` probes a file with `ffprobe` and rules on whether it can be
-direct-played, and `naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs
-expiring stream URLs and range-serves the files behind them. The contract specifies the device-token
-pairing lifecycle, but six operations still answer `501` — `getImage`, waiting on thumbnails, and the
-five pairing operations, waiting on a token store — nothing authenticates yet, `webui/` and all of
-`web/src` are still empty, and the directory READMEs describe what each path is *for*, which is not
-always what it currently contains.
+The library is indexed, served, playable and behind a credential. On top of the build tooling, the
+contract, the two generated trees and the docs, `server/` reads its configuration, migrates a SQLite
+index and answers the contract's metadata operations; `config/`, `library/`, `storage/`, `api/`,
+`scanner/`, `streaming/` and `auth/` are real, `media/` probes a file with `ffprobe` and rules on
+whether it can be direct-played, and `naming/` turns paths into titles, seasons and episode numbers.
+`streaming/` signs expiring stream URLs and range-serves the files behind them. `auth/` runs the
+device-token pairing lifecycle the contract specifies — two codes, an approval behind the admin
+token, one issuance, and revocation — and stores every token and code as a hash; `api/` refuses any
+request that does not carry what its route requires, with four operations deliberately exempt. One
+operation still answers `501` — `getImage`, waiting on thumbnails — `webui/` and all of `web/src` are
+still empty, and the directory READMEs describe what each path is *for*, which is not always what it
+currently contains.

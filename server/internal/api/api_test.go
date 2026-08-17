@@ -1,6 +1,6 @@
-// Tests for internal/api's HTTP surface: the health endpoint, the six
-// operations this build does not serve yet, and what a request that matches no
-// route gets back.
+// Tests for internal/api's HTTP surface: the health endpoint, the one operation
+// this build does not serve yet, and what a request that matches no route gets
+// back.
 //
 // Every scenario drives the real handler — the generated routing table, the
 // fallback and the whole middleware chain — through httptest, rather than
@@ -43,8 +43,10 @@
 //     parse — but streamMedia is the first operation to take header parameters,
 //     and the generated wrapper refuses a header sent twice before any handler
 //     runs, which is what made the handler reachable.
-//   - Authentication. No middleware enforces it yet; the contract test asserts
-//     which operations are declared to require it.
+//   - Authentication. auth_test.go is its subject: which credential each route
+//     demands, what a wrong one is told, and that the default is to demand one.
+//     The requests below carry whatever their target needs, through the harness
+//     helpers in this file.
 //   - The nine operations that read and write the index. They are
 //     handlers_test.go's subject, which seeds the index this file only needs to
 //     exist.
@@ -68,6 +70,8 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
@@ -183,11 +187,91 @@ func newStreamer(t *testing.T, db *storage.DB, key string, now func() time.Time,
 	return stream
 }
 
+const (
+	// testAdminToken is what the administration routes accept. A fixed value,
+	// because it is configured rather than issued and is only ever checked here.
+	testAdminToken = "test-admin-token-of-a-reasonable-length"
+	// testDeviceName is what the harness's paired device calls itself.
+	testDeviceName = "Test device"
+)
+
+// testHandler is the server's real handler together with the credentials the
+// harness paired into it.
+//
+// The device token cannot be a constant the way the admin token is: Claim's
+// whole point is that the only copy of a token is its own return value, and a
+// harness that wrote a chosen one into the table would be asserting against a
+// row no pairing could produce. So the token is whatever the flow issued, and it
+// travels with the handler it belongs to — which is what lets do and send below
+// present it without every scenario having to hold it.
+type testHandler struct {
+	// Handler is what the scenarios actually drive.
+	http.Handler
+	// deviceToken is the token the harness's paired device holds.
+	deviceToken string
+	// device is that device as the pairing created it.
+	device library.Device
+}
+
+// newAuth builds a real authenticator over db, with testAdminToken configured.
+//
+// The real thing rather than a stub, for the reason newStreamer gives: every
+// branch it has is reachable with the index these tests already build, and the
+// one seam a stub would exist for — the clock — is an option on it.
+//
+// opts is applied on top, so a scenario can override the admin token, the clock
+// or the attempt cap while leaving the rest.
+func newAuth(t *testing.T, db *storage.DB, logger *slog.Logger, opts auth.Options) *auth.Service {
+	t.Helper()
+
+	if opts.DB == nil {
+		opts.DB = db
+	}
+	if opts.Logger == nil {
+		opts.Logger = logger
+	}
+	credentials, err := auth.New(opts)
+	if err != nil {
+		t.Fatalf("auth.New() = %v, want an authenticator", err)
+	}
+	return credentials
+}
+
+// pairTestDevice runs a real pairing through credentials and returns the token
+// it issued along with the device that holds it.
+//
+// It drives the actual flow rather than inserting a row, and that is worth the
+// three calls: a device written straight into the table would prove nothing
+// about whether pairing produces one that authenticates, which is the property
+// every other scenario in this package now rests on.
+func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.Device) {
+	t.Helper()
+
+	ctx := t.Context()
+	session, err := credentials.Start(ctx, testDeviceName)
+	if err != nil {
+		t.Fatalf("starting a pairing: %v", err)
+	}
+	if _, err := credentials.Approve(ctx, session.UserCode); err != nil {
+		t.Fatalf("approving a pairing: %v", err)
+	}
+	token, device, err := credentials.Claim(ctx, session.DeviceCode)
+	if err != nil {
+		t.Fatalf("claiming a pairing: %v", err)
+	}
+	return token, device
+}
+
 // newHandler builds the server's real handler, including the middleware chain.
 //
 // Anything opts leaves unset is filled with what New requires but the scenario
-// does not care about: a logger that discards, an empty index, and a scanner
-// reporting a server on which nothing has run.
+// does not care about: a logger that discards, an empty index, a scanner
+// reporting a server on which nothing has run, and an authenticator holding
+// testAdminToken with testDeviceToken already paired into it.
+//
+// Pairing a device here is what lets every existing scenario keep sending the
+// requests it always sent. The alternative — building a server with
+// authentication relaxed — would leave the suite asserting a server nobody runs.
 func newHandler(t *testing.T, opts api.Options) http.Handler {
 	t.Helper()
 
@@ -203,19 +287,95 @@ func newHandler(t *testing.T, opts api.Options) http.Handler {
 	if opts.Streamer == nil {
 		opts.Streamer = newStreamer(t, opts.DB, testSigningKey, nil, opts.Logger)
 	}
+	if opts.Auth == nil {
+		opts.Auth = newAuth(t, opts.DB, opts.Logger, auth.Options{AdminToken: testAdminToken})
+	}
 	server, err := api.New(opts)
 	if err != nil {
 		t.Fatalf("api.New() = %v, want a server", err)
 	}
-	return server.Handler()
+
+	token, device := pairTestDevice(t, opts.Auth)
+	return &testHandler{Handler: server.Handler(), deviceToken: token, device: device}
 }
 
-// do sends one request through a handler and returns the recorded response.
+// harness returns the credentials newHandler paired into a handler, failing the
+// test when it was not one newHandler built.
+func harness(t *testing.T, handler http.Handler) *testHandler {
+	t.Helper()
+
+	h, ok := handler.(*testHandler)
+	if !ok {
+		t.Fatalf("the handler is a %T, want one built by newHandler", handler)
+	}
+	return h
+}
+
+// credentialFor returns the Authorization header value a target needs, or empty
+// where the contract asks for none.
+//
+// Derived from the target rather than passed in by each scenario, so that
+// enforcing authentication changed the harness and not the hundred requests that
+// go through it. It is deliberately a cruder rule than the server's own — the
+// server asks its router which route will match, and this reads a prefix —
+// because a helper that shared the implementation would assert nothing about it.
+//
+// A handler that is not the harness's own carries no credential, which is what a
+// scenario building its own server gets: those are about construction rather
+// than about requests.
+func credentialFor(handler http.Handler, target string) string {
+	harness, ok := handler.(*testHandler)
+	if !ok {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(target, "/api/v1/admin/"):
+		return "Bearer " + testAdminToken
+	case strings.HasPrefix(target, "/api/v1/pairing"),
+		strings.HasPrefix(target, "/stream/"),
+		strings.HasPrefix(target, "/healthz"):
+		return ""
+	case strings.HasPrefix(target, "/api/v1/"):
+		return "Bearer " + harness.deviceToken
+	default:
+		return ""
+	}
+}
+
+// newRequest builds a request carrying whatever credential its target requires.
+func newRequest(handler http.Handler, method, target string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, target, body)
+	if credential := credentialFor(handler, target); credential != "" {
+		r.Header.Set("Authorization", credential)
+	}
+	return r
+}
+
+// do sends one credentialled request through a handler and returns the recorded
+// response. Scenarios about authentication itself use doAs instead.
 func do(t *testing.T, handler http.Handler, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
+	handler.ServeHTTP(rec, newRequest(handler, method, target, nil))
+	return rec
+}
+
+// doAs sends one request presenting exactly the credential it is given, which
+// may be none.
+//
+// The header is set verbatim rather than assembled, so a scenario can send a
+// malformed one — no scheme, the wrong scheme, an empty token — which is half of
+// what there is to assert about a credential check.
+func doAs(t *testing.T, handler http.Handler, method, target, authorization string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	r := httptest.NewRequest(method, target, nil)
+	if authorization != "" {
+		r.Header.Set("Authorization", authorization)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
 	return rec
 }
 
@@ -377,22 +537,26 @@ func TestServer(t *testing.T) {
 		// It was twelve rows, then one, and is now six. The nine that left are
 		// served against the index and are handlers_test.go's subject; the two
 		// playback operations left with internal/streaming and are stream_test.go's.
-		// What is here is waiting on something outside this package, in two
-		// unrelated groups: getImage on a thumbnail cache, without which image_id is
-		// null on every row, and the five pairing operations on the device-token
-		// lifecycle — a token store, a hash at rest and rate limiting.
+		// One operation is left, and it is waiting on something outside this
+		// package: getImage on a thumbnail cache, without which image_id is null on
+		// every row and there would be nothing to return. The five pairing rows
+		// that used to be here are gone because the device-token lifecycle is
+		// implemented — a token store, a hash at rest and a rate limit — which is
+		// what pairing_test.go and auth_test.go now cover.
 		//
-		// The pairing rows are worth the same row as getImage rather than less. The
-		// contract deliberately specifies endpoints reachable with no token at all,
-		// and a client generated from it will find those paths on this build; a 501
-		// tells that client plainly that the build does not serve them, where a
-		// route quietly missing from the mux would be indistinguishable from a
-		// wrong URL. These rows are what keeps the two apart. Nothing here asserts
-		// authentication: no middleware enforces any yet, which is issue #13, and
-		// the admin rows below answer 501 to an unauthenticated request today.
+		// The row is worth keeping as a table of one. The contract declares the
+		// operation, so a client generated from it will find the path on this
+		// build; a 501 tells that client plainly that the build does not serve it,
+		// where a route quietly missing from the mux would be indistinguishable
+		// from a wrong URL. This is what keeps the two apart.
+		//
+		// The request carries a device token, because getImage is one of the
+		// operations that requires one: the 501 has to be the answer to a request
+		// that would otherwise have been served, not to one refused before the
+		// handler was reached.
 		//
 		// The identifier in the path is shaped like a real one but names nothing;
-		// no handler reads it, and the routing is what is under test. Every request
+		// no handler reads it, and the routing is what is under test. The request
 		// is sent without a body for the same reason — the generated server is the
 		// non-strict one and validates none, so a body would be read by nothing.
 		tests := []struct {
@@ -404,11 +568,6 @@ func TestServer(t *testing.T) {
 			operation string
 		}{
 			{http.MethodGet, "/api/v1/images/im_abc123", "getImage"},
-			{http.MethodPost, "/api/v1/pairing", "startPairing"},
-			{http.MethodPost, "/api/v1/pairing/claim", "claimPairing"},
-			{http.MethodPost, "/api/v1/admin/pairing/approve", "approvePairing"},
-			{http.MethodGet, "/api/v1/admin/devices", "listDevices"},
-			{http.MethodDelete, "/api/v1/admin/devices/dv_abc123", "revokeDevice"},
 		}
 
 		handler := newHandler(t, api.Options{})

@@ -33,10 +33,22 @@ func (s *Server) CreateStreamUrl(w http.ResponseWriter, r *http.Request, pType g
 		return
 	}
 
-	// The device the token is issued to is attribution, not authorisation, and
-	// nothing authenticates yet. Device pairing replaces this constant with the
-	// device the request came from and changes nothing else.
-	grant, err := s.stream.Issue(r.Context(), itemType, id, streaming.UnpairedDevice)
+	// The device the token is issued to is attribution, not authorisation: the
+	// stream endpoint carries no device credential to check a signed URL
+	// against, so nothing downstream branches on this. It is recorded because a
+	// token that named nobody would make a log line about playback say nothing
+	// about which device was playing.
+	//
+	// This route requires a device token, so the context always carries one; the
+	// fallback is what a route moved out from behind that requirement would get,
+	// and it is the constant that meant "nobody" before pairing existed rather
+	// than an identifier that would look real in a log.
+	device := streaming.UnpairedDevice
+	if authenticated, ok := deviceFromContext(r.Context()); ok {
+		device = authenticated.ID
+	}
+
+	grant, err := s.stream.Issue(r.Context(), itemType, id, device)
 
 	var notPlayable *streaming.NotPlayableError
 	switch {

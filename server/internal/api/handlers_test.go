@@ -128,8 +128,9 @@
 //     than a fixture, and errors.go already pins that an internal error's cause
 //     stays in the log — asserted here for startScan, where a stub can produce
 //     one.
-//   - Authentication on the two admin operations. The contract declares it and
-//     no middleware enforces it yet, which is issue #13.
+//   - Authentication on the two admin operations, and on the nine below it.
+//     auth_test.go covers which credential each route demands; the requests here
+//     carry it through the harness and are about what a permitted caller gets.
 package api_test
 
 import (
@@ -188,7 +189,21 @@ func send(t *testing.T, handler http.Handler, method, target, body string) *http
 	t.Helper()
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(body)))
+	handler.ServeHTTP(rec, newRequest(handler, method, target, strings.NewReader(body)))
+	return rec
+}
+
+// sendAs sends one request with a body, presenting exactly the credential it is
+// given rather than the one its target would normally carry.
+func sendAs(t *testing.T, handler http.Handler, method, target, body, authorization string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	if authorization != "" {
+		r.Header.Set("Authorization", authorization)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
 	return rec
 }
 

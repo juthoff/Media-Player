@@ -27,6 +27,10 @@
 //     ReadFrom uses the wrapped writer's own ReadFrom and counts what it copied
 //  6. the write deadline applies to JSON routes and not to streaming — checks:
 //     whether SetWriteDeadline was called, per path
+//  7. every route pattern is classified as the contract requires — checks: the
+//     requirement requirementFor returns for eleven patterns, covering all three
+//     classes, both spellings the mux reports, and the patterns no route is
+//     registered at today
 //
 // Out of scope:
 //   - The deadline's duration. Thirty seconds is policy; asserting the constant
@@ -52,6 +56,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
@@ -108,11 +113,22 @@ func testServer(t *testing.T) (*Server, *bytes.Buffer) {
 	}
 
 	var logged bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	// An authenticator with no admin token. New requires one, and the scenarios
+	// here drive routes that need either no credential or a device one, so what
+	// it holds does not matter — only that it exists and refuses what it should.
+	credentials, err := auth.New(auth.Options{DB: db, Logger: logger})
+	if err != nil {
+		t.Fatalf("auth.New() = %v, want an authenticator", err)
+	}
+
 	server, err := New(Options{
-		Logger:   slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:   logger,
 		DB:       db,
 		Scanner:  idleScanner{},
 		Streamer: stream,
+		Auth:     credentials,
 	})
 	if err != nil {
 		t.Fatalf("New() = %v, want a server", err)
@@ -560,6 +576,101 @@ func TestMiddleware(t *testing.T) {
 				// that does not support deadlines must not cost a response.
 				if !served {
 					t.Error("the request did not reach the handler")
+				}
+			})
+		}
+	})
+
+	t.Run("every route pattern is classified as the contract requires", func(t *testing.T) {
+		// Attributes checked: the requirement requirementFor returns for each of
+		// eleven patterns, covering all three classes and both spellings the mux
+		// reports.
+		t.Parallel()
+
+		// Asserted from inside the package because requirementFor is unexported and
+		// because the interesting cases are patterns no route is registered at —
+		// which is exactly the point. Driving requests through the handler, as
+		// auth_test.go does, can only reach the routes that exist today; this reaches
+		// the ones somebody adds later.
+		tests := []struct {
+			name    string
+			pattern string
+			want    requirement
+		}{
+			{
+				name:    "an administration route",
+				pattern: "GET /api/v1/admin/devices",
+				want:    requireAdmin,
+			},
+			{
+				// The one that used to fall through. A substring test for
+				// "/api/v1/admin/" does not match a route registered at the bare
+				// prefix, so an index or summary operation added there would have been
+				// reachable by any paired device.
+				name:    "a route at the bare administration prefix",
+				pattern: "GET /api/v1/admin",
+				want:    requireAdmin,
+			},
+			{
+				// The mux reports a bare path rather than "METHOD /path" when it
+				// answers a non-canonical request, so both spellings have to reduce to
+				// the same requirement.
+				name:    "an administration route reported without its method",
+				pattern: "/api/v1/admin/scan",
+				want:    requireAdmin,
+			},
+			{
+				// A prefix test that forgot the separator would call this one
+				// administration and hand it to nobody.
+				name:    "a route that merely starts like the administration prefix",
+				pattern: "GET /api/v1/administrivia",
+				want:    requireDevice,
+			},
+			{
+				name:    "a library route",
+				pattern: "GET /api/v1/movies",
+				want:    requireDevice,
+			},
+			{
+				name:    "an operation nobody has classified yet",
+				pattern: "POST /api/v1/something-new",
+				want:    requireDevice,
+			},
+			{
+				name:    "the health probe",
+				pattern: "GET /healthz",
+				want:    requireNone,
+			},
+			{
+				name:    "the stream route, which carries its own credential",
+				pattern: "GET /stream/{token}",
+				want:    requireNone,
+			},
+			{
+				name:    "the pairing route a device reaches with no token",
+				pattern: "POST /api/v1/pairing",
+				want:    requireNone,
+			},
+			{
+				name:    "the fallback that answers a path matching no route",
+				pattern: "/",
+				want:    requireNone,
+			},
+			{
+				name:    "nothing matched at all",
+				pattern: "",
+				want:    requireNone,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				if got := requirementFor(tc.pattern); got != tc.want {
+					t.Errorf("requirementFor(%q) = %d, want %d — the default is to demand a "+
+						"credential, and an operation classified below what it needs is reachable "+
+						"by whoever holds the weaker one", tc.pattern, got, tc.want)
 				}
 			})
 		}

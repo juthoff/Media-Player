@@ -56,6 +56,8 @@ type Config struct {
 	Scan Scan
 	// Streaming is how media URLs are secured.
 	Streaming Streaming
+	// Admin is the credential the administration routes take.
+	Admin Admin
 	// Libraries are the configured roots of the collection, in the order they
 	// were declared. This is the only setting that cannot come from the
 	// environment or a flag.
@@ -108,6 +110,22 @@ type Streaming struct {
 	// could still browse; playback alone fails, and internal/streaming fails it
 	// closed at both ends.
 	SigningKey Secret
+}
+
+// Admin is the credential the administration routes take.
+type Admin struct {
+	// Token is the bootstrap credential for everything under /api/v1/admin. It
+	// has no default, and no endpoint returns it: unlike a device token it is not
+	// issued by this API at all, because the first device to pair has to be
+	// approved by someone the server already trusts.
+	//
+	// An empty value is permitted and warned about rather than refused, for the
+	// reason Streaming.SigningKey is: the add-on supervisor restarts a container
+	// that exits, so a missing variable must not become a restart loop. It fails
+	// closed — every administration route answers 401, so nothing can be approved
+	// and therefore nothing can pair, while a household that has already paired
+	// keeps browsing and playing.
+	Token Secret
 }
 
 // Library is one configured root of the collection.

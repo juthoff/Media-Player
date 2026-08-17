@@ -30,6 +30,9 @@ const (
 	// EnvSigningKey overrides streaming.signingKey. It has no flag counterpart:
 	// a command line is readable by every user on the machine.
 	EnvSigningKey = "MEDIAPLAYER_STREAMING_SIGNING_KEY"
+	// EnvAdminToken overrides admin.token. It has no flag counterpart either,
+	// and for the same reason.
+	EnvAdminToken = "MEDIAPLAYER_ADMIN_TOKEN"
 )
 
 // ErrVersionRequested is returned by Load when --version was passed. It is a
@@ -85,6 +88,13 @@ type file struct {
 		// credential belongs.
 		SigningKey *string `yaml:"signingKey"`
 	} `yaml:"streaming"`
+	// Admin is the admin: block, nil when the document has none.
+	Admin *struct {
+		// Token overrides Admin.Token. Like the signing key, this is a setting a
+		// file should not normally carry: the environment is where a credential
+		// belongs.
+		Token *string `yaml:"token"`
+	} `yaml:"admin"`
 	// Libraries is the libraries: block. Nil means the document said nothing
 	// and the roots are left alone; an empty list means it said "none", which
 	// is a legal configuration with nothing to index.
@@ -270,6 +280,9 @@ func applyFile(cfg *Config, path string) error {
 	if doc.Streaming != nil && doc.Streaming.SigningKey != nil {
 		cfg.Streaming.SigningKey = Secret(*doc.Streaming.SigningKey)
 	}
+	if doc.Admin != nil && doc.Admin.Token != nil {
+		cfg.Admin.Token = Secret(*doc.Admin.Token)
+	}
 	if doc.Libraries != nil {
 		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
 		for _, entry := range *doc.Libraries {
@@ -305,6 +318,9 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	}
 	if v, ok := lookupEnv(EnvSigningKey); ok {
 		cfg.Streaming.SigningKey = Secret(v)
+	}
+	if v, ok := lookupEnv(EnvAdminToken); ok {
+		cfg.Admin.Token = Secret(v)
 	}
 	return nil
 }

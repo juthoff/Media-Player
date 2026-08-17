@@ -2,7 +2,7 @@
 
 A self-hosted media server for a personal video library, built to be watched on iPhones and iPads over the home network.
 
-> **Status: the library is indexed, served and playable.** The repository layout, build tooling, [architecture decisions](docs/decisions/README.md) and the API contract with its generated clients are in place; the server boots, migrates its index, walks the configured roots to reconcile them into it, and answers the contract's metadata operations — browse, detail, continue-watching, progress, and the admin scan trigger. It now also sends video: `createStreamUrl` issues a short-lived HMAC-signed URL and `streamMedia` range-serves the file behind it, so seeking works. The contract now also specifies the whole device-token lifecycle — pairing, approval, issuance and revocation — but six operations still answer `501`: `getImage`, waiting on thumbnails, and those five, waiting on a token store. Nothing authenticates yet. The web client is not written. Work is broken down into [milestones and issues](../../milestones). Run `make` for the available targets.
+> **Status: the library is indexed, served, playable and behind a credential.** The repository layout, build tooling, [architecture decisions](docs/decisions/README.md) and the API contract with its generated clients are in place; the server boots, migrates its index, walks the configured roots to reconcile them into it, and answers the contract's metadata operations — browse, detail, continue-watching, progress, and the admin scan trigger. It sends video: `createStreamUrl` issues a short-lived HMAC-signed URL and `streamMedia` range-serves the file behind it, so seeking works. And it authenticates: the whole device-token lifecycle is implemented — a device displays a short code, someone with the admin token approves it, the device collects a token the server keeps only a hash of, and `revokeDevice` ends it. One operation still answers `501`: `getImage`, waiting on thumbnails. The web client is not written. Work is broken down into [milestones and issues](../../milestones). Run `make` for the available targets.
 
 ## What this is
 
@@ -55,6 +55,7 @@ Media-Player/
 │   ├── internal/
 │   │   ├── api/
 │   │   │   └── gen/           # generated types + handler interfaces
+│   │   ├── auth/              # device tokens, pairing, the admin token
 │   │   ├── config/            # library roots, paths, secrets
 │   │   ├── library/           # domain: movies, series, seasons, episodes
 │   │   ├── media/             # ffprobe / ffmpeg wrappers
@@ -121,10 +122,15 @@ The rest of the settings are scalars, and each can come from four places — def
 | Log level | `--log-level` | `MEDIAPLAYER_LOG_LEVEL` | `info` |
 | Log format | `--log-format` | `MEDIAPLAYER_LOG_FORMAT` | `text` |
 | Stream-URL signing key | *(none)* | `MEDIAPLAYER_STREAMING_SIGNING_KEY` | none, and no default is possible |
+| Admin token | *(none)* | `MEDIAPLAYER_ADMIN_TOKEN` | none, and no default is possible |
 
-The library roots are the one setting a flag or a variable cannot express, because they are a list of structured entries. The signing key is the one setting with no flag, because a command line is readable by every user on the machine and that value is a credential. Generate one with `openssl rand -base64 32`; anything shorter than 32 characters is warned about at startup.
+The library roots are the one setting a flag or a variable cannot express, because they are a list of structured entries. The two credentials are the settings with no flag, because a command line is readable by every user on the machine. Generate each with `openssl rand -base64 32`; anything shorter than 32 characters is warned about at startup.
 
-Playback is the one thing that needs the signing key. Without it the server still starts, indexes and browses — the add-on supervisor restarts a container that exits, so a missing variable must not become a restart loop — and only `createStreamUrl` fails. It fails closed at both ends: no URL is issued, and no token is accepted either, because an HMAC over an empty key is still a valid HMAC and a server that verified against one would accept anything.
+Neither credential can have a default — a signing key with a known value is not a signing key, and an admin token with a known value is not a credential — and neither is refused when unset. The add-on supervisor restarts a container that exits, so a missing variable must not become a restart loop. Each fails closed in its own half instead, and only in that half.
+
+Without the signing key the server still starts, indexes and browses, and only playback fails: no URL is issued, and no token is accepted either, because an HMAC over an empty key is still a valid HMAC and a server that verified against one would accept anything.
+
+Without the admin token everything already paired keeps working and nothing new can pair. Approving is the only route from no credential to a credential, and it is the one step in the pairing flow the device cannot drive itself — so an unset admin token means every administration route refuses, deliberately, rather than standing open.
 
 Every setting has a working default and the file is optional, so `make run` starts a server with no arguments at all. Its index goes to `server/data/`, which is gitignored; the add-on writes to the `/data` volume instead. A configuration file that is *asked for* and missing is always an error, though — starting on defaults because a path was mistyped produces a server that looks healthy while serving nothing.
 

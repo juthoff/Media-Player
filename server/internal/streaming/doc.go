@@ -83,14 +83,18 @@
 //
 // # The device field
 //
-// Until device pairing exists, the device slot carries UnpairedDevice. The
-// contract requires the payload to name a device and states plainly that this is
-// attribution rather than authorisation — the stream endpoint carries no device
-// credential to check a token against, so Verify returns the device and Serve
-// never branches on it. Keeping the field populated now means pairing fills in
-// an argument rather than changing the wire format, which would be a v1-to-v2
-// migration for no reason. Attribution logging becomes meaningful at the same
-// time, and not before: today the value is a constant.
+// The payload names the device the URL was issued to, which internal/api takes
+// from the credential that authenticated the createStreamUrl request. The
+// contract requires the field and states plainly that this is attribution rather
+// than authorisation — the stream endpoint carries no device credential to check
+// a token against, so Verify returns the device and Serve never branches on it.
+// A token minted for no identified device carries UnpairedDevice instead.
+//
+// That is the thing to hold in mind about revocation, and internal/auth says the
+// same from its side. Revoking a device stops its next API request; the stream
+// URLs it already holds are checked against the signing key rather than against
+// the device, so they keep working until they expire. The one-hour cap on a
+// lifetime is what bounds how long that can be.
 //
 // # Ranges
 //

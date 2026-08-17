@@ -19,6 +19,26 @@ import (
 // materialised even when empty, because a nil slice encodes as JSON null and
 // every list in the contract is required.
 
+// device converts a paired device for a response.
+//
+// It carries no token and no hash, because library.Device holds neither: the
+// value a request is authenticated against never leaves internal/storage, so
+// there is nothing here for a careless field to disclose.
+//
+// Both timestamps are optional on both sides and copied straight across. A null
+// pairedAt is what distinguishes a device that has been approved and has not
+// collected its token from one that really paired, and a null lastSeenAt is what
+// says a device has made no request since — which, for a device that paired and
+// then went quiet, is the signal that it is the one to revoke.
+func deviceResponse(d library.Device) gen.Device {
+	return gen.Device{
+		Id:         d.ID,
+		Name:       d.Name,
+		PairedAt:   d.PairedAt,
+		LastSeenAt: d.LastSeenAt,
+	}
+}
+
 // movieSummary converts a movie for a list response.
 func movieSummary(movie library.Movie) gen.MovieSummary {
 	return gen.MovieSummary{

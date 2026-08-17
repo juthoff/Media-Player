@@ -26,6 +26,10 @@ const (
 	PrefixUser = "usr"
 	// PrefixUnmatched prefixes a file the scanner could not place.
 	PrefixUnmatched = "um"
+	// PrefixDevice prefixes a device holding a token.
+	PrefixDevice = "dv"
+	// PrefixPairing prefixes a pairing attempt in flight.
+	PrefixPairing = "pa"
 )
 
 // NewID returns a fresh opaque identifier carrying the given prefix, in the
