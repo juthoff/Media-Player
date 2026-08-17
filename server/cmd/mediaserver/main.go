@@ -33,8 +33,10 @@ import (
 )
 
 // version is the build's version, stamped at link time by a release build and
-// empty otherwise. The health endpoint omits the field when it is empty, which
-// is what the contract specifies for a build with no version to report.
+// empty otherwise. getServerInfo omits the field when it is empty, which is what
+// the contract specifies for a build with no version to report; the health probe
+// does not carry it at all, because that operation answers to anyone who can
+// reach the port.
 var version string
 
 // Timeouts on the HTTP server.

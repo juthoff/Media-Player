@@ -9,7 +9,7 @@ generated; it is written by hand and everything else follows from it.
 
 | Path | |
 |---|---|
-| `openapi.yaml` | OpenAPI 3.0.3. 18 operations across six tags: system, pairing, library, playback, media, admin. |
+| `openapi.yaml` | OpenAPI 3.0.3. 19 operations across six tags: system, pairing, library, playback, media, admin. |
 
 ## How it works
 
@@ -72,6 +72,10 @@ is a separate bootstrap token that only reaches `/api/v1/admin/**`, because a sc
 expensive thing the server can be asked to do and its report discloses the filesystem layout.
 Pairing sharpens that split rather than blurring it: `approvePairing` is what turns an
 unauthenticated request into a device token, so it sits behind `adminAuth` with the scan operations.
+`getServerInfo` is there for a third reason: `getHealth` answers to anyone who can reach the port,
+and an exact build string is the first step in matching a published advisory to a host, so what
+build is running and how long it has been up are read from an admin operation rather than from the
+liveness probe.
 
 **The pairing flow issues two codes, not one.** A device with no token cannot present one to ask for
 one, so `startPairing` and `claimPairing` are unauthenticated and are therefore the only route from

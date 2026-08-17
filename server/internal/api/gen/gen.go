@@ -506,26 +506,14 @@ type Error struct {
 	Message string `json:"message"`
 }
 
-// HealthStatus The server's liveness, and enough build detail to tell versions apart.
+// HealthStatus The server's liveness, and deliberately nothing else. Every caller that
+// can reach the port can read this one, so it says only what a liveness
+// probe needs; the build detail lives in `ServerInfo`.
 type HealthStatus struct {
 	// Status Always `ok` — an unhealthy server does not answer this endpoint at all.
 	//
 	// Example: ok
 	Status HealthStatusStatus `json:"status"`
-
-	// UptimeSeconds How long this process has been running, in seconds. Always present
-	// once the server is answering at all.
-	//
-	//
-	// Example: 86400
-	UptimeSeconds int64 `json:"uptimeSeconds"`
-
-	// Version The server build's version string. Omitted by a build made outside
-	// the release pipeline, which has no version to report.
-	//
-	//
-	// Example: 1.0.0
-	Version *string `json:"version,omitempty"`
 }
 
 // HealthStatusStatus Always `ok` — an unhealthy server does not answer this endpoint at all.
@@ -1410,6 +1398,25 @@ type SeriesSummary struct {
 	Year *int `json:"year,omitempty"`
 }
 
+// ServerInfo Which build is running and how long it has been up — what an operator
+// needs to tell two deployments apart, or to see that a container has been
+// restarting.
+type ServerInfo struct {
+	// UptimeSeconds How long this process has been running, in seconds. Always present
+	// once the server is answering at all.
+	//
+	//
+	// Example: 86400
+	UptimeSeconds int64 `json:"uptimeSeconds"`
+
+	// Version The server build's version string. Omitted by a build made outside
+	// the release pipeline, which has no version to report.
+	//
+	//
+	// Example: 1.0.0
+	Version *string `json:"version,omitempty"`
+}
+
 // StreamUrl A signed, expiring URL for playing one title, and the moment it stops working.
 type StreamUrl struct {
 	// ExpiresAt When the signature stops being accepted. Playback already in progress
@@ -1673,6 +1680,9 @@ type ServerInterface interface {
 	// RevokeDevice Revoke a device's token
 	// (DELETE /api/v1/admin/devices/{id})
 	RevokeDevice(w http.ResponseWriter, r *http.Request, id DeviceId)
+	// GetServerInfo Read which build is running and how long it has been up
+	// (GET /api/v1/admin/info)
+	GetServerInfo(w http.ResponseWriter, r *http.Request)
 	// ApprovePairing Approve a pairing attempt by its user code
 	// (POST /api/v1/admin/pairing/approve)
 	ApprovePairing(w http.ResponseWriter, r *http.Request)
@@ -1763,6 +1773,20 @@ func (siw *ServerInterfaceWrapper) RevokeDevice(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RevokeDevice(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetServerInfo operation middleware
+func (siw *ServerInterfaceWrapper) GetServerInfo(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetServerInfo(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2298,6 +2322,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/items/{type}/{id}/stream-url", wrapper.CreateStreamUrl)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/stream/{token}", wrapper.StreamMedia)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/images/{id}", wrapper.GetImage)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/info", wrapper.GetServerInfo)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/scan", wrapper.StartScan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/scan/status", wrapper.GetScanStatus)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/pairing/approve", wrapper.ApprovePairing)

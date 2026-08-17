@@ -183,18 +183,17 @@ func TestRun(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /healthz = %d, want %d (body: %s)", resp.StatusCode, http.StatusOK, body)
 		}
+		// The status is the whole of the body: what the build is and how long it
+		// has been up moved behind the admin token, and internal/api's tests are
+		// where that boundary is asserted.
 		var health struct {
-			Status        string `json:"status"`
-			UptimeSeconds int64  `json:"uptimeSeconds"`
+			Status string `json:"status"`
 		}
 		if err := json.Unmarshal(body, &health); err != nil {
 			t.Fatalf("decoding %q: %v", body, err)
 		}
 		if health.Status != "ok" {
 			t.Errorf("health status = %q, want %q", health.Status, "ok")
-		}
-		if health.UptimeSeconds < 0 {
-			t.Errorf("uptimeSeconds = %d, want a non-negative count", health.UptimeSeconds)
 		}
 
 		// The index has to be migrated before the server accepts a request, so by

@@ -8,9 +8,12 @@
 //
 // Everything the index can answer: the movie and series listings, the three
 // detail operations, continue-watching, the progress write, and the two admin
-// scan operations, alongside GetHealth. Playback is served too — createStreamUrl
-// mints a signed URL and streamMedia serves the bytes behind it, both through
-// internal/streaming. So is the whole credential lifecycle: the two pairing
+// scan operations, alongside the two that answer from the process itself.
+// GetHealth is the liveness probe and says only that; GetServerInfo reports the
+// build and the uptime, and is behind the admin token because the answer would
+// otherwise go to anyone who can reach the port. Playback is served too —
+// createStreamUrl mints a signed URL and streamMedia serves the bytes behind it,
+// both through internal/streaming. So is the whole credential lifecycle: the two pairing
 // routes a device reaches before it has a token, the approval behind the admin
 // token, the device listing and the revocation, all of them driving
 // internal/auth.
