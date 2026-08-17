@@ -38,24 +38,32 @@
 //  4. every operation carries the security it is supposed to — checks: each
 //     operation's `security` override against a closed allowlist, in both
 //     directions: that only getHealth, streamMedia, startPairing and
-//     claimPairing are unauthenticated, and that the five operations under
+//     claimPairing are unauthenticated, and that the six operations under
 //     /api/v1/admin name adminAuth rather than inheriting the device token
-//  5. list responses resolve to named schema components — checks: the `$ref` on
+//  5. an operation that declares the admin token sits where the middleware looks
+//     for it — checks: every operation's resolved security scheme against its
+//     path, in both directions — that each operation resolving to adminAuth sits
+//     under /api/v1/admin, and that each operation under that prefix resolves to
+//     adminAuth rather than inheriting the device token
+//  6. the unauthenticated health probe discloses nothing but a status — checks:
+//     the `$ref` on getHealth's 200 application/json schema, and the
+//     `properties` and `required` key sets of the HealthStatus component
+//  7. list responses resolve to named schema components — checks: the `$ref` on
 //     the 200 application/json schema of listMovies, listSeries,
 //     listContinueWatching and listDevices, and that each referenced component
 //     exists
-//  6. the pairing codes never travel in a path or a query — checks: the
+//  8. the pairing codes never travel in a path or a query — checks: the
 //     `parameters` list of startPairing, claimPairing and approvePairing, the
 //     `parameters` hoisted onto their path items, and their path templates
-//  7. the two unauthenticated pairing operations declare a rate limit — checks:
+//  9. the two unauthenticated pairing operations declare a rate limit — checks:
 //     the `'429'` entry under the responses of startPairing and claimPairing,
 //     and that the response component it references exists
-//  8. every request body is closed to unknown fields — checks, for every
+//  10. every request body is closed to unknown fields — checks, for every
 //     requestBody in the document: the `$ref` on its media-type schema, the
 //     existence of the component it names, and that component's
 //     `additionalProperties`, behind a floor that fails if the walk found no
 //     request bodies
-//  9. the approval and claim bodies cannot carry each other's code — checks: the
+//  11. the approval and claim bodies cannot carry each other's code — checks: the
 //     property set of PairingClaim and of PairingApproval, and the named
 //     forbidden property on each
 //
@@ -230,6 +238,28 @@ func soleScheme(list *yaml.Node) (name string, ok bool) {
 		return "", false
 	}
 	return named[0].key, true
+}
+
+// effectiveScheme resolves the one security scheme an operation actually
+// demands: whatever its own `security` override names, and the inherited
+// requirement when it declares no override. An empty name with ok true is an
+// operation open to a caller carrying no credential at all.
+//
+// ok is false for an override soleScheme cannot reduce to a single scheme, and
+// the caller must not treat that as any particular scheme — see soleScheme for
+// why an alternatives list is reported rather than summarised. Both scenarios
+// that care about schemes go through here so that one reading of a `security`
+// block serves both: a resolver that disagreed with itself would let one
+// scenario bless what the other forbids.
+func effectiveScheme(op operation, inherited string) (name string, ok bool) {
+	security := field(op.node, "security")
+	if security == nil {
+		return inherited, true
+	}
+	if isOptionalSecurity(security) {
+		return "", true
+	}
+	return soleScheme(security)
 }
 
 // securityLists returns every operation-level `security` list in the document,
@@ -575,8 +605,9 @@ func TestContract(t *testing.T) {
 	t.Run("every endpoint of the v1 surface is defined", func(t *testing.T) {
 		t.Parallel()
 
-		// The routes the server is specified to expose, from issue #2 and, for
-		// the pairing lifecycle, issue #28. This table is the checklist: an
+		// The routes the server is specified to expose, from issue #2, for the
+		// pairing lifecycle from issue #28, and for the build detail the health
+		// probe no longer carries from issue #30. This table is the checklist: an
 		// endpoint dropped or renamed in the contract fails here rather than
 		// surfacing as a 404 in a client months later.
 		//
@@ -600,6 +631,7 @@ func TestContract(t *testing.T) {
 			{"get", "/api/v1/items/{type}/{id}/stream-url"},
 			{"get", "/stream/{token}"},
 			{"get", "/api/v1/images/{id}"},
+			{"get", "/api/v1/admin/info"},
 			{"post", "/api/v1/admin/scan"},
 			{"get", "/api/v1/admin/scan/status"},
 			{"post", "/api/v1/admin/pairing/approve"},
@@ -717,8 +749,8 @@ func TestContract(t *testing.T) {
 		// reaches before it has a token, which cannot require the credential
 		// they exist to hand out. The admin operations must name adminAuth
 		// rather than inherit the device token, because a device token must not
-		// be able to trigger a full rescan, read the scan report, approve
-		// another device or revoke one.
+		// be able to trigger a full rescan, read the scan report, learn which
+		// build is running, approve another device or revoke one.
 		//
 		// Without this scenario, an operation added with a stray `security: []`
 		// passes every other check in this file: it would have a route, an
@@ -735,6 +767,7 @@ func TestContract(t *testing.T) {
 			"streamMedia":    open,
 			"startPairing":   open,
 			"claimPairing":   open,
+			"getServerInfo":  adminTok,
 			"startScan":      adminTok,
 			"getScanStatus":  adminTok,
 			"approvePairing": adminTok,
@@ -770,27 +803,20 @@ func TestContract(t *testing.T) {
 		for _, op := range operations(root) {
 			byId[op.id] = op
 
-			got := deviceTok // the global default, unless overridden below
-			if security := field(op.node, "security"); security != nil {
-				if isOptionalSecurity(security) {
-					got = open
-				} else {
-					scheme, ok := soleScheme(security)
-					if !ok {
-						// Reported rather than folded into `got`, because the
-						// comparison below cannot express it: an alternatives
-						// list satisfied by either credential would match the
-						// allowlist on its stricter half while standing open to
-						// the weaker one.
-						t.Errorf("%s (%s) has a `security` list that is not exactly one "+
-							"requirement naming exactly one scheme; several requirements are "+
-							"alternatives, so the weakest of them is what actually guards the "+
-							"route — say which are intended here before writing one",
-							op.route(), op.id)
-						continue
-					}
-					got = scheme
-				}
+			// deviceTok is what an operation without an override inherits, which
+			// the check above has just established is what the global block says.
+			got, resolved := effectiveScheme(op, deviceTok)
+			if !resolved {
+				// Reported rather than folded into `got`, because the comparison
+				// below cannot express it: an alternatives list satisfied by
+				// either credential would match the allowlist on its stricter
+				// half while standing open to the weaker one.
+				t.Errorf("%s (%s) has a `security` list that is not exactly one "+
+					"requirement naming exactly one scheme; several requirements are "+
+					"alternatives, so the weakest of them is what actually guards the "+
+					"route — say which are intended here before writing one",
+					op.route(), op.id)
+				continue
 			}
 
 			expected, listed := want[op.id]
@@ -836,6 +862,164 @@ func TestContract(t *testing.T) {
 					}
 				}
 			}
+		}
+	})
+
+	t.Run("an operation that declares the admin token sits under the admin prefix", func(t *testing.T) {
+		// Attributes checked: each operation's resolved security scheme against
+		// its path, in both directions.
+		t.Parallel()
+
+		// internal/api never reads this document. Its middleware decides what a
+		// route requires from the route's *path*: requirementFor sends anything
+		// isAdminPath accepts — /api/v1/admin itself, or any path beneath it — to
+		// the admin token, and everything else to the device token. So an
+		// operation writing `security: [adminAuth]` is not what puts it behind the
+		// admin credential; sitting under the prefix is. The two agree today only
+		// because every admin operation happens to do both, and until now nothing
+		// asserted that they must.
+		//
+		// Both directions are failures, in opposite ways. An adminAuth operation
+		// outside the prefix reads as admin-only in all three generated clients
+		// and is served behind a device token, so every paired device reaches it.
+		// An operation under the prefix that inherits the device token is the
+		// reverse: the middleware demands the admin token, the clients send the
+		// device one, and the operation answers 401 to every caller that followed
+		// the contract.
+		const (
+			adminTok = "adminAuth"
+			// The same path internal/api/auth.go pins to the constant of that
+			// name, and matched the way isAdminPath matches it: the bare prefix
+			// as well as anything below it, because a route registered at exactly
+			// /api/v1/admin is an administration route too.
+			adminPrefix = "/api/v1/admin"
+		)
+
+		// Read from the document rather than assumed, so a failure here reports
+		// what an operation without an override actually inherits. A global block
+		// that is missing or names something unexpected is scenario 4's finding.
+		inherited, _ := soleScheme(field(root, "security"))
+
+		admin := 0
+		for _, op := range operations(root) {
+			scheme, resolved := effectiveScheme(op, inherited)
+			if !resolved {
+				continue // an unresolvable requirement list is scenario 4's finding
+			}
+			if scheme == adminTok {
+				admin++
+			}
+
+			// Reported instead of the empty string, so that an open operation
+			// under the prefix does not fail with an unreadable want/got pair.
+			got := scheme
+			if got == "" {
+				got = "no credential at all"
+			}
+
+			underPrefix := op.path == adminPrefix || strings.HasPrefix(op.path, adminPrefix+"/")
+			switch {
+			case scheme == adminTok && !underPrefix:
+				t.Errorf("%s (%s) requires %q but does not sit under %s; the middleware picks the "+
+					"credential from the path, so this route is served behind the device token and "+
+					"every paired device reaches an operation documented as admin-only",
+					op.route(), op.id, adminTok, adminPrefix)
+			case scheme != adminTok && underPrefix:
+				t.Errorf("%s (%s) sits under %s but resolves to %s; the middleware demands the admin "+
+					"token for that path, so a client generated from this document sends the wrong "+
+					"credential and the operation refuses every caller that followed the contract",
+					op.route(), op.id, adminPrefix, got)
+			}
+		}
+
+		// A floor, because both directions above are satisfied by a document that
+		// has no admin operations left at all: rename the prefix and drop the
+		// declarations in one change and every comparison passes while nothing is
+		// administered behind the admin token.
+		if admin == 0 {
+			t.Error("no operation in the contract resolves to adminAuth; the rule above holds " +
+				"vacuously, so either the admin surface has been removed or its security " +
+				"declarations have, and this scenario is checking nothing")
+		}
+	})
+
+	t.Run("the unauthenticated health probe discloses nothing but a status", func(t *testing.T) {
+		// Attributes checked: the `$ref` on getHealth's 200 application/json
+		// schema, and the `properties` and `required` key sets of HealthStatus.
+		t.Parallel()
+
+		// getHealth is one of the four operations entitled to answer without a
+		// credential, so whatever it returns is returned to anything that can
+		// reach the port. That is why issue #30 moved the build string and the
+		// uptime out of it and behind the admin token in ServerInfo: an exact
+		// build is the first step in matching a published advisory to a host, and
+		// uptime says how long that build has been sitting there unpatched.
+		//
+		// Both halves are asserted because either alone can be undone without
+		// touching the other. Adding `version` back to HealthStatus needs no
+		// change to the operation; pointing the operation at ServerInfo needs no
+		// change to HealthStatus. Naming the component and then pinning its fields
+		// is what closes both routes back to a disclosing health probe.
+		const (
+			id     = "getHealth"
+			want   = "HealthStatus"
+			prefix = "#/components/schemas/"
+		)
+
+		byId := make(map[string]operation)
+		for _, op := range operations(root) {
+			byId[op.id] = op
+		}
+
+		op, ok := byId[id]
+		if !ok {
+			t.Fatalf("no operation with operationId %q in the contract", id)
+		}
+
+		schema := field(field(field(field(op.node, "responses"), "200"), "content"), "application/json")
+		schema = field(schema, "schema")
+		if schema == nil {
+			t.Fatalf("%s: no 200 application/json schema", id)
+		}
+		if ref := text(field(schema, "$ref")); ref != prefix+want {
+			t.Fatalf("%s answers with %q, want %q — the liveness body is readable by every caller "+
+				"that can reach the port, so it may only name a schema this scenario has pinned "+
+				"to a status; build detail belongs in ServerInfo, behind the admin token",
+				id, ref, prefix+want)
+		}
+
+		component := field(field(field(root, "components"), "schemas"), want)
+		if component == nil {
+			t.Fatalf("%s references %s, which is not defined in components.schemas", id, prefix+want)
+		}
+
+		var properties []string
+		for _, property := range entries(field(component, "properties")) {
+			properties = append(properties, property.key)
+		}
+		// slices.Equal is order-sensitive and entries() preserves document order,
+		// which is what makes a one-element expectation exact rather than a
+		// membership test.
+		if !slices.Equal(properties, []string{"status"}) {
+			t.Errorf("%s declares %v, want exactly [status] — a field added here is disclosed to "+
+				"every unauthenticated caller, and `version` and `uptimeSeconds` were moved to "+
+				"ServerInfo for that reason", want, properties)
+		}
+
+		// Checked alongside the property set because the two say different things
+		// to a generated client: properties decide what the type can carry,
+		// `required` decides which of them a caller may rely on. A status that
+		// stopped being required would make the one field of a liveness body
+		// optional in all three clients.
+		var required []string
+		if list := field(component, "required"); list != nil && list.Kind == yaml.SequenceNode {
+			for _, entry := range list.Content {
+				required = append(required, entry.Value)
+			}
+		}
+		if !slices.Equal(required, []string{"status"}) {
+			t.Errorf("%s requires %v, want exactly [status] — a liveness response whose only field "+
+				"is optional tells a client nothing it can branch on", want, required)
 		}
 	})
 

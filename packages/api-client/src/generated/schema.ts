@@ -19,6 +19,12 @@ export interface paths {
          *
          *     Deliberately unauthenticated and outside `/api/v1`: the Home Assistant
          *     add-on supervisor probes this endpoint and has no device token.
+         *
+         *     The body is `status` and nothing else, for the same reason. Anything this
+         *     operation reports is reported to whoever can reach the port, and an exact
+         *     build string is the first step in matching a published advisory to a
+         *     host. What build is running and how long it has been up are read from
+         *     `getServerInfo` instead, behind the admin token.
          */
         get: operations["getHealth"];
         put?: never;
@@ -386,6 +392,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read which build is running and how long it has been up
+         * @description Reports the build's version string and the process uptime. Like
+         *     `getHealth` it reads both from the process itself, touching neither the
+         *     index nor the NAS mount.
+         *
+         *     Behind the admin token rather than on `/healthz`, which anyone who can
+         *     reach the port may read: an exact build string is the first step in
+         *     matching a published advisory to a host, and uptime says how long that
+         *     build has been sitting there unpatched. The operator already holds a
+         *     credential, so nothing is lost by asking for it here.
+         */
+        get: operations["getServerInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/scan": {
         parameters: {
             query?: never;
@@ -630,7 +664,11 @@ export interface components {
          * @enum {string}
          */
         ScanState: "idle" | "running" | "completed" | "failed";
-        /** @description The server's liveness, and enough build detail to tell versions apart. */
+        /**
+         * @description The server's liveness, and deliberately nothing else. Every caller that
+         *     can reach the port can read this one, so it says only what a liveness
+         *     probe needs; the build detail lives in `ServerInfo`.
+         */
         HealthStatus: {
             /**
              * @description Always `ok` — an unhealthy server does not answer this endpoint at all.
@@ -638,6 +676,13 @@ export interface components {
              * @enum {string}
              */
             status: "ok";
+        };
+        /**
+         * @description Which build is running and how long it has been up — what an operator
+         *     needs to tell two deployments apart, or to see that a container has been
+         *     restarting.
+         */
+        ServerInfo: {
             /**
              * @description The server build's version string. Omitted by a build made outside
              *     the release pipeline, which has no version to report.
@@ -2183,6 +2228,28 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getServerInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The build and uptime of the process answering. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerInfo"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     startScan: {

@@ -91,7 +91,9 @@ tags:
   - name: media
     description: Serving the bytes — video streams and thumbnail images.
   - name: admin
-    description: Operating the server — triggering a library scan and reading its progress.
+    description: |
+      Operating the server — triggering a library scan, reading its progress, and
+      reading which build is running.
   - name: system
     description: Liveness checks that need no authentication.
 
@@ -107,6 +109,12 @@ paths:
 
         Deliberately unauthenticated and outside `/api/v1`: the Home Assistant
         add-on supervisor probes this endpoint and has no device token.
+
+        The body is `status` and nothing else, for the same reason. Anything this
+        operation reports is reported to whoever can reach the port, and an exact
+        build string is the first step in matching a published advisory to a
+        host. What build is running and how long it has been up are read from
+        `getServerInfo` instead, behind the admin token.
       tags:
         - system
       security: []
@@ -619,6 +627,36 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/admin/info:
+    get:
+      operationId: getServerInfo
+      summary: Read which build is running and how long it has been up
+      description: |
+        Reports the build's version string and the process uptime. Like
+        `getHealth` it reads both from the process itself, touching neither the
+        index nor the NAS mount.
+
+        Behind the admin token rather than on `/healthz`, which anyone who can
+        reach the port may read: an exact build string is the first step in
+        matching a published advisory to a host, and uptime says how long that
+        build has been sitting there unpatched. The operator already holds a
+        credential, so nothing is lost by asking for it here.
+      tags:
+        - admin
+      security:
+        - adminAuth: []
+      responses:
+        '200':
+          description: The build and uptime of the process answering.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /api/v1/admin/scan:
     post:
       operationId: startScan
@@ -907,6 +945,12 @@ components:
         device token, and `revokeDevice` is what takes one away, so a device that
         could reach either could enrol itself a second credential or lock the
         household out of its own player.
+
+        `getServerInfo` is here for a different reason again, and a smaller one:
+        it discloses rather than acts. `getHealth` answers to whoever can reach
+        the port, and an exact build string is the first step in matching a
+        published advisory to a host, so the build and the uptime are read from
+        an admin operation instead.
 
   parameters:
     MovieId:
@@ -1238,10 +1282,12 @@ components:
 
     HealthStatus:
       type: object
-      description: The server's liveness, and enough build detail to tell versions apart.
+      description: |
+        The server's liveness, and deliberately nothing else. Every caller that
+        can reach the port can read this one, so it says only what a liveness
+        probe needs; the build detail lives in `ServerInfo`.
       required:
         - status
-        - uptimeSeconds
       properties:
         status:
           type: string
@@ -1249,6 +1295,16 @@ components:
           enum:
             - ok
           example: ok
+
+    ServerInfo:
+      type: object
+      description: |
+        Which build is running and how long it has been up — what an operator
+        needs to tell two deployments apart, or to see that a container has been
+        restarting.
+      required:
+        - uptimeSeconds
+      properties:
         version:
           type: string
           description: |

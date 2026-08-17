@@ -14,7 +14,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
-// Scanner is the part of internal/scanner the two admin operations drive.
+// Scanner is the part of internal/scanner the two admin scan operations drive.
 //
 // It is an interface rather than *scanner.Scanner because every branch those
 // handlers have is a sentinel Start returns — a scan already running, a library
@@ -47,7 +47,7 @@ type Server struct {
 	// supervisor probes it to decide the container is alive — an answer that
 	// depended on a query would turn a slow disk into a restart loop.
 	db *storage.DB
-	// scan is what the admin operations trigger and report on.
+	// scan is what the two admin scan operations trigger and report on.
 	scan Scanner
 	// stream mints the signed URLs createStreamUrl hands out and serves the
 	// bytes behind them.
@@ -66,10 +66,13 @@ type Server struct {
 	// pairing. It is the one field here that is mutable, and it guards itself.
 	pairingLimit *limiter
 	// version is the build's version string, empty for a build made outside a
-	// release pipeline.
+	// release pipeline. GetServerInfo reports it, behind the admin token, and
+	// hands its address to the JSON encoder — so the set-once rule above is a
+	// requirement of this field rather than a habit: writing it after New would
+	// race every request in flight.
 	version string
-	// startedAt is when the process began serving, which is what the health
-	// response reports an uptime against.
+	// startedAt is when the process began serving, which is what GetServerInfo
+	// reports an uptime against.
 	startedAt time.Time
 }
 
@@ -79,7 +82,7 @@ type Options struct {
 	Logger *slog.Logger
 	// DB is the open index. Required.
 	DB *storage.DB
-	// Scanner is what the admin operations drive. Required.
+	// Scanner is what the two admin scan operations drive. Required.
 	Scanner Scanner
 	// Streamer issues signed URLs and serves media bytes. Required.
 	Streamer *streaming.Streamer
@@ -89,9 +92,9 @@ type Options struct {
 	// means time.Now, and a test supplies its own so that asserting a limit does
 	// not mean sleeping through one.
 	Now func() time.Time
-	// Version is reported by the health endpoint. An empty value is omitted
-	// from the response, which is what the contract specifies for a build with
-	// no version to report.
+	// Version is reported by GetServerInfo. An empty value is omitted from the
+	// response, which is what the contract specifies for a build with no version
+	// to report.
 	Version string
 	// StartedAt is the instant uptime is measured from. Zero means now.
 	StartedAt time.Time

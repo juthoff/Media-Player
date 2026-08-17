@@ -1,6 +1,6 @@
-// Tests for internal/api's HTTP surface: the health endpoint, the one operation
-// this build does not serve yet, and what a request that matches no route gets
-// back.
+// Tests for internal/api's HTTP surface: the health endpoint, the server-info
+// endpoint behind it, the one operation this build does not serve yet, and what
+// a request that matches no route gets back.
 //
 // Every scenario drives the real handler — the generated routing table, the
 // fallback and the whole middleware chain — through httptest, rather than
@@ -22,17 +22,25 @@
 //  1. New refuses to build a server missing a dependency — checks, per missing
 //     option: the returned error, the part of the message that names what is
 //     missing, and that no Server came back with it
-//  2. /healthz reports that the process is up — checks: the status code, the
-//     Content-Type, the decoded HealthStatus.Status and UptimeSeconds
-//  3. the version is omitted when the build has none and present when it does —
+//  2. /healthz reports that the process is up and says nothing else — checks:
+//     the status code, the Content-Type, the decoded HealthStatus.Status, and
+//     the keys of the raw response object
+//  3. the server info counts uptime from the start time — checks: the status
+//     code, the Content-Type, and the decoded ServerInfo.UptimeSeconds for a
+//     server started 90 seconds ago and for one started now
+//  4. the version is omitted when the build has none and present when it does —
 //     checks: the presence of the `version` key in the decoded body, and its
 //     value
-//  4. every operation this build does not serve answers 501 — checks, per
+//  5. the build detail is reachable only with the admin token — checks: the keys
+//     of the unauthenticated health body, and the status code of the info
+//     operation for no credential, a device token and the admin token, together
+//     with the `uptimeSeconds` key it then carries
+//  6. every operation this build does not serve answers 501 — checks, per
 //     operation: the status code, the Content-Type, and the decoded Error's
 //     Code, Message and Details
-//  5. a path that matches no route answers in the contract's error shape —
+//  7. a path that matches no route answers in the contract's error shape —
 //     checks: the status code, the Content-Type, and the decoded Error.Code
-//  6. the request log carries the request and never the stream token — checks:
+//  8. the request log carries the request and never the stream token — checks:
 //     the logged method, path, status and byte count, that the token does not
 //     appear anywhere in the record, and that it does not appear in the
 //     response body either
@@ -43,10 +51,13 @@
 //     parse — but streamMedia is the first operation to take header parameters,
 //     and the generated wrapper refuses a header sent twice before any handler
 //     runs, which is what made the handler reachable.
-//   - Authentication. auth_test.go is its subject: which credential each route
-//     demands, what a wrong one is told, and that the default is to demand one.
-//     The requests below carry whatever their target needs, through the harness
-//     helpers in this file.
+//   - Authentication in general. auth_test.go is its subject: which credential
+//     each route demands, what a wrong one is told, and that the default is to
+//     demand one. The requests below carry whatever their target needs, through
+//     the harness helpers in this file. Scenario 5 is the one deliberate
+//     overlap, because what the health endpoint may say to a caller holding
+//     nothing is a property of this pair of handlers rather than of the
+//     middleware, and it is the whole of what issue #30 was.
 //   - The nine operations that read and write the index. They are
 //     handlers_test.go's subject, which seeds the index this file only needs to
 //     exist.
@@ -460,17 +471,19 @@ func TestServer(t *testing.T) {
 		}
 	})
 
-	t.Run("/healthz reports that the process is up", func(t *testing.T) {
-		// Attributes checked: the status code, the Content-Type, and the decoded
-		// HealthStatus.Status and UptimeSeconds.
+	t.Run("/healthz reports that the process is up and says nothing else", func(t *testing.T) {
+		// Attributes checked: the status code, the Content-Type, the decoded
+		// HealthStatus.Status, and the keys of the raw response object.
 		t.Parallel()
 
 		// The supervisor probes this endpoint to decide whether to restart the
-		// container, so it reads two fields of Server and touches nothing else —
-		// not the index, not the mount. A healthy answer means the process is
-		// serving, deliberately not that the NAS is reachable.
-		const uptime = 90 * time.Second
-		handler := newHandler(t, api.Options{StartedAt: time.Now().Add(-uptime)})
+		// container, so it reads no field of Server at all and touches nothing
+		// else — not the index, not the mount. A healthy answer means the process
+		// is serving, deliberately not that the NAS is reachable.
+		handler := newHandler(t, api.Options{
+			Version:   "1.2.3",
+			StartedAt: time.Now().Add(-90 * time.Second),
+		})
 
 		rec := do(t, handler, http.MethodGet, "/healthz")
 		if rec.Code != http.StatusOK {
@@ -479,28 +492,62 @@ func TestServer(t *testing.T) {
 
 		var status gen.HealthStatus
 		decodeJSON(t, rec, &status)
-
 		if status.Status != gen.Ok {
 			t.Errorf("HealthStatus.Status = %q, want %q", status.Status, gen.Ok)
 		}
+
+		// The body is asserted key by key rather than field by field, because the
+		// shrinking of it is the point: this server was given both a version and a
+		// start time, and neither may appear here. A decoded struct cannot say
+		// that — it would silently drop whatever it has no field for, which is
+		// exactly the leak issue #30 was.
+		var body map[string]any
+		decodeJSON(t, rec, &body)
+		if _, present := body["status"]; !present {
+			t.Errorf("the health body is %v, want it to carry a status key — it is the one "+
+				"thing the supervisor reads", body)
+		}
+		if len(body) != 1 {
+			t.Errorf("the health body carries %d keys (%v), want only status; whatever this "+
+				"answers is answered to whoever can reach the port", len(body), body)
+		}
+	})
+
+	t.Run("the server info counts uptime from the start time", func(t *testing.T) {
+		// Attributes checked: the status code, the Content-Type, and the decoded
+		// ServerInfo.UptimeSeconds for a server started 90 seconds ago and for one
+		// started now.
+		t.Parallel()
+
+		const uptime = 90 * time.Second
+		handler := newHandler(t, api.Options{StartedAt: time.Now().Add(-uptime)})
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/admin/info")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/admin/info = %d, want %d (body: %s)",
+				rec.Code, http.StatusOK, rec.Body)
+		}
+
+		var info gen.ServerInfo
+		decodeJSON(t, rec, &info)
 		// Bounded rather than exact: the clock moves during the test, and an
 		// assertion on the exact second would fail on a loaded machine. What is
 		// being pinned is that the field counts from StartedAt rather than
 		// reporting a constant.
-		if status.UptimeSeconds < int64(uptime.Seconds()) || status.UptimeSeconds > int64(uptime.Seconds())+30 {
-			t.Errorf("HealthStatus.UptimeSeconds = %d, want about %d",
-				status.UptimeSeconds, int64(uptime.Seconds()))
+		if info.UptimeSeconds < int64(uptime.Seconds()) || info.UptimeSeconds > int64(uptime.Seconds())+30 {
+			t.Errorf("ServerInfo.UptimeSeconds = %d, want about %d",
+				info.UptimeSeconds, int64(uptime.Seconds()))
 		}
 
 		// A server given no start time measures from when it was built, so the
-		// first probe after startup reports a small non-negative uptime rather
+		// first reading after startup reports a small non-negative uptime rather
 		// than a nonsense one derived from the zero time.
-		fresh := do(t, newHandler(t, api.Options{}), http.MethodGet, "/healthz")
-		var freshStatus gen.HealthStatus
-		decodeJSON(t, fresh, &freshStatus)
-		if freshStatus.UptimeSeconds < 0 || freshStatus.UptimeSeconds > 30 {
+		fresh := do(t, newHandler(t, api.Options{}), http.MethodGet, "/api/v1/admin/info")
+		var freshInfo gen.ServerInfo
+		decodeJSON(t, fresh, &freshInfo)
+		if freshInfo.UptimeSeconds < 0 || freshInfo.UptimeSeconds > 30 {
 			t.Errorf("a server started now reports UptimeSeconds = %d, want about 0",
-				freshStatus.UptimeSeconds)
+				freshInfo.UptimeSeconds)
 		}
 	})
 
@@ -513,16 +560,71 @@ func TestServer(t *testing.T) {
 		// pointer field reads as nil for both "absent" and "null", and the
 		// contract specifies absent.
 		var body map[string]any
-		decodeJSON(t, do(t, newHandler(t, api.Options{}), http.MethodGet, "/healthz"), &body)
+		decodeJSON(t, do(t, newHandler(t, api.Options{}), http.MethodGet, "/api/v1/admin/info"), &body)
 		if _, present := body["version"]; present {
 			t.Errorf("the response carries a version key (%v) for a build with no version to "+
 				"report; the contract says it is omitted", body["version"])
 		}
 
 		body = nil
-		decodeJSON(t, do(t, newHandler(t, api.Options{Version: "1.2.3"}), http.MethodGet, "/healthz"), &body)
+		decodeJSON(t, do(t, newHandler(t, api.Options{Version: "1.2.3"}), http.MethodGet, "/api/v1/admin/info"), &body)
 		if got, want := body["version"], "1.2.3"; got != want {
 			t.Errorf("version = %v, want %q", got, want)
+		}
+	})
+
+	t.Run("the build detail is reachable only with the admin token", func(t *testing.T) {
+		// Attributes checked: the keys of the health body a caller with no
+		// credential gets, and the status code of GET /api/v1/admin/info for no
+		// credential, a device token and the admin token, plus the
+		// `uptimeSeconds` key it carries for the last of those.
+		t.Parallel()
+
+		// This is issue #30 in executable form. A build string is the first step
+		// in matching a published advisory to a host, and an uptime says how long
+		// a host has gone without the fix — so neither may be answered to whoever
+		// can reach the port, only to whoever holds the operator's credential.
+		handler := newHandler(t, api.Options{
+			Version:   "1.2.3",
+			StartedAt: time.Now().Add(-90 * time.Second),
+		})
+
+		var health map[string]any
+		decodeJSON(t, doAs(t, handler, http.MethodGet, "/healthz", ""), &health)
+		for _, key := range []string{"version", "uptimeSeconds"} {
+			if _, present := health[key]; present {
+				t.Errorf("an unauthenticated GET /healthz carries %q (%v); the health probe "+
+					"reports liveness and nothing a scanner of the LAN can act on",
+					key, health[key])
+			}
+		}
+
+		// 401 for nothing and 403 for a device token, which is the same line the
+		// rest of the administration surface draws: a device that could read this
+		// would be a device that had been told what to attack.
+		if rec := doAs(t, handler, http.MethodGet, "/api/v1/admin/info", ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("GET /api/v1/admin/info with no credential = %d, want %d (body: %s)",
+				rec.Code, http.StatusUnauthorized, rec.Body)
+		}
+		device := "Bearer " + harness(t, handler).deviceToken
+		if rec := doAs(t, handler, http.MethodGet, "/api/v1/admin/info", device); rec.Code != http.StatusForbidden {
+			t.Errorf("GET /api/v1/admin/info with a device token = %d, want %d (body: %s)",
+				rec.Code, http.StatusForbidden, rec.Body)
+		}
+
+		// And it is genuinely served to the operator rather than merely closed to
+		// everyone: a refusal on all three would satisfy the two checks above
+		// while having moved the detail nowhere.
+		rec := doAs(t, handler, http.MethodGet, "/api/v1/admin/info", "Bearer "+testAdminToken)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/admin/info with the admin token = %d, want %d (body: %s)",
+				rec.Code, http.StatusOK, rec.Body)
+		}
+		var info map[string]any
+		decodeJSON(t, rec, &info)
+		if _, present := info["uptimeSeconds"]; !present {
+			t.Errorf("the info body is %v, want the uptime the health probe no longer reports",
+				info)
 		}
 	})
 
