@@ -30,6 +30,13 @@ would otherwise produce. Each migration is checksummed when it runs, and a check
 disagrees with the file is a startup failure naming the file: that is the append-only rule below,
 enforced instead of merely documented.
 
+The reverse is refused too. An index recording a migration the binary does not carry stops startup
+naming the versions it lacks. Usually that is a rollback — an older build started against an index a
+newer one already migrated — and without the check that build starts perfectly happily, because every
+migration it knows about is recorded and matching, so the disagreement surfaces later, inside a
+request, against a table it cannot see. A branch carrying its own migrations and a renamed file land
+there too, which is why the message reports what it saw rather than naming a cause.
+
 ## How it works
 
 The database is SQLite through `modernc.org/sqlite` — pure Go, no cgo, because the add-on ships a
@@ -38,7 +45,9 @@ static `linux/arm64` binary ([ADR 0003](../../docs/decisions/0003-write-the-serv
 Migrations are **append-only**. An applied migration is never edited, never renumbered and never
 deleted: a schema change is a new file. Editing one that has already run on the Pi leaves that
 database in a state no version of the code expects, and there is no migration history to reconcile
-it against.
+it against. The runner holds both ends of that rule — a file that changed after it ran, and a file
+the index has run that the binary no longer has — so neither can reach the Pi as a silent
+inconsistency.
 
 Every migration carries a header comment saying what it changes, why, and any backfill or ordering
 constraint it depends on. That is a requirement rather than a courtesy — see

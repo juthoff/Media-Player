@@ -3,10 +3,11 @@
 // Every scenario drives it against an fstest.MapFS rather than the embedded
 // server/migrations tree. That is what Migrate takes an fs.FS for: the failure
 // paths it exists to enforce — a misnamed file, two branches that both added an
-// 0003, a migration edited after it ran, one that fails halfway — can each be
-// staged in three lines here, and none of them requires shipping broken SQL in
-// the binary. The real embedded tree is exercised end to end by TestOpen, which
-// is where "the schema this server actually ships applies cleanly" is asserted.
+// 0003, a migration edited after it ran, an index recording migrations the build
+// does not have, one that fails halfway — can each be staged in three lines here,
+// and none of them requires shipping broken SQL in the binary. The real embedded
+// tree is exercised end to end by TestOpen, which is where "the schema this
+// server actually ships applies cleanly" is asserted.
 //
 // The database is real: a file in a t.TempDir() opened with the same driver the
 // server uses. Migrate's whole subject is what SQLite does with a transaction
@@ -36,6 +37,12 @@
 //     alongside the files is skipped rather than rejected by the name pattern
 //  10. a cancelled context stops before anything is applied — checks: that the
 //     error unwraps to context.Canceled, and that no migration ran
+//  11. a migration recorded in the database but missing from the binary is
+//     refused — checks: the error naming every version the build lacks rather
+//     than the first, that it reports the mismatch without claiming a cause it
+//     cannot tell apart, that the pending migration alongside it did not run,
+//     and that the rows in schema_migration are left as the other build wrote
+//     them
 //
 // Out of scope:
 //   - The content of 0001_initial_schema.sql. Whether the shipped schema is the
@@ -525,6 +532,68 @@ func TestMigrate(t *testing.T) {
 		}
 		if tableExists(t, db, "first") {
 			t.Error("a migration ran under a cancelled context")
+		}
+	})
+
+	t.Run("a migration recorded in the database but missing from the binary is refused", func(t *testing.T) {
+		// Attributes checked: the error naming both missing versions and how it
+		// reports the mismatch, that the pending migration did not run, and the
+		// rows in schema_migration afterwards.
+		t.Parallel()
+
+		// The mirror of the edited-migration case: there the file moved under the
+		// index, here it is absent from the build entirely. The usual cause is a
+		// rollback — an older binary started against an index a newer one already
+		// migrated — and it is the quieter of the two, because every migration this
+		// build does know about is recorded and its checksum matches, so without
+		// the guard it starts cleanly and the disagreement surfaces later, inside a
+		// request, against a column that is not there.
+		//
+		// Staged as the diverged branch rather than a plain rollback: the second
+		// set carries a 0004 of its own, which is what makes the placement of the
+		// check observable. A build that merely lagged would apply nothing either
+		// way and the ordering would not show.
+		db := migrationTarget(t)
+		newer := migrationFS(map[string]string{
+			"0001_first.sql":  `CREATE TABLE first (id TEXT NOT NULL PRIMARY KEY) STRICT;`,
+			"0002_second.sql": `CREATE TABLE second (id TEXT NOT NULL PRIMARY KEY) STRICT;`,
+			"0003_third.sql":  `CREATE TABLE third (id TEXT NOT NULL PRIMARY KEY) STRICT;`,
+		})
+		if _, err := storage.Migrate(t.Context(), db, newer, discardLogger()); err != nil {
+			t.Fatalf("the first Migrate() = %v, want nil", err)
+		}
+
+		// 0001 is byte-identical, so its checksum still matches and the checksum
+		// check cannot be what refuses this run.
+		older := migrationFS(map[string]string{
+			"0001_first.sql": `CREATE TABLE first (id TEXT NOT NULL PRIMARY KEY) STRICT;`,
+			"0004_local.sql": `CREATE TABLE local (id TEXT NOT NULL PRIMARY KEY) STRICT;`,
+		})
+		applied, err := storage.Migrate(t.Context(), db, older, discardLogger())
+		if err == nil {
+			t.Fatalf("Migrate() applied %v and returned nil; want the unknown migrations refused",
+				versionsOf(applied))
+		}
+		// Both versions, not just the first one found: naming the whole set is what
+		// tells an operator which build the index came from. The message reports
+		// what it observed rather than naming a cause — a rollback, a diverged
+		// branch and a renamed file all reach here indistinguishable.
+		for _, want := range []string{
+			"0002_second.sql", "0003_third.sql", "does not have", "a different set"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Migrate() = %v, want it to mention %q", err, want)
+			}
+		}
+		// The refusal comes before the apply loop, so this build's own migration
+		// never touches a schema from a lineage it knows nothing about.
+		if tableExists(t, db, "local") {
+			t.Error("a pending migration was applied against an index from another build; the run " +
+				"must stop before applying anything")
+		}
+		want := "0001_first.sql,0002_second.sql,0003_third.sql"
+		if got := strings.Join(recordedVersions(t, db), ","); got != want {
+			t.Errorf("schema_migration holds %q, want %q — the other build's history is left alone",
+				got, want)
 		}
 	})
 }
