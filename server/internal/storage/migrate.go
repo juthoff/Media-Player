@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -55,8 +56,9 @@ type Applied struct {
 //
 // fsys is a parameter rather than a direct reference to the embedded
 // filesystem so that the failure cases — a bad filename, a duplicate prefix, a
-// checksum that moved, a migration that fails halfway — can be exercised
-// against an in-memory filesystem without shipping broken SQL in the binary.
+// checksum that moved, an index recording a migration this build does not have,
+// a migration that fails halfway — can be exercised against an in-memory
+// filesystem without shipping broken SQL in the binary.
 //
 // db is the writer pool: migrations are writes, and there is exactly one of
 // them running because migration happens before the server binds a listener.
@@ -73,6 +75,27 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS, logger *slog.Logger) (
 	recorded, err := recordedMigrations(ctx, db)
 	if err != nil {
 		return nil, err
+	}
+
+	// Reconciled before anything is applied rather than after the loop. A build
+	// that merely lags applies nothing either way, so the placement would not
+	// show; a build whose set diverged — its own 0004 beside an index that
+	// already ran someone else's 0002 — would otherwise write a migration into a
+	// schema from a lineage it knows nothing about and report afterwards.
+	//
+	// Naming every version rather than the first is what tells an operator which
+	// build the index came from. What the message must not do is name the cause:
+	// a rollback, a diverged branch and a renamed file all arrive here
+	// indistinguishable, and "started by a newer server" sends whoever renamed
+	// one looking for a build that does not exist. The advice matters here for
+	// the same reason it does below — the fastest thing that makes this binary
+	// start is deleting the index, and that takes the watch progress with it.
+	if unknown := unknownMigrations(names, recorded); len(unknown) > 0 {
+		return nil, fmt.Errorf(
+			"the index records migrations this build does not have (%s): it was migrated by a build "+
+				"with a different set, so restore that build or the missing files rather than deleting "+
+				"the index, which would take the watch progress with it",
+			strings.Join(unknown, ", "))
 	}
 
 	var applied []Applied
@@ -208,6 +231,34 @@ func recordedMigrations(ctx context.Context, db *sql.DB) (map[string]string, err
 		return nil, fmt.Errorf("reading applied migrations: %w", err)
 	}
 	return recorded, nil
+}
+
+// unknownMigrations returns the versions the database records that are not in
+// names, sorted.
+//
+// It is the mirror of the checksum comparison in Migrate: that one catches a
+// migration whose file moved under it, this one catches a migration that is not
+// in the binary at all. The realistic cause is a rollback — an older build
+// started against an index a newer one already migrated — and it is the worse
+// of the two failures, because every migration that build knows about is
+// recorded and matching, so without this it starts cleanly and the disagreement
+// surfaces later, inside a request, against a table it cannot see.
+//
+// A linear scan over names, which is counted in single digits and read once at
+// startup. Sorting matters because the result goes into an error message and a
+// map's iteration order is random: the same two versions named in a different
+// order on each start reads like two different faults.
+func unknownMigrations(names []string, recorded map[string]string) []string {
+	var unknown []string
+	for version := range recorded {
+		// Compared by filename, so renaming or deleting an applied migration is
+		// indistinguishable from a rollback here — the append-only rule covers both.
+		if !slices.Contains(names, version) {
+			unknown = append(unknown, version)
+		}
+	}
+	slices.Sort(unknown)
+	return unknown
 }
 
 // errNoMigrations reports that there is nothing to apply. Every caller in this
