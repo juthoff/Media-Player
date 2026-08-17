@@ -82,14 +82,15 @@
 //
 // Scanning — TestScanHandlers:
 //  18. a request the scanner accepts is answered without waiting for it —
-//     checks, per body: the status code, ScanStatus.State, and the LibraryIDs
-//     and Full of the scanner.Request the handler passed on
+//     checks, per body: the status code, ScanStatus.State, and the LibraryIDs,
+//     Full and AllowEmptyRoot of the scanner.Request the handler passed on
 //  19. a scan the scanner refuses is reported as the contract says — checks,
 //     per sentinel: the status code, Error.Code, and that nothing from the
 //     underlying error reaches the body
 //  20. a scan request the server will not act on is refused — checks, per row:
 //     the status code, Error.Code, Error.Details, that the scanner was never
-//     asked, and that a list one short of the bound is accepted
+//     asked, and that a list one short of the bound is accepted; the rows
+//     include the destructive flag sent without the roots it applies to
 //  21. an idle server reports no counters, no report and no error — checks:
 //     ScanStatus.State and the absence of all ten optional keys
 //  22. a run in flight reports its counters and where it has got to — checks:
@@ -112,9 +113,9 @@
 //     on both operations: the status code, Error.Code, the position stored
 //     afterwards, and the requests the scanner was handed
 //  28. a body that is only whitespace means nothing was sent — checks:
-//     startScan's status code, ScanStatus.State and the LibraryIDs and Full it
-//     passed on; and upsertProgress's status code, Error.Code and
-//     Error.Details, and that no position was stored
+//     startScan's status code, ScanStatus.State and the LibraryIDs, Full and
+//     AllowEmptyRoot it passed on; and upsertProgress's status code,
+//     Error.Code and Error.Details, and that no position was stored
 //  29. a body that stops partway is refused by both operations — checks: the
 //     status code, Error.Code, the position stored afterwards, and the requests
 //     the scanner was handed
@@ -1379,12 +1380,22 @@ func TestScanHandlers(t *testing.T) {
 				body: `{"full":true,"libraryIds":["lb_x7a2"]}`,
 				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}, Full: true},
 			},
+			{
+				// The two flags are separate fields because they mean opposite
+				// things about damage: full re-reads files, this one deletes the
+				// rows of a root that walked to nothing. Asking for one must not
+				// hand the scanner the other.
+				name: "an empty root confirmed for the one root the request names",
+				body: `{"allowEmptyRoot":true,"libraryIds":["lb_x7a2"]}`,
+				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}, AllowEmptyRoot: true},
+			},
 		}
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// Attributes checked: the status code, ScanStatus.State, and the
-				// LibraryIDs and Full of the scanner.Request the handler passed on.
+				// LibraryIDs, Full and AllowEmptyRoot of the scanner.Request the
+				// handler passed on.
 				t.Parallel()
 
 				stub := &stubScanner{startStatus: scanner.Status{
@@ -1411,8 +1422,11 @@ func TestScanHandlers(t *testing.T) {
 					t.Fatalf("the scanner was asked %d times, want once", len(asked))
 				}
 				if got := asked[0]; got.Full != tc.want.Full ||
+					got.AllowEmptyRoot != tc.want.AllowEmptyRoot ||
 					strings.Join(got.LibraryIDs, ",") != strings.Join(tc.want.LibraryIDs, ",") {
-					t.Errorf("the scanner was handed %+v, want %+v", got, tc.want)
+					t.Errorf("the scanner was handed %+v, want %+v — a handler that conflated the "+
+						"two flags would turn a request to re-probe into one that empties a "+
+						"root, which is the mistake #65 split them to prevent", got, tc.want)
 				}
 			})
 		}
@@ -1521,6 +1535,15 @@ func TestScanHandlers(t *testing.T) {
 			{
 				name:        "the same root named twice",
 				body:        `{"libraryIds":["lb_x7a2","lb_x7a2"]}`,
+				wantDetails: "libraryIds",
+			},
+			{
+				// An absent libraryIds means every configured root, and the
+				// outage this flag exists for — a NAS that did not come back —
+				// is exactly the one where every root walks to nothing at once.
+				// Unscoped, it is the single request that can empty the index.
+				name:        "an empty root confirmed for no named root",
+				body:        `{"allowEmptyRoot":true}`,
 				wantDetails: "libraryIds",
 			},
 		}
@@ -1922,8 +1945,9 @@ func TestRequestBodyGuards(t *testing.T) {
 
 	t.Run("a body that is only whitespace means nothing was sent", func(t *testing.T) {
 		// Attributes checked: startScan's status code, ScanStatus.State and the
-		// LibraryIDs and Full it passed on; upsertProgress's status code,
-		// Error.Code and Error.Details, and the position stored afterwards.
+		// LibraryIDs, Full and AllowEmptyRoot it passed on; upsertProgress's
+		// status code, Error.Code and Error.Details, and the position stored
+		// afterwards.
 		t.Parallel()
 
 		// Both operations see the same empty stream, and it means opposite things.
@@ -1947,8 +1971,10 @@ func TestRequestBodyGuards(t *testing.T) {
 		if len(asked) != 1 {
 			t.Fatalf("the scanner was asked %d times, want once", len(asked))
 		}
-		if asked[0].Full || len(asked[0].LibraryIDs) != 0 {
-			t.Errorf("the scanner was handed %+v, want an incremental scan of every root", asked[0])
+		if asked[0].Full || asked[0].AllowEmptyRoot || len(asked[0].LibraryIDs) != 0 {
+			t.Errorf("the scanner was handed %+v, want an incremental scan of every root — a "+
+				"body nobody sent must not turn into the one request that can empty the index",
+				asked[0])
 		}
 
 		handler, movieID := newProgressEndpoint(t)

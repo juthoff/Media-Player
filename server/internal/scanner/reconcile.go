@@ -68,13 +68,15 @@ type rootIndex struct {
 //   - The unmatched set is written last, in one transaction, so that a root
 //     which failed anywhere above leaves the previous scan's report intact
 //     rather than a half-erased one.
-func (s *Scanner) scanRoot(ctx context.Context, lib library.Library, full bool) (LibrarySummary, []library.UnmatchedFile, error) {
+func (s *Scanner) scanRoot(ctx context.Context, lib library.Library, mode scanMode) (LibrarySummary, []library.UnmatchedFile, error) {
 	summary := LibrarySummary{LibraryID: lib.ID, Name: lib.Name, Type: lib.Type}
 
 	walked, err := s.walkRoot(ctx, lib)
 	if err != nil {
 		return summary, nil, err
 	}
+	// Retained entries count too: a file the walk could not stat is still a file
+	// on the mount, and the empty-root guard below turns on this being zero.
 	summary.FilesSeen = len(walked.files) + len(walked.retained)
 
 	// INVARIANT: taken before removeVanished deletes anything. reconcileSeries
@@ -85,19 +87,29 @@ func (s *Scanner) scanRoot(ctx context.Context, lib library.Library, full bool) 
 		return summary, nil, err
 	}
 
-	if summary.FilesSeen == 0 && len(index.files) > 0 && !full {
-		// The walk succeeded and found nothing where the index says there was
-		// something. On this deployment that is far likelier to be a mount that
-		// has not come back than a library somebody emptied, and reconciling it
-		// would delete every row under the root and cascade through every
-		// title. A full scan is how an operator says the root really is empty.
-		return summary, nil, errRootEmptied
+	if summary.FilesSeen == 0 && len(index.files) > 0 {
+		if !mode.allowEmptyRoot {
+			// The walk succeeded and found nothing where the index says there
+			// was something. On this deployment that is far likelier to be a
+			// mount that has not come back than a library somebody emptied, and
+			// reconciling it would delete every row under the root and cascade
+			// through every title. AllowEmptyRoot on the request is how an
+			// operator says the root really is empty.
+			return summary, nil, errRootEmptied
+		}
+		// Logged before anything is deleted rather than after, so that a run
+		// interrupted partway through the removal still left the record of what
+		// it was doing. A warning on a run that succeeds, because this is the
+		// one thing a later scan cannot put back: the rows go, the titles go
+		// with them, and the progress that pointed at those titles is stranded.
+		s.logger.WarnContext(ctx, "emptying a library root that walked to nothing, as the request allowed",
+			"library", lib.Name, "files", len(index.files))
 	}
 
 	targets := make([]walkedFile, 0, len(walked.files))
 	for _, found := range walked.files {
 		stored, known := index.byPath[found.relPath]
-		if !known || needsProbe(stored, found, full) {
+		if !known || needsProbe(stored, found, mode.full) {
 			targets = append(targets, found)
 		}
 	}
@@ -412,8 +424,12 @@ func rootFailure(lib library.Library, err error) string {
 	case errors.Is(err, errRootUnreadable):
 		return fmt.Sprintf("library root unreachable: %s", lib.Name)
 	case errors.Is(err, errRootEmptied):
-		return fmt.Sprintf("library root is empty but was not at the last scan, "+
-			"so nothing was removed: %s", lib.Name)
+		// Names the flag as a client spells it, because this sentence is where
+		// an operator whose habit was "run a full scan" finds out that habit no
+		// longer reaches this and what does.
+		return fmt.Sprintf("library root is empty but was not at the last scan, so nothing "+
+			"was removed; scan it again with allowEmptyRoot to confirm it really is "+
+			"empty: %s", lib.Name)
 	default:
 		return fmt.Sprintf("the scan of %s could not be completed", lib.Name)
 	}

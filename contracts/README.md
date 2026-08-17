@@ -108,6 +108,17 @@ decides which credential a route needs by asking its own router which route a re
 the four unauthenticated operations above are the four it exempts and everything else is refused by
 default.
 
+**A scan's expensive flag and its destructive one are two fields, not one.** `ScanRequest.full`
+re-probes files that look unchanged: slow, safe, and repeatable. `allowEmptyRoot` lets a root the
+walk found nothing under be reconciled anyway, which deletes every title beneath it — and because an
+identifier is minted rather than derived from a path, the returning files come back as new titles
+while the saved playback positions still name the old ones, so continue-watching for that library is
+empty for good. `full` meant both until [#65](https://github.com/juthoff/Media-Player/issues/65),
+where an operator re-probing after a parser change asked for the second by accident on any day the
+NAS happened to be down. Splitting them is what makes the irreversible one deliberate, and it is why
+`allowEmptyRoot` also has to name its `libraryIds`: unscoped, the one request that empties a root is
+the same request that empties every root at once, which is precisely the outage it exists for.
+
 **`streamMedia` is unauthenticated by design.** `<video>` and `AVPlayer` want a plain URL they can
 issue their own range requests against, and neither will attach a bearer header. The stream token
 carries its own HMAC signature instead. The `StreamToken` parameter description is effectively the

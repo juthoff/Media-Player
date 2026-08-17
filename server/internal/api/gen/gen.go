@@ -1068,13 +1068,42 @@ type ScanReport struct {
 	Unmatched []UnmatchedFile `json:"unmatched"`
 }
 
-// ScanRequest Which libraries a scan should cover, and whether to re-probe files it
-// would otherwise skip. Every field is optional; an empty body scans
-// everything incrementally. Closed to unknown fields.
+// ScanRequest Which libraries a scan should cover, how thoroughly it should probe them,
+// and whether it is allowed to empty one. Every field is optional; an empty
+// body scans everything incrementally. Closed to unknown fields.
 type ScanRequest struct {
+	// AllowEmptyRoot Allow a library root that walked to nothing to be reconciled anyway.
+	// Requires `libraryIds`, and names the roots it applies to.
+	//
+	// A scan normally refuses such a root, removes none of its entries and
+	// reports the run as failed. A directory that exists, is readable and is
+	// empty is far more often a network share that has not come back than a
+	// library somebody emptied, and from the server the two are
+	// indistinguishable.
+	//
+	// This is the destructive override, and what it costs cannot be undone by
+	// scanning again. Every indexed file under that root is deleted, and the
+	// film or episode that played from each one goes with it. Titles are
+	// identified by a value the server mints rather than by their path, so
+	// when the files return they return as different titles — while every
+	// saved playback position still refers to the old ones. Nothing rejoins
+	// the two afterwards: continue-watching for that library is empty from
+	// then on, permanently.
+	//
+	// Send it only for a root confirmed by hand to be genuinely empty. It is
+	// independent of `full`, and neither implies the other.
+	//
+	//
+	// Example: false
+	AllowEmptyRoot *bool `json:"allowEmptyRoot,omitempty"`
+
 	// Full Re-probe every file rather than skipping those whose size and
 	// modification time are unchanged. Slow, and only needed after changing
 	// how files are parsed or probed.
+	//
+	// It changes nothing else: the same walk, the same removals, and no
+	// identifier re-minted. In particular it does not permit the removal
+	// `allowEmptyRoot` permits.
 	//
 	//
 	// Example: false

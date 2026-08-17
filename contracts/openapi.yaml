@@ -669,10 +669,21 @@ paths:
         time are unchanged, probes what is new or altered, and drops entries whose
         files have disappeared. Rescanning an untouched library is close to free.
 
-        `400` is a body that is not a `ScanRequest`, or a `libraryIds` that breaks
-        one of its bounds: more than 64 entries, or the same identifier twice.
-        Both are refused rather than trimmed, since a request quietly reduced to
-        something else is reported back as a scan of what was asked for.
+        `allowEmptyRoot` is the only field here that destroys data. A root that
+        walks to nothing is refused by default, and that refusal is reported
+        through `GET /api/v1/admin/scan/status` rather than by a status code —
+        it happens per root, minutes after this response. The flag is how an
+        operator says the root really is empty; it deletes every title under it
+        and permanently orphans the viewing history that pointed at them.
+        `ScanRequest` says what that means in full.
+
+        `400` is a body that is not a `ScanRequest`, a `libraryIds` that breaks one
+        of its bounds — more than 64 entries, or the same identifier twice — or an
+        `allowEmptyRoot` sent without one. The bounds are refused rather than
+        trimmed, since a request quietly reduced to something else is reported back
+        as a scan of what was asked for; and the destructive flag has to name the
+        roots it applies to, so that one request cannot empty every root that
+        happens to be unreachable at the time.
       tags:
         - admin
       security:
@@ -1876,9 +1887,9 @@ components:
     ScanRequest:
       type: object
       description: |
-        Which libraries a scan should cover, and whether to re-probe files it
-        would otherwise skip. Every field is optional; an empty body scans
-        everything incrementally. Closed to unknown fields.
+        Which libraries a scan should cover, how thoroughly it should probe them,
+        and whether it is allowed to empty one. Every field is optional; an empty
+        body scans everything incrementally. Closed to unknown fields.
       additionalProperties: false
       properties:
         libraryIds:
@@ -1894,6 +1905,35 @@ components:
             Re-probe every file rather than skipping those whose size and
             modification time are unchanged. Slow, and only needed after changing
             how files are parsed or probed.
+
+            It changes nothing else: the same walk, the same removals, and no
+            identifier re-minted. In particular it does not permit the removal
+            `allowEmptyRoot` permits.
+          default: false
+          example: false
+        allowEmptyRoot:
+          type: boolean
+          description: |
+            Allow a library root that walked to nothing to be reconciled anyway.
+            Requires `libraryIds`, and names the roots it applies to.
+
+            A scan normally refuses such a root, removes none of its entries and
+            reports the run as failed. A directory that exists, is readable and is
+            empty is far more often a network share that has not come back than a
+            library somebody emptied, and from the server the two are
+            indistinguishable.
+
+            This is the destructive override, and what it costs cannot be undone by
+            scanning again. Every indexed file under that root is deleted, and the
+            film or episode that played from each one goes with it. Titles are
+            identified by a value the server mints rather than by their path, so
+            when the files return they return as different titles — while every
+            saved playback position still refers to the old ones. Nothing rejoins
+            the two afterwards: continue-watching for that library is empty from
+            then on, permanently.
+
+            Send it only for a root confirmed by hand to be genuinely empty. It is
+            independent of `full`, and neither implies the other.
           default: false
           example: false
 

@@ -128,12 +128,20 @@ func New(opts Options) (*Scanner, error) {
 // accepted — which is what the contract's 202 is — does not take the scan with
 // it.
 //
-// It returns ErrScanInProgress when one is already running, ErrNoSuchLibrary
-// when the request names a root the index does not hold, and ErrClosed after
-// Shutdown — or, if the index itself would not answer, whatever storage said,
-// wrapped. A scan that is admitted and then fails reports that through
-// Status.Error instead; by then the caller has already been told it began.
+// It returns ErrUnscopedEmptyRoot when AllowEmptyRoot named no library,
+// ErrScanInProgress when one is already running, ErrNoSuchLibrary when the
+// request names a root the index does not hold, and ErrClosed after Shutdown —
+// or, if the index itself would not answer, whatever storage said, wrapped. A
+// scan that is admitted and then fails reports that through Status.Error
+// instead; by then the caller has already been told it began.
 func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
+	// Refused before the index is even read. Everything else here is a question
+	// about state that may have changed since the caller decided; this is a
+	// request that is wrong however the index looks.
+	if req.AllowEmptyRoot && len(req.LibraryIDs) == 0 {
+		return Status{}, ErrUnscopedEmptyRoot
+	}
+
 	// Resolved before the lock is taken, because it reads the index and holding
 	// a mutex across a query would block every Status poll for its duration. Two
 	// callers racing here both resolve and one then loses the flag below, which
@@ -164,7 +172,7 @@ func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
 	s.done = make(chan struct{})
 
 	done := s.done
-	go s.run(roots, req.Full, done)
+	go s.run(roots, scanMode{full: req.Full, allowEmptyRoot: req.AllowEmptyRoot}, done)
 
 	return s.snapshotLocked(), nil
 }
@@ -261,10 +269,10 @@ func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.
 // It is the only writer of the terminal state, and it closes done last of all —
 // after the lock is released — so that anything waiting on the channel observes
 // a Status that is already final.
-func (s *Scanner) run(roots []library.Library, full bool, done chan struct{}) {
+func (s *Scanner) run(roots []library.Library, mode scanMode, done chan struct{}) {
 	defer close(done)
 
-	report, failure := s.scanAll(roots, full)
+	report, failure := s.scanAll(roots, mode)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -300,7 +308,7 @@ func (s *Scanner) run(roots []library.Library, full bool, done chan struct{}) {
 //
 // A cancelled run is the one exception: there is no point walking the remaining
 // roots when the process is leaving.
-func (s *Scanner) scanAll(roots []library.Library, full bool) (*Report, string) {
+func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, string) {
 	if s.prober == nil {
 		// Refused before anything is walked. Every file would fail its probe
 		// identically, which would fill the report with thousands of entries
@@ -319,7 +327,7 @@ func (s *Scanner) scanAll(roots []library.Library, full bool) (*Report, string) 
 
 		s.beginRoot(root)
 
-		summary, unmatched, err := s.scanRoot(s.ctx, root, full)
+		summary, unmatched, err := s.scanRoot(s.ctx, root, mode)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				failures = append(failures, failureInterrupted)

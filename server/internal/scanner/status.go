@@ -9,8 +9,8 @@ import (
 
 // Request is what a caller asks a scan to cover.
 //
-// Both fields are optional, and the zero value is the ordinary request: every
-// configured root, incrementally.
+// Every field is optional, and the zero value is the ordinary request: every
+// configured root, incrementally, removing nothing it is not sure about.
 type Request struct {
 	// LibraryIDs restricts the scan to these roots. Empty scans every
 	// configured root. An identifier the index does not hold refuses the whole
@@ -18,8 +18,42 @@ type Request struct {
 	LibraryIDs []string
 	// Full re-probes every file rather than skipping those whose size and
 	// modification time are unchanged. It changes nothing else: no extra
-	// removals, no re-minted identifiers, and the same walk.
+	// removals, no re-minted identifiers, and the same walk. In particular it
+	// does not get past the empty-root refusal; AllowEmptyRoot is that, and
+	// only that.
 	Full bool
+	// AllowEmptyRoot lets a root the index holds files for be reconciled even
+	// though the walk found nothing at all under it.
+	//
+	// It is the only way past errRootEmptied, and what it permits is the
+	// deletion of every row under that root and of every title that played from
+	// one. Identifiers are minted rather than derived from a path, so nothing a
+	// later scan writes rejoins the progress rows that pointed at the old ones.
+	// A caller that wants a thorough scan wants Full; this is a caller that has
+	// stood in front of the mount and confirmed it is empty.
+	//
+	// It requires LibraryIDs, and Start refuses it without them: empty
+	// LibraryIDs means every configured root, so the unscoped form is the one
+	// request that can empty the whole index at once.
+	AllowEmptyRoot bool
+}
+
+// scanMode is what a Request still means once the roots it named have been
+// resolved — the only part of it a run in flight has any use for.
+//
+// It is a struct rather than two bool parameters because run, scanAll and
+// scanRoot all pass it through, and scanRoot(ctx, lib, true, false) at the end
+// of that chain says nothing about which flag is which. The two are separate
+// flags at all because they were one until #65: full then meant both "re-probe
+// what looks unchanged", which is expensive, safe and repeatable, and
+// "reconcile a root that walked to nothing", which deletes every row under it
+// and cannot be undone. An operator asking for the first got the second.
+type scanMode struct {
+	// full re-probes files whose size and modification time are unchanged.
+	full bool
+	// allowEmptyRoot permits the removal pass to run for a root that walked to
+	// nothing. See Request.AllowEmptyRoot for what that costs.
+	allowEmptyRoot bool
 }
 
 // State is what the scanner is doing, or how its last run ended.

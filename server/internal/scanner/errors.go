@@ -24,6 +24,17 @@ var (
 	// ErrClosed reports a Start after Shutdown. The index is closing behind it,
 	// so a scan admitted here would be writing into a handle about to go away.
 	ErrClosed = errors.New("scanner: the scanner has been shut down")
+
+	// ErrUnscopedEmptyRoot reports an AllowEmptyRoot that named no library.
+	//
+	// Empty LibraryIDs means every configured root, and the outage the guard
+	// exists for — a share that did not come back — is the one where every root
+	// walks to nothing at once. So the unscoped form is the single request that
+	// can empty the whole index, and it is refused here rather than only at the
+	// transport: this package is where the deletion happens, and a rule about an
+	// irreversible operation that lives one caller away is a rule the next caller
+	// does not have.
+	ErrUnscopedEmptyRoot = errors.New("scanner: an empty root must name the libraries it applies to")
 )
 
 // errRootUnreadable is what a walk returns when a directory below a root could
@@ -45,7 +56,16 @@ var errRootUnreadable = errors.New("scanner: a library root could not be read")
 // back after a reboot, the mount point is still there and still readable — just
 // empty. Reconciling that would delete every file row under the root, cascade
 // through every title, and leave the household re-probing the whole library over
-// SMB. A full scan is the way to tell the server a root really was emptied.
+// SMB.
+//
+// AllowEmptyRoot on the scan request is the only way past this, and it is a flag
+// of its own rather than a meaning of Full for what the difference costs: a full
+// scan is expensive, safe and repeatable, while getting past this deletes every
+// row under the root, takes every title with it, and — because identifiers are
+// minted rather than derived from a path — leaves the household's viewing history
+// pointing at titles no later scan will recreate. Full carried both meanings
+// until #65, so an operator asking to re-probe after a parser change was also,
+// silently, asking for this.
 var errRootEmptied = errors.New("scanner: a library root that held files walked to nothing")
 
 // failureProbeUnavailable is what a scan reports when the deployment has no
