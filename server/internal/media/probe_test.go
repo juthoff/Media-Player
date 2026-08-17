@@ -38,16 +38,21 @@
 //     outliving Options.Timeout unwraps to context.DeadlineExceeded and that a
 //     context cancelled beforehand unwraps to context.Canceled
 //  7. Probe refuses a path it cannot vouch for — checks: the error for a
-//     relative path, a missing file, an unreadable file and a directory; that
-//     ffprobe was never run for the relative one; and that neither filesystem
+//     relative library root, for a stored path that climbs out of its root, is
+//     absolute or is empty, for a missing file, for an unreadable file and for a
+//     directory; that ffprobe was never run for any path it refused; that the
+//     directory case unwraps to ErrNotRegularFile; and that neither filesystem
 //     error names the file, which is the property an *fs.PathError would break
 //  8. ffprobe is invoked the way the package documents — checks: the recorded
-//     argv in full
+//     argv in full, including the root and the name joined as its last element
 //
 // Out of scope:
 //   - The box walk behind Info.Faststart, which faststart_test.go drives with
 //     bytes. Every scenario here uses a file that is plainly not MP4, so
 //     Faststart is nil throughout and does not obscure the field under test.
+//   - What stands where the name points — a named pipe, a symbolic link, a
+//     device node — which probe_unix_test.go covers, because staging any of them
+//     needs syscalls that do not exist on every GOOS.
 //   - Real ffprobe, which integration_test.go covers.
 package media_test
 
@@ -132,7 +137,8 @@ func probeCanned(t *testing.T, name, document string) (media.Info, error) {
 	t.Helper()
 
 	fake := newFake(t, fakeOptions{stdout: document})
-	return fake.prober.Probe(t.Context(), mediaFile(t, name, notMP4))
+	root, rel := mediaFile(t, name, notMP4)
+	return fake.prober.Probe(t.Context(), root, rel)
 }
 
 // TestProbeInfo covers what a document becomes. See scenario 1 in the file
@@ -425,18 +431,18 @@ func TestProbeRejectedFile(t *testing.T) {
 		t.Parallel()
 
 		logger, logged := recordingLogger()
-		path := mediaFile(t, "Manitu.mp4", []byte("this is not a video\n"))
+		root, rel := mediaFile(t, "Manitu.mp4", []byte("this is not a video\n"))
 		// Real ffprobe glues the absolute path to the front of every stderr line.
 		// Staging that here is the whole point: it is the string that must not
 		// come back out.
 		fake := newFake(t, fakeOptions{
 			stdout: `{"error":{"code":-1094995529,"string":"Invalid data found when processing input"}}`,
-			stderr: path + ": Invalid data found when processing input\n",
+			stderr: filepath.Join(root, rel) + ": Invalid data found when processing input\n",
 			exit:   1,
 			logger: logger,
 		})
 
-		_, err := fake.prober.Probe(t.Context(), path)
+		_, err := fake.prober.Probe(t.Context(), root, rel)
 
 		var probeErr *media.ProbeError
 		if !errors.As(err, &probeErr) {
@@ -455,10 +461,9 @@ func TestProbeRejectedFile(t *testing.T) {
 		// The scanner turns this error into an unmatched_file row and the contract
 		// serves that row's reason to clients, so a path here would publish the
 		// mount layout.
-		dir := filepath.Dir(path)
-		if strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "Manitu") {
+		if strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "Manitu") {
 			t.Errorf("Probe() error = %q, want it to disclose neither the directory %q nor the file name",
-				err.Error(), dir)
+				err.Error(), root)
 		}
 		if got := logged(); !strings.Contains(got, "Invalid data found") {
 			t.Errorf("the log recorded %q, want ffprobe's diagnostics: they are dropped from the "+
@@ -474,7 +479,8 @@ func TestProbeRejectedFile(t *testing.T) {
 		// ffprobe really does print an empty object rather than nothing when it
 		// fails before it has anything to report.
 		fake := newFake(t, fakeOptions{stdout: "{\n\n}\n", exit: 1})
-		_, err := fake.prober.Probe(t.Context(), mediaFile(t, "Manitu.mp4", notMP4))
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		_, err := fake.prober.Probe(t.Context(), root, rel)
 
 		var probeErr *media.ProbeError
 		if !errors.As(err, &probeErr) {
@@ -500,7 +506,8 @@ func TestProbeUnusableOutput(t *testing.T) {
 		t.Parallel()
 
 		fake := newFake(t, fakeOptions{stdout: "ffprobe version 9.0.1\nnot a document at all\n"})
-		_, err := fake.prober.Probe(t.Context(), mediaFile(t, "Manitu.mp4", notMP4))
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		_, err := fake.prober.Probe(t.Context(), root, rel)
 		if err == nil {
 			t.Fatal("Probe() = nil, want an error: a clean exit with no document is not a probe")
 		}
@@ -523,7 +530,8 @@ func TestProbeUnusableOutput(t *testing.T) {
 		t.Parallel()
 
 		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON, killWithSignal: true})
-		_, err := fake.prober.Probe(t.Context(), mediaFile(t, "Manitu.mp4", notMP4))
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		_, err := fake.prober.Probe(t.Context(), root, rel)
 		if !errors.Is(err, media.ErrProbeInterrupted) {
 			t.Errorf("Probe() = %v, want it to unwrap to ErrProbeInterrupted", err)
 		}
@@ -542,7 +550,8 @@ func TestProbeUnusableOutput(t *testing.T) {
 
 		// Five mebibytes against a four-mebibyte cap.
 		fake := newFake(t, fakeOptions{bulkKiB: 5 * 1024})
-		_, err := fake.prober.Probe(t.Context(), mediaFile(t, "Manitu.mp4", notMP4))
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		_, err := fake.prober.Probe(t.Context(), root, rel)
 		if !errors.Is(err, media.ErrOutputTooLarge) {
 			t.Errorf("Probe() = %v, want it to unwrap to ErrOutputTooLarge", err)
 		}
@@ -564,7 +573,8 @@ func TestProbeDeadline(t *testing.T) {
 			sleepSeconds: 1,
 			timeout:      50 * time.Millisecond,
 		})
-		_, err := fake.prober.Probe(t.Context(), mediaFile(t, "Manitu.mp4", notMP4))
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		_, err := fake.prober.Probe(t.Context(), root, rel)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("Probe() = %v, want it to unwrap to context.DeadlineExceeded", err)
 		}
@@ -579,7 +589,8 @@ func TestProbeDeadline(t *testing.T) {
 		cancel()
 
 		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
-		_, err := fake.prober.Probe(ctx, mediaFile(t, "Manitu.mp4", notMP4))
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		_, err := fake.prober.Probe(ctx, root, rel)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("Probe() = %v, want it to unwrap to context.Canceled", err)
 		}
@@ -594,14 +605,14 @@ func TestProbeDeadline(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON, sleepSeconds: 1})
-		path := mediaFile(t, "Manitu.mp4", notMP4)
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
 		go func() {
 			time.Sleep(50 * time.Millisecond)
 			cancel()
 		}()
 
-		_, err := fake.prober.Probe(ctx, path)
+		_, err := fake.prober.Probe(ctx, root, rel)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("Probe() = %v, want it to unwrap to context.Canceled", err)
 		}
@@ -616,19 +627,64 @@ func TestProbeDeadline(t *testing.T) {
 func TestProbePath(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a relative path is refused before ffprobe is run", func(t *testing.T) {
+	t.Run("a relative library root is refused before ffprobe is run", func(t *testing.T) {
 		// Attributes checked: the error, and that the fake recorded no argv. The
-		// absolute-path requirement is what makes an argument beginning with a
+		// absolute-root requirement is what makes an argument beginning with a
 		// dash impossible, so it has to be enforced before the exec, not after.
 		t.Parallel()
 
 		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
-		_, err := fake.prober.Probe(t.Context(), filepath.Join("library", "Manitu.mp4"))
+		_, err := fake.prober.Probe(t.Context(), filepath.Join("library", "Filme"), "Manitu.mp4")
 		if err == nil {
-			t.Fatal("Probe() = nil, want an error for a relative path")
+			t.Fatal("Probe() = nil, want an error for a relative library root")
 		}
 		if args := fake.arguments(t); args != nil {
 			t.Errorf("ffprobe ran with %v, want it never to have been started", args)
+		}
+	})
+
+	t.Run("a stored path that leaves its root is refused before ffprobe is run", func(t *testing.T) {
+		t.Parallel()
+
+		// The scanner's walk cannot produce any of these, but the value has been
+		// through a database since then. A corrupt row has to become a refusal
+		// rather than a syscall — and, above all, must never reach a child process
+		// as the name of a file outside the library.
+		root := t.TempDir()
+
+		tests := []struct {
+			name    string
+			relPath string
+		}{
+			{
+				name:    "a path climbing out of the root",
+				relPath: "../Manitu.mp4",
+			},
+			{
+				name:    "a path that is absolute rather than relative",
+				relPath: filepath.Join(root, "Manitu.mp4"),
+			},
+			{
+				name:    "no path at all, which names the root itself",
+				relPath: "",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the error, and that the fake recorded no argv.
+				t.Parallel()
+
+				fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
+				_, err := fake.prober.Probe(t.Context(), root, tc.relPath)
+				if err == nil {
+					t.Fatal("Probe() = nil, want an error for a path outside the library root")
+				}
+				if args := fake.arguments(t); args != nil {
+					t.Errorf("ffprobe ran with %v, want it never to have been started — a name "+
+						"the root does not contain must not reach a child process", args)
+				}
+			})
 		}
 	})
 
@@ -642,8 +698,7 @@ func TestProbePath(t *testing.T) {
 
 		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
 		dir := t.TempDir()
-		missing := filepath.Join(dir, "gone", "Manitu.mp4")
-		_, err := fake.prober.Probe(t.Context(), missing)
+		_, err := fake.prober.Probe(t.Context(), dir, "gone/Manitu.mp4")
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("Probe() = %v, want it to unwrap to fs.ErrNotExist", err)
 		}
@@ -663,13 +718,12 @@ func TestProbePath(t *testing.T) {
 		}
 
 		dir := t.TempDir()
-		unreadable := filepath.Join(dir, "Manitu.mp4")
-		if err := os.WriteFile(unreadable, notMP4, 0o000); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "Manitu.mp4"), notMP4, 0o000); err != nil {
 			t.Fatalf("staging an unreadable file: %v", err)
 		}
 
 		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
-		_, err := fake.prober.Probe(t.Context(), unreadable)
+		_, err := fake.prober.Probe(t.Context(), dir, "Manitu.mp4")
 		if !errors.Is(err, fs.ErrPermission) {
 			t.Fatalf("Probe() = %v, want it to unwrap to fs.ErrPermission", err)
 		}
@@ -680,14 +734,20 @@ func TestProbePath(t *testing.T) {
 	})
 
 	t.Run("a directory is not a file to probe", func(t *testing.T) {
-		// Attributes checked: that an error came back, and that ffprobe was not
-		// asked to make sense of a directory.
+		// Attributes checked: that the error unwraps to ErrNotRegularFile, which
+		// is what the scanner maps to ReasonNotRegularFile, and that ffprobe was
+		// not asked to make sense of a directory.
 		t.Parallel()
 
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "Staffel 01"), 0o755); err != nil {
+			t.Fatalf("staging a directory: %v", err)
+		}
+
 		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
-		_, err := fake.prober.Probe(t.Context(), t.TempDir())
-		if err == nil {
-			t.Fatal("Probe() = nil, want an error for a directory")
+		_, err := fake.prober.Probe(t.Context(), root, "Staffel 01")
+		if !errors.Is(err, media.ErrNotRegularFile) {
+			t.Fatalf("Probe() = %v, want it to unwrap to ErrNotRegularFile", err)
 		}
 		if args := fake.arguments(t); args != nil {
 			t.Errorf("ffprobe ran with %v, want it never to have been started", args)
@@ -702,8 +762,8 @@ func TestProbeArguments(t *testing.T) {
 	t.Parallel()
 
 	fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
-	path := mediaFile(t, "Manitu.mp4", notMP4)
-	if _, err := fake.prober.Probe(t.Context(), path); err != nil {
+	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+	if _, err := fake.prober.Probe(t.Context(), root, rel); err != nil {
 		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 	}
 
@@ -717,8 +777,10 @@ func TestProbeArguments(t *testing.T) {
 		"-show_streams",
 		// A crafted dref box can name an external URL as a track's source.
 		"-protocol_whitelist", "file",
-		// Second line of defence behind the absolute-path requirement.
-		"--", path,
+		// Second line of defence behind the absolute-root requirement: the root
+		// and the name reach ffprobe joined, and an absolute root joined with a
+		// local name can neither begin with a dash nor read as a protocol prefix.
+		"--", filepath.Join(root, rel),
 	}
 	got := fake.arguments(t)
 	if len(got) != len(want) {

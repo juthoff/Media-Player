@@ -47,6 +47,11 @@
 //  8. nothing sensitive reaches the log — checks: that the log holds neither
 //     the token, nor the issued URL, nor the library root, nor the stored
 //     relative path
+//  9. a named pipe in place of an indexed file is refused rather than served —
+//     checks: ErrFileGone, that no bytes were written, that the error text names
+//     no path, and that Serve returned at all rather than parking in open(2).
+//     It lives in streamer_unix_test.go, because staging a pipe needs a syscall
+//     that is not defined on every GOOS
 //
 // Out of scope:
 //   - Range handling and the headers a successful response carries, which are
@@ -54,11 +59,6 @@
 //   - The write deadline. httptest's ResponseRecorder does not support one, so
 //     the attempt is absorbed and there is nothing observable to assert; what
 //     is asserted here is that a stream is still served without it.
-//   - A FIFO in place of an indexed file. Serve stats before it opens, so the
-//     substitution is caught, but the window between the two is knowingly open
-//     and open(2) on a FIFO blocks — closing it needs O_NONBLOCK, which is not
-//     defined on every GOOS, and it is tracked as issue #56 across this package
-//     and the scanner rather than half-answered here.
 //   - The status each error becomes. That mapping belongs to internal/api and
 //     is asserted there.
 package streaming_test

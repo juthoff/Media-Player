@@ -27,6 +27,12 @@ const (
 	// never followed: a link out of the root would produce a stored path that is
 	// not below it, and a link back into the root a cycle the walk has no
 	// defence against.
+	//
+	// Two passes write it. The walk records it for an entry that was already one
+	// of those when it was classified; the probe pass records it for a file that
+	// stopped being a file between the walk and the probe, a directory included.
+	// The second is the ordinary case on a share the household can write to, and
+	// it keeps whatever row the file already had rather than dropping it.
 	ReasonNotRegularFile = "not a regular file"
 
 	// ReasonUnreadableFile is a file the walk or the probe could not open,

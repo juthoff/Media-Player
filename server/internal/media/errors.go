@@ -27,6 +27,24 @@ var (
 	// remaining file and is a reason to stop rather than to keep going.
 	ErrMalformedOutput = errors.New("media: the ffprobe output could not be read")
 
+	// ErrNotRegularFile reports that what was probed is not a regular file: a
+	// directory, a device node, a socket, a named pipe, or a symbolic link
+	// standing where the walk saw a file.
+	//
+	// It is a fact about a descriptor rather than the verdict of a check on a
+	// name: Probe decides on an fstat of the file it opened beneath the library
+	// root, so nothing outside that root was read to reach here and the entry
+	// cannot have changed back in between. It covers the last component of the
+	// path only — a directory above it that has become a link out of the root is
+	// refused by os.Root before this can be reached, and comes back as a plain
+	// error instead (issue #96).
+	//
+	// A sentinel rather than the plain error it replaces, because the scanner has
+	// to tell it apart to record ReasonNotRegularFile against the file while
+	// keeping the row it already had. Matching on a message would make that
+	// mapping break silently the first time the sentence is reworded.
+	ErrNotRegularFile = errors.New("media: the path is not a regular file")
+
 	// ErrProbeInterrupted reports that ffprobe was killed by a signal rather
 	// than exiting on its own.
 	//

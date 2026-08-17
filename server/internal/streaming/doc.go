@@ -181,15 +181,24 @@
 //
 // A non-regular file is refused, which is stricter than os.Root itself: what the
 // scanner indexed and probed was a regular file, and anything else in its place
-// is a substitution. One window is left open knowingly — between the Lstat and
-// the Open, the entry could become a FIFO, and open(2) on a FIFO blocks. Closing
-// it means O_NONBLOCK, which is not defined on every GOOS, and the same question
-// spans the scanner's walk; it is tracked as one issue rather than half-answered
-// in two places.
+// is a substitution. The lstat that says so is the only thing refusing a symlink
+// pointing back inside the root, which os.Root would follow — it refuses only an
+// escape.
+//
+// That lstat is advisory, because the entry can change before the open. So the
+// open carries O_NONBLOCK, which is what keeps a named pipe substituted into that
+// window from waiting for a writer forever — no context reaches here, the write
+// deadline is not armed until Serve holds the descriptor, and there is no
+// Server.WriteTimeout by design, so one such request would otherwise hold a
+// goroutine, a descriptor and an SMB handle until the process restarts. What the
+// verdict is then taken on is the descriptor rather than the name, which closes
+// the window rather than narrowing it. internal/media opens the files it probes
+// the same way, for the same reasons.
 //
 // No context reaches the open or the copy: a wedged mount blocks for the mount's
-// own timeout. That is the exposure internal/scanner already carries, and the
-// reason Issue's existence check is a stat rather than an open.
+// own timeout. That is the exposure internal/scanner already carries. Issue's
+// existence check stays a stat rather than an open because it needs no bytes, not
+// because an open would be unsafe.
 //
 // # The write deadline
 //

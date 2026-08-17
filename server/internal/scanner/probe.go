@@ -65,7 +65,10 @@ const (
 )
 
 // classifyProbeFailure decides what one file's probe error means. path is the
-// absolute path that was probed, which one branch has to check for itself.
+// absolute path the failure was about, composed by the caller for this function
+// alone: internal/media takes a root and a relative name and never handles one,
+// and the fs.ErrNotExist branch below is the only place that has to go back to
+// the mount and ask.
 //
 // The whole policy is here rather than spread through the probe loop, because
 // what separates these cases is not obvious from any one of them and getting one
@@ -102,13 +105,27 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		// be able to watch is the safer to be wrong about.
 		return keepFile, ReasonProbeOutputTooLarge
 
+	case errors.Is(err, media.ErrNotRegularFile):
+		// What the walk classified as a file has since become a symbolic link, a
+		// named pipe, a device node or a directory. The share is writable by the
+		// household, so this is an ordinary thing to find rather than
+		// necessarily an attack; internal/media refuses it on the descriptor it
+		// opened rather than on the name, so nothing outside the root was read
+		// to reach here. Kept rather than dropped, on the same rule as an
+		// unreadable file: a substitution says nothing about the title that was
+		// there this morning.
+		return keepFile, ReasonNotRegularFile
+
 	case errors.Is(err, fs.ErrNotExist):
 		// ENOENT is not only what a deleted file reports. An ffprobe binary
-		// removed or replaced mid-scan surfaces the same way through exec, and
-		// so does a mount collapsing under the walk, since ENOTDIR maps here
-		// too — and this is the one disposition that deletes a row without
-		// reporting anything, so getting it wrong would silently empty a root.
-		// Confirm the file itself is gone before believing it.
+		// removed or replaced mid-scan surfaces the same way through exec, and so
+		// does a library root that has gone from under the walk — and this is the
+		// one disposition that deletes a row without reporting anything, so
+		// getting it wrong would silently empty a root. Confirm the file itself is
+		// gone before believing it.
+		//
+		// Every deleted file now arrives here, where the lstat this pass used to
+		// run before each probe would once have caught it first.
 		if _, statErr := os.Lstat(path); statErr == nil {
 			return abortRoot, ""
 		}
@@ -156,6 +173,12 @@ type probeResult struct {
 // file's, in which case the caller abandons the root without removing anything.
 // A file that individually failed comes back as a probeResult saying so.
 //
+// A target is taken as the walk left it and is not re-examined before it is
+// handed over, so a file deleted or substituted since then is discovered by its
+// probe failing. That is the only place the distinction can be drawn honestly:
+// internal/media rules on the descriptor it opened, where anything decided here
+// would be a statement about a name that was true the moment before.
+//
 // The probes run concurrently and every database write happens afterwards on the
 // caller's goroutine. The index has a single writer connection, so concurrent
 // upserts would only queue behind each other; serialising them keeps the
@@ -196,28 +219,13 @@ func (s *Scanner) probeAll(ctx context.Context, root string, targets []walkedFil
 			defer wg.Done()
 			defer func() { <-slots }()
 
-			path := filepath.Join(root, filepath.FromSlash(target.relPath))
-
-			// Re-checked here rather than trusted from the walk. The walk
-			// classified this entry minutes ago on a share anyone can write to,
-			// and internal/media re-opens by path — so between the two, a file
-			// can become a symbolic link pointing outside the root, whose
-			// contents would then be indexed under an in-root path. An lstat
-			// immediately before the probe does not close the window, but it
-			// narrows it from the length of a scan to the length of one open.
-			if info, statErr := os.Lstat(path); statErr != nil || !info.Mode().IsRegular() {
-				mu.Lock()
-				defer mu.Unlock()
-
-				if statErr != nil && errors.Is(statErr, fs.ErrNotExist) {
-					results[target.relPath] = probeResult{}
-					return
-				}
-				results[target.relPath] = probeResult{present: true, reason: ReasonNotRegularFile}
-				return
-			}
-
-			info, err := s.prober.Probe(probeCtx, path)
+			// The walk's classification is not trusted, and it is not
+			// re-checked here either. internal/media opens the file beneath the
+			// root itself, decides on the descriptor it got rather than on the
+			// name, and cannot be made to wait on a named pipe — so the check
+			// lives in the one place that also does the open, instead of being
+			// asserted twice and closed nowhere.
+			info, err := s.prober.Probe(probeCtx, root, target.relPath)
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -226,6 +234,10 @@ func (s *Scanner) probeAll(ctx context.Context, root string, targets []walkedFil
 				results[target.relPath] = probeResult{info: info, indexed: true, present: true}
 				return
 			}
+
+			// Composed only here: classifyProbeFailure is the one consumer of an
+			// absolute path, and only on its fs.ErrNotExist branch.
+			path := filepath.Join(root, filepath.FromSlash(target.relPath))
 
 			disposition, reason := classifyProbeFailure(err, path)
 			switch disposition {

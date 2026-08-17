@@ -51,10 +51,18 @@
 // exists, is readable, and is empty. A full scan is how an operator says a root
 // really was emptied.
 //
-// A file is re-examined immediately before it is probed, rather than trusted
-// from the walk. The share is writable by the household and a scan takes
-// minutes; between the two, a file can become a symbolic link to something
-// outside the root, which would then be indexed under an in-root path.
+// What the walk classified is never trusted by the time the file is probed. The
+// share is writable by the household and a scan takes minutes; between the two, a
+// file can become a symbolic link to something outside the root, whose contents
+// would then be indexed under an in-root path, or a named pipe, whose open would
+// never return.
+//
+// The re-check lives where the open lives rather than here. internal/media opens
+// the file beneath its library root, refuses anything that is not a regular file
+// on the descriptor it got, and cannot be made to wait on a pipe — so a name that
+// became a link out of the root is not read, and a name that became a pipe does
+// not take a probe slot with it. Checking here as well would assert the same
+// policy in two places and close it in neither.
 //
 // # Change detection is size and modification time
 //

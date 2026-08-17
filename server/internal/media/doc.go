@@ -34,6 +34,11 @@
 // contract describes as holding mp4 or m4v should not be able to hold whatever
 // followed the last dot.
 //
+// It is taken from the relative path the caller supplied — the name the index
+// holds — and never from anything the filesystem resolved on the way to the
+// bytes. So a file swapped for a link to something else still reports the
+// container of the name it is indexed under, rather than of whatever was read.
+//
 // format.tags.major_brand would let a QuickTime file hiding behind an .mp4 name
 // be spotted. It is deliberately not consulted: such a file, if it holds H.264
 // and AAC, plays in Safari exactly like any other, so acting on the brand would
@@ -71,6 +76,38 @@
 // the 409 that getStreamUrl returns, which makes them API text: they live
 // together in verdict.go, they name only identifiers out of ffprobe's own
 // tables, and they never contain a filename.
+//
+// # Opening a file
+//
+// Probe is given a library root and a relative path rather than one absolute
+// path, because it opens the file beneath that root with os.Root instead of
+// composing a path and checking it afterwards. The mount is writable by anyone
+// on the share, and a check validates the path this process composed while the
+// kernel resolves the one on disk — every component of which could have become a
+// symbolic link since the scanner's walk classified it. os.Root refuses an escape
+// at each component as it resolves, which is a guarantee a check cannot
+// reconstruct. internal/streaming opens the same files the same way, for the same
+// reasons, on the read side.
+//
+// Three steps, doing three different jobs:
+//
+// The lstat states the policy. Only a regular file is probed, which refuses a
+// directory, a device node, a socket, a named pipe and a symbolic link as the
+// final component — including one pointing back inside the root, which os.Root
+// would otherwise follow, since it refuses only an escape. What the walk saw was
+// a regular file, so anything else standing in its place is a substitution.
+//
+// The open bounds the call. It carries O_NONBLOCK, because open(2) on a named
+// pipe waits for a writer and no context cancels a syscall stuck in the kernel:
+// with two probe slots, two substituted pipes would take both for the life of the
+// process and every later scan would be refused as one already running. On a
+// regular file the flag does nothing to the reads that follow.
+//
+// The fstat decides. The lstat above is advisory by construction — the entry can
+// change between the two — so what the verdict is actually taken on is the
+// descriptor, not the name. That is what closes the window rather than narrowing
+// it: whatever was substituted in between, what gets probed is a regular file
+// inside the root, or the probe fails with ErrNotRegularFile.
 //
 // # Errors
 //
@@ -117,9 +154,26 @@
 // Three limits are known and accepted. A file rotated by a display matrix
 // reports its coded orientation, because nothing here reads the matrix. A read
 // against a wedged SMB mount can block past any deadline — the timeout bounds
-// ffprobe, but no context cancels a syscall stuck in the kernel. And the handle
-// the box walk reads is opened before ffprobe runs, while ffprobe re-opens by
-// path, so a file replaced mid-probe could have its layout and its codecs
-// described from two different inodes; on a read-only mount that is close to
-// theoretical.
+// ffprobe, and O_NONBLOCK bounds the open, but no context cancels a syscall
+// already stuck in the kernel.
+//
+// And ffprobe re-opens by path. This package opens the file beneath its library
+// root and decides on the descriptor it got, then hands ffprobe the same path as
+// an argument — but the child resolves that path itself, following a symbolic
+// link at every component, with none of the root scoping applied here. A
+// substitution winning the window between this package's fstat and the child's
+// open therefore has ffprobe describe a different inode, possibly one outside the
+// root, and its codecs, duration, frame size and bitrate would be recorded
+// against a file that is still in the library. What cannot be affected is the
+// size, the box layout behind Faststart and the container name: those come from
+// the verified descriptor and from the stored name. Closing the rest means
+// handing the descriptor to the child as /dev/fd/N, which changes the argv this
+// package documents and needs proving against the ffmpeg build the add-on ships;
+// issue #95 is where that goes.
+//
+// One reporting gap goes with it. ErrNotRegularFile covers the final path
+// component; an intermediate directory that has become a link out of the root
+// fails further down, in a way the scanner cannot currently tell from an
+// unreadable file, so the household is told the wrong one of two true things.
+// Issue #96 is where that is settled.
 package media
