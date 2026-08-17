@@ -12,6 +12,14 @@
 // let a title be deleted and re-created without taking its progress row with it,
 // and why this package can be as willing to delete as it is.
 //
+// What survives that is the row, not the link to it. An identifier is minted
+// rather than derived from a path, so a title only keeps its own across a rescan
+// because the media_file row it hangs off was looked up by (library, relative
+// path) and found. Delete that row and the progress recorded against the title
+// outlives a title that no later scan will recreate. Every removal this package
+// makes is therefore a removal it has to be sure of, which is what the empty-root
+// refusal below is for.
+//
 // # One scan at a time, in the background
 //
 // Start admits a scan, launches it and returns. A second Start while one is
@@ -48,8 +56,13 @@
 // A root that walks cleanly but finds nothing where the index holds files is
 // refused for the same reason and is the likelier shape of it here: a Home
 // Assistant network-storage mount that has not come back is a directory that
-// exists, is readable, and is empty. A full scan is how an operator says a root
-// really was emptied.
+// exists, is readable, and is empty.
+//
+// AllowEmptyRoot on the request is how an operator says a root really was
+// emptied, and it names the roots it applies to. It is separate from a full scan
+// because a full scan is expensive and repeatable while this is neither: it
+// deletes every row under the root, takes every title with it, and strands the
+// viewing history that pointed at them.
 //
 // What the walk classified is never trusted by the time the file is probed. The
 // share is writable by the household and a scan takes minutes; between the two, a

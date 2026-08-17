@@ -57,8 +57,10 @@
 package scanner_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -69,6 +71,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -104,10 +107,85 @@ const scanDeadline = 60 * time.Second
 // otherwise needs a named variable per field.
 func ptr[T any](v T) *T { return &v }
 
-// discardLogger is a logger that records nothing. New requires one, and no
-// scenario here is about what it says.
+// discardLogger is a logger that records nothing. New requires one, and most
+// scenarios here are not about what it says.
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// logRecorder collects what a Scanner wrote, for the one thing a scan does that
+// leaves no other trace: the warning it logs before it empties a root.
+//
+// The run writes from its own goroutine while the scenario reads back from the
+// test's, so the writer has to be safe for concurrent use: slog serialises its
+// own handler but is only as safe as the writer underneath it. The lock is not
+// belt and braces either, since the default suite cannot catch its absence —
+// the Makefile forces CGO_ENABLED=0 and the race detector needs cgo, so an
+// unguarded buffer here would corrupt quietly rather than fail.
+type logRecorder struct {
+	// mu guards buf.
+	mu sync.Mutex
+	// buf holds every record written so far, one JSON document per line.
+	buf bytes.Buffer
+}
+
+// Write appends p under the lock.
+func (r *logRecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.buf.Write(p)
+}
+
+// logRecord is one entry a recording Scanner wrote.
+//
+// It carries the line it was decoded from as well as the fields, because "the
+// record names no mount point" is a claim about the whole of it rather than
+// about any one attribute of it.
+type logRecord struct {
+	// Level is slog's own name for the severity.
+	Level string `json:"level"`
+	// Message is what the record says.
+	Message string `json:"msg"`
+	// Library is the configured root name the scanner attached to it, and is
+	// empty on a record that names no root.
+	Library string `json:"library"`
+	// Files is how many indexed rows the record said were about to go, and is
+	// zero on a record that counts none.
+	Files int `json:"files"`
+	// Raw is the line the fields above were decoded from.
+	Raw string `json:"-"`
+}
+
+// warnings returns every warning the Scanner has written so far, decoded and in
+// the order it wrote them.
+//
+// Only the warnings, because that is the level the one removal a later scan
+// cannot undo is announced at: a scenario asserting on it wants to know that it
+// was not logged as an ordinary progress line.
+func (r *logRecorder) warnings(t *testing.T) []logRecord {
+	t.Helper()
+
+	r.mu.Lock()
+	written := r.buf.String()
+	r.mu.Unlock()
+
+	var warnings []logRecord
+	for _, line := range strings.Split(written, "\n") {
+		if line == "" {
+			continue
+		}
+		var record logRecord
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decoding the log record %q: %v", line, err)
+		}
+		if record.Level != slog.LevelWarn.String() {
+			continue
+		}
+		record.Raw = line
+		warnings = append(warnings, record)
+	}
+	return warnings
 }
 
 // openIndex opens a migrated, empty index inside the test's own temporary
@@ -507,11 +585,37 @@ func newScanner(t *testing.T, db *storage.DB, fake *fakeFFprobe) *scanner.Scanne
 func scannerFor(t *testing.T, db *storage.DB, prober *media.Prober) *scanner.Scanner {
 	t.Helper()
 
+	return scannerWith(t, db, prober, discardLogger())
+}
+
+// recordingScanner builds a Scanner over an index and a fake ffprobe whose log
+// the scenario can read back, and shuts it down when the test ends.
+//
+// Every other constructor here discards the log, because what a scan did is
+// visible in the index. This one exists for the exception: the warning that
+// precedes the removal of a root that walked to nothing is written before the
+// rows go, and once they have gone nothing else records that they were ever
+// there.
+func recordingScanner(t *testing.T, db *storage.DB, fake *fakeFFprobe) (*scanner.Scanner, *logRecorder) {
+	t.Helper()
+
+	recorder := &logRecorder{}
+	logger := slog.New(slog.NewJSONHandler(recorder, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return scannerWith(t, db, fake.prober(t), logger), recorder
+}
+
+// scannerWith builds a Scanner over an index, a prober and a logger the
+// scenario chose, and shuts it down when the test ends. It is the one place
+// this package calls scanner.New from with a Scanner to hand back, so the
+// shutdown newScanner describes is registered for every scenario alike.
+func scannerWith(t *testing.T, db *storage.DB, prober *media.Prober, logger *slog.Logger) *scanner.Scanner {
+	t.Helper()
+
 	s, err := scanner.New(scanner.Options{
 		DB:         db,
 		Prober:     prober,
 		Extensions: indexedExtensions,
-		Logger:     discardLogger(),
+		Logger:     logger,
 	})
 	if err != nil {
 		t.Fatalf("scanner.New() = %v, want a Scanner", err)

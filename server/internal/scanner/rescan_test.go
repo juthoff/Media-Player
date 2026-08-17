@@ -45,11 +45,20 @@
 //  9. a series is stamped as changed when it gains or loses an episode —
 //     checks: Series.UpdatedAt after an addition, after a removal, and after a
 //     rescan that changed nothing
-//  10. a root that walks to nothing is refused rather than emptied — checks:
-//     Status.State and Status.Error, that every media_file, movie and
-//     unmatched_file row survives, Counts.FilesRemoved, that a second root in
-//     the same run is still reconciled, and that a full scan is what lets the
-//     removal through
+//  10. a root that walks to nothing is refused rather than emptied, and only
+//     allowEmptyRoot lets it through — checks: Status.State and Status.Error,
+//     that every media_file, movie and unmatched_file row survives both an
+//     incremental and a full rescan, Counts.FilesRemoved for each, that a
+//     second root in the same run is still reconciled, that a request carrying
+//     allowEmptyRoot completes the removal for the root it names and leaves the
+//     root it does not alone, and the warning that removal writes — its level,
+//     its library, its count of doomed rows, and that it names no mount point
+//  11. allowEmptyRoot changes nothing about a root that still has its files —
+//     checks: the five counters, the paths ffprobe was asked about after the
+//     first run, and every MediaFile.ID and Movie.ID
+//  12. allowEmptyRoot naming no library is refused by the scanner itself —
+//     checks: the error Start returns, Status.State afterwards, and that the
+//     movie rows of a root that walked to nothing survive it
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -678,17 +687,20 @@ func TestRescan(t *testing.T) {
 	})
 }
 
-// TestEmptiedRoot covers scenario 10 in the file header: a root the walk finds
-// nothing in, which on this deployment is far likelier to be a mount that has
-// not come back than a library somebody emptied.
+// TestEmptiedRoot covers scenarios 10 to 12 in the file header: a root the walk
+// finds nothing in, which on this deployment is far likelier to be a mount that
+// has not come back than a library somebody emptied, and the flag that says
+// otherwise — what it takes to arm, what it does not reach, and what it costs.
 func TestEmptiedRoot(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a root that walks to nothing is refused rather than emptied", func(t *testing.T) {
+	t.Run("a root that walks to nothing is refused rather than emptied, and only allowEmptyRoot lets it through", func(t *testing.T) {
 		// Attributes checked: Status.State, Status.Error, Counts.FilesRemoved,
 		// the surviving media_file and movie rows, the surviving report entries,
-		// that a second root in the same run is still reconciled, and that a
-		// full scan lets the removal through.
+		// that a second root in the same run is still reconciled, that a full
+		// scan is refused just as an incremental one is, that allowEmptyRoot
+		// lets the removal through for the root it names only, and the level,
+		// message, library, file count and mount point of the warning it logs.
 		t.Parallel()
 
 		movies := writeTree(t, "Kalt ist der Abendhauch (2019).mp4", "Nachtblende.mp4")
@@ -701,7 +713,10 @@ func TestEmptiedRoot(t *testing.T) {
 			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series},
 		)
 		fake := newFFprobe(t)
-		s := newScanner(t, db, fake)
+		// The log is read back here rather than discarded: the warning below is
+		// written just before the rows go, and once they have gone it is the
+		// only record that they were ever there.
+		s, recorder := recordingScanner(t, db, fake)
 
 		runScan(t, s, scanner.Request{})
 		indexed := mediaFileAt(t, db, roots[0].ID, "Kalt ist der Abendhauch (2019).mp4")
@@ -755,21 +770,198 @@ func TestEmptiedRoot(t *testing.T) {
 				"that failed must not stop the roots after it", len(episodes))
 		}
 
-		// A full scan is how an operator says the root really was emptied.
-		emptied := runScan(t, s, scanner.Request{Full: true})
+		// A full scan is not the escape hatch, and this is the whole of #65: full
+		// means "re-probe the files that look unchanged", which is expensive,
+		// safe and repeatable, and an operator asking for it after a parser
+		// change was getting the irreversible removal below thrown in.
+		full := runScan(t, s, scanner.Request{Full: true})
+
+		if full.State != scanner.StateFailed {
+			t.Errorf("Status.State = %q for a full scan of the emptied root, want %q — a "+
+				"household that asks for a thorough scan while the NAS is down is asking to "+
+				"re-read its files, not to lose them", full.State, scanner.StateFailed)
+		}
+		if survived := mediaFileAt(t, db, roots[0].ID, "Kalt ist der Abendhauch (2019).mp4"); survived.ID != indexed.ID {
+			t.Errorf("MediaFile.ID = %q after the full scan, want %q — the row has to be the one "+
+				"the first scan wrote, untouched", survived.ID, indexed.ID)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
+			t.Errorf("Movies().List returned %d films after the full scan, want 2 — the two "+
+				"meanings full used to carry are split precisely so that neither of them is "+
+				"deleted by a request that only asked to re-probe", len(films))
+		}
+		if full.Counts != nil && full.Counts.FilesRemoved != 0 {
+			t.Errorf("Counts.FilesRemoved = %d for the full scan, want 0 — nothing may be removed "+
+				"for a root the scan refused to reconcile", full.Counts.FilesRemoved)
+		}
+		if warnings := recorder.warnings(t); len(warnings) != 0 {
+			t.Errorf("the two refused scans logged %+v, want no warning — a warning about rows "+
+				"being deleted, on a run that deleted none, is the line an operator reading a "+
+				"log after an outage would act on", warnings)
+		}
+
+		// allowEmptyRoot, naming the root it applies to, is how an operator who
+		// has stood in front of the mount says it really is empty. It names the
+		// root because the handler refuses the unscoped form: during the outage
+		// this guard exists for, every root walks to nothing at once.
+		emptied := runScan(t, s, scanner.Request{
+			AllowEmptyRoot: true,
+			LibraryIDs:     []string{roots[0].ID},
+		})
 
 		if emptied.State != scanner.StateCompleted {
-			t.Errorf("Status.State = %q for a full scan of the emptied root, want %q — a full "+
-				"scan is the escape hatch, so it has to actually let the removal through",
-				emptied.State, scanner.StateCompleted)
+			t.Errorf("Status.State = %q for an allowEmptyRoot scan of the emptied root, want %q "+
+				"— allowEmptyRoot is the escape hatch, so it has to actually let the removal "+
+				"through", emptied.State, scanner.StateCompleted)
 		}
 		if films := moviesUnder(t, db, roots[0].ID); len(films) != 0 {
-			t.Errorf("Movies().List returned %d films after the full scan, want 0 — a root the "+
-				"operator confirmed is empty has to end up empty", len(films))
+			t.Errorf("Movies().List returned %d films after the allowEmptyRoot scan, want 0 — a "+
+				"root the operator confirmed is empty has to end up empty", len(films))
 		}
 		if entries := unmatchedFor(t, db, roots[0].ID); len(entries) != 0 {
-			t.Errorf("the Filme root has %d report entries after the full scan, want 0 — the "+
-				"previous scan's report describes files that are no longer there", len(entries))
+			t.Errorf("the Filme root has %d report entries after the allowEmptyRoot scan, want 0 "+
+				"— the previous scan's report describes files that are no longer there", len(entries))
+		}
+		// The flag is a permission for the root that walked to nothing, not an
+		// instruction to empty roots that did not. This one was not even named
+		// by the request, and its files are all still on disk.
+		if episodes := episodesOf(t, db, seriesUnder(t, db, roots[1].ID)[0].ID); len(episodes) != 1 {
+			t.Errorf("the Serien root has %d episodes after the allowEmptyRoot scan, want 1 — the "+
+				"flag confirms the root the request named is empty and says nothing about any "+
+				"other", len(episodes))
+		}
+
+		warnings := recorder.warnings(t)
+		if len(warnings) != 1 {
+			t.Fatalf("the allowEmptyRoot scan logged the warnings %+v, want exactly one — this is "+
+				"the only record that the household's films were ever indexed, and it is "+
+				"written at warning level because no later scan can put them back", warnings)
+		}
+		warning := warnings[0]
+		if !strings.Contains(warning.Message, "emptying") {
+			t.Errorf("the warning says %q, want it to say that a root is being emptied — an "+
+				"operator searching a log after a library vanished has only the message to "+
+				"search on", warning.Message)
+		}
+		if warning.Library != "Filme" {
+			t.Errorf("the warning names the library %q, want %q — an operator has to know which "+
+				"of the configured roots was emptied", warning.Library, "Filme")
+		}
+		if warning.Files != 2 {
+			t.Errorf("the warning counts %d files, want the 2 indexed rows it was about to "+
+				"delete — the count is what tells an operator whether a mount came back "+
+				"half-populated", warning.Files)
+		}
+		if strings.Contains(warning.Raw, movies) {
+			t.Errorf("the warning is %s, want it to disclose no mount point: no message this "+
+				"package produces carries an absolute filesystem path", warning.Raw)
+		}
+	})
+
+	t.Run("allowEmptyRoot changes nothing about a root that still has its files", func(t *testing.T) {
+		// Attributes checked: the five counters, the paths the fake ffprobe was
+		// asked about after the first scan, and every MediaFile.ID and Movie.ID.
+		t.Parallel()
+
+		// The other half of the split: allowEmptyRoot is a permission to delete
+		// rows for a root that walked to nothing, and nothing else. In
+		// particular it is not the thorough scan — that is Full — so a root the
+		// walk found its files under is reconciled exactly as an ordinary
+		// request would reconcile it, down to not forking ffprobe once.
+		names := []string{
+			"Kalt ist der Abendhauch (2019).mp4",
+			"Nachtblende.mp4",
+			"Wer früher stirbt ist länger tot (2006).mp4",
+		}
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		movies := writeTree(t, names...)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: movies})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		firstProbes := fake.probes(t)
+		if len(firstProbes) != len(names) {
+			t.Fatalf("the first scan probed %d files, want the %d it indexed",
+				len(firstProbes), len(names))
+		}
+
+		indexed := make(map[string]library.MediaFile, len(names))
+		for _, name := range names {
+			indexed[name] = mediaFileAt(t, db, roots[0].ID, name)
+		}
+		filmsBefore := moviesUnder(t, db, roots[0].ID)
+
+		// The tree is untouched between the two runs, which is what makes every
+		// assertion below one about the flag rather than about the library.
+		status := runScan(t, s, scanner.Request{
+			AllowEmptyRoot: true,
+			LibraryIDs:     []string{roots[0].ID},
+		})
+		checkCounts(t, status.Counts, counts{seen: len(names)})
+
+		if reprobed := probesAfter(t, fake, firstProbes); len(reprobed) != 0 {
+			t.Errorf("allowEmptyRoot re-probed %v, want nothing — a household that confirms one "+
+				"empty mount must not pay for a full re-read of every other file it owns, "+
+				"over the network", reprobed)
+		}
+		for _, name := range names {
+			if after := mediaFileAt(t, db, roots[0].ID, name); after.ID != indexed[name].ID {
+				t.Errorf("MediaFile{%s}.ID = %q, was %q — a re-minted identifier strands the "+
+					"progress rows that pointed at the old one", name, after.ID, indexed[name].ID)
+			}
+		}
+		filmsAfter := moviesUnder(t, db, roots[0].ID)
+		if len(filmsAfter) != len(filmsBefore) {
+			t.Fatalf("the root holds %d films after the allowEmptyRoot scan, want the %d it "+
+				"already had", len(filmsAfter), len(filmsBefore))
+		}
+		for i, film := range filmsAfter {
+			if film.ID != filmsBefore[i].ID {
+				t.Errorf("the film %q is now %q, was %q — the tile the household opens has to be "+
+					"the same one it was before the scan", film.Title, film.ID, filmsBefore[i].ID)
+			}
+		}
+	})
+
+	t.Run("allowEmptyRoot naming no library is refused before anything is walked", func(t *testing.T) {
+		// Attributes checked: the error Start returns, Status.State afterwards,
+		// and that every movie row of an emptied root survives.
+		t.Parallel()
+
+		// Empty LibraryIDs means every configured root, and the outage this
+		// guard exists for is the one where every root walks to nothing at once
+		// — so the unscoped form is the single request that can empty the whole
+		// index. internal/api refuses it too, and this asserts the package that
+		// does the deleting does not lean on that: a second caller of Start must
+		// not be able to lose the rule by not knowing it is there.
+		movies := writeTree(t, "Kalt ist der Abendhauch (2019).mp4", "Nachtblende.mp4")
+
+		db := openIndex(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: movies})
+		s := newScanner(t, db, newFFprobe(t))
+
+		runScan(t, s, scanner.Request{})
+		removeUnder(t, movies, "Kalt ist der Abendhauch (2019).mp4")
+		removeUnder(t, movies, "Nachtblende.mp4")
+
+		_, err := s.Start(t.Context(), scanner.Request{AllowEmptyRoot: true})
+		if !errors.Is(err, scanner.ErrUnscopedEmptyRoot) {
+			t.Fatalf("Start() = %v, want ErrUnscopedEmptyRoot — the one request that can empty "+
+				"every root at once has to be refused by the package that empties them, not "+
+				"only by the handler in front of it", err)
+		}
+		if state := s.Status().State; state == scanner.StateRunning {
+			t.Errorf("Status.State = %q after the refusal, want no run at all — a request "+
+				"refused on its own terms must not have started one", state)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
+			t.Errorf("Movies().List returned %d films after the refusal, want 2 — the root "+
+				"walked to nothing, so a request that got past this guard would have deleted "+
+				"both", len(films))
 		}
 	})
 }
