@@ -250,10 +250,15 @@ func (f streamFixture) issuedURL(t *testing.T) string {
 }
 
 // play sends a stream request, optionally carrying headers.
+//
+// It goes through newRequest, so it carries whatever credential its target
+// needs: none for /stream/, which authenticates itself with the signature in its
+// path, and a device token for the one scenario that aims a stream-shaped
+// escaped path at a metadata route.
 func (f streamFixture) play(t *testing.T, target string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req := newRequest(f.handler, http.MethodGet, target, nil)
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
@@ -323,10 +328,14 @@ func TestStreamUrl(t *testing.T) {
 			t.Errorf("the token names %s/%s, want the title that was asked for",
 				claims.ItemType, claims.ItemID)
 		}
-		// Populated rather than empty, so device pairing fills in a value rather
-		// than changing the payload's shape.
-		if claims.Device != streaming.UnpairedDevice {
-			t.Errorf("Claims.Device = %q, want %q", claims.Device, streaming.UnpairedDevice)
+		// The device that asked, not a placeholder. It is attribution rather than
+		// authorisation — the stream endpoint carries no device credential to
+		// check a signature against, so nothing downstream branches on it — but a
+		// token that named nobody would make a log line about playback say nothing
+		// about who was playing.
+		if want := harness(t, fixture.handler).device.ID; claims.Device != want {
+			t.Errorf("Claims.Device = %q, want %q — the device the request authenticated as",
+				claims.Device, want)
 		}
 
 		// The assertion the whole issue turns on: the signature this operation

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/auth"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
@@ -32,9 +33,10 @@ type Scanner interface {
 // It is safe for concurrent use. Every field is set once by New and never
 // written again, which is what lets net/http run its handlers on a goroutine
 // per request without any locking here; a mutable field added later would
-// break that silently. The two dependencies below are themselves safe for
-// concurrent use: storage.DB is a pair of pools, and the scanner guards its run
-// state with a mutex, as does the streamer by holding nothing mutable at all.
+// break that silently. The dependencies below are themselves safe for
+// concurrent use: storage.DB is a pair of pools, the scanner guards its run
+// state with a mutex, the streamer holds nothing mutable at all, and the
+// authenticator and the rate limiter each guard the one map they keep.
 type Server struct {
 	// logger records requests and panics.
 	logger *slog.Logger
@@ -57,6 +59,12 @@ type Server struct {
 	// otherwise exist for, the clock and the URL lifetime, are options on the
 	// real thing.
 	stream *streaming.Streamer
+	// auth checks the credential on every request and runs the pairing flow that
+	// issues one. The concrete type for the same reason as stream.
+	auth *auth.Service
+	// pairingLimit bounds how often one address may open, claim or approve a
+	// pairing. It is the one field here that is mutable, and it guards itself.
+	pairingLimit *limiter
 	// version is the build's version string, empty for a build made outside a
 	// release pipeline.
 	version string
@@ -75,6 +83,12 @@ type Options struct {
 	Scanner Scanner
 	// Streamer issues signed URLs and serves media bytes. Required.
 	Streamer *streaming.Streamer
+	// Auth checks credentials and runs the pairing flow. Required.
+	Auth *auth.Service
+	// Now is the clock the pairing rate limit measures its window against. Nil
+	// means time.Now, and a test supplies its own so that asserting a limit does
+	// not mean sleeping through one.
+	Now func() time.Time
 	// Version is reported by the health endpoint. An empty value is omitted
 	// from the response, which is what the contract specifies for a build with
 	// no version to report.
@@ -111,17 +125,26 @@ func New(opts Options) (*Server, error) {
 	if opts.Streamer == nil {
 		return nil, errors.New("api: a streamer is required")
 	}
+	if opts.Auth == nil {
+		return nil, errors.New("api: an authenticator is required")
+	}
 	startedAt := opts.StartedAt
 	if startedAt.IsZero() {
 		startedAt = time.Now()
 	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Server{
-		logger:    opts.Logger,
-		db:        opts.DB,
-		scan:      opts.Scanner,
-		stream:    opts.Streamer,
-		version:   opts.Version,
-		startedAt: startedAt,
+		logger:       opts.Logger,
+		db:           opts.DB,
+		scan:         opts.Scanner,
+		stream:       opts.Streamer,
+		auth:         opts.Auth,
+		pairingLimit: newLimiter(now),
+		version:      opts.Version,
+		startedAt:    startedAt,
 	}, nil
 }
 
@@ -131,8 +154,13 @@ func New(opts Options) (*Server, error) {
 // The chain is ordered outermost first. Request logging is outermost so that
 // its deferred record covers a panicking request too; panic recovery is next,
 // where the writer it sees is the recorder and it can tell whether a response
-// has already begun; the write deadline is innermost because it only concerns
-// handlers that write.
+// has already begun; the write deadline follows because it only concerns
+// handlers that write; and authentication is innermost, so that a refusal is
+// still logged, still recovered and still bounded like every other response.
+//
+// Authentication takes the mux rather than a plain http.Handler, because what a
+// request needs is a property of the route it will reach and only the mux knows
+// which that is. See authenticate.
 //
 // A path matching no route is answered by the fallback below rather than by
 // net/http, so a 404 still goes through the whole chain and still carries the
@@ -155,5 +183,5 @@ func (s *Server) Handler() http.Handler {
 	// written to parse.
 	mux.HandleFunc("/", s.notFound)
 
-	return s.logRequest(s.recoverPanic(s.writeDeadline(mux)))
+	return s.logRequest(s.recoverPanic(s.writeDeadline(s.authenticate(mux))))
 }

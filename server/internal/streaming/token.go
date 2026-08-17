@@ -47,14 +47,20 @@ const (
 	// in which a URL observed on the wire still works.
 	DefaultLifetime = 5 * time.Minute
 
-	// UnpairedDevice fills the token's device slot until device pairing exists.
+	// UnpairedDevice is what the device slot carries when a token is minted for
+	// no identified device.
 	//
 	// The contract requires the payload to name a device, and states plainly
 	// that this is attribution rather than authorisation: the stream endpoint
 	// carries no device credential to check a token against, so Verify returns
-	// the device and Serve never branches on it. Keeping the field populated now
-	// means pairing fills in an argument later instead of changing the wire
-	// format, which would be a v1-to-v2 migration for no reason.
+	// the device and Serve never branches on it.
+	//
+	// createStreamUrl names the device that authenticated the request, because
+	// that route requires a device token. This is the value left for a caller
+	// with no device to name — a route moved out from behind that requirement,
+	// or a test — and it exists so that such a token is attributed to nobody
+	// rather than to an empty slot or to an identifier that would look real in a
+	// log.
 	UnpairedDevice = "unpaired"
 )
 

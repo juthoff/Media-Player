@@ -23,63 +23,24 @@ func (s *Server) notImplemented(w http.ResponseWriter, r *http.Request, operatio
 		"this operation is not available in this build", operation)
 }
 
-// Six operations the contract declares are not served by this build, in two
-// unrelated groups, and neither is work left undone here.
+// One operation the contract declares is not served by this build, and it is
+// not work left undone here.
 //
 // getImage needs thumbnails, which no scan generates yet, so image_id is null on
-// every row and there would be nothing to return.
+// every row and there would be nothing to return. Answering 501 is honest in a
+// way that a route quietly missing from the mux would not be: a client generated
+// from the contract finds the path, and is told plainly that this build does not
+// serve it.
 //
-// The five pairing operations are the device-token lifecycle. The contract
-// specifies them so that the endpoints reachable without a token were designed
-// under review rather than improvised against a deadline; implementing them
-// needs a token store, a hash at rest and rate limiting, which is issue #13.
-// Until it lands nothing authenticates, so these answering 501 is honest in a
-// way that a route quietly missing from the mux would not be: a
-// client generated from the contract finds the path, and is told plainly that
-// this build does not serve it.
+// It also has a question to settle before it has an answer to give. A bearer
+// header is not something an <img> tag can send, so the auth model the contract
+// puts on it is one no browser can satisfy; that is issue #26, and the handler
+// arrives with the decision rather than before it.
 //
-// What remains outstanding in either group is a single grep for notImplemented.
+// What remains outstanding is a single grep for notImplemented.
 
 // GetImage fetches a title's thumbnail. Not served by this build: it answers
 // 501 through notImplemented.
 func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId, params gen.GetImageParams) {
 	s.notImplemented(w, r, "getImage")
-}
-
-// StartPairing begins a pairing attempt for a device that has no token. The
-// contract leaves it unauthenticated, since a device with no token cannot
-// present one to ask for one. Not served by this build: it answers 501 through
-// notImplemented.
-func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
-	s.notImplemented(w, r, "startPairing")
-}
-
-// ClaimPairing collects the device token once a pairing attempt has been
-// approved. Polled by the device, so it answers 202 while the attempt is still
-// waiting and 200 exactly once when it is not; unauthenticated for the same
-// reason as StartPairing. Not served by this build: it answers 501 through
-// notImplemented.
-func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
-	s.notImplemented(w, r, "claimPairing")
-}
-
-// ApprovePairing approves a waiting pairing attempt by the code the device
-// displays. Behind adminAuth: it is what turns an unauthenticated request into
-// a device token. Not served by this build: it answers 501 through
-// notImplemented.
-func (s *Server) ApprovePairing(w http.ResponseWriter, r *http.Request) {
-	s.notImplemented(w, r, "approvePairing")
-}
-
-// ListDevices lists the devices holding a token. Behind adminAuth. Not served
-// by this build: it answers 501 through notImplemented.
-func (s *Server) ListDevices(w http.ResponseWriter, r *http.Request) {
-	s.notImplemented(w, r, "listDevices")
-}
-
-// RevokeDevice revokes one device's token. Behind adminAuth, since a device
-// able to reach it could lock the household out of its own player. Not served
-// by this build: it answers 501 through notImplemented.
-func (s *Server) RevokeDevice(w http.ResponseWriter, r *http.Request, id gen.DeviceId) {
-	s.notImplemented(w, r, "revokeDevice")
 }

@@ -1,6 +1,12 @@
 // Package library holds the vocabulary the rest of the server speaks: the
 // movies, series, seasons and episodes an index describes, the files they came
-// from, and the playback progress recorded against them.
+// from, the playback progress recorded against them, and the devices the
+// household has paired in order to watch any of it.
+//
+// It holds no credential. Device and PairingAttempt carry identifiers,
+// names and timestamps; the token hash a request is authenticated against and
+// the two code hashes a pairing is resolved by never leave internal/storage, so
+// nothing that renders one of these types can disclose one by accident.
 //
 // It performs no I/O. Nothing here opens a file, queries a database or touches
 // the network, and nothing here imports another package of this server. That is

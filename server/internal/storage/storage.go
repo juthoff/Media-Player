@@ -248,3 +248,9 @@ func (db *DB) Progress() *ProgressRepo { return &ProgressRepo{db: db} }
 
 // UnmatchedFiles returns the repository for files the scanner could not place.
 func (db *DB) UnmatchedFiles() *UnmatchedFileRepo { return &UnmatchedFileRepo{db: db} }
+
+// Devices returns the repository for the devices holding a token.
+func (db *DB) Devices() *DeviceRepo { return &DeviceRepo{db: db} }
+
+// PairingAttempts returns the repository for pairings in flight.
+func (db *DB) PairingAttempts() *PairingRepo { return &PairingRepo{db: db} }

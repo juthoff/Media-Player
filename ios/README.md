@@ -76,8 +76,9 @@ has exercised either yet.
 - **Authentication.** The contract specifies the pairing, issuance and revocation endpoints as of
   [#28](https://github.com/juthoff/Media-Player/issues/28), so a generated Swift client gets them for
   free and the device-authorisation shape suits a TV or a phone better than a password field would.
-  What is unresolved is where a native client *stores* the token it is issued — the Keychain, and on
-  which access class — and that no server implements the flow yet
-  ([#13](https://github.com/juthoff/Media-Player/issues/13)).
+  The server implements that flow as of [#13](https://github.com/juthoff/Media-Player/issues/13), so
+  what is unresolved is on this side: where a native client *stores* the token it is issued — the
+  Keychain, and on which access class — and what it does when a revocation turns every subsequent
+  request into a `401`.
 - **Playback.** `AVPlayer` sends its own range requests and expects a stable URL. Signed stream URLs
   expire, so the client needs a policy for renewing one mid-playback.

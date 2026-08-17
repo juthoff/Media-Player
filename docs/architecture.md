@@ -15,20 +15,21 @@ Some of these are still placeholders. The table describes what each path is
 *for*, not what it currently contains: the scaffold created the directories so
 that later milestones have somewhere to write. Real today are the build tooling,
 the contract, this documentation, and the whole metadata half of the server —
-`config/`, `library/`, `storage/`, the initial migration, `naming/`, `scanner/`
+`config/`, `library/`, `storage/`, both migrations, `naming/`, `scanner/`
 and `api/`, which now reads the index rather than only reporting health.
 `streaming/` is real too: it signs expiring URLs and range-serves the files
-behind them. `media/` carries its `ffprobe` half, but not its `ffmpeg` one. Six
-operations still answer `501`: `getImage`, which waits on thumbnails, and the
-five pairing operations, which wait on a token store. Nothing authenticates —
-the contract's two security schemes and its whole pairing lifecycle are
-specified and unenforced. `webui/` and all of `web/src/` are empty.
+behind them. So is `auth/`: it runs the pairing flow, keeps each device's token
+as a hash and checks the credential on every request that needs one, with the
+admin token kept separate from a device's. `media/` carries its `ffprobe` half,
+but not its `ffmpeg` one. One operation still answers `501`: `getImage`, which
+waits on thumbnails. `webui/` and all of `web/src/` are empty.
 
 | Path | Responsibility |
 |---|---|
 | `contracts/openapi.yaml` | The API, and the only place it is defined. Everything under "Generated code" below comes from this file. |
 | `server/cmd/mediaserver/` | Entrypoint. Wiring only: read config, open the index, start the HTTP server. |
 | `server/internal/api/` | HTTP handlers, implementing the interfaces generated from the contract. |
+| `server/internal/auth/` | Device tokens, the pairing flow that issues them, and the admin token. |
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
 | `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. |
@@ -82,7 +83,9 @@ What the contract itself is guarded by is `server/contract_test.go`, which
 `operationId`, that every operation, schema, property, response, parameter and
 header carries the prose [0007](decisions/0007-openapi-as-the-shared-contract.md)
 requires, that each list response resolves to a named component, and that the
-only unauthenticated operations are the two intended ones.
+only unauthenticated operations are the four intended ones — the health probe,
+the signed stream route, and the two pairing operations a device reaches before
+it has a token to send.
 
 Two rules follow from this. Both are conventions, not mechanisms — nothing
 prevents breaking either one:
@@ -157,6 +160,16 @@ signature with an expiry, because the LAN runs plain HTTP and a URL travelling
 over it is observable — see
 [0005](decisions/0005-direct-play-only.md) and
 [0006](decisions/0006-lan-only-plain-http.md).
+
+The split runs through authentication too, and for the same reason: what the
+client can carry. Metadata is fetched by code that will attach a header, so it
+takes a bearer token — a per-device one for the library, a separate configured
+one for `/api/v1/admin`, checked by `server/internal/auth/`. Media is fetched by
+a video element that will not, so the credential is the signature in the URL.
+Four operations need neither: the health probe the add-on supervisor uses, the
+stream route that carries its own, and the two pairing operations, which are the
+only route this API has from no credential to a credential and are rate-limited
+for exactly that reason.
 
 ## Data ownership
 

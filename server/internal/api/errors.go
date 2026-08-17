@@ -2,7 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 )
@@ -25,12 +28,28 @@ const (
 	// it is — an unsupported container or codec, or a file that has left the
 	// mount since the last scan. Named by the contract.
 	codeNotPlayable = "not_playable"
-	// codeForbidden is a stream token that does not verify or has expired.
+	// codeForbidden is a credential that will not do: a stream token that does
+	// not verify or has expired, or one that is valid and does not carry the
+	// rights the operation needs.
 	//
 	// Not codeNotFound, which would deny that the route exists, and not
 	// codeInvalidRequest, which would invite the caller to retry with a
-	// different request when the only useful answer is to fetch a fresh URL.
+	// different request when the only useful answer is to fetch a fresh URL or
+	// present a different credential.
 	codeForbidden = "forbidden"
+	// codeUnauthorized is a token that is missing, malformed, unknown or
+	// revoked. Named by the contract.
+	//
+	// One code for all four, matching the one answer internal/auth gives them:
+	// the caller's next step is the same either way, and telling them apart tells
+	// a forger whether the structure they guessed was right.
+	codeUnauthorized = "unauthorized"
+	// codeConflict is a request refused because of the state of what it names —
+	// a pairing attempt already approved or already claimed.
+	codeConflict = "conflict"
+	// codeRateLimited is a caller making attempts faster than the server will
+	// take them. It is answered with a Retry-After header.
+	codeRateLimited = "rate_limited"
 	// codeInternal is an unexpected failure. The detail stays in the log.
 	codeInternal = "internal_error"
 	// codeScanInProgress is a second scan asked for while one is running.
@@ -97,6 +116,47 @@ func (s *Server) invalid(w http.ResponseWriter, r *http.Request, message, detail
 	s.writeError(w, r, http.StatusBadRequest, codeInvalidRequest, message, detail)
 }
 
+// unauthorized answers a request whose credential was missing, malformed,
+// unknown or revoked.
+//
+// One sentence for all four, and no detail. Which of them it was is exactly
+// what a caller working through guesses would like to know, and it is never
+// information the honest client needs: a device that is refused re-pairs, and an
+// operator who is refused checks the token they configured.
+//
+// No WWW-Authenticate header. The contract describes none, and a browser that
+// saw one on a fetch from the PWA would put up its own credential dialog over an
+// application that has its own pairing screen.
+func (s *Server) unauthorized(w http.ResponseWriter, r *http.Request) {
+	s.writeError(w, r, http.StatusUnauthorized, codeUnauthorized,
+		"the request carried no usable credential", "")
+}
+
+// conflict answers a request refused because of the state of what it names,
+// rather than because of anything wrong with the request itself.
+func (s *Server) conflict(w http.ResponseWriter, r *http.Request, message string) {
+	s.writeError(w, r, http.StatusConflict, codeConflict, message, "")
+}
+
+// tooManyRequests answers a caller that is going faster than the server will
+// take, telling them how long to wait.
+//
+// The Retry-After header is set before the body, because writeError commits the
+// status and no header can follow it. The contract declares that header on every
+// 429 it describes, and a client that is told to back off without being told for
+// how long backs off by guessing.
+func (s *Server) tooManyRequests(w http.ResponseWriter, r *http.Request, retryAfter time.Duration, message string) {
+	// Rounded up, so a caller that waits exactly as long as it was told is past
+	// the window rather than landing on its last instant and being refused again.
+	seconds := int(math.Ceil(retryAfter.Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+
+	s.writeError(w, r, http.StatusTooManyRequests, codeRateLimited, message, "")
+}
+
 // internalError logs a failure and answers with a body that says nothing about
 // it.
 //
@@ -125,7 +185,7 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 // string, and a string cannot fail to parse. It is wired now rather than later
 // because the first typed parameter added to the contract would otherwise
 // silently inherit the generated default, and a plain-text body from one
-// endpoint among thirteen is not a difference anyone notices in review.
+// endpoint among all the others is not a difference anyone notices in review.
 //
 // A malformed percent-escape in a URL does not arrive here either — net/http
 // rejects it while parsing the request line, before any handler runs.

@@ -122,7 +122,7 @@ func operationIDs(t *testing.T) []string {
 	// A floor before the real assertions. Every scenario below iterates this
 	// list, so an empty one would take the whole file green while asserting
 	// nothing at all — which is exactly what a renamed `paths:` key would produce.
-	// The contract declares thirteen operations today.
+	// The contract declares eighteen operations today.
 	if len(ids) == 0 {
 		t.Fatal("the contract declares no operationIds, so the drift checks below would " +
 			"iterate an empty list and pass without looking at the generated trees")
@@ -148,8 +148,8 @@ func operationIDs(t *testing.T) []string {
 // would be this function rather than a regenerate. A `name-normalizer:` change
 // belongs back here.
 //
-// Derived rather than tabulated on purpose. A hand-written list of the thirteen
-// names that exist today could not fail for the case this file is here to catch:
+// Derived rather than tabulated on purpose. A hand-written list of the names
+// that exist today could not fail for the case this file is here to catch:
 // an operation added to the contract that no generator run has ever seen.
 func exportedName(id string) string {
 	first, size := utf8.DecodeRuneInString(id)

@@ -32,9 +32,18 @@ type scanRequest struct {
 // once it finishes: a scan of a household library takes minutes, and the
 // contract has getScanStatus for the rest.
 //
-// Nothing here authenticates. The contract declares adminAuth on this operation
-// and no middleware enforces it yet, which is issue #13 — the deployment is
-// LAN-only in the meantime.
+// Behind adminAuth, and a device token is deliberately not enough: a scan is the
+// most expensive thing this server can be asked to do, and its report discloses
+// the library's filesystem layout. The requirement comes off the route pattern in
+// authenticate rather than from anything stated here, so this handler runs only
+// once the admin token has been accepted.
+//
+// What the credential narrows and does not close is scanRequest.Full: it is
+// what lets the scanner reconcile a root that walked to nothing, and because
+// identifiers are minted rather than derived from a path, the delete-and-recreate
+// that follows orphans every progress row for good — the one thing in the index a
+// rescan cannot rebuild. Requiring the admin token bounds who can send that flag
+// and not what it means, which is issue #65.
 func (s *Server) StartScan(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.decodeScanRequest(w, r)
 	if !ok {
@@ -62,6 +71,11 @@ func (s *Server) StartScan(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetScanStatus reports the run in flight, or the most recent one.
+//
+// Behind adminAuth like StartScan, and for the second of that operation's two
+// reasons rather than the first: reading a status costs nothing, but the report
+// it carries lists unmatched files by path, which is the library's filesystem
+// layout the contract keeps out of every other response.
 //
 // Scan state is held in the scanner rather than in the index, so a restart
 // answers idle — which is what the contract defines idle to mean.

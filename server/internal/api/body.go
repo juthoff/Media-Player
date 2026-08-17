@@ -12,12 +12,14 @@ import (
 // The bodies this API takes are a playback position, a list of at most
 // sixty-four identifiers, a device name and two pairing codes, so 64 KiB is
 // orders of magnitude more than any of them needs and small enough that
-// refusing costs nothing. Two of those bodies arrive on unauthenticated routes,
-// which is what makes the limit load-bearing rather than tidy there: nothing
-// upstream has vouched for the caller. A limit is necessary
-// rather than tidy: json.Decoder reads a complete value into a growing buffer
-// before any field is examined, so DisallowUnknownFields cannot refuse a single
-// enormous string, and the server runs on a Pi with a gigabyte of memory.
+// refusing costs nothing.
+//
+// A limit is necessary rather than tidy: json.Decoder reads a complete value
+// into a growing buffer before any field is examined, so DisallowUnknownFields
+// cannot refuse a single enormous string, and the server runs on a Pi with a
+// gigabyte of memory. Two of those bodies arrive on the pairing routes, which
+// take no credential at all — nothing upstream has vouched for the caller, so
+// there this cap is the only thing between an anonymous request and that buffer.
 const maxRequestBody = 64 << 10
 
 // errTrailingContent reports a body carrying something after its JSON value.

@@ -98,8 +98,11 @@ Device tokens do not expire; `revokeDevice` is what ends one, and `listDevices` 
 device can be named in order to be revoked. Revocation does not reach a stream URL already signed —
 see `StreamToken` — which is why that lifetime is capped at an hour.
 
-None of this is enforced yet. The five operations answer `501`; the implementation is
-[#13](https://github.com/juthoff/Media-Player/issues/13).
+All of this is enforced as of [#13](https://github.com/juthoff/Media-Player/issues/13).
+`server/internal/auth` runs the flow and keeps a hash of every code and every token; `server/internal/api`
+decides which credential a route needs by asking its own router which route a request will reach, so
+the four unauthenticated operations above are the four it exempts and everything else is refused by
+default.
 
 **`streamMedia` is unauthenticated by design.** `<video>` and `AVPlayer` want a plain URL they can
 issue their own range requests against, and neither will attach a bearer header. The stream token

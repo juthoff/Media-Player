@@ -1,0 +1,280 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/library"
+)
+
+// bearerPrefix is how both of the contract's security schemes spell a
+// credential. They are indistinguishable on the wire — each is `type: http,
+// scheme: bearer` — which is precisely why the route has to decide which one a
+// request needs.
+const bearerPrefix = "Bearer "
+
+// adminPrefix is the path every administration route sits under. It is what the
+// contract's adminAuth scheme is scoped to: "Only the operations under
+// /api/v1/admin require it."
+const adminPrefix = "/api/v1/admin"
+
+// openPatterns are the routes reachable with no credential at all, spelled as
+// the mux registers them.
+//
+// It is a closed set of four, and each is here for a reason the contract
+// records. /healthz, so the add-on supervisor can probe a container without
+// being handed a credential to hold. /stream/{token}, because it authenticates
+// itself with an HMAC signature — a video element will not attach a header, so
+// the credential is in the URL and internal/streaming checks it. And the two
+// pairing routes, because a device with no token cannot present one to ask for
+// one; they are the only route this API has from no credential to a credential,
+// which is why they are also the only routes under a rate limit.
+//
+// A fifth entry appearing here is a change to what an unauthenticated caller can
+// reach. Two independent lists guard that: server/contract_test.go holds the
+// four operations the specification marks `security: []`, and auth_test.go holds
+// the four routes this server actually leaves open and drives each one. Neither
+// can see this map, which is the point — an edit here has to survive both.
+var openPatterns = map[string]bool{
+	"GET /healthz":               true,
+	"GET /stream/{token}":        true,
+	"POST /api/v1/pairing":       true,
+	"POST /api/v1/pairing/claim": true,
+}
+
+// limitedPatterns are the routes the pairing rate limit covers, spelled as the
+// mux registers them. They are exactly the three operations the contract
+// declares a 429 on, and no others: answering 429 anywhere else would be a
+// status no client generated from the contract has a branch for.
+//
+// The first two are the unauthenticated pair, where guessing costs an attacker
+// nothing but time. The third is approvePairing, and it is here for a different
+// reason the contract states plainly: it is admin-authenticated, so repeated
+// failures against it are guesses at the admin token rather than at a pairing
+// code.
+//
+// That third one is why the limit is applied here rather than inside the
+// handlers. This middleware refuses a bad admin token before any handler runs,
+// so a limit that lived in ApprovePairing would only ever count callers who had
+// already authenticated — which is to say it would throttle the household and
+// not the attacker.
+var limitedPatterns = map[string]bool{
+	"POST /api/v1/pairing":               true,
+	"POST /api/v1/pairing/claim":         true,
+	"POST /api/v1/admin/pairing/approve": true,
+}
+
+// requirement is what a route demands of a request.
+type requirement int
+
+const (
+	// requireNone is a route reachable with no credential.
+	requireNone requirement = iota
+	// requireDevice is a route any paired device may reach.
+	requireDevice
+	// requireAdmin is a route only the admin token reaches.
+	requireAdmin
+)
+
+// deviceKey is the context key the authenticated device is carried under.
+//
+// An unexported type with no exported values, which is the standard way of
+// making a context key unforgeable: nothing outside this package can construct
+// one, so nothing outside it can put a device on a context and have a handler
+// believe it.
+type deviceKey struct{}
+
+// deviceFromContext returns the device that authenticated the request, and
+// whether there was one.
+//
+// There is not, on the four open routes. A handler that needs a device is
+// therefore behind requireDevice by construction, and the boolean is the
+// compiler-visible reminder of that rather than a case anyone expects to hit.
+func deviceFromContext(ctx context.Context) (library.Device, bool) {
+	device, ok := ctx.Value(deviceKey{}).(library.Device)
+	return device, ok
+}
+
+// authenticate refuses a request that does not carry what its route requires,
+// and hands the authenticated device to the ones that do.
+//
+// The route is not guessed from the path. It is asked of the mux this
+// middleware wraps — the same mux that is about to route the request — so the
+// classifier and the router run one matcher over one request and cannot
+// disagree. That matters more here than anywhere else in this file:
+// middleware.go's isStreamPath exists because two callers had to agree on a
+// hand-written path test, and it documents at length what that costs — a clean
+// on the escaped path, doubled separators, percent-encoded traversal, and a
+// spelling that routes one way and reads another. A control that decided
+// authentication by the same means would have every one of those failure modes,
+// and each of them would be a way past it rather than a mislabelled log line.
+//
+// It also makes the default deny. An operation added to the contract is
+// protected the moment `make generate` registers its route: it matches no entry
+// in openPatterns, so it needs a credential without anyone remembering to say
+// so.
+//
+// Non-canonical paths are worth naming, because the reason they are safe is not
+// the obvious one. //healthz and /api/v1/./admin/devices are answered by a
+// redirect, and ServeMux reports the pattern of the node that matched *after*
+// cleaning — so they classify exactly as their cleaned form does rather than
+// falling through to a credential check. The soundness does not rest on that
+// either way: Handler and ServeHTTP run the same matcher over the same
+// unmutated request, so whatever one decides the other decides too, and in the
+// redirect case the handler that runs is the redirect. Classification cannot
+// disagree with routing, which is the whole property, and it is what a fifth
+// entry in openPatterns would have to preserve.
+func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// INVARIANT: the handler Handler returns is discarded and the request is
+		// sent through the mux again. Only ServeHTTP populates a request's
+		// pattern and its path values; calling the returned handler directly
+		// would reach the same function with r.PathValue("id") empty, so every
+		// operation with a path parameter would silently receive nothing.
+		_, pattern := mux.Handler(r)
+
+		// Ahead of the credential check, not behind it. Behind it, a caller
+		// working through admin tokens would be refused by the check and never
+		// counted, and the one bound the contract puts on guessing that credential
+		// would bound nothing.
+		if limitedPatterns[pattern] && !s.limitPairing(w, r) {
+			return
+		}
+
+		// No default case: a fourth requirement added without one here would
+		// answer 200 with an empty body rather than refusing.
+		switch requirementFor(pattern) {
+		case requireNone:
+			mux.ServeHTTP(w, r)
+
+		case requireAdmin:
+			err := s.auth.Admin(bearerToken(r))
+			if errors.Is(err, auth.ErrNoAdminToken) {
+				// Logged, because the cause is the deployment rather than the
+				// caller and an operator has no other way to connect a refused
+				// approval to an unset variable. The caller is told the same thing
+				// a wrong token is told.
+				s.logger.WarnContext(r.Context(),
+					"refused an administration request: no admin token is configured")
+				s.unauthorized(w, r)
+				return
+			}
+			if err != nil {
+				s.refuseAdmin(w, r)
+				return
+			}
+			mux.ServeHTTP(w, r)
+
+		case requireDevice:
+			device, err := s.auth.Device(r.Context(), bearerToken(r))
+			switch {
+			case errors.Is(err, auth.ErrUnauthenticated):
+				s.unauthorized(w, r)
+			case err != nil:
+				s.internalError(w, r, err, "authenticate")
+			default:
+				mux.ServeHTTP(w, r.WithContext(
+					context.WithValue(r.Context(), deviceKey{}, device)))
+			}
+		}
+	})
+}
+
+// refuseAdmin answers an administration request whose token is not the admin
+// one, distinguishing a credential that is no good at all from one that is real
+// and does not reach this far.
+//
+// The contract draws that line and describes both answers: 401 for a token
+// "missing, malformed, unknown or revoked", 403 for one that "is valid but does
+// not carry the rights this operation needs — a device token used on an
+// administration route". Collapsing them would leave a client unable to tell a
+// device that needs re-pairing from a person who needs the other credential,
+// which on the operation that approves pairings is the difference between two
+// quite different things to go and do.
+//
+// It costs one indexed read on a request that has already been refused, and it
+// discloses nothing a device does not already know: the caller learns that the
+// token it sent is its own, which it sent.
+func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request) {
+	_, err := s.auth.Device(r.Context(), bearerToken(r))
+	switch {
+	case err == nil:
+		s.writeError(w, r, http.StatusForbidden, codeForbidden,
+			"this operation needs the admin token, not a device token", "")
+	case errors.Is(err, auth.ErrUnauthenticated):
+		s.unauthorized(w, r)
+	default:
+		// The index could not answer. The caller is still told 401, because the
+		// credential they sent was not the admin one and that much is already
+		// settled — but an index that cannot be read is an operator's problem and
+		// would otherwise be indistinguishable here from a wrong token.
+		s.logger.ErrorContext(r.Context(), "could not tell a device token from an unknown one",
+			"path", redactPath(r), "error", err)
+		s.unauthorized(w, r)
+	}
+}
+
+// requirementFor maps a matched route pattern to what it demands.
+//
+// The empty pattern is what ServeMux reports when nothing matched, and "/" is
+// this server's own fallback. Both answer 404, and neither asks for a
+// credential: refusing an unknown path for want of a token would tell an
+// unauthenticated caller nothing useful and would make every mistyped URL look
+// like an authentication problem.
+func requirementFor(pattern string) requirement {
+	switch {
+	case pattern == "" || pattern == "/":
+		return requireNone
+	case openPatterns[pattern]:
+		return requireNone
+	case isAdminPath(routePath(pattern)):
+		return requireAdmin
+	default:
+		return requireDevice
+	}
+}
+
+// routePath strips the method from a matched route pattern.
+//
+// A ServeMux pattern is "METHOD /path", except on the cleaning path, where the
+// mux reports a bare path. Both spellings have to reduce to the same thing, or
+// a rule written against one of them silently does not apply to the other.
+func routePath(pattern string) string {
+	if _, path, found := strings.Cut(pattern, " "); found {
+		return path
+	}
+	return pattern
+}
+
+// isAdminPath reports whether a route path is one of the administration ones.
+//
+// The prefix has to be tested as a path rather than as a substring, and the bare
+// prefix has to be included alongside it. A substring test would be satisfied by
+// any route that merely contained the text; a prefix test alone would let a
+// route registered at exactly /api/v1/admin fall through to requireDevice, which
+// is the one spelling that would put an administration route behind a device
+// token rather than in front of it. No such route exists today — every one has a
+// further segment — and this is what keeps the middleware's default-deny claim
+// true if one is ever added.
+func isAdminPath(path string) bool {
+	return path == adminPrefix || strings.HasPrefix(path, adminPrefix+"/")
+}
+
+// bearerToken extracts the credential from an Authorization header, or returns
+// empty for a header that is missing or is not a bearer one.
+//
+// The scheme is matched case-insensitively, which RFC 9110 requires and some
+// clients rely on; the token itself is taken exactly as sent, because it is
+// compared against a stored value byte for byte and trimming or folding it would
+// make two different strings authenticate the same device.
+func bearerToken(r *http.Request) string {
+	header := r.Header.Get("Authorization")
+	if len(header) < len(bearerPrefix) ||
+		!strings.EqualFold(header[:len(bearerPrefix)], bearerPrefix) {
+		return ""
+	}
+	return header[len(bearerPrefix):]
+}

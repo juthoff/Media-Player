@@ -14,11 +14,14 @@
 //
 // Scenarios:
 //  1. no file, no environment, no flags — checks: the resolved HTTP.Addr,
-//     Data.Dir, Log.Level, Log.Format, Scan.Extensions and Libraries
+//     Data.Dir, Log.Level, Log.Format, Scan.Extensions, Libraries and the two
+//     credentials, which have no defaults
 //  2. a file supplies every setting — checks: each field the document set,
-//     including the whole Libraries slice with Name, Type and Path
+//     including Admin.Token and the whole Libraries slice with Name, Type and
+//     Path
 //  3. the environment beats the file — checks: HTTP.Addr, Data.Dir, Log.Level,
-//     Log.Format and Streaming.SigningKey after both sources set them
+//     Log.Format, Streaming.SigningKey and Admin.Token after both sources set
+//     them
 //  4. a flag beats the environment — checks: HTTP.Addr, Data.Dir, Log.Level and
 //     Log.Format after all three sources set them
 //  5. MEDIAPLAYER_CONFIG locates the file when no --config is given — checks:
@@ -112,7 +115,7 @@ func TestLoad(t *testing.T) {
 
 	t.Run("no file, no environment and no flags resolves to the defaults", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
-		// Scan.Extensions and Libraries.
+		// Scan.Extensions, Libraries, Streaming.SigningKey and Admin.Token.
 		t.Parallel()
 
 		cfg, err := config.Load(nil, noEnv, io.Discard)
@@ -139,12 +142,23 @@ func TestLoad(t *testing.T) {
 		if len(cfg.Libraries) != 0 {
 			t.Errorf("Libraries = %v, want none", cfg.Libraries)
 		}
+		// Neither credential has a default, and neither may acquire one. A signing
+		// key with a known value is not a signing key, and an admin token with one
+		// would let anybody approve their own device — both are left empty and the
+		// server fails closed on each.
+		if got := cfg.Streaming.SigningKey.Reveal(); got != "" {
+			t.Errorf("Streaming.SigningKey.Reveal() = %q, want the empty string", got)
+		}
+		if got := cfg.Admin.Token.Reveal(); got != "" {
+			t.Errorf("Admin.Token.Reveal() = %q, want the empty string — a default admin token "+
+				"is one every deployment shares", got)
+		}
 	})
 
 	t.Run("a configuration file supplies every setting, including the library list", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
-		// Scan.Extensions, Streaming.SigningKey, and each library's Name, Type and
-		// Path in declaration order.
+		// Scan.Extensions, Streaming.SigningKey, Admin.Token, and each library's
+		// Name, Type and Path in declaration order.
 		t.Parallel()
 
 		path := writeConfigFile(t, `
@@ -160,6 +174,8 @@ scan:
     - .mp4
 streaming:
   signingKey: a-key-from-the-file
+admin:
+  token: a-token-from-the-file
 libraries:
   - name: Filme
     type: movie
@@ -193,6 +209,13 @@ libraries:
 		if got, want := cfg.Streaming.SigningKey.Reveal(), "a-key-from-the-file"; got != want {
 			t.Errorf("Streaming.SigningKey.Reveal() = %q, want %q", got, want)
 		}
+		// The file is not where either credential belongs, and both are read from it
+		// anyway: an operator who put one there has to be able to see it take effect,
+		// rather than have it silently ignored and the server fail closed for a
+		// reason nothing reports.
+		if got, want := cfg.Admin.Token.Reveal(), "a-token-from-the-file"; got != want {
+			t.Errorf("Admin.Token.Reveal() = %q, want %q", got, want)
+		}
 
 		// The library list is the one setting no environment variable or flag can
 		// supply, so the file is its only source and the whole slice matters:
@@ -212,8 +235,8 @@ libraries:
 	})
 
 	t.Run("the environment overrides the file", func(t *testing.T) {
-		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format and
-		// Streaming.SigningKey, each set by both sources.
+		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
+		// Streaming.SigningKey and Admin.Token, each set by both sources.
 		t.Parallel()
 
 		path := writeConfigFile(t, `
@@ -226,6 +249,8 @@ log:
   format: text
 streaming:
   signingKey: from-the-file
+admin:
+  token: from-the-file
 libraries:
   - name: Filme
     type: movie
@@ -238,6 +263,7 @@ libraries:
 			config.EnvLogLevel:   "warn",
 			config.EnvLogFormat:  "json",
 			config.EnvSigningKey: "from-the-environment",
+			config.EnvAdminToken: "from-the-environment",
 		}), io.Discard)
 		if err != nil {
 			t.Fatalf("Load() = %v, want nil", err)
@@ -259,6 +285,12 @@ libraries:
 		// command line is readable by every user on the machine, so it has no flag.
 		if got, want := cfg.Streaming.SigningKey.Reveal(), "from-the-environment"; got != want {
 			t.Errorf("Streaming.SigningKey.Reveal() = %q, want %q", got, want)
+		}
+		// The admin token is delivered the same way and has no flag either. A
+		// deployment that rotates it by exporting a new value has to win over a file
+		// that still names the old one, or the rotation silently does nothing.
+		if got, want := cfg.Admin.Token.Reveal(), "from-the-environment"; got != want {
+			t.Errorf("Admin.Token.Reveal() = %q, want %q", got, want)
 		}
 		// The file remains the only source of library roots; overriding anything
 		// else must not disturb them.
