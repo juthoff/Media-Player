@@ -29,6 +29,114 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin pairing this device
+         * @description Starts a pairing attempt and returns two secrets with different jobs. The
+         *     device shows `userCode` on screen for a person to read; it keeps
+         *     `deviceCode` to itself and polls `POST /api/v1/pairing/claim` with it.
+         *     Nothing is issued until someone with the admin token approves the code,
+         *     and both secrets stop working at `expiresAt`.
+         *
+         *     Splitting them is the point of the flow rather than a detail of it. A
+         *     code short enough to be retyped from across the room is short enough to
+         *     be guessed, so the short one only ever names an attempt; the long one
+         *     redeems it. A single code would mean the credential that issues a device
+         *     token is the string being read aloud and typed into a second device.
+         *
+         *     Deliberately unauthenticated, and unavoidably so: a device with no token
+         *     cannot present one to ask for one. That makes this the widest surface in
+         *     the API, so a server must bound it — see `PairingSession` for the
+         *     entropy, uniqueness, lifetime and single-use requirements.
+         *
+         *     Two bounds, because one is not enough. `429` on an address opening
+         *     attempts faster than a person could be pairing devices, and a cap on how
+         *     many attempts are open at once across the whole server — a household
+         *     pairs one device at a time, so a cap in the low tens is generous. The
+         *     per-address bound alone is not sufficient on a LAN, where one machine
+         *     can help itself to as many source addresses as it likes. Reaching the
+         *     global cap is answered with `429` rather than by evicting an older
+         *     attempt, so that flooding cannot push out the pairing a person is
+         *     standing in front of.
+         *
+         *     On plain HTTP (see the `token` parameter of `streamMedia`) everything
+         *     here crosses the network in the clear, and that costs more on this
+         *     operation than elsewhere: an observer who captures a pairing does not
+         *     merely clone an existing device, they can claim the attempt first and
+         *     enrol one the household never held. The single-use rule then makes the
+         *     theft look to the victim like a glitch worth retrying. Short expiry and
+         *     the caps above are what bound the window; an attempt should be bound to
+         *     the transport that opened it, and a claim arriving for an attempt already
+         *     consumed is worth a warning in the log rather than a silent `404`.
+         *
+         *     `400` is a body that is not a `PairingRequest`, including a `deviceName`
+         *     that is empty or over its length.
+         */
+        post: operations["startPairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pairing/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Collect the device token once pairing has been approved
+         * @description Polled by the device that called `startPairing`, using the `deviceCode`
+         *     it kept. While the attempt is still waiting for someone to approve it
+         *     this answers `202` and the device tries again after
+         *     `pollIntervalSeconds`. Once approved it answers `200` with the device
+         *     token, exactly once: the attempt is consumed by the response that
+         *     carries the token, so a second call with the same `deviceCode` is
+         *     refused like any other unknown one.
+         *
+         *     The token in a `200` is the only time the server will ever send it. It is
+         *     the credential for every other operation in this API and it does not
+         *     expire, so a client stores it where it keeps its own configuration and
+         *     never logs it. A device that loses it pairs again; there is no recovery
+         *     endpoint, because the server keeps only a hash.
+         *
+         *     `404` covers every refusal — a `deviceCode` that never existed, one that
+         *     expired before anyone approved it, and one already claimed. They are one
+         *     answer on purpose. Telling them apart tells someone working through
+         *     guesses which of them was close, and the whole value of the long code is
+         *     that a wrong guess yields nothing. An attempt that is merely still
+         *     waiting is not a refusal and is the `202` above; answering `404` to it
+         *     would end the polling loop before approval could ever arrive.
+         *
+         *     `400` is a body that is not a `PairingClaim`. `429` is polling faster
+         *     than `pollIntervalSeconds`, or working through candidate codes, which
+         *     from the server's side look the same and are answered the same way.
+         *
+         *     Deliberately unauthenticated for the same reason as `startPairing`: the
+         *     device still has no token at this point. The `deviceCode` travels in the
+         *     request body rather than the path or the query so it cannot be left
+         *     behind in an access log, which on a plain-HTTP LAN would outlive the
+         *     attempt's own expiry.
+         */
+        post: operations["claimPairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/movies": {
         parameters: {
             query?: never;
@@ -331,14 +439,131 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/pairing/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a pairing attempt by its user code
+         * @description The out-of-band step that turns a pairing attempt into an issued token.
+         *     Someone holding the admin token reads the `userCode` off the waiting
+         *     device's screen and sends it here; the device's next poll of
+         *     `claimPairing` then returns its token.
+         *
+         *     This is the only thing standing between an unauthenticated caller and a
+         *     device token, which is why it is the one step in the flow that cannot be
+         *     driven by the device itself. Approving does not issue anything on its
+         *     own — the token is minted for whoever presents the matching `deviceCode`,
+         *     so approving a code read off the wrong screen pairs the wrong device.
+         *
+         *     The response names the device that will be created, so the approver can
+         *     revoke it later without waiting for it to appear in `listDevices`.
+         *
+         *     The `userCode` travels in the body rather than the path, so it does not
+         *     reach an access log — it is a live credential for as long as the attempt
+         *     is open. `400` is a body that is not a `PairingApproval`. `404` is a code
+         *     that is unknown or has expired; `409` is one already approved or already
+         *     claimed, which is distinguished here — unlike on `claimPairing` — because
+         *     the caller is authenticated and is being told about their own action
+         *     rather than probing.
+         */
+        post: operations["approvePairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the devices holding a token
+         * @description Every device that has been approved and not revoked, newest first —
+         *     including one approved a moment ago whose token has not been collected
+         *     yet, which carries a null `pairedAt`. Leaving that state out would hide
+         *     exactly the row an operator is looking for after a mis-approval.
+         *
+         *     This is also how a lost device is found in order to be revoked: the
+         *     identifier `revokeDevice` needs is minted during pairing and is not
+         *     written down anywhere the household would think to look.
+         *
+         *     Names come from whatever the device called itself at `startPairing`, so
+         *     they are caller-supplied text rather than anything the server vouches
+         *     for. Render them as text, exactly as with titles read off the NAS.
+         *
+         *     No token, hashed or otherwise, appears here.
+         */
+        get: operations["listDevices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a device's token
+         * @description Destroys the stored hash, so the device's token stops being accepted on
+         *     the next request that presents it. This is the only way a token ends —
+         *     device tokens do not expire, because a household player that logs itself
+         *     out every few weeks is a household player nobody uses.
+         *
+         *     Revocation does not reach a signed stream URL already issued to that
+         *     device. Those carry their own signature and are checked against the
+         *     signing key rather than against the device, so URLs already issued keep
+         *     working until they expire — see the `token` parameter of `streamMedia`.
+         *     There is no bound on how many a device may have minted before it was
+         *     revoked, and a transfer already begun runs to completion, so the honest
+         *     statement of the gap is: every URL that device issued stays good for up
+         *     to its remaining lifetime, capped at an hour, and rotating the signing
+         *     key is the only thing that closes it sooner.
+         *
+         *     Reaches an approved attempt that has not been claimed, not only a device
+         *     that holds a token. `approvePairing` hands back an identifier precisely so
+         *     a mis-approval can be undone before the device it approved ever polls, and
+         *     an undo that left the attempt claimable would undo nothing.
+         *
+         *     Idempotent only in effect, not in status: revoking a device that is not
+         *     there answers `404`, because the likeliest cause is the wrong identifier
+         *     rather than a repeat, and reporting success would tell an operator that a
+         *     device they still want gone has been dealt with.
+         */
+        delete: operations["revokeDevice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
          * @description An opaque, stable identifier. Clients should treat it as an unparsed
-         *     string: it survives rescans of an unchanged file, but nothing about its
-         *     internal meaning is guaranteed.
+         *     string: a library identifier survives rescans of an unchanged file and a
+         *     device identifier lasts as long as the pairing does, but nothing about
+         *     its internal meaning is guaranteed.
          *
          *     The character set, however, is a promise the server makes rather than a
          *     parsing contract for clients. Identifiers are restricted to unreserved
@@ -1037,6 +1262,203 @@ export interface components {
             error?: string | null;
         };
         /**
+         * @description What a device says about itself when it starts pairing. Closed to unknown
+         *     fields: a body naming a device identifier, a token or a role is rejected
+         *     rather than quietly ignored, since none of those are a client's to choose.
+         */
+        PairingRequest: {
+            /**
+             * @description A label for this device, shown to whoever approves the pairing so
+             *     they can tell which device they are letting in. Supplied by the
+             *     device and never verified — render it as text.
+             *
+             *     It is the only thing an approver knows about what they are letting
+             *     in, so a server strips control and bidirectional-override characters
+             *     before storing it. A name free to reorder its own display can claim
+             *     to be a device it is not at the one moment that judgement is being
+             *     made.
+             * @example Living room iPad
+             */
+            deviceName: string;
+        };
+        /**
+         * @description An open pairing attempt: the code a person reads, the code the device
+         *     redeems, and when both stop working.
+         *
+         *     Requirements on the server, because getting any of them wrong is silent.
+         *     Both codes come from a cryptographic source. `deviceCode` carries at
+         *     least 128 bits of entropy and is stored hashed, exactly as the device
+         *     token it will become.
+         *
+         *     `userCode` is the one a person retypes, so it is short — and short is
+         *     what has to be bounded rather than assumed. At least 40 bits, from an
+         *     alphabet with no characters a person confuses by sight, which for eight
+         *     characters means an alphabet of at least 32. It must also be **unique
+         *     across every attempt that is open or approved but unclaimed**: an
+         *     approver names an attempt by this code alone, so two attempts sharing one
+         *     would let a caller who floods the server with attempts have their own
+         *     approved in place of the device standing in front of the household.
+         *     Generation retries on collision, and `approvePairing` answers `409`
+         *     rather than approving anything if it ever matches more than one.
+         *
+         *     Both are checked in constant time. An attempt is consumed by the one
+         *     conditional write that changes its state, and the response is decided by
+         *     whether that write affected a row — a read, a check and a later write
+         *     would let two concurrent claims both succeed, which is precisely the
+         *     outcome that leaves a stolen `deviceCode` working while the real device
+         *     also works and nothing looks wrong. Both codes expire on the server's own
+         *     clock and never on a value the caller restates, and expired attempts are
+         *     deleted rather than merely refused.
+         */
+        PairingSession: {
+            /**
+             * @description The short code the device displays for a person to read and approve.
+             *     It names an attempt and nothing more — on its own it cannot obtain a
+             *     token, which is what makes it safe to show on a screen in a room.
+             * @example KRPD-9F4T
+             */
+            userCode: string;
+            /**
+             * @description The long secret the device keeps and sends to `claimPairing`. Whoever
+             *     holds it receives the token, so it is never displayed, never put in a
+             *     URL and never logged.
+             * @example 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
+             */
+            deviceCode: string;
+            /**
+             * Format: date-time
+             * @description When both codes stop being accepted. Short — minutes, not hours,
+             *     since a person is standing at the device while this runs, and an
+             *     attempt left open is an unauthenticated route to a token.
+             * @example 2026-08-16T20:20:00Z
+             */
+            expiresAt: string;
+            /**
+             * @description How long the device waits between `claimPairing` calls. Polling
+             *     faster is answered with `429`.
+             * @example 5
+             */
+            pollIntervalSeconds: number;
+        };
+        /**
+         * @description The body of a `claimPairing` poll that found the attempt still waiting for
+         *     approval. Carries no secret — it repeats only what the device already
+         *     knows, so that a client has one shape to decode rather than branching on
+         *     an empty body.
+         */
+        PairingPending: {
+            /**
+             * Format: date-time
+             * @description When the attempt stops being claimable, unchanged from `startPairing`.
+             * @example 2026-08-16T20:20:00Z
+             */
+            expiresAt: string;
+            /**
+             * @description How long to wait before polling again.
+             * @example 5
+             */
+            pollIntervalSeconds: number;
+        };
+        /**
+         * @description The device's proof that it is the one that started this pairing attempt.
+         *     Closed to unknown fields — a body that also names a user code is rejected
+         *     rather than ignored, since accepting both would let a caller redeem an
+         *     attempt using only the code that was displayed.
+         */
+        PairingClaim: {
+            /**
+             * @description The `deviceCode` from `startPairing`. Bounded here so a value that
+             *     could not be one is refused at the edge rather than reaching a
+             *     lookup; the length that matters is the entropy floor in
+             *     `PairingSession`, which a document cannot express.
+             * @example 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
+             */
+            deviceCode: string;
+        };
+        /**
+         * @description The code an approver read off the waiting device. Closed to unknown
+         *     fields, and deliberately unable to carry a `deviceCode`: an approver
+         *     never handles one, and a body that accepted both would turn this route
+         *     into a way to mint a token outright rather than to bless one being asked
+         *     for.
+         */
+        PairingApproval: {
+            /**
+             * @description The code displayed by the device. Retyped by hand, so it is
+             *     normalised before it is compared: upper-cased, with spaces and `-`
+             *     removed and nothing else stripped. Normalisation happens first and
+             *     the comparison that follows is still constant-time. A wider rule
+             *     would shrink the space the code is drawn from, which is the one
+             *     thing `PairingSession` bounds it against.
+             * @example KRPD-9F4T
+             */
+            userCode: string;
+        };
+        /**
+         * @description A newly issued device token and the device it belongs to. Returned by the
+         *     one `claimPairing` call that succeeds, and never again — the server keeps
+         *     only a hash, so this response is the sole copy.
+         */
+        DeviceToken: {
+            /**
+             * @description The bearer token for every authenticated operation in this API. Store
+             *     it where the client keeps its configuration; never log it, and never
+             *     put it in a URL. It does not expire — `revokeDevice` is what ends it.
+             *
+             *     Requirements on the server, because this is the only permanent
+             *     credential the system has and the ones it is minted from are better
+             *     specified than it would otherwise be: at least 128 bits from a
+             *     cryptographic source, stored only as a hash of the token, and matched
+             *     by looking that hash up rather than by comparing candidates. It is
+             *     returned by this response and by nothing else, ever.
+             * @example mpt_7Fq2LxV9nR4sYb1KdW8jHcZ0aTgE
+             */
+            token: string;
+            /**
+             * @description The device record this token belongs to, so a client can show which
+             *     device it paired as without a second request.
+             */
+            device: components["schemas"]["Device"];
+        };
+        /**
+         * @description A device holding a token, or approved and about to collect one. No token
+         *     or hash appears here — this is the record an operator reads in order to
+         *     recognise a device and revoke it. A null `pairedAt` is what distinguishes
+         *     the two states.
+         */
+        Device: {
+            /**
+             * @description The identifier `revokeDevice` takes. Minted when pairing completes,
+             *     and never reused once the device is revoked, so an identifier seen in
+             *     a log always names the same device.
+             */
+            id: components["schemas"]["Id"];
+            /**
+             * @description The label the device gave at `startPairing`. Caller-supplied text
+             *     that the server does not vouch for — render it as text.
+             * @example Living room iPad
+             */
+            name: string;
+            /**
+             * Format: date-time
+             * @description When pairing completed and the token was issued. Null for a device
+             *     that has been approved but whose token has not been collected yet —
+             *     `approvePairing` returns such a device so it can be revoked before it
+             *     ever polls, and dating it before it exists would make it
+             *     indistinguishable from one that had really paired.
+             * @example 2026-08-16T20:18:31Z
+             */
+            pairedAt?: string | null;
+            /**
+             * Format: date-time
+             * @description When this device last presented its token. Null if it has not made a
+             *     request since pairing — which, for a device that paired and then went
+             *     quiet, is the signal that it is the one to revoke.
+             * @example 2026-08-16T21:04:52Z
+             */
+            lastSeenAt?: string | null;
+        };
+        /**
          * @description A page of movies. Named rather than inline so every generator emits a
          *     usable type. Unpaginated in v1 — `total` always equals the length of
          *     `items`, and exists so that adding pagination later does not change the
@@ -1078,6 +1500,20 @@ export interface components {
              */
             total: number;
         };
+        /**
+         * @description The devices holding a token. Named rather than inline so every generator
+         *     emits a usable type. Unpaginated in v1, on the same terms as `MovieList`
+         *     — a household pairs a handful of devices, not a page of them.
+         */
+        DeviceList: {
+            /** @description The paired devices, most recently paired first. */
+            items: components["schemas"]["Device"][];
+            /**
+             * @description How many devices hold a token.
+             * @example 4
+             */
+            total: number;
+        };
     };
     responses: {
         /** @description The request was malformed — a bad path parameter or an invalid body. */
@@ -1113,9 +1549,29 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description No such resource in the index. */
+        /**
+         * @description No such resource — a title the index does not hold, or a device that
+         *     holds no token.
+         */
         NotFound: {
             headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /**
+         * @description Too many attempts from this caller. `startPairing` and `claimPairing`
+         *     answer it because they are the two operations reachable with no token, so
+         *     they are where guessing costs an attacker nothing but time.
+         *     `approvePairing` answers it too: it is admin-authenticated, which makes
+         *     repeated failures against it guesses at the admin token rather than at a
+         *     pairing code.
+         */
+        TooManyRequests: {
+            headers: {
+                "Retry-After": components["headers"]["RetryAfter"];
                 [name: string]: unknown;
             };
             content: {
@@ -1130,6 +1586,8 @@ export interface components {
         SeriesId: components["schemas"]["Id"];
         /** @description The episode's identifier, as returned inside a series detail response. */
         EpisodeId: components["schemas"]["Id"];
+        /** @description The device's identifier, as returned by `listDevices` or `approvePairing`. */
+        DeviceId: components["schemas"]["Id"];
         /**
          * @description The image identifier carried by a movie, series or episode as its
          *     `imageId`. Content-addressed, so it changes only when the underlying
@@ -1163,8 +1621,8 @@ export interface components {
          *
          *     The lifetime is capped at an hour; `StreamUrl.expiresAt` says why. That
          *     cap is the only bound on a leaked token, because revocation does not
-         *     reach one: un-pairing a device stops it obtaining new URLs but cannot
-         *     invalidate a signature already issued to it, and a request without a
+         *     reach one: revoking a device with `revokeDevice` stops it obtaining new
+         *     URLs but cannot invalidate a signature already issued to it, and a request without a
          *     `Range` header streams the whole file on a connection opened before the
          *     expiry. The device in the payload is therefore for attribution, not for
          *     an authorisation check at stream time — this endpoint carries no device
@@ -1211,6 +1669,8 @@ export interface components {
         LastModified: string;
         /** @description Caching policy for the image. Thumbnails are content-addressed, so this permits caching for a long time. */
         CacheControl: string;
+        /** @description How many seconds to wait before trying again. Sent with every `429`. */
+        RetryAfter: number;
     };
     pathItems: never;
 }
@@ -1234,6 +1694,89 @@ export interface operations {
                     "application/json": components["schemas"]["HealthStatus"];
                 };
             };
+        };
+    };
+    startPairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description How this device should be labelled for the person approving it. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingRequest"];
+            };
+        };
+        responses: {
+            /** @description Pairing has begun and is waiting for approval. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingSession"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    claimPairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The `deviceCode` from `startPairing`. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingClaim"];
+            };
+        };
+        responses: {
+            /**
+             * @description Pairing was approved. The body carries the device token, and this is
+             *     the only response that will ever contain it.
+             */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceToken"];
+                };
+            };
+            /**
+             * @description The attempt is still waiting for someone to approve it. Nothing has
+             *     been issued; poll again after `pollIntervalSeconds`.
+             */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingPending"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /**
+             * @description The `deviceCode` is unknown, expired or already claimed. One answer
+             *     for all three, so a caller working through guesses learns nothing
+             *     from which refusal they got. An attempt still awaiting approval is
+             *     the `202` above, not this.
+             */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     listMovies: {
@@ -1495,8 +2038,8 @@ export interface operations {
                  *
                  *     The lifetime is capped at an hour; `StreamUrl.expiresAt` says why. That
                  *     cap is the only bound on a leaked token, because revocation does not
-                 *     reach one: un-pairing a device stops it obtaining new URLs but cannot
-                 *     invalidate a signature already issued to it, and a request without a
+                 *     reach one: revoking a device with `revokeDevice` stops it obtaining new
+                 *     URLs but cannot invalidate a signature already issued to it, and a request without a
                  *     `Range` header streams the whole file on a connection opened before the
                  *     expiry. The device in the payload is therefore for attribution, not for
                  *     an authorisation check at stream time — this endpoint carries no device
@@ -1717,6 +2260,106 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+        };
+    };
+    approvePairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The user code displayed by the device that is waiting to pair. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingApproval"];
+            };
+        };
+        responses: {
+            /** @description The attempt was approved; the body names the device the token will be issued to. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description No pairing attempt is waiting under that user code, or it expired. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /**
+             * @description That attempt has already been approved or already claimed, or the
+             *     code matched more than one open attempt. Approving twice is refused
+             *     rather than treated as idempotent, since the second approval is more
+             *     likely a second device showing a code that happens to collide than
+             *     the same person clicking twice — and a code matching two open
+             *     attempts is refused outright rather than resolved by picking one.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    listDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The devices currently holding a token. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    revokeDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's identifier, as returned by `listDevices` or `approvePairing`. */
+                id: components["parameters"]["DeviceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device was revoked. No body. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
 }

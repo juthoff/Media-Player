@@ -18,10 +18,11 @@ the contract, this documentation, and the whole metadata half of the server —
 `config/`, `library/`, `storage/`, the initial migration, `naming/`, `scanner/`
 and `api/`, which now reads the index rather than only reporting health.
 `streaming/` is real too: it signs expiring URLs and range-serves the files
-behind them. `media/` carries its `ffprobe` half, but not its `ffmpeg` one. One
-operation still answers `501`: `getImage`, which waits on thumbnails. Nothing
-authenticates — the contract's two security schemes are declared and unenforced.
-`webui/` and all of `web/src/` are empty.
+behind them. `media/` carries its `ffprobe` half, but not its `ffmpeg` one. Six
+operations still answer `501`: `getImage`, which waits on thumbnails, and the
+five pairing operations, which wait on a token store. Nothing authenticates —
+the contract's two security schemes and its whole pairing lifecycle are
+specified and unenforced. `webui/` and all of `web/src/` are empty.
 
 | Path | Responsibility |
 |---|---|

@@ -47,7 +47,8 @@ generated trees and the docs, `server/` reads its configuration, migrates a SQLi
 the contract's metadata operations; `config/`, `library/`, `storage/`, `api/`, `scanner/` and
 `streaming/` are real, `media/` probes a file with `ffprobe` and rules on whether it can be
 direct-played, and `naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs
-expiring stream URLs and range-serves the files behind them. One operation still answers `501` —
-`getImage`, waiting on thumbnails — nothing authenticates yet, `webui/` and all of `web/src` are
-still empty, and the directory READMEs describe what each path is *for*, which is not always what it
-currently contains.
+expiring stream URLs and range-serves the files behind them. The contract specifies the device-token
+pairing lifecycle, but six operations still answer `501` — `getImage`, waiting on thumbnails, and the
+five pairing operations, waiting on a token store — nothing authenticates yet, `webui/` and all of
+`web/src` are still empty, and the directory READMEs describe what each path is *for*, which is not
+always what it currently contains.

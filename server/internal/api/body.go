@@ -9,9 +9,12 @@ import (
 
 // maxRequestBody is the largest JSON body any operation accepts.
 //
-// The two bodies this API takes are a playback position and a list of at most
-// sixty-four identifiers, so 64 KiB is orders of magnitude more than either
-// needs and small enough that refusing costs nothing. A limit is necessary
+// The bodies this API takes are a playback position, a list of at most
+// sixty-four identifiers, a device name and two pairing codes, so 64 KiB is
+// orders of magnitude more than any of them needs and small enough that
+// refusing costs nothing. Two of those bodies arrive on unauthenticated routes,
+// which is what makes the limit load-bearing rather than tidy there: nothing
+// upstream has vouched for the caller. A limit is necessary
 // rather than tidy: json.Decoder reads a complete value into a growing buffer
 // before any field is examined, so DisallowUnknownFields cannot refuse a single
 // enormous string, and the server runs on a Pi with a gigabyte of memory.

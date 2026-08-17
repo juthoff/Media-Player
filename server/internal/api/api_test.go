@@ -1,6 +1,6 @@
-// Tests for internal/api's HTTP surface: the health endpoint, the one operation
-// this build does not serve yet, and what a request that matches no route gets
-// back.
+// Tests for internal/api's HTTP surface: the health endpoint, the six
+// operations this build does not serve yet, and what a request that matches no
+// route gets back.
 //
 // Every scenario drives the real handler — the generated routing table, the
 // fallback and the whole middleware chain — through httptest, rather than
@@ -27,8 +27,9 @@
 //  3. the version is omitted when the build has none and present when it does —
 //     checks: the presence of the `version` key in the decoded body, and its
 //     value
-//  4. the operation this build does not serve answers 501 — checks: the status
-//     code, the Content-Type, and the decoded Error's Code and Details
+//  4. every operation this build does not serve answers 501 — checks, per
+//     operation: the status code, the Content-Type, and the decoded Error's
+//     Code, Message and Details
 //  5. a path that matches no route answers in the contract's error shape —
 //     checks: the status code, the Content-Type, and the decoded Error.Code
 //  6. the request log carries the request and never the stream token — checks:
@@ -373,14 +374,27 @@ func TestServer(t *testing.T) {
 		// has to be moved out deliberately, and one whose route was mistyped
 		// answers 404 instead of 501, which is the difference this catches.
 		//
-		// It was twelve rows and is now one. The nine that left first are served
-		// against the index and are handlers_test.go's subject; the two playback
-		// operations left with internal/streaming and are stream_test.go's. What
-		// remains is waiting on something outside this package: a thumbnail cache,
-		// without which image_id is null on every row.
+		// It was twelve rows, then one, and is now six. The nine that left are
+		// served against the index and are handlers_test.go's subject; the two
+		// playback operations left with internal/streaming and are stream_test.go's.
+		// What is here is waiting on something outside this package, in two
+		// unrelated groups: getImage on a thumbnail cache, without which image_id is
+		// null on every row, and the five pairing operations on the device-token
+		// lifecycle — a token store, a hash at rest and rate limiting.
+		//
+		// The pairing rows are worth the same row as getImage rather than less. The
+		// contract deliberately specifies endpoints reachable with no token at all,
+		// and a client generated from it will find those paths on this build; a 501
+		// tells that client plainly that the build does not serve them, where a
+		// route quietly missing from the mux would be indistinguishable from a
+		// wrong URL. These rows are what keeps the two apart. Nothing here asserts
+		// authentication: no middleware enforces any yet, which is issue #13, and
+		// the admin rows below answer 501 to an unauthenticated request today.
 		//
 		// The identifier in the path is shaped like a real one but names nothing;
-		// no handler reads it, and the routing is what is under test.
+		// no handler reads it, and the routing is what is under test. Every request
+		// is sent without a body for the same reason — the generated server is the
+		// non-strict one and validates none, so a body would be read by nothing.
 		tests := []struct {
 			method string
 			target string
@@ -390,6 +404,11 @@ func TestServer(t *testing.T) {
 			operation string
 		}{
 			{http.MethodGet, "/api/v1/images/im_abc123", "getImage"},
+			{http.MethodPost, "/api/v1/pairing", "startPairing"},
+			{http.MethodPost, "/api/v1/pairing/claim", "claimPairing"},
+			{http.MethodPost, "/api/v1/admin/pairing/approve", "approvePairing"},
+			{http.MethodGet, "/api/v1/admin/devices", "listDevices"},
+			{http.MethodDelete, "/api/v1/admin/devices/dv_abc123", "revokeDevice"},
 		}
 
 		handler := newHandler(t, api.Options{})

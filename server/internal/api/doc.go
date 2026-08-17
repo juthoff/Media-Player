@@ -12,12 +12,15 @@
 // mints a signed URL and streamMedia serves the bytes behind it, both through
 // internal/streaming.
 //
-// getImage is the one operation left answering 501 with the contract's error
-// body, and what it waits on is thumbnails no scan generates rather than work
-// here; see notimplemented.go. 501 is the honest status for a route that exists
-// and is not served yet: 404 would deny the route exists, 500 would claim
-// something failed, and 503 would invite a client to retry forever. It is a
-// single line calling notImplemented, so what is outstanding stays one grep.
+// Six operations answer 501 with the contract's error body, and each waits on
+// something outside this package rather than on work here; see
+// notimplemented.go. getImage waits on thumbnails no scan generates. The five
+// pairing operations — startPairing, claimPairing, approvePairing, listDevices
+// and revokeDevice — wait on a device-token store. 501 is the honest status for
+// a route that exists and is not served yet: 404 would deny the route exists,
+// 500 would claim something failed, and 503 would invite a client to retry
+// forever. Each is a single line calling notImplemented, so what is outstanding
+// stays one grep.
 //
 // Note that the contract declares no 501 anywhere, so this server can currently
 // answer with a status the contract does not describe. That is tracked with the
@@ -71,13 +74,15 @@
 // # What does not authenticate
 //
 // Nothing does, yet. The contract declares bearerAuth on the library operations
-// and a separate adminAuth on the two scan ones, and no middleware enforces
-// either — that is issue #13, with the pairing endpoints it needs in #28. Until
-// then any client on the network can trigger a scan, which is the server's most
-// expensive operation, and read the scan report, which discloses the library's
-// filesystem layout. The deployment is LAN-only by recorded decision 0006, and
-// the exemption for the two intentionally unauthenticated routes has a place to
-// go: see the middleware note below.
+// and a separate adminAuth on the scan and pairing-administration ones, and no
+// middleware enforces either — that is issue #13. The endpoints that issue and
+// revoke a device token are specified as of #28 and answer 501 here, so the
+// contract now describes the whole credential lifecycle that no code implements.
+// Until it does, any client on the network can trigger a scan, which is the
+// server's most expensive operation, and read the scan report, which discloses
+// the library's filesystem layout. The deployment is LAN-only by recorded
+// decision 0006, and the exemption for the four intentionally unauthenticated
+// routes has a place to go: see the middleware note below.
 //
 // /stream/{token} is not part of that gap. The contract declares no security on
 // it because it is authenticated by the token's HMAC signature, which
@@ -102,9 +107,11 @@
 // func(http.Handler) http.Handler values that can be tested without touching
 // generated code.
 //
-// It also leaves one place to exempt the two unauthenticated routes when
+// It also leaves one place to exempt the four unauthenticated routes when
 // bearer-token authentication arrives: /healthz, which the add-on supervisor
-// probes without a token, and /stream/{token}, which authenticates itself.
+// probes without a token; /stream/{token}, which authenticates itself; and the
+// two pairing routes a device reaches before it has a token to send, which
+// cannot require the credential they exist to hand out.
 //
 // # Redaction
 //

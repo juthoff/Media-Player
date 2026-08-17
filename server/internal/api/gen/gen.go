@@ -130,8 +130,9 @@ type ContinueWatchingItem struct {
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// ItemId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -191,6 +192,79 @@ type ContinueWatchingList struct {
 	Total int `json:"total"`
 }
 
+// Device A device holding a token, or approved and about to collect one. No token
+// or hash appears here — this is the record an operator reads in order to
+// recognise a device and revoke it. A null `pairedAt` is what distinguishes
+// the two states.
+type Device struct {
+	// Id The identifier `revokeDevice` takes. Minted when pairing completes,
+	// and never reused once the device is revoked, so an identifier seen in
+	// a log always names the same device.
+	Id Id `json:"id"`
+
+	// LastSeenAt When this device last presented its token. Null if it has not made a
+	// request since pairing — which, for a device that paired and then went
+	// quiet, is the signal that it is the one to revoke.
+	//
+	//
+	// Example: 2026-08-16T21:04:52Z
+	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
+
+	// Name The label the device gave at `startPairing`. Caller-supplied text
+	// that the server does not vouch for — render it as text.
+	//
+	//
+	// Example: Living room iPad
+	Name string `json:"name"`
+
+	// PairedAt When pairing completed and the token was issued. Null for a device
+	// that has been approved but whose token has not been collected yet —
+	// `approvePairing` returns such a device so it can be revoked before it
+	// ever polls, and dating it before it exists would make it
+	// indistinguishable from one that had really paired.
+	//
+	//
+	// Example: 2026-08-16T20:18:31Z
+	PairedAt *time.Time `json:"pairedAt,omitempty"`
+}
+
+// DeviceList The devices holding a token. Named rather than inline so every generator
+// emits a usable type. Unpaginated in v1, on the same terms as `MovieList`
+// — a household pairs a handful of devices, not a page of them.
+type DeviceList struct {
+	// Items The paired devices, most recently paired first.
+	Items []Device `json:"items"`
+
+	// Total How many devices hold a token.
+	//
+	// Example: 4
+	Total int `json:"total"`
+}
+
+// DeviceToken A newly issued device token and the device it belongs to. Returned by the
+// one `claimPairing` call that succeeds, and never again — the server keeps
+// only a hash, so this response is the sole copy.
+type DeviceToken struct {
+	// Device The device record this token belongs to, so a client can show which
+	// device it paired as without a second request.
+	Device Device `json:"device"`
+
+	// Token The bearer token for every authenticated operation in this API. Store
+	// it where the client keeps its configuration; never log it, and never
+	// put it in a URL. It does not expire — `revokeDevice` is what ends it.
+	//
+	// Requirements on the server, because this is the only permanent
+	// credential the system has and the ones it is minted from are better
+	// specified than it would otherwise be: at least 128 bits from a
+	// cryptographic source, stored only as a hash of the token, and matched
+	// by looking that hash up rather than by comparing candidates. It is
+	// returned by this response and by nothing else, ever.
+	//
+	//
+	// Example: mpt_7Fq2LxV9nR4sYb1KdW8jHcZ0aTgE
+	Token string `json:"token"`
+}
+
 // Episode One episode, with everything a detail page and a play button need.
 type Episode struct {
 	// AbsoluteNumber The episode's position within the whole series, kept alongside the
@@ -224,8 +298,9 @@ type Episode struct {
 	EpisodeNumber int `json:"episodeNumber"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -250,8 +325,9 @@ type Episode struct {
 	Progress *Progress `json:"progress,omitempty"`
 
 	// SeasonId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -270,8 +346,9 @@ type Episode struct {
 	SeasonNumber int `json:"seasonNumber"`
 
 	// SeriesId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -333,8 +410,9 @@ type EpisodeSummary struct {
 	EpisodeNumber int `json:"episodeNumber"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -351,8 +429,9 @@ type EpisodeSummary struct {
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// SeasonId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -371,8 +450,9 @@ type EpisodeSummary struct {
 	SeasonNumber int `json:"seasonNumber"`
 
 	// SeriesId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -454,8 +534,9 @@ type HealthStatus struct {
 type HealthStatusStatus string
 
 // Id An opaque, stable identifier. Clients should treat it as an unparsed
-// string: it survives rescans of an unchanged file, but nothing about its
-// internal meaning is guaranteed.
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
 //
 // The character set, however, is a promise the server makes rather than a
 // parsing contract for clients. Identifiers are restricted to unreserved
@@ -509,8 +590,9 @@ type LibraryScanSummary struct {
 	FilesUpdated int `json:"filesUpdated"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -631,8 +713,9 @@ type Movie struct {
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -649,8 +732,9 @@ type Movie struct {
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -713,8 +797,9 @@ type MovieSummary struct {
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -731,8 +816,9 @@ type MovieSummary struct {
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -771,6 +857,134 @@ type MovieSummary struct {
 // Example: season-relative
 type NumberingMode string
 
+// PairingApproval The code an approver read off the waiting device. Closed to unknown
+// fields, and deliberately unable to carry a `deviceCode`: an approver
+// never handles one, and a body that accepted both would turn this route
+// into a way to mint a token outright rather than to bless one being asked
+// for.
+type PairingApproval struct {
+	// UserCode The code displayed by the device. Retyped by hand, so it is
+	// normalised before it is compared: upper-cased, with spaces and `-`
+	// removed and nothing else stripped. Normalisation happens first and
+	// the comparison that follows is still constant-time. A wider rule
+	// would shrink the space the code is drawn from, which is the one
+	// thing `PairingSession` bounds it against.
+	//
+	//
+	// Example: KRPD-9F4T
+	UserCode string `json:"userCode"`
+}
+
+// PairingClaim The device's proof that it is the one that started this pairing attempt.
+// Closed to unknown fields — a body that also names a user code is rejected
+// rather than ignored, since accepting both would let a caller redeem an
+// attempt using only the code that was displayed.
+type PairingClaim struct {
+	// DeviceCode The `deviceCode` from `startPairing`. Bounded here so a value that
+	// could not be one is refused at the edge rather than reaching a
+	// lookup; the length that matters is the entropy floor in
+	// `PairingSession`, which a document cannot express.
+	//
+	//
+	// Example: 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
+	DeviceCode string `json:"deviceCode"`
+}
+
+// PairingPending The body of a `claimPairing` poll that found the attempt still waiting for
+// approval. Carries no secret — it repeats only what the device already
+// knows, so that a client has one shape to decode rather than branching on
+// an empty body.
+type PairingPending struct {
+	// ExpiresAt When the attempt stops being claimable, unchanged from `startPairing`.
+	//
+	// Example: 2026-08-16T20:20:00Z
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// PollIntervalSeconds How long to wait before polling again.
+	//
+	// Example: 5
+	PollIntervalSeconds int `json:"pollIntervalSeconds"`
+}
+
+// PairingRequest What a device says about itself when it starts pairing. Closed to unknown
+// fields: a body naming a device identifier, a token or a role is rejected
+// rather than quietly ignored, since none of those are a client's to choose.
+type PairingRequest struct {
+	// DeviceName A label for this device, shown to whoever approves the pairing so
+	// they can tell which device they are letting in. Supplied by the
+	// device and never verified — render it as text.
+	//
+	// It is the only thing an approver knows about what they are letting
+	// in, so a server strips control and bidirectional-override characters
+	// before storing it. A name free to reorder its own display can claim
+	// to be a device it is not at the one moment that judgement is being
+	// made.
+	//
+	//
+	// Example: Living room iPad
+	DeviceName string `json:"deviceName"`
+}
+
+// PairingSession An open pairing attempt: the code a person reads, the code the device
+// redeems, and when both stop working.
+//
+// Requirements on the server, because getting any of them wrong is silent.
+// Both codes come from a cryptographic source. `deviceCode` carries at
+// least 128 bits of entropy and is stored hashed, exactly as the device
+// token it will become.
+//
+// `userCode` is the one a person retypes, so it is short — and short is
+// what has to be bounded rather than assumed. At least 40 bits, from an
+// alphabet with no characters a person confuses by sight, which for eight
+// characters means an alphabet of at least 32. It must also be **unique
+// across every attempt that is open or approved but unclaimed**: an
+// approver names an attempt by this code alone, so two attempts sharing one
+// would let a caller who floods the server with attempts have their own
+// approved in place of the device standing in front of the household.
+// Generation retries on collision, and `approvePairing` answers `409`
+// rather than approving anything if it ever matches more than one.
+//
+// Both are checked in constant time. An attempt is consumed by the one
+// conditional write that changes its state, and the response is decided by
+// whether that write affected a row — a read, a check and a later write
+// would let two concurrent claims both succeed, which is precisely the
+// outcome that leaves a stolen `deviceCode` working while the real device
+// also works and nothing looks wrong. Both codes expire on the server's own
+// clock and never on a value the caller restates, and expired attempts are
+// deleted rather than merely refused.
+type PairingSession struct {
+	// DeviceCode The long secret the device keeps and sends to `claimPairing`. Whoever
+	// holds it receives the token, so it is never displayed, never put in a
+	// URL and never logged.
+	//
+	//
+	// Example: 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
+	DeviceCode string `json:"deviceCode"`
+
+	// ExpiresAt When both codes stop being accepted. Short — minutes, not hours,
+	// since a person is standing at the device while this runs, and an
+	// attempt left open is an unauthenticated route to a token.
+	//
+	//
+	// Example: 2026-08-16T20:20:00Z
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// PollIntervalSeconds How long the device waits between `claimPairing` calls. Polling
+	// faster is answered with `429`.
+	//
+	//
+	// Example: 5
+	PollIntervalSeconds int `json:"pollIntervalSeconds"`
+
+	// UserCode The short code the device displays for a person to read and approve.
+	// It names an attempt and nothing more — on its own it cannot obtain a
+	// token, which is what makes it safe to show on a screen in a room.
+	//
+	//
+	// Example: KRPD-9F4T
+	UserCode string `json:"userCode"`
+}
+
 // Progress How far through a title the viewer has watched.
 //
 // Progress belongs to a user, and the server resolves which one from the
@@ -795,8 +1009,9 @@ type Progress struct {
 	DurationSeconds float64 `json:"durationSeconds"`
 
 	// ItemId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -995,8 +1210,9 @@ type Season struct {
 	Episodes []EpisodeSummary `json:"episodes"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -1031,8 +1247,9 @@ type Season struct {
 	NumberingMode NumberingMode `json:"numberingMode"`
 
 	// SeriesId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -1064,8 +1281,9 @@ type Series struct {
 	EpisodeCount int `json:"episodeCount"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -1082,8 +1300,9 @@ type Series struct {
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -1141,8 +1360,9 @@ type SeriesSummary struct {
 	EpisodeCount int `json:"episodeCount"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -1159,8 +1379,9 @@ type SeriesSummary struct {
 	ImageId *Id `json:"imageId,omitempty"`
 
 	// LibraryId An opaque, stable identifier. Clients should treat it as an unparsed
-	// string: it survives rescans of an unchanged file, but nothing about its
-	// internal meaning is guaranteed.
+	// string: a library identifier survives rescans of an unchanged file and a
+	// device identifier lasts as long as the pairing does, but nothing about
+	// its internal meaning is guaranteed.
 	//
 	// The character set, however, is a promise the server makes rather than a
 	// parsing contract for clients. Identifiers are restricted to unreserved
@@ -1251,9 +1472,25 @@ type UnmatchedFile struct {
 	SeenAt *time.Time `json:"seenAt,omitempty"`
 }
 
+// DeviceId An opaque, stable identifier. Clients should treat it as an unparsed
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
+//
+// The character set, however, is a promise the server makes rather than a
+// parsing contract for clients. Identifiers are restricted to unreserved
+// URL characters so that an identifier reaching a filesystem path — the
+// thumbnail cache keys on one — can never contain a separator or a
+// traversal segment. A server must still contain the join; this narrows
+// the input at the one layer all three generated clients share.
+//
+// Example: mv_9f2c1a7b
+type DeviceId = Id
+
 // EpisodeId An opaque, stable identifier. Clients should treat it as an unparsed
-// string: it survives rescans of an unchanged file, but nothing about its
-// internal meaning is guaranteed.
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
 //
 // The character set, however, is a promise the server makes rather than a
 // parsing contract for clients. Identifiers are restricted to unreserved
@@ -1269,8 +1506,9 @@ type EpisodeId = Id
 type IfNoneMatchHeader = string
 
 // ImageId An opaque, stable identifier. Clients should treat it as an unparsed
-// string: it survives rescans of an unchanged file, but nothing about its
-// internal meaning is guaranteed.
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
 //
 // The character set, however, is a promise the server makes rather than a
 // parsing contract for clients. Identifiers are restricted to unreserved
@@ -1283,8 +1521,9 @@ type IfNoneMatchHeader = string
 type ImageId = Id
 
 // ItemId An opaque, stable identifier. Clients should treat it as an unparsed
-// string: it survives rescans of an unchanged file, but nothing about its
-// internal meaning is guaranteed.
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
 //
 // The character set, however, is a promise the server makes rather than a
 // parsing contract for clients. Identifiers are restricted to unreserved
@@ -1304,8 +1543,9 @@ type ItemId = Id
 type ItemTypePath = ItemType
 
 // MovieId An opaque, stable identifier. Clients should treat it as an unparsed
-// string: it survives rescans of an unchanged file, but nothing about its
-// internal meaning is guaranteed.
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
 //
 // The character set, however, is a promise the server makes rather than a
 // parsing contract for clients. Identifiers are restricted to unreserved
@@ -1321,8 +1561,9 @@ type MovieId = Id
 type RangeHeader = string
 
 // SeriesId An opaque, stable identifier. Clients should treat it as an unparsed
-// string: it survives rescans of an unchanged file, but nothing about its
-// internal meaning is guaranteed.
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
 //
 // The character set, however, is a promise the server makes rather than a
 // parsing contract for clients. Identifiers are restricted to unreserved
@@ -1364,6 +1605,15 @@ type Forbidden = Error
 // passing an internal error through untouched.
 type NotFound = Error
 
+// TooManyRequests The body of every failed request. The same shape for all status codes, so
+// a client has one error path rather than one per endpoint.
+//
+// Neither `message` nor `details` may carry an absolute filesystem path, a
+// token, a signed URL, or a database identifier. The mount layout is not a
+// client's business, and an error body is the easiest place to leak it by
+// passing an internal error through untouched.
+type TooManyRequests = Error
+
 // Unauthorized The body of every failed request. The same shape for all status codes, so
 // a client has one error path rather than one per endpoint.
 //
@@ -1400,14 +1650,32 @@ type StreamMediaParams struct {
 	IfNoneMatch *IfNoneMatchHeader `json:"If-None-Match,omitempty"`
 }
 
+// ApprovePairingJSONRequestBody defines body for ApprovePairing for application/json ContentType.
+type ApprovePairingJSONRequestBody = PairingApproval
+
 // StartScanJSONRequestBody defines body for StartScan for application/json ContentType.
 type StartScanJSONRequestBody = ScanRequest
+
+// StartPairingJSONRequestBody defines body for StartPairing for application/json ContentType.
+type StartPairingJSONRequestBody = PairingRequest
+
+// ClaimPairingJSONRequestBody defines body for ClaimPairing for application/json ContentType.
+type ClaimPairingJSONRequestBody = PairingClaim
 
 // UpsertProgressJSONRequestBody defines body for UpsertProgress for application/json ContentType.
 type UpsertProgressJSONRequestBody = ProgressUpdate
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListDevices List the devices holding a token
+	// (GET /api/v1/admin/devices)
+	ListDevices(w http.ResponseWriter, r *http.Request)
+	// RevokeDevice Revoke a device's token
+	// (DELETE /api/v1/admin/devices/{id})
+	RevokeDevice(w http.ResponseWriter, r *http.Request, id DeviceId)
+	// ApprovePairing Approve a pairing attempt by its user code
+	// (POST /api/v1/admin/pairing/approve)
+	ApprovePairing(w http.ResponseWriter, r *http.Request)
 	// StartScan Start a library scan
 	// (POST /api/v1/admin/scan)
 	StartScan(w http.ResponseWriter, r *http.Request)
@@ -1432,6 +1700,12 @@ type ServerInterface interface {
 	// GetMovie Fetch one movie
 	// (GET /api/v1/movies/{id})
 	GetMovie(w http.ResponseWriter, r *http.Request, id MovieId)
+	// StartPairing Begin pairing this device
+	// (POST /api/v1/pairing)
+	StartPairing(w http.ResponseWriter, r *http.Request)
+	// ClaimPairing Collect the device token once pairing has been approved
+	// (POST /api/v1/pairing/claim)
+	ClaimPairing(w http.ResponseWriter, r *http.Request)
 	// UpsertProgress Record playback position for a movie or episode
 	// (PUT /api/v1/progress/{type}/{id})
 	UpsertProgress(w http.ResponseWriter, r *http.Request, pType ItemTypePath, id ItemId)
@@ -1457,6 +1731,60 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListDevices operation middleware
+func (siw *ServerInterfaceWrapper) ListDevices(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListDevices(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeDevice operation middleware
+func (siw *ServerInterfaceWrapper) RevokeDevice(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id DeviceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeDevice(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ApprovePairing operation middleware
+func (siw *ServerInterfaceWrapper) ApprovePairing(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApprovePairing(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // StartScan operation middleware
 func (siw *ServerInterfaceWrapper) StartScan(w http.ResponseWriter, r *http.Request) {
@@ -1642,6 +1970,34 @@ func (siw *ServerInterfaceWrapper) GetMovie(w http.ResponseWriter, r *http.Reque
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMovie(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartPairing operation middleware
+func (siw *ServerInterfaceWrapper) StartPairing(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartPairing(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ClaimPairing operation middleware
+func (siw *ServerInterfaceWrapper) ClaimPairing(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ClaimPairing(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1930,6 +2286,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/healthz", wrapper.GetHealth)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/pairing", wrapper.StartPairing)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/pairing/claim", wrapper.ClaimPairing)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/movies", wrapper.ListMovies)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/movies/{id}", wrapper.GetMovie)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/series", wrapper.ListSeries)
@@ -1942,6 +2300,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/images/{id}", wrapper.GetImage)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/scan", wrapper.StartScan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/scan/status", wrapper.GetScanStatus)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/pairing/approve", wrapper.ApprovePairing)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/devices", wrapper.ListDevices)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/admin/devices/{id}", wrapper.RevokeDevice)
 
 	return m
 }

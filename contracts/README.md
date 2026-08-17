@@ -9,7 +9,7 @@ generated; it is written by hand and everything else follows from it.
 
 | Path | |
 |---|---|
-| `openapi.yaml` | OpenAPI 3.0.3. 13 operations across five tags: system, library, playback, media, admin. |
+| `openapi.yaml` | OpenAPI 3.0.3. 18 operations across six tags: system, pairing, library, playback, media, admin. |
 
 ## How it works
 
@@ -51,9 +51,10 @@ tests rather than guidelines because each one is invisible until a client is bei
 - **Every list response is a named component** — `MovieList`, `SeriesList`, `ContinueWatchingList` —
   never an inline object. An inline list gives each generator an anonymous type that consumers
   cannot name.
-- **Exactly two operations are unauthenticated.** The document sets `security: [bearerAuth]`
-  globally; only `getHealth` and `streamMedia` override it with `security: []`. A third one appearing
-  is a test failure, which is the point.
+- **Exactly four operations are unauthenticated.** The document sets `security: [bearerAuth]`
+  globally; only `getHealth`, `streamMedia`, `startPairing` and `claimPairing` override it with
+  `security: []`. A fifth one appearing is a test failure, which is the point. The list grew once,
+  for pairing, and the reason is recorded below rather than left to the diff.
 
 A companion test, `server/generated_output_test.go`, checks the other direction offline: every
 `operationId` here appears in both generated trees, and neither tree is stale. It never runs a
@@ -69,7 +70,36 @@ are left out of `required` and omitted from responses instead of being sent as n
 **Two authentication schemes, not one.** `bearerAuth` is a per-device token stored hashed. `adminAuth`
 is a separate bootstrap token that only reaches `/api/v1/admin/**`, because a scan is the most
 expensive thing the server can be asked to do and its report discloses the filesystem layout.
-Device pairing is deliberately absent from v1 — it is [#28](https://github.com/juthoff/Media-Player/issues/28).
+Pairing sharpens that split rather than blurring it: `approvePairing` is what turns an
+unauthenticated request into a device token, so it sits behind `adminAuth` with the scan operations.
+
+**The pairing flow issues two codes, not one.** A device with no token cannot present one to ask for
+one, so `startPairing` and `claimPairing` are unauthenticated and are therefore the only route from
+no credential to a credential this API has. `startPairing` returns a short `userCode` the device
+*displays* and a long `deviceCode` it *keeps*; a person reads the short one and approves it with the
+admin token, and only the holder of the long one can then redeem the token. Collapsing them would
+make the string being read aloud across a room the same string that mints the credential. The
+contract states the rest as server requirements, in the same spirit as `StreamToken`: 128 bits of
+entropy in `deviceCode` and 40 in `userCode`, a user-code alphabet with no visually confusable
+characters, a `userCode` unique across every open attempt, constant-time comparison, single-use
+consumption by one conditional write, a minutes-long expiry on the server's own clock, a global cap
+on open attempts, and `429`. Both codes travel in request bodies, never in a path or query, so
+neither can be left behind in an access log — on plain HTTP that log outlives the attempt many times
+over.
+
+Two of those bounds exist for reasons worth stating, because both are the kind of thing that looks
+optional. The `userCode` must be unique among open attempts because `approvePairing` names an
+attempt by that code alone — without uniqueness, flooding the server with attempts eventually lands
+one that collides with the code a household is about to approve. And the per-address rate limit is
+not sufficient by itself on a LAN, where one machine can help itself to as many source addresses as
+it wants, which is why there is a global cap as well.
+
+Device tokens do not expire; `revokeDevice` is what ends one, and `listDevices` exists so a lost
+device can be named in order to be revoked. Revocation does not reach a stream URL already signed —
+see `StreamToken` — which is why that lifetime is capped at an hour.
+
+None of this is enforced yet. The five operations answer `501`; the implementation is
+[#13](https://github.com/juthoff/Media-Player/issues/13).
 
 **`streamMedia` is unauthenticated by design.** `<video>` and `AVPlayer` want a plain URL they can
 issue their own range requests against, and neither will attach a bearer header. The stream token

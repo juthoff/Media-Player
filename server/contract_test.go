@@ -19,12 +19,12 @@
 // list responses are shaped so the generators emit usable types. Those three
 // rules are the ones that bite silently, so they are asserted here.
 //
-// Assertions use the standard library only. gopkg.in/yaml.v3 is the module's
-// single dependency and is used purely to parse the document under test — it is
-// pure Go with no transitive dependencies, so the cgo-free arm64 cross-compile
-// is unaffected. The document is deliberately parsed into generic YAML nodes
-// rather than typed structs: typed structs would silently drop anything the
-// struct does not model, which is exactly where a missing description hides.
+// Assertions use the standard library only. gopkg.in/yaml.v3 is used purely to
+// parse the document under test — it is pure Go with no transitive
+// dependencies, so the cgo-free arm64 cross-compile is unaffected. The document
+// is deliberately parsed into generic YAML nodes rather than typed structs:
+// typed structs would silently drop anything the struct does not model, which is
+// exactly where a missing description hides.
 //
 // Scenarios:
 //  1. every endpoint of the v1 surface is present — checks: the path item, the
@@ -35,12 +35,29 @@
 //     header and security scheme carries a description (ADR 0007) — checks: the
 //     `description` field of each, reported as a complete list of file:line
 //     locations, behind a floor that fails if the walk found nothing to walk
-//  4. only the two intended operations are unauthenticated — checks: each
-//     operation's `security` override against a closed allowlist of getHealth
-//     and streamMedia, in both directions
+//  4. every operation carries the security it is supposed to — checks: each
+//     operation's `security` override against a closed allowlist, in both
+//     directions: that only getHealth, streamMedia, startPairing and
+//     claimPairing are unauthenticated, and that the five operations under
+//     /api/v1/admin name adminAuth rather than inheriting the device token
 //  5. list responses resolve to named schema components — checks: the `$ref` on
-//     the 200 application/json schema of listMovies, listSeries and
-//     listContinueWatching, and that each referenced component exists
+//     the 200 application/json schema of listMovies, listSeries,
+//     listContinueWatching and listDevices, and that each referenced component
+//     exists
+//  6. the pairing codes never travel in a path or a query — checks: the
+//     `parameters` list of startPairing, claimPairing and approvePairing, the
+//     `parameters` hoisted onto their path items, and their path templates
+//  7. the two unauthenticated pairing operations declare a rate limit — checks:
+//     the `'429'` entry under the responses of startPairing and claimPairing,
+//     and that the response component it references exists
+//  8. every request body is closed to unknown fields — checks, for every
+//     requestBody in the document: the `$ref` on its media-type schema, the
+//     existence of the component it names, and that component's
+//     `additionalProperties`, behind a floor that fails if the walk found no
+//     request bodies
+//  9. the approval and claim bodies cannot carry each other's code — checks: the
+//     property set of PairingClaim and of PairingApproval, and the named
+//     forbidden property on each
 //
 // Out of scope:
 //   - Structural validity of the document (`redocly lint` in CI owns that) and
@@ -48,8 +65,9 @@
 //   - Whether `make generate` reproduces the committed generated trees byte for
 //     byte: that needs the generators, which land in issue #3, and a test that
 //     shells out to them would be a build check wearing a test's clothes.
-//   - Handler-to-operation parity. There are no handlers yet; once there are,
-//     the generated ServerInterface makes the compiler enforce it.
+//   - Handler-to-operation parity. The generated ServerInterface makes the
+//     compiler enforce it: internal/api asserts it implements that interface,
+//     so an operation added here fails the build until a handler exists.
 //   - The prose itself. That every description exists is checkable; that it is
 //     any good is a review question.
 package server_test
@@ -186,21 +204,32 @@ func isOptionalSecurity(list *yaml.Node) bool {
 	return false
 }
 
-// firstScheme names the security scheme a requirement list demands, or "" if it
-// names none. Every list in this document holds exactly one requirement naming
-// exactly one scheme; a document that grew alternatives would need this to
-// return a set instead, and the scenario that calls it would need to say which
-// alternatives it will accept.
-func firstScheme(list *yaml.Node) string {
-	if list == nil || list.Kind != yaml.SequenceNode {
-		return ""
+// soleScheme names the one security scheme a requirement list demands. ok is
+// false if the list does not have that shape — no scheme, or more than one way
+// to satisfy it.
+//
+// The distinction is the whole point rather than pedantry about YAML. A list of
+// several requirements is an *alternatives* list in OpenAPI: `security:
+// [{adminAuth: []}, {bearerAuth: []}]` on revokeDevice means either credential
+// gets in, so a device token would revoke devices. That list is not empty and
+// holds no empty requirement, so isOptionalSecurity calls it closed; returning
+// the first scheme found would report `adminAuth` and the allowlist would agree
+// with itself while the route stood open to any paired device. Two schemes
+// inside one requirement are the opposite — both required at once — which this
+// document has no use for either.
+//
+// So a list that is not exactly one requirement naming exactly one scheme is
+// reported rather than summarised, and the caller fails on it. A document that
+// genuinely wants alternatives has to come back here and say which it accepts.
+func soleScheme(list *yaml.Node) (name string, ok bool) {
+	if list == nil || list.Kind != yaml.SequenceNode || len(list.Content) != 1 {
+		return "", false
 	}
-	for _, requirement := range list.Content {
-		for _, scheme := range entries(requirement) {
-			return scheme.key
-		}
+	named := entries(list.Content[0])
+	if len(named) != 1 {
+		return "", false
 	}
-	return ""
+	return named[0].key, true
 }
 
 // securityLists returns every operation-level `security` list in the document,
@@ -260,6 +289,63 @@ func operations(root *yaml.Node) []operation {
 				id:     text(field(itemEntry.value, "operationId")),
 				node:   itemEntry.value,
 			})
+		}
+	}
+	return found
+}
+
+// requestBody is one operation's request body for one media type, resolved to
+// the component schema behind it.
+type requestBody struct {
+	// op is the operation the body belongs to, kept whole so a failure can name
+	// the route as well as the schema.
+	op operation
+	// mediaType is the key under `content`, so that a document which grows a
+	// second representation of the same body reports which one is at fault.
+	mediaType string
+	// ref is the raw `$ref` text on the media type's schema, or "" when the
+	// schema is written inline. Inline is a finding in its own right rather than
+	// a case to handle: a rule about a named component cannot be stated about a
+	// body that has no name.
+	ref string
+	// name is the component name ref points at, or "" when ref is not a
+	// reference into components.schemas.
+	name string
+	// schema is the component node ref resolves to, or nil when it resolves to
+	// nothing — which is a dangling reference and a finding of its own.
+	schema *yaml.Node
+}
+
+// requestBodies collects every operation request body in the document, one
+// entry per media type, in document order.
+//
+// Only references into `#/components/schemas/` are resolved. That is every
+// reference the document uses and the only shape the closure rule is stated
+// about; anything else comes back with a nil schema and is reported by the
+// caller rather than silently skipped.
+//
+// Reusable bodies under `components.requestBodies` are not followed. Nothing
+// declares one today, and an entry whose `content` sits behind a `$ref` would
+// arrive here with no media types at all — so the caller's floor on the total
+// count is what would catch the day that changes.
+func requestBodies(root *yaml.Node) []requestBody {
+	const prefix = "#/components/schemas/"
+	schemas := field(field(root, "components"), "schemas")
+
+	var found []requestBody
+	for _, op := range operations(root) {
+		body := field(op.node, "requestBody")
+		if body == nil {
+			continue
+		}
+		for _, media := range entries(field(body, "content")) {
+			entry := requestBody{op: op, mediaType: media.key}
+			entry.ref = text(field(field(media.value, "schema"), "$ref"))
+			if name, isComponent := strings.CutPrefix(entry.ref, prefix); isComponent {
+				entry.name = name
+				entry.schema = field(schemas, name)
+			}
+			found = append(found, entry)
 		}
 	}
 	return found
@@ -489,9 +575,10 @@ func TestContract(t *testing.T) {
 	t.Run("every endpoint of the v1 surface is defined", func(t *testing.T) {
 		t.Parallel()
 
-		// The routes the server is specified to expose, from issue #2. This table
-		// is the checklist: an endpoint dropped or renamed in the contract fails
-		// here rather than surfacing as a 404 in a client months later.
+		// The routes the server is specified to expose, from issue #2 and, for
+		// the pairing lifecycle, issue #28. This table is the checklist: an
+		// endpoint dropped or renamed in the contract fails here rather than
+		// surfacing as a 404 in a client months later.
 		//
 		// It checks one direction only. An endpoint added to the contract but
 		// not added here is asserted on by nothing in this scenario, so extend
@@ -501,6 +588,8 @@ func TestContract(t *testing.T) {
 			path   string
 		}{
 			{"get", "/healthz"},
+			{"post", "/api/v1/pairing"},
+			{"post", "/api/v1/pairing/claim"},
 			{"get", "/api/v1/movies"},
 			{"get", "/api/v1/movies/{id}"},
 			{"get", "/api/v1/series"},
@@ -513,6 +602,9 @@ func TestContract(t *testing.T) {
 			{"get", "/api/v1/images/{id}"},
 			{"post", "/api/v1/admin/scan"},
 			{"get", "/api/v1/admin/scan/status"},
+			{"post", "/api/v1/admin/pairing/approve"},
+			{"get", "/api/v1/admin/devices"},
+			{"delete", "/api/v1/admin/devices/{id}"},
 		}
 
 		defined := make(map[string]operation)
@@ -619,25 +711,35 @@ func TestContract(t *testing.T) {
 		t.Parallel()
 
 		// The document sets a global requirement and an operation overrides it.
-		// Two are entitled to be open: the health probe, which a supervisor calls
-		// without a token, and the stream endpoint, which authenticates on its
-		// token's signature instead. The two admin operations must name
-		// adminAuth rather than inherit the device token, because a device token
-		// must not be able to trigger a full rescan or read the scan report.
+		// Four are entitled to be open: the health probe, which a supervisor
+		// calls without a token; the stream endpoint, which authenticates on its
+		// token's signature instead; and the two pairing operations a device
+		// reaches before it has a token, which cannot require the credential
+		// they exist to hand out. The admin operations must name adminAuth
+		// rather than inherit the device token, because a device token must not
+		// be able to trigger a full rescan, read the scan report, approve
+		// another device or revoke one.
 		//
 		// Without this scenario, an operation added with a stray `security: []`
 		// passes every other check in this file: it would have a route, an
-		// operationId and a description, and it would be wide open.
+		// operationId and a description, and it would be wide open. The list is
+		// closed for that reason — a fifth open operation is a failure here
+		// until someone writes down why it is entitled to be one.
 		const (
 			open      = "" // no authentication at all
 			deviceTok = "bearerAuth"
 			adminTok  = "adminAuth"
 		)
 		want := map[string]string{
-			"getHealth":     open,
-			"streamMedia":   open,
-			"startScan":     adminTok,
-			"getScanStatus": adminTok,
+			"getHealth":      open,
+			"streamMedia":    open,
+			"startPairing":   open,
+			"claimPairing":   open,
+			"startScan":      adminTok,
+			"getScanStatus":  adminTok,
+			"approvePairing": adminTok,
+			"listDevices":    adminTok,
+			"revokeDevice":   adminTok,
 		}
 
 		// The premise first: every operation without an override inherits the
@@ -652,6 +754,17 @@ func TestContract(t *testing.T) {
 			t.Fatal("the global `security` block contains an empty requirement, which makes " +
 				"authentication optional document-wide")
 		}
+		// Which scheme it names, not just that it names one. Everything below
+		// compares against deviceTok as the inherited default, and that default is
+		// a constant here rather than a reading of the document — so without this
+		// check, renaming the global requirement would leave every unoverridden
+		// operation still computing bearerAuth, matching, and passing, while the
+		// document actually demanded a different credential.
+		if scheme, ok := soleScheme(global); !ok || scheme != deviceTok {
+			t.Fatalf("the global `security` block names %q, want exactly one requirement naming %q — "+
+				"the per-operation checks below assume that is what an operation inherits",
+				scheme, deviceTok)
+		}
 
 		byId := make(map[string]operation, len(want))
 		for _, op := range operations(root) {
@@ -662,7 +775,21 @@ func TestContract(t *testing.T) {
 				if isOptionalSecurity(security) {
 					got = open
 				} else {
-					got = firstScheme(security)
+					scheme, ok := soleScheme(security)
+					if !ok {
+						// Reported rather than folded into `got`, because the
+						// comparison below cannot express it: an alternatives
+						// list satisfied by either credential would match the
+						// allowlist on its stricter half while standing open to
+						// the weaker one.
+						t.Errorf("%s (%s) has a `security` list that is not exactly one "+
+							"requirement naming exactly one scheme; several requirements are "+
+							"alternatives, so the weakest of them is what actually guards the "+
+							"route — say which are intended here before writing one",
+							op.route(), op.id)
+						continue
+					}
+					got = scheme
 				}
 			}
 
@@ -675,7 +802,8 @@ func TestContract(t *testing.T) {
 			}
 			switch {
 			case got == open:
-				t.Errorf("%s (%s) is unauthenticated; only getHealth and streamMedia may be",
+				t.Errorf("%s (%s) is unauthenticated; only getHealth, streamMedia, "+
+					"startPairing and claimPairing may be",
 					op.route(), op.id)
 			case expected == open:
 				t.Errorf("%s (%s) is expected to be unauthenticated but requires %q",
@@ -717,7 +845,7 @@ func TestContract(t *testing.T) {
 		// An inline object here is the defect from issue #2: all three generators
 		// emit an anonymous type for it, which is unusable as a function parameter
 		// or a state type in any of the three languages.
-		listOperations := []string{"listMovies", "listSeries", "listContinueWatching"}
+		listOperations := []string{"listMovies", "listSeries", "listContinueWatching", "listDevices"}
 
 		byId := make(map[string]operation)
 		for _, op := range operations(root) {
@@ -753,6 +881,270 @@ func TestContract(t *testing.T) {
 				name := strings.TrimPrefix(ref, prefix)
 				if field(schemas, name) == nil {
 					t.Errorf("%s references %s, which is not defined in components.schemas", id, ref)
+				}
+			})
+		}
+	})
+
+	t.Run("the pairing codes never travel in a path or a query", func(t *testing.T) {
+		t.Parallel()
+
+		// Every one of these three operations carries a live credential: the long
+		// deviceCode that redeems a token, and the short userCode that names the
+		// attempt an approver is about to bless. A path or query parameter is
+		// written to an access log, a proxy log and a browser history by default,
+		// and this deployment runs plain HTTP over a LAN — so a code that reached a
+		// path would outlive the attempt's own expiry in a file nobody rotates.
+		// middleware.go's redactPath exists because /stream/{token} made exactly
+		// this mistake unavoidable; these three are shaped so it cannot arise.
+		//
+		// The assertion is "no parameters at all" rather than "no parameter named
+		// deviceCode", because the defect this guards against is a parameter added
+		// later under a name nobody thought to forbid. A pairing operation that
+		// genuinely needs one has to delete this expectation deliberately.
+		codeCarrying := []string{"startPairing", "claimPairing", "approvePairing"}
+
+		byId := make(map[string]operation)
+		for _, op := range operations(root) {
+			byId[op.id] = op
+		}
+		paths := field(root, "paths")
+
+		for _, id := range codeCarrying {
+			t.Run(id, func(t *testing.T) {
+				// Attributes checked: the operation's `parameters`, the `parameters`
+				// hoisted onto its path item, and its path template.
+				t.Parallel()
+
+				op, ok := byId[id]
+				if !ok {
+					t.Fatalf("no operation with operationId %q in the contract", id)
+				}
+
+				if list := field(op.node, "parameters"); list != nil && len(list.Content) > 0 {
+					var names []string
+					for _, param := range list.Content {
+						// A parameter is either inline (name) or a $ref, never both, so
+						// concatenating yields whichever is present without a branch.
+						names = append(names, text(field(param, "name"))+text(field(param, "$ref")))
+					}
+					t.Errorf("%s (%s) declares %d parameter(s) (%s); the pairing codes are secrets "+
+						"and must reach the server in the request body only — a path or query "+
+						"parameter is logged verbatim by every proxy on the way",
+						op.route(), id, len(list.Content), strings.Join(names, ", "))
+				}
+
+				// A parameter hoisted to the path item applies to every operation
+				// under it, so a query parameter added there lands on this operation
+				// without the operation object changing at all.
+				if list := field(field(paths, op.path), "parameters"); list != nil && len(list.Content) > 0 {
+					t.Errorf("the path item %s declares %d shared parameter(s), which apply to %s; "+
+						"a hoisted parameter reaches the wire exactly like an operation's own",
+						op.path, len(list.Content), id)
+				}
+
+				// The path template is the other half of the same rule: a code
+				// carried as `/api/v1/pairing/claim/{deviceCode}` would need no
+				// `parameters` entry to be wrong, only an incomplete one.
+				if strings.Contains(op.path, "{") {
+					t.Errorf("%s (%s) is templated; a pairing code interpolated into the path is "+
+						"the value this scenario exists to keep out of an access log",
+						op.route(), id)
+				}
+			})
+		}
+	})
+
+	t.Run("the two unauthenticated pairing operations declare a rate limit", func(t *testing.T) {
+		t.Parallel()
+
+		// These two are the only route from no credential at all to a device token,
+		// which makes them the only place in the API where guessing costs an
+		// attacker nothing but time: userCode is short enough to be read across a
+		// room, and claimPairing answers one undifferentiated 404 for every refusal
+		// precisely so that guessing yields no signal. A bound on the attempt rate
+		// is the only thing left that makes those two choices safe, so a `429`
+		// dropped from either operation removes it silently — the document still
+		// lints, every generator still emits a client, and no other scenario in this
+		// file notices.
+		rateLimited := []string{"startPairing", "claimPairing"}
+
+		byId := make(map[string]operation)
+		for _, op := range operations(root) {
+			byId[op.id] = op
+		}
+		defined := field(field(root, "components"), "responses")
+
+		for _, id := range rateLimited {
+			t.Run(id, func(t *testing.T) {
+				// Attributes checked: the `'429'` entry under `responses`, and the
+				// existence of the response component it references.
+				t.Parallel()
+
+				op, ok := byId[id]
+				if !ok {
+					t.Fatalf("no operation with operationId %q in the contract", id)
+				}
+
+				limited := field(field(op.node, "responses"), "429")
+				if limited == nil {
+					var declared []string
+					for _, response := range entries(field(op.node, "responses")) {
+						declared = append(declared, response.key)
+					}
+					t.Fatalf("%s (%s) declares no 429 response (it has %s); it is reachable with no "+
+						"token, so the rate limit is the only bound on guessing a pairing code and "+
+						"a client generated from this document would have no branch for being throttled",
+						op.route(), id, strings.Join(declared, ", "))
+				}
+
+				// A dangling reference here is a 429 that exists in the document and
+				// in no generated client, which is the same outcome as not declaring
+				// one.
+				ref := text(field(limited, "$ref"))
+				if ref == "" {
+					return // an inline 429 is unusual but says the same thing
+				}
+				const prefix = "#/components/responses/"
+				name, isComponent := strings.CutPrefix(ref, prefix)
+				if !isComponent {
+					t.Fatalf("%s: the 429 is %q, want a $ref into %s or an inline response", id, ref, prefix)
+				}
+				if field(defined, name) == nil {
+					t.Errorf("%s references %s, which is not defined in components.responses", id, ref)
+				}
+			})
+		}
+	})
+
+	t.Run("every request body is closed to unknown fields", func(t *testing.T) {
+		// Attributes checked, per request body in the document: the `$ref` on its
+		// media-type schema, the existence of the component it names, and that
+		// component's `additionalProperties`.
+		t.Parallel()
+
+		// Stated over every request body rather than over a list of names, so that
+		// the next operation to take a body inherits the rule instead of needing to
+		// be remembered here.
+		//
+		// An open body is a silent defect: the server ignores what it does not
+		// model, so a client sending `{"userCode":"…","deviceCode":"…"}` gets a
+		// success and believes both fields were honoured. On the pairing bodies
+		// that misunderstanding is the whole flow — see the scenario below — and on
+		// ProgressUpdate it is a position silently not recorded. Closing them makes
+		// the mistake an error at the boundary rather than a wrong belief about
+		// what the server did.
+		// Every body this build decodes goes through readBody, which sets
+		// DisallowUnknownFields (internal/api/body.go) — this keeps the document,
+		// and the three clients generated from it, saying so too.
+		bodies := requestBodies(root)
+		if len(bodies) == 0 {
+			t.Fatal("the walk found no request bodies at all; `paths` or the `requestBody` key is " +
+				"missing or malformed, so a clean run here would mean nothing was checked")
+		}
+
+		for _, body := range bodies {
+			at := fmt.Sprintf("%s (%s) requestBody %s", body.op.route(), body.op.id, body.mediaType)
+
+			if body.name == "" {
+				t.Errorf("%s: the schema is %q, want a $ref into #/components/schemas/ — a rule "+
+					"about a named component cannot be stated about an inline body, and every "+
+					"generator emits an anonymous type for one", at, body.ref)
+				continue
+			}
+			if body.schema == nil {
+				t.Errorf("%s references %s, which is not defined in components.schemas", at, body.ref)
+				continue
+			}
+
+			// Compared as text rather than decoded: `additionalProperties` may hold a
+			// schema as well as a boolean, and a schema there is open to anything
+			// matching it — which is not closed, and is what has to fail.
+			closed := field(body.schema, "additionalProperties")
+			if got := text(closed); got != "false" {
+				t.Errorf("%s: %s sets additionalProperties to %q, want false — an open request "+
+					"body accepts a field the server does not model and answers 2xx, so the "+
+					"caller is told a value took effect when it was dropped",
+					at, body.name, got)
+			}
+		}
+	})
+
+	t.Run("the approval and claim bodies cannot carry each other's code", func(t *testing.T) {
+		t.Parallel()
+
+		// The separation between the two codes is the flow, not a detail of it. The
+		// short userCode is read aloud and typed in, so it only ever *names* an
+		// attempt; the long deviceCode is what redeems one. Let either body accept
+		// the other's field and that collapses: a PairingApproval carrying a
+		// deviceCode would let an authenticated approver mint a token outright
+		// rather than bless one already being asked for, and a PairingClaim
+		// carrying a userCode would make the string displayed on a screen in a room
+		// sufficient to collect the token.
+		//
+		// Asserted as an exact property set rather than as the absence of one name.
+		// Any third field on either of these is a change to what an unauthenticated
+		// caller may say about a credential, and it should fail here until someone
+		// writes down why.
+		tests := []struct {
+			schema string
+			// want is the complete property set the schema may declare.
+			want []string
+			// forbidden is the other operation's code, named separately so the
+			// failure reads as the security property rather than as a diff.
+			forbidden string
+			// why explains what accepting forbidden would let a caller do.
+			why string
+		}{
+			{
+				schema:    "PairingClaim",
+				want:      []string{"deviceCode"},
+				forbidden: "userCode",
+				why: "the short code is displayed on the device's screen, so a claim body that " +
+					"accepted one would let anyone who read it collect the token",
+			},
+			{
+				schema:    "PairingApproval",
+				want:      []string{"userCode"},
+				forbidden: "deviceCode",
+				why: "an approver never handles the long code, so an approval body that accepted " +
+					"one would turn this route into a way to mint a token outright",
+			},
+		}
+
+		schemas := field(field(root, "components"), "schemas")
+
+		for _, tc := range tests {
+			t.Run(tc.schema, func(t *testing.T) {
+				// Attributes checked: the schema's property set, and the named
+				// forbidden property within it.
+				t.Parallel()
+
+				schema := field(schemas, tc.schema)
+				if schema == nil {
+					t.Fatalf("%s is not defined in components.schemas", tc.schema)
+				}
+
+				var properties []string
+				for _, property := range entries(field(schema, "properties")) {
+					properties = append(properties, property.key)
+				}
+				if len(properties) == 0 {
+					t.Fatalf("%s declares no properties; a body that models nothing is not a body "+
+						"this scenario can say anything about", tc.schema)
+				}
+
+				if slices.Contains(properties, tc.forbidden) {
+					t.Errorf("%s declares a %q property: %s", tc.schema, tc.forbidden, tc.why)
+				}
+				// slices.Equal is order-sensitive and entries() preserves document
+				// order, so want must list properties in the order the contract
+				// declares them.
+				if !slices.Equal(properties, tc.want) {
+					t.Errorf("%s declares %v, want exactly %v — the two pairing codes are separated "+
+						"on purpose, so a field added to either body is a change to what an "+
+						"unauthenticated caller may assert about a credential",
+						tc.schema, properties, tc.want)
 				}
 			})
 		}
