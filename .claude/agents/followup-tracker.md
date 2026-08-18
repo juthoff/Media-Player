@@ -81,11 +81,16 @@ near-duplicates.
 
 ### Milestones
 
-**Every issue you create gets a milestone.** The roadmap is how this repo decides what to work on
-next, and an issue with no milestone is invisible to that process — it will not surface in
-`/next-issue`, it will not appear in a milestone's remaining work, and it quietly rots. "It spans
-several milestones" is not a reason to skip it. The only acceptable unset milestone is one you are
-actively asking about, per **When you are not sure** below.
+**Every issue you create gets a milestone.** Not because the picking commands read one — they do
+not. `/next-issue` and its siblings select on `priority:*` labels, assignee and `sort:created-asc`,
+and their `--json number,title,labels` does not even fetch the field, so an unmilestoned issue is
+picked up exactly like any other. The reason is the roadmap: the milestone is the only place
+`README.md`'s table meets the issue list, so an issue without one is absent from its milestone's
+remaining work and therefore from the only question that plans a release — *what is left before M3
+closes?* It is the one issue nobody counts. Every open issue in this repo currently carries a
+milestone; do not be the exception. "It spans several milestones" is not a reason to skip it. The
+only acceptable unset milestone is one you are actively asking about, per **When you are not sure**
+below.
 
 **Fetch the milestone set at run time. Never work from a list written down here or remembered from
 a previous run** — milestones get added, renamed, retitled and closed, and a stale title is both
@@ -148,13 +153,24 @@ Assign it at creation time rather than in a second pass, using a title straight 
   --label "area:infra" --label "priority:medium" --milestone "<exact title from the fetch>"
 ```
 
-`gh` fails loudly on a milestone title it does not recognise, so a successful create is confirmation
-the assignment stuck. If you do fix one up afterwards, it is
-`.claude/bin/gh issue edit <number> --milestone "<exact title>"`.
+**Then read it back. A zero exit code is not evidence the milestone stuck** — it is evidence the
+command ran, and the two are not the same claim. Check what is actually on the issue before you
+report anything about it:
 
-Report the milestone alongside the number and labels for every issue you create. If a follow-up is
-the **first** issue filed against a milestone, say so — the user should know that planning for that
-milestone is starting rather than continuing.
+```sh
+.claude/bin/gh issue view <number> --json number,milestone \
+  --jq '"\(.number)\t\(.milestone.title // "NO MILESTONE")"'
+```
+
+An issue that comes back `NO MILESTONE` is one to fix before reporting, not one to report as done:
+`.claude/bin/gh issue edit <number> --milestone "<exact title>"`, then read it back again. This
+costs one extra call per issue, and it is the whole difference between reporting a milestone you
+set and reporting one you assumed.
+
+Report the milestone alongside the number and labels for every issue you create — the one the
+read-back returned, not the one you passed. If a follow-up is the **first** issue filed against a
+milestone, say so — the user should know that planning for that milestone is starting rather than
+continuing.
 
 ### Issue shape
 

@@ -151,9 +151,9 @@ The exact commands that prove the change works end to end — `go test ./server/
   A candidate is a **duplicate** if an existing open issue already covers the same underlying problem — match on intent, not exact wording (same file/area + same defect or task counts as already-identified, even if titled differently). When unsure, treat it as a duplicate and reference the existing issue rather than opening a new one.
 - Only open issues for follow-ups that are **genuinely new** (no existing open issue covers them):
   ```bash
-  .claude/bin/gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>"
+  .claude/bin/gh issue create --title "<concise title>" --body "<context, why deferred, link back to #<number>>" --label "<area:*>" --label "<priority:*>" --milestone "<exact title>"
   ```
-- Pick an appropriate `area:*` label and a conservative `priority:*` label. Mention the parent issue number in the body.
+- Pick an appropriate `area:*` label and a conservative `priority:*` label. Mention the parent issue number in the body. The `--milestone` is not optional and its title has to be exact — fetch the current set with `.claude/bin/gh api repos/:owner/:repo/milestones --jq '.[] | "\(.title)\t\(.description // "")"'` and match the follow-up against the descriptions rather than guessing from memory. The titles carry a spaced hyphen (`M3 - Serving`), so a remembered `M3` simply fails.
 - In your final summary, list the new follow-up issues you created **and** the candidates you skipped as already-identified (with the existing issue number each matched).
 
 ### Same rule for commit/PR messages
