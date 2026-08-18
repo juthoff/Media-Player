@@ -11,10 +11,15 @@
 // wire format, so changing the format has to be a deliberate act on both sides
 // rather than a silent one on one.
 //
+// The key those tokens are signed with is restated here on the same terms. The
+// configured text is not the HMAC key — it is run through HKDF first — so a
+// hand-assembled token has to derive it too, and derivedKey does that from the
+// hash, the label and the length written out rather than borrowed.
+//
 // This file also holds what the other two external test files borrow from it:
-// testSigningKey, the wire-format helpers, and newSigner. streamer_test.go uses
-// rawToken to forge the one token NewSigner refuses to mint — the one signed
-// over an empty key.
+// testSigningKey, shortSigningKey, the wire-format helpers, derivedKey and
+// newSigner. streamer_test.go uses rawToken to forge the tokens NewSigner
+// refuses to mint — the ones signed over a key it will not build a signer on.
 //
 // Scenarios:
 //  1. a minted token round-trips every claim — checks: Claims.ItemType,
@@ -39,14 +44,29 @@
 //     under it still verifies
 //  8. a signer over an empty key is refused — checks: that NewSigner returns
 //     ErrUnsigned and no signer, for a nil and for an empty key
-//  9. a token survives a URL path segment unescaped — checks: the token against
+//  9. a key below the minimum is refused, and the minimum itself is not —
+//     checks, per key length: that NewSigner returns ErrKeyTooShort and not
+//     ErrUnsigned and no signer below the floor, that the message carries both
+//     the key's length and the minimum, and that a key of exactly
+//     MinSigningKeyBytes mints a token that verifies
+//  10. the HMAC key is derived from the configured text — checks: that a token
+//     signed with the configured text used directly as the key is
+//     ErrTokenSignature, and that the same payload signed with the
+//     independently derived key verifies
+//  11. a token survives a URL path segment unescaped — checks: the token against
 //     ^[A-Za-z0-9._-]+$, and that url.Parse leaves Path and EscapedPath equal
 //     to the path it was given
-//  10. Sign refuses claims it cannot mint — checks: the error and the empty
+//  12. Sign refuses claims it cannot mint — checks: the error and the empty
 //     token for an invalid item type and for an empty item id
-//  11. the signing key is a private copy — checks: that a token still verifies
-//     after the caller zeroed the slice it passed, and that a signer built over
-//     the zeroed slice refuses that same token
+//  13. the derived key is independent of the caller's buffer — checks: that a
+//     token still verifies after the caller zeroed the slice it passed, and
+//     that a signer built over the zeroed slice refuses that same token
+//  14. surrounding whitespace is trimmed before the key is measured — checks,
+//     per key: which sentinel NewSigner returns for a key one byte short
+//     carrying a trailing newline and for a key of nothing but spaces, that it
+//     is not the other sentinel, and that a key of exactly MinSigningKeyBytes
+//     wrapped in whitespace mints a token the signer over its trimmed form
+//     verifies, and the other way round
 //
 // Out of scope:
 //   - The device field as authorisation. Nothing branches on it: the stream
@@ -60,6 +80,7 @@
 package streaming_test
 
 import (
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -67,6 +88,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,8 +98,16 @@ import (
 )
 
 // testSigningKey is what every scenario in this package signs with. A fixed
-// value, because a token minted here is only ever verified here.
+// value, because a token minted here is only ever verified here. Long enough to
+// clear MinSigningKeyBytes, because everything that expects a working signer
+// depends on it doing so.
 const testSigningKey = "a-stream-signing-key-of-a-reasonable-length"
+
+// shortSigningKey is a configured key below MinSigningKeyBytes: what an
+// operator types when they read the setting as a password rather than as a key.
+// Nothing in this package will sign with it, which is what the scenarios using
+// it are about.
+const shortSigningKey = "zu-kurz"
 
 // wireVersion is the prefix doc.go documents, restated here so that a token
 // assembled by hand does not borrow the constant it is meant to check.
@@ -114,6 +144,31 @@ func encodePayload(c streaming.Claims) []byte {
 	return binary.AppendUvarint(b, uint64(c.ExpiresAt.Unix()))
 }
 
+// derivedKey recomputes the key a Signer actually signs with: HKDF-SHA256 over
+// the configured text, no salt, bound to the label this package binds it to,
+// cut to the hash's own length.
+//
+// Written out here rather than borrowed, for the reason encodePayload records:
+// two copies that agree because they are one copy prove nothing. The label in
+// particular is the package's only rotation lever — bumping its version
+// invalidates every URL signed under the old one — so a change to it has to
+// show up as a failing test rather than as a silent flag day.
+//
+// Every hand-assembled token that is meant to verify goes through here. The
+// ones that are not — the forgeries in scenario 10 and in streamer_test.go —
+// sign over the configured text itself, which is precisely what makes them
+// forgeries.
+func derivedKey(t *testing.T, configured string) []byte {
+	t.Helper()
+
+	key, err := hkdf.Key(sha256.New, []byte(configured), nil,
+		"mediaplayer stream-url signing key v1", 32)
+	if err != nil {
+		t.Fatalf("deriving the signing key: %v", err)
+	}
+	return key
+}
+
 // signRaw assembles a token out of a version and an already-encoded payload
 // section, signing whatever it is handed.
 //
@@ -130,9 +185,9 @@ func signRaw(key []byte, version, payloadSection string) string {
 // rawToken mints a token for claims without going through Sign.
 //
 // Two scenarios need it: one that signs a payload this package would refuse to
-// build, and streamer_test.go's fail-closed check, which needs the token an
-// outsider would mint over an empty key — the one signature NewSigner will not
-// produce.
+// build, and streamer_test.go's fail-closed checks, which need the tokens an
+// outsider would mint over the keys NewSigner will not build a signer on — an
+// empty one and one below the minimum.
 func rawToken(key []byte, c streaming.Claims) string {
 	return signRaw(key, wireVersion, base64.RawURLEncoding.EncodeToString(encodePayload(c)))
 }
@@ -305,7 +360,10 @@ func TestSigner(t *testing.T) {
 			t.Fatalf("decoding the signature of a minted token: %v", err)
 		}
 		encode := base64.RawURLEncoding.EncodeToString
-		key := []byte(testSigningKey)
+		// The derived key, not the configured text: the rows below have to be
+		// correctly signed so that only the payload parser can refuse them, and a
+		// MAC over the text itself would be refused a step earlier as a forgery.
+		key := derivedKey(t, testSigningKey)
 
 		tests := []struct {
 			name  string
@@ -558,7 +616,7 @@ func TestSigner(t *testing.T) {
 		}
 		padded := base64.RawURLEncoding.EncodeToString(append(payload, 0))
 
-		if _, err := signer.Verify(signRaw([]byte(testSigningKey), wireVersion, padded)); !errors.Is(err, streaming.ErrTokenMalformed) {
+		if _, err := signer.Verify(signRaw(derivedKey(t, testSigningKey), wireVersion, padded)); !errors.Is(err, streaming.ErrTokenMalformed) {
 			t.Errorf("Verify() = %v, want ErrTokenMalformed — a correctly signed payload with a "+
 				"trailing byte is a second encoding of one set of claims", err)
 		}
@@ -632,6 +690,139 @@ func TestSigner(t *testing.T) {
 					t.Error("NewSigner() returned a signer alongside the error")
 				}
 			})
+		}
+	})
+
+	t.Run("a key below the minimum is refused, and the minimum itself is not", func(t *testing.T) {
+		t.Parallel()
+
+		// One step weaker than the empty key above, and refused for the same
+		// reason: a key short enough to enumerate offline against a single
+		// observed URL mints signatures an attacker can reproduce, which is a
+		// failure that also looks exactly like success from the outside. Both
+		// rows either side of the floor are here because a threshold nobody
+		// tests in both directions is a threshold that can move by one without
+		// anything noticing.
+		tests := []struct {
+			name string
+			key  []byte
+			// want is the sentinel NewSigner has to return, or nil when the key
+			// is long enough to sign with.
+			want error
+		}{
+			{
+				name: "a single byte, which is the shortest key that is not absent",
+				key:  []byte("k"),
+				want: streaming.ErrKeyTooShort,
+			},
+			{
+				name: "one byte under the minimum, which is the nearest refusal",
+				key:  []byte(strings.Repeat("k", streaming.MinSigningKeyBytes-1)),
+				want: streaming.ErrKeyTooShort,
+			},
+			{
+				name: "exactly the minimum, which is the nearest acceptance",
+				key:  []byte(strings.Repeat("k", streaming.MinSigningKeyBytes)),
+				want: nil,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: which sentinel NewSigner returns, that a
+				// refusal is not ErrUnsigned, that its message carries both
+				// lengths, and that an accepted key round-trips a token.
+				t.Parallel()
+
+				signer, err := streaming.NewSigner(tc.key, func() time.Time {
+					return testExpiry.Add(-time.Hour)
+				})
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("NewSigner() over a key of %d bytes = %v, want %v", len(tc.key), err, tc.want)
+				}
+
+				if tc.want != nil {
+					if signer != nil {
+						t.Error("NewSigner() returned a signer alongside the error")
+					}
+					// A present key that is too short is not an absent one. The
+					// two are separate sentinels so that a caller — and the
+					// startup warning an operator reads — can say which of the
+					// two conditions it is looking at.
+					if errors.Is(err, streaming.ErrUnsigned) {
+						t.Errorf("NewSigner() = %v, want an error that is not ErrUnsigned: the key is "+
+							"present, only too short", err)
+					}
+					// Both numbers, so an operator reading the failure learns
+					// what they configured and what it has to reach.
+					for _, want := range []string{
+						strconv.Itoa(len(tc.key)),
+						strconv.Itoa(streaming.MinSigningKeyBytes),
+					} {
+						if !strings.Contains(err.Error(), want) {
+							t.Errorf("NewSigner() = %v, want the message to carry %q", err, want)
+						}
+					}
+					return
+				}
+
+				// The other half of the threshold: a key at the floor is not
+				// merely accepted, it signs.
+				claims := streaming.Claims{
+					ItemType:  library.ItemMovie,
+					ItemID:    "mv_dfx3hg2qk7",
+					Device:    streaming.UnpairedDevice,
+					ExpiresAt: testExpiry,
+				}
+				token, err := signer.Sign(claims)
+				if err != nil {
+					t.Fatalf("Sign() = %v, want a token", err)
+				}
+				got, err := signer.Verify(token)
+				if err != nil {
+					t.Fatalf("Verify() = %v, want the claims back", err)
+				}
+				if got.ItemID != claims.ItemID {
+					t.Errorf("Claims.ItemID = %q, want %q", got.ItemID, claims.ItemID)
+				}
+			})
+		}
+	})
+
+	t.Run("the HMAC key is derived from the configured text", func(t *testing.T) {
+		// Attributes checked: that Verify returns ErrTokenSignature for a token
+		// signed with the configured text used directly as the key, and that the
+		// same payload signed with the independently derived key verifies.
+		t.Parallel()
+
+		// This is the only scenario in the package that fails if the derivation
+		// is removed. Everything else signs through Signer on both sides, so it
+		// would go on passing over the configured text as the key; the two
+		// tokens below differ in nothing but which key signed them, so exactly
+		// one of them can verify and which one is the whole assertion.
+		signer := newSigner(t, testSigningKey, func() time.Time { return testExpiry.Add(-time.Hour) })
+		payload := base64.RawURLEncoding.EncodeToString(encodePayload(streaming.Claims{
+			ItemType:  library.ItemMovie,
+			ItemID:    "mv_dfx3hg2qk7",
+			Device:    streaming.UnpairedDevice,
+			ExpiresAt: testExpiry,
+		}))
+
+		configured := signRaw([]byte(testSigningKey), wireVersion, payload)
+		if _, err := signer.Verify(configured); !errors.Is(err, streaming.ErrTokenSignature) {
+			t.Errorf("Verify() = %v for a token signed with the configured text as the key, want "+
+				"ErrTokenSignature — the configured text is not the signing key", err)
+		}
+
+		derived := signRaw(derivedKey(t, testSigningKey), wireVersion, payload)
+		got, err := signer.Verify(derived)
+		if err != nil {
+			t.Fatalf("Verify() = %v for a token signed with the derived key, want the claims back: "+
+				"the derivation this test states and the one the package performs have parted "+
+				"company", err)
+		}
+		if got.ItemID != "mv_dfx3hg2qk7" {
+			t.Errorf("Claims.ItemID = %q, want the identifier that was signed", got.ItemID)
 		}
 	})
 
@@ -730,15 +921,21 @@ func TestSigner(t *testing.T) {
 		}
 	})
 
-	t.Run("the signing key is a private copy", func(t *testing.T) {
+	t.Run("the derived key is independent of the caller's buffer", func(t *testing.T) {
 		// Attributes checked: that a token still verifies after the caller zeroed
 		// the slice it passed, and that a signer over the zeroed slice refuses it.
 		t.Parallel()
 
-		// The key arrives from configuration as a slice the caller owns. A signer
-		// that kept the caller's slice would change what it verifies the moment
-		// anything reused or wiped that buffer, and the symptom would be a run of
+		// The configured text arrives as a slice the caller owns, and the key the
+		// signer holds is derived from it. What this proves is that the derived
+		// key is a value of its own rather than a view onto that buffer: a signer
+		// still reading the caller's slice would change what it verifies the
+		// moment anything reused or wiped it, and the symptom would be a run of
 		// unexplained 403s rather than anything that names a cause.
+		//
+		// Zeroing leaves the slice at its original length, so it still clears
+		// MinSigningKeyBytes and the second signer below is one NewSigner will
+		// build — over a different key, which is the point.
 		key := []byte(testSigningKey)
 		signer := newSigner(t, string(key), func() time.Time { return testExpiry.Add(-time.Hour) })
 
@@ -767,6 +964,109 @@ func TestSigner(t *testing.T) {
 		if _, err := zeroed.Verify(token); !errors.Is(err, streaming.ErrTokenSignature) {
 			t.Errorf("Verify() = %v against a signer over the zeroed slice, want ErrTokenSignature",
 				err)
+		}
+	})
+
+	t.Run("surrounding whitespace is trimmed before the key is measured", func(t *testing.T) {
+		t.Parallel()
+
+		// The configured value reaches this package through a YAML file, an
+		// environment variable or somebody's clipboard, and every one of those
+		// carries a trailing newline sooner or later. Two things follow, and both
+		// are rows below: a newline must not be the byte that lifts a short key
+		// over the floor, and a run of spaces must not count as a key at all.
+		// Trimming before the measurement is what makes the length in the refusal
+		// the same length an operator can count.
+		tests := []struct {
+			name string
+			key  string
+			// want is the sentinel NewSigner has to return, or nil when the key
+			// survives the trim long enough to sign with.
+			want error
+			// notWant is the sentinel it must not be, so that a row proves which
+			// of the two checks refused the key rather than only that one did.
+			notWant error
+		}{
+			{
+				name:    "a key one byte short with a trailing newline, which measures the minimum raw",
+				key:     strings.Repeat("k", streaming.MinSigningKeyBytes-1) + "\n",
+				want:    streaming.ErrKeyTooShort,
+				notWant: streaming.ErrUnsigned,
+			},
+			{
+				name:    "a key of nothing but spaces, which is a setting nobody filled in",
+				key:     strings.Repeat(" ", streaming.MinSigningKeyBytes),
+				want:    streaming.ErrUnsigned,
+				notWant: streaming.ErrKeyTooShort,
+			},
+			{
+				name: "exactly the minimum wrapped in whitespace at both ends",
+				key:  " \n" + strings.Repeat("k", streaming.MinSigningKeyBytes) + " \n",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: which sentinel NewSigner returns, that it is
+				// not the other one, that no signer came back with it, and — for the
+				// key that is accepted — that a token minted over the padded form
+				// verifies against the trimmed form and the other way round.
+				t.Parallel()
+
+				clock := func() time.Time { return testExpiry.Add(-time.Hour) }
+				padded, err := streaming.NewSigner([]byte(tc.key), clock)
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("NewSigner() over a key of %d raw bytes = %v, want %v",
+						len(tc.key), err, tc.want)
+				}
+
+				if tc.want != nil {
+					if padded != nil {
+						t.Error("NewSigner() returned a signer alongside the error")
+					}
+					if errors.Is(err, tc.notWant) {
+						t.Errorf("NewSigner() = %v, want an error that is not %v — the two conditions "+
+							"send an operator to different settings", err, tc.notWant)
+					}
+					return
+				}
+
+				// The two signers are the same key or they are not, and nothing
+				// short of a token crossing between them says which. Both
+				// directions, because a Signer that trimmed on the way in but not
+				// on the way out would pass one of them.
+				trimmed := newSigner(t, strings.TrimSpace(tc.key), clock)
+				claims := streaming.Claims{
+					ItemType:  library.ItemMovie,
+					ItemID:    "mv_dfx3hg2qk7",
+					Device:    streaming.UnpairedDevice,
+					ExpiresAt: testExpiry,
+				}
+
+				crossings := []struct {
+					name         string
+					mint, verify *streaming.Signer
+				}{
+					{name: "minted padded, verified trimmed", mint: padded, verify: trimmed},
+					{name: "minted trimmed, verified padded", mint: trimmed, verify: padded},
+				}
+				for _, crossing := range crossings {
+					token, err := crossing.mint.Sign(claims)
+					if err != nil {
+						t.Fatalf("Sign() = %v, want a token", err)
+					}
+					got, err := crossing.verify.Verify(token)
+					if err != nil {
+						t.Errorf("Verify() = %v for a token %s, want the claims back: the padded key "+
+							"and the trimmed one are meant to be one key", err, crossing.name)
+						continue
+					}
+					if got.ItemID != claims.ItemID {
+						t.Errorf("Claims.ItemID = %q for a token %s, want %q",
+							got.ItemID, crossing.name, claims.ItemID)
+					}
+				}
+			})
 		}
 	})
 }

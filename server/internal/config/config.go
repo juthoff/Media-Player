@@ -104,11 +104,14 @@ type Streaming struct {
 	// SigningKey is the HMAC key that signs expiring stream URLs. It has no
 	// default: a signing key with a known value is not a signing key.
 	//
-	// An empty value is permitted and warned about rather than refused. The
-	// add-on supervisor restarts a container that exits, so a missing variable
-	// would become a restart loop and take browsing away from a household that
-	// could still browse; playback alone fails, and internal/streaming fails it
-	// closed at both ends.
+	// An empty value is permitted and warned about rather than refused, and so
+	// is one shorter than streaming.MinSigningKeyBytes, which that package
+	// refuses to sign with. The add-on supervisor restarts a container that
+	// exits, so a missing or short variable would become a restart loop and take
+	// browsing away from a household that could still browse; playback alone
+	// fails, and internal/streaming fails it closed at both ends. Validate
+	// deliberately checks neither: the refusal belongs at the point of signing,
+	// not at boot.
 	SigningKey Secret
 }
 

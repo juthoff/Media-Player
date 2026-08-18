@@ -2,6 +2,7 @@ package streaming
 
 import (
 	"bytes"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -62,6 +63,40 @@ const (
 	// rather than to an empty slot or to an identifier that would look real in a
 	// log.
 	UnpairedDevice = "unpaired"
+
+	// MinSigningKeyBytes is the shortest configured signing key this package
+	// will sign with. Below it NewSigner refuses, and a server built over such a
+	// key mints nothing and accepts nothing.
+	//
+	// `openssl rand -base64 32` yields 44 ASCII bytes, comfortably above it. The
+	// margin is deliberate: the recipe the README recommends should never trip
+	// the floor, and the value is measured as configured text rather than
+	// decoded, so a threshold set at the recipe's own length would be a coin
+	// toss. Bytes and not runes, which the name says and which only diverges for
+	// a non-ASCII passphrase — one the entropy note below argues against anyway.
+	//
+	// This is a length floor, not an entropy floor, and it cannot be anything
+	// else: nothing can measure how guessable a passphrase is by looking at it.
+	// A 32-character English sentence carries maybe a sixth of the entropy the
+	// recipe does. What the floor buys is that the cheapest thing an operator
+	// can type is no longer short enough to enumerate offline against a single
+	// observed signature, which is the attack a LAN-sniffable signed URL opens.
+	MinSigningKeyBytes = 32
+
+	// keyDerivationInfo binds a derived key to this one purpose, so that the same
+	// configured text used for a second purpose one day derives a different key
+	// rather than the same one twice.
+	//
+	// It is emphatically not a rotation lever, and the version suffix should not
+	// be read as one. The label is a compile-time constant in this source, so
+	// anyone holding the configured value recomputes the new key from a bumped
+	// label in one line: the only thing that rotates this secret is replacing the
+	// configured value. Bumping the suffix invalidates outstanding URLs, which
+	// expire within DefaultLifetime anyway, and needs a rebuild to do it.
+	//
+	// Its own v1 is unrelated to tokenVersion's: that one versions the wire
+	// format, this one the key's purpose, and neither follows the other.
+	keyDerivationInfo = "mediaplayer stream-url signing key v1"
 )
 
 // tokenEncoding is unpadded base64url: every byte it produces is legal in a URL
@@ -102,30 +137,99 @@ type Claims struct {
 // never written, and hmac.New allocates a fresh MAC per call rather than
 // sharing one.
 type Signer struct {
-	// key is the HMAC secret. It is a private copy, so a caller that reuses or
-	// zeroes the slice it passed cannot change what this signer verifies.
+	// key is the HMAC secret: the derived key, never the configured text.
+	// deriveKey allocates it, so it is already private to this signer — a
+	// caller that reuses or zeroes the slice it passed cannot change what this
+	// signer verifies. INVARIANT: nothing may assign a caller's slice here
+	// without copying it first.
 	key []byte
 	// now is the clock expiry is minted and checked against. Injectable so a
 	// test can pin either side of an expiry boundary without sleeping.
 	now func() time.Time
 }
 
-// NewSigner returns a Signer over key.
+// deriveKey turns the configured text into the fixed-size HMAC key.
+//
+// Be clear about what this does and does not buy. It adds no entropy — HMAC
+// already hashes a key longer than its block and zero-pads a shorter one, so a
+// guessable passphrase costs an attacker exactly as much either way.
+// MinSigningKeyBytes is what stands between a weak key and a signature, not
+// this. What derivation buys is that the key handed to hmac.New is 32 uniform
+// bytes bound to keyDerivationInfo whatever shape the operator configured — raw
+// text, base64 and hex each become 32 uniform bytes, though of course not the
+// same 32, since nothing here decodes anything — which settles for good the
+// question of whether this package ought to be decoding the configured value on
+// the way in. It should not, and now nothing depends on the answer.
+//
+// The salt is nil deliberately. There is no per-deployment value available to
+// salt with, and a constant salt is public and would add nothing the constant
+// info does not; inventing a configuration field to hold one would be a setting
+// an operator cannot answer usefully.
+func deriveKey(configured []byte) ([]byte, error) {
+	// 32 because that is SHA-256's own output length, not because
+	// MinSigningKeyBytes happens to be 32 as well: the two are unrelated, and
+	// changing one must not follow the other.
+	key, err := hkdf.Key(sha256.New, configured, nil, keyDerivationInfo, sha256.Size)
+	if err != nil {
+		// Structurally unreachable: hkdf.Key errors only above 255 hash lengths
+		// (8160 bytes, against the 32 asked for here) or under GODEBUG
+		// fips140=only for a secret below 14 bytes, which NewSigner's floor has
+		// already refused. Propagated rather than ignored because New turns it
+		// into a boot failure, which is right for a fault in this build.
+		return nil, fmt.Errorf("streaming: deriving the signing key: %w", err)
+	}
+	return key, nil
+}
+
+// NewSigner returns a Signer over the key derived from key.
 //
 // An empty key is an error rather than a signer that produces unkeyed MACs.
 // HMAC with an empty key is still a perfectly valid HMAC, so a signer built
 // over one would mint and accept tokens that anyone who knows this format could
 // mint too — a failure that looks exactly like success from the outside.
 //
+// A key shorter than MinSigningKeyBytes is refused for the same reason one step
+// weaker: it would mint tokens whose MAC an attacker can reproduce by
+// enumerating the key offline against one observed URL, which is a failure that
+// also looks exactly like success from the outside. Refusing here rather than
+// warning elsewhere is the point of the issue this closes — signing with a key
+// that cannot carry a signature's weight is worse than not signing, because
+// only one of the two is honest about it.
+//
+// The two are separate errors, ErrUnsigned and ErrKeyTooShort, so a caller can
+// tell an absent key from a present one; both mean the same thing to a
+// Streamer, which collapses them. Any other error is a failure to derive the
+// key — a fault in this build rather than in a configuration — and New
+// propagates that one rather than collapsing it.
+//
+// Surrounding whitespace is trimmed before the key is measured and before it is
+// derived, so that a value pasted with a trailing newline is the same key as the
+// one typed without it, and so that a run of spaces cannot pad a short key over
+// the floor. Nothing else is decoded or normalised; deriveKey explains why that
+// is harmless.
+//
 // now may be nil, which means time.Now.
 func NewSigner(key []byte, now func() time.Time) (*Signer, error) {
+	// INVARIANT: empty is checked before short, or an unset key is reported as
+	// too short and sends an operator looking for a setting they never wrote;
+	// and both are checked before deriveKey, which turns any input at all —
+	// empty included — into 32 uniform bytes and would hide both.
+	key = bytes.TrimSpace(key)
 	if len(key) == 0 {
 		return nil, ErrUnsigned
+	}
+	if len(key) < MinSigningKeyBytes {
+		return nil, fmt.Errorf("streaming: a %d-byte signing key is below the %d-byte minimum: %w",
+			len(key), MinSigningKeyBytes, ErrKeyTooShort)
+	}
+	derived, err := deriveKey(key)
+	if err != nil {
+		return nil, err
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &Signer{key: bytes.Clone(key), now: now}, nil
+	return &Signer{key: derived, now: now}, nil
 }
 
 // Sign returns the token asserting c.

@@ -19,7 +19,7 @@
 // fixture builder and the request helper used below.
 //
 // Scenarios:
-//  9. a named pipe in place of an indexed file is refused rather than served —
+//  12. a named pipe in place of an indexed file is refused rather than served —
 //     checks: that Serve returns ErrFileGone, that it wrote no bytes, that the
 //     error text names no path, and that it returned at all inside the bound
 //
@@ -61,7 +61,7 @@ type servedResponse struct {
 }
 
 // TestServeNamedPipe covers a named pipe standing where an indexed file was.
-// See scenario 9 in the file header.
+// See scenario 12 in the file header.
 func TestServeNamedPipe(t *testing.T) {
 	// Attributes checked: that Serve returns ErrFileGone, that the response body
 	// is empty, that the error text names neither the root nor the stored path,

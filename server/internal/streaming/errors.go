@@ -18,11 +18,27 @@ var (
 	// Issue only. Rendered as 404.
 	ErrTitleNotFound = errors.New("streaming: no title with that identifier")
 
-	// ErrUnsigned is a request to sign a URL on a server with no signing key.
-	// Returned by Issue, and by NewSigner for an empty key. Rendered as 500,
-	// because it is a deployment fault the caller can do nothing about and the
-	// contract declares no status for it.
-	ErrUnsigned = errors.New("streaming: no signing key is configured")
+	// ErrUnsigned is a request to sign a URL on a server that cannot sign one:
+	// no signing key was configured, or the one that was is too short to sign
+	// with. Returned by Issue for both states, and by NewSigner for an empty
+	// key. Rendered as 500, because it is a deployment fault the caller can do
+	// nothing about and the contract declares no status for it.
+	//
+	// The sentence says "usable" rather than naming emptiness, because Issue
+	// cannot tell the two apart by the time it answers and the operator-facing
+	// distinction is drawn once, in the startup warning that names which it was.
+	ErrUnsigned = errors.New("streaming: no usable signing key is configured")
+
+	// ErrKeyTooShort is a configured signing key below MinSigningKeyBytes.
+	// Returned by NewSigner only, wrapped in a message carrying the two lengths.
+	//
+	// New collapses it into a nil signer rather than propagating it, so a short
+	// key costs a deployment its playback and not its boot; nothing that builds
+	// a Streamer through New ever sees it. A caller that reaches NewSigner
+	// directly does, which is why it is exported. It is separate from ErrUnsigned
+	// so a test can prove which of the two checks refused a key rather than only
+	// that one did.
+	ErrKeyTooShort = errors.New("streaming: the signing key is too short to sign with")
 
 	// ErrTokenRejected is a token that did not verify. Serve only. Rendered as
 	// 403.

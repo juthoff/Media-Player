@@ -157,7 +157,10 @@ the SQLite index, never touching the NAS mount.
 read-only mount with HTTP range support, and are never re-encoded. Seeking is
 the client asking for the byte ranges it wants. Stream URLs carry an HMAC
 signature with an expiry, because the LAN runs plain HTTP and a URL travelling
-over it is observable — see
+over it is observable. That observability is also why the signing key is derived
+from the configured value rather than used as typed, and why a key below the
+package's minimum length is refused for signing altogether instead of producing
+a signature that only looks strong — see
 [0005](decisions/0005-direct-play-only.md) and
 [0006](decisions/0006-lan-only-plain-http.md).
 

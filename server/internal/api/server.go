@@ -112,7 +112,7 @@ var _ gen.ServerInterface = (*Server)(nil)
 // answer every library operation with a panic or a 500 while still reporting
 // itself healthy, which is a worse failure than refusing to start.
 //
-// A streamer with no signing key is a different matter and is not refused here:
+// A streamer with no usable signing key is a different matter and is not refused here:
 // internal/streaming builds one deliberately, and playback rather than the
 // server is what fails.
 func New(opts Options) (*Server, error) {

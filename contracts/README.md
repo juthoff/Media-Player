@@ -124,9 +124,11 @@ issue their own range requests against, and neither will attach a bearer header.
 carries its own HMAC signature instead. The `StreamToken` parameter description is effectively the
 specification the server has to implement: constant-time comparison over the full untruncated MAC,
 expiry checked against the server's clock, verification **before** the mount is touched so a bad
-token cannot probe for file existence, signing key from config with no default, the URI redacted
-wherever requests are logged, and a lifetime capped at one hour. Revocation cannot reach a signature
-already issued, so the device recorded in the payload is for attribution only.
+token cannot probe for file existence, signing key from config with no default and the HMAC key
+derived from it rather than used as configured, no signing at all below a minimum key length rather
+than a signature that only looks strong, the URI redacted wherever requests are logged, and a
+lifetime capped at one hour. Revocation cannot reach a signature already issued, so the device
+recorded in the payload is for attribution only.
 
 **`servers: [{url: /}]` is relative on purpose.** The PWA is embedded in the server binary and served
 same-origin, so responses carry no CORS headers and none should be added

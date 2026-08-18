@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,21 +63,14 @@ const (
 	maxHeaderBytes = 1 << 16
 )
 
-// minSigningKeyBytes is the shortest stream-URL signing key worth having.
+// minAdminTokenBytes is the shortest admin token worth having, deliberately the
+// same number as streaming.MinSigningKeyBytes and kept as its own literal
+// rather than borrowed from it.
 //
-// `openssl rand -base64 32` yields 44 characters, comfortably above it. The
-// margin is deliberate: the recipe the README recommends should never trip the
-// warning, and the value is compared as configured text rather than decoded, so
-// a threshold set at the recipe's own length would be a coin toss.
-//
-// A warning rather than a requirement, for the same reason nothing else in
-// warnAboutConfiguration is fatal: turning a short key into a boot failure would
-// take an upgrade and make it an outage. Below this a key is short enough to be
-// worth attacking rather than guessing around.
-const minSigningKeyBytes = 32
-
-// minAdminTokenBytes is the shortest admin token worth having, on the same
-// reasoning as minSigningKeyBytes and deliberately the same number.
+// It is a warning rather than a requirement, which is where the two part
+// company: a signing key below its floor is refused outright, because a
+// signature nobody can trust is worse than no signature. Raising the crypto
+// floor there must not silently move this one, so the two do not share a value.
 //
 // The two credentials are attacked differently — a signing key is guessed
 // offline against an observed signature, an admin token online against this
@@ -373,18 +367,23 @@ func configuredLibraries(cfg config.Config) []library.Library {
 // a restart loop, and the health endpoint deliberately reports on the process
 // rather than the library.
 func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config.Config) {
-	switch key := cfg.Streaming.SigningKey.Reveal(); {
+	// Trimmed and measured exactly as streaming.NewSigner does it, against the
+	// same threshold, so that what is warned about here and what is refused
+	// there cannot drift apart. A key whose whitespace is the only thing
+	// carrying it over the floor must warn rather than pass in silence.
+	switch key := strings.TrimSpace(cfg.Streaming.SigningKey.Reveal()); {
 	case key == "":
 		logger.WarnContext(ctx,
 			"no stream-URL signing key is configured; playback URLs cannot be signed")
-	// The length of the configured text, which is the key material itself:
-	// nothing base64-decodes it on the way to the signer.
-	case len(key) < minSigningKeyBytes:
+	case len(key) < streaming.MinSigningKeyBytes:
 		// The length is safe to report where the key is not: it says the value
-		// is too short without narrowing what it is.
+		// is too short without narrowing what it is. The consequence is spelled
+		// out because it is the whole point — this is not advice about a
+		// weaker signature, it is notice that nothing will be signed at all.
 		logger.WarnContext(ctx,
-			"the stream-URL signing key is shorter than recommended; playback signatures are weaker than they could be",
-			"bytes", len(key), "recommended", minSigningKeyBytes)
+			"the stream-URL signing key is too short to sign with; no playback URL will be issued "+
+				"and no stream token will be accepted until it is replaced",
+			"bytes", len(key), "minimum", streaming.MinSigningKeyBytes)
 	}
 	switch token := cfg.Admin.Token.Reveal(); {
 	case token == "":

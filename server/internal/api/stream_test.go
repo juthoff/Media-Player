@@ -32,9 +32,12 @@
 //     no filesystem path reaches the body
 //  3. a title the index does not hold is a 404 that echoes nothing — checks: the
 //     status, Error.Code, and the absence of the identifier from the body
-//  4. a server with no signing key fails closed at both ends — checks: the
-//     status and Error.Code from createStreamUrl, and that streamMedia refuses a
-//     token rather than serving anything
+//  4. a server that cannot sign fails closed at both ends — checks, per
+//     unusable key: the status and Error.Code from createStreamUrl, that its
+//     body names neither the setting nor the value configured for it, the
+//     status streamMedia gives a URL a signing server minted and a token forged
+//     over the key derived from the configured text, and the status that same
+//     forgery earns on a server whose key is long enough to sign with
 //  5. a whole file is served with the headers the contract declares — checks:
 //     the status, Content-Type, Accept-Ranges, Content-Length, a strong ETag,
 //     Last-Modified, and the body
@@ -82,6 +85,10 @@ package api_test
 
 import (
 	"bytes"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -104,6 +111,17 @@ import (
 // Big enough that a range is a genuine subset and the arithmetic in a
 // Content-Range is worth checking, small enough to compare whole in memory.
 const fixtureSize = 8192
+
+// shortSigningKey is a configured key below streaming.MinSigningKeyBytes: what
+// an operator types when they read the setting as a password rather than as a
+// key. A server holding one signs nothing and accepts nothing, which is the
+// scenario it exists for.
+const shortSigningKey = "zu-kurz"
+
+// keyDerivationInfo is the label internal/streaming binds a derived key to,
+// restated here rather than borrowed so that forging a token below is an
+// outsider's calculation rather than a second call into the code under test.
+const keyDerivationInfo = "mediaplayer stream-url signing key v1"
 
 // fixtureBody returns the bytes every scenario serves.
 //
@@ -460,39 +478,93 @@ func TestStreamUrl(t *testing.T) {
 		}
 	})
 
-	t.Run("a server with no signing key fails closed at both ends", func(t *testing.T) {
-		// Attributes checked: the status and Error.Code from createStreamUrl, and
-		// that streamMedia refuses rather than serving.
+	t.Run("a server that cannot sign fails closed at both ends", func(t *testing.T) {
 		t.Parallel()
 
 		// This server boots and browses on purpose — the supervisor restarts a
-		// container that exits, so a missing key must not become a restart loop —
-		// and playback is what fails. Both ends have to fail: an HMAC over an
-		// empty key is a valid HMAC, so a verifier that did not check for the
-		// unconfigured case would accept tokens anyone could mint.
-		fixture := newStreamFixture(t, streamOptions{key: ""})
-
-		rec := fixture.issue(t)
-		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("createStreamUrl on an unsigned server = %d, want %d (body: %s)",
-				rec.Code, http.StatusInternalServerError, rec.Body)
+		// container that exits, so an unusable key must not become a restart loop —
+		// and playback is what fails instead. Both keys below land in that same
+		// state, which is the claim this scenario exists to hold at the layer a
+		// client actually sees: a key too short to sign with costs a household its
+		// playback, not its boot.
+		tests := []struct {
+			name string
+			key  string
+		}{
+			{name: "no signing key at all", key: ""},
+			{name: "a signing key below the minimum", key: shortSigningKey},
 		}
 
-		var body gen.Error
-		decodeJSON(t, rec, &body)
-		if body.Code != "internal_error" {
-			t.Errorf("Error.Code = %q, want %q", body.Code, "internal_error")
-		}
-		if strings.Contains(rec.Body.String(), "key") {
-			t.Errorf("the refusal describes the server's configuration: %s", rec.Body)
-		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status and Error.Code from createStreamUrl,
+				// that its body names neither the setting nor the configured value,
+				// the status streamMedia gives each replayed token, and the status a
+				// token forged the same way earns on a server that can sign.
+				t.Parallel()
 
-		// A URL minted by a properly configured server, replayed against this one.
-		signed := newStreamFixture(t, streamOptions{key: testSigningKey})
-		played := fixture.play(t, signed.issuedURL(t), nil)
-		if played.Code != http.StatusForbidden {
-			t.Errorf("streamMedia on an unsigned server = %d, want %d (body: %s)",
-				played.Code, http.StatusForbidden, played.Body)
+				fixture := newStreamFixture(t, streamOptions{key: tc.key})
+
+				rec := fixture.issue(t)
+				if rec.Code != http.StatusInternalServerError {
+					t.Fatalf("createStreamUrl on a server that cannot sign = %d, want %d (body: %s)",
+						rec.Code, http.StatusInternalServerError, rec.Body)
+				}
+
+				var body gen.Error
+				decodeJSON(t, rec, &body)
+				if body.Code != "internal_error" {
+					t.Errorf("Error.Code = %q, want %q", body.Code, "internal_error")
+				}
+				if strings.Contains(rec.Body.String(), "key") {
+					t.Errorf("the refusal describes the server's configuration: %s", rec.Body)
+				}
+				// A body that quoted the key back would hand the one thing a short
+				// key is vulnerable to — an offline guess — to anyone who can reach
+				// the port. Skipped for the empty key, which every string contains.
+				if tc.key != "" && strings.Contains(rec.Body.String(), tc.key) {
+					t.Errorf("the refusal quotes the configured signing key: %s", rec.Body)
+				}
+
+				// The control on the forgery below: the identical construction over
+				// a key a server does sign with plays. Without it, a 403 further
+				// down could be earned by a token that was merely malformed rather
+				// than by this server declining to hold a signer.
+				signed := newStreamFixture(t, streamOptions{key: testSigningKey})
+				control := signed.play(t, forgeStreamToken(t, testSigningKey, signed.movie.ID), nil)
+				if control.Code != http.StatusOK {
+					t.Fatalf("a token forged over a usable key = %d, want %d — the forgery below "+
+						"would not be one (body: %.200s)", control.Code, http.StatusOK, control.Body)
+				}
+
+				// Both halves of the replay. The first is a URL a properly
+				// configured server minted, which is what a client would present
+				// after the setting was broken; the second is what someone who
+				// guessed a seven-character key would mint for themselves, and the
+				// only thing between it and the file is this server declining to
+				// hold a signer at all.
+				replays := []struct {
+					name   string
+					target string
+				}{
+					{
+						name:   "a URL a properly configured server minted",
+						target: signed.issuedURL(t),
+					},
+					{
+						name:   "a token forged over the key derived from the configured text",
+						target: forgeStreamToken(t, tc.key, fixture.movie.ID),
+					},
+				}
+
+				for _, replay := range replays {
+					played := fixture.play(t, replay.target, nil)
+					if played.Code != http.StatusForbidden {
+						t.Errorf("streamMedia given %s = %d, want %d (body: %.200s)",
+							replay.name, played.Code, http.StatusForbidden, played.Body)
+					}
+				}
+			})
 		}
 	})
 }
@@ -1029,6 +1101,48 @@ func TestStreamMedia(t *testing.T) {
 				"contract's own: %s", record)
 		}
 	})
+}
+
+// forgeStreamToken returns the stream URL an outsider would mint for a title if
+// they had guessed the configured signing key.
+//
+// The claims come out of a signer this package can legitimately build, so the
+// payload section is the real encoding of a real title rather than a second copy
+// of the wire format kept here; only the signature is recomputed, over the key
+// HKDF derives from configured. That is exactly the calculation the length floor
+// exists to price — the derivation is public and adds no entropy, so a key short
+// enough to enumerate offline against one observed URL lets whoever enumerated it
+// mint the next one.
+func forgeStreamToken(t *testing.T, configured, itemID string) string {
+	t.Helper()
+
+	signer, err := streaming.NewSigner([]byte(testSigningKey), nil)
+	if err != nil {
+		t.Fatalf("streaming.NewSigner() = %v, want a signer", err)
+	}
+	token, err := signer.Sign(streaming.Claims{
+		ItemType:  library.ItemMovie,
+		ItemID:    itemID,
+		Device:    streaming.UnpairedDevice,
+		ExpiresAt: time.Now().Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("Sign() = %v, want a token", err)
+	}
+
+	parts := strings.SplitN(token, ".", 3)
+	if len(parts) != 3 {
+		t.Fatalf("a stream token in %d sections, want 3", len(parts))
+	}
+	signed := parts[0] + "." + parts[1]
+
+	key, err := hkdf.Key(sha256.New, []byte(configured), nil, keyDerivationInfo, sha256.Size)
+	if err != nil {
+		t.Fatalf("deriving the signing key: %v", err)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(signed))
+	return "/stream/" + signed + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // tamperPayload alters one character of a stream URL's payload section, leaving

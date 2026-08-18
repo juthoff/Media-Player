@@ -68,9 +68,10 @@
 // structure they guessed was right. The three stay distinguishable inside the
 // package so a test can prove which check refused a token.
 //
-// # No signing key
+// # No usable signing key
 //
-// An empty key does not stop the server starting. The add-on supervisor
+// A key this package will not sign with — absent, or shorter than
+// MinSigningKeyBytes — does not stop the server starting. The add-on supervisor
 // restarts a container that exits, so refusing to build here would turn a
 // missing environment variable into a restart loop and take browsing away from a
 // household that could still browse — the judgement main.go already records for
@@ -80,6 +81,22 @@
 // over an empty key is a perfectly valid HMAC, so without it a server with no
 // key configured would accept tokens minted by anyone who knows this format,
 // while looking from the outside exactly like a working one.
+//
+// The length floor is there for the same reason one step along. This LAN runs
+// plain HTTP by decision, so a signed URL is observable; a key short enough to
+// enumerate offline against that one signature lets an attacker mint URLs for
+// every title in the library, which walks straight past device pairing. Signing
+// with such a key is worse than not signing, because only one of the two states
+// admits what it is. So the floor refuses, and the operator hears about it once,
+// from main's startup warning.
+//
+// The key handed to hmac.New is derived from the configured text rather than
+// being it. Say plainly what that does and does not buy: it adds no entropy —
+// HMAC already hashes an over-long key and zero-pads a short one, so the offline
+// guess costs the same either way, and the floor is what closes that attack, not
+// the derivation. What it buys is a key of fixed length bound to this one
+// purpose whatever shape the value arrived in, which is what lets this package
+// stop asking whether it ought to be base64-decoding its own configuration.
 //
 // # The device field
 //
