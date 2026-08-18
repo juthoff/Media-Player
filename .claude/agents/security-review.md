@@ -141,8 +141,13 @@ A media server's entire job is turning identifiers into file paths, so this is w
   full library read for anyone who gets one token.
 - The signed payload not covering everything that matters (item id, expiry, and any range or scope
   restriction). Anything outside the signature is attacker-controlled.
-- The signing key hardcoded, derived from something guessable, defaulted when config is missing, or
-  regenerated per-process in a way that silently disables verification.
+- The signing key hardcoded, derived from something guessable, or defaulted to a fixed value when
+  config is missing. Note what is *not* a finding: when no key is configured the server generates 32
+  random bytes on first run and persists them in the data directory, which is per-install rather
+  than shipped and is the intended design. Per-process regeneration is likewise fine as the
+  announced fallback it is — it keeps minting and verification consistent within the process and
+  warns that URLs stop working at restart. Regeneration that is silent, or that leaves the two
+  halves disagreeing, is still a finding.
 - Truncated HMAC output, or a home-rolled construction instead of `crypto/hmac`.
 - **A signed stream URL written to any log, error message, metric label, trace, or analytics
   event.** The README states it plainly: a signed stream URL is a credential until it expires.

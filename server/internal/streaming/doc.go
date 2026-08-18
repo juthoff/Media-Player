@@ -90,6 +90,15 @@
 // admits what it is. So the floor refuses, and the operator hears about it once,
 // from main's startup warning.
 //
+// An *absent* key is no longer a state a normal install reaches:
+// cmd/mediaserver generates one and keeps it in the data directory when nothing
+// configured a key, so what arrives here is either an operator's value or 32
+// random bytes. The empty-key branch stays anyway, and not out of caution. A
+// package that mints and verifies credentials must fail closed on its own terms
+// rather than on its caller's provisioning policy, which is a thing a future
+// caller can change without reading this file. That branch is the guarantee; the
+// generation up in main is only what keeps it from being reached.
+//
 // The key handed to hmac.New is derived from the configured text rather than
 // being it. Say plainly what that does and does not buy: it adds no entropy —
 // HMAC already hashes an over-long key and zero-pads a short one, so the offline

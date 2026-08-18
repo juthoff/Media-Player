@@ -5,8 +5,10 @@
 // address until it is interrupted. Nothing walks the mount on the way up: the
 // roots are reconciled as rows, and the files under them are indexed when a scan
 // is asked for through the admin API. Everything it does beyond that lives in
-// internal/: this package is wiring, and deliberately holds no logic worth
-// testing on its own.
+// internal/: this package is wiring, and holds as little logic of its own as it
+// can. The exception is provisioning the stream-URL signing key — see
+// signingkey.go, which explains why that one decision belongs to the command
+// rather than to a package under internal/.
 package main
 
 import (
@@ -19,7 +21,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -182,22 +183,22 @@ func run(
 		}
 	}()
 
-	// Reveal is the one way to get at a Secret, named so that every use of one
-	// is obvious in a diff. This is the only place this particular value is
-	// unwrapped, and it goes straight into the streamer without passing through
-	// anything that formats or logs.
+	// Placed next to its only consumer, not because anything requires it: the
+	// ordinary case writes into the data directory, and writeSigningKey creates
+	// that directory itself rather than depending on storage.Open having gone
+	// first. Nothing here can fail the boot — see resolveSigningKey.
 	stream, err := streaming.New(streaming.Options{
 		DB:         db,
 		Logger:     logger,
-		SigningKey: []byte(cfg.Streaming.SigningKey.Reveal()),
+		SigningKey: resolveSigningKey(ctx, logger, cfg),
 	})
 	if err != nil {
 		return err
 	}
 
-	// The second and last Reveal in this file, for the same reason as the first:
-	// the value goes straight into the component that needs it, without passing
-	// through anything that formats or logs.
+	// Reveal is the one way at a Secret, named so that every use of one shows up
+	// in a diff. This value goes straight into auth, through nothing that
+	// formats or logs.
 	credentials, err := auth.New(auth.Options{
 		DB:         db,
 		Logger:     logger,
@@ -366,25 +367,12 @@ func configuredLibraries(cfg config.Config) []library.Library {
 // exits, so refusing to start over a missing mount would turn a NAS reboot into
 // a restart loop, and the health endpoint deliberately reports on the process
 // rather than the library.
+//
+// The signing key is not among them, though it used to be. It is reported by
+// resolveSigningKey instead, which is also what provisions it — the two have to
+// be decided together, or what a household is told and what the server did drift
+// apart.
 func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config.Config) {
-	// Trimmed and measured exactly as streaming.NewSigner does it, against the
-	// same threshold, so that what is warned about here and what is refused
-	// there cannot drift apart. A key whose whitespace is the only thing
-	// carrying it over the floor must warn rather than pass in silence.
-	switch key := strings.TrimSpace(cfg.Streaming.SigningKey.Reveal()); {
-	case key == "":
-		logger.WarnContext(ctx,
-			"no stream-URL signing key is configured; playback URLs cannot be signed")
-	case len(key) < streaming.MinSigningKeyBytes:
-		// The length is safe to report where the key is not: it says the value
-		// is too short without narrowing what it is. The consequence is spelled
-		// out because it is the whole point — this is not advice about a
-		// weaker signature, it is notice that nothing will be signed at all.
-		logger.WarnContext(ctx,
-			"the stream-URL signing key is too short to sign with; no playback URL will be issued "+
-				"and no stream token will be accepted until it is replaced",
-			"bytes", len(key), "minimum", streaming.MinSigningKeyBytes)
-	}
 	switch token := cfg.Admin.Token.Reveal(); {
 	case token == "":
 		// The consequence is spelled out rather than left to be discovered: an

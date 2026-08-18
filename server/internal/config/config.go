@@ -24,6 +24,16 @@ const maxLibraries = 64
 // index.db-shm, are named after it and so need no constant of their own.
 const indexFileName = "index.db"
 
+// signingKeyFileName is the stream-URL signing key inside the data directory,
+// written on first run when nothing configured one.
+//
+// The .key suffix is load-bearing rather than decorative. Three separate lists
+// in this repository refuse a path by that pattern — .gitignore, the Read deny
+// list in .claude/settings.json and .claude/hooks/guard-local-only-staging.sh —
+// so naming the file this way puts it behind all three without adding a fourth
+// entry to keep in step with the other three.
+const signingKeyFileName = "stream-signing.key"
+
 // Format is how log records are rendered.
 type Format string
 
@@ -48,7 +58,8 @@ func (f Format) Valid() bool { return f == FormatText || f == FormatJSON }
 type Config struct {
 	// HTTP is how the server listens.
 	HTTP HTTP
-	// Data is where the server writes what it derives.
+	// Data is where the server writes its own state — the derived index, and the
+	// one thing in there that is not derived.
 	Data Data
 	// Log is how the server reports what it is doing.
 	Log Log
@@ -72,14 +83,19 @@ type HTTP struct {
 	Addr string
 }
 
-// Data is where derived state is written.
+// Data is where the server's own state is written.
 //
 // It is never the media mount. The NAS is mounted read-only on purpose, so
 // everything the server derives — the index, and later the thumbnail cache —
 // lives on the machine's own disk instead.
+//
+// Not everything in there is derived, though, and the difference matters to
+// whoever backs the directory up or wipes it: the stream-URL signing key is
+// generated once and kept, so the directory holds a credential as well as a
+// cache. A rescan rebuilds the index; nothing rebuilds the key.
 type Data struct {
-	// Dir is the directory holding the SQLite index. It is created at startup
-	// if it does not exist.
+	// Dir is the directory holding the SQLite index and the generated
+	// stream-URL signing key. It is created at startup if it does not exist.
 	Dir string
 }
 
@@ -102,16 +118,29 @@ type Scan struct {
 // Streaming is how media URLs are secured.
 type Streaming struct {
 	// SigningKey is the HMAC key that signs expiring stream URLs. It has no
-	// default: a signing key with a known value is not a signing key.
+	// default and cannot have one: a signing key with a known value is not a
+	// signing key.
 	//
-	// An empty value is permitted and warned about rather than refused, and so
-	// is one shorter than streaming.MinSigningKeyBytes, which that package
-	// refuses to sign with. The add-on supervisor restarts a container that
-	// exits, so a missing or short variable would become a restart loop and take
-	// browsing away from a household that could still browse; playback alone
-	// fails, and internal/streaming fails it closed at both ends. Validate
-	// deliberately checks neither: the refusal belongs at the point of signing,
-	// not at boot.
+	// Leaving it unset is now the ordinary case rather than a broken one.
+	// cmd/mediaserver generates a key on first run and keeps it at
+	// SigningKeyPath, which is not a default in the sense the sentence above
+	// forbids — a default is a value shipped in the source and therefore known
+	// to everyone holding the source, and this one is 32 bytes of crypto/rand,
+	// different on every install.
+	//
+	// The setting survives that for three reasons an operator can actually
+	// reach: a household that keeps its secrets somewhere else and injects
+	// them, a deployment whose data directory does not persist across restarts,
+	// and reproducing one install's URLs on another machine. What it is no
+	// longer for is being the only way to get playback working.
+	//
+	// A value shorter than streaming.MinSigningKeyBytes is still permitted here
+	// and warned about at startup rather than refused, and it is never quietly
+	// replaced by a generated one: an operator who set a value has to be told it
+	// is the value being refused. The add-on supervisor restarts a container
+	// that exits, so refusing at boot would turn one bad line in a settings form
+	// into a restart loop. Validate deliberately checks nothing about it: the
+	// refusal belongs at the point of signing.
 	SigningKey Secret
 }
 
@@ -165,8 +194,22 @@ func Defaults() Config {
 }
 
 // IndexPath returns the path of the SQLite index file.
+//
+// Composed here rather than by the package that opens it, so that what the data
+// directory holds is declared in one place; SigningKeyPath below is the other
+// half of that declaration.
 func (c Config) IndexPath() string {
 	return filepath.Join(c.Data.Dir, indexFileName)
+}
+
+// SigningKeyPath returns the path of the generated stream-URL signing key.
+//
+// It is only read and written when Streaming.SigningKey is unset; a configured
+// key never touches the filesystem. The two paths sit together here so that
+// what the data directory contains is declared in one place rather than
+// discovered by grepping for the packages that write into it.
+func (c Config) SigningKeyPath() string {
+	return filepath.Join(c.Data.Dir, signingKeyFileName)
 }
 
 // Validate reports every problem with the configuration at once, joined into a
