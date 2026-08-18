@@ -2,8 +2,9 @@
 #
 # Every client is generated from this file — the Go server types and handler
 # interfaces via oapi-codegen, the TypeScript client via openapi-typescript, and
-# a future Swift client via swift-openapi-generator. `make generate` rewrites all
-# three; see docs/decisions/0007-openapi-as-the-shared-contract.md.
+# a future Swift client via swift-openapi-generator. `make generate` rewrites the
+# two committed trees; the Swift generator is a build plugin and commits nothing.
+# See docs/decisions/0007-openapi-as-the-shared-contract.md.
 #
 # Two conventions this file holds to, both load-bearing:
 #

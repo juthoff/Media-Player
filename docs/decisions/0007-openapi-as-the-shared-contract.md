@@ -6,6 +6,9 @@ Accepted, 2026-08-14. Taken during planning and first recorded in the project
 README; transcribed here in full. Follows from
 [0003](0003-write-the-server-in-go.md) and
 [0004](0004-react-pwa-instead-of-native-ios.md).
+Corrected 2026-08-18 for
+[#37](https://github.com/juthoff/Media-Player/issues/37): the decision stands,
+but statements of fact in it do not — see **Corrections** at the end.
 
 ## Context
 
@@ -65,3 +68,35 @@ the contract change that produced them, and never hand-edited.
   speed bump rather than a lock.
 - A native iOS client becomes UI work rather than a rewrite, which is what keeps
   [0004](0004-react-pwa-instead-of-native-ios.md) reversible.
+
+## Corrections
+
+Corrected 2026-08-18 for
+[#37](https://github.com/juthoff/Media-Player/issues/37). The decision above
+stands: `contracts/openapi.yaml` is still the single source of truth and every
+client is still generated from it. Three statements of fact about the generated
+output and the guard around it were wrong when they were written — the record
+was transcribed from the project README's planning-time table, and when the
+generators were actually wired the README was corrected and this record was
+not.
+
+- **"`make generate` regenerates all three", with the Swift client's output
+  given as `ios/`.** `swift-openapi-generator` is used here as a SwiftPM build
+  plugin rather than a command-line step: it runs during `swift build` and
+  writes into `.build/`, so it commits nothing, and there is no generated
+  `ios/` tree for `make generate` to rewrite. `tools/generate.sh` has two
+  steps, not three — the contract still fans out to three languages, but only
+  two of those fan-outs produce tracked files.
+  [`ios/README.md`](../../ios/README.md) covers the Swift side.
+- **"`packages/api-client/`" as the TypeScript client's output.** The generated
+  tree is `packages/api-client/src/generated/`; the rest of that package is
+  hand-written, because none of it is derivable from the contract.
+  [`api-client/README.md`](../../packages/api-client/README.md) has the split
+  path by path.
+- **"`server/internal/api/gen/` and `packages/api-client/` are off-limits to
+  hand edits", with the hook declining to auto-approve writes there.** The hook
+  matches `server/internal/api/gen/**` and
+  `packages/api-client/src/generated/**` only. The hand-written half of
+  `packages/api-client/` is ordinary tracked source and is auto-approved like
+  any other tracked file. The boundary the hook actually draws is the one
+  [`architecture.md`](../architecture.md) states.
