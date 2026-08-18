@@ -41,13 +41,26 @@
 //     Issue returns ErrUnsigned, that Serve refuses a token forged over an
 //     empty key, that it refuses a properly minted one too, and that nothing
 //     was written to the response
-//  7. the file behind a token has to be a regular file inside its root —
+//  7. a server with a signing key below the minimum fails closed like one with
+//     none — checks: that New still returned a Streamer, that Issue returns
+//     ErrUnsigned and not ErrKeyTooShort, that Serve returns ErrTokenRejected
+//     for a token forged over the configured text, for one forged over the key
+//     derived from it and for no token at all, and that nothing was written to
+//     the response
+//  8. the file behind a token has to be a regular file inside its root —
 //     checks, per stored path: that Serve returns ErrFileGone, that no bytes
 //     were written, and that the error text names no path
-//  8. nothing sensitive reaches the log — checks: that the log holds neither
+//  9. nothing sensitive reaches the log — checks: that the log holds neither
 //     the token, nor the issued URL, nor the library root, nor the stored
 //     relative path
-//  9. a named pipe in place of an indexed file is refused rather than served —
+//  10. New draws the signing-key floor exactly where NewSigner does — checks,
+//     per key length either side of MinSigningKeyBytes: that New returned a
+//     Streamer, and whether Issue answers with ErrUnsigned or with a Grant that
+//     Serve then plays
+//  11. New says nothing about a short signing key — checks: that a debug-level
+//     handler recorded no bytes at all while a Streamer was built over a key
+//     below the minimum
+//  12. a named pipe in place of an indexed file is refused rather than served —
 //     checks: ErrFileGone, that no bytes were written, that the error text names
 //     no path, and that Serve returned at all rather than parking in open(2).
 //     It lives in streamer_unix_test.go, because staging a pipe needs a syscall
@@ -725,6 +738,80 @@ func TestStreamer(t *testing.T) {
 		}
 	})
 
+	t.Run("a server with a signing key below the minimum fails closed like one with none", func(t *testing.T) {
+		t.Parallel()
+
+		// A key too short to sign with costs a deployment its playback and not
+		// its boot. The add-on supervisor restarts a container that exits, so
+		// refusing to build here would turn a setting a household can correct
+		// from the add-on's own form into a restart loop, and would take
+		// browsing away from people who could still browse. newStreamer fails
+		// the test if New returned an error at all, which is that half of the
+		// assertion; everything below is the other half.
+		p := seedPlayable(t, "Ein Film (2019).mp4", mediaBytes(64))
+		short := newStreamer(t, streaming.Options{DB: p.db, SigningKey: []byte(shortSigningKey)})
+
+		grant, err := short.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+		if !errors.Is(err, streaming.ErrUnsigned) {
+			t.Errorf("Issue() = %v, want ErrUnsigned — a key that cannot be signed with is no "+
+				"more usable than none", err)
+		}
+		// And ErrKeyTooShort does not travel with it. errors.go states that New
+		// collapses that sentinel into a nil signer and that nothing built through
+		// New ever sees it; a caller that could match on it here would be able to
+		// tell a household's short key from an absent one through a 500, and the
+		// api package would have a second condition to render.
+		if errors.Is(err, streaming.ErrKeyTooShort) {
+			t.Errorf("Issue() = %v, want an error that is not ErrKeyTooShort — it is refused at "+
+				"construction and must not reach a caller of Issue", err)
+		}
+		if grant != (streaming.Grant{}) {
+			t.Errorf("Issue() returned %+v alongside the error", grant)
+		}
+
+		claims := streaming.Claims{
+			ItemType:  library.ItemMovie,
+			ItemID:    p.movie.ID,
+			Device:    streaming.UnpairedDevice,
+			ExpiresAt: time.Now().Add(time.Minute),
+		}
+
+		// Both forgeries, because an attacker who guesses a seven-character key
+		// can compute either MAC: the derivation is public and adds no entropy,
+		// so the only thing standing between a short key and a working forged
+		// URL is this server declining to hold a signer at all.
+		tokens := []struct {
+			name  string
+			token string
+		}{
+			{
+				name:  "a token an outsider minted over the configured text",
+				token: rawToken([]byte(shortSigningKey), claims),
+			},
+			{
+				name:  "a token an outsider minted over the key derived from it",
+				token: rawToken(derivedKey(t, shortSigningKey), claims),
+			},
+			{name: "no token at all", token: ""},
+		}
+
+		for _, tc := range tokens {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that Serve returns ErrTokenRejected and wrote
+				// nothing.
+				t.Parallel()
+
+				rec, err := serve(t, short, tc.token, nil)
+				if !errors.Is(err, streaming.ErrTokenRejected) {
+					t.Errorf("Serve() = %v, want ErrTokenRejected", err)
+				}
+				if rec.Body.Len() != 0 {
+					t.Errorf("Serve() wrote %d bytes, want none", rec.Body.Len())
+				}
+			})
+		}
+	})
+
 	t.Run("the file behind a token has to be a regular file inside its root", func(t *testing.T) {
 		t.Parallel()
 
@@ -868,6 +955,99 @@ func TestStreamer(t *testing.T) {
 			if strings.Contains(record, secret.value) {
 				t.Errorf("the log contains %s: %s", secret.name, record)
 			}
+		}
+	})
+
+	t.Run("New draws the signing-key floor exactly where NewSigner does", func(t *testing.T) {
+		t.Parallel()
+
+		// The keys either side of the floor, one byte apart, driven through New
+		// rather than through NewSigner. A threshold that is only ever tested at
+		// the constructor below it can move by one — or turn a `<` into a `<=` —
+		// without anything above it noticing, and this is the layer at which the
+		// consequence is visible: one of these two deployments plays films and
+		// the other does not.
+		tests := []struct {
+			name string
+			key  string
+			// wantSigned is whether a Streamer over this key can still mint a URL.
+			wantSigned bool
+		}{
+			{
+				name: "one byte under the minimum, which is the nearest refusal",
+				key:  strings.Repeat("k", streaming.MinSigningKeyBytes-1),
+			},
+			{
+				name:       "exactly the minimum, which is the nearest acceptance",
+				key:        strings.Repeat("k", streaming.MinSigningKeyBytes),
+				wantSigned: true,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that New returned a Streamer, Issue's error or
+				// Grant.URL, and the bytes Serve then writes for an accepted key.
+				t.Parallel()
+
+				p := seedPlayable(t, "Ein Film (2019).mp4", mediaBytes(64))
+				// newStreamer fails the test if New returned an error at all, which
+				// is the first half of every row: neither key is a boot failure.
+				stream := newStreamer(t, streaming.Options{DB: p.db, SigningKey: []byte(tc.key)})
+
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+				if !tc.wantSigned {
+					if !errors.Is(err, streaming.ErrUnsigned) {
+						t.Fatalf("Issue() over a key of %d bytes = %v, want ErrUnsigned", len(tc.key), err)
+					}
+					if grant != (streaming.Grant{}) {
+						t.Errorf("Issue() returned %+v alongside the error", grant)
+					}
+					return
+				}
+
+				if err != nil {
+					t.Fatalf("Issue() over a key of %d bytes = %v, want a grant: the minimum is a key "+
+						"this server signs with", len(tc.key), err)
+				}
+				if !strings.HasPrefix(grant.URL, "/stream/") {
+					t.Errorf("Grant.URL = %q, want it rooted at the contract's /stream/", grant.URL)
+				}
+
+				// A Grant is not the assertion on its own: the key at the floor has
+				// to sign something the same server then accepts back.
+				rec, err := serve(t, stream, strings.TrimPrefix(grant.URL, "/stream/"), nil)
+				if err != nil {
+					t.Fatalf("Serve() = %v, want the file", err)
+				}
+				if !bytes.Equal(rec.Body.Bytes(), p.content) {
+					t.Errorf("Serve() wrote %d bytes, want the %d on disk", rec.Body.Len(), len(p.content))
+				}
+			})
+		}
+	})
+
+	t.Run("New says nothing about a short signing key", func(t *testing.T) {
+		// Attributes checked: that the handler New was given recorded no bytes at
+		// all while a Streamer was built over a key below the minimum.
+		t.Parallel()
+
+		// streamer.go promises this in as many words: main's startup warning is
+		// the single voice on the subject. A second line here would name the same
+		// condition in different words, on every boot, and would invite an
+		// operator to fix whichever of the two they happened to read — while the
+		// warning that carries the two lengths is the one that says what to do.
+		// The handler is at debug level so that a record at any level counts.
+		var logged bytes.Buffer
+		newStreamer(t, streaming.Options{
+			DB:         openIndex(t),
+			Logger:     slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			SigningKey: []byte(shortSigningKey),
+		})
+
+		if logged.Len() != 0 {
+			t.Errorf("New() logged %s, want nothing: the startup warning in cmd/mediaserver is the "+
+				"single voice on a key that is too short", logged.String())
 		}
 	})
 }

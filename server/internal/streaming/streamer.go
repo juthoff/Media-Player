@@ -34,8 +34,9 @@ type Options struct {
 	DB *storage.DB
 	// Logger records the little this package has to say. Required.
 	Logger *slog.Logger
-	// SigningKey is the HMAC secret for stream tokens. It may be empty, in
-	// which case both operations fail closed; see New.
+	// SigningKey is the configured text the HMAC secret is derived from. It may
+	// be empty, or shorter than MinSigningKeyBytes, in either of which cases
+	// both operations fail closed; see New.
 	SigningKey []byte
 	// Lifetime is how long an issued URL lives. Zero means DefaultLifetime;
 	// longer than MaxLifetime is an error.
@@ -62,8 +63,9 @@ type Streamer struct {
 	db *storage.DB
 	// logger receives the deadline warning below and nothing else.
 	logger *slog.Logger
-	// signer mints and verifies tokens. Nil when no signing key is configured,
-	// which is the one state both operations check for first.
+	// signer mints and verifies tokens. Nil when no usable signing key is
+	// configured — absent or below MinSigningKeyBytes — which is the one state
+	// both operations check for first.
 	signer *Signer
 	// lifetime is how long an issued URL lives.
 	lifetime time.Duration
@@ -76,13 +78,27 @@ type Streamer struct {
 
 // New returns a Streamer ready to use.
 //
-// An empty signing key is accepted rather than refused, which is a deliberate
-// choice about where a misconfigured deployment fails. The add-on supervisor
-// restarts a container that exits, so refusing to build here would turn a
-// missing environment variable into a restart loop and take browsing away from
-// a household that could still browse — the same judgement main.go records for
-// a missing mount and a missing ffprobe. Playback alone fails: Issue returns
-// ErrUnsigned, and Serve refuses every token before computing anything.
+// An unusable signing key is accepted rather than refused, which is a
+// deliberate choice about where a misconfigured deployment fails. The add-on
+// supervisor restarts a container that exits, so refusing to build here would
+// turn a missing environment variable into a restart loop and take browsing
+// away from a household that could still browse — the same judgement main.go
+// records for a missing mount and a missing ffprobe. Playback alone fails:
+// Issue returns ErrUnsigned, and Serve refuses every token before computing
+// anything.
+//
+// A key below MinSigningKeyBytes lands in that same state rather than in an
+// error, for the same reason: it is a configuration a household can fix from
+// the add-on's own settings page, and it should cost them playback until they
+// do, not the server. Nothing is logged about it here — main's startup warning
+// is the single voice on the subject, and a second line naming the same
+// condition in different words would only invite an operator to fix one of
+// them.
+//
+// Returns an error when DB or Logger is nil, when Lifetime is negative or
+// exceeds MaxLifetime, and for any signing-key failure that is neither an absent
+// nor a too-short key — that last one is a fault in this build rather than in a
+// configuration, which is exactly why it is not collapsed with the other two.
 func New(opts Options) (*Streamer, error) {
 	if opts.DB == nil {
 		return nil, errors.New("streaming: an index is required")
@@ -118,12 +134,19 @@ func New(opts Options) (*Streamer, error) {
 		now:         now,
 	}
 
-	if len(opts.SigningKey) > 0 {
-		signer, err := NewSigner(opts.SigningKey, now)
-		if err != nil {
-			return nil, err
-		}
+	// Both refusals NewSigner can reach over a key alone collapse to the same
+	// thing here — no signer, so both operations fail closed — while anything
+	// else it might return is a fault in this build rather than in a
+	// configuration, and has to surface.
+	switch signer, err := NewSigner(opts.SigningKey, now); {
+	case err == nil:
 		s.signer = signer
+	case errors.Is(err, ErrUnsigned), errors.Is(err, ErrKeyTooShort):
+		// Deliberately empty: s.signer stays nil, which is the fail-closed state
+		// Issue and Serve both check for first. Returning err here is the boot
+		// loop this constructor's doc exists to rule out.
+	default:
+		return nil, err
 	}
 	return s, nil
 }
@@ -151,12 +174,12 @@ type Grant struct {
 //
 // device is recorded in the token for attribution only. See UnpairedDevice.
 //
-// Returns ErrUnsigned when no signing key is configured, ErrTitleNotFound when
-// the index holds no such title, and a *NotPlayableError both when the last
-// probe refused the file and when it has left the mount since — the contract
-// puts both in the same 409. Anything else is an index fault and must not be
-// rendered as a 404. ctx bounds the index queries only; the existence check runs
-// against the mount without one.
+// Returns ErrUnsigned when no usable signing key is configured,
+// ErrTitleNotFound when the index holds no such title, and a *NotPlayableError
+// both when the last probe refused the file and when it has left the mount
+// since — the contract puts both in the same 409. Anything else is an index
+// fault and must not be rendered as a 404. ctx bounds the index queries only;
+// the existence check runs against the mount without one.
 func (s *Streamer) Issue(ctx context.Context, itemType library.ItemType, itemID, device string) (Grant, error) {
 	if s.signer == nil {
 		return Grant{}, ErrUnsigned
@@ -209,7 +232,7 @@ func (s *Streamer) Issue(ctx context.Context, itemType library.ItemType, itemID,
 // ServeContent's own can never be two different verdicts.
 //
 // Returns ErrTokenRejected for a token that is malformed, badly signed or
-// expired, and for every token when no signing key is configured; ErrFileGone
+// expired, and for every token when no usable signing key is configured; ErrFileGone
 // when the token no longer resolves to bytes; and a *RangeError, carrying the
 // file's length, for a Range header this server will not serve. Anything else is
 // a fault in this package and must reach the caller as a 500 rather than a 403.

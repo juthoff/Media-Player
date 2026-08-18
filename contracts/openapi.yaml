@@ -1040,8 +1040,14 @@ components:
         untruncated MAC; evaluate the expiry against the server's own clock and
         never against a value the caller could restate; verify signature and
         expiry *before* touching the mount, so a bad token cannot be used to
-        probe which files exist; and take the signing key from configuration with
-        no default. The key is never returned by any endpoint.
+        probe which files exist; take the signing key from configuration with no
+        default, and derive the HMAC key from that value rather than using the
+        configured text as the key directly; and refuse to sign at all below a
+        minimum configured length rather than sign with a key short enough to be
+        recovered offline from one observed signature. A server that cannot sign
+        must fail closed at both ends — issuing no URL and rejecting every token
+        here — rather than fall back to a weaker signature. The key is never
+        returned by any endpoint.
 
         The request URI must be redacted wherever requests are recorded — access
         logs, metrics labels, traces. The LAN runs plain HTTP, so a token that

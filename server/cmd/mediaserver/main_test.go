@@ -23,12 +23,19 @@
 //  2. a configuration with no roots and no signing key starts anyway, warning —
 //     checks: the two warnings on the stderr stream, and that the server still
 //     served
-//  3. --version writes to stdout and returns nil — checks: the returned error,
+//  3. a signing key too short to sign with starts anyway, warning — checks: the
+//     warning on the stderr stream and the two lengths it carries, that the
+//     absent-key warning was not the one issued, that the key itself is nowhere
+//     in the log, and that the server still answered a health probe
+//  4. a signing key of exactly the minimum warns about nothing — checks: that
+//     neither the too-short nor the absent-key warning was issued, and that the
+//     server answered a health probe and stopped cleanly
+//  5. --version writes to stdout and returns nil — checks: the returned error,
 //     the line on stdout, that stderr stayed empty, and that no index was
 //     created
-//  4. an unusable command line stops before anything is opened — checks: the
+//  6. an unusable command line stops before anything is opened — checks: the
 //     returned error and that no data directory was created
-//  5. an address already in use is reported — checks: the returned error, that
+//  7. an address already in use is reported — checks: the returned error, that
 //     ready was never called, and that the index was still closed cleanly
 //
 // Out of scope:
@@ -48,10 +55,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 
 	// The pure-Go SQLite driver, so a scenario can read the index run left
 	// behind. The server reaches it through internal/storage; a test asserting
@@ -268,6 +278,118 @@ func TestRun(t *testing.T) {
 		for _, want := range []string{"no stream-URL signing key", "no library roots"} {
 			if !strings.Contains(logged, want) {
 				t.Errorf("the log is %s, want it to warn about %q", logged, want)
+			}
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a signing key too short to sign with starts anyway, warning", func(t *testing.T) {
+		// Attributes checked: the status of GET /healthz, the warning on the
+		// stderr stream and the two lengths it carries, that the absent-key
+		// warning was not the one issued, that the configured key appears nowhere
+		// in the log, and run's return value.
+		t.Parallel()
+
+		// A key below the floor is refused where it would be signed with, not
+		// where it is read: the server boots, the library is still browsable,
+		// and playback alone stops until the setting is replaced. Anything
+		// stricter would turn one bad line in a settings form into a container
+		// that will not come up.
+		//
+		// Through a file rather than the environment because run is handed a
+		// lookup that reports nothing set, which is what keeps these scenarios
+		// independent of the developer's shell.
+		//
+		// The value shares no substring with the warning that reports it, which is
+		// what makes the redaction assertion below mean anything: a key of "short"
+		// would be "found" in "too short to sign with" and the check would pass on
+		// a server that had logged the key in full.
+		const key = "kurz-und-falsch"
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(configPath, []byte("streaming:\n  signingKey: "+key+"\n"), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", filepath.Join(t.TempDir(), "data"),
+		)
+
+		if resp, body := get(t, server.addr, "/healthz"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /healthz = %d, want %d (body: %s)", resp.StatusCode, http.StatusOK, body)
+		}
+
+		logged := server.stderr.String()
+		// The lengths are the actionable part: they say what was configured and
+		// what it has to reach without narrowing what the value is.
+		wants := []string{
+			"too short to sign with",
+			"bytes=" + strconv.Itoa(len(key)),
+			"minimum=" + strconv.Itoa(streaming.MinSigningKeyBytes),
+		}
+		for _, want := range wants {
+			if !strings.Contains(logged, want) {
+				t.Errorf("the log is %s, want it to mention %q", logged, want)
+			}
+		}
+		// A key that is present and too short is a different condition from one
+		// that is absent, and an operator who is told the wrong one goes looking
+		// in the wrong place.
+		if strings.Contains(logged, "no stream-URL signing key") {
+			t.Errorf("the log is %s, want no warning about an absent key: one was configured", logged)
+		}
+		// The length says what to do about the key; the key itself says what the
+		// key is. A warning that reported one by quoting the other would put a
+		// credential in the add-on log on every boot — and this one is weak
+		// enough that reading it is the whole attack.
+		if strings.Contains(logged, key) {
+			t.Errorf("the log is %s, want it not to carry the configured signing key", logged)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a signing key of exactly the minimum warns about nothing", func(t *testing.T) {
+		// Attributes checked: the absence of both signing-key warnings from the
+		// stderr stream, the status of GET /healthz, and run's return value.
+		t.Parallel()
+
+		// The quiet side of the floor, and the only thing that holds the boundary
+		// where streaming.NewSigner draws it: the warning is written on `<`, so a
+		// drift to `<=` would tell every household running the recommended
+		// minimum that their key is too short to sign with while the server went
+		// on signing with it perfectly well.
+		key := strings.Repeat("k", streaming.MinSigningKeyBytes)
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(configPath, []byte("streaming:\n  signingKey: "+key+"\n"), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", filepath.Join(t.TempDir(), "data"),
+		)
+
+		if resp, body := get(t, server.addr, "/healthz"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /healthz = %d, want %d (body: %s)", resp.StatusCode, http.StatusOK, body)
+		}
+
+		logged := server.stderr.String()
+		for _, unwanted := range []string{"too short to sign with", "no stream-URL signing key"} {
+			if strings.Contains(logged, unwanted) {
+				t.Errorf("the log is %s, want no warning about %q for a key of exactly %d bytes",
+					logged, unwanted, streaming.MinSigningKeyBytes)
 			}
 		}
 

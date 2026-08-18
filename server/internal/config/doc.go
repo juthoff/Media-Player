@@ -49,7 +49,8 @@
 // The two credentials are the settings with no default, and neither can have
 // one: a signing key with a known value is not a signing key, and an admin token
 // with a known value is not a credential. Both are nevertheless permitted to be
-// empty, and both are warned about at startup rather than refused.
+// empty — and the signing key to be too short — and all of it is warned about at
+// startup rather than refused here.
 //
 // That is a decision about where a misconfigured deployment fails, not an
 // oversight. The add-on supervisor restarts a container that exits, so refusing
@@ -58,6 +59,12 @@
 // no signing key, browsing works and playback does not; with no admin token,
 // everything already paired keeps working and nothing new can pair, because
 // approving is the only route from no credential to a credential.
+//
+// Note where that leaves the signing key's minimum length. Validate does not
+// check it, deliberately: a check here would be a boot failure, which is the
+// outcome this whole section exists to avoid. internal/streaming enforces it at
+// the point of signing instead, so a key below the floor costs a household its
+// playback and not its server.
 //
 // A configuration file that was asked for and is not there is always an error,
 // though. Silently starting with defaults because a path was mistyped is how a
