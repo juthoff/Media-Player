@@ -140,7 +140,8 @@ Two constraints hold across the whole pipeline:
   [0003](decisions/0003-write-the-server-in-go.md).
 - **npm workspaces, never pnpm or yarn.** `web/` and `packages/*` are workspaces
   of the root `package.json`; a second package manager would produce a second
-  lockfile and resolve them differently.
+  lockfile and resolve them differently — see
+  [0008](decisions/0008-npm-workspaces.md).
 
 `make build-linux-arm64` cross-compiles the deployment target directly, with no
 Docker and no emulation, so the arm64 constraint is verifiable anywhere.

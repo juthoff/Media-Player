@@ -8,7 +8,7 @@ architecture decision records, and the conventions the rest of the documentation
 | Path | |
 |---|---|
 | [`architecture.md`](architecture.md) | The map. What lives where, what generates what, how a change travels from the contract to a running add-on. |
-| [`decisions/`](decisions/README.md) | Seven architecture decision records, plus the rules for writing an eighth. |
+| [`decisions/`](decisions/README.md) | Every architecture decision on the record, plus the rules for writing the next one. |
 
 ## The division of labour
 
