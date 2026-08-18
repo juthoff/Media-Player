@@ -34,9 +34,11 @@ type Options struct {
 	DB *storage.DB
 	// Logger records the little this package has to say. Required.
 	Logger *slog.Logger
-	// SigningKey is the configured text the HMAC secret is derived from. It may
-	// be empty, or shorter than MinSigningKeyBytes, in either of which cases
-	// both operations fail closed; see New.
+	// SigningKey is the text the HMAC secret is derived from — an operator's
+	// configured value, or one the caller generated for itself. It may be empty,
+	// or shorter than MinSigningKeyBytes, in either of which cases both
+	// operations fail closed; see New. A caller that provisions its own key, as
+	// cmd/mediaserver does, will not reach the empty case.
 	SigningKey []byte
 	// Lifetime is how long an issued URL lives. Zero means DefaultLifetime;
 	// longer than MaxLifetime is an error.

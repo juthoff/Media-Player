@@ -158,9 +158,12 @@ read-only mount with HTTP range support, and are never re-encoded. Seeking is
 the client asking for the byte ranges it wants. Stream URLs carry an HMAC
 signature with an expiry, because the LAN runs plain HTTP and a URL travelling
 over it is observable. That observability is also why the signing key is derived
-from the configured value rather than used as typed, and why a key below the
+from the configured value rather than used as typed, why a key below the
 package's minimum length is refused for signing altogether instead of producing
-a signature that only looks strong — see
+a signature that only looks strong, and why an unconfigured key is generated
+from `crypto/rand` and kept in the data directory rather than left to whatever
+an operator would have typed — a length floor cannot measure entropy, so the
+only way to guarantee it is to take the operator out of that path — see
 [0005](decisions/0005-direct-play-only.md) and
 [0006](decisions/0006-lan-only-plain-http.md).
 
@@ -186,5 +189,10 @@ derives from the library is written next to the media:
 | Video files | The NAS, over SMB, read-only |
 | SQLite index | The Pi's SSD |
 | Thumbnails | The Pi's SSD |
+| Generated stream-URL signing key | The Pi's SSD |
 
-Both derived stores are disposable — a rescan rebuilds them from the files.
+The two derived stores are disposable — a rescan rebuilds them from the files.
+The signing key is not: nothing rebuilds it, and wiping the data directory
+invalidates every stream URL outstanding at that moment, bounded by the one-hour
+lifetime cap. It is also the one thing in there that is a credential rather than
+a cache, which is what a backup of that directory is copying.

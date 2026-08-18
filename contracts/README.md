@@ -124,8 +124,9 @@ issue their own range requests against, and neither will attach a bearer header.
 carries its own HMAC signature instead. The `StreamToken` parameter description is effectively the
 specification the server has to implement: constant-time comparison over the full untruncated MAC,
 expiry checked against the server's clock, verification **before** the mount is touched so a bad
-token cannot probe for file existence, signing key from config with no default and the HMAC key
-derived from it rather than used as configured, no signing at all below a minimum key length rather
+token cannot probe for file existence, no shipped default signing key — configured where an operator
+supplies one, generated per install and persisted where they do not — and the HMAC key derived from
+that value rather than used as configured, no signing at all below a minimum key length rather
 than a signature that only looks strong, the URI redacted wherever requests are logged, and a
 lifetime capped at one hour. Revocation cannot reach a signature already issued, so the device
 recorded in the payload is for attribution only.

@@ -75,6 +75,15 @@ const (
 	// toss. Bytes and not runes, which the name says and which only diverges for
 	// a non-ASCII passphrase — one the entropy note below argues against anyway.
 	//
+	// It gates two things, and only one of them is an operator's. When nothing
+	// is configured, cmd/mediaserver generates a key and passes it here — 32
+	// random bytes base64-encoded to 44 characters. Raising this constant past
+	// 44 would make the server refuse the key it generated for itself, on every
+	// install, at boot. Any change above that number has to raise
+	// cmd/mediaserver's signingKeyBytes in the same commit; a test over there
+	// pins the relationship, so the drift is a red suite rather than a household
+	// discovering it on the next restart.
+	//
 	// This is a length floor, not an entropy floor, and it cannot be anything
 	// else: nothing can measure how guessable a passphrase is by looking at it.
 	// A 32-character English sentence carries maybe a sixth of the entropy the
@@ -207,6 +216,12 @@ func deriveKey(configured []byte) ([]byte, error) {
 // one typed without it, and so that a run of spaces cannot pad a short key over
 // the floor. Nothing else is decoded or normalised; deriveKey explains why that
 // is harmless.
+//
+// That trim is load-bearing outside this package as well as inside it, which is
+// worth knowing before anyone relaxes it: because it runs before the
+// measurement, any key generator feeding this has to produce a value that
+// cannot begin or end in whitespace. It is why cmd/mediaserver's
+// generateSigningKey encodes its random bytes rather than passing them raw.
 //
 // now may be nil, which means time.Now.
 func NewSigner(key []byte, now func() time.Time) (*Signer, error) {

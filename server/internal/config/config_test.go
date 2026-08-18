@@ -19,15 +19,18 @@
 //     Streaming.SigningKey, Libraries, and that Validate accepts the result
 //  2. IndexPath places the index inside the data directory — checks: the
 //     returned path for the default data directory and for a configured one
-//  3. Format accepts only the two rendered forms — checks: Format.Valid for
+//  3. SigningKeyPath places the key file inside the data directory — checks:
+//     the returned path for the default data directory and for a configured
+//     one, and that it is not the index's own path
+//  4. Format accepts only the two rendered forms — checks: Format.Valid for
 //     text, json, the empty string, an uppercase spelling and an unknown one
-//  4. Validate accepts a well-formed configuration with library roots — checks:
+//  5. Validate accepts a well-formed configuration with library roots — checks:
 //     that Validate returns nil when every rule is satisfied
-//  5. Validate names each malformed setting — checks, per case: the number of
+//  6. Validate names each malformed setting — checks, per case: the number of
 //     problems the joined error carries, the substrings identifying the setting
 //     and the index of the offending library, and that unrelated settings are
 //     not mentioned
-//  6. Validate reports every problem at once — checks: the count of joined
+//  7. Validate reports every problem at once — checks: the count of joined
 //     problems and that all five expected substrings appear in one error
 //
 // Out of scope:
@@ -146,6 +149,35 @@ func TestConfig(t *testing.T) {
 		cfg.Data.Dir = filepath.Join("/var", "lib", "mediaplayer")
 		if got, want := cfg.IndexPath(), filepath.Join("/var", "lib", "mediaplayer", "index.db"); got != want {
 			t.Errorf("IndexPath() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("SigningKeyPath places the key file inside the data directory", func(t *testing.T) {
+		// Attributes checked: the path returned by SigningKeyPath for the default
+		// data directory and for a configured one, and that it differs from
+		// IndexPath.
+		t.Parallel()
+
+		// The name is asserted rather than derived, because it is the one thing a
+		// household ever has to know about this file: it is the credential to back
+		// up, and the path is what the server logs when it generates one. The .key
+		// suffix is load-bearing besides — three separate lists in this repository
+		// refuse a path by that pattern.
+		if got, want := config.Defaults().SigningKeyPath(),
+			filepath.Join("data", "stream-signing.key"); got != want {
+			t.Errorf("Defaults().SigningKeyPath() = %q, want %q", got, want)
+		}
+
+		cfg := config.Defaults()
+		cfg.Data.Dir = filepath.Join("/var", "lib", "mediaplayer")
+		want := filepath.Join("/var", "lib", "mediaplayer", "stream-signing.key")
+		if got := cfg.SigningKeyPath(); got != want {
+			t.Errorf("SigningKeyPath() = %q, want %q", got, want)
+		}
+		// A key written over the index, or an index written over the key, would
+		// each be a data directory with one usable file in it.
+		if cfg.SigningKeyPath() == cfg.IndexPath() {
+			t.Errorf("SigningKeyPath() and IndexPath() are both %q", cfg.IndexPath())
 		}
 	})
 

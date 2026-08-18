@@ -25,10 +25,11 @@
 //
 //	MEDIAPLAYER_CONFIG                 --config       path to the YAML file
 //	MEDIAPLAYER_HTTP_ADDR              --http-addr    listen address
-//	MEDIAPLAYER_DATA_DIR               --data-dir     where the index is written
+//	MEDIAPLAYER_DATA_DIR               --data-dir     where the index and the key go
 //	MEDIAPLAYER_LOG_LEVEL              --log-level    debug, info, warn, error
 //	MEDIAPLAYER_LOG_FORMAT             --log-format   text or json
-//	MEDIAPLAYER_STREAMING_SIGNING_KEY  (no flag)      HMAC key for stream URLs
+//	MEDIAPLAYER_STREAMING_SIGNING_KEY  (no flag)      HMAC key for stream URLs,
+//	                                                  generated when unset
 //	MEDIAPLAYER_ADMIN_TOKEN            (no flag)      credential for /api/v1/admin
 //
 // The variable names are derived mechanically from the YAML paths they mirror,
@@ -46,19 +47,34 @@
 // Every setting has a working default and the configuration file is optional,
 // because `make run` passes no arguments and has to produce a running server.
 //
-// The two credentials are the settings with no default, and neither can have
-// one: a signing key with a known value is not a signing key, and an admin token
-// with a known value is not a credential. Both are nevertheless permitted to be
-// empty — and the signing key to be too short — and all of it is warned about at
-// startup rather than refused here.
+// Neither credential is shipped with a default value, and neither can be: a
+// signing key with a known value is not a signing key, and an admin token with a
+// known value is not a credential. Both are nevertheless permitted to be empty —
+// and the signing key to be too short — and all of it is handled at startup
+// rather than refused here.
+//
+// What happens to an empty one differs between them, and the difference is not
+// an inconsistency. cmd/mediaserver generates a stream-URL signing key when none
+// is configured and keeps it at Config.SigningKeyPath; a generated key is not a
+// default, because a default is a value shipped in the source and this one is
+// 32 bytes of crypto/rand per install. The admin token gets no such treatment,
+// because a signing key is only ever compared by the server against itself while
+// an admin token has to be typed by a person — generating one and filing it away
+// in the data directory would be a credential nobody can use.
+//
+// Generation can also half-fail, and the state it lands in is worth knowing
+// before an operator has to read a warning about it: if the key cannot be
+// written — a read-only data directory, a permissions fault — the server signs
+// with one held in memory for that process only. Playback works, and every URL
+// it issued stops verifying the next time it restarts.
 //
 // That is a decision about where a misconfigured deployment fails, not an
 // oversight. The add-on supervisor restarts a container that exits, so refusing
 // to start over a missing variable would turn one unset value into a restart
-// loop. Each fails closed in its own half instead, and only in that half: with
-// no signing key, browsing works and playback does not; with no admin token,
-// everything already paired keeps working and nothing new can pair, because
-// approving is the only route from no credential to a credential.
+// loop. Each fails closed in its own half instead, and only in that half: with a
+// signing key too short to sign with, browsing works and playback does not; with
+// no admin token, everything already paired keeps working and nothing new can
+// pair, because approving is the only route from no credential to a credential.
 //
 // Note where that leaves the signing key's minimum length. Validate does not
 // check it, deliberately: a check here would be a boot failure, which is the

@@ -20,23 +20,39 @@
 //     index file exists with a populated schema_migration table, that the
 //     configured library root was reconciled into it, and that run returns nil
 //     within the shutdown budget after the context is cancelled
-//  2. a configuration with no roots and no signing key starts anyway, warning —
-//     checks: the two warnings on the stderr stream, and that the server still
-//     served
+//  2. a configuration with no roots starts anyway, warning — checks: the
+//     warning about the roots on the stderr stream, that no warning about an
+//     absent signing key was issued because there is no longer such a state,
+//     that a key file was generated into the data directory, and that the
+//     server still served
 //  3. a signing key too short to sign with starts anyway, warning — checks: the
-//     warning on the stderr stream and the two lengths it carries, that the
-//     absent-key warning was not the one issued, that the key itself is nowhere
-//     in the log, and that the server still answered a health probe
+//     warning on the stderr stream and the two lengths it carries, that no key
+//     file was generated behind the configured one, that the key itself is
+//     nowhere in the log, and that the server still answered a health probe
 //  4. a signing key of exactly the minimum warns about nothing — checks: that
-//     neither the too-short nor the absent-key warning was issued, and that the
-//     server answered a health probe and stopped cleanly
-//  5. --version writes to stdout and returns nil — checks: the returned error,
+//     the too-short warning was not issued, that no key file was generated, and
+//     that the server answered a health probe and stopped cleanly
+//  5. an unset signing key is generated into the data directory and signs a
+//     working URL — checks: that the key file exists, that a token minted in
+//     the test from that file's contents is answered 404 rather than 403, and
+//     that a token minted from a different key is answered 403
+//  6. a key generated on one start is reused by the next — checks: that the
+//     file's bytes are identical across two runs, and that a token minted from
+//     the file between them still verifies against the second server
+//  7. --version writes to stdout and returns nil — checks: the returned error,
 //     the line on stdout, that stderr stayed empty, and that no index was
 //     created
-//  6. an unusable command line stops before anything is opened — checks: the
+//  8. an unusable command line stops before anything is opened — checks: the
 //     returned error and that no data directory was created
-//  7. an address already in use is reported — checks: the returned error, that
+//  9. an address already in use is reported — checks: the returned error, that
 //     ready was never called, and that the index was still closed cleanly
+//
+// Scenarios 5 and 6 lean on a split internal/api makes and this file does not
+// restate lightly: a token that verifies but names a title the index does not
+// hold is answered 404, while a token whose signature does not check out is
+// answered 403. Asserting 404-and-not-403 is therefore a statement that the
+// server is signing with the bytes in that file, and it needs no media file on
+// disk to make it.
 //
 // Out of scope:
 //   - main itself, which is four lines wrapping run and a call to os.Exit.
@@ -44,9 +60,15 @@
 //     signal.NotifyContext; delivering a real signal to the test process would
 //     be delivering it to the test runner, and the cancellation path it feeds
 //     into is what scenario 1 already exercises.
+//   - Every state the signing key file itself can be in — unreadable, empty,
+//     too short, readable beyond its owner. signingkey_test.go drives
+//     resolveSigningKey directly for those; the two scenarios here are about
+//     the wiring, which is that the file the server writes is the key the
+//     server signs with.
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -61,6 +83,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 
 	// The pure-Go SQLite driver, so a scenario can read the index run left
@@ -96,6 +119,62 @@ func (b *syncBuffer) String() string {
 // noEnv is an environment in which nothing is set, so no scenario depends on
 // what the developer's shell exports.
 func noEnv(string) (string, bool) { return "", false }
+
+// signingKeyFile is the name the generated stream-URL signing key is kept under
+// inside the data directory.
+//
+// Written out rather than borrowed from internal/config, whose constant is
+// unexported and would have to be exported for this one reader. It is a second,
+// independent statement of the same name: renaming the file has to be a
+// deliberate act on both sides, and the scenarios below are the ones that would
+// notice a server writing its key somewhere a household cannot find it.
+const signingKeyFile = "stream-signing.key"
+
+// unknownItemID names a title the index does not hold, which is the whole trick
+// scenarios 5 and 6 turn on. A verified token for it reaches internal/streaming's
+// lookup and comes back as a 404; a token that does not verify never gets that
+// far and is a 403. See the file header.
+const unknownItemID = "01JQZ0000000000000000MISSING"
+
+// mintStreamToken signs a token for unknownItemID with key, exactly as the
+// server would have signed one for a title that is actually there.
+//
+// The key is only ever passed through, never rendered: a failure here reports
+// the error NewSigner or Sign returned and nothing about the value it was given.
+func mintStreamToken(t *testing.T, key []byte) string {
+	t.Helper()
+
+	signer, err := streaming.NewSigner(key, nil)
+	if err != nil {
+		t.Fatalf("streaming.NewSigner(a %d-byte key) = %v, want a signer", len(key), err)
+	}
+	token, err := signer.Sign(streaming.Claims{
+		ItemType:  library.ItemMovie,
+		ItemID:    unknownItemID,
+		Device:    streaming.UnpairedDevice,
+		ExpiresAt: time.Now().Add(streaming.DefaultLifetime).UTC().Truncate(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("signing a stream token: %v", err)
+	}
+	return token
+}
+
+// readSigningKey returns the key the server generated into dataDir.
+//
+// The bytes are a live credential for as long as that server runs, so nothing
+// that reads them may render them: every caller below compares them or hands
+// them to a signer.
+func readSigningKey(t *testing.T, dataDir string) []byte {
+	t.Helper()
+
+	path := filepath.Join(dataDir, signingKeyFile)
+	key, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the generated signing key at %s: %v", path, err)
+	}
+	return key
+}
 
 // started holds what a running server told the test about itself.
 type started struct {
@@ -255,19 +334,21 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("a configuration with no roots and no signing key starts anyway, warning", func(t *testing.T) {
-		// Attributes checked: the two warnings on the stderr stream, and that the
-		// server served a request regardless.
+	t.Run("a configuration with no roots starts anyway, warning", func(t *testing.T) {
+		// Attributes checked: the roots warning on the stderr stream, the absence
+		// of any warning about an absent signing key, the existence of the
+		// generated key file, and that the server served a request regardless.
 		t.Parallel()
 
-		// None of these is fatal. The supervisor restarts a container that exits,
-		// so refusing to start over a missing mount would turn a NAS reboot into a
-		// restart loop — and the health endpoint deliberately reports on the
-		// process rather than on the library.
+		// An empty configuration is not fatal. The supervisor restarts a container
+		// that exits, so refusing to start over a missing mount would turn a NAS
+		// reboot into a restart loop — and the health endpoint deliberately reports
+		// on the process rather than on the library.
+		dataDir := filepath.Join(t.TempDir(), "data")
 		ctx, cancel := context.WithCancel(t.Context())
 		server := startServer(t, ctx,
 			"--http-addr", "127.0.0.1:0",
-			"--data-dir", filepath.Join(t.TempDir(), "data"),
+			"--data-dir", dataDir,
 		)
 
 		if resp, body := get(t, server.addr, "/healthz"); resp.StatusCode != http.StatusOK {
@@ -275,10 +356,22 @@ func TestRun(t *testing.T) {
 		}
 
 		logged := server.stderr.String()
-		for _, want := range []string{"no stream-URL signing key", "no library roots"} {
-			if !strings.Contains(logged, want) {
-				t.Errorf("the log is %s, want it to warn about %q", logged, want)
-			}
+		if want := "no library roots"; !strings.Contains(logged, want) {
+			t.Errorf("the log is %s, want it to warn about %q", logged, want)
+		}
+		// An unset signing key used to be a warning and is now a thing that gets
+		// done. Warning about it as well would tell a household to fix something
+		// the server has already fixed, and would send them looking for a setting
+		// they do not need to write.
+		if unwanted := "no stream-URL signing key"; strings.Contains(logged, unwanted) {
+			t.Errorf("the log is %s, want no warning about %q: an unset key is provisioned rather "+
+				"than complained about", logged, unwanted)
+		}
+		// Provisioned before the listener was bound, so by the time the health
+		// probe answered it is already on disk.
+		if _, err := os.Stat(filepath.Join(dataDir, signingKeyFile)); err != nil {
+			t.Errorf("os.Stat(%s) = %v, want a signing key to have been generated",
+				filepath.Join(dataDir, signingKeyFile), err)
 		}
 
 		cancel()
@@ -289,9 +382,9 @@ func TestRun(t *testing.T) {
 
 	t.Run("a signing key too short to sign with starts anyway, warning", func(t *testing.T) {
 		// Attributes checked: the status of GET /healthz, the warning on the
-		// stderr stream and the two lengths it carries, that the absent-key
-		// warning was not the one issued, that the configured key appears nowhere
-		// in the log, and run's return value.
+		// stderr stream and the two lengths it carries, that no key file was
+		// generated behind the configured one, that the configured key appears
+		// nowhere in the log, and run's return value.
 		t.Parallel()
 
 		// A key below the floor is refused where it would be signed with, not
@@ -314,11 +407,12 @@ func TestRun(t *testing.T) {
 			t.Fatalf("writing the configuration file: %v", err)
 		}
 
+		dataDir := filepath.Join(t.TempDir(), "data")
 		ctx, cancel := context.WithCancel(t.Context())
 		server := startServer(t, ctx,
 			"--config", configPath,
 			"--http-addr", "127.0.0.1:0",
-			"--data-dir", filepath.Join(t.TempDir(), "data"),
+			"--data-dir", dataDir,
 		)
 
 		if resp, body := get(t, server.addr, "/healthz"); resp.StatusCode != http.StatusOK {
@@ -338,11 +432,15 @@ func TestRun(t *testing.T) {
 				t.Errorf("the log is %s, want it to mention %q", logged, want)
 			}
 		}
-		// A key that is present and too short is a different condition from one
-		// that is absent, and an operator who is told the wrong one goes looking
-		// in the wrong place.
-		if strings.Contains(logged, "no stream-URL signing key") {
-			t.Errorf("the log is %s, want no warning about an absent key: one was configured", logged)
+		// The load-bearing half of the scenario, and the reason the server does not
+		// quietly generate a key here. Signing with a random one while an operator
+		// believes their own value is in use is the same failure the floor exists
+		// to prevent, one level up: the deployment would look like it worked while
+		// the setting meant nothing, and nobody would ever find out.
+		if _, err := os.Stat(filepath.Join(dataDir, signingKeyFile)); err == nil {
+			t.Errorf("a key was generated at %s behind a short configured one; the server would be "+
+				"signing with something the operator never chose and cannot see",
+				filepath.Join(dataDir, signingKeyFile))
 		}
 		// The length says what to do about the key; the key itself says what the
 		// key is. A warning that reported one by quoting the other would put a
@@ -359,8 +457,9 @@ func TestRun(t *testing.T) {
 	})
 
 	t.Run("a signing key of exactly the minimum warns about nothing", func(t *testing.T) {
-		// Attributes checked: the absence of both signing-key warnings from the
-		// stderr stream, the status of GET /healthz, and run's return value.
+		// Attributes checked: the absence of the too-short warning from the stderr
+		// stream, that no key file was generated, the status of GET /healthz, and
+		// run's return value.
 		t.Parallel()
 
 		// The quiet side of the floor, and the only thing that holds the boundary
@@ -374,11 +473,12 @@ func TestRun(t *testing.T) {
 			t.Fatalf("writing the configuration file: %v", err)
 		}
 
+		dataDir := filepath.Join(t.TempDir(), "data")
 		ctx, cancel := context.WithCancel(t.Context())
 		server := startServer(t, ctx,
 			"--config", configPath,
 			"--http-addr", "127.0.0.1:0",
-			"--data-dir", filepath.Join(t.TempDir(), "data"),
+			"--data-dir", dataDir,
 		)
 
 		if resp, body := get(t, server.addr, "/healthz"); resp.StatusCode != http.StatusOK {
@@ -386,16 +486,114 @@ func TestRun(t *testing.T) {
 		}
 
 		logged := server.stderr.String()
-		for _, unwanted := range []string{"too short to sign with", "no stream-URL signing key"} {
-			if strings.Contains(logged, unwanted) {
-				t.Errorf("the log is %s, want no warning about %q for a key of exactly %d bytes",
-					logged, unwanted, streaming.MinSigningKeyBytes)
-			}
+		if unwanted := "too short to sign with"; strings.Contains(logged, unwanted) {
+			t.Errorf("the log is %s, want no warning about %q for a key of exactly %d bytes",
+				logged, unwanted, streaming.MinSigningKeyBytes)
+		}
+		// The quiet side of the boundary has to be quiet on disk as well. A key
+		// generated here would mean the server had judged the operator's value
+		// unusable at exactly the length it documents as the minimum.
+		if _, err := os.Stat(filepath.Join(dataDir, signingKeyFile)); err == nil {
+			t.Errorf("a key was generated at %s behind a configured one of exactly the minimum",
+				filepath.Join(dataDir, signingKeyFile))
 		}
 
 		cancel()
 		if err := <-server.done; err != nil {
 			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("an unset signing key is generated into the data directory and signs a working URL", func(t *testing.T) {
+		// Attributes checked: that the key file exists, the status of
+		// GET /stream/{token} for a token minted from that file's contents, and
+		// the status for a token minted from a different key.
+		t.Parallel()
+
+		// The two statuses are the whole assertion, and they discriminate because
+		// internal/api maps them from two different causes: a token that verifies
+		// but names a title the index does not hold is ErrFileGone and a 404, while
+		// a token whose MAC does not check out is ErrTokenRejected and a 403. So a
+		// token this test minted from the generated file earning a 404 says the
+		// server derived its HMAC key from those same bytes — and needs no media
+		// file, no library root and no scan to say it.
+		//
+		// The second half is what stops that from being a tautology. A token over a
+		// key the server has never seen has to earn the 403, or a server that
+		// accepted everything would pass the first check just as well.
+		dataDir := filepath.Join(t.TempDir(), "data")
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		key := readSigningKey(t, dataDir)
+
+		resp, body := get(t, server.addr, "/stream/"+mintStreamToken(t, key))
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET /stream/{a token over the generated key} = %d, want %d — a %d would mean "+
+				"the server is signing with something other than the file it wrote (body: %s)",
+				resp.StatusCode, http.StatusNotFound, http.StatusForbidden, body)
+		}
+
+		other := strings.Repeat("o", streaming.MinSigningKeyBytes)
+		resp, body = get(t, server.addr, "/stream/"+mintStreamToken(t, []byte(other)))
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("GET /stream/{a token over an unrelated key} = %d, want %d: without this the "+
+				"check above would pass on a server that verified nothing (body: %s)",
+				resp.StatusCode, http.StatusForbidden, body)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a key generated on one start is reused by the next", func(t *testing.T) {
+		// Attributes checked: byte equality of the key file across two runs, and
+		// the status of GET /stream/{token} against the second server for a token
+		// minted between them.
+		t.Parallel()
+
+		// This is what persisting the key is for. A key regenerated on every start
+		// would invalidate every URL already handed out, so a household mid-film
+		// would see playback die on a restart that changed nothing else — and there
+		// is nothing in the add-on log that would let anyone connect the two.
+		dataDir := filepath.Join(t.TempDir(), "data")
+
+		firstCtx, stopFirst := context.WithCancel(t.Context())
+		first := startServer(t, firstCtx, "--http-addr", "127.0.0.1:0", "--data-dir", dataDir)
+		firstKey := readSigningKey(t, dataDir)
+		stopFirst()
+		if err := <-first.done; err != nil {
+			t.Fatalf("run() = %v on the first start, want nil", err)
+		}
+
+		// Minted against the file while nothing is running, which is the honest
+		// shape of the case: the URL was issued by the server that has just gone
+		// away, and the one coming up has to honour it.
+		token := mintStreamToken(t, firstKey)
+
+		secondCtx, stopSecond := context.WithCancel(t.Context())
+		second := startServer(t, secondCtx, "--http-addr", "127.0.0.1:0", "--data-dir", dataDir)
+
+		if !bytes.Equal(readSigningKey(t, dataDir), firstKey) {
+			t.Error("the second start rewrote the signing key; every URL the first start issued is " +
+				"now dead")
+		}
+
+		resp, body := get(t, second.addr, "/stream/"+token)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET /stream/{a token minted before the restart} = %d, want %d — a %d means the "+
+				"second server derived a different key from the same file (body: %s)",
+				resp.StatusCode, http.StatusNotFound, http.StatusForbidden, body)
+		}
+
+		stopSecond()
+		if err := <-second.done; err != nil {
+			t.Errorf("run() = %v on the second start, want nil", err)
 		}
 	})
 
