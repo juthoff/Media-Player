@@ -204,4 +204,8 @@ the machine had, and the index and the signing key are brought back to their
 owner. A mode it had to change is reported rather than quietly repaired — a
 directory that has been standing open may have been read already, and only the
 person reading the log can decide whether the key needs replacing. A key file
-that has become a symbolic link is refused outright rather than followed.
+that has become a symbolic link is refused outright rather than followed, and an
+index that has become one stops the server: following it would write the
+household's library into a file somebody else chose. Narrowing the directory is
+what stops either from being plantable in the first place, which is why that
+warning is the one worth reading.
