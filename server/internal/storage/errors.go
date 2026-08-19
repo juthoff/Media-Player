@@ -19,6 +19,24 @@ var (
 	// there. It is a distinct error because the caller's response differs — a
 	// conflict is usually a condition in the library to report, not a fault.
 	ErrConflict = errors.New("storage: constraint violated")
+
+	// ErrIndexSymlink reports that the index, or one of the two files SQLite
+	// keeps beside it, is a symbolic link. Open refuses to follow it and returns
+	// this rather than a handle; see refuseLinkedIndex.
+	//
+	// Unlike the two above it belongs to startup and never to a request, so it
+	// never reaches a client — the rule that only ErrNotFound and ErrConflict
+	// are safe to render is unchanged by it, and the message that wraps it names
+	// a filesystem path the contract forbids in a response body.
+	//
+	// Exported all the same, because the alternative is worse. The tests for
+	// this live outside the package and would otherwise have to match the
+	// message text, which is not an API; and for the two companion paths a test
+	// asserting only that Open failed would pass without this check at all, on
+	// the driver's own refusal, which arrives as an opaque "unable to open
+	// database file" once the index has already been created. Matching the
+	// sentinel is what tells the two apart.
+	ErrIndexSymlink = errors.New("storage: the index path is a symbolic link")
 )
 
 // translate converts a driver error into one of this package's sentinels,

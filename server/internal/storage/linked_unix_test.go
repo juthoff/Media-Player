@@ -1,0 +1,385 @@
+//go:build unix
+
+// Tests for the index paths Open refuses to open at all.
+//
+// A separate file from storage_unix_test.go, whose header states that a
+// permission bit is what every scenario in it stages: these stage a symbolic
+// link and assert that no database was opened through it, which is a different
+// subject with a different failure. It is also the one place in this package
+// where Open refuses a path for what is at it, rather than because it could not
+// be created — scenario 7's unwritable parent is the other disk-shaped failure
+// and is a different question.
+//
+// Package storage_test, continuing the external package storage_test.go
+// establishes and reusing its helpers: what is asserted is what cmd/mediaserver
+// gets from calling Open the way it does, which for these scenarios is a boot
+// that stops.
+//
+// Build-tagged for storage_unix_test.go's reason. A symbolic link is what every
+// scenario stages, and creating one on Windows needs a privilege a test runner
+// does not have — an untagged version of this file would fail there for a reason
+// that has nothing to do with the subject.
+//
+// The numbering continues storage_test.go, storage_unix_test.go and
+// tighten_unix_test.go rather than restarting; the package keeps one sequence.
+//
+// Scenarios:
+//  16. a symbolic link where the index goes fails the open rather than being
+//     followed — checks: the error against ErrIndexSymlink, that no handle came
+//     back with it, that the link's target was never created, and that the path
+//     is still a link pointing where it did
+//  17. a symbolic link where SQLite keeps its companions fails the open too —
+//     checks, for -wal and for -shm: the error against ErrIndexSymlink, that the
+//     message names the companion rather than the index path the operator
+//     configured, that the link's target was never created, and that index.db
+//     itself was never created either
+//  18. the companions an unclean shutdown leaves behind are not refused —
+//     checks: that Open succeeds over an index that already has both beside it,
+//     and that the index it returns answers
+//  19. an index path this process cannot check at all fails the open rather than
+//     being handed to SQLite anyway — checks: the error against fs.ErrPermission,
+//     that it is not ErrIndexSymlink, that the message says which step stopped
+//     and names the path it stopped on, and that no handle came back with it
+//  20. a boot the planted link stops still narrows the data directory it was
+//     planted in — checks: the error against ErrIndexSymlink, the directory's
+//     permission bits afterwards, and the warning text with its mode attribute
+//
+// Out of scope:
+//   - The race between the check and SQLite's own open. The driver takes a path
+//     and not a descriptor, so the two are separate resolutions by construction;
+//     refuseLinkedIndex documents the window and what actually closes it, and
+//     there is no way to stage it that would not be staging the test's own
+//     timing.
+//   - A hard link, and a regular file another user planted and owns. Neither is
+//     distinguishable from the index by file type, which is all this check reads.
+//     Unlike cmd/mediaserver's signing key no owner check is made here, because
+//     an index restored under the wrong uid is a plausible ordinary state rather
+//     than a forgery.
+//   - A symbolic link in a parent component, which is followed on purpose: a
+//     /data pointing at whichever volume the household has is an ordinary
+//     deployment. See tightenDataDir.
+//   - index.db-journal, which every connection asks to avoid by taking WAL, and
+//     which indexPaths leaves out for a reason that belongs to the tightening
+//     rather than to this check.
+//   - A named pipe or any other non-regular file at these paths, which is a
+//     different failure — SQLite has no O_NONBLOCK, so it hangs the boot rather
+//     than ending it — and is tracked separately.
+package storage_test
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// danglingLink plants a symbolic link at path, pointing at a name in a
+// directory of its own that nothing creates.
+//
+// Dangling on purpose, and it is what makes scenario 16 an assertion rather
+// than an observation: SQLite opens the main database O_RDWR|O_CREAT after
+// resolving the name, so a target that exists afterwards can only be a link
+// that was followed. A target staged as a real file would leave "it was
+// written through" and "it was there already" indistinguishable.
+//
+// The target sits in a second t.TempDir rather than beside the link, the way a
+// planted one would point somewhere its author already had, and so that
+// creating it cannot be mistaken for the index's own directory filling up.
+func danglingLink(t *testing.T, path string) string {
+	t.Helper()
+
+	target := filepath.Join(t.TempDir(), "somebody-elses.db")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatalf("planting a symbolic link at %s: %v", path, err)
+	}
+	return target
+}
+
+// assertAbsent fails the test if there is anything at path, naming what the
+// caller expected the absence to prove.
+//
+// os.Lstat rather than os.Stat: what these scenarios ask is whether an entry
+// was created at all, and a link to a target that is still missing would make
+// os.Stat answer "not there" about a name that is very much there.
+func assertAbsent(t *testing.T, path, why string) {
+	t.Helper()
+
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("os.Lstat(%s) = %v, want it not to be there: %s", path, err, why)
+	}
+}
+
+// TestOpenRefusesLinkedIndex covers a symbolic link planted at one of the three
+// paths the index lives in. See scenarios 16 and 17 in the file header.
+func TestOpenRefusesLinkedIndex(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a symbolic link where the index goes fails the open", func(t *testing.T) {
+		// Attributes checked: the error against ErrIndexSymlink, that no handle
+		// came back with it, that the link's target was never created, and that
+		// the path is still a link pointing where it did.
+		t.Parallel()
+
+		// The precondition is a data directory somebody else can write into, which
+		// is what tightenDataDir exists to remove — but that call warns and carries
+		// on where it cannot chmod, so the link may already be there on a boot that
+		// otherwise looks correct. Followed, it is an arbitrary file create-and-write
+		// as this server's uid: SQLite resolves the name before it opens it, so the
+		// O_NOFOLLOW the driver passes lands on the target and does nothing.
+		path := indexPath(t)
+		target := danglingLink(t, path)
+
+		db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+
+		if !errors.Is(err, storage.ErrIndexSymlink) {
+			t.Errorf("Open() = %v, want ErrIndexSymlink: an index that is a link is refused rather "+
+				"than followed", err)
+		}
+		if db != nil {
+			t.Errorf("Open() returned a handle alongside %v, want nil: there is no database to serve", err)
+			db.Close()
+		}
+
+		// The whole scenario. A target that exists afterwards is a link that was
+		// followed, and this assertion is what fails on a build without the check.
+		assertAbsent(t, target, "following the link would write the household's index into a file "+
+			"somebody else chose")
+		assertAbsent(t, target+"-wal", "the write-ahead log is derived from the resolved name, so it "+
+			"lands beside the target rather than beside the link")
+
+		// Left exactly as it was found, like every other path this package refuses.
+		// It may be an operator's mistake that a delete would destroy, and it is
+		// evidence either way.
+		got, err := os.Readlink(path)
+		if err != nil {
+			t.Fatalf("os.Readlink(%s) = %v, want the link still there", path, err)
+		}
+		if got != target {
+			t.Errorf("%s points at %s afterwards, want the %s it was planted with: nothing here "+
+				"rewrites what it refused to follow", path, got, target)
+		}
+	})
+
+	// The two companions are the easier plant precisely because they are normally
+	// absent: SQLite checkpoints and unlinks both when the last connection closes,
+	// so creating one replaces nothing and disturbs nothing.
+	//
+	// Both are already refused by the driver, which derives their names from the
+	// resolved main path and hands them to an open carrying O_NOFOLLOW. That
+	// refusal arrives as "unable to open database file", after index.db has been
+	// created, and it is a property of the driver version go.mod pins rather than
+	// of this package. These subtests are what make it this package's own: a driver
+	// upgrade, a downgrade or a swap cannot quietly take it away without going red
+	// here.
+	for _, companion := range []string{"-wal", "-shm"} {
+		t.Run("a symbolic link where SQLite keeps its "+companion+" file fails the open", func(t *testing.T) {
+			// Attributes checked: the error against ErrIndexSymlink, the path its
+			// message names, that the link's target was never created, and that
+			// index.db itself was never created.
+			t.Parallel()
+
+			path := indexPath(t)
+			target := danglingLink(t, path+companion)
+
+			db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+
+			if !errors.Is(err, storage.ErrIndexSymlink) {
+				t.Errorf("Open() = %v, want ErrIndexSymlink: the two files SQLite keeps beside the "+
+					"index hold the same pages it does", err)
+			}
+			if db != nil {
+				t.Errorf("Open() returned a handle alongside %v, want nil", err)
+				db.Close()
+			}
+
+			// The one thing the sentinel cannot carry: which of the three paths
+			// stopped the boot. Here they differ — the operator configured index.db
+			// and the file to deal with is the one beside it — so a message that
+			// named the configured path instead would satisfy every other assertion
+			// in this subtest while sending an operator to a file that is fine.
+			// fmt.Sprint rather than err.Error(), so that a nil error reports above
+			// rather than panicking here.
+			if got := fmt.Sprint(err); !strings.Contains(got, path+companion) {
+				t.Errorf("Open() = %v, want the message to name %s: the path it refused is not the "+
+					"path the operator gave it", err, path+companion)
+			}
+
+			assertAbsent(t, target, "nothing is written through a planted companion either")
+			// What separates this from the driver's own refusal, which happens far
+			// enough in that the index is already there.
+			assertAbsent(t, path, "the refusal runs before SQLite is handed the path, so the index "+
+				"is not created and then abandoned")
+		})
+	}
+}
+
+// TestOpenNarrowsBeforeRefusing covers the order the two startup checks run in.
+// See scenario 20 in the file header.
+func TestOpenNarrowsBeforeRefusing(t *testing.T) {
+	// Attributes checked: the error against ErrIndexSymlink, the data directory's
+	// permission bits afterwards, and the warning text with its mode attribute.
+	t.Parallel()
+
+	// The only assertion that pins tightenDataDir ahead of the link check, and
+	// the ordering is the load-bearing half of the defence rather than a detail:
+	// narrowing the directory is what stops anything being planted there again,
+	// while refusing the link only declines to follow the one already there. Swap
+	// the two calls and every other scenario in this package still passes — this
+	// one goes red, because a boot that stops without narrowing leaves the
+	// directory just as plantable for the next boot.
+	//
+	// Staged at 0777 with an explicit Chmod after MkdirAll, for the umask reason
+	// scenario 9 records.
+	logger, logged := capturingLogger()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		t.Fatalf("staging the data directory: %v", err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatalf("setting the data directory to 0777: %v", err)
+	}
+	path := filepath.Join(dir, "index.db")
+	danglingLink(t, path)
+
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
+
+	if !errors.Is(err, storage.ErrIndexSymlink) {
+		t.Fatalf("Open() = %v, want ErrIndexSymlink", err)
+	}
+	if db != nil {
+		db.Close()
+	}
+
+	if got, want := indexPerm(t, dir), fs.FileMode(0o750); got != want {
+		t.Errorf("the data directory is mode %#o after a refused boot, want %#o: the boot stops, and "+
+			"the narrowing that keeps the next one from being planted still has to have happened",
+			got, want)
+	}
+	// The mode as it was found. A directory that stood open is what made the link
+	// plantable, and whoever reads this line is the one who can judge what else
+	// in there was reachable.
+	if want := "mode=0777"; !strings.Contains(logged.String(), want) {
+		t.Errorf("the log is %s, want it to carry %q", logged.String(), want)
+	}
+}
+
+// TestOpenAcceptsCompanionsLeftBehind covers an index whose write-ahead log and
+// shared-memory file are already on disk. See scenario 18 in the file header.
+func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
+	// Attributes checked: that Open succeeds and that the index it returns
+	// answers a query.
+	t.Parallel()
+
+	// The false-positive guard. A power cut on a Pi with no UPS leaves both
+	// companions beside the index, and they are still there on the next boot —
+	// so a check that read their presence as suspicious would turn one power cut
+	// into a server that never starts again. What is refused is the file type,
+	// never the fact that a path exists.
+	path := indexPath(t)
+	first, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("the first Open() = %v, want nil", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the first handle: %v", err)
+	}
+	// Staged by hand rather than by killing the first process: Close is what
+	// checkpoints and unlinks them, so a clean shutdown never leaves one. Empty
+	// files are what SQLite itself recovers from — an empty write-ahead log holds
+	// no committed frames, and the shared-memory file is rebuilt from it.
+	for _, companion := range []string{"-wal", "-shm"} {
+		if err := os.WriteFile(path+companion, nil, 0o600); err != nil {
+			t.Fatalf("staging %s: %v", companion, err)
+		}
+	}
+
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("Open() = %v, want nil: an unclean shutdown leaves both companions behind and the "+
+			"next boot has to open over them", err)
+	}
+	defer db.Close()
+
+	if _, err := db.Users().Household(t.Context()); err != nil {
+		t.Errorf("reading the household profile = %v, want the index to answer", err)
+	}
+}
+
+// TestOpenRefusesUncheckableIndex covers an index path this process cannot lstat
+// at all — the branch between "not there", which is the ordinary case, and "a
+// symbolic link", which is the one this file is named for. See scenario 19 in
+// the file header.
+func TestOpenRefusesUncheckableIndex(t *testing.T) {
+	// Attributes checked: the error against fs.ErrPermission and against
+	// ErrIndexSymlink, the step and the path its message names, and that no handle
+	// came back with it.
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("skipping: running as root, which can search a directory with no execute bit")
+	}
+
+	// A data directory readable but not searchable is what a half-applied
+	// ownership change on the add-on's /data leaves behind, and it is the one
+	// lstat failure that is neither absence nor a link. The read bit is kept
+	// deliberately: os.MkdirAll is a no-op on a directory that already exists and
+	// tightenDataDir can still open and stat it, so the boot gets as far as the
+	// check and stops there rather than earlier for a different reason. The
+	// explicit Chmod is what makes the mode real, because os.Mkdir's is masked by
+	// the process umask.
+	//
+	// 0600 also clears tightenDataDir's own test — group-write and other are
+	// already off — so nothing widens the directory back before the lstat runs.
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o600); err != nil {
+		t.Fatalf("staging a data directory with no search bit: %v", err)
+	}
+	if err := os.Chmod(dir, 0o600); err != nil {
+		t.Fatalf("setting the staged data directory to 0600: %v", err)
+	}
+	t.Cleanup(func() {
+		// Restored so the temporary directory can be walked and removed whatever
+		// the scenario did inside it.
+		_ = os.Chmod(dir, 0o700)
+	})
+
+	path := filepath.Join(dir, "index.db")
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err == nil {
+		db.Close()
+		t.Fatal("Open() = nil, want an index path that cannot be checked to fail the open: a path " +
+			"this process cannot even stat is not one it may assume is not a link")
+	}
+	if db != nil {
+		t.Errorf("Open() returned a handle alongside %v, want nil", err)
+		db.Close()
+	}
+
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Open() = %v, want an error that unwraps to fs.ErrPermission: what stopped it is "+
+			"the lstat, and the reason has to survive being wrapped", err)
+	}
+	// A path that could not be read is not a path that was found to be a link.
+	// Reporting one as the other would send an operator looking for a planted file
+	// that is not there, and would spend this package's one boot-stopping sentinel
+	// on a permission bit.
+	if errors.Is(err, storage.ErrIndexSymlink) {
+		t.Errorf("Open() = %v, want it not to be ErrIndexSymlink: nothing here was found to be a "+
+			"symbolic link, only unreadable", err)
+	}
+	// Which is what separates this from the driver's own refusal. Handing the path
+	// to SQLite regardless would fail too, as "unable to open database file", which
+	// names neither the step nor the path.
+	if want := "checking the index path"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Open() = %v, want the message to say %q: the step that stopped is the half an "+
+			"operator cannot infer", err, want)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("Open() = %v, want the message to name %s", err, path)
+	}
+}

@@ -32,12 +32,12 @@
 //     handle, which is the design; staging one means an ownership a test process
 //     cannot arrange without being root, and a root runner ignores the mode.
 //   - Every state one of the three index paths can be in that SQLite does not
-//     put it in — a symbolic link, a named pipe, a file already owner-only.
-//     Reaching those through Open would mostly measure what the driver does with
-//     them, and the mode of anything Open creates is the driver's default less
-//     the process umask, which is not a mode this file can stage.
-//     tighten_unix_test.go calls tightenIndexFile directly for that reason and
-//     covers all of them there.
+//     put it in — a symbolic link, a named pipe, a file already owner-only — as
+//     far as the tightening is concerned. The mode of anything Open creates is
+//     the driver's default less the process umask, which is not a mode this file
+//     can stage, so tighten_unix_test.go calls tightenIndexFile directly and
+//     covers all of them there. What Open does with a symbolic link before it
+//     opens anything is a different subject and lives in linked_unix_test.go.
 package storage_test
 
 import (

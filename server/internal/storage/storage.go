@@ -109,6 +109,12 @@ type DB struct {
 // can fail the open — a mode this process cannot change is somebody else's to
 // fix. The file tightening runs after migration, so an Open that fails leaves
 // the files exactly as it found them. See the package documentation.
+//
+// What those same paths can fail the open for, before the index is created, is
+// what is at them: a symbolic link at the index or at either of its two
+// companions returns ErrIndexSymlink rather than a handle, and a path that
+// cannot be examined at all returns the reason it could not. See
+// refuseLinkedIndex for why a link is worth a boot where a mode is not.
 func Open(ctx context.Context, opts Options) (*DB, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("storage: a logger is required")
@@ -130,6 +136,14 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// for the open inside, and so what leaves that open with only real faults to
 	// report.
 	tightenDataDir(opts.Logger, filepath.Dir(path))
+
+	// INVARIANT: after tightenDataDir has taken away the ability to plant at these
+	// names, and before the first open(2) — which sql.Open defers to the
+	// PingContext below, so it is the ping this has to precede rather than the
+	// sql.Open it sits above.
+	if err := refuseLinkedIndex(path); err != nil {
+		return nil, err
+	}
 
 	maxReaders := opts.MaxReaders
 	if maxReaders <= 0 {
@@ -174,6 +188,15 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// The reader pool is opened only after migrating. Opening it earlier would
 	// have query_only connections observing a schema mid-change, and would make
 	// the failure path above have two handles to close instead of one.
+	//
+	// refuseLinkedIndex is deliberately not repeated here, and repeating it would
+	// not buy what it looks like it buys. Every connection this pool opens later
+	// resolves the same name again — SetMaxOpenConns is four and the ping below
+	// materialises one — so the guarantee this package can make is about the name
+	// as it stood at startup, not about every open for the life of the process.
+	// A second call here would narrow one window of several while implying an
+	// atomicity a path-taking driver cannot have. See refuseLinkedIndex, "What
+	// this does not close".
 	reader, err := sql.Open(driverName, dsn(path, true))
 	if err != nil {
 		writer.Close()
@@ -281,20 +304,151 @@ func tightenDataDir(logger *slog.Logger, dir string) {
 	}
 }
 
-// tightenIndex narrows the index and the two files SQLite keeps beside it under
-// WAL, reporting any that were readable beyond their owner.
+// indexPaths returns the index and the two files SQLite keeps beside it under
+// WAL.
 //
 // Three paths rather than one because the write-ahead log holds the same pages
-// the database does, and the shared-memory file indexes them; tightening only
-// index.db would satisfy the sentence and none of the point. Both exist only
-// while a connection is open — SQLite checkpoints and unlinks them when the last
-// one closes — so a missing one is the ordinary case and is skipped in silence.
+// the database does, and the shared-memory file indexes them; acting on
+// index.db alone would satisfy the sentence and none of the point. Both exist
+// only while a connection is open — SQLite checkpoints and unlinks them when
+// the last one closes — so a missing one is the ordinary case wherever this
+// list is walked.
+//
+// One list rather than two literals, because the paths that are refused before
+// the open and the paths that are narrowed after it have to be the same set. A
+// fourth path added to one and not the other would be a hole nobody could see
+// from either site.
+//
+// index.db-journal is deliberately absent, and it is the one omission worth
+// arguing. Every connection this package opens asks for journal_mode=WAL, so on
+// the filesystems this server runs on the rollback journal is a name SQLite
+// never uses — but WAL needs shared memory, and a mount that cannot give it
+// leaves the journal as the fallback. Listing it here would add a fourth path
+// to the tightening too, which is where its absence actually costs something —
+// that is issue #118, which wants a umask floor under every file this process
+// creates rather than a fourth entry here.
 //
 // The suffixes are written out rather than named by a constant. They are
 // SQLite's, not this package's, and a constant here would read as though this
 // package got to choose them.
+func indexPaths(path string) []string {
+	return []string{path, path + "-wal", path + "-shm"}
+}
+
+// refuseLinkedIndex fails the open if the index, or either of the files SQLite
+// keeps beside it, is a symbolic link.
+//
+// This is the one state in this package deliberately worth stopping a boot for,
+// and the asymmetry with the tightening below is the point. A mode this process
+// cannot change is somebody else's to fix and no reason to leave a household
+// without a media server. A link at one of these paths is nobody's accident —
+// nothing in this tree ever creates one — and following it means writing the
+// household's index into a file somebody else chose, as this server's uid, on
+// every boot from now on. There is no degraded mode worth having there.
+//
+// A path that cannot be checked at all fails the open as well, but as an
+// ordinary fault: the error is wrapped rather than ErrIndexSymlink, so a caller
+// can tell a planted link from a directory this process cannot search.
+//
+// It has to happen here rather than being left to the driver, which looks like
+// it already does the job and does not. modernc.org/sqlite passes O_NOFOLLOW
+// when it opens the index and each of its two companions, but it canonicalises
+// the main database's name first — its unixFullPathname readlinks every element
+// of the path, the last one included — so the flag lands on the link's target
+// and the link is followed. The two companions are derived from that resolved
+// name and do reach an open that refuses them, which arrives as "unable to open
+// database file" once index.db has been created. So the database is followed,
+// the companions are refused opaquely, and both facts belong to the driver
+// version go.mod pins rather than to this package. Taking the check here makes
+// the guarantee this package's own and the message an operator's.
+//
+// os.Lstat rather than the O_NOFOLLOW open tightenIndexFile uses, which is not
+// the inconsistency it looks like. That function opens because it fchmods what
+// it opened: the descriptor is what keeps the file it checked and the file it
+// changed the same one. This function changes nothing and hands onward a path,
+// because database/sql and this driver accept a DSN and never a descriptor — so
+// an open would buy nothing, while costing an errno table to read the answer
+// out of (ELOOP on Linux and Darwin, EMLINK on the BSDs, and an unrecognised
+// errno falling into whichever branch is the default) and an O_NONBLOCK against
+// the FIFO that open(2) can park in and lstat(2) cannot.
+//
+// Not filepath.EvalSymlinks either. It resolves every component, and only the
+// last one is in question here: a /data that is itself a link to whichever
+// volume the household has is an ordinary deployment that tightenDataDir
+// documents and follows on purpose. On darwin it would also rewrite every path
+// under t.TempDir, which lives below /var — a link to /private/var.
+//
+// # What this does not close
+//
+// The check and the open behind it are two resolutions of the same name with a
+// window between them, and nothing here can make them one: the driver takes a
+// path. What it converts is the shape of the exposure — from a link planted
+// once and followed by every boot after it, to a window an attacker has to hit.
+//
+// Nor is that window only the boot. Both pools open connections lazily, so a
+// reader connection created hours later resolves index.db again, and this check
+// has long since run. What this function guarantees is the state of the name at
+// startup; holding a descriptor open across the process would be the only way
+// to say more, and the driver has nowhere to put one.
+//
+// The control that removes the attack rather than narrowing it is
+// tightenDataDir, which clears group-write so that nobody but the owner can put
+// anything at these names. That control is allowed to fail quietly: a directory
+// owned by somebody else — an add-on /data that is a mount this server never
+// made, which is the normal case — answers EPERM to the chmod, and it warns and
+// carries on rather than refusing to start. On such a host the directory stays
+// writable and this race stays winnable. This function is defence behind that
+// warning line, not a reason to stop reading it.
+//
+// Two other things it does not tell apart: a hard link, and a regular file
+// another user planted and owns. Neither differs from the index by file type,
+// which is all this reads, and no owner check is made here the way
+// cmd/mediaserver makes one for the signing key — an index restored under the
+// wrong uid is a plausible ordinary state, where a key under the wrong uid is
+// not. That is a weaker argument than it sounds, and worth saying so rather
+// than leaving a reader to assume the gap was measured: everything above this
+// package trusts what the index says, including which filesystem root a library
+// lives at, so a planted index is not merely a stale one.
+func refuseLinkedIndex(path string) error {
+	for _, p := range indexPaths(path) {
+		info, err := os.Lstat(p)
+		if err != nil {
+			// Absent is the ordinary case and the common one: all three paths on a
+			// first run, and the two companions on every start after a clean
+			// shutdown. continue rather than returning early on a missing index,
+			// which is the tempting shortcut and the wrong one — a first run is
+			// exactly when a planted companion is easiest to leave behind, because
+			// there is nothing there yet for it to displace.
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			// Everything else fails the open. MkdirAll has just succeeded on the
+			// parent, so what is left is a directory this process cannot search or a
+			// path that stopped being one — states SQLite's own open does not survive
+			// either, and a message naming the path it stopped on beats the driver's
+			// "unable to open database file".
+			return fmt.Errorf("checking the index path: %w", err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			// p and not path: for a companion the two differ, and the file somebody
+			// has to deal with is the one beside the index rather than the one that
+			// was configured. Reporting the configured path would send an operator
+			// to a file that is perfectly fine.
+			return fmt.Errorf("%w: %s — nothing here creates a link at that path, and following it "+
+				"would put the index somewhere this server was not asked to write; replace it with "+
+				"the index itself, or delete it and one will be created", ErrIndexSymlink, p)
+		}
+	}
+	return nil
+}
+
+// tightenIndex narrows the index and the two files SQLite keeps beside it under
+// WAL, reporting any that were readable beyond their owner.
+//
+// A path that is not there is skipped in silence, for the reason indexPaths
+// gives: two of the three are usually absent.
 func tightenIndex(logger *slog.Logger, path string) {
-	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+	for _, p := range indexPaths(path) {
 		tightenIndexFile(logger, p)
 	}
 }
@@ -323,6 +477,12 @@ func tightenIndex(logger *slog.Logger, path string) {
 // difference is what the reader is meant to do about it: a planted key file is
 // a forged signature and needs the operator to act, while a planted index costs
 // this function nothing but the tightening it was going to do.
+//
+// That refusal stays even though refuseLinkedIndex has already turned a link at
+// any of these three paths into a failed Open. It is not redundant: the earlier
+// check and the opens between it and here are separate resolutions of the same
+// names, so a link that arrives in between reaches this function, and O_NOFOLLOW
+// is what keeps an fchmod off a file this server never read.
 //
 // Nothing here fails the boot, for the reason tightenDataDir gives.
 func tightenIndexFile(logger *slog.Logger, path string) {

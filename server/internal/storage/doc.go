@@ -55,11 +55,40 @@
 // deployment, and SQLite has followed it already. cmd/mediaserver holds the
 // stream-URL signing key in the same directory to the same rules.
 //
-// None of it can fail the boot. A directory or an index this process cannot
-// chmod is almost always one owned by somebody else — a fault for a person to
-// fix, and not a reason to leave a household without a media server — so a
-// failure that says something actionable is a warning naming the mode it found,
-// and startup carries on.
+// None of the tightening can fail the boot. A directory or an index this
+// process cannot chmod is almost always one owned by somebody else — a fault
+// for a person to fix, and not a reason to leave a household without a media
+// server — so a failure that says something actionable is a warning naming the
+// mode it found, and startup carries on.
+//
+// # A planted index
+//
+// One thing on those same paths does stop the boot. Before the first open, Open
+// lstats the index and its two companions, and a symbolic link at any of them
+// returns ErrIndexSymlink instead of a handle. The asymmetry with the paragraph
+// above is deliberate: a mode this process cannot change costs a warning, while
+// following a link means writing the household's index into a file somebody
+// else chose, as this server's uid, on every boot from then on.
+//
+// The check is taken here rather than left to the driver, which appears to do
+// it and does not. modernc.org/sqlite passes O_NOFOLLOW when it opens the index
+// and its two companions, but it resolves the main database's name element by
+// element first, so the flag is applied to the link's target; the companions
+// are derived from that resolved name and do reach a refused open, which
+// surfaces as "unable to open database file" after the index has already been
+// created. The database is followed, the companions are refused opaquely, and
+// both behaviours belong to the driver version go.mod pins rather than to this
+// package.
+//
+// It narrows the exposure without closing it, and the difference is worth
+// knowing. The driver takes a path and never a descriptor, so the check and the
+// open are two resolutions of one name — a link planted once and followed by
+// every boot becomes a window an attacker has to hit. What removes the attack
+// instead of narrowing it is the group-write the directory loses above, and
+// that is the control allowed to fail quietly: on a /data owned by somebody
+// else the chmod answers EPERM, Open warns and carries on, and the directory
+// stays plantable for the life of the install. The warning is the line that
+// says this defence is all that is left.
 //
 // # Errors
 //
@@ -67,13 +96,19 @@
 // a driver type. Driver errors are translated by SQLite result code, because
 // message text is not part of any API.
 //
-// Those two sentinels are the only errors safe to render to a client. Anything
-// else that leaves this package may carry driver text, and SQLite's driver text
-// names tables and columns ("no such column: title", "UNIQUE constraint failed:
-// media_file.library_id"); Open's errors can carry the index path as well. The
-// contract forbids an error body from disclosing a filesystem path or a
-// database identifier, so an unrecognised error belongs in a log and a fixed
-// message belongs in the response. Do not pass one through.
+// ErrIndexSymlink is the third sentinel and is not one of those two. It belongs
+// to startup rather than to a request, so nothing above this package matches on
+// it in a handler; it is exported because the refusal it names is this
+// package's own guarantee and has to be assertable as such from outside.
+//
+// ErrNotFound and ErrConflict are the only errors safe to render to a client.
+// Anything else that leaves this package may carry driver text, and SQLite's
+// driver text names tables and columns ("no such column: title", "UNIQUE
+// constraint failed: media_file.library_id"); Open's errors, ErrIndexSymlink's
+// among them, can carry the index path as well. The contract forbids an error
+// body from disclosing a filesystem path or a database identifier, so an
+// unrecognised error belongs in a log and a fixed message belongs in the
+// response. Do not pass one through.
 //
 // # Time
 //

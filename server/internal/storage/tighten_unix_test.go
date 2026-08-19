@@ -30,7 +30,10 @@
 //     all was logged
 //  12. a symbolic link is refused rather than followed — checks: the warning
 //     text and its path attribute, that the link's target kept its permission
-//     bits, and that the path is still a symbolic link
+//     bits, and that the path is still a symbolic link. Open now refuses such a
+//     path before this function is reached with one (scenario 16); this covers
+//     the guard that stays because the two checks are separate resolutions and a
+//     link can arrive between them
 //  13. a named pipe returns instead of parking in the kernel — checks: that the
 //     call returns inside a deadline, the pipe's permission bits afterwards,
 //     and that nothing was logged
