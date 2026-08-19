@@ -475,15 +475,20 @@ func TestResolveSigningKey(t *testing.T) {
 		// and that the staged entry is still a directory afterwards.
 		t.Parallel()
 
-		// A directory standing where the key file should be, because it makes the
-		// read fail as EISDIR on every supported platform without the test needing
-		// to be root — a mode of 0000 would be ignored by a root CI runner, and the
-		// scenario would silently become the ordinary first run.
+		// A directory standing where the key file should be, because it reaches this
+		// branch on every supported platform without the test needing to be root — a
+		// mode of 0000 would be ignored by a root CI runner, and the scenario would
+		// silently become the ordinary first run.
 		//
-		// What is being asserted is the judgement, not the errno: a file that
-		// cannot be read may be a perfectly good key behind bad ownership after a
-		// restore, so overwriting it would destroy a live secret to work around a
-		// fault that a chown fixes.
+		// It is not the read that fails: openSigningKey stats what it opened and
+		// answers errNotRegularFile before io.ReadAll is ever reached, which is why
+		// the branch is broader than "could not be read" and covers a directory, a
+		// device node and a pipe as well.
+		//
+		// What is being asserted is the judgement, not which of the two refused it:
+		// a file that cannot be read may be a perfectly good key behind bad
+		// ownership after a restore, so overwriting it would destroy a live secret
+		// to work around a fault that a chown fixes.
 		logger, logged := signingKeyLogger()
 		cfg := signingKeyConfig(t, "")
 		if err := os.MkdirAll(cfg.SigningKeyPath(), dataDirMode); err != nil {

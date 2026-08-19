@@ -197,3 +197,11 @@ The signing key is not: nothing rebuilds it, and wiping the data directory
 invalidates every stream URL outstanding at that moment, bounded by the one-hour
 lifetime cap. It is also the one thing in there that is a credential rather than
 a cache, which is what a backup of that directory is copying.
+
+Because of what that directory holds, the server narrows it on every start
+rather than trusting how it arrived: the directory loses any access the rest of
+the machine had, and the index and the signing key are brought back to their
+owner. A mode it had to change is reported rather than quietly repaired — a
+directory that has been standing open may have been read already, and only the
+person reading the log can decide whether the key needs replacing. A key file
+that has become a symbolic link is refused outright rather than followed.

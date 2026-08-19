@@ -23,6 +23,44 @@
 // Every read goes through DB.reader; every write, and every read-then-write,
 // goes through DB.writeTx.
 //
+// # Permissions
+//
+// The index records what the household watches, so neither it nor the
+// directory holding it is left open to the rest of the machine. Neither
+// guarantee can be made by creating them: os.MkdirAll's mode is masked by the
+// process umask and is a no-op on a directory that already exists — which is
+// the normal case, since the add-on's /data is a mount this server never made —
+// and SQLite creates the database, its write-ahead log and its shared-memory
+// file itself, at its own 0644 less that same umask, with no DSN option to say
+// otherwise.
+//
+// So Open narrows what it finds instead. The directory is done on every start;
+// the three files only after migrating, which is the earliest point at which
+// they all exist. Bits are cleared rather than modes forced, because forcing
+// dataDirMode onto a directory somebody deliberately left at 0700 would widen
+// it. What the directory loses is everything belonging to anyone else, plus
+// group-write — dataDirMode grants the group read and traverse and no more, and
+// group-write is the precondition for every symbolic link the rest of this
+// package refuses to follow. The files are narrowed to indexFileMode, stricter
+// than the directory on purpose: walking the directory is not reading the
+// history. The WAL companions exist only while a connection is open, so a
+// missing one is expected rather than reported.
+//
+// Everything is narrowed through the descriptor it was opened on, never through
+// its path: os.Stat and os.Chmod each resolve the name again, so the pair is
+// both a symbolic link to follow and a window between the mode reported and the
+// mode repaired. The files are opened O_NOFOLLOW, because nothing legitimate
+// puts a link where the index goes. The directory is not — a /data that is a
+// symbolic link to whichever volume the household has is an ordinary
+// deployment, and SQLite has followed it already. cmd/mediaserver holds the
+// stream-URL signing key in the same directory to the same rules.
+//
+// None of it can fail the boot. A directory or an index this process cannot
+// chmod is almost always one owned by somebody else — a fault for a person to
+// fix, and not a reason to leave a household without a media server — so a
+// failure that says something actionable is a warning naming the mode it found,
+// and startup carries on.
+//
 // # Errors
 //
 // Callers match on ErrNotFound and ErrConflict, never on a message and never on
