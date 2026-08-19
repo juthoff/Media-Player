@@ -40,6 +40,51 @@ Copy the section headings from any existing record:
 ## Consequences
 ```
 
-Number sequentially, never renumber, and never edit a decision after it is
-accepted. A decision that no longer holds gets a new record that supersedes it;
-both then carry a line in their **Status** section pointing at the other.
+Number sequentially and never renumber. Nothing already written in an accepted
+record is rewritten or deleted; a record only grows, and only in two places —
+its **Status** section, which may gain a sentence, and a `## Corrections`
+section at the end. Everything between them stays as it was accepted. Two
+things can happen to a record afterwards, and both add rather than replace:
+
+- **The decision no longer holds.** It gets a new record that supersedes it;
+  both then carry a line in their **Status** section pointing at the other.
+- **The decision holds, but something the record states as fact turned out not
+  to be true.** It keeps its number and its text and gains a `## Corrections`
+  section at the end.
+
+## Correcting one
+
+Which of the two applies is decided by what went wrong, not by how much of the
+record is affected. If the choice itself has been overtaken, the record is
+superseded. If the choice still stands and what failed is a claim the record
+makes about the world around it — a path that has since moved, a tool that
+turned out to work differently, a guard described more broadly than it was
+built — the record is corrected. The bar is that the claim is false, not that
+it is loose: a record is an argument, not a specification, and correcting every
+imprecise phrase would bury the ones that matter.
+
+Corrections are appended, never merged in. The record's own argument — Context,
+Decision, Alternatives, Consequences — stays exactly as it was accepted, wrong
+sentences included: it is what was believed at the time, and someone tracing
+why the code looks the way it does is better served by the claim plus a dated
+retraction than by a tidy text that was never true. A new record therefore
+never starts with a Corrections section; it grows one only if it needs one.
+
+The section goes last, after **Consequences**. One paragraph per dated round of
+corrections — the date, the issue that found them, and what still stands — then
+one bullet per falsified claim, each quoting what the record says before
+stating what is true and where to check it:
+
+```markdown
+## Corrections
+
+Corrected YYYY-MM-DD for
+[#NN](https://github.com/juthoff/Media-Player/issues/NN). The decision above
+stands: <what is still true>. <N> statements of fact in it do not.
+
+- **<What the record says.>** <What is true, and where it can be checked.>
+```
+
+A corrected record says so in its **Status** section as well, in one sentence,
+so a reader who stops at the top is not left with the version that was wrong.
+[0007](0007-openapi-as-the-shared-contract.md) is the worked example.
