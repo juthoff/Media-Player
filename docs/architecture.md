@@ -199,9 +199,10 @@ lifetime cap. It is also the one thing in there that is a credential rather than
 a cache, which is what a backup of that directory is copying.
 
 Because of what that directory holds, the server narrows it on every start
-rather than trusting how it arrived: the directory loses any access the rest of
-the machine had, and the index and the signing key are brought back to their
-owner. A mode it had to change is reported rather than quietly repaired — a
+rather than trusting how it arrived: the directory loses group-write and
+everything belonging to anyone else — the group keeps read and traverse on
+purpose — and the index and the signing key are brought back to their owner. A
+mode it had to change is reported rather than quietly repaired — a
 directory that has been standing open may have been read already, and only the
 person reading the log can decide whether the key needs replacing. A key file
 that has become a symbolic link is refused outright rather than followed, and an
@@ -210,5 +211,11 @@ household's library into a file somebody else chose. So does anything at that
 name that is not an ordinary file at all — a named pipe there would not fail the
 start but suspend it, inside a syscall nothing cancels, leaving a container that
 hangs with an empty log to explain it. Narrowing the directory is what stops any
-of them from being plantable in the first place, which is why that warning is
-the one worth reading.
+of them from being plantable in the first place — so a directory the server
+cannot narrow, or cannot even read the mode of, stops it too, rather than
+costing a warning nobody may read. That
+is the one mode anywhere in the tree that refuses a boot, and it is
+refused because the checks above read what stands at a path and not what is
+inside it: a rollback journal planted at `index.db-journal` is an ordinary file,
+indistinguishable from the empty one a power cut leaves behind, and SQLite plays
+it back into the index on the next start.

@@ -16,21 +16,68 @@
 //
 // Scenarios:
 //  9. a data directory that already exists world-readable is reported and
-//     tightened — checks: the permission bits on the directory afterwards, that
-//     its owner and group bits survived, and the warning text with its path and
-//     mode attributes
+//     tightened — checks: that Open returned no error at all, the permission bits
+//     on the directory afterwards, that its owner and group bits survived, and
+//     the warning text with its path and mode attributes. The Open() = nil check
+//     is not scaffolding for the ones after it: tightenDataDir can now fail the
+//     boot, and this is the only end-to-end guard that an ordinary directory it
+//     *can* narrow still starts. Simplifying it away would leave a refusal one
+//     bit too wide to be caught anywhere but tighten_unix_test.go's scenario 27
 //  10. the index and the files SQLite keeps beside it are not readable beyond
 //     their owner — checks, for a fresh index and for one that was already at
 //     0644: the permission bits on index.db and on the -wal and -shm files
 //     beside it, that at least one of those two companions was there to be
 //     checked at all, the warning text with its path and mode attributes, and
 //     that the index is still usable afterwards
+//  30. a data directory this process cannot read is judged over its path rather
+//     than waved through — checks: the error against ErrDataDirWritable, that it
+//     is neither ErrIndexSymlink nor ErrIndexNotRegular even with a link planted
+//     at the index, that no handle came back with it, the warning that the
+//     directory could not be opened, the path and mode named in the message, the
+//     shell-quoted directory in the remediation command, and that the planted
+//     link's target was never created. A mode of 0333 was the way past the whole
+//     refusal: create-and-traverse for everybody and readable by nobody, so the
+//     descriptor the mode is normally read through never opens, and a branch that
+//     answered that with a warning alone let everything behind it proceed. The
+//     planted link is what makes the ordering assertion falsifiable — with an
+//     empty directory refusePlantedIndex returns nil whichever order the two
+//     checks run in, so the pair of sentinel assertions could not fail
+//  31. a data directory this process cannot read but nobody can write is started
+//     over — checks: that Open returned no error, that the index it returns
+//     answers a query, the warning that the directory could not be opened, and
+//     the directory's permission bits afterwards. The false-refusal guard for the
+//     fallback scenario 30 pins the refusing half of: 0311 fails the same open
+//     that 0333 does and must still start, which is what stops the fallback being
+//     "simplified" into an unconditional refusal on a failed open
+//  33. a data directory reached through a symbolic link whose target cannot be
+//     opened is started over — checks: that Open returned no error, that it is
+//     not ErrDataDirWritable, that the index answers a query, the warning that
+//     the directory could not be opened, and that the path is still a link. The
+//     regression test for the fallback's own bug, which read the link's mode
+//     instead of its target's; see the note below on which platform it
+//     discriminates on
 //
 // Out of scope:
-//   - A data directory or an index this process can neither stat nor chmod.
-//     Every one of those failures is a warning and Open still returns a usable
-//     handle, which is the design; staging one means an ownership a test process
-//     cannot arrange without being root, and a root runner ignores the mode.
+//   - An index this process can neither stat nor chmod. That failure is a warning
+//     and Open still returns a usable handle, which is the design; staging one
+//     means an ownership a test process cannot arrange without being root, and a
+//     root runner ignores the mode.
+//   - A data directory this process can neither open *nor* stat, so that its mode
+//     goes entirely unread. That stays a warning and Open still returns a handle,
+//     and staging it needs the same second uid: an unreadable directory alone is
+//     not enough, because the fallback scenario 30 covers reads the mode over the
+//     path instead.
+//   - A data directory whose mode is read, found writable by somebody else and
+//     survives the chmod. That is no longer the sentence above and must not be
+//     folded back into it: it fails the open with ErrDataDirWritable rather than
+//     costing a warning, because a directory anyone can create a name in is a
+//     standing ability to replace what this process is about to read, not a leak
+//     that has already happened. Out of scope *here* for a staging reason rather
+//     than a design one — a chmod that fails on a directory this process can read
+//     needs an immutable flag, which scenario 29 in immutable_darwin_test.go uses
+//     and which only darwin gives a test for free. The other half of that refusal,
+//     where the mode cannot be read at all, needs nothing special and is scenario
+//     30 below.
 //   - Every state one of the four index paths can be in that SQLite does not
 //     put it in — a symbolic link, a named pipe, a file already owner-only — as
 //     far as the tightening is concerned. The mode of anything Open creates is
@@ -54,6 +101,22 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
+
+// dataDirOpenFailed is the warning tightenDataDir logs when it cannot open the
+// data directory, matched by the scenarios that reach the fallback behind it.
+//
+// It starts at "the data directory" rather than at the phrase after it, which is
+// the whole reason it is a constant rather than a literal at each site: the
+// warning about an *index* that could not be opened says "could not be opened to
+// check its permissions" in otherwise identical words, so a matcher starting
+// there is satisfied by a line about a different file — and in a scenario whose
+// subject is the directory, that is a matcher that can pass while the directory
+// was never examined at all.
+//
+// Declared again here because tighten_unix_test.go's copy is in package storage
+// and this file is not. The duplication is two lines and the alternative is
+// exporting a test constant across the package boundary for it.
+const dataDirOpenFailed = "the data directory could not be opened"
 
 // capturingLogger returns a logger writing into a buffer the caller reads back.
 //
@@ -83,9 +146,9 @@ func indexPerm(t *testing.T, path string) fs.FileMode {
 // TestOpenTightensDataDir covers a data directory that was already standing open
 // before this server first ran. See scenario 9 in the file header.
 func TestOpenTightensDataDir(t *testing.T) {
-	// Attributes checked: the permission bits on the data directory afterwards,
-	// that its owner and group bits are unchanged, and the warning text with its
-	// path and mode attributes.
+	// Attributes checked: that Open returned no error, the permission bits on the
+	// data directory afterwards, that its owner and group bits are unchanged, and
+	// the warning text with its path and mode attributes.
 	t.Parallel()
 
 	// A directory that already exists is the ordinary case rather than the
@@ -109,7 +172,13 @@ func TestOpenTightensDataDir(t *testing.T) {
 		Logger: logger,
 	})
 	if err != nil {
-		t.Fatalf("Open() = %v, want nil", err)
+		// Not merely the precondition for the assertions below. tightenDataDir
+		// refuses the boot over a directory it could not narrow, and this is the
+		// end-to-end guard that one it *can* narrow still starts — a refusal placed
+		// one bit too wide would stop an ordinary host here, and behind the add-on
+		// supervisor that is a restart loop rather than a message.
+		t.Fatalf("Open() = %v, want nil: a data directory this process can narrow is one it has "+
+			"narrowed, and the start has to go on", err)
 	}
 	defer db.Close()
 
@@ -142,6 +211,318 @@ func TestOpenTightensDataDir(t *testing.T) {
 	// cannot judge it from a mode the server has already corrected.
 	if want := "mode=0777"; !strings.Contains(logged.String(), want) {
 		t.Errorf("the log is %s, want it to carry %q", logged.String(), want)
+	}
+}
+
+// TestOpenRefusesUnreadableDataDir covers the mode that used to walk past the
+// refusal entirely. See scenario 30 in the file header.
+//
+// Through Open rather than by calling tightenDataDir directly, and that is the
+// point of putting it in this file: what the bypass actually bought was a boot
+// that carried on to open an index in a directory anyone could plant in, so the
+// assertion worth making is that the boot stops and nothing is created. The
+// companion at 0311, which reaches the same branch and must *not* refuse, has no
+// route through Open — a directory with no write bit for its owner is one SQLite
+// cannot create index.db-shm in — so it is scenario 31 in tighten_unix_test.go.
+func TestOpenRefusesUnreadableDataDir(t *testing.T) {
+	// Attributes checked: the error against ErrDataDirWritable, that it is neither
+	// ErrIndexSymlink nor ErrIndexNotRegular, that no handle came back with it, the
+	// warning that the directory could not be opened, the path and mode named in
+	// the message, and that no index was created.
+	t.Parallel()
+
+	// 0333: write and search for group and for others, and no read bit anywhere.
+	// It is the cheapest bypass in the package's history — one chmod by whoever
+	// owns the directory — because it does not defeat the check, it prevents it.
+	// The O_RDONLY|O_DIRECTORY open needs a read bit this mode gives nobody, so the
+	// descriptor the mode is normally read through never exists, while every one of
+	// the four index names stays plantable by anyone on the machine. A planted
+	// index.db-journal is a *regular* file, so refusePlantedIndex passes it, and
+	// SQLite plays a hot journal back into the index before it has even read the
+	// journal mode.
+	//
+	// Explicit Chmod after MkdirAll for the umask reason scenario 9 records; here
+	// it matters twice over, since a umask of 022 would stage 0311 and turn this
+	// into scenario 31, which asserts the opposite outcome.
+	const staged fs.FileMode = 0o333
+	if os.Geteuid() == 0 {
+		t.Skip("running as root, whose open of an unreadable directory succeeds: the branch this " +
+			"scenario exists for is never reached, and Open would tighten 0333 to 0310 — 0333 &^ " +
+			"0027, which clears other-search along with the write bits — and start normally, so a " +
+			"pass here would mean nothing")
+	}
+	logger, logged := capturingLogger()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dir, staged); err != nil {
+		t.Fatalf("staging the data directory: %v", err)
+	}
+	if err := os.Chmod(dir, staged); err != nil {
+		t.Fatalf("setting the data directory to %#o: %v", staged, err)
+	}
+	// Widened again before t.TempDir removes it, which happens after this because
+	// cleanups run last-in-first-out. os.RemoveAll opens a directory to list what
+	// is in it, and this one denies read to everybody including its owner, so
+	// without this the scenario would fail in the framework's teardown over a path
+	// none of its assertions mention.
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	// A dangling symbolic link planted where the index goes, which is what makes
+	// the ordering assertion below falsifiable rather than decorative. The owner
+	// has write and search at 0333, so this is exactly the plant the mode admits.
+	// Without it refusePlantedIndex would find four ENOENTs and return nil whatever
+	// order the two checks ran in, and a test for the ordering could not fail.
+	path := filepath.Join(dir, "index.db")
+	planted := filepath.Join(t.TempDir(), "somebody-elses.db")
+	if err := os.Symlink(planted, path); err != nil {
+		t.Fatalf("planting a symbolic link at the index path: %v", err)
+	}
+
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: logger})
+
+	if !errors.Is(err, storage.ErrDataDirWritable) {
+		t.Fatalf("Open() = %v, want ErrDataDirWritable: a directory whose mode this process cannot "+
+			"read is not a directory it may assume is safe, and 0333 leaves every index name "+
+			"plantable while making the mode unreadable — answering that with a warning and a "+
+			"handle is the whole bypass", err)
+	}
+	// Now a real assertion about ordering, because there genuinely is a planted
+	// link here for the later check to find. tightenDataDir runs before
+	// refusePlantedIndex on purpose: the open directory is the cause and the
+	// planted path only the symptom, and clearing the symptom on a directory that
+	// is still open buys exactly one boot. Swap the two calls and this line goes
+	// red with ErrIndexSymlink.
+	//
+	// It matters more here than anywhere else in the package. The file this mode
+	// really admits is a regular index.db-journal, which refusePlantedIndex does
+	// not refuse at all — so for the attack this refusal exists to stop there is no
+	// second line of defence behind it, and a link is merely the version of the
+	// plant a test can detect.
+	if errors.Is(err, storage.ErrIndexSymlink) || errors.Is(err, storage.ErrIndexNotRegular) {
+		t.Errorf("Open() = %v, want ErrDataDirWritable and neither planted-path sentinel: the "+
+			"directory is judged first because it is the cause, and refusing the link instead "+
+			"would leave the next boot just as plantable", err)
+	}
+	if db != nil {
+		t.Errorf("Open() returned a handle alongside %v, want nil: the boot has to stop, not carry "+
+			"on with an index it cannot vouch for", err)
+		db.Close()
+	}
+
+	// The warning survives the fallback rather than being replaced by it. The open
+	// genuinely failed and the errno is what tells an operator why, so the refusal
+	// is an addition to that line and not a substitute — and asserting it is also
+	// what proves this scenario reached the fallback branch rather than the
+	// ordinary one.
+	// Matched from "the data directory" rather than on the shorter phrase after it:
+	// tightenIndexFile warns that the *index* "could not be opened to check its
+	// permissions" in nearly identical words, so the short form is satisfied by a
+	// line about a different subject.
+	if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
+		t.Errorf("the log is %s, want it to say %q: the refusal is reached through a failed open, "+
+			"and the errno is the operator's only clue why", logged.String(), want)
+	}
+	// The whole mode rather than the permission bits: d-wx-wx-wx is what a stat of
+	// this directory reports, and it is what says the read bit is missing rather
+	// than merely that the write bits are present.
+	if want := dir + " is d-wx-wx-wx"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Open() = %v, want the message to carry %q: cmd/mediaserver prints this to stderr "+
+			"rather than through the logger, so it is the one place the operator is told which "+
+			"directory and which mode", err, want)
+	}
+	// Single-quoted, and asserted inside the command rather than anywhere in the
+	// message, because the sentence above it names the directory bare on purpose.
+	// %q would quote this for Go and not for sh, leaving $, a backtick and ! live
+	// inside the double quotes it emits; scenario 35 covers the space that makes
+	// the difference visible.
+	if want := "chmod g-w,o-w '" + dir + "'"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Open() = %v, want the message to carry %q: the remediation command is written to "+
+			"be pasted into a terminal", err, want)
+	}
+
+	// The whole of what the bypass bought, asserted through the link's target
+	// rather than through the index path — which now has a planted link standing at
+	// it, so the path itself is meant to exist. SQLite opens the main database
+	// O_RDWR|O_CREAT after resolving the name, so a target that exists afterwards
+	// is a link that was followed, and a build without the fallback follows it.
+	assertAbsent(t, planted, "the directory is judged before any index name is looked at, so the "+
+		"boot stops before SQLite resolves the link, and a database written through it would be "+
+		"one this server was never asked to create")
+}
+
+// stageUnreadableDataDir creates a data directory at mode and returns it,
+// arranging for the mode to be widened again before the test framework tries to
+// remove it.
+//
+// The restore is not tidiness. Both callers stage a directory with no read bit,
+// and os.RemoveAll has to open a directory to list what is in it — so without it
+// a scenario fails in t.TempDir's cleanup, reporting a permission error about a
+// path none of its assertions mention. Cleanups run last-in-first-out, so this
+// one lands ahead of the removal.
+//
+// The explicit Chmod after MkdirAll is the umask trap scenario 9 records.
+func stageUnreadableDataDir(t *testing.T, mode fs.FileMode) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dir, mode); err != nil {
+		t.Fatalf("staging the data directory: %v", err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatalf("setting the staged data directory to %#o: %v", mode, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	return dir
+}
+
+// TestOpenAcceptsUnreadableDataDir covers the other half of the fallback scenario
+// 30 pins: a directory whose mode cannot be read and which nobody can write to
+// anyway. See scenario 31 in the file header.
+func TestOpenAcceptsUnreadableDataDir(t *testing.T) {
+	// Attributes checked: that Open returned no error, that the index it returns
+	// answers a query, the warning that the directory could not be opened, and the
+	// directory's permission bits afterwards.
+	t.Parallel()
+
+	// The false-refusal guard for the fallback. 0311 is search-and-execute for
+	// everybody and read for nobody, so the O_RDONLY|O_DIRECTORY open fails exactly
+	// as it does on scenario 30's 0333 and the fallback runs — and then finds no
+	// write bit for anyone but the owner, which is a directory nobody can plant in
+	// and so a boot that has to go on.
+	//
+	// Without it, "unreadable" and "refused" are indistinguishable from the tests,
+	// and the cheapest way to make scenario 30 pass is an unconditional refusal on
+	// a failed open. That would stop every host that locked its data directory down
+	// hardest, which is the opposite of the intent.
+	//
+	// End to end rather than by calling tightenDataDir directly, and the reason is
+	// worth recording because the first version of this scenario got it wrong. It
+	// claimed SQLite could not create index.db-shm in a directory with no read bit;
+	// creating a file needs write and search and no read at all, and 0311's owner
+	// digit is -wx, which has both. Open succeeds here, the index is usable, and the
+	// end-to-end form is the stronger assertion — a refusal costs a household its
+	// server, so the guarantee worth pinning is that the server starts.
+	const staged fs.FileMode = 0o311
+	if os.Geteuid() == 0 {
+		t.Skip("running as root, whose open of a 0311 directory succeeds: the fallback this " +
+			"scenario is named for is never reached, and the assertions below would be about the " +
+			"ordinary path instead")
+	}
+	logger, logged := capturingLogger()
+	dir := stageUnreadableDataDir(t, staged)
+
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(dir, "index.db"),
+		Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("Open() = %v, want nil: a mode this process cannot read is not a mode anyone can "+
+			"write, and refusing every directory whose bits went unread would stop the hosts that "+
+			"locked theirs down hardest", err)
+	}
+	defer db.Close()
+
+	// Not just a handle but a working one. The directory denies read to everybody,
+	// which is a state nothing else in the suite starts a server in.
+	if _, err := db.Users().Household(t.Context()); err != nil {
+		t.Errorf("Users().Household() = %v, want the profile the first migration inserts: an "+
+			"unreadable directory is one SQLite can still create and open an index in", err)
+	}
+
+	// Asserted so the scenario cannot pass by never reaching the fallback at all.
+	// This warning is the only evidence the open failed; without it a 0311 that
+	// somehow opened would take the ordinary path and satisfy everything above
+	// while testing nothing.
+	if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
+		t.Errorf("the log is %s, want it to say %q: the fallback runs only behind a failed open, "+
+			"and this line is what says it did", logged.String(), want)
+	}
+
+	// Unrepaired, because there is no descriptor left to repair anything through:
+	// the fallback reads a mode over the path and judges it, and that is all it
+	// does.
+	if got := indexPerm(t, dir); got != staged {
+		t.Errorf("the data directory is mode %#o afterwards, want the %#o it was staged with", got, staged)
+	}
+}
+
+// TestOpenAcceptsLinkedDataDir covers a data directory reached through a symbolic
+// link whose target this process cannot open. See scenario 33 in the file header.
+func TestOpenAcceptsLinkedDataDir(t *testing.T) {
+	// Attributes checked: that Open returned no error, that the error is not
+	// ErrDataDirWritable, that the index it returns answers a query, the warning
+	// that the directory could not be opened, and that the path is still a link.
+	t.Parallel()
+
+	// The regression test for the fallback's own bug. Reading the mode over the
+	// path is what stops a 0333 directory walking past the refusal, but the first
+	// version read it with os.Lstat — which does not follow the symbolic link the
+	// open above it follows on purpose. On Linux a link's own mode is lrwxrwxrwx
+	// whatever the umask, so the predicate saw two write bits, and every symlinked
+	// /data whose target this process could not open refused the boot: a restart
+	// loop behind the add-on supervisor, advising a chmod that follows the link and
+	// so can never change what an lstat reports.
+	//
+	// 0311 on the target is what makes the two versions differ. The open fails for
+	// want of a read bit, so the fallback runs; the target is writable by nobody but
+	// its owner, so the answer has to be a working server; and the link in front of
+	// it is wide open, so an lstat-based fallback refuses instead.
+	//
+	// It discriminates on Linux and not on this machine, which is worth stating
+	// plainly rather than implying. Darwin reports a symbolic link's own mode as
+	// 0755, which carries no write bit for group or other, so the predicate declines
+	// it and the buggy version returns nil here too — confirmed by flipping the call
+	// back to os.Lstat and re-running, where this scenario stayed green. So on
+	// darwin it is documentation, and on the platform the add-on ships to it is the
+	// test that fails. That asymmetry is the argument for having it rather than
+	// against: darwin is where the bug was written.
+	const staged fs.FileMode = 0o311
+	if os.Geteuid() == 0 {
+		t.Skip("running as root, whose open of a 0311 directory succeeds: the fallback this " +
+			"scenario is named for is never reached")
+	}
+	logger, logged := capturingLogger()
+	target := stageUnreadableDataDir(t, staged)
+	// The link in its own directory rather than beside its target, the shape a
+	// /data pointing at whichever volume the household has actually takes.
+	link := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("planting a symbolic link at the data directory's path: %v", err)
+	}
+
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(link, "index.db"),
+		Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("Open() = %v, want nil: the link points at a directory only its owner can write "+
+			"to, and the mode of a symbolic link is not the mode of the directory behind it", err)
+	}
+	defer db.Close()
+
+	// Named explicitly rather than left to the check above, because this is the
+	// sentinel the bug produced and the one a reader of this scenario looks for.
+	if errors.Is(err, storage.ErrDataDirWritable) {
+		t.Errorf("Open() = %v, want no refusal: lrwxrwxrwx is what every symbolic link on Linux "+
+			"reports and says nothing whatever about the directory behind it", err)
+	}
+	if _, err := db.Users().Household(t.Context()); err != nil {
+		t.Errorf("Users().Household() = %v, want the profile the first migration inserts", err)
+	}
+
+	if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
+		t.Errorf("the log is %s, want it to say %q: the fallback runs only behind a failed open, "+
+			"and this scenario is about what the fallback reads there", logged.String(), want)
+	}
+	// Still a link afterwards. Nothing here replaces the configured path with the
+	// volume behind it, and a link quietly turned into a directory would be a
+	// deployment silently rewritten.
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("os.Lstat(%s) = %v, want the link still there", link, err)
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("%s is no longer a symbolic link: a /data pointing at the household's volume is "+
+			"followed, never replaced", link)
 	}
 }
 

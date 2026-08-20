@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	// The pure-Go SQLite driver, registered as "sqlite". It is not the cgo one
@@ -46,6 +47,57 @@ const defaultMaxReaders = 4
 // is masked by the process umask and ignored outright on a directory that
 // already exists. tightenDataDir is what enforces the floor.
 const dataDirMode = 0o750
+
+// dataDirRefuseMask is the set of bits that stops the boot rather than costing a
+// warning: the two write bits, and nothing else.
+//
+// Narrower than what is cleared below, on purpose. The case that decides where
+// the line goes is a /data owned by root at 0755 with this server running as
+// somebody else — an ordinary mount, and one where nobody but root can put
+// anything at these names. Refusing on dataDirTightenMask would stop that boot
+// over an other-read bit: the chmod answers EPERM because this process does not
+// own the directory, 0755 & 0o027 leaves 0o005 standing — other-read and
+// other-execute — and a household loses its media server over two bits that let
+// a neighbour list filenames and open one by name. Narrow more than you refuse
+// for.
+//
+// Creating a name is the write bit and only the write bit, which is why the
+// sticky bit is not an exemption. A sticky directory stops somebody unlinking a
+// file that is not theirs; it does nothing about creating one, and
+// index.db-journal is a name that normally does not exist for there to be
+// anything to unlink.
+//
+// What the other-read bit leaves reachable is a smaller thing than the write
+// bits and not nothing, which is worth stating rather than waving at
+// indexFileMode. That mode is applied in one pass just after migrating, so it
+// covers the index and whichever companions exist then; a rollback journal
+// created afterwards is covered by nothing, and index.db itself is at SQLite's
+// own 0644 less umask for the length of the migration. On a directory left
+// searchable, both are a local read of index metadata — library roots, watch
+// history, token hashes. Hashes rather than tokens, and no credential: the
+// signing key is written 0600 by an explicit chmod that no umask can widen.
+//
+// Mode bits are the whole of the test, and that is complete on the deployment
+// target and not everywhere. Under POSIX.1e ACLs — ext4, overlayfs, the Pi — the
+// mask entry lives in the group bits, so a named-user write entry is only
+// effective while group-write is set, which is a bit this catches and the chmod
+// below revokes. Under NFSv4-style ACLs — darwin, an NFSv4 or ZFS volume, a CIFS
+// mount with cifsacl — an access entry can grant another principal write with
+// every mode bit clear, and neither this predicate nor the chmod the refusal
+// recommends touches it.
+const dataDirRefuseMask fs.FileMode = 0o022
+
+// dataDirTightenMask is what tightenDataDir reports and clears: group-write,
+// plus everything belonging to anyone else. It is dataDirMode read backwards,
+// and it comes to 0o027.
+//
+// Written as the refusal mask plus the two bits that are deliberately not worth
+// a boot, rather than as its own literal, because tightenDataDir's early return
+// tests this mask and the refusal sits behind it: a bit that could refuse
+// without also tightening would never be reached. Building the wider set out of
+// the narrower one is what keeps that subset relation true by construction
+// instead of by coincidence.
+const dataDirTightenMask fs.FileMode = dataDirRefuseMask | 0o005
 
 // indexFileMode is the permission on the index and on the names SQLite uses
 // beside it. Owner-only, which is narrower than the directory holding them:
@@ -106,10 +158,18 @@ type DB struct {
 // group-write and every bit belonging to anyone else if it had them, and the
 // index and whichever of the names SQLite uses beside it are there at the time
 // are narrowed to owner-only. Both are reported at warn level rather than
-// repaired in silence, and neither can fail the open — a mode this process
-// cannot change is somebody else's to fix. The file tightening runs after
-// migration, so an Open that fails leaves the files exactly as it found them.
-// See the package documentation.
+// repaired in silence. The file tightening runs after migration, so an Open that
+// fails leaves the files exactly as it found them. See the package
+// documentation.
+//
+// The two are not symmetrical about what they may cost. A mode on the index that
+// this process cannot change is somebody else's to fix and never fails the open.
+// A directory that is still writable by somebody else once the chmod above has
+// been tried does fail it, with ErrDataDirWritable — see tightenDataDir, and
+// ErrDataDirWritable itself for why a directory's mode is worth a boot where a
+// file's is not. Where the directory could be opened at all the narrowing is
+// attempted before the refusal is decided, so a boot refused that way still
+// leaves the directory as tight as this process could make it.
 //
 // What those same paths can fail the open for, before the index is created, is
 // what is at them: a symbolic link at the index or at any of the three names
@@ -118,6 +178,15 @@ type DB struct {
 // directory, a device node — returns ErrIndexNotRegular, and a path that cannot
 // be examined at all returns the reason it could not. See refusePlantedIndex
 // for why what stands at these paths is worth a boot where a mode is not.
+//
+// The directory is judged before any of those four names is looked at, so a host
+// where the directory could not be narrowed answers ErrDataDirWritable and never
+// the sentinel for whatever was planted in it. That is the order worth having:
+// the open directory is the cause and the planted path is the symptom, and
+// clearing the symptom on a directory that stays open buys exactly one boot.
+// Where the narrowing succeeds — the ordinary case, including a directory that
+// arrived wide open — there is nothing to refuse and the plant is what is
+// reported.
 func Open(ctx context.Context, opts Options) (*DB, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("storage: a logger is required")
@@ -138,7 +207,13 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// After MkdirAll, never before: it is what makes "the directory is there" true
 	// for the open inside, and so what leaves that open with only real faults to
 	// report.
-	tightenDataDir(opts.Logger, filepath.Dir(path))
+	if err := tightenDataDir(opts.Logger, filepath.Dir(path)); err != nil {
+		// Unwrapped, unlike every other return in this function. What comes back is
+		// already the whole instruction cmd/mediaserver prints to stderr, and a
+		// step-name prefix in front of it would read as a fault report rather than
+		// as the thing to go and do.
+		return nil, err
+	}
 
 	// INVARIANT: after tightenDataDir has taken away the ability to plant at these
 	// names, and before the first open(2) — which sql.Open defers to the
@@ -248,19 +323,71 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 // would widen a directory somebody deliberately left at 0700, and reporting a
 // problem nobody has is worse than saying nothing.
 //
-// Which bits is dataDirMode's answer read backwards: it is 0750, so the group
-// may look in and may not write, and everyone else is out. Group *write* is in
-// scope even though group read is not, and that is the load-bearing half —
-// somebody who can write into this directory can plant a symbolic link, or a
-// named pipe, where the write-ahead log or the signing key goes — which is the
-// attack every O_NOFOLLOW and every O_NONBLOCK in this package and in
-// cmd/mediaserver is there to survive. Narrowing the directory is what stops
-// that attack being available at all.
+// Which bits is dataDirMode's answer read backwards, and dataDirTightenMask is
+// where it is written down: 0750, so the group may look in and may not write,
+// and everyone else is out. Group *write* is in scope even though group read is
+// not, and that is the load-bearing half — somebody who can write into this
+// directory can plant a symbolic link, or a named pipe, where the write-ahead
+// log or the signing key goes — which is the attack every O_NOFOLLOW and every
+// O_NONBLOCK in this package and in cmd/mediaserver is there to survive.
+// Narrowing the directory is what stops that attack being available at all.
 //
-// Nothing here fails the boot. A directory this process cannot open or chmod is
-// almost always one owned by somebody else, which is a fault for a person to fix
-// and not a reason to leave a household without a media server.
-func tightenDataDir(logger *slog.Logger, dir string) {
+// Which is why this function, alone among the three that touch a mode here, can
+// fail the boot. It returns ErrDataDirWritable when the directory is writable by
+// somebody other than its owner — dataDirRefuseMask, which is narrower than what
+// is cleared and records why — and there are two routes to that answer, because
+// there are two ways to end up holding a mode. The ordinary one is the mode that
+// survived the chmod below. The other is the mode read over the path when the
+// directory could not be opened to read one through a descriptor at all. Every
+// other outcome returns nil, including a chmod that failed on a directory nobody
+// but its owner can write to anyway.
+//
+// The mode that survived is what decides, never the chmod's own error, and the
+// two differ in both directions. A chmod that fails with EPERM on a root-owned
+// 0755 mount has left nothing dangerous behind. A chmod that *succeeds* on
+// exFAT, or on a CIFS mount with a forced dmask, has changed nothing at all —
+// those filesystems accept the call and keep the mode they were mounted with,
+// and they are exactly the hosts most likely to be wide open. So the answer is
+// read back rather than inferred, from the descriptor already held: re-opening
+// the path to check would be the second resolution the top of this function
+// refuses to make.
+//
+// The other ways out do not refuse, and each for its own reason rather than by a
+// blanket rule. A failed chmod is warned about and decides nothing. A stat that
+// fails before the chmod returns in silence, because nothing at that point has
+// established the directory is open to anyone. A stat that fails after it is the
+// exception in the other direction: by then a mode has been found wanting by the
+// wider mask and a repair attempted that nobody can confirm, so the refusal is
+// put to the mode as it was found — and answers only if the narrower mask does
+// too.
+//
+// A directory that cannot be opened at all is the one that costs a second path
+// resolution. The mode goes unread through the descriptor, and refusing every
+// mode this process cannot read would refuse mostly directories that are fine —
+// but leaving it there would be worse than untidy, because "unreadable" is a
+// mode an attacker can choose. A directory at 0333 is create-and-traverse for
+// everybody and readable by nobody, which fails the open while leaving every one
+// of these four names plantable. So that branch lstats the path, which needs
+// only search on the parent, and refuses if what it finds is plantable. It is
+// admissible there and nowhere else in this function for one reason: it can add
+// a refusal and can never remove one.
+//
+// What that costs, said plainly rather than left for a household to discover: a
+// data directory whose mode nobody can change, or nobody can read, stops the
+// server every time it
+// starts, and behind the add-on supervisor that is a restart loop. Three things
+// bound it. A /data at the 0755 an add-on volume ordinarily arrives at does not
+// refuse whoever owns it — either the chmod succeeds, or it does not and the
+// mode that stands was never plantable. A directory this process created cannot
+// trip it either, because MkdirAll asks for 0750 and a umask only ever
+// subtracts. What is left is the
+// class of host where the index could not have been trusted anyway. The way out
+// needs no code and no flag: --data-dir, or MEDIAPLAYER_DATA_DIR, pointed at a
+// directory this server owns, which the returned error says. A setting that let
+// the boot proceed on a directory anyone can write to would be a setting whose
+// only function is to reopen this hole, and the household that would reach for
+// it is the one that should not.
+func tightenDataDir(logger *slog.Logger, dir string) error {
 	// Opened and then narrowed through the descriptor, so that the mode reported
 	// below and the mode repaired are the same directory's; an os.Stat and an
 	// os.Chmod over the path are two resolutions with a window between them.
@@ -283,37 +410,176 @@ func tightenDataDir(logger *slog.Logger, dir string) {
 		// and both mean the mode below went unchecked.
 		logger.Warn("the data directory could not be opened to check its permissions; its mode has "+
 			"been left as it is", "path", dir, "error", err)
-		return
+		// Not the end of it, because "this process cannot read the directory" is a
+		// mode somebody can choose. A directory at 0333 — traverse and create for
+		// everyone, read for nobody — fails the open above while leaving every one
+		// of these four names plantable, which is the whole of the attack this
+		// function exists to remove. Answering the open failure with a warning
+		// alone would hand an attacker who owns the directory a one-chmod way past
+		// the refusal below.
+		//
+		// So the mode is read the only way still available: over the path, which
+		// needs no more than search on the parent and so answers where the open
+		// did not. That is the second resolution the top of this function is
+		// written to avoid, and it is admissible here for one reason only — this
+		// branch can refuse the boot and can never permit one. A name swapped
+		// between the failed open and this stat can add a refusal that was not
+		// earned; it cannot take one away.
+		//
+		// os.Stat and never os.Lstat, which is the one call in this function where
+		// the difference decides a boot. The open above follows a symbolic link on
+		// purpose — a /data pointing at whichever volume the household has is an
+		// ordinary deployment — so this has to follow the same one, or it reads the
+		// link instead of the directory. On Linux a link's own mode is lrwxrwxrwx
+		// whatever the umask, so an lstat here would answer "plantable" for every
+		// symlinked /data whose target this process cannot open, refuse a boot that
+		// should have gone ahead, and advise a chmod that follows the link and so
+		// can never change what an lstat reports. That is a restart loop on the
+		// deployment target and nowhere else: darwin masks a link's mode down to
+		// 0755, which this predicate does not catch, so it would never show up on
+		// the machine the change was written on.
+		found, statErr := os.Stat(dir)
+		if statErr != nil || !found.IsDir() || !plantableDataDir(found.Mode()) {
+			// Three ways to decline, and the middle one is worth naming: if the path
+			// is no longer a directory, nothing can be planted beside an index in it
+			// and the opens after this one will fail on their own terms. Refusing
+			// here would report "writable by others" about something that is not a
+			// directory, which sends an operator after the wrong fault.
+			return nil
+		}
+		return refuseWritableDataDir(dir, found.Mode())
 	}
 	defer file.Close()
 
-	info, err := file.Stat()
+	found, err := file.Stat()
 	if err != nil {
 		// Silent, as tightenIndexFile is: a stat that fails on a descriptor
-		// already opened says nothing actionable.
-		return
+		// already opened says nothing actionable. nil rather than a refusal —
+		// nothing here has established that the directory is open to anyone, and
+		// the post-chmod stat below is the one that answers differently.
+		return nil
 	}
-	// 0o027 is group-write plus everything for everyone else — the complement of
-	// dataDirMode's 0750. Deliberately not whether the mode equals dataDirMode
-	// exactly: a directory at 0700 is already private and churning it toward 0750
-	// would report a problem nobody has.
-	perm := info.Mode().Perm()
-	if perm&0o027 == 0 {
-		return
+	// dataDirTightenMask is group-write plus everything for everyone else — the
+	// complement of dataDirMode's 0750. Deliberately not whether the mode equals
+	// dataDirMode exactly: a directory at 0700 is already private and churning it
+	// toward 0750 would report a problem nobody has.
+	//
+	// INVARIANT: this return is the only way out for a clean directory, so the
+	// refusal below sits behind it — which is sound only because
+	// dataDirRefuseMask is a subset of dataDirTightenMask. Its declaration builds
+	// the wider mask out of the narrower one to keep that true by construction;
+	// break the relation and this line silently stops refusing.
+	perm := found.Mode().Perm()
+	if perm&dataDirTightenMask == 0 {
+		return nil
 	}
 	logger.Warn("the data directory is open to the rest of this machine; tightening it now, but "+
 		"treat what is in it as exposed. It holds the index of what the household watches, and the "+
 		"stream-URL signing key, which is a credential",
 		"path", dir, "mode", fmt.Sprintf("%#o", perm))
-	// The setgid and sticky bits are carried across rather than dropped. Perm()
-	// masks them off, so narrowing the permission bits alone would silently
+	// The setuid, setgid and sticky bits are carried across rather than dropped.
+	// Perm() masks them off, so narrowing the permission bits alone would silently
 	// un-setgid a directory an operator set up for group inheritance, or unstick a
 	// shared one — a change nobody asked for, reported by a line that says only
 	// that the mode was tightened.
-	keep := info.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
-	if err := file.Chmod(keep | (perm &^ 0o027)); err != nil {
+	keep := found.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	if err := file.Chmod(keep | (perm &^ dataDirTightenMask)); err != nil {
+		// Still reported, because the errno is what tells an operator whether this
+		// is an ownership problem or a filesystem that has no modes to set. It
+		// decides nothing, and there is deliberately no return here: the read-back
+		// below is what decides, in both directions.
 		logger.Warn("tightening the data directory failed", "path", dir, "error", err)
 	}
+
+	survived, err := file.Stat()
+	if err != nil {
+		// The last mode this function managed to read is the one it already found
+		// wanting, and a repair whose result cannot be seen is not a repair — so if
+		// what the chmod was called on was open to anyone, that is still the
+		// answer. Re-tested rather than refused outright, because reaching here
+		// means only that the wider mask was dirty: a root-owned 0755 mount trips
+		// that without ever having been plantable.
+		if plantableDataDir(found.Mode()) {
+			return refuseWritableDataDir(dir, found.Mode())
+		}
+		return nil
+	}
+	if plantableDataDir(survived.Mode()) {
+		return refuseWritableDataDir(dir, survived.Mode())
+	}
+	return nil
+}
+
+// plantableDataDir reports whether mode leaves the data directory open for
+// somebody other than its owner to create a name in it — which is the
+// precondition for every planted path refusePlantedIndex exists to refuse.
+//
+// It takes a whole fs.FileMode and masks it itself, because that is what its
+// callers hold: every one of them has just come from a Stat or an Lstat, and
+// asking each to spell Perm() at the call site would put the same expression in
+// three places to no end. Nothing turns on the masking — Go's type bits sit far
+// above 0o022 and could not reach the answer — so it is a convenience and not a
+// guard, which is worth saying because the sticky bit looks like it ought to
+// matter here and does not. dataDirRefuseMask records why.
+func plantableDataDir(mode fs.FileMode) bool {
+	return mode.Perm()&dataDirRefuseMask != 0
+}
+
+// refuseWritableDataDir builds the error that stops the boot over a data
+// directory anyone can write to.
+//
+// Its own function because the message is long and there are three call sites, and
+// long for a reason: cmd/mediaserver prints what Open returns to stderr rather
+// than through the logger, so this sentence stands alone in front of whoever has
+// to fix it. The warning above it names the mode as it was *found*, which is what
+// says how long the exposure ran; this names the mode that is still there, which
+// is what a chmod has to change.
+func refuseWritableDataDir(dir string, mode fs.FileMode) error {
+	// The whole mode rather than Perm(), matching refusePlantedIndex: drwxrwxrwt
+	// and drwxrwxrwx are different findings, and the sticky one is the case
+	// dataDirRefuseMask spends a paragraph explaining is not an exemption. An
+	// operator shown a bare 0777 cannot tell that theirs was the case considered.
+	//
+	// The path is quoted in the command and bare in the sentence. Bare is right
+	// for reading; quoted is right for the one string in this tree written to be
+	// pasted into a shell, where a data directory under /Volumes/My Media would
+	// otherwise chmod two paths that are not this one. shellQuote and not %q,
+	// which quotes for Go and not for sh.
+	// Three constants are spelled for a shell in here: g-w,o-w is
+	// dataDirRefuseMask, dmask=0027 is dataDirTightenMask and fmask=0177 is
+	// indexFileMode. Change one of them and change this, or the message advises a
+	// chmod that does not clear the refusal it explains.
+	return fmt.Errorf("%w: %s is %s and this server could not narrow it — a directory anyone on "+
+		"this machine can create a name in is one where the index, and the stream-URL signing key "+
+		"beside it, can be replaced under the server between one syscall and the next; a rollback "+
+		"journal planted at index.db-journal is played back into the index on the next start and "+
+		"then deletes itself, so what the index says about the household, its devices and where "+
+		"its library lives stops being this server's to vouch for. Run `chmod g-w,o-w %s` as its "+
+		"owner, or point --data-dir (MEDIAPLAYER_DATA_DIR) at a directory this server owns. On a "+
+		"filesystem that carries no Unix mode — exFAT, or a CIFS mount — the chmod is accepted and "+
+		"changes nothing: remount it with dmask=0027,fmask=0177, or put the data directory on a "+
+		"filesystem that has modes. On a volume with NFSv4-style access control lists the mode is "+
+		"not the whole story either, and an entry granting another user write has to go as well",
+		ErrDataDirWritable, dir, mode, shellQuote(dir))
+}
+
+// shellQuote wraps s so that a shell reading it sees one word, whatever is in
+// it.
+//
+// Single quotes and not %q, which is the tempting one and the wrong one: %q
+// quotes for Go, and what it produces is a double-quoted string in which $, a
+// backtick and ! are all still live to a shell — so a data directory at
+// /data/$USER/db would be pasted as a chmod of some other path entirely, which
+// is the failure the quoting is here to stop. Inside single quotes sh treats
+// every byte literally and the only character that needs handling is the single
+// quote itself, closed and reopened around an escaped one in the usual way.
+//
+// It exists for one caller and one string — the remediation command in
+// refuseWritableDataDir, which is the only text this package writes to be pasted
+// into a terminal. Nothing else here should grow a shell command without asking
+// whether it belongs in a message at all.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // indexPaths returns the index and the three names SQLite may use beside it.
@@ -344,11 +610,12 @@ func tightenDataDir(logger *slog.Logger, dir string) {
 // and this one needs any pipe at all.
 //
 // Adding it here narrows a rollback journal as well as refusing a planted one,
-// and that is a by-product rather than a second purpose. It does not close
-// issue #118: the tightening pass walks this list once, just after migrating,
-// and a journal exists only while a write transaction is open, so that pass will
-// normally find nothing to narrow. Only a umask floor covers a file created
-// after it.
+// and that is a by-product rather than a second purpose — a thin one, worth
+// discounting rather than claiming. The tightening pass walks this list once,
+// just after migrating, and a journal exists only while a write transaction is
+// open, so that pass will normally find nothing at this name to narrow. A file
+// created after the pass is covered by nothing here at all; only a process-wide
+// umask floor would cover one, and this process does not set one.
 //
 // The suffixes are written out rather than named by a constant. They are
 // SQLite's, not this package's, and a constant here would read as though this
@@ -364,8 +631,9 @@ func indexPaths(path string) []string {
 // uses beside it, is anything but an ordinary file: a symbolic link, or a named
 // pipe, a directory, a socket, a device node.
 //
-// These are the two states in this package deliberately worth stopping a boot
-// for, and the asymmetry with the tightening below is the point. A mode this
+// These are two of the three states in this package deliberately worth stopping
+// a boot for — the third is the data directory itself, above — and the asymmetry
+// with the file tightening below is the point. A mode on the index that this
 // process cannot change is somebody else's to fix and no reason to leave a
 // household without a media server. Neither of these is anybody's accident —
 // nothing in this tree ever creates one at these names — and there is no
@@ -462,12 +730,21 @@ func indexPaths(path string) []string {
 //
 // The control that removes the attack rather than narrowing it is
 // tightenDataDir, which clears group-write so that nobody but the owner can put
-// anything at these names. That control is allowed to fail quietly: a directory
-// owned by somebody else — an add-on /data that is a mount this server never
-// made, which is the normal case — answers EPERM to the chmod, and it warns and
-// carries on rather than refusing to start. On such a host the directory stays
-// writable and this race stays winnable. This function is defence behind that
-// warning line, not a reason to stop reading it.
+// anything at these names, and refuses the boot with ErrDataDirWritable on a
+// directory still writable by somebody else once it has tried. This function is
+// defence behind that refusal rather than the last line in front of a warning.
+//
+// What is left over once that control holds is worth naming, because it is not
+// nothing — and because this function covers only part of it. A mode widened
+// after the directory was narrowed, by its owner or by root, arrives inside the
+// window below. An attacker running as this server's own uid is excluded by no
+// directory mode anywhere: for them these four names are as writable as any
+// other file this process owns. On a volume with NFSv4-style access control
+// lists an entry can grant write with no mode bit set, which the control above
+// does not read. In each of those the file type is what this function still
+// answers — and file type is all it answers, so an ordinary file planted at
+// index.db-journal passes here and is played back into the index. That one is
+// not this function's to catch and never was.
 //
 // Two other things it does not tell apart: a hard link, and a regular file
 // another user planted and owns. Neither differs from the index by file type,
@@ -584,7 +861,11 @@ func tightenIndex(logger *slog.Logger, path string) {
 // never read, and O_NONBLOCK is what keeps this function from becoming the
 // place the boot parks instead.
 //
-// Nothing here fails the boot, for the reason tightenDataDir gives.
+// Nothing here fails the boot, and the reason is this function's own rather than
+// tightenDataDir's, which does fail it. An index readable beyond its owner is a
+// leak that has already happened, and refusing to start does not un-read a page
+// anybody has had access to for as long as the file has been there. See
+// ErrDataDirWritable for the other half of the asymmetry.
 func tightenIndexFile(logger *slog.Logger, path string) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
