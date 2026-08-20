@@ -53,6 +53,17 @@
 // arm proves a silent unlink and scenario 25 has to populate the index before it
 // can prove the hang.
 //
+// The write-ahead log is paired the same way, and scenario 22's -wal arm is the
+// empty-index half of scenario 37. Neither hangs at 0666, because the driver's
+// first open of that name is O_RDWR and a FIFO answers that at once; what a
+// build without the gate does instead — measured on one, not assumed — is open
+// the pipe, carry on, and unlink it, in both. What separates them is therefore
+// not the unlink but what stood behind it. On a first run the boot destroys a
+// plant in front of a database it is creating itself at that moment; scenario 37
+// has it destroy one in front of an installed server's populated index, which is
+// the shape an operator actually has and why that scenario seeds a root and
+// reads it back.
+//
 // So the deadline is deliberately not the only assertion that reddens on a build
 // without the gate, and that is a design constraint rather than a preference. No
 // scenario below asserts which syscall stopped, or that one stopped at all — the
@@ -92,6 +103,16 @@
 //     it names, that Open returned inside openDeadline, that neither WAL
 //     companion was created, that the pipe is still there as it was staged, and
 //     that the seeded root behind it reads back once the pipe is removed
+//  37. a named pipe at index.db-wal beside an index that already holds pages is
+//     refused rather than opened over and unlinked — the plant an installed
+//     server actually meets, staged at the one mode that never blocks — checks:
+//     the error against ErrIndexNotRegular and against ErrIndexSymlink, that no
+//     handle came back with it, that the message names the write-ahead log
+//     rather than the configured index path, the mode it names, that Open
+//     returned inside openDeadline, that neither the shared-memory file nor the
+//     rollback journal was created, that the pipe is still there as it was
+//     staged, and that the seeded root behind it reads back once the pipe is
+//     removed
 //
 // The false-positive guard for this gate is not restaged here. An ordinary file
 // at any of the four paths has to keep opening, and that is scenario 18's
@@ -104,6 +125,12 @@
 // can leave behind into a server that never starts again.
 //
 // Out of scope:
+//   - A 0444 pipe at index.db-wal beside a populated index. It is deliberately
+//     not staged: denying this uid a writer at that name is what reaches the
+//     driver's blocking read-only retry, which is the branch scenario 24 already
+//     pins through the same driver path at index.db. Staging it here would buy a
+//     second copy of that hang and lose scenario 37's own finding, which is what
+//     an ungated build does when nothing blocks at all.
 //   - Sockets. The same gate covers one — it asks whether the mode is a regular
 //     file, not which kind of thing it is instead — and staging one would add no
 //     branch: open(2) on a socket answers ENXIO immediately, so it carries none
@@ -680,6 +707,142 @@ func TestOpenRefusesPipeAtTheJournal(t *testing.T) {
 	// database with a pipe standing at its rollback journal, and what the
 	// household has configured is behind it.
 	if err := os.Remove(path + "-journal"); err != nil {
+		t.Fatalf("removing the staged pipe: %v", err)
+	}
+	third, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("the third Open() = %v, want nil: taking the pipe away leaves an ordinary index "+
+			"that has to open", err)
+	}
+	defer third.Close()
+
+	roots, err := third.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("listing the library roots = %v, want the index to answer", err)
+	}
+	if len(roots) != 1 || roots[0].ID != seeded.ID || roots[0].Name != seeded.Name {
+		t.Errorf("the index holds %v afterwards, want the %q root it was seeded with: a refused boot "+
+			"reads nothing and writes nothing", roots, seeded.Name)
+	}
+}
+
+// TestOpenRefusesPipeAtTheWriteAheadLog covers a named pipe planted at
+// index.db-wal beside an index that already holds pages — the deployment shape
+// scenario 22's -wal arm inverts, and the one an installed server actually
+// meets. See scenario 37 in the file header.
+func TestOpenRefusesPipeAtTheWriteAheadLog(t *testing.T) {
+	// Attributes checked: the error against ErrIndexNotRegular and against
+	// ErrIndexSymlink, that no handle came back with it, that the message names
+	// the write-ahead log and not the index path the operator configured, the
+	// mode it names, that Open returned inside openDeadline, that neither the
+	// shared-memory file nor the rollback journal was created, that the pipe is
+	// still there as it was staged, and that the seeded root behind it reads back
+	// once the pipe is removed.
+	t.Parallel()
+
+	path := indexPath(t)
+
+	// The index is populated first, and that is the precondition rather than
+	// scene-setting. Scenario 22 plants at this name on a first run, where there
+	// is no database for the plant to sit in front of; what an operator has is an
+	// installed server whose index holds the household's libraries, and -wal is a
+	// name SQLite creates when a connection opens and checkpoints and unlinks when
+	// the last one closes — so planting there replaces nothing, disturbs nothing
+	// and is invisible until the next start. Close is what makes that true here:
+	// it takes both WAL companions away again, leaving a populated index with this
+	// name genuinely absent, which is the state a plant is made against.
+	first, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("the first Open() = %v, want nil", err)
+	}
+	// Registered before the seeding below, which can Fatalf: the explicit Close
+	// underneath is the one that matters — it is what checkpoints and unlinks the
+	// companions, and the plant depends on it having happened — but a seedRoot that
+	// ends the test would otherwise leave both pools open while t.TempDir unlinks
+	// the files under them. Closing twice is harmless; not closing at all is the
+	// one path in this scenario that leaks a handle.
+	t.Cleanup(func() { _ = first.Close() })
+	seeded := seedRoot(t, first, "Filme", "/media/filme", library.TypeMovie)
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the first handle: %v", err)
+	}
+
+	// 0666, and that choice is the scenario rather than a default carried over.
+	// This is the name where the driver opens O_RDWR first, which a FIFO answers
+	// immediately — so 0666 is precisely the mode that does *not* hang, and on a
+	// build without the gate it is the mode that used to succeed: the open went
+	// through, the boot carried on over the populated index behind it, and the
+	// pipe was unlinked on the way. Scenario 24 already stages the writer-denying
+	// 0444 that reaches the blocking read-only retry through this same driver
+	// path, so staging that here would test the hang and miss this finding
+	// entirely.
+	staged := stagePipe(t, path+"-wal", 0o666)
+
+	db, err := openWithDeadline(t, path)
+
+	if !errors.Is(err, storage.ErrIndexNotRegular) {
+		t.Errorf("Open() = %v, want ErrIndexNotRegular: the write-ahead log holds the same pages the "+
+			"index does, and a name that is not an ordinary file is refused there whether or not "+
+			"opening it would have blocked", err)
+	}
+	if errors.Is(err, storage.ErrIndexSymlink) {
+		t.Errorf("Open() = %v, want ErrIndexNotRegular and not ErrIndexSymlink: nothing here is a "+
+			"symbolic link", err)
+	}
+	if db != nil {
+		t.Errorf("Open() returned a handle alongside %v, want nil", err)
+		db.Close()
+	}
+
+	// The configured path is a prefix of the refused one, so the second question
+	// cannot be asked as a plain Contains for scenario 22's reason: every correct
+	// message contains index.db by containing index.db-wal.
+	message := fmt.Sprint(err)
+	if !strings.Contains(message, path+"-wal") {
+		t.Errorf("Open() = %v, want the message to name %s: the path it refused is not the path the "+
+			"operator gave it", err, path+"-wal")
+	}
+	if elsewhere := strings.ReplaceAll(message, path+"-wal", ""); strings.Contains(elsewhere, path) {
+		t.Errorf("Open() = %v, want it to name %s and not %s on its own: the index is not what "+
+			"stopped the boot and is not what has to be dealt with", err, path+"-wal", path)
+	}
+	// Narrower than the same two calls in scenarios 21 to 24, as in scenario 25: a
+	// connection did get this far once, and Close checkpointed and unlinked what it
+	// made. What is asserted is that the refused Open added nothing of its own —
+	// the shared-memory file it would have needed to open the log, and the rollback
+	// journal a write transaction would have left.
+	assertAbsent(t, path+"-shm", "the refused Open is handed no path, so the shared-memory file the "+
+		"first one left behind stays gone")
+	assertAbsent(t, path+"-journal", "the refused Open is handed no path, so no write transaction "+
+		"opens and no rollback journal is created")
+
+	// The pipe still being there is what this scenario is for, and which assertion
+	// reddens without the gate is worth writing down because it differs from every
+	// other scenario in this file. Everywhere else openWithDeadline is what
+	// separates a refusal from a hang; here nothing hangs — an O_RDWR open of a
+	// 0666 FIFO returns at once — so the deadline is a guard against a future
+	// regression rather than the discriminator, and simplifying the rest away on
+	// the assumption that it is load-bearing would leave a suite that proves
+	// nothing. Measured on a build with the regular-file branch taken out, Open
+	// returns a nil error and a live handle in milliseconds, and the pipe is gone:
+	// SQLite opened the name, carried on over the populated index behind it, and
+	// unlinked what it found. A boot that quietly destroys a filesystem object it
+	// did not create leaves the operator nothing to find and no reason to look.
+	//
+	// Before assertNamesMode rather than after it, which is not cosmetic. That
+	// helper lstats the staged path to read a mode out of, so on the build this
+	// scenario is written against it Fatalfs on the missing pipe — ending the test
+	// on a message about reading a mode, with the assertion that actually states
+	// the invariant never reached and the seeded-root readback below never run.
+	// Ordered this way the finding reports itself in the words of the thing that
+	// went wrong, and the mode check keeps a pipe to read from.
+	assertStillPipe(t, path+"-wal", staged)
+	assertNamesMode(t, err, path+"-wal")
+
+	// And the household's index is behind that plant, untouched by the refusal it
+	// caused. Removing the pipe leaves an ordinary installed server, which has to
+	// open and still hold what it was seeded with.
+	if err := os.Remove(path + "-wal"); err != nil {
 		t.Fatalf("removing the staged pipe: %v", err)
 	}
 	third, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
