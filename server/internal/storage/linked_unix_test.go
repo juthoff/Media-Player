@@ -37,13 +37,16 @@
 //     is not ErrIndexNotRegular, that the message names the companion rather
 //     than the index path the operator configured, that the link's target was
 //     never created, and that index.db itself was never created either
-//  18. the files an unclean shutdown leaves beside the index are not refused —
-//     checks: that Open succeeds over an index that already has both WAL
-//     companions and an empty rollback journal beside it, and that the index it
-//     returns answers. The journal is what keeps the regular-file gate from
-//     being widened into "refuse this name outright", which would turn the one
-//     crash a mount without shared memory can leave behind into a server that
-//     never starts again
+//  18. the files an unclean shutdown leaves beside the index are not refused,
+//     and what the index held is still there afterwards — checks: that Open
+//     succeeds over an index that already has both WAL companions and an empty
+//     rollback journal beside it, that the index it returns answers, and that a
+//     library root seeded before the staging reads back unchanged. The journal
+//     is what keeps the regular-file gate from being widened into "refuse this
+//     name outright", which would turn the one crash a mount without shared
+//     memory can leave behind into a server that never starts again; the seeded
+//     root is what would notice a gate that started acting on journal content
+//     rather than on file type
 //  19. an index path this process cannot check at all fails the open rather than
 //     being handed to SQLite anyway — checks: the error against fs.ErrPermission,
 //     that it is neither ErrIndexSymlink nor ErrIndexNotRegular, that the message
@@ -83,6 +86,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
@@ -308,8 +312,9 @@ func TestOpenNarrowsBeforeRefusing(t *testing.T) {
 // TestOpenAcceptsCompanionsLeftBehind covers an index whose write-ahead log and
 // shared-memory file are already on disk. See scenario 18 in the file header.
 func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
-	// Attributes checked: that Open succeeds and that the index it returns
-	// answers a query.
+	// Attributes checked: that Open succeeds, that the index it returns answers a
+	// query, and that the library root seeded before the companions were staged
+	// reads back with the identifier and name it was given.
 	t.Parallel()
 
 	// The false-positive guard. A power cut on a Pi with no UPS leaves both
@@ -322,6 +327,14 @@ func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first Open() = %v, want nil", err)
 	}
+	// Seeded before the Close that unlinks the companions, as scenarios 25 and 37
+	// do. Without it this scenario is only a false-positive guard: it proves the
+	// gate does not refuse a harmless leftover, and would stay green whatever the
+	// index came back holding. The root below is what makes the same test an
+	// integrity guard as well — what would notice a gate that started acting on a
+	// journal's content rather than on its file type, which is the shape of the
+	// replay #134 is about.
+	seeded := seedRoot(t, first, "Filme", "/media/filme", library.TypeMovie)
 	if err := first.Close(); err != nil {
 		t.Fatalf("closing the first handle: %v", err)
 	}
@@ -355,6 +368,18 @@ func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
 
 	if _, err := db.Users().Household(t.Context()); err != nil {
 		t.Errorf("reading the household profile = %v, want the index to answer", err)
+	}
+
+	// Both assertions, because they are different claims: the one above says the
+	// index answers at all, this one says it answers with what was put into it.
+	roots, err := db.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("listing the library roots = %v, want the index to answer", err)
+	}
+	if len(roots) != 1 || roots[0].ID != seeded.ID || roots[0].Name != seeded.Name {
+		t.Errorf("the index holds %v afterwards, want the %q root it was seeded with: opening over "+
+			"an empty journal recovers nothing, so nothing of the household's may change", roots,
+			seeded.Name)
 	}
 }
 
