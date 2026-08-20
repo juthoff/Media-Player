@@ -20,9 +20,9 @@ var (
 	// conflict is usually a condition in the library to report, not a fault.
 	ErrConflict = errors.New("storage: constraint violated")
 
-	// ErrIndexSymlink reports that the index, or one of the two files SQLite
-	// keeps beside it, is a symbolic link. Open refuses to follow it and returns
-	// this rather than a handle; see refusePlantedIndex.
+	// ErrIndexSymlink reports that the index, or one of the names SQLite uses
+	// beside it, is a symbolic link. Open refuses to follow it and returns this
+	// rather than a handle; see refusePlantedIndex.
 	//
 	// Unlike the two above it belongs to startup and never to a request, so it
 	// never reaches a client — the rule that only ErrNotFound and ErrConflict
@@ -31,8 +31,8 @@ var (
 	//
 	// Exported all the same, because the alternative is worse. The tests for
 	// this live outside the package and would otherwise have to match the
-	// message text, which is not an API; and for the two companion paths a test
-	// asserting only that Open failed would pass without this check at all, on
+	// message text, which is not an API; and for the paths beside the index a
+	// test asserting only that Open failed would pass without this check at all, on
 	// the driver's own refusal, which arrives as an opaque "unable to open
 	// database file" once the index has already been created. Matching the
 	// sentinel is what tells the two apart.
@@ -43,8 +43,8 @@ var (
 	// one worth having.
 	ErrIndexSymlink = errors.New("storage: the index path is a symbolic link")
 
-	// ErrIndexNotRegular reports that the index, or one of the two files SQLite
-	// keeps beside it, is something other than an ordinary file: a named pipe, a
+	// ErrIndexNotRegular reports that the index, or one of the names SQLite uses
+	// beside it, is something other than an ordinary file: a named pipe, a
 	// directory, a socket, a device node. Open refuses to hand the path to
 	// SQLite and returns this rather than a handle; see refusePlantedIndex.
 	//
@@ -52,12 +52,13 @@ var (
 	// single regular-file test would absorb ErrIndexSymlink whole, because the
 	// two failures are different to live with. A link is followed, and what it
 	// costs is the household's index written into a file somebody else chose. A
-	// pipe is followed nowhere: SQLite passes no O_NONBLOCK, no context cancels
-	// a syscall parked in the kernel, and the boot stops inside the open(2) the
-	// driver retries read-only when the pipe denies this uid a writer of its
-	// own, which behind the add-on supervisor is a container with an empty log.
-	// Refusing it is what turns a hang into a sentence, and the sentence has to
-	// say which of the two happened.
+	// pipe is followed nowhere: SQLite passes no O_NONBLOCK and no context
+	// cancels a syscall parked in the kernel, so the boot stops inside an open(2)
+	// that never returns, which behind the add-on supervisor is a container with
+	// an empty log. Refusing it is what turns a hang into a sentence, and the
+	// sentence has to say which of the two happened. Which open that is differs
+	// by path — refusePlantedIndex records why the rollback journal reaches a
+	// blocking one more cheaply than the index does.
 	//
 	// Like ErrIndexSymlink it belongs to startup and never to a request, so it
 	// never reaches a client, and the message that wraps it names a filesystem

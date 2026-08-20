@@ -31,14 +31,19 @@
 //     ErrIndexNotRegular, that no handle came back with it, that the link's
 //     target was never created, and that the path is still a link pointing where
 //     it did
-//  17. a symbolic link where SQLite keeps its companions fails the open too —
-//     checks, for -wal and for -shm: the error against ErrIndexSymlink, that it
+//  17. a symbolic link at a name SQLite keeps beside the index fails the open
+//     too — checks, for -wal, -shm and -journal: the error against
+//     ErrIndexSymlink, that it
 //     is not ErrIndexNotRegular, that the message names the companion rather
 //     than the index path the operator configured, that the link's target was
 //     never created, and that index.db itself was never created either
-//  18. the companions an unclean shutdown leaves behind are not refused —
-//     checks: that Open succeeds over an index that already has both beside it,
-//     and that the index it returns answers
+//  18. the files an unclean shutdown leaves beside the index are not refused —
+//     checks: that Open succeeds over an index that already has both WAL
+//     companions and an empty rollback journal beside it, and that the index it
+//     returns answers. The journal is what keeps the regular-file gate from
+//     being widened into "refuse this name outright", which would turn the one
+//     crash a mount without shared memory can leave behind into a server that
+//     never starts again
 //  19. an index path this process cannot check at all fails the open rather than
 //     being handed to SQLite anyway — checks: the error against fs.ErrPermission,
 //     that it is neither ErrIndexSymlink nor ErrIndexNotRegular, that the message
@@ -62,9 +67,6 @@
 //   - A symbolic link in a parent component, which is followed on purpose: a
 //     /data pointing at whichever volume the household has is an ordinary
 //     deployment. See tightenDataDir.
-//   - index.db-journal, which every connection asks to avoid by taking WAL, and
-//     which indexPaths leaves out for a reason that belongs to the tightening
-//     rather than to this check.
 //   - A named pipe, a directory or any other non-regular file at these paths.
 //     That is a different failure with a sentinel of its own — SQLite has no
 //     O_NONBLOCK, so such a path hangs the boot rather than ending it — and
@@ -120,8 +122,8 @@ func assertAbsent(t *testing.T, path, why string) {
 	}
 }
 
-// TestOpenRefusesLinkedIndex covers a symbolic link planted at one of the three
-// paths the index lives in. See scenarios 16 and 17 in the file header.
+// TestOpenRefusesLinkedIndex covers a symbolic link planted at the index and at
+// each of its WAL companions. See scenarios 16 and 17 in the file header.
 func TestOpenRefusesLinkedIndex(t *testing.T) {
 	t.Parallel()
 
@@ -181,7 +183,7 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 		}
 	})
 
-	// The two companions are the easier plant precisely because they are normally
+	// The two WAL companions are the easier plant precisely because they are normally
 	// absent: SQLite checkpoints and unlinks both when the last connection closes,
 	// so creating one replaces nothing and disturbs nothing.
 	//
@@ -192,7 +194,16 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 	// of this package. These subtests are what make it this package's own: a driver
 	// upgrade, a downgrade or a swap cannot quietly take it away without going red
 	// here.
-	for _, companion := range []string{"-wal", "-shm"} {
+	//
+	// The rollback journal is the third arm and the one whose redness comes from
+	// somewhere else. A dangling link there is not followed even with the gate
+	// removed: the probe for a hot journal stats the name, a link to nothing
+	// answers ENOENT, and the driver concludes there is no journal and carries on.
+	// So assertAbsent on the target is not what carries this arm the way it
+	// carries scenario 16 — the sentinel and the handle are, because without the
+	// gate Open succeeds. It is named here because indexPaths walks it, which is
+	// the rule nonregular_unix_test.go states for its own loop.
+	for _, companion := range []string{"-wal", "-shm", "-journal"} {
 		t.Run("a symbolic link where SQLite keeps its "+companion+" file fails the open", func(t *testing.T) {
 			// Attributes checked: the error against ErrIndexSymlink, the path its
 			// message names, that it is not ErrIndexNotRegular, that the link's target
@@ -205,7 +216,7 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 			db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
 
 			if !errors.Is(err, storage.ErrIndexSymlink) {
-				t.Errorf("Open() = %v, want ErrIndexSymlink: the two files SQLite keeps beside the "+
+				t.Errorf("Open() = %v, want ErrIndexSymlink: the files SQLite keeps beside the "+
 					"index hold the same pages it does", err)
 			}
 			// The branch order at the companion positions, pinned from the link side
@@ -221,7 +232,7 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 				db.Close()
 			}
 
-			// The one thing the sentinel cannot carry: which of the three paths
+			// The one thing the sentinel cannot carry: which of the paths
 			// stopped the boot. Here they differ — the operator configured index.db
 			// and the file to deal with is the one beside it — so a message that
 			// named the configured path instead would satisfy every other assertion
@@ -316,7 +327,18 @@ func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
 	// checkpoints and unlinks them, so a clean shutdown never leaves one. Empty
 	// files are what SQLite itself recovers from — an empty write-ahead log holds
 	// no committed frames, and the shared-memory file is rebuilt from it.
-	for _, companion := range []string{"-wal", "-shm"} {
+	//
+	// Empty is also the only thing safe to stage at the journal, and for a
+	// different reason than at the other two. The hot-journal probe opens a journal
+	// it finds beside a populated database and reads its first byte; on a file of
+	// no length that read comes back short, which the driver maps to success with
+	// the byte left zero, and a zero first byte is what says the journal is not
+	// hot. Anything else staged there would put this scenario through a rollback
+	// of pages it invented. What is being guarded
+	// against here is a gate that refused the name for existing at all, which would
+	// turn the one crash a shmem-less mount can leave behind into a server that
+	// never starts again — so the file has to be there, and has to be empty.
+	for _, companion := range []string{"-wal", "-shm", "-journal"} {
 		if err := os.WriteFile(path+companion, nil, 0o600); err != nil {
 			t.Fatalf("staging %s: %v", companion, err)
 		}
@@ -324,7 +346,7 @@ func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
 
 	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
 	if err != nil {
-		t.Fatalf("Open() = %v, want nil: an unclean shutdown leaves both companions behind and the "+
+		t.Fatalf("Open() = %v, want nil: an unclean shutdown leaves these behind and the "+
 			"next boot has to open over them", err)
 	}
 	defer db.Close()

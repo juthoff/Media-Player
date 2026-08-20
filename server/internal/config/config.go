@@ -19,9 +19,16 @@ import (
 // is better than accepting one the API cannot express.
 const maxLibraries = 64
 
-// indexFileName is the SQLite database inside the data directory. The two
-// sidecar files SQLite writes beside it in WAL mode, index.db-wal and
-// index.db-shm, are named after it and so need no constant of their own.
+// indexFileName is the SQLite database inside the data directory. The files
+// SQLite writes beside it — index.db-wal and index.db-shm in WAL mode, and
+// index.db-journal where a mount cannot give WAL its shared memory — are named
+// after it and so need no constant of their own.
+//
+// "Writes" is narrower than "opens", and internal/storage depends on the
+// difference: the journal name is looked at by every connection whatever the
+// journal mode is, because the probe for a hot journal runs before the
+// write-ahead log is opened. So a name this server never writes is still a name
+// something can be planted at.
 const indexFileName = "index.db"
 
 // signingKeyFileName is the stream-URL signing key inside the data directory,
