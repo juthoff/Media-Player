@@ -15,9 +15,11 @@
 //
 // Package storage_test, continuing the external package storage_test.go
 // establishes and reusing its helpers: discardLogger and indexPath from
-// storage_test.go, and assertAbsent from linked_unix_test.go. What is asserted is
-// what cmd/mediaserver gets from calling Open the way it does, which for these
-// scenarios is a boot that stops rather than one that never finishes.
+// storage_test.go, assertAbsent from linked_unix_test.go, and seedRoot from
+// repository_test.go, which is why internal/library is imported here at all.
+// What is asserted is what cmd/mediaserver gets from calling Open the way it
+// does, which for these scenarios is a boot that stops rather than one that
+// never finishes.
 //
 // Build-tagged for storage_unix_test.go's reason, and less negotiable here than
 // there. syscall.Mkfifo does not exist on Windows, so an untagged version of this
@@ -27,18 +29,29 @@
 // tighten_unix_test.go and linked_unix_test.go rather than restarting; the
 // package keeps one sequence.
 //
-// What actually hangs is narrower than "a pipe", and scenario 24 exists because
-// of it. An O_RDWR open of a FIFO does not block on either Linux or darwin, so a
-// pipe this server's uid can write to is opened successfully and the boot carries
-// on — the driver's unixOpen only blocks when that first open fails and it falls
-// back to a read-only retry that carries no O_NONBLOCK, which is what a pipe
-// denying this uid a writer produces. unixOpenSharedMemory has an unconditional
-// read-only fallback of the same shape for the -shm path. A directory can never
-// hang at all: EISDIR is excluded from that retry, so it only ever answers
-// opaquely. Staging only a writable pipe would therefore be staging the one case
-// that does not reproduce the bug, and a gate narrowed to "refuse what we cannot
-// open O_RDWR|O_NONBLOCK" would keep such a suite green while restoring the
-// denial of service.
+// What actually hangs is narrower than "a pipe" at three of the four paths, and
+// scenario 24 exists because of it. An O_RDWR open of a FIFO does not block on
+// either Linux or darwin, so a pipe this server's uid can write to is opened
+// successfully and the boot carries on — the driver's unixOpen only blocks when
+// that first open fails and it falls back to a read-only retry that carries no
+// O_NONBLOCK, which is what a pipe denying this uid a writer produces.
+// unixOpenSharedMemory has an unconditional read-only fallback of the same shape
+// for the -shm path. A directory can never hang at all: EISDIR is excluded from
+// that retry, so it only ever answers opaquely. Staging only a writable pipe at
+// those paths would therefore be staging the one case that does not reproduce
+// the bug, and a gate narrowed to "refuse what we cannot open O_RDWR|O_NONBLOCK"
+// would keep such a suite green while restoring the denial of service.
+//
+// The rollback journal is the exception, and scenario 25 exists because of that.
+// Nothing opens it O_RDWR first: the hot-journal probe that runs at the top of
+// every connection's shared lock — before the write-ahead log is opened, and so
+// beyond the reach of the journal mode the DSN asks for — opens the name
+// read-only outright. A pipe at 0666 is enough there, and what decides whether
+// it hangs is the state of the index rather than the mode of the pipe. The probe
+// only opens the journal when the database already holds pages; beside a
+// zero-page one it deletes the name instead, which is why scenario 22's -journal
+// arm proves a silent unlink and scenario 25 has to populate the index before it
+// can prove the hang.
 //
 // So the deadline is deliberately not the only assertion that reddens on a build
 // without the gate, and that is a design constraint rather than a preference. No
@@ -54,9 +67,9 @@
 //     the path and the mode found at it, that Open returned inside openDeadline,
 //     that neither companion was created beside it, and that the path is still a
 //     named pipe at the mode it was staged with
-//  22. a named pipe where SQLite keeps its companions fails the open too —
-//     checks, for -wal and for -shm: the error against ErrIndexNotRegular, that
-//     it is not ErrIndexSymlink, that the message names the companion and not
+//  22. a named pipe at a name SQLite keeps beside the index fails the open too —
+//     checks, for -wal, -shm and -journal: the error against ErrIndexNotRegular,
+//     that it is not ErrIndexSymlink, that the message names that path and not
 //     the index path the operator configured, that index.db itself was never
 //     created, that Open returned inside openDeadline, and that the pipe is
 //     still there as it was staged
@@ -67,16 +80,28 @@
 //     staged inside the directory beforehand is still there with the path still
 //     a directory
 //  24. a named pipe this process cannot open for writing is refused as well —
-//     the one mode that reaches the driver's blocking read-only retry, and so
-//     the only scenario here that reproduces the hang on a build without the
-//     gate — checks: the same set as scenario 21, over a pipe staged 0444
+//     at the index that is the one mode that reaches the driver's blocking
+//     read-only retry — checks: the same set as scenario 21, over a pipe staged
+//     0444
+//  25. a named pipe at index.db-journal beside an index that already holds pages
+//     is refused rather than waited on — the plant that reproduces the hang with
+//     no mode trick at all, because the hot-journal probe opens that name
+//     read-only outright — checks: the error against ErrIndexNotRegular and
+//     against ErrIndexSymlink, that no handle came back with it, that the
+//     message names the journal rather than the configured index path, the mode
+//     it names, that Open returned inside openDeadline, that neither WAL
+//     companion was created, that the pipe is still there as it was staged, and
+//     that the seeded root behind it reads back once the pipe is removed
 //
 // The false-positive guard for this gate is not restaged here. An ordinary file
-// at any of the three paths has to keep opening, and that is scenario 18's
-// (linked_unix_test.go), which opens over both companions an unclean shutdown
-// leaves behind, together with scenarios 1 to 8, which open over a regular index
-// or none at all. A regular-file test that refused those would take every one of
-// them red.
+// at any of the four paths has to keep opening, and that is scenario 18's
+// (linked_unix_test.go), which opens over both companions and an empty rollback
+// journal an unclean shutdown leaves behind, together with scenarios 1 to 8,
+// which open over a regular index or none at all. A regular-file test that
+// refused those would take every one of them red. The journal is the entry there
+// that earns its place rather than following the pattern: a gate that refused
+// that name for existing would turn the one crash a mount without shared memory
+// can leave behind into a server that never starts again.
 //
 // Out of scope:
 //   - Sockets. The same gate covers one — it asks whether the mode is a regular
@@ -96,10 +121,7 @@
 //     file type. The driver takes a path and not a descriptor, so the two are
 //     separate resolutions by construction; refusePlantedIndex documents the
 //     window and what actually closes it.
-//   - index.db-journal, which every connection asks to avoid by taking WAL, and
-//     which indexPaths leaves out for a reason that belongs to the tightening
-//     rather than to this check.
-//   - Which of the three paths is reported when more than one is bad. indexPaths
+//   - Which of the four paths is reported when more than one is bad. indexPaths
 //     fixes the order and the loop returns on the first, so a non-regular
 //     index.db beside a symlinked -wal answers ErrIndexNotRegular and never
 //     mentions the link. Nothing claims an ordering across paths — only across
@@ -118,6 +140,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
@@ -137,10 +160,14 @@ const openDeadline = 10 * time.Second
 // it has not returned in time.
 //
 // A missing regular-file gate does not produce a wrong value, it produces no
-// value at all: the driver's read-only retry carries no O_NONBLOCK, so a pipe
-// that denies this uid a writer suspends the call in the kernel, and no timeout
-// of the driver's own ends it. The symptom without this bound is the package
-// timing out ten minutes later with nothing on record about which call did it,
+// value at all: no open the driver makes carries O_NONBLOCK, so a pipe it opens
+// read-only suspends the call in the kernel and no timeout of the driver's own
+// ends it. Which open that is differs by path — the read-only retry after a
+// failed O_RDWR at the index and its WAL companions, the hot-journal probe at
+// the rollback journal, which needs no retry to get there.
+//
+// The symptom without this bound is the package timing out ten minutes later
+// with nothing on record about which call did it,
 // which is the difference between a test that reports the bug and a test that
 // only suffers from it. This is the external-package twin of
 // tighten_unix_test.go's tightenWithDeadline.
@@ -192,13 +219,18 @@ func openWithDeadline(t *testing.T, path string) (*storage.DB, error) {
 // so that a scenario can assert the same value back rather than repeating a
 // literal.
 //
-// The mode is a parameter and not a constant because it decides whether the bug
-// reproduces. A pipe this uid can write to is opened successfully by the driver's
-// first open and hangs nothing; only one it cannot reaches the read-only retry
-// that blocks. Scenarios 21 to 23 stage 0666 — what a planted pipe looks like,
-// and far enough from anything this package writes that a narrowed mode
-// afterwards could only mean something had crossed the gate — and scenario 24
-// stages the unwritable one.
+// The mode is a parameter and not a constant because at three of the four paths
+// it decides whether the bug reproduces. A pipe this uid can write to is opened
+// successfully by the driver's first open and hangs nothing; only one it cannot
+// reaches the read-only retry that blocks. Scenarios 21 to 23 stage 0666 — what
+// a planted pipe looks like, and far enough from anything this package writes
+// that a narrowed mode afterwards could only mean something had crossed the
+// gate — and scenario 24 stages the unwritable one.
+//
+// The rollback journal is where that stops being true, which is why scenario 25
+// stages 0666 and still reproduces a hang. Nothing opens that name O_RDWR first,
+// so there is no failed open to fall back from and no mode that spares it; what
+// decides the outcome there is whether the database holds pages.
 //
 // The explicit Chmod after the mkfifo is not redundant. mkfifo's mode is masked
 // by the process umask exactly as os.WriteFile's is — the trap
@@ -395,19 +427,27 @@ func TestOpenRefusesUnwritablePipeAtTheIndex(t *testing.T) {
 func TestOpenRefusesPipeAtTheCompanions(t *testing.T) {
 	t.Parallel()
 
-	// The two companions are the easier plant for the reason scenario 17 gives:
-	// SQLite checkpoints and unlinks both when the last connection closes, so they
-	// are normally absent and creating one replaces nothing and disturbs nothing.
-	// They are also the worse plant. A pipe at the index is at least a path
-	// somebody may notice going missing; a pipe at index.db-wal sits at a name that
-	// is supposed to come and go, and it stops every boot from the moment it is
-	// planted.
+	// The three names beside the index are the easier plant for the reason
+	// scenario 17 gives: SQLite checkpoints and unlinks the WAL companions when the
+	// last connection closes and removes the journal when its transaction ends, so
+	// they are normally absent and creating one replaces nothing and disturbs
+	// nothing. They are also the worse plant. A pipe at the index is at least a
+	// path somebody may notice going missing; a pipe at index.db-wal sits at a name
+	// that is supposed to come and go, and it stops every boot from the moment it
+	// is planted.
 	// This list mirrors indexPaths in storage.go, which is the authority for what
-	// the refusal walks. A fourth path added there is refused in production and
-	// untested here until it is named in this loop as well, and nothing but this
-	// sentence connects the two.
-	for _, companion := range []string{"-wal", "-shm"} {
-		t.Run("a named pipe where SQLite keeps its "+companion+" file fails the open", func(t *testing.T) {
+	// the refusal walks. A path added there is refused in production and untested
+	// here until it is named in this loop as well, and nothing but this sentence
+	// connects the two. It mirrors the suffixes and not the whole list: the base
+	// path indexPaths starts with is scenarios 21 and 24's.
+	// The -journal arm is the empty-index half of scenario 25 and reddens for a
+	// different reason than the rest of this loop does. With the gate absent,
+	// nothing hangs here: the hot-journal probe deletes a journal it finds beside a
+	// zero-page database rather than opening it, so Open succeeds and the pipe is
+	// gone — which the sentinel and assertStillPipe below both catch. What hangs is
+	// the same plant against a populated index, and that is scenario 25's.
+	for _, companion := range []string{"-wal", "-shm", "-journal"} {
+		t.Run("a named pipe at the index's "+companion+" name fails the open", func(t *testing.T) {
 			// Attributes checked: the error against ErrIndexNotRegular and against
 			// ErrIndexSymlink, the path its message names, that index.db itself was
 			// never created, that Open returned inside openDeadline, and that the pipe
@@ -420,7 +460,7 @@ func TestOpenRefusesPipeAtTheCompanions(t *testing.T) {
 			db, err := openWithDeadline(t, path)
 
 			if !errors.Is(err, storage.ErrIndexNotRegular) {
-				t.Errorf("Open() = %v, want ErrIndexNotRegular: the two files SQLite keeps beside the "+
+				t.Errorf("Open() = %v, want ErrIndexNotRegular: the names SQLite uses beside the "+
 					"index are opened by the same driver and hold the same pages it does", err)
 			}
 			// The branch order is pinned at the index path by scenarios 16, 21 and 23;
@@ -482,7 +522,7 @@ func TestOpenRefusesDirectoryAtTheIndex(t *testing.T) {
 	//
 	// It is also where the behaviour changed. This used to reach SQLite and come
 	// back as an opaque "unable to open database file", which tells an operator
-	// neither which of the three paths stopped the boot nor that what stands there
+	// neither which of the paths stopped the boot nor that what stands there
 	// is a directory. Nothing named index.db was created on that path — the
 	// directory already holds the name — but the driver got far enough to try, and
 	// the two assertAbsent calls below are what say this refusal does not. A named
@@ -546,5 +586,114 @@ func TestOpenRefusesDirectoryAtTheIndex(t *testing.T) {
 	}
 	if string(got) != contents {
 		t.Errorf("%s reads %q afterwards, want the %q it was staged with", marker, got, contents)
+	}
+}
+
+// TestOpenRefusesPipeAtTheJournal covers a named pipe planted at
+// index.db-journal beside an index that already holds pages. See scenario 25 in
+// the file header.
+func TestOpenRefusesPipeAtTheJournal(t *testing.T) {
+	// Attributes checked: the error against ErrIndexNotRegular and against
+	// ErrIndexSymlink, that no handle came back with it, that the message names
+	// the journal and not the index path the operator configured, the mode it
+	// names, that Open returned inside openDeadline, that neither WAL companion
+	// was created, that the pipe is still there as it was staged, and that the
+	// index behind it still answers once the pipe is taken away.
+	t.Parallel()
+
+	path := indexPath(t)
+
+	// The index is populated first, and that is the precondition rather than
+	// realism for its own sake. SQLite reaches the rollback journal through the
+	// hot-journal probe at the top of its shared lock, which runs before it opens
+	// the write-ahead log and therefore before WAL protects the name at all; the
+	// probe only opens the journal when the database already holds pages, and on
+	// a zero-page one it deletes the name instead. So the plant that hangs is the
+	// one made against an installed server, and a first run is not it. Migrating
+	// alone would satisfy the page count — the seeded root is there so the third
+	// open below has something of the household's to read back.
+	first, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("the first Open() = %v, want nil", err)
+	}
+	seeded := seedRoot(t, first, "Filme", "/media/filme", library.TypeMovie)
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the first handle: %v", err)
+	}
+
+	// 0666 rather than scenario 24's 0444, and the difference is the finding. The
+	// index and the shared-memory file only park the boot when the pipe denies
+	// this uid a writer, because it is the driver's read-only retry after a failed
+	// O_RDWR that carries no O_NONBLOCK. The hot-journal probe opens read-only
+	// outright, so a pipe anybody can write to is enough — this name is the easier
+	// plant of the two, not the harder one.
+	staged := stagePipe(t, path+"-journal", 0o666)
+
+	db, err := openWithDeadline(t, path)
+
+	if !errors.Is(err, storage.ErrIndexNotRegular) {
+		t.Errorf("Open() = %v, want ErrIndexNotRegular: the rollback journal is opened by the same "+
+			"driver on the way to every read transaction, whatever journal mode the DSN asks for", err)
+	}
+	if errors.Is(err, storage.ErrIndexSymlink) {
+		t.Errorf("Open() = %v, want ErrIndexNotRegular and not ErrIndexSymlink: nothing here is a "+
+			"symbolic link", err)
+	}
+	if db != nil {
+		t.Errorf("Open() returned a handle alongside %v, want nil", err)
+		db.Close()
+	}
+
+	// The configured path is a prefix of the refused one, so the second question
+	// cannot be asked as a plain Contains for scenario 22's reason: every correct
+	// message contains index.db by containing index.db-journal.
+	message := fmt.Sprint(err)
+	if !strings.Contains(message, path+"-journal") {
+		t.Errorf("Open() = %v, want the message to name %s: the path it refused is not the path the "+
+			"operator gave it", err, path+"-journal")
+	}
+	if elsewhere := strings.ReplaceAll(message, path+"-journal", ""); strings.Contains(elsewhere, path) {
+		t.Errorf("Open() = %v, want it to name %s and not %s on its own: the index is not what "+
+			"stopped the boot and is not what has to be dealt with", err, path+"-journal", path)
+	}
+	assertNamesMode(t, err, path+"-journal")
+
+	// Not the claim scenarios 21 to 24 make with the same two calls, because here a
+	// connection did get that far: the first Open created both and Close
+	// checkpointed and unlinked them. What is asserted is narrower and still worth
+	// asserting — the refused Open added nothing of its own beside the index.
+	assertAbsent(t, path+"-wal", "the refused Open is handed no path, so the write-ahead log the first "+
+		"one left checkpointed stays gone")
+	assertAbsent(t, path+"-shm", "the refused Open is handed no path, so the shared-memory file the "+
+		"first one left behind stays gone")
+
+	// The assertion that separates this refusal from what SQLite does with the
+	// same plant on an empty index, which is to unlink it: what is refused here is
+	// left exactly where it was found, because a boot that quietly deletes a
+	// filesystem object it did not create leaves nobody anything to read.
+	assertStillPipe(t, path+"-journal", staged)
+
+	// And the index itself is untouched by the refusal it caused. This is the half
+	// that reddens on a build without the gate for a reason other than the
+	// deadline: with the journal ungated, the driver reaches the populated
+	// database with a pipe standing at its rollback journal, and what the
+	// household has configured is behind it.
+	if err := os.Remove(path + "-journal"); err != nil {
+		t.Fatalf("removing the staged pipe: %v", err)
+	}
+	third, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("the third Open() = %v, want nil: taking the pipe away leaves an ordinary index "+
+			"that has to open", err)
+	}
+	defer third.Close()
+
+	roots, err := third.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("listing the library roots = %v, want the index to answer", err)
+	}
+	if len(roots) != 1 || roots[0].ID != seeded.ID || roots[0].Name != seeded.Name {
+		t.Errorf("the index holds %v afterwards, want the %q root it was seeded with: a refused boot "+
+			"reads nothing and writes nothing", roots, seeded.Name)
 	}
 }

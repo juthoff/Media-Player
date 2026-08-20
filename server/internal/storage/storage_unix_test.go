@@ -31,7 +31,7 @@
 //     Every one of those failures is a warning and Open still returns a usable
 //     handle, which is the design; staging one means an ownership a test process
 //     cannot arrange without being root, and a root runner ignores the mode.
-//   - Every state one of the three index paths can be in that SQLite does not
+//   - Every state one of the four index paths can be in that SQLite does not
 //     put it in — a symbolic link, a named pipe, a file already owner-only — as
 //     far as the tightening is concerned. The mode of anything Open creates is
 //     the driver's default less the process umask, which is not a mode this file
@@ -146,7 +146,10 @@ func TestOpenTightensDataDir(t *testing.T) {
 }
 
 // TestOpenTightensIndex covers the index file and the two files SQLite keeps
-// beside it under WAL. See scenario 10 in the file header.
+// beside it under WAL. The rollback journal is the fourth path Open walks and is
+// not staged here: it exists only while a write transaction is open, so by the
+// time the tightening runs there is nothing at that name to narrow. See scenario
+// 10 in the file header.
 func TestOpenTightensIndex(t *testing.T) {
 	t.Parallel()
 
@@ -155,9 +158,9 @@ func TestOpenTightensIndex(t *testing.T) {
 		// index.db-shm where they exist, and the number of those two that existed.
 		t.Parallel()
 
-		// SQLite creates all three itself, at its own default of 0644 less the
-		// process umask, and no DSN option changes that — which is why the mode has
-		// to be applied after the fact and is worth asserting at all.
+		// SQLite creates all three of these itself, at its own default of 0644 less
+		// the process umask, and no DSN option changes that — which is why the mode
+		// has to be applied after the fact and is worth asserting at all.
 		path := indexPath(t)
 		db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
 		if err != nil {
@@ -243,10 +246,10 @@ func TestOpenTightensIndex(t *testing.T) {
 			t.Errorf("the log is %s, want it to say %q", logged.String(), want)
 		}
 		// Path and mode asserted as one contiguous pair rather than as two
-		// substrings, and that is not tidiness. Open tightens three paths whose
+		// substrings, and that is not tidiness. Open tightens four paths whose
 		// names share a prefix, so a search for the index's path alone is satisfied
 		// by a warning about index.db-wal, and a search for mode=0644 alone by a
-		// warning about any of the three — on a runner with a loose umask SQLite
+		// warning about any of them — on a runner with a loose umask SQLite
 		// creates both companions at 0644 and both are warned about, so the two
 		// separate checks could pass with the index itself never named. The space
 		// before mode= is what makes the record the index's own.

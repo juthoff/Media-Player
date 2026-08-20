@@ -30,21 +30,26 @@
 // guarantee can be made by creating them: os.MkdirAll's mode is masked by the
 // process umask and is a no-op on a directory that already exists — which is
 // the normal case, since the add-on's /data is a mount this server never made —
-// and SQLite creates the database, its write-ahead log and its shared-memory
-// file itself, at its own 0644 less that same umask, with no DSN option to say
+// and SQLite creates the database, its write-ahead log, its shared-memory file
+// and, where a mount cannot give WAL that shared memory, its rollback journal
+// itself, at its own 0644 less that same umask, with no DSN option to say
 // otherwise.
 //
 // So Open narrows what it finds instead. The directory is done on every start;
-// the three files only after migrating, which is the earliest point at which
-// they all exist. Bits are cleared rather than modes forced, because forcing
-// dataDirMode onto a directory somebody deliberately left at 0700 would widen
-// it. What the directory loses is everything belonging to anyone else, plus
-// group-write — dataDirMode grants the group read and traverse and no more, and
-// group-write is the precondition for everything the rest of this package
-// refuses to open — a link to follow, and a pipe to wait on. The files are
+// the index and the names beside it only after migrating, which is the earliest
+// point at which the write-ahead log and its shared-memory file exist. Bits are
+// cleared rather than modes forced, because forcing dataDirMode onto a directory
+// somebody deliberately left at 0700 would widen it. What the directory loses is
+// everything belonging to anyone else, plus group-write — dataDirMode grants the
+// group read and traverse and no more, and group-write is the precondition for
+// everything the rest of this package refuses to open — a link to follow, and a
+// pipe to wait on. The files are
 // narrowed to indexFileMode, stricter than the directory on purpose: walking
-// the directory is not reading the history. The WAL companions exist only while a connection is open, so a
-// missing one is expected rather than reported.
+// the directory is not reading the history. The WAL companions exist only while
+// a connection is open, and the rollback journal only while a write transaction
+// is, so a missing one is expected rather than reported — and the journal is
+// normally missing even here, which is why a single pass is not what protects
+// it.
 //
 // Everything is narrowed through the descriptor it was opened on, never through
 // its path: os.Stat and os.Chmod each resolve the name again, so the pair is
@@ -64,35 +69,40 @@
 // # A planted index
 //
 // What is on those same paths does stop the boot. Before the first open, Open
-// lstats the index and its two companions: a symbolic link at any of them
-// returns ErrIndexSymlink instead of a handle, and anything else there that is
-// not an ordinary file — a named pipe, a directory, a socket, a device node —
-// returns ErrIndexNotRegular. The asymmetry with the paragraph above is
-// deliberate: a mode this process cannot change costs a warning, while what is
-// planted at one of these names costs the whole of the start.
+// lstats the index and the three names SQLite uses beside it: a symbolic link at
+// any of them returns ErrIndexSymlink instead of a handle, and anything else
+// there that is not an ordinary file — a named pipe, a directory, a socket, a
+// device node — returns ErrIndexNotRegular. The rollback journal is on that list
+// although every connection asks for WAL, because the probe that looks for a
+// hot journal runs before WAL is opened and so cannot be called off by it. The
+// asymmetry with the paragraph above is deliberate: a mode this process cannot
+// change costs a warning, while what is planted at one of these names costs the
+// whole of the start.
 //
 // The two refusals are one lstat and two sentinels, because they cost different
 // things. Following a link means writing the household's index into a file
 // somebody else chose, as this server's uid, on every boot from then on. A pipe
 // is followed nowhere at all: SQLite passes no O_NONBLOCK and has no
-// regular-file gate, so an open that falls back to read-only — which is what it
-// does when the pipe denies this uid a writer — waits for a writer that never
-// comes, and no context cancels a syscall parked in the kernel. That is the
+// regular-file gate, so an open that reaches a pipe read-only waits for a writer
+// that never comes, and no context cancels a syscall parked in the kernel. At
+// the index that takes a pipe denying this uid a writer, so that the driver's
+// first O_RDWR open fails and it retries read-only; at the rollback journal the
+// hot-journal probe opens read-only outright and any pipe will do. That is the
 // sharper half of the two — a boot that stops is at least a boot that says so,
 // while a boot that hangs is a container the supervisor never brings up and an
 // empty log to explain it. Refusing before the open is what turns the second
 // into the first.
 //
 // The check is taken here rather than left to the driver, which appears to do
-// it and does not. modernc.org/sqlite passes O_NOFOLLOW when it opens the index
-// and its two companions, but it resolves the main database's name element by
-// element first, so the flag is applied to the link's target; the companions
-// are derived from that resolved name and do reach a refused open, which
-// surfaces as "unable to open database file" after the index has already been
-// created. The database is followed, the companions are refused opaquely, and
-// both behaviours belong to the driver version go.mod pins rather than to this
-// package. Nor does the driver have a regular-file gate of its own, and what it
-// does with a pipe is not to refuse it but to wait on it.
+// it and does not. modernc.org/sqlite passes O_NOFOLLOW on every file it opens,
+// the journal's read-only probe included, but it resolves the main database's
+// name element by element first, so the flag is applied to the link's target;
+// the names beside it are derived from that resolved name and do reach a refused
+// open, which surfaces as "unable to open database file" after the index has
+// already been created. The database is followed, the names beside it are
+// refused opaquely, and both behaviours belong to the driver version go.mod pins
+// rather than to this package. Nor does the driver have a regular-file gate of
+// its own, and what it does with a pipe is not to refuse it but to wait on it.
 //
 // It narrows the exposure without closing it, and the difference is worth
 // knowing. The driver takes a path and never a descriptor, so the check and the

@@ -1,14 +1,14 @@
 //go:build unix
 
 // Tests for tightenIndexFile, the function that decides what internal/storage
-// does with each of the three paths the index lives in.
+// does with each of the four paths the index lives in.
 //
 // Placement note: this is the second file in the package written as `package
 // storage` rather than `package storage_test`, and it is in-package for the
 // reason dsn_test.go's header gives — the subject is unexported, and the only
 // way to reach it from outside is through Open, which puts SQLite in the middle
-// of every scenario. That costs more here than it looks. The three paths Open
-// walks are created by the driver, at the driver's own default less the process
+// of every scenario. That costs more here than it looks. The paths Open walks
+// are created by the driver, at the driver's own default less the process
 // umask, so a runner with a umask of 077 hands the function nothing to narrow
 // and every scenario about narrowing passes without asserting anything.
 // Calling tightenIndexFile directly takes both the driver and the umask out of
@@ -152,7 +152,7 @@ func tightenWithDeadline(t *testing.T, logger *slog.Logger, path string) {
 	}
 }
 
-// TestTightenIndexFile covers each state one of the three index paths can be in
+// TestTightenIndexFile covers each state one of the four index paths can be in
 // when the function reaches it. See the file header for the scenario list and
 // for why this test is in-package.
 func TestTightenIndexFile(t *testing.T) {
@@ -164,10 +164,11 @@ func TestTightenIndexFile(t *testing.T) {
 
 		// This is the ordinary case rather than the exception, and it is why the
 		// silence is worth an assertion of its own. The write-ahead log and the
-		// shared-memory file exist only while a connection is open, so the function
-		// is handed a path that is not there on most starts; a warning for each
-		// would be two lines of noise per boot, and a reader who learns to skip
-		// them skips scenario 12's planted symbolic link along with them.
+		// shared-memory file exist only while a connection is open and the rollback
+		// journal only while a write transaction is, so the function is handed a path
+		// that is not there on most starts; a warning for each would be three lines
+		// of noise per boot, and a reader who learns to skip them skips scenario 12's
+		// planted symbolic link along with them.
 		logger, logged := tightenLogger()
 		absent := filepath.Join(t.TempDir(), "index.db-wal")
 
@@ -236,10 +237,12 @@ func TestTightenIndexFile(t *testing.T) {
 		// pipe's permission bits afterwards, and that nothing was logged.
 		t.Parallel()
 
-		// A pipe where the write-ahead log goes is the cheapest denial of service
-		// in the tree, because that path is usually absent and nothing notices a new
-		// entry at it. O_NONBLOCK is what makes the open return rather than wait for
-		// a writer that will never come; the IsRegular gate after it is what keeps
+		// A pipe where the write-ahead log goes is among the cheapest denials of
+		// service in the tree, because that path is usually absent and nothing
+		// notices a new entry at it — index.db-journal is cheaper still, for the
+		// reason indexPaths gives, and this function meets either the same way.
+		// O_NONBLOCK is what makes the open return rather than wait for a writer
+		// that will never come; the IsRegular gate after it is what keeps
 		// the mode of something that is not a file from being rewritten. The pipe is
 		// staged world-readable and world-writable, with an explicit chmod because
 		// mkfifo's mode is masked by the umask exactly as os.WriteFile's is, so a
@@ -288,10 +291,10 @@ func TestTightenIndexFile(t *testing.T) {
 			t.Errorf("the log is %s, want it to say %q", logged.String(), want)
 		}
 		// Path and mode asserted as one contiguous attribute pair rather than as two
-		// substrings. This function is called once per path and the three paths share
+		// substrings. This function is called once per path and all four paths share
 		// a prefix, so a check for the path alone is satisfied by a warning about
-		// index.db-wal, and a check for mode=0644 alone by a warning about any of the
-		// three.
+		// index.db-wal, and a check for mode=0644 alone by a warning about any of
+		// them.
 		if want := "path=" + path + " mode=0644"; !strings.Contains(logged.String(), want) {
 			t.Errorf("the log is %s, want it to carry %q: the mode it was found at is what says how "+
 				"long the exposure ran", logged.String(), want)

@@ -47,11 +47,11 @@ const defaultMaxReaders = 4
 // already exists. tightenDataDir is what enforces the floor.
 const dataDirMode = 0o750
 
-// indexFileMode is the permission on the index and on the two files SQLite
-// keeps beside it. Owner-only, which is narrower than the directory holding
-// them: dataDirMode lets the group in on purpose, and being able to walk a
-// directory is not the same as being able to read every page of what the
-// household watched.
+// indexFileMode is the permission on the index and on the names SQLite uses
+// beside it. Owner-only, which is narrower than the directory holding them:
+// dataDirMode lets the group in on purpose, and being able to walk a directory
+// is not the same as being able to read every page of what the household
+// watched.
 //
 // It has to be applied after the fact rather than passed in. SQLite creates
 // these files itself, at its own default of 0644 less the process umask, and
@@ -104,19 +104,20 @@ type DB struct {
 // It also changes permissions on paths the caller supplied, which is a side
 // effect worth stating rather than discovering. The parent directory loses
 // group-write and every bit belonging to anyone else if it had them, and the
-// index and the two files SQLite keeps beside it are narrowed to owner-only.
-// Both are reported at warn level rather than repaired in silence, and neither
-// can fail the open — a mode this process cannot change is somebody else's to
-// fix. The file tightening runs after migration, so an Open that fails leaves
-// the files exactly as it found them. See the package documentation.
+// index and whichever of the names SQLite uses beside it are there at the time
+// are narrowed to owner-only. Both are reported at warn level rather than
+// repaired in silence, and neither can fail the open — a mode this process
+// cannot change is somebody else's to fix. The file tightening runs after
+// migration, so an Open that fails leaves the files exactly as it found them.
+// See the package documentation.
 //
 // What those same paths can fail the open for, before the index is created, is
-// what is at them: a symbolic link at the index or at either of its two
-// companions returns ErrIndexSymlink rather than a handle, anything at those
-// names that is not an ordinary file at all — a named pipe, a directory, a
-// device node — returns ErrIndexNotRegular, and a path that cannot be examined
-// at all returns the reason it could not. See refusePlantedIndex for why what
-// stands at these paths is worth a boot where a mode is not.
+// what is at them: a symbolic link at the index or at any of the three names
+// SQLite uses beside it returns ErrIndexSymlink rather than a handle, anything
+// at those names that is not an ordinary file at all — a named pipe, a
+// directory, a device node — returns ErrIndexNotRegular, and a path that cannot
+// be examined at all returns the reason it could not. See refusePlantedIndex
+// for why what stands at these paths is worth a boot where a mode is not.
 func Open(ctx context.Context, opts Options) (*DB, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("storage: a logger is required")
@@ -190,7 +191,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 	// After migrating rather than before: the write-ahead log and its
 	// shared-memory file are created by the first write, so this is the earliest
-	// point at which all three files exist to be tightened.
+	// point at which they exist to be tightened. The rollback journal is a
+	// different case and one pass cannot cover it — it exists only while a write
+	// transaction is open, and by here the migration's own is long committed.
 	tightenIndex(opts.Logger, path)
 
 	// The reader pool is opened only after migrating. Opening it earlier would
@@ -313,40 +316,53 @@ func tightenDataDir(logger *slog.Logger, dir string) {
 	}
 }
 
-// indexPaths returns the index and the two files SQLite keeps beside it under
-// WAL.
+// indexPaths returns the index and the three names SQLite may use beside it.
 //
-// Three paths rather than one because the write-ahead log holds the same pages
-// the database does, and the shared-memory file indexes them; acting on
-// index.db alone would satisfy the sentence and none of the point. Both exist
-// only while a connection is open — SQLite checkpoints and unlinks them when
-// the last one closes — so a missing one is the ordinary case wherever this
-// list is walked.
+// More than one because the write-ahead log holds the same pages the database
+// does, the shared-memory file indexes them, and the rollback journal holds
+// them too on any mount that cannot give WAL its shared memory; acting on
+// index.db alone would satisfy the sentence and none of the point. None of the
+// three exists for long — the two WAL companions live only while a connection
+// is open, and SQLite checkpoints and unlinks them when the last one closes,
+// while the journal lives only for a write transaction — so a missing one is
+// the ordinary case wherever this list is walked.
 //
 // One list rather than two literals, because the paths that are refused before
 // the open and the paths that are narrowed after it have to be the same set. A
-// fourth path added to one and not the other would be a hole nobody could see
-// from either site.
+// path added to one and not the other would be a hole nobody could see from
+// either site, and index.db-journal is the worked example: it was left out of
+// this list on the argument that journal_mode=WAL makes it a name SQLite never
+// uses, and that argument is wrong in a way neither site could show. The name
+// is not reached through the journal mode at all. Every connection's first read
+// transaction takes the pager's shared lock, and the first thing that lock does
+// is probe for a hot journal — before it opens the write-ahead log, and so
+// before it can know the database is in WAL mode at all. On a database that
+// already holds pages the probe opens the name read-only, with no O_NONBLOCK,
+// which is the syscall a named pipe never returns from. That made the journal
+// the easiest of these paths to hang a boot with rather than the one that could
+// be skipped, because the other three need a pipe that denies this uid a writer
+// and this one needs any pipe at all.
 //
-// index.db-journal is deliberately absent, and it is the one omission worth
-// arguing. Every connection this package opens asks for journal_mode=WAL, so on
-// the filesystems this server runs on the rollback journal is a name SQLite
-// never uses — but WAL needs shared memory, and a mount that cannot give it
-// leaves the journal as the fallback. Listing it here would add a fourth path
-// to the tightening too, which is where its absence actually costs something —
-// that is issue #118, which wants a umask floor under every file this process
-// creates rather than a fourth entry here.
+// Adding it here narrows a rollback journal as well as refusing a planted one,
+// and that is a by-product rather than a second purpose. It does not close
+// issue #118: the tightening pass walks this list once, just after migrating,
+// and a journal exists only while a write transaction is open, so that pass will
+// normally find nothing to narrow. Only a umask floor covers a file created
+// after it.
 //
 // The suffixes are written out rather than named by a constant. They are
 // SQLite's, not this package's, and a constant here would read as though this
-// package got to choose them.
+// package got to choose them. The one name that cannot be written out is the
+// master journal, whose suffix carries eight random characters — it is only
+// ever created for a transaction spanning attached databases, and this package
+// never issues ATTACH.
 func indexPaths(path string) []string {
-	return []string{path, path + "-wal", path + "-shm"}
+	return []string{path, path + "-wal", path + "-shm", path + "-journal"}
 }
 
-// refusePlantedIndex fails the open if the index, or either of the files SQLite
-// keeps beside it, is anything but an ordinary file: a symbolic link, or a
-// named pipe, a directory, a socket, a device node.
+// refusePlantedIndex fails the open if the index, or any of the names SQLite
+// uses beside it, is anything but an ordinary file: a symbolic link, or a named
+// pipe, a directory, a socket, a device node.
 //
 // These are the two states in this package deliberately worth stopping a boot
 // for, and the asymmetry with the tightening below is the point. A mode this
@@ -359,30 +375,46 @@ func indexPaths(path string) []string {
 // different sentinels. A link is followed, and the boot then goes on writing
 // the household's index into a file somebody else chose, as this server's uid,
 // every time from now on. A pipe is followed nowhere: the boot stops inside
-// open(2) waiting for a writer that never comes — the driver's read-only retry,
-// reached when the pipe denies this uid a writer of its own — and no context
-// cancels a syscall parked in the kernel.
-// The second is the harder of the two to be on the receiving end of, because it
-// produces no evidence at all — behind the add-on supervisor it is a container
-// that hangs with an empty log, where the link at least leaves a file to find.
+// open(2) waiting for a writer that never comes, and no context cancels a
+// syscall parked in the kernel. The pipe is the harder of the two to be on the
+// receiving end of, because it produces no evidence at all — behind the add-on
+// supervisor it is a container that hangs with an empty log, where the link at
+// least leaves a file to find.
+//
+// How easily a pipe reaches that open is not the same at all four names, and
+// the difference is worth carrying rather than generalising away. At the index
+// and at both WAL companions the driver opens O_RDWR first, which a FIFO
+// answers immediately, so only a pipe denying this uid a writer of its own
+// reaches the read-only retry that blocks. The rollback journal has no such
+// step: the hot-journal probe opens that name read-only outright, so a pipe
+// anybody can write to is enough — provided the database already holds pages,
+// because beside a zero-page one the probe deletes the journal rather than
+// opening it. The name whose absence from this list was argued hardest turned
+// out to be the cheapest of the four to hang a boot with.
+//
+// That probe runs once per connection rather than once per boot, which matters
+// for the window described below. It is guarded on the pager having no
+// write-ahead log open yet, and a connection's first read transaction is the
+// only time that holds — but the pools open connections lazily, so the reader
+// created for a request hours from now runs it too.
 //
 // A path that cannot be checked at all fails the open as well, but as an
 // ordinary fault: the error is wrapped rather than carrying either sentinel, so
 // a caller can tell a planted path from a directory this process cannot search.
 //
 // It has to happen here rather than being left to the driver, which looks like
-// it already does the job and does not. modernc.org/sqlite passes O_NOFOLLOW
-// when it opens the index and each of its two companions, but it canonicalises
-// the main database's name first — its unixFullPathname readlinks every element
-// of the path, the last one included — so the flag lands on the link's target
-// and the link is followed. The two companions are derived from that resolved
-// name and do reach an open that refuses them, which arrives as "unable to open
-// database file" once index.db has been created. So the database is followed,
-// the companions are refused opaquely, and both facts belong to the driver
-// version go.mod pins rather than to this package. Taking the check here makes
-// the guarantee this package's own and the message an operator's. The driver
-// has no regular-file gate either, and what it does with a pipe is worse than
-// what it does with a link: it does not refuse it, it waits on it.
+// it already does the job and does not. modernc.org/sqlite passes O_NOFOLLOW on
+// every file it opens, the journal's read-only probe included, but it
+// canonicalises the main database's name first — its unixFullPathname readlinks
+// every element of the path, the last one included — so the flag lands on the
+// link's target and the link is followed. The names beside it are derived from
+// that resolved name and do reach an open that refuses them, which arrives as
+// "unable to open database file" once index.db has been created. So the database
+// is followed, the rest are refused opaquely, and both facts belong to the
+// driver version go.mod pins rather than to this package. Taking the check here
+// makes the guarantee this package's own and the message an operator's. The
+// driver has no regular-file gate either, and what it does with a pipe is worse
+// than what it does with a link: it does not refuse it, it waits on it.
 //
 // os.Lstat rather than the O_NOFOLLOW open tightenIndexFile uses, which is not
 // the inconsistency it looks like. That function opens because it fchmods what
@@ -450,8 +482,8 @@ func refusePlantedIndex(path string) error {
 	for _, p := range indexPaths(path) {
 		info, err := os.Lstat(p)
 		if err != nil {
-			// Absent is the ordinary case and the common one: all three paths on a
-			// first run, and the two companions on every start after a clean
+			// Absent is the ordinary case and the common one: all four paths on a
+			// first run, and every name beside the index on every start after a clean
 			// shutdown. continue rather than returning early on a missing index,
 			// which is the tempting shortcut and the wrong one — a first run is
 			// exactly when a planted companion is easiest to leave behind, because
@@ -506,11 +538,13 @@ func refusePlantedIndex(path string) error {
 	return nil
 }
 
-// tightenIndex narrows the index and the two files SQLite keeps beside it under
-// WAL, reporting any that were readable beyond their owner.
+// tightenIndex narrows the index and the names SQLite uses beside it, reporting
+// any that were readable beyond their owner.
 //
 // A path that is not there is skipped in silence, for the reason indexPaths
-// gives: two of the three are usually absent.
+// gives: three of the four are usually absent, and the rollback journal is
+// absent even on the boot where it matters — see the call site for why one pass
+// cannot be what covers it.
 func tightenIndex(logger *slog.Logger, path string) {
 	for _, p := range indexPaths(path) {
 		tightenIndexFile(logger, p)
@@ -531,8 +565,8 @@ func tightenIndex(logger *slog.Logger, path string) {
 // O_NONBLOCK is what bounds the call. open(2) on a named pipe waits for a
 // writer, and no context cancels a syscall parked in the kernel — so a FIFO
 // left where the write-ahead log goes would hang the boot rather than cost a
-// warning, and the two companions are the easiest targets in the tree for that
-// because they are usually absent. The mode is only ever narrowed on a regular
+// warning, and the names beside the index are the easiest targets in the tree
+// for that because they are usually absent. The mode is only ever narrowed on a regular
 // file for the same reason: what the stat below describes is the descriptor,
 // not the name.
 //
@@ -543,7 +577,7 @@ func tightenIndex(logger *slog.Logger, path string) {
 // this function nothing but the tightening it was going to do.
 //
 // Both guards stay even though refusePlantedIndex has already turned anything
-// at these three paths that is not a regular file into a failed Open. They are not
+// at these four paths that is not a regular file into a failed Open. They are not
 // redundant: the earlier check and the opens between it and here are separate
 // resolutions of the same names, so anything that arrives in between reaches
 // this function — O_NOFOLLOW is what keeps an fchmod off a file this server
@@ -554,7 +588,9 @@ func tightenIndex(logger *slog.Logger, path string) {
 func tightenIndexFile(logger *slog.Logger, path string) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		// Absent is expected for the two WAL companions and is not worth a line.
+		// Absent is expected at all three names beside the index — the WAL
+		// companions outside an open connection, the rollback journal outside a
+		// write transaction — and is not worth a line.
 		// Anything else is: a refused open here is either the symbolic link this
 		// call is built to refuse, or a file this process no longer owns, and both
 		// mean the mode below went unchecked.
