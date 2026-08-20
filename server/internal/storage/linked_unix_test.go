@@ -1,14 +1,16 @@
 //go:build unix
 
-// Tests for the index paths Open refuses to open at all.
+// Tests for the index paths Open refuses for where they point rather than for
+// what stands at them.
 //
 // A separate file from storage_unix_test.go, whose header states that a
 // permission bit is what every scenario in it stages: these stage a symbolic
 // link and assert that no database was opened through it, which is a different
-// subject with a different failure. It is also the one place in this package
-// where Open refuses a path for what is at it, rather than because it could not
-// be created — scenario 7's unwritable parent is the other disk-shaped failure
-// and is a different question.
+// subject with a different failure. It is one of the two places in this package
+// where Open refuses a path for what is at it rather than because it could not
+// be created — nonregular_unix_test.go is the other, for the paths that are not
+// ordinary files at all — while scenario 7's unwritable parent is the
+// disk-shaped failure and a different question again.
 //
 // Package storage_test, continuing the external package storage_test.go
 // establishes and reusing its helpers: what is asserted is what cmd/mediaserver
@@ -25,21 +27,23 @@
 //
 // Scenarios:
 //  16. a symbolic link where the index goes fails the open rather than being
-//     followed — checks: the error against ErrIndexSymlink, that no handle came
-//     back with it, that the link's target was never created, and that the path
-//     is still a link pointing where it did
+//     followed — checks: the error against ErrIndexSymlink, that it is not
+//     ErrIndexNotRegular, that no handle came back with it, that the link's
+//     target was never created, and that the path is still a link pointing where
+//     it did
 //  17. a symbolic link where SQLite keeps its companions fails the open too —
-//     checks, for -wal and for -shm: the error against ErrIndexSymlink, that the
-//     message names the companion rather than the index path the operator
-//     configured, that the link's target was never created, and that index.db
-//     itself was never created either
+//     checks, for -wal and for -shm: the error against ErrIndexSymlink, that it
+//     is not ErrIndexNotRegular, that the message names the companion rather
+//     than the index path the operator configured, that the link's target was
+//     never created, and that index.db itself was never created either
 //  18. the companions an unclean shutdown leaves behind are not refused —
 //     checks: that Open succeeds over an index that already has both beside it,
 //     and that the index it returns answers
 //  19. an index path this process cannot check at all fails the open rather than
 //     being handed to SQLite anyway — checks: the error against fs.ErrPermission,
-//     that it is not ErrIndexSymlink, that the message says which step stopped
-//     and names the path it stopped on, and that no handle came back with it
+//     that it is neither ErrIndexSymlink nor ErrIndexNotRegular, that the message
+//     says which step stopped and names the path it stopped on, and that no
+//     handle came back with it
 //  20. a boot the planted link stops still narrows the data directory it was
 //     planted in — checks: the error against ErrIndexSymlink, the directory's
 //     permission bits afterwards, and the warning text with its mode attribute
@@ -47,7 +51,7 @@
 // Out of scope:
 //   - The race between the check and SQLite's own open. The driver takes a path
 //     and not a descriptor, so the two are separate resolutions by construction;
-//     refuseLinkedIndex documents the window and what actually closes it, and
+//     refusePlantedIndex documents the window and what actually closes it, and
 //     there is no way to stage it that would not be staging the test's own
 //     timing.
 //   - A hard link, and a regular file another user planted and owns. Neither is
@@ -61,9 +65,11 @@
 //   - index.db-journal, which every connection asks to avoid by taking WAL, and
 //     which indexPaths leaves out for a reason that belongs to the tightening
 //     rather than to this check.
-//   - A named pipe or any other non-regular file at these paths, which is a
-//     different failure — SQLite has no O_NONBLOCK, so it hangs the boot rather
-//     than ending it — and is tracked separately.
+//   - A named pipe, a directory or any other non-regular file at these paths.
+//     That is a different failure with a sentinel of its own — SQLite has no
+//     O_NONBLOCK, so such a path hangs the boot rather than ending it — and
+//     nonregular_unix_test.go covers it, including the bound that keeps a
+//     regression there from timing the package out instead of naming itself.
 package storage_test
 
 import (
@@ -120,9 +126,10 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 	t.Parallel()
 
 	t.Run("a symbolic link where the index goes fails the open", func(t *testing.T) {
-		// Attributes checked: the error against ErrIndexSymlink, that no handle
-		// came back with it, that the link's target was never created, and that
-		// the path is still a link pointing where it did.
+		// Attributes checked: the error against ErrIndexSymlink and against
+		// ErrIndexNotRegular, that no handle came back with it, that the link's
+		// target was never created, and that the path is still a link pointing
+		// where it did.
 		t.Parallel()
 
 		// The precondition is a data directory somebody else can write into, which
@@ -139,6 +146,15 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 		if !errors.Is(err, storage.ErrIndexSymlink) {
 			t.Errorf("Open() = %v, want ErrIndexSymlink: an index that is a link is refused rather "+
 				"than followed", err)
+		}
+		// The order of the two refusals asserted rather than inferred. A link is not
+		// a regular file either, so a regular-file test placed first would answer
+		// every planted link with the general sentinel and quietly retire this one;
+		// nonregular_unix_test.go's scenarios 21 and 23 pin the same order from the
+		// other side.
+		if errors.Is(err, storage.ErrIndexNotRegular) {
+			t.Errorf("Open() = %v, want ErrIndexSymlink and not ErrIndexNotRegular: a link is not a "+
+				"regular file either, and the specific answer is the one checked first", err)
 		}
 		if db != nil {
 			t.Errorf("Open() returned a handle alongside %v, want nil: there is no database to serve", err)
@@ -179,8 +195,8 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 	for _, companion := range []string{"-wal", "-shm"} {
 		t.Run("a symbolic link where SQLite keeps its "+companion+" file fails the open", func(t *testing.T) {
 			// Attributes checked: the error against ErrIndexSymlink, the path its
-			// message names, that the link's target was never created, and that
-			// index.db itself was never created.
+			// message names, that it is not ErrIndexNotRegular, that the link's target
+			// was never created, and that index.db itself was never created.
 			t.Parallel()
 
 			path := indexPath(t)
@@ -191,6 +207,14 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 			if !errors.Is(err, storage.ErrIndexSymlink) {
 				t.Errorf("Open() = %v, want ErrIndexSymlink: the two files SQLite keeps beside the "+
 					"index hold the same pages it does", err)
+			}
+			// The branch order at the companion positions, pinned from the link side
+			// as scenario 16 pins it at the index path. A link is not a regular file
+			// either, so a regular-file test placed first would answer this scenario
+			// with the general sentinel.
+			if errors.Is(err, storage.ErrIndexNotRegular) {
+				t.Errorf("Open() = %v, want ErrIndexSymlink and not ErrIndexNotRegular: a link is "+
+					"the specific answer and is the one checked first", err)
 			}
 			if db != nil {
 				t.Errorf("Open() returned a handle alongside %v, want nil", err)
@@ -311,12 +335,12 @@ func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
 }
 
 // TestOpenRefusesUncheckableIndex covers an index path this process cannot lstat
-// at all — the branch between "not there", which is the ordinary case, and "a
-// symbolic link", which is the one this file is named for. See scenario 19 in
-// the file header.
+// at all — the branch ahead of both refusals, between "not there", which is the
+// ordinary case, and anything found to be planted. See scenario 19 in the file
+// header.
 func TestOpenRefusesUncheckableIndex(t *testing.T) {
-	// Attributes checked: the error against fs.ErrPermission and against
-	// ErrIndexSymlink, the step and the path its message names, and that no handle
+	// Attributes checked: the error against fs.ErrPermission and against both
+	// index sentinels, the step and the path its message names, and that no handle
 	// came back with it.
 	t.Parallel()
 
@@ -364,13 +388,17 @@ func TestOpenRefusesUncheckableIndex(t *testing.T) {
 		t.Errorf("Open() = %v, want an error that unwraps to fs.ErrPermission: what stopped it is "+
 			"the lstat, and the reason has to survive being wrapped", err)
 	}
-	// A path that could not be read is not a path that was found to be a link.
-	// Reporting one as the other would send an operator looking for a planted file
-	// that is not there, and would spend this package's one boot-stopping sentinel
-	// on a permission bit.
+	// A path that could not be read is not a path that was found to be planted.
+	// Reporting one as the other would send an operator looking for a file that is
+	// not there, and would spend one of this package's two boot-stopping sentinels
+	// on a permission bit. This branch has to match neither of them.
 	if errors.Is(err, storage.ErrIndexSymlink) {
 		t.Errorf("Open() = %v, want it not to be ErrIndexSymlink: nothing here was found to be a "+
 			"symbolic link, only unreadable", err)
+	}
+	if errors.Is(err, storage.ErrIndexNotRegular) {
+		t.Errorf("Open() = %v, want it not to be ErrIndexNotRegular: the lstat never returned a "+
+			"mode to judge, which is not the same as judging one and finding it wrong", err)
 	}
 	// Which is what separates this from the driver's own refusal. Handing the path
 	// to SQLite regardless would fail too, as "unable to open database file", which

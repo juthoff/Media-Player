@@ -37,7 +37,9 @@
 //     the driver's default less the process umask, which is not a mode this file
 //     can stage, so tighten_unix_test.go calls tightenIndexFile directly and
 //     covers all of them there. What Open does with a symbolic link before it
-//     opens anything is a different subject and lives in linked_unix_test.go.
+//     opens anything is a different subject and lives in linked_unix_test.go;
+//     what it does with a named pipe or a directory at those paths is
+//     nonregular_unix_test.go's.
 package storage_test
 
 import (

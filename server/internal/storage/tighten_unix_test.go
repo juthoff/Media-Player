@@ -36,7 +36,10 @@
 //     link can arrive between them
 //  13. a named pipe returns instead of parking in the kernel — checks: that the
 //     call returns inside a deadline, the pipe's permission bits afterwards,
-//     and that nothing was logged
+//     and that nothing was logged. Open now refuses such a path before this
+//     function is reached with one (scenario 21); this covers the guard that
+//     stays, because the two checks are separate resolutions of the same name
+//     and a pipe can arrive between them
 //  14. a regular file readable beyond its owner is reported and narrowed —
 //     checks: the warning text with its path and mode attributes, and the
 //     permission bits afterwards
