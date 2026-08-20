@@ -207,7 +207,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// After MkdirAll, never before: it is what makes "the directory is there" true
 	// for the open inside, and so what leaves that open with only real faults to
 	// report.
-	if err := tightenDataDir(opts.Logger, filepath.Dir(path)); err != nil {
+	if err := tightenDataDir(ctx, opts.Logger, filepath.Dir(path)); err != nil {
 		// Unwrapped, unlike every other return in this function. What comes back is
 		// already the whole instruction cmd/mediaserver prints to stderr, and a
 		// step-name prefix in front of it would read as a fault report rather than
@@ -262,14 +262,14 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		return nil, err
 	}
 	if len(applied) > 0 {
-		opts.Logger.Info("applied schema migrations", "count", len(applied))
+		opts.Logger.InfoContext(ctx, "applied schema migrations", "count", len(applied))
 	}
 	// After migrating rather than before: the write-ahead log and its
 	// shared-memory file are created by the first write, so this is the earliest
 	// point at which they exist to be tightened. The rollback journal is a
 	// different case and one pass cannot cover it — it exists only while a write
 	// transaction is open, and by here the migration's own is long committed.
-	tightenIndex(opts.Logger, path)
+	tightenIndex(ctx, opts.Logger, path)
 
 	// The reader pool is opened only after migrating. Opening it earlier would
 	// have query_only connections observing a schema mid-change, and would make
@@ -387,7 +387,24 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 // the boot proceed on a directory anyone can write to would be a setting whose
 // only function is to reopen this hole, and the household that would reach for
 // it is the one that should not.
-func tightenDataDir(logger *slog.Logger, dir string) error {
+//
+// The context is carried for the log records this function, tightenIndex and
+// tightenIndexFile emit, and for nothing else. It cancels no syscall here, and
+// that is not a quibble in this package: tightenIndexFile opens with O_NONBLOCK
+// precisely because no context cancels an open(2) parked in the kernel, so a
+// reader who took the parameter for a cancellation channel would have it exactly
+// backwards. None of the three consults ctx.Err() either, and that is a decision
+// rather than an omission — a boot cancelled half way through must not skip a
+// chmod that closes a hole it has already reported.
+//
+// Threaded because log/slog ships the *Context forms for this, passing the
+// context to the handler rather than treating it as a signal, and because the
+// packages in this tree that log inside an operation use them. What it buys is
+// prospective: the handlers cmd/mediaserver installs are the stdlib's JSON and
+// text ones, which discard the context, so nothing is correlated today. It is
+// what makes a handler that reads a boot or trace identifier a change in one
+// place rather than in eight.
+func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error {
 	// Opened and then narrowed through the descriptor, so that the mode reported
 	// below and the mode repaired are the same directory's; an os.Stat and an
 	// os.Chmod over the path are two resolutions with a window between them.
@@ -408,8 +425,8 @@ func tightenDataDir(logger *slog.Logger, dir string) error {
 		// path, so "not there" is not among the reasons left — what is left is a
 		// directory this process cannot open or a path that stopped being one,
 		// and both mean the mode below went unchecked.
-		logger.Warn("the data directory could not be opened to check its permissions; its mode has "+
-			"been left as it is", "path", dir, "error", err)
+		logger.WarnContext(ctx, "the data directory could not be opened to check its "+
+			"permissions; its mode has been left as it is", "path", dir, "error", err)
 		// Not the end of it, because "this process cannot read the directory" is a
 		// mode somebody can choose. A directory at 0333 — traverse and create for
 		// everyone, read for nobody — fails the open above while leaving every one
@@ -473,7 +490,8 @@ func tightenDataDir(logger *slog.Logger, dir string) error {
 	if perm&dataDirTightenMask == 0 {
 		return nil
 	}
-	logger.Warn("the data directory is open to the rest of this machine; tightening it now, but "+
+	logger.WarnContext(ctx, "the data directory is open to the rest of this machine; "+
+		"tightening it now, but "+
 		"treat what is in it as exposed. It holds the index of what the household watches, and the "+
 		"stream-URL signing key, which is a credential",
 		"path", dir, "mode", fmt.Sprintf("%#o", perm))
@@ -488,7 +506,7 @@ func tightenDataDir(logger *slog.Logger, dir string) error {
 		// is an ownership problem or a filesystem that has no modes to set. It
 		// decides nothing, and there is deliberately no return here: the read-back
 		// below is what decides, in both directions.
-		logger.Warn("tightening the data directory failed", "path", dir, "error", err)
+		logger.WarnContext(ctx, "tightening the data directory failed", "path", dir, "error", err)
 	}
 
 	survived, err := file.Stat()
@@ -822,9 +840,12 @@ func refusePlantedIndex(path string) error {
 // gives: three of the four are usually absent, and the rollback journal is
 // absent even on the boot where it matters — see the call site for why one pass
 // cannot be what covers it.
-func tightenIndex(logger *slog.Logger, path string) {
+//
+// The context reaches tightenIndexFile's log records and nothing else; see
+// tightenDataDir for why it is threaded and what it does not do.
+func tightenIndex(ctx context.Context, logger *slog.Logger, path string) {
 	for _, p := range indexPaths(path) {
-		tightenIndexFile(logger, p)
+		tightenIndexFile(ctx, logger, p)
 	}
 }
 
@@ -866,7 +887,10 @@ func tightenIndex(logger *slog.Logger, path string) {
 // leak that has already happened, and refusing to start does not un-read a page
 // anybody has had access to for as long as the file has been there. See
 // ErrDataDirWritable for the other half of the asymmetry.
-func tightenIndexFile(logger *slog.Logger, path string) {
+//
+// The context is the log records', not the syscalls'. O_NONBLOCK above is what
+// bounds this call; see tightenDataDir.
+func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		// Absent is expected at all three names beside the index — the WAL
@@ -876,8 +900,8 @@ func tightenIndexFile(logger *slog.Logger, path string) {
 		// call is built to refuse, or a file this process no longer owns, and both
 		// mean the mode below went unchecked.
 		if !errors.Is(err, fs.ErrNotExist) {
-			logger.Warn("the index could not be opened to check its permissions; its mode has been "+
-				"left as it is", "path", path, "error", err)
+			logger.WarnContext(ctx, "the index could not be opened to check its permissions; "+
+				"its mode has been left as it is", "path", path, "error", err)
 		}
 		return
 	}
@@ -896,7 +920,8 @@ func tightenIndexFile(logger *slog.Logger, path string) {
 	if perm&0o077 == 0 {
 		return
 	}
-	logger.Warn("the index is readable beyond its owner; tightening it now, but treat what the "+
+	logger.WarnContext(ctx, "the index is readable beyond its owner; tightening it now, "+
+		"but treat what the "+
 		"household has watched as having been readable for as long as the file has been there",
 		"path", path, "mode", fmt.Sprintf("%#o", perm))
 	// Forced to indexFileMode, where tightenDataDir only clears bits. The
@@ -907,7 +932,7 @@ func tightenIndexFile(logger *slog.Logger, path string) {
 	// across anyway, for the reason tightenDataDir gives.
 	keep := info.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	if err := file.Chmod(keep | indexFileMode); err != nil {
-		logger.Warn("tightening the index failed", "path", path, "error", err)
+		logger.WarnContext(ctx, "tightening the index failed", "path", path, "error", err)
 	}
 }
 

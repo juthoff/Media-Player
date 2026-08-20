@@ -310,7 +310,13 @@ func tightenWithDeadline(t *testing.T, logger *slog.Logger, path string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		tightenIndexFile(logger, path)
+		// The context carries the log record and bounds nothing, which is worth
+		// saying here because this is the one call site where something that does
+		// bound it sits three lines away. Cancelling it does not unpark an open(2)
+		// waiting on a writer — that is what O_NONBLOCK inside is for — and it does
+		// not silence a late warning either, because slog hands the context to the
+		// handler and never consults Err(). The select below is the only deadline.
+		tightenIndexFile(t.Context(), logger, path)
 	}()
 
 	select {
@@ -341,7 +347,7 @@ func TestTightenIndexFile(t *testing.T) {
 		logger, logged := tightenLogger()
 		absent := filepath.Join(t.TempDir(), "index.db-wal")
 
-		tightenIndexFile(logger, absent)
+		tightenIndexFile(t.Context(), logger, absent)
 
 		if got := logged.String(); got != "" {
 			t.Errorf("the log is %s, want nothing: a write-ahead log that is not there is the "+
@@ -374,7 +380,7 @@ func TestTightenIndexFile(t *testing.T) {
 			t.Fatalf("planting a symbolic link at the index path: %v", err)
 		}
 
-		tightenIndexFile(logger, link)
+		tightenIndexFile(t.Context(), logger, link)
 
 		// Reported rather than repaired, and reported as a failed open rather than
 		// as its own kind of event: what an operator does about a planted index is
@@ -454,7 +460,7 @@ func TestTightenIndexFile(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "index.db")
 		stageIndexFile(t, path, staged)
 
-		tightenIndexFile(logger, path)
+		tightenIndexFile(t.Context(), logger, path)
 
 		if want := "readable beyond its owner"; !strings.Contains(logged.String(), want) {
 			t.Errorf("the log is %s, want it to say %q", logged.String(), want)
@@ -491,7 +497,7 @@ func TestTightenIndexFile(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "index.db")
 		stageIndexFile(t, path, staged)
 
-		tightenIndexFile(logger, path)
+		tightenIndexFile(t.Context(), logger, path)
 
 		if got := permOf(t, path); got != staged {
 			t.Errorf("the index is mode %#o afterwards, want the %#o it was staged with: a file "+
@@ -652,7 +658,7 @@ func TestTightenDataDir(t *testing.T) {
 		logger, logged := tightenLogger()
 		dir := stageDataDir(t, staged)
 
-		if err := tightenDataDir(logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: the directory was narrowed, so there is "+
 				"nothing left to refuse over — a household losing its media server to a mode this "+
 				"server has already corrected is the failure this assertion exists to stop", dir, err)
@@ -696,7 +702,7 @@ func TestTightenDataDir(t *testing.T) {
 		logger, logged := tightenLogger()
 		dir := stageDataDir(t, staged)
 
-		if err := tightenDataDir(logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: nobody but the owner could get into it to "+
 				"begin with", dir, err)
 		}
@@ -733,7 +739,7 @@ func TestTightenDataDir(t *testing.T) {
 		target := stageDataDir(t, staged)
 		link := linkToDataDir(t, target)
 
-		if err := tightenDataDir(logger, link); err != nil {
+		if err := tightenDataDir(t.Context(), logger, link); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: a data directory behind a symbolic link is "+
 				"the deployment this function is written to follow, not one to refuse", link, err)
 		}
@@ -786,7 +792,7 @@ func TestTightenDataDir(t *testing.T) {
 		logger, logged := tightenLogger()
 		dir := stageDataDir(t, staged)
 
-		if err := tightenDataDir(logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: 0777 narrows to 0750 and what is left is "+
 				"not plantable", dir, err)
 		}
@@ -844,7 +850,7 @@ func TestTightenDataDir(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-		err := tightenDataDir(logger, dir)
+		err := tightenDataDir(t.Context(), logger, dir)
 
 		if !errors.Is(err, ErrDataDirWritable) {
 			t.Fatalf("tightenDataDir(%s) = %v, want ErrDataDirWritable: a space in the path changes "+
@@ -897,7 +903,7 @@ func TestTightenDataDir(t *testing.T) {
 		// child while the parent denies search.
 		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
 
-		if err := tightenDataDir(logger, dir); err != nil {
+		if err := tightenDataDir(t.Context(), logger, dir); err != nil {
 			t.Fatalf("tightenDataDir(%s) = %v, want nil: a mode that could not be read is not a mode "+
 				"found wanting, and there is nothing here to refuse on", dir, err)
 		}
