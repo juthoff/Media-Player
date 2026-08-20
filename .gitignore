@@ -13,6 +13,16 @@
 /bin/
 /web/dist/
 /server/internal/webui/dist/
+# What a bare `go build` leaves behind, which /bin/ above does not cover:
+# `make build` passes -o and writes into bin/, but `go build ./cmd/mediaserver`
+# from server/ drops a ~16 MB binary beside go.mod instead. One line rather than
+# two, because server/ is the module root — there is no go.mod above it, so the
+# same command from the repository root cannot build at all, and a /mediaserver
+# pattern would guard a path nothing can create. server/cmd/mediaserver is the
+# only main package in the tree, so this is the whole set. The anchor is what
+# keeps this from hiding that package's source, which is the trap the paragraph
+# above describes.
+/server/mediaserver
 
 # Go build and profiling artifacts. `make check-binaries` is the backstop for
 # whatever these patterns miss.
