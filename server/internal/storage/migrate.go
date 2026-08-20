@@ -129,7 +129,8 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS, logger *slog.Logger) (
 		// Milliseconds rather than the duration itself: slog's JSON handler
 		// renders a time.Duration as a bare nanosecond count, which is not a
 		// number anyone reads correctly at a glance.
-		logger.Info("applied migration", "version", name, "duration_ms", elapsed.Milliseconds())
+		logger.InfoContext(ctx, "applied migration",
+			"version", name, "duration_ms", elapsed.Milliseconds())
 		applied = append(applied, Applied{Version: name, Duration: elapsed})
 	}
 
