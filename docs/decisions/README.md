@@ -25,6 +25,7 @@ is postdate it silently, which is why its **Status** carries both dates.
 | [0006](0006-lan-only-plain-http.md) | LAN-only over plain HTTP |
 | [0007](0007-openapi-as-the-shared-contract.md) | OpenAPI is the contract shared across all clients |
 | [0008](0008-npm-workspaces.md) | Use npm workspaces, never pnpm or yarn |
+| [0009](0009-refuse-to-start-rather-than-boot-a-doubtful-index.md) | Refuse to start rather than boot a doubtful index |
 
 ## Writing a new one
 
