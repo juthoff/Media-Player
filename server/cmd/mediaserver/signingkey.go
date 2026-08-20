@@ -42,6 +42,20 @@ const (
 	// dataDirMode below still lets onto the directory.
 	signingKeyFileMode = 0o600
 
+	// nonOwnerPermBits is every bit belonging to somebody other than the owner,
+	// and is the question tightenSigningKey asks of the key file's mode: has
+	// anyone else got anything here at all?
+	//
+	// Deliberately the same value as internal/storage's own constant rather than
+	// that constant itself, for the reason dataDirMode below gives at length.
+	//
+	// 0o077 and not the 0o027 that package checks its data directory against. The
+	// difference is the directory/file split: dataDirMode admits the group to read
+	// and traverse on purpose, so group-read is no finding there, while this file
+	// is a credential at signingKeyFileMode and group-read is precisely what has
+	// to be caught.
+	nonOwnerPermBits fs.FileMode = 0o077
+
 	// dataDirMode is the permission on the data directory, and is deliberately
 	// the same value as internal/storage's own constant rather than that
 	// constant itself.
@@ -299,13 +313,12 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 // anywhere but at what was opened. path is retained for the log alone.
 func tightenSigningKey(ctx context.Context, logger *slog.Logger, file *os.File, path string) {
 	info, err := file.Stat()
-	// 0o077 is the group and other bits: the question is whether anyone but the
-	// owner can get in, deliberately not whether the mode equals
-	// signingKeyFileMode exactly — a file at 0400 or 0700 is already private and
-	// churning it toward 0600 would report a problem nobody has. A stat that
-	// fails after the read succeeded says nothing actionable about the key, and
-	// the read is what mattered.
-	if err != nil || info.Mode().Perm()&0o077 == 0 {
+	// Deliberately not whether the mode equals signingKeyFileMode exactly — a file
+	// at 0400 or 0700 is already private and churning it toward 0600 would report
+	// a problem nobody has. Which bits the question is about is nonOwnerPermBits'
+	// to say. A stat that fails after the read succeeded says nothing actionable
+	// about the key, and the read is what mattered.
+	if err != nil || info.Mode().Perm()&nonOwnerPermBits == 0 {
 		return
 	}
 	logger.WarnContext(ctx,

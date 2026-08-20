@@ -99,6 +99,25 @@ const dataDirRefuseMask fs.FileMode = 0o022
 // instead of by coincidence.
 const dataDirTightenMask fs.FileMode = dataDirRefuseMask | 0o005
 
+// nonOwnerPermBits is every bit belonging to somebody other than the owner, and
+// is the question tightenIndexFile asks of a file's mode: has anyone else got
+// anything here at all?
+//
+// 0o077 where the directory above is checked against dataDirTightenMask's 0o027,
+// and the gap between the two is the whole of the directory/file split. A data
+// directory is 0750 on purpose — the group may look in and traverse, so
+// group-read is not a finding there — while the index and the signing key beside
+// it are owner-only, so group-read is exactly what has to be caught. Reading the
+// two constants side by side is meant to make that legible without holding both
+// call sites in your head.
+//
+// Named for the bits rather than for a subject, unlike dataDirTightenMask. That
+// one is named for what it does because it is both the test mask and the clear
+// mask for one directory; this only ever answers a question, and answers it
+// about two different files in two packages, so the same name reads correctly at
+// both sites.
+const nonOwnerPermBits fs.FileMode = 0o077
+
 // indexFileMode is the permission on the index and on the names SQLite uses
 // beside it. Owner-only, which is narrower than the directory holding them:
 // dataDirMode lets the group in on purpose, and being able to walk a directory
@@ -915,10 +934,11 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	// Whether anyone but the owner can read it, deliberately not whether the mode
-	// equals indexFileMode exactly, for the reason tightenDataDir records.
+	// Deliberately not whether the mode equals indexFileMode exactly, for the
+	// reason tightenDataDir records. Which bits are asked about is
+	// nonOwnerPermBits' to say.
 	perm := info.Mode().Perm()
-	if perm&0o077 == 0 {
+	if perm&nonOwnerPermBits == 0 {
 		return
 	}
 	logger.WarnContext(ctx, "the index is readable beyond its owner; tightening it now, "+
