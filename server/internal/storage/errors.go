@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"errors"
+	"io/fs"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -142,6 +143,33 @@ func translate(err error) error {
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_CONSTRAINT {
 		return ErrConflict
+	}
+	return err
+}
+
+// withoutPath returns a filesystem error without the path it carries, so that a
+// log line naming the path in its own attribute does not render it twice.
+//
+// An *fs.PathError renders as "open /data/index.db-wal: too many levels of
+// symbolic links", and every call site here already logs "path" beside it. What
+// an operator needs from the error is the errno; the copy of the path in front
+// of it is noise.
+//
+// A type assertion and deliberately not errors.As, which is the tempting one and
+// the wrong one. errors.As finds an *fs.PathError at any depth and would return
+// its Err, discarding every wrapping layer in between — and in this tree those
+// layers carry the most diagnostic part of the message, as
+// cmd/mediaserver's writeSigningKey shows with "creating the signing key file:
+// %w". Stripping only where the error *is* a PathError leaves a wrapped one
+// alone, so the fix belongs at the wrap for those and here for the rest.
+//
+// What survives is what callers match on: Err is the bare syscall.Errno, so
+// errors.Is against fs.ErrNotExist and fs.ErrPermission still holds. What is
+// given up is the Op — "open", "chmod" — and every message that logs one of
+// these already says what was being attempted.
+func withoutPath(err error) error {
+	if pathErr, ok := err.(*fs.PathError); ok {
+		return pathErr.Err
 	}
 	return err
 }

@@ -426,7 +426,7 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error 
 		// directory this process cannot open or a path that stopped being one,
 		// and both mean the mode below went unchecked.
 		logger.WarnContext(ctx, "the data directory could not be opened to check its "+
-			"permissions; its mode has been left as it is", "path", dir, "error", err)
+			"permissions; its mode has been left as it is", "path", dir, "error", withoutPath(err))
 		// Not the end of it, because "this process cannot read the directory" is a
 		// mode somebody can choose. A directory at 0333 — traverse and create for
 		// everyone, read for nobody — fails the open above while leaving every one
@@ -506,7 +506,8 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error 
 		// is an ownership problem or a filesystem that has no modes to set. It
 		// decides nothing, and there is deliberately no return here: the read-back
 		// below is what decides, in both directions.
-		logger.WarnContext(ctx, "tightening the data directory failed", "path", dir, "error", err)
+		logger.WarnContext(ctx, "tightening the data directory failed", "path", dir,
+			"error", withoutPath(err))
 	}
 
 	survived, err := file.Stat()
@@ -901,7 +902,7 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 		// mean the mode below went unchecked.
 		if !errors.Is(err, fs.ErrNotExist) {
 			logger.WarnContext(ctx, "the index could not be opened to check its permissions; "+
-				"its mode has been left as it is", "path", path, "error", err)
+				"its mode has been left as it is", "path", path, "error", withoutPath(err))
 		}
 		return
 	}
@@ -932,7 +933,8 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 	// across anyway, for the reason tightenDataDir gives.
 	keep := info.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	if err := file.Chmod(keep | indexFileMode); err != nil {
-		logger.WarnContext(ctx, "tightening the index failed", "path", path, "error", err)
+		logger.WarnContext(ctx, "tightening the index failed", "path", path,
+			"error", withoutPath(err))
 	}
 }
 
