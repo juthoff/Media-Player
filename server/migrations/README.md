@@ -56,9 +56,9 @@ constraint it depends on. That is a requirement rather than a courtesy — see
 ## Design
 
 **The index is derived state, not the source of truth.** The files on the NAS are. Everything here
-can be rebuilt by deleting the database and running a scan, which is why `*.db`, `*.db-shm` and
-`*.db-wal` are gitignored and why a migration that would be genuinely painful to write can often be
-replaced by a rescan instead.
+can be rebuilt by deleting the database and running a scan, which is why `*.db`, `*.db-shm`,
+`*.db-wal` and `*.db-journal` — every name SQLite keeps beside the index — are gitignored, and why a
+migration that would be genuinely painful to write can often be replaced by a rescan instead.
 
 That is a licence for the schema, not for the data on top of it. Watch progress and resume
 positions in particular: those are the one thing in the index that **cannot** be recovered from a
