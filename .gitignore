@@ -35,10 +35,23 @@ coverage.*
 # npm
 node_modules/
 
-# SQLite index and its write-ahead log — runtime state, rebuilt by a scan.
+# SQLite index and the names SQLite keeps beside it — runtime state, rebuilt by
+# a scan, which is what makes ignoring any of it correct. The three companions
+# are not one thing: the write-ahead log and its shared-memory file live while a
+# connection is open, and the rollback journal only for the length of a write
+# transaction. `*.db` does not cover them — it matches names *ending* in .db, and
+# index.db-journal does not — so each suffix needs its own line. The journal
+# holds pre-image pages of the index, which is the same library metadata and
+# device token hashes the index itself does.
+#
+# The *.sqlite pair below keeps no companions on purpose. config.IndexPath
+# hardcodes index.db, so nothing this project runs can create them; those two
+# lines are defensive, and six speculative patterns to match would be a worse
+# trade than the omission.
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
 *.sqlite
 *.sqlite3
 
