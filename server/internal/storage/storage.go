@@ -393,19 +393,18 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 //
 // What that costs, said plainly rather than left for a household to discover: a
 // data directory whose mode nobody can change, or nobody can read, stops the
-// server every time it
-// starts, and behind the add-on supervisor that is a restart loop. Three things
-// bound it. A /data at the 0755 an add-on volume ordinarily arrives at does not
-// refuse whoever owns it — either the chmod succeeds, or it does not and the
-// mode that stands was never plantable. A directory this process created cannot
-// trip it either, because MkdirAll asks for 0750 and a umask only ever
-// subtracts. What is left is the
-// class of host where the index could not have been trusted anyway. The way out
-// needs no code and no flag: --data-dir, or MEDIAPLAYER_DATA_DIR, pointed at a
-// directory this server owns, which the returned error says. A setting that let
-// the boot proceed on a directory anyone can write to would be a setting whose
-// only function is to reopen this hole, and the household that would reach for
-// it is the one that should not.
+// server every time it starts, and behind the add-on supervisor that is a
+// restart loop. Three things bound it. A /data at the 0755 an add-on volume
+// ordinarily arrives at does not refuse whoever owns it — either the chmod
+// succeeds, or it does not and the mode that stands was never plantable. A
+// directory this process created cannot trip it either, because MkdirAll asks
+// for 0750 and a umask only ever subtracts. What is left is the class of host
+// where the index could not have been trusted anyway. The way out needs no code
+// and no flag: --data-dir, or MEDIAPLAYER_DATA_DIR, pointed at a directory this
+// server owns, which the returned error says. A setting that let the boot
+// proceed on a directory anyone can write to would be a setting whose only
+// function is to reopen this hole, and the household that would reach for it is
+// the one that should not.
 //
 // The context is carried for the log records this function, tightenIndex and
 // tightenIndexFile emit, and for nothing else. It cancels no syscall here, and
@@ -752,6 +751,36 @@ func indexPaths(path string) []string {
 // volume the household has is an ordinary deployment that tightenDataDir
 // documents and follows on purpose. On darwin it would also rewrite every path
 // under t.TempDir, which lives below /var — a link to /private/var.
+//
+// # Why this refusal is worth a boot
+//
+// Refusing here is a deliberate exception to a rule internal/config states and
+// most of this tree follows: the add-on supervisor restarts a container that
+// exits, so refusing to start over a bad input turns one wrong value into a
+// restart loop. That package says so in its own comment and again on each
+// setting it governs, and follows it further than is comfortable —
+// config.Validate deliberately does not check the signing key's minimum length,
+// because a check there would be a boot failure, and the refusal is left to the
+// point of signing instead. cmd/mediaserver's newProber and
+// warnAboutConfiguration decline to fail the boot for the same reason.
+// tightenDataDir above is the other exception, and records its own half of the
+// same trade-off.
+//
+// The exception is made because the alternative is not a clean boot. Before the
+// regular-file branch existed, a FIFO at index.db-wal that this uid could open
+// for writing was opened by the driver, carried past, and unlinked on the way:
+// Open returned a live handle over the populated index behind it, and the pipe
+// was gone. That is what booting instead of refusing looked like — a server
+// silently destroying a filesystem object it did not create, leaving the
+// operator nothing to find and no reason to look. What refusing costs is
+// availability, which is exactly what internal/config's rule protects, and
+// naming that is the point of writing this down: it is a trade rather than a
+// cost nobody noticed.
+//
+// The way out is to take away what was planted, or to point --data-dir
+// (MEDIAPLAYER_DATA_DIR) at a directory that has none. There is no mode to
+// repair here, unlike tightenDataDir's refusal — what stands at these names is
+// not this server's to delete.
 //
 // # What this does not close
 //
