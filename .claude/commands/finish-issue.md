@@ -1,8 +1,8 @@
 ---
-description: Finish the oldest open issue already assigned to me — solve + test + document it, prepare a commit, and close it
+description: Finish my highest-ranked assigned open issue — blocking work first, else the earliest milestone — solve + test + document it, prepare a commit, and close it
 ---
 
-Work the single **oldest open** GitHub issue **already assigned to me** end to end. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
+Work the single highest-ranked **open** GitHub issue **already assigned to me** end to end — blocking work first, otherwise the earliest milestone's highest priority, oldest breaking ties. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
 
 > **GitHub CLI:** invoke it as `.claude/bin/gh`, never bare `gh`. The shim pins the account to the
 > one that owns `origin`; on a single-account machine it behaves identically. Bare `gh` uses the
@@ -37,7 +37,7 @@ Use these sections, in this order:
 Why this issue is being worked — the problem it solves and the intended outcome.
 
 ## Chosen issue
-#<n> <title> — that it is the oldest open issue assigned to me (priority labels are not the selector here), and that it is still assigned to me.
+#<n> <title> — its milestone and priority label, why it won the ranking among your assigned issues, and that it is still assigned to me.
 
 ## Branch
 `<type>/issue-<n>-<short-slug>`, and why that type.
@@ -56,15 +56,35 @@ The exact commands that prove the change works end to end — `go test ./server/
 ```
 
 ## 1. Pick the issue
-- This command does **not** assign anything new — it picks up work that is already on your plate.
-- Find open issues assigned to me and pick the **oldest** one (earliest created / lowest issue number). Priority labels are **not** the selector here — the goal is to clear the longest-outstanding assigned issue first.
-- Command to list candidates:
+- This command does **not** assign anything new — it picks up work that is already on your plate. The candidate set is therefore *only* your open assigned issues; the ranking below decides which of them you finish first.
+- **Rank on milestone, not on age alone.** This command used to pick your oldest assigned issue outright, ignoring priority. It no longer does, and the reason is that `priority:*` labels are defined relative to their own milestone — `priority:medium` reads "Needed for **its** milestone", `priority:low` reads "can wait for **its milestone** to come round". Clearing the longest-outstanding issue is a fine tie-breaker but a poor primary key: it will happily finish a `priority:very-low` M5 issue ahead of the M2 work that the roadmap is actually waiting on. Milestone order is the roadmap order in [`README.md`](../../README.md#roadmap), read off the `M<n>` prefix of the milestone title (`M1 - Foundation` → 1) — a build-up chain, **not a gate**.
+- **The ranking — take the first key that discriminates:**
+  1. **`priority:high` first, from any milestone.** The label means "Blocks the current milestone or other issues; do this next", so it outranks the roadmap order by its own definition.
+  2. **Lower milestone number first** (`M1` before `M2`). An issue with **no** milestone sorts **last**, behind every milestoned issue.
+  3. **Higher priority within a milestone**: `priority:medium` > `priority:low` > `priority:very-low` > no priority label.
+  4. **Oldest first** (lowest issue number) — the longest-outstanding issue still wins, but only among equals.
+- **Command to list and rank the candidates.** Rank **client-side**: `.claude/bin/gh issue list` sorts by date and can express neither key, so the first row it returns is not the answer — the first row the `jq` prints is.
   ```bash
-  .claude/bin/gh issue list --state open --search "assignee:@me sort:created-asc" --json number,title,labels --limit 100
+  .claude/bin/gh issue list --state open --search "assignee:@me sort:created-asc" \
+    --json number,title,labels,milestone --limit 100 \
+  | jq -r '
+      def names: [.labels[] | if type == "string" then . else .name end];
+      def prio: names as $l
+        | if   $l|index("priority:high")     then 0
+          elif $l|index("priority:medium")   then 1
+          elif $l|index("priority:low")      then 2
+          elif $l|index("priority:very-low") then 3
+          else 4 end;
+      def ms: if .milestone == null then 999
+              else (.milestone.title | capture("^M(?<n>[0-9]+)").n | tonumber)? // .milestone.number
+              end;
+      map({number, title, p: prio, m: ms})
+      | sort_by(if .p == 0 then [0, .m, .number] else [1, .m, .p, .number] end)
+      | .[] | "M\(.m)  p\(.p)  #\(.number)  \(.title)"'
   ```
 - If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking — but first confirm it is open and assigned to me (`.claude/bin/gh issue view <number> --json assignees,state`). If it is not assigned to me, say so and stop rather than silently taking over someone else's work.
 - If there are no open issues assigned to me, report that and stop.
-- Announce which issue you chose and why (that it is your oldest open assigned issue) before proceeding.
+- Announce which issue you chose and why — **its milestone and its priority**, and that it is assigned to you — before proceeding.
 
 ## 2. Confirm it is yours
 - No assignment step is needed — the issue is already assigned to you. This check is read-only, so it happens **inside plan mode**, before the plan is written. Verify it before starting:

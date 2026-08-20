@@ -1,8 +1,8 @@
 ---
-description: Resume my own in-progress issue first (else pick the highest-priority unassigned one), assign it to me, solve + test + document it, commit, open a pull request, and merge it
+description: Resume my own in-progress issue first (else pick the highest-ranked unassigned one, earliest milestone first), assign it to me, solve + test + document it, commit, open a pull request, and merge it
 ---
 
-Work the single highest-priority **actionable, open** GitHub issue end to end — **resuming your own already-assigned in-progress work first, then picking up unassigned work** — through to a **merged pull request**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
+Work the single highest-ranked **actionable, open** GitHub issue end to end — **resuming your own already-assigned in-progress work first, then picking up unassigned work** — through to a **merged pull request**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
 
 > **GitHub CLI:** invoke it as `.claude/bin/gh`, never bare `gh`. The shim pins the account to the
 > one that owns `origin`; on a single-account machine it behaves identically. Bare `gh` uses the
@@ -39,7 +39,7 @@ Use these sections, in this order:
 Why this issue is being worked — the problem it solves and the intended outcome.
 
 ## Chosen issue
-#<n> <title> — its priority label, why it won the selection, and whether this is resuming already-assigned work or picking up new work.
+#<n> <title> — its milestone and priority label, why it won the selection, and whether this is resuming already-assigned work or picking up new work.
 
 ## Branch
 `<type>/issue-<n>-<short-slug>`, and why that type.
@@ -58,22 +58,45 @@ The exact commands that prove the change works end to end — `go test ./server/
 ```
 
 ## 1. Pick the issue
-- The repo encodes priority via labels: `priority:high` > `priority:medium` > `priority:low` > `priority:very-low`. Within the same priority, pick the **oldest** (lowest issue number). Issues with no priority label rank **below** `priority:high` but **above** `priority:medium` only if explicitly requested — otherwise treat unlabeled as lowest. Prefer labeled issues.
+- **Rank on milestone, not on priority alone.** The `priority:*` labels are defined relative to their own milestone — `priority:medium` reads "Needed for **its** milestone", `priority:low` reads "can wait for **its milestone** to come round" — so a label from a milestone that has not come round is not comparable to the same label from the milestone in flight. Milestone order is the roadmap order in [`README.md`](../../README.md#roadmap), read off the `M<n>` prefix of the milestone title (`M1 - Foundation` → 1). It is a build-up chain, **not a gate**: open issues in a lower milestone do not block a higher one, and a lower milestone routinely keeps follow-up polish long after its backbone has shipped.
+- **The ranking — take the first key that discriminates:**
+  1. **`priority:high` first, from any milestone.** The label means "Blocks the current milestone or other issues; do this next", so it outranks the roadmap order by its own definition.
+  2. **Lower milestone number first** (`M1` before `M2`). An issue with **no** milestone sorts **last**, behind every milestoned issue.
+  3. **Higher priority within a milestone**: `priority:medium` > `priority:low` > `priority:very-low` > no priority label.
+  4. **Oldest first** (lowest issue number) within a milestone and priority tier.
+- Every candidate query must fetch the field — `--json number,title,labels,milestone`. Rank **client-side**: `.claude/bin/gh issue list` sorts by date and can express neither key, so the first row it returns is never the answer. Rank mechanically with the helper below rather than by eye.
 - **A `blocked` label means the issue is parked pending a human decision — skip it in every phase below** (you apply this label yourself when an issue can't proceed; see [Parking a blocked issue](#parking-a-blocked-issue)).
 - If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking (regardless of assignee or `blocked`).
 - **Selection order — resume your own work before taking new work:**
-  1. **Assigned to you, actionable — resume in-progress work first.** Highest-priority open issue assigned to `@me` that is **not** `blocked`:
+  1. **Assigned to you, actionable — resume in-progress work first.** Top-ranked open issue assigned to `@me` that is **not** `blocked`:
      ```bash
-     .claude/bin/gh issue list --state open --assignee @me --search "-label:blocked sort:created-asc" --json number,title,labels --limit 100
+     .claude/bin/gh issue list --state open --assignee @me --search "-label:blocked sort:created-asc" --json number,title,labels,milestone --limit 100
      ```
      If one exists, work it — it is **already assigned to you, so skip step 2**.
-  2. **Otherwise, unassigned, actionable — pick up new work.** Highest-priority open issue with no assignee that is **not** `blocked`:
+  2. **Otherwise, unassigned, actionable — pick up new work.** Top-ranked open issue with no assignee that is **not** `blocked`:
      ```bash
-     .claude/bin/gh issue list --state open --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels --limit 100
+     .claude/bin/gh issue list --state open --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels,milestone --limit 100
      ```
      Assign it (step 2) and work it.
+- **Ranking helper — pipe a phase's JSON through it and take the first row.** It is the ranking above, mechanised, so the order is never eyeballed:
+  ```bash
+  jq -r '
+    def names: [.labels[] | if type == "string" then . else .name end];
+    def prio: names as $l
+      | if   $l|index("priority:high")     then 0
+        elif $l|index("priority:medium")   then 1
+        elif $l|index("priority:low")      then 2
+        elif $l|index("priority:very-low") then 3
+        else 4 end;
+    def ms: if .milestone == null then 999
+            else (.milestone.title | capture("^M(?<n>[0-9]+)").n | tonumber)? // .milestone.number
+            end;
+    map({number, title, p: prio, m: ms})
+    | sort_by(if .p == 0 then [0, .m, .number] else [1, .m, .p, .number] end)
+    | .[] | "M\(.m)  p\(.p)  #\(.number)  \(.title)"'
+  ```
 - If neither phase yields an actionable issue, report that — including how many open issues are parked as `blocked` — and stop.
-- Announce which issue you chose, why (its priority), and **whether you are resuming assigned work or picking up new work**, before proceeding.
+- Announce which issue you chose, why (**its milestone and its priority**), and **whether you are resuming assigned work or picking up new work**, before proceeding.
 
 ### Parking a blocked issue
 If — while picking or while solving — you determine an issue **cannot proceed without a human decision** (a genuine product / UX / design / domain call, or missing information), do **not** guess it onto `main`. Instead park it so it isn't re-picked every run. Both actions below are writes: if you reach this conclusion **during the step-0 investigation, plan mode is still active** — put the parking in the plan and apply it only once the plan is approved.
