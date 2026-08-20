@@ -124,7 +124,7 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
     git checkout -b <type>/issue-<number>-<slug> origin/main
     ```
   - If the approval amended the branch name, or asked you to continue on the current branch instead, respect that and note it in the final report.
-- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture and the seven recorded decisions — read it; there is no `CLAUDE.md`.
+- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture and the seven recorded decisions — read it, and read `CLAUDE.md` at the repository root, which is the project-instruction file the harness loads every session and which points at the rest.
   - **npm workspaces** — use `npm`, never `pnpm` or `yarn`. `web/` imports the API client by its workspace package name, not by a relative path across workspaces.
   - **All server access goes through the generated client** in `packages/api-client/`. A hand-written `fetch('/api/v1/...')` bypasses the contract and the types. If the API needs to change, that starts in `contracts/openapi.yaml` followed by `make generate` — and then the issue is no longer frontend-only, so say so.
   - **Never hand-edit generated files** under `packages/api-client/` — `make generate` reverts them silently.

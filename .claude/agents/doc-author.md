@@ -259,7 +259,8 @@ Checklist for every doc you write:
 
 A fast path, **not** a replacement for reading the repo. `README.md` is the canonical document for
 architecture, the seven recorded decisions, the configuration model and the episode-numbering
-spec — read it when documenting anything those cover. There is currently no `CLAUDE.md`.
+spec — read it when documenting anything those cover. `CLAUDE.md` at the repository root carries
+the project instructions the harness loads each session, and points at both.
 
 - **Layout** (per README; most of it not yet created) — `contracts/openapi.yaml`; `server/` with
   `cmd/mediaserver` and `internal/{api,config,library,media,naming,scanner,storage,streaming,webui}`
