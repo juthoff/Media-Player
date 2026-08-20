@@ -230,7 +230,7 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 			"the stored stream-URL signing key could not be read; it has been left alone and this "+
 				"server is signing with a key held only in memory, so playback URLs issued now stop "+
 				"working when it restarts",
-			"path", path, "error", err)
+			"path", path, "error", withoutPath(err))
 		return generateSigningKey()
 
 	default:
@@ -315,7 +315,7 @@ func tightenSigningKey(ctx context.Context, logger *slog.Logger, file *os.File, 
 		"path", path, "mode", fmt.Sprintf("%#o", info.Mode().Perm()))
 	if err := file.Chmod(signingKeyFileMode); err != nil {
 		logger.WarnContext(ctx, "tightening the stream-URL signing key failed",
-			"path", path, "error", err)
+			"path", path, "error", withoutPath(err))
 	}
 }
 
@@ -506,7 +506,7 @@ func writeSigningKey(path string, key []byte) error {
 	// never widen anything; whatever mode an existing directory carries is
 	// internal/storage's to police, not this file's.
 	if err := os.MkdirAll(dir, dataDirMode); err != nil {
-		return fmt.Errorf("creating the data directory: %w", err)
+		return fmt.Errorf("creating the data directory: %w", withoutPath(err))
 	}
 
 	// Any stream-signing-*.key still here is the residue of a process that died
@@ -523,7 +523,7 @@ func writeSigningKey(path string, key []byte) error {
 
 	tmp, err := os.CreateTemp(dir, signingKeyTempPattern)
 	if err != nil {
-		return fmt.Errorf("creating the signing key file: %w", err)
+		return fmt.Errorf("creating the signing key file: %w", withoutPath(err))
 	}
 	// Removing the temporary path on the way out. After a successful rename it
 	// no longer exists and this is a no-op; on every error return below it is a
@@ -538,17 +538,22 @@ func writeSigningKey(path string, key []byte) error {
 	// silently leave this path writing the old mode.
 	if err := tmp.Chmod(signingKeyFileMode); err != nil {
 		tmp.Close()
-		return fmt.Errorf("setting the signing key file's permissions: %w", err)
+		return fmt.Errorf("setting the signing key file's permissions: %w", withoutPath(err))
 	}
 	if _, err := tmp.Write(key); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("writing the signing key: %w", err)
+		return fmt.Errorf("writing the signing key: %w", withoutPath(err))
 	}
 	// Before the rename, not after: a rename that reaches disk ahead of the
 	// contents is exactly the zero-length file this whole approach exists to
 	// rule out.
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
+		// This one and the Close below keep their path, unlike the wraps above.
+		// Theirs is os.CreateTemp's name, which is a different file from the one
+		// the caller logs in its "path" attribute — so it is the one thing in the
+		// line that says which temporary file was left behind, rather than a
+		// second copy of something already there.
 		return fmt.Errorf("flushing the signing key: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
@@ -560,7 +565,41 @@ func writeSigningKey(path string, key []byte) error {
 	// regenerates from. Paying for a directory sync would buy a different
 	// spelling of the same outcome.
 	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("moving the signing key into place: %w", err)
+		return fmt.Errorf("moving the signing key into place: %w", withoutPath(err))
 	}
 	return nil
+}
+
+// withoutPath returns a filesystem error without the path it carries, so that a
+// log line naming the path in its own attribute does not render it twice.
+//
+// Duplicated from internal/storage rather than shared, the way dataDirMode
+// already is: a command and a library have no common home short of a package
+// invented to hold three lines. The copies are not identical, and the difference
+// is deliberate: this one also unwraps an *os.LinkError, because writeSigningKey
+// finishes with an os.Rename whose error names the destination — the same path
+// the warning already carries in its own attribute. internal/storage renames
+// nothing, so a branch for it there would be dead code. internal/media's pathFree is a third copy of the
+// idea and deliberately a different one — it also prepends an operation, and it
+// exists to keep filesystem paths out of errors that reach a client through an
+// unmatched_file row, which is a contract obligation rather than log tidiness.
+//
+// A type assertion and deliberately not errors.As. errors.As finds an
+// *fs.PathError at any depth and would return its Err, discarding the wrapping
+// in between — which for writeSigningKey below is "creating the signing key
+// file" and its siblings, the most useful half of the sentence. So a wrapped
+// error is left alone here and stripped at the wrap instead.
+//
+// errors.Is against fs.ErrNotExist and fs.ErrPermission still holds afterwards,
+// because Err is the bare syscall.Errno. resolveSigningKey's switch reads the
+// original error before either of the log sites is reached, so nothing it
+// matches on is affected.
+func withoutPath(err error) error {
+	if pathErr, ok := err.(*fs.PathError); ok {
+		return pathErr.Err
+	}
+	if linkErr, ok := err.(*os.LinkError); ok {
+		return linkErr.Err
+	}
+	return err
 }
