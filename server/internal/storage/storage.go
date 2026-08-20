@@ -112,9 +112,11 @@ type DB struct {
 //
 // What those same paths can fail the open for, before the index is created, is
 // what is at them: a symbolic link at the index or at either of its two
-// companions returns ErrIndexSymlink rather than a handle, and a path that
-// cannot be examined at all returns the reason it could not. See
-// refuseLinkedIndex for why a link is worth a boot where a mode is not.
+// companions returns ErrIndexSymlink rather than a handle, anything at those
+// names that is not an ordinary file at all — a named pipe, a directory, a
+// device node — returns ErrIndexNotRegular, and a path that cannot be examined
+// at all returns the reason it could not. See refusePlantedIndex for why what
+// stands at these paths is worth a boot where a mode is not.
 func Open(ctx context.Context, opts Options) (*DB, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("storage: a logger is required")
@@ -141,7 +143,13 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// names, and before the first open(2) — which sql.Open defers to the
 	// PingContext below, so it is the ping this has to precede rather than the
 	// sql.Open it sits above.
-	if err := refuseLinkedIndex(path); err != nil {
+	//
+	// "Before" is load-bearing for one of the two refusals rather than merely
+	// tidy. A link the ping reaches has already been followed and there is
+	// nothing left to refuse; a pipe the ping reaches is a call that may never
+	// return at all, and there is nothing left to refuse it from. Running after
+	// would not weaken this check, it would delete it.
+	if err := refusePlantedIndex(path); err != nil {
 		return nil, err
 	}
 
@@ -189,13 +197,13 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// have query_only connections observing a schema mid-change, and would make
 	// the failure path above have two handles to close instead of one.
 	//
-	// refuseLinkedIndex is deliberately not repeated here, and repeating it would
+	// refusePlantedIndex is deliberately not repeated here, and repeating it would
 	// not buy what it looks like it buys. Every connection this pool opens later
 	// resolves the same name again — SetMaxOpenConns is four and the ping below
 	// materialises one — so the guarantee this package can make is about the name
 	// as it stood at startup, not about every open for the life of the process.
 	// A second call here would narrow one window of several while implying an
-	// atomicity a path-taking driver cannot have. See refuseLinkedIndex, "What
+	// atomicity a path-taking driver cannot have. See refusePlantedIndex, "What
 	// this does not close".
 	reader, err := sql.Open(driverName, dsn(path, true))
 	if err != nil {
@@ -240,10 +248,11 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 // Which bits is dataDirMode's answer read backwards: it is 0750, so the group
 // may look in and may not write, and everyone else is out. Group *write* is in
 // scope even though group read is not, and that is the load-bearing half —
-// somebody who can write into this directory can plant a symbolic link where
-// the write-ahead log or the signing key goes, which is the attack every
-// O_NOFOLLOW in this package and in cmd/mediaserver is there to survive.
-// Narrowing the directory is what stops that attack being available at all.
+// somebody who can write into this directory can plant a symbolic link, or a
+// named pipe, where the write-ahead log or the signing key goes — which is the
+// attack every O_NOFOLLOW and every O_NONBLOCK in this package and in
+// cmd/mediaserver is there to survive. Narrowing the directory is what stops
+// that attack being available at all.
 //
 // Nothing here fails the boot. A directory this process cannot open or chmod is
 // almost always one owned by somebody else, which is a fault for a person to fix
@@ -335,20 +344,31 @@ func indexPaths(path string) []string {
 	return []string{path, path + "-wal", path + "-shm"}
 }
 
-// refuseLinkedIndex fails the open if the index, or either of the files SQLite
-// keeps beside it, is a symbolic link.
+// refusePlantedIndex fails the open if the index, or either of the files SQLite
+// keeps beside it, is anything but an ordinary file: a symbolic link, or a
+// named pipe, a directory, a socket, a device node.
 //
-// This is the one state in this package deliberately worth stopping a boot for,
-// and the asymmetry with the tightening below is the point. A mode this process
-// cannot change is somebody else's to fix and no reason to leave a household
-// without a media server. A link at one of these paths is nobody's accident —
-// nothing in this tree ever creates one — and following it means writing the
-// household's index into a file somebody else chose, as this server's uid, on
-// every boot from now on. There is no degraded mode worth having there.
+// These are the two states in this package deliberately worth stopping a boot
+// for, and the asymmetry with the tightening below is the point. A mode this
+// process cannot change is somebody else's to fix and no reason to leave a
+// household without a media server. Neither of these is anybody's accident —
+// nothing in this tree ever creates one at these names — and there is no
+// degraded mode worth having for either.
+//
+// They are worth stopping for differently, which is why they answer with
+// different sentinels. A link is followed, and the boot then goes on writing
+// the household's index into a file somebody else chose, as this server's uid,
+// every time from now on. A pipe is followed nowhere: the boot stops inside
+// open(2) waiting for a writer that never comes — the driver's read-only retry,
+// reached when the pipe denies this uid a writer of its own — and no context
+// cancels a syscall parked in the kernel.
+// The second is the harder of the two to be on the receiving end of, because it
+// produces no evidence at all — behind the add-on supervisor it is a container
+// that hangs with an empty log, where the link at least leaves a file to find.
 //
 // A path that cannot be checked at all fails the open as well, but as an
-// ordinary fault: the error is wrapped rather than ErrIndexSymlink, so a caller
-// can tell a planted link from a directory this process cannot search.
+// ordinary fault: the error is wrapped rather than carrying either sentinel, so
+// a caller can tell a planted path from a directory this process cannot search.
 //
 // It has to happen here rather than being left to the driver, which looks like
 // it already does the job and does not. modernc.org/sqlite passes O_NOFOLLOW
@@ -360,7 +380,9 @@ func indexPaths(path string) []string {
 // database file" once index.db has been created. So the database is followed,
 // the companions are refused opaquely, and both facts belong to the driver
 // version go.mod pins rather than to this package. Taking the check here makes
-// the guarantee this package's own and the message an operator's.
+// the guarantee this package's own and the message an operator's. The driver
+// has no regular-file gate either, and what it does with a pipe is worse than
+// what it does with a link: it does not refuse it, it waits on it.
 //
 // os.Lstat rather than the O_NOFOLLOW open tightenIndexFile uses, which is not
 // the inconsistency it looks like. That function opens because it fchmods what
@@ -369,8 +391,23 @@ func indexPaths(path string) []string {
 // because database/sql and this driver accept a DSN and never a descriptor — so
 // an open would buy nothing, while costing an errno table to read the answer
 // out of (ELOOP on Linux and Darwin, EMLINK on the BSDs, and an unrecognised
-// errno falling into whichever branch is the default) and an O_NONBLOCK against
-// the FIFO that open(2) can park in and lstat(2) cannot.
+// errno falling into whichever branch is the default).
+//
+// It is also the cheapest way to reach the second refusal, though not the only
+// one — tightenIndexFile meets a FIFO without waiting on it, so the claim to
+// avoid is that lstat is the only thing that can. lstat(2) resolves every
+// component but the last and reads that last one's own inode; it never opens
+// the file, so a FIFO with no writer answers as quickly as a regular file does.
+// An open would have to pass O_NONBLOCK and then fstat what it got, because a
+// non-blocking open of a FIFO succeeds rather than refusing and the descriptor
+// is the only thing left to ask about the file type — strictly more machinery
+// for the same answer. It would also open a device node this function only
+// wants to identify, and opening one is not free of consequence.
+//
+// What this package genuinely cannot do is ask for O_NONBLOCK on the open that
+// matters. The driver takes a DSN and opens the path whenever it likes, with
+// flags belonging to the version go.mod pins, so a check that runs before it is
+// the only place the file type can be read at all.
 //
 // Not filepath.EvalSymlinks either. It resolves every component, and only the
 // last one is in question here: a /data that is itself a link to whichever
@@ -409,7 +446,7 @@ func indexPaths(path string) []string {
 // than leaving a reader to assume the gap was measured: everything above this
 // package trusts what the index says, including which filesystem root a library
 // lives at, so a planted index is not merely a stale one.
-func refuseLinkedIndex(path string) error {
+func refusePlantedIndex(path string) error {
 	for _, p := range indexPaths(path) {
 		info, err := os.Lstat(p)
 		if err != nil {
@@ -422,6 +459,10 @@ func refuseLinkedIndex(path string) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
+			// No sentinel on this branch, so scenario 19 in linked_unix_test.go pins
+			// it by matching "checking the index path": the step name is text a test
+			// depends on, which the two branches below are spared by having one.
+			//
 			// Everything else fails the open. MkdirAll has just succeeded on the
 			// parent, so what is left is a directory this process cannot search or a
 			// path that stopped being one — states SQLite's own open does not survive
@@ -437,6 +478,29 @@ func refuseLinkedIndex(path string) error {
 			return fmt.Errorf("%w: %s — nothing here creates a link at that path, and following it "+
 				"would put the index somewhere this server was not asked to write; replace it with "+
 				"the index itself, or delete it and one will be created", ErrIndexSymlink, p)
+		}
+		if !info.Mode().IsRegular() {
+			// INVARIANT: after the symlink branch rather than before it, and that
+			// order is the whole of it: a link is not a regular file either, so this
+			// test placed first would answer every planted link with this sentinel
+			// and quietly retire ErrIndexSymlink. What an operator does about a link
+			// is not what they do about a pipe, so the specific answer is the one
+			// checked first. Reversing the two takes scenario 16 in
+			// linked_unix_test.go red, and scenarios 21 and 23 in
+			// nonregular_unix_test.go pin the same order from the other side.
+			//
+			// The mode goes in the message because the file type is the whole
+			// diagnosis and nothing else reports it: drwxr-xr-x says a directory
+			// stands where the index goes, prw-rw-rw- says somebody left a pipe
+			// there, and the two have different fixes. p and not path, for the
+			// reason the branch above gives.
+			return fmt.Errorf("%w: %s is %s — nothing here creates anything but an ordinary file "+
+				"at that path, and SQLite opens whatever the name resolves to: a directory "+
+				"answers opaquely once the start is already under way, and a named pipe may not "+
+				"answer at all, suspending the boot in the kernel where the supervisor sees only "+
+				"a container that never comes up. The mode above says which of them this is; move "+
+				"it aside and one will be created, or point the index at a path that is free",
+				ErrIndexNotRegular, p, info.Mode())
 		}
 	}
 	return nil
@@ -478,11 +542,13 @@ func tightenIndex(logger *slog.Logger, path string) {
 // a forged signature and needs the operator to act, while a planted index costs
 // this function nothing but the tightening it was going to do.
 //
-// That refusal stays even though refuseLinkedIndex has already turned a link at
-// any of these three paths into a failed Open. It is not redundant: the earlier
-// check and the opens between it and here are separate resolutions of the same
-// names, so a link that arrives in between reaches this function, and O_NOFOLLOW
-// is what keeps an fchmod off a file this server never read.
+// Both guards stay even though refusePlantedIndex has already turned anything
+// at these three paths that is not a regular file into a failed Open. They are not
+// redundant: the earlier check and the opens between it and here are separate
+// resolutions of the same names, so anything that arrives in between reaches
+// this function — O_NOFOLLOW is what keeps an fchmod off a file this server
+// never read, and O_NONBLOCK is what keeps this function from becoming the
+// place the boot parks instead.
 //
 // Nothing here fails the boot, for the reason tightenDataDir gives.
 func tightenIndexFile(logger *slog.Logger, path string) {

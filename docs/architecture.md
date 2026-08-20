@@ -206,6 +206,9 @@ directory that has been standing open may have been read already, and only the
 person reading the log can decide whether the key needs replacing. A key file
 that has become a symbolic link is refused outright rather than followed, and an
 index that has become one stops the server: following it would write the
-household's library into a file somebody else chose. Narrowing the directory is
-what stops either from being plantable in the first place, which is why that
-warning is the one worth reading.
+household's library into a file somebody else chose. So does anything at that
+name that is not an ordinary file at all — a named pipe there would not fail the
+start but suspend it, inside a syscall nothing cancels, leaving a container that
+hangs with an empty log to explain it. Narrowing the directory is what stops any
+of them from being plantable in the first place, which is why that warning is
+the one worth reading.
