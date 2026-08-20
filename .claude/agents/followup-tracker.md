@@ -81,16 +81,18 @@ near-duplicates.
 
 ### Milestones
 
-**Every issue you create gets a milestone.** Not because the picking commands read one — they do
-not. `/next-issue` and its siblings select on `priority:*` labels, assignee and `sort:created-asc`,
-and their `--json number,title,labels` does not even fetch the field, so an unmilestoned issue is
-picked up exactly like any other. The reason is the roadmap: the milestone is the only place
-`README.md`'s table meets the issue list, so an issue without one is absent from its milestone's
-remaining work and therefore from the only question that plans a release — *what is left before M3
-closes?* It is the one issue nobody counts. Every open issue in this repo currently carries a
-milestone; do not be the exception. "It spans several milestones" is not a reason to skip it. The
-only acceptable unset milestone is one you are actively asking about, per **When you are not sure**
-below.
+**Every issue you create gets a milestone.** It is load-bearing twice over. First, the picking
+commands rank on it: `/next-issue` and its siblings fetch `--json number,title,labels,milestone`
+and order candidates by `priority:high` first from any milestone, then by lowest milestone number,
+then by priority, then by age. **An unmilestoned issue sorts last**, behind every milestoned issue
+in the tracker — filing one without a milestone is close to filing it and never picking it up.
+Second, and the reason that ranking is defensible at all, is the roadmap: the milestone is the
+only place `README.md`'s table meets the issue list, so an issue without one is absent from its
+milestone's remaining work and therefore from the only question that plans a release — *what is
+left before M3 closes?* It is the one issue nobody counts. Every open issue in this repo
+currently carries a milestone; do not be the exception. "It spans several milestones" is not a
+reason to skip it. The only acceptable unset milestone is one you are actively asking about, per
+**When you are not sure** below.
 
 **Fetch the milestone set at run time. Never work from a list written down here or remembered from
 a previous run** — milestones get added, renamed, retitled and closed, and a stale title is both
@@ -122,7 +124,11 @@ almost never the right home for new work.
 2. **The milestone of the earliest issue it blocks.** If the follow-up must land *before* an
    existing issue can be done properly, it belongs in that issue's milestone, not in a later one —
    putting a prerequisite downstream of the thing it unblocks defeats the point of filing it.
-   Check with `.claude/bin/gh issue view <number> --json milestone`.
+   Check with `.claude/bin/gh issue view <number> --json milestone`. This rule decides real
+   ordering rather than bookkeeping: the picking commands walk milestones in order, so a
+   prerequisite filed one milestone too late is one they will genuinely reach *after* the work
+   that needed it. If it blocks the *current* milestone outright, `priority:high` is what
+   lifts it above the roadmap order — that is exactly what the label is for.
 3. **The milestone that owns the concern.** Cross-cutting build, test and release tooling goes
    wherever the fetched descriptions put testing and packaging. Documentation follows whatever it
    documents.

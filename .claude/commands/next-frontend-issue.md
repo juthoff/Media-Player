@@ -1,5 +1,5 @@
 ---
-description: Resume my assigned `area:frontend` issue, else pick the highest-priority unassigned frontend-only issue, solve + test + document it, prepare a commit, and close it
+description: Resume my assigned `area:frontend` issue, else pick the highest-ranked unassigned frontend-only issue (earliest milestone first), solve + test + document it, prepare a commit, and close it
 ---
 
 Work a single **open, actionable** GitHub issue **scoped to the web client** end to end — **resuming your own already-assigned `area:frontend` work first, then picking up unassigned work**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
@@ -39,7 +39,7 @@ Use these sections, in this order:
 Why this issue is being worked — the problem it solves and the intended outcome.
 
 ## Chosen issue
-#<n> <title> — its priority label, why it won the selection, whether this is resuming already-assigned work or picking up new work, and the `area:*` check that qualified it as frontend-only.
+#<n> <title> — its milestone and priority label, why it won the selection, whether this is resuming already-assigned work or picking up new work, and the `area:*` check that qualified it as frontend-only.
 
 ## Branch
 `<type>/issue-<n>-<short-slug>`, and why that type.
@@ -60,31 +60,53 @@ The exact commands that prove the change works end to end — `npm -w web run te
 ## 1. Pick the issue
 - **Scope: frontend-only issues.** An issue is a candidate only if it carries the `area:frontend` label **and carries neither `area:server` nor `area:contract`** — cross-cutting issues belong to a full `/next-issue` run, not this one. Other labels (`area:infra`, `documentation`, `priority:*`) do **not** disqualify it.
 - **A `blocked` label means the issue is parked pending a human decision — skip it in both phases below.**
-- The repo encodes priority via labels: `priority:high` > `priority:medium` > `priority:low` > `priority:very-low`. Treat unlabeled-priority issues as lowest — prefer labeled ones. Within the same priority pick the **oldest** (lowest issue number).
-- Count the candidates in each priority tier explicitly before choosing — `.claude/bin/gh issue list` sorts by date, not priority, so the first row is not the highest-priority issue.
+- **Rank on milestone, not on priority alone.** The `priority:*` labels are defined relative to their own milestone — `priority:medium` reads "Needed for **its** milestone", `priority:low` reads "can wait for **its milestone** to come round" — so a label from a milestone that has not come round is not comparable to the same label from the milestone in flight. Milestone order is the roadmap order in [`README.md`](../../README.md#roadmap), read off the `M<n>` prefix of the milestone title (`M1 - Foundation` → 1). It is a build-up chain, **not a gate**: open issues in a lower milestone do not block a higher one, and a lower milestone routinely keeps follow-up polish long after its backbone has shipped.
+- **The ranking — take the first key that discriminates:**
+  1. **`priority:high` first, from any milestone.** The label means "Blocks the current milestone or other issues; do this next", so it outranks the roadmap order by its own definition.
+  2. **Lower milestone number first** (`M1` before `M2`). An issue with **no** milestone sorts **last**, behind every milestoned issue.
+  3. **Higher priority within a milestone**: `priority:medium` > `priority:low` > `priority:very-low` > no priority label.
+  4. **Oldest first** (lowest issue number) within a milestone and priority tier.
+- Every candidate query must fetch the field — `--json number,title,labels,milestone`. Rank **client-side**: `.claude/bin/gh issue list` sorts by date and can express neither key, so the first row it returns is never the answer. Apply the scope filter below first, then rank what survives with the helper — mechanically, not by eye.
 - **Selection order — resume your own work before taking new work:**
   1. **Assigned to you, actionable — resume in-progress work first:**
      ```bash
      .claude/bin/gh issue list --state open --label "area:frontend" --assignee @me \
-       --search "-label:blocked sort:created-asc" --json number,title,labels --limit 100
+       --search "-label:blocked sort:created-asc" --json number,title,labels,milestone --limit 100
      ```
      If one exists (after the non-overlap filter below), work it — it is **already assigned to you, so skip step 2**.
   2. **Otherwise, unassigned, actionable — pick up new work:**
      ```bash
      .claude/bin/gh issue list --state open --label "area:frontend" \
-       --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels --limit 100
+       --search "no:assignee -label:blocked sort:created-asc" --json number,title,labels,milestone --limit 100
      ```
      Assign it (step 2) and work it.
 - **Enforce the non-overlap rule on the returned JSON**, not via the search string:
   ```bash
-  ... --json number,title,labels | jq '[.[] | select(
+  ... --json number,title,labels,milestone | jq '[.[] | select(
       ([.labels[].name] | index("area:server")   | not) and
       ([.labels[].name] | index("area:contract") | not))
-    | {number, title, labels: [.labels[].name]}]'
+    | {number, title, milestone, labels: [.labels[].name]}]'
+  ```
+- **Ranking helper — pipe the filtered JSON through it and take the first row.** It is the ranking above, mechanised:
+  ```bash
+  ... | jq -r '
+    def names: [.labels[] | if type == "string" then . else .name end];
+    def prio: names as $l
+      | if   $l|index("priority:high")     then 0
+        elif $l|index("priority:medium")   then 1
+        elif $l|index("priority:low")      then 2
+        elif $l|index("priority:very-low") then 3
+        else 4 end;
+    def ms: if .milestone == null then 999
+            else (.milestone.title | capture("^M(?<n>[0-9]+)").n | tonumber)? // .milestone.number
+            end;
+    map({number, title, p: prio, m: ms})
+    | sort_by(if .p == 0 then [0, .m, .number] else [1, .m, .p, .number] end)
+    | .[] | "M\(.m)  p\(.p)  #\(.number)  \(.title)"'
   ```
 - If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking. If it is **not** labelled `area:frontend`, or **also** carries `area:server` / `area:contract`, say so and confirm with the user before proceeding.
 - If neither phase yields a candidate, report that — including how many `area:frontend` issues you excluded as overlapping or `blocked` — and stop.
-- Announce which issue you chose, why (its priority), and **whether you are resuming assigned work or picking up new work**, before proceeding.
+- Announce which issue you chose, why (**its milestone and its priority**), and **whether you are resuming assigned work or picking up new work**, before proceeding.
 
 ## 2. Assign it to me (only when picking up new, unassigned work)
 Skip this step if you selected an issue in phase 1 that is already assigned to you. Assigning is a **write**, so it cannot run while plan mode is active — do it only after the plan is approved, as the first step of the implementation.

@@ -1,8 +1,8 @@
 ---
-description: Pick the highest-priority unassigned issue, assign it to me, solve + test + document it, prepare a commit, and close it
+description: Pick the next unassigned issue the roadmap calls for — blocking work first, else the earliest milestone — assign it to me, solve + test + document it, prepare a commit, and close it
 ---
 
-Work the single highest-priority **unassigned, open** GitHub issue end to end. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
+Work the single highest-ranked **unassigned, open** GitHub issue end to end — blocking work first, otherwise the earliest milestone's highest priority. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
 
 > **GitHub CLI:** invoke it as `.claude/bin/gh`, never bare `gh`. The shim pins the account to the
 > one that owns `origin`; on a single-account machine it behaves identically. Bare `gh` uses the
@@ -37,7 +37,7 @@ Use these sections, in this order:
 Why this issue is being worked — the problem it solves and the intended outcome.
 
 ## Chosen issue
-#<n> <title> — its priority label and why it won the selection (highest priority first, oldest within a tier).
+#<n> <title> — its milestone and priority label, and why it won the selection (`priority:high` first from any milestone, otherwise lowest milestone, then priority, then oldest).
 
 ## Branch
 `<type>/issue-<n>-<short-slug>`, and why that type.
@@ -56,15 +56,35 @@ The exact commands that prove the change works end to end — `go test ./server/
 ```
 
 ## 1. Pick the issue
-- The repo encodes priority via labels: `priority:high` > `priority:medium` > `priority:low` > `priority:very-low`.
-- Find open issues with no assignee, highest priority first; within the same priority pick the **oldest** (lowest issue number). Issues with no priority label rank **below** `priority:high` but **above** `priority:medium` only if explicitly requested — otherwise treat unlabeled as lowest. Prefer labeled issues.
-- Command to list candidates:
+- **Rank on milestone, not on priority alone.** The `priority:*` labels are defined relative to their own milestone — `priority:medium` reads "Needed for **its** milestone", `priority:low` reads "can wait for **its milestone** to come round" — so a label from a milestone that has not come round is not comparable to the same label from the milestone in flight. Milestone order is the roadmap order in [`README.md`](../../README.md#roadmap), read off the `M<n>` prefix of the milestone title (`M1 - Foundation` → 1). It is a build-up chain, **not a gate**: open issues in a lower milestone do not block a higher one, and a lower milestone routinely keeps follow-up polish long after its backbone has shipped.
+- **The ranking — take the first key that discriminates:**
+  1. **`priority:high` first, from any milestone.** The label means "Blocks the current milestone or other issues; do this next", so it outranks the roadmap order by its own definition.
+  2. **Lower milestone number first** (`M1` before `M2`). An issue with **no** milestone sorts **last**, behind every milestoned issue.
+  3. **Higher priority within a milestone**: `priority:medium` > `priority:low` > `priority:very-low` > no priority label.
+  4. **Oldest first** (lowest issue number) within a milestone and priority tier.
+- Every candidate query must fetch the field — `--json number,title,labels,milestone`. Rank **client-side**: `.claude/bin/gh issue list` sorts by date and can express neither key, so the first row it returns is never the answer. Rank mechanically with the helper below rather than by eye.
+- **Command to list and rank the candidates.** The `jq` program is the ranking above, mechanised; the first row it prints is the issue to work.
   ```bash
-  .claude/bin/gh issue list --state open --search "no:assignee sort:created-asc" --json number,title,labels --limit 100
+  .claude/bin/gh issue list --state open --search "no:assignee sort:created-asc" \
+    --json number,title,labels,milestone --limit 100 \
+  | jq -r '
+      def names: [.labels[] | if type == "string" then . else .name end];
+      def prio: names as $l
+        | if   $l|index("priority:high")     then 0
+          elif $l|index("priority:medium")   then 1
+          elif $l|index("priority:low")      then 2
+          elif $l|index("priority:very-low") then 3
+          else 4 end;
+      def ms: if .milestone == null then 999
+              else (.milestone.title | capture("^M(?<n>[0-9]+)").n | tonumber)? // .milestone.number
+              end;
+      map({number, title, p: prio, m: ms})
+      | sort_by(if .p == 0 then [0, .m, .number] else [1, .m, .p, .number] end)
+      | .[] | "M\(.m)  p\(.p)  #\(.number)  \(.title)"'
   ```
 - If `$ARGUMENTS` contains an issue number, work that issue instead of auto-picking.
 - If there are no unassigned open issues, report that and stop.
-- Announce which issue you chose and why (its priority) before proceeding.
+- Announce which issue you chose and why — **its milestone and its priority** — before proceeding.
 
 ## 2. Assign it to me
 - Assigning is a **write**, so it cannot run while plan mode is active — do it only after the plan is approved, as the first step of the implementation.
