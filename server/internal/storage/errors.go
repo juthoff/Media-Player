@@ -70,6 +70,56 @@ var (
 	// opaque "unable to open database file", and for a named pipe it would not
 	// fail at all — it would hang.
 	ErrIndexNotRegular = errors.New("storage: the index path is not a regular file")
+
+	// ErrDataDirWritable reports that the directory the index lives in is one
+	// somebody other than its owner can create a name in, and that Open could
+	// not narrow it. Open returns this rather than a handle; see tightenDataDir.
+	//
+	// Worth a boot where a mode on the index itself is not, and the asymmetry is
+	// integrity against confidentiality. An index readable beyond its owner is a
+	// leak that has already happened: refusing to start does not un-read it, and
+	// narrowing the file is the whole of the repair, which is why tightenIndexFile
+	// spends a warning on it and carries on. A directory writable beyond its owner
+	// is not a past event but a standing capability over everything under it — the
+	// index, the write-ahead log, the rollback journal, and the stream-URL signing
+	// key cmd/mediaserver keeps in the same directory. Nothing this process does
+	// afterwards makes what it then reads its own to vouch for.
+	//
+	// The rollback journal is what makes that concrete rather than theoretical,
+	// and it is why this refusal exists at all. SQLite probes for a hot journal at
+	// the top of every connection's first read transaction — before the
+	// write-ahead log is opened, so before the journal mode is even known. A
+	// regular file at index.db-journal shaped like a hot journal is played back
+	// into index.db and then unlinked: attacker-chosen pages, written by this
+	// server's own uid, with the evidence deleting itself. refusePlantedIndex
+	// cannot tell that file from the empty one an unclean shutdown leaves behind,
+	// because they differ in content and not in type, and refusing the name
+	// outright would turn one power cut on a mount without shared memory into a
+	// server that never starts again. Removing the ability to put the file there
+	// is the control that works.
+	//
+	// What decides it is a mode read back, never a chmod's own error. Ordinarily
+	// that is the mode which survived the repair: a filesystem that cannot carry a
+	// Unix mode — exFAT, a CIFS mount with a forced dmask — accepts the call and
+	// changes nothing, and that is precisely the host most likely to be wide open
+	// in the first place. Where the directory could not be opened to read a mode
+	// through at all, it is the mode found over the path, with no repair attempted
+	// — because "this process cannot read the directory" is itself a mode somebody
+	// can choose, and 0333 leaves every one of these names plantable.
+	//
+	// Like the two above it belongs to startup and never to a request, so it never
+	// reaches a client — more emphatically than they do, because its message names
+	// a filesystem path, a file mode and a shell command, none of which the
+	// contract permits in a response body.
+	//
+	// Exported for their reason. The tests that stage this live outside the
+	// package and match on this sentinel; without it, a test asserting only that
+	// Open failed would be satisfied by half a dozen unrelated startup faults.
+	// The two routes cost very different things to stage, which is why there are
+	// two tests: a directory this process cannot read is one chmod away on any
+	// host, while one it may open and may not chmod needs a second uid or an
+	// owner-settable immutable flag. The test files record which is which.
+	ErrDataDirWritable = errors.New("storage: the data directory is writable by others")
 )
 
 // translate converts a driver error into one of this package's sentinels,

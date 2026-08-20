@@ -135,8 +135,10 @@ func TestOpenRefusesLinkedIndex(t *testing.T) {
 		t.Parallel()
 
 		// The precondition is a data directory somebody else can write into, which
-		// is what tightenDataDir exists to remove — but that call warns and carries
-		// on where it cannot chmod, so the link may already be there on a boot that
+		// is what tightenDataDir exists to remove — and now refuses the start over
+		// where it cannot. What is left for this scenario is the narrower case: a
+		// link planted while the directory was still open, or one planted by this
+		// server's own uid, either of which is already there on a boot that
 		// otherwise looks correct. Followed, it is an arbitrary file create-and-write
 		// as this server's uid: SQLite resolves the name before it opens it, so the
 		// O_NOFOLLOW the driver passes lands on the target and does nothing.

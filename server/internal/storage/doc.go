@@ -42,8 +42,9 @@
 // somebody deliberately left at 0700 would widen it. What the directory loses is
 // everything belonging to anyone else, plus group-write — dataDirMode grants the
 // group read and traverse and no more, and group-write is the precondition for
-// everything the rest of this package refuses to open — a link to follow, and a
-// pipe to wait on. The files are
+// everything the rest of this package refuses to open — a link to follow, a pipe
+// to wait on, and a rollback journal to be played back. If either write bit is
+// still standing once that pass has run, the start stops. The files are
 // narrowed to indexFileMode, stricter than the directory on purpose: walking
 // the directory is not reading the history. The WAL companions exist only while
 // a connection is open, and the rollback journal only while a write transaction
@@ -60,11 +61,19 @@
 // deployment, and SQLite has followed it already. cmd/mediaserver holds the
 // stream-URL signing key in the same directory to the same rules.
 //
-// None of the tightening can fail the boot. A directory or an index this
-// process cannot chmod is almost always one owned by somebody else — a fault
-// for a person to fix, and not a reason to leave a household without a media
-// server — so a failure that says something actionable is a warning naming the
-// mode it found, and startup carries on.
+// One of the two can fail the boot, and which one is the whole of the rule. An
+// index this process cannot chmod costs a warning naming the mode it found, and
+// startup carries on: a file readable beyond its owner is a leak that has
+// already happened, and refusing to start does not un-read it. A directory that
+// is still writable by somebody else once the chmod has been tried returns
+// ErrDataDirWritable instead of a handle: that is not a past event but a
+// standing ability to replace the index, its journal and the signing key under
+// this server between one syscall and the next. What decides is the mode that
+// survived, never the chmod's own error — a filesystem with no modes to set
+// accepts the call and changes nothing. A directory this process cannot open to
+// read the mode through is judged over its path instead, because unreadable is a
+// mode an attacker can pick: 0333 blocks the read and leaves every one of these
+// names plantable.
 //
 // # A planted index
 //
@@ -75,9 +84,11 @@
 // device node — returns ErrIndexNotRegular. The rollback journal is on that list
 // although every connection asks for WAL, because the probe that looks for a
 // hot journal runs before WAL is opened and so cannot be called off by it. The
-// asymmetry with the paragraph above is deliberate: a mode this process cannot
-// change costs a warning, while what is planted at one of these names costs the
-// whole of the start.
+// asymmetry with the paragraph above is deliberate, and it runs between the
+// files and the directory rather than between modes and paths: a mode on the
+// index that this process cannot change costs a warning, while what is planted
+// at one of these names — and a directory left open for anyone to plant in —
+// costs the whole of the start.
 //
 // The two refusals are one lstat and two sentinels, because they cost different
 // things. Following a link means writing the household's index into a file
@@ -108,11 +119,19 @@
 // knowing. The driver takes a path and never a descriptor, so the check and the
 // open are two resolutions of one name — something planted once and met by
 // every boot becomes a window an attacker has to hit. What removes the attack
-// instead of narrowing it is the group-write the directory loses above, and
-// that is the control allowed to fail quietly: on a /data owned by somebody
-// else the chmod answers EPERM, Open warns and carries on, and the directory
-// stays plantable for the life of the install. The warning is the line that
-// says this defence is all that is left.
+// instead of narrowing it is the group-write the directory loses above, and that
+// control does not fail quietly: a /data still writable by somebody else after
+// the chmod refuses the start.
+//
+// It has to, because the gate above reads the file type and nothing else, and
+// one of these four names can be planted with an ordinary file. A rollback
+// journal that looks hot — the right magic, a chosen checksum seed, a non-zero
+// first byte — is played back into index.db by the probe named above and then
+// unlinks itself, leaving pages somebody else chose, written by this server's own
+// uid, and no evidence. The gate cannot tell that file from the empty one an
+// unclean shutdown leaves behind, and refusing the name outright would turn one
+// power cut on a mount without shared memory into a server that never starts
+// again. Taking away the ability to put it there is the control that works.
 //
 // # Errors
 //
@@ -127,14 +146,24 @@
 // be assertable as such from outside. Two rather than one because a link and a
 // pipe are not the same thing to be told about — see the paragraph above.
 //
+// ErrDataDirWritable is the fifth, and belongs to startup for the same reason.
+// It reports the directory rather than anything at these four names: the mode
+// that lets somebody plant one of them, still standing after Open tried to clear
+// it. It is the earliest of the three refusals, so a host where that mode could
+// not be cleared is told about the directory — the cause rather than the
+// symptom. Where it is cleared, which is the ordinary case even for a directory
+// that arrived wide open, there is nothing to refuse and a plant is reported as
+// itself.
+//
 // ErrNotFound and ErrConflict are the only errors safe to render to a client.
 // Anything else that leaves this package may carry driver text, and SQLite's
 // driver text names tables and columns ("no such column: title", "UNIQUE
-// constraint failed: media_file.library_id"); Open's errors, the two index
+// constraint failed: media_file.library_id"); Open's errors, the three refusal
 // sentinels' among them, can carry the index path and the file mode found at it
-// as well. The contract forbids an error body from disclosing a filesystem path
-// or a database identifier, so an unrecognised error belongs in a log and a
-// fixed message belongs in the response. Do not pass one through.
+// as well, and ErrDataDirWritable's carries a shell command on top. The contract
+// forbids an error body from disclosing a filesystem path or a database
+// identifier, so an unrecognised error belongs in a log and a fixed message
+// belongs in the response. Do not pass one through.
 //
 // # Time
 //

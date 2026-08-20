@@ -324,10 +324,11 @@ func TestOpenRefusesPipeAtTheIndex(t *testing.T) {
 
 	// The precondition is the same one every planted path in this package needs: a
 	// data directory somebody else can write into, which tightenDataDir exists to
-	// remove but warns about and carries on from where it cannot chmod. What
-	// changes is what the plant buys. A link costs the household's index; a pipe
-	// costs the boot, because the driver hands the name straight to open(2) and no
-	// context cancels a syscall parked in the kernel.
+	// remove and now refuses the start over where it cannot — so what reaches this
+	// gate is a plant made while that directory was still open, or one made by this
+	// server's own uid. What changes is what the plant buys. A link costs the
+	// household's index; a pipe costs the boot, because the driver hands the name
+	// straight to open(2) and no context cancels a syscall parked in the kernel.
 	//
 	// Staged writable, which is the plant an operator is likeliest to find and the
 	// one that does not hang: the driver's first open succeeds on it. Scenario 24
