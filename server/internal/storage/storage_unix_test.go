@@ -75,9 +75,10 @@
 //     that has already happened. Out of scope *here* for a staging reason rather
 //     than a design one — a chmod that fails on a directory this process can read
 //     needs an immutable flag, which scenario 29 in immutable_darwin_test.go uses
-//     and which only darwin gives a test for free. The other half of that refusal,
-//     where the mode cannot be read at all, needs nothing special and is scenario
-//     30 below.
+//     and which only darwin gives a test for free; the decision behind it is
+//     scenario 38, in tighten_unix_test.go, which stages no filesystem and runs
+//     anywhere. The other half of that refusal, where the mode cannot be read at
+//     all, needs nothing special and is scenario 30 below.
 //   - Every state one of the four index paths can be in that SQLite does not
 //     put it in — a symbolic link, a named pipe, a file already owner-only — as
 //     far as the tightening is concerned. The mode of anything Open creates is

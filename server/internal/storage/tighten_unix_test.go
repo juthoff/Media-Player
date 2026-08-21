@@ -1,9 +1,11 @@
 //go:build unix
 
-// Tests for the three functions that decide what internal/storage does with a
+// Tests for the four functions that decide what internal/storage does with a
 // mode: tightenIndexFile, for each of the four paths the index lives in,
-// tightenDataDir, for the directory holding them, and plantableDataDir, the
-// predicate the second of those refuses a boot on.
+// tightenDataDir, for the directory holding them, plantableDataDir, the
+// predicate the second of those refuses a boot on, and plantableAfterRepair,
+// which decides which mode that predicate is put to once the chmod has been
+// tried.
 //
 // Placement note: this is the second file in the package written as `package
 // storage` rather than `package storage_test`, and it is in-package for the
@@ -96,6 +98,13 @@
 //     directory could not be opened. Staged by taking the search bit off the
 //     parent, and reachable only by calling the function directly: through Open
 //     the MkdirAll above it fails first
+//  38. the decision after the chmod is taken on the mode that stands — checks:
+//     whether plantableAfterRepair refuses and, where it does, the mode it
+//     names, for a repair that worked, one that changed nothing, one that took
+//     only some of the bits, a directory another process widened afterwards,
+//     and three failed read-backs. This is the survived-chmod refusal covered
+//     on the platform the add-on ships to; scenario 29 stages the same answer
+//     through a real filesystem, and only darwin can run it
 //
 // Out of scope:
 //   - The chmod that fails after the open succeeded, for an index file. Staging
@@ -108,14 +117,16 @@
 //     platform-specific test.
 //   - The fstat that fails on a descriptor already opened, before the chmod.
 //     There is no state a test can put a live descriptor into that makes it fail,
-//     and the branch returns in silence by design.
-//   - The fstat that fails after the chmod, for the same reason. It is named
-//     separately all the same, because it is the one branch in either function
-//     where a mode that cannot be read refuses the boot rather than being let
-//     through: by then a mode has been judged wrong and a repair attempted that
-//     nobody can confirm, so the pre-chmod mode is what answers.
-//   - One half of the refusal: a data directory this process can *read* and
-//     cannot chmod, so that a mode found writable survives the repair. That is
+//     and the branch returns in silence by design. The fstat *after* the chmod
+//     stood here beside it for the same reason until scenario 38, which reaches
+//     that one as a decision over two modes rather than through a descriptor at
+//     all — which is worth having, because it is the one branch in either
+//     function where a mode that cannot be read refuses the boot rather than
+//     being let through.
+//   - One half of the refusal, staged through a real filesystem: a data directory
+//     this process can *read* and cannot chmod, so that a mode found writable
+//     survives the repair. The decision behind it is scenario 38, below; what is
+//     out of scope here is reaching it the long way. That is
 //     the half needing something a test cannot ordinarily arrange, and the three
 //     routes are worth keeping apart. A second uid is beyond a test process. A
 //     filesystem that accepts a chmod and keeps the mode it was mounted with —
@@ -128,12 +139,14 @@
 //     non-root runner can stage one with a chmod. That is scenario 30, in
 //     storage_unix_test.go, with 31 below as its false-refusal guard — so the
 //     refusal is covered portably where it is cheapest to reach, and only the
-//     survived-chmod path is left to darwin. Pointing the function at a sticky
-//     system directory such as /tmp is still declined: it would stage the state
-//     on an ordinary runner and chmod /tmp on a root one, which is the trade
-//     nonregular_unix_test.go refuses for /dev, and worse here, because
-//     t.TempDir lives under /tmp on Linux and on darwin /tmp is a symbolic link
-//     the O_DIRECTORY open follows on purpose.
+//     survived-chmod path *through a real filesystem* is left to darwin. The
+//     decision that path turns on is scenario 38, which stages no filesystem at
+//     all and so runs everywhere this package does. Pointing the function at a
+//     sticky system directory such as /tmp is still declined: it would stage
+//     the state on an ordinary runner and chmod /tmp on a root one, which is
+//     the trade nonregular_unix_test.go refuses for /dev, and worse here,
+//     because t.TempDir lives under /tmp on Linux and on darwin /tmp is a
+//     symbolic link the O_DIRECTORY open follows on purpose.
 //   - Nothing about the branch where neither the open nor the stat can answer:
 //     that is scenario 36, and the claim that used to stand here — that it needs
 //     a second uid — was simply wrong. Taking the search bit off the *parent* is
@@ -633,10 +646,155 @@ func TestPlantableDataDir(t *testing.T) {
 	}
 }
 
-// TestTightenDataDir covers the two states a data directory can be in that leave
-// the start going. See scenarios 27 and 28 in the file header, and the header's
-// out-of-scope list for the third — a directory the chmod does not fix — which
-// only immutable_darwin_test.go can stage.
+// TestPlantableAfterRepair covers the decision tightenDataDir takes once the
+// chmod has been attempted: which of the two modes it is holding answers, and
+// whether that mode stops the boot. See scenario 38 in the file header.
+//
+// A table for scenario 26's reason and for one of its own. Reaching this branch
+// through a filesystem needs a chmod that fails on a directory this process can
+// still read, which nothing but darwin's immutable flag lets a test stage — the
+// file header's out-of-scope notes record the three routes and why the other
+// two are closed. So scenario 29 covers it on a developer machine and covered
+// it nowhere else. Half the rows below are states no chmod on a runner would
+// produce, and the row a failed read-back stages is one the whole suite reached
+// on no platform at all.
+func TestPlantableAfterRepair(t *testing.T) {
+	t.Parallel()
+
+	// errRestat stands for every reason an fstat can fail on a descriptor this
+	// process already holds. plantableAfterRepair tests it against nil and reads
+	// nothing else out of it — the errno decides nothing here, exactly as the
+	// chmod's own error decides nothing above — so a sentinel of this file's own
+	// is more honest than dressing a syscall.Errno up as something the code
+	// consults.
+	errRestat := errors.New("the read-back failed")
+
+	tests := []struct {
+		name string
+		// found is the mode read before the chmod, survived the mode read after
+		// it. The caller passes a zero survived with a non-nil restatErr, having
+		// no mode to pass: os.File.Stat returns a nil FileInfo alongside its
+		// error. The rows that set both are staging an input the caller cannot
+		// produce, on purpose.
+		found, survived fs.FileMode
+		restatErr       error
+		wantMode        fs.FileMode
+		wantPlantable   bool
+		// why says what the row buys, for the reason scenario 26's does: each of
+		// these is a different argument rather than a different number.
+		why string
+	}{
+		{
+			name:  "a repair that worked is not refused",
+			found: 0o777, survived: 0o750,
+			wantPlantable: false,
+			why: "the ordinary case, and the one a mistake here turns into a restart loop: judging " +
+				"the mode as found would refuse every boot after a repair this server had just " +
+				"made succeed",
+		},
+		{
+			name:  "a repair that changed nothing is refused at the mode that stands",
+			found: 0o777, survived: 0o777,
+			wantMode: 0o777, wantPlantable: true,
+			why: "the exFAT and CIFS case ErrDataDirWritable names, and the one scenario 29 needs " +
+				"an immutable flag to stage: the chmod is accepted, the mode is unchanged, and " +
+				"index.db-journal is still a name anyone on the machine can create",
+		},
+		{
+			name:  "a repair that took only some of the bits is refused at what is left",
+			found: 0o777, survived: 0o770,
+			wantMode: 0o770, wantPlantable: true,
+			why: "the mode goes into a sentence telling an operator what to chmod, and the row " +
+				"above cannot tell the two apart because there they are equal. Naming 0777 for a " +
+				"directory now at 0770 sends them after bits that are already gone",
+		},
+		{
+			name:  "a directory widened after the chmod is refused at the wider mode",
+			found: 0o755, survived: 0o777,
+			wantMode: 0o777, wantPlantable: true,
+			why: "the direction that costs something: what was found is not plantable, so a " +
+				"function judging that instead would hand back a handle over a directory another " +
+				"process opened to everyone between the chmod and the read-back",
+		},
+		{
+			name:  "a read-back that failed refuses the mode already found wanting",
+			found: 0o777, survived: 0, restatErr: errRestat,
+			wantMode: 0o777, wantPlantable: true,
+			why: "the branch no test on any platform reached. A repair whose result cannot be seen " +
+				"is not a repair, and the caller has no mode to pass here — so a function reading " +
+				"survived takes the zero, finds it private, and lets a directory found wide open " +
+				"through in silence",
+		},
+		{
+			name:  "a read-back that failed on a root-owned mount refuses nothing",
+			found: 0o755, survived: 0, restatErr: errRestat,
+			wantPlantable: false,
+			why: "the false-refusal guard on that same branch. Reaching it means only that the " +
+				"wider mask was dirty, and 0755 trips that without anybody but root being able to " +
+				"create a name — refusing every unreadable read-back is a restart loop on an " +
+				"ordinary /data this process cannot chmod either",
+		},
+		{
+			name:  "a read-back that failed does not consult the mode it could not read",
+			found: 0o777, survived: 0o750, restatErr: errRestat,
+			wantMode: 0o777, wantPlantable: true,
+			why: "the answer comes from found because restatErr is set, not because the zero the " +
+				"caller passes happens to be harmless. This is what keeps that zero from becoming " +
+				"load-bearing the day somebody passes the last mode they saw instead",
+		},
+		{
+			name:  "a read-back that failed refuses nothing on a mode that was never plantable",
+			found: 0o755, survived: 0o777, restatErr: errRestat,
+			wantPlantable: false,
+			why: "the mirror of the row above, so the axis is guarded both ways as the two rows " +
+				"before it are: a function reaching for survived under an error would find 0777, " +
+				"refuse, and turn an unreadable read-back on an ordinary mount into a boot that " +
+				"never happens",
+		},
+		{
+			name:  "the bits above the permission bits reach the message intact",
+			found: fs.ModeDir | fs.ModeSticky | 0o777, survived: fs.ModeDir | fs.ModeSticky | 0o777,
+			wantMode: fs.ModeDir | fs.ModeSticky | 0o777, wantPlantable: true,
+			why: "not the mask, which is scenario 26's — what this pins is that the whole mode is " +
+				"handed on rather than Perm()'d, because refuseWritableDataDir prints dtrwxrwxrwx " +
+				"where a plain directory prints drwxrwxrwx, and an operator shown a bare 0777 " +
+				"cannot tell that theirs was the case dataDirRefuseMask considered",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: whether plantableAfterRepair refuses, and where
+			// it does, the mode it names.
+			t.Parallel()
+
+			mode, plantable := plantableAfterRepair(tc.found, tc.survived, tc.restatErr)
+
+			if plantable != tc.wantPlantable {
+				t.Fatalf("plantableAfterRepair(%v, %v, %v) = _, %t, want %t: %s",
+					tc.found, tc.survived, tc.restatErr, plantable, tc.wantPlantable, tc.why)
+			}
+			// Asserted only where it refuses. Beside a false the mode is not
+			// something any caller reads — tightenDataDir tests the boolean and
+			// returns nil — so pinning it would freeze a detail into the contract
+			// that a later "return whichever mode you judged" would trip for no
+			// reader's benefit.
+			if !tc.wantPlantable {
+				return
+			}
+			if mode != tc.wantMode {
+				t.Errorf("plantableAfterRepair(%v, %v, %v) = %v, want %v: %s",
+					tc.found, tc.survived, tc.restatErr, mode, tc.wantMode, tc.why)
+			}
+		})
+	}
+}
+
+// TestTightenDataDir covers the states a data directory can be in when the
+// function reaches it: scenarios 27, 28, 32, 34, 35 and 36 in the file header.
+// The state this test cannot stage — readable, writable and beyond this process
+// to chmod — is scenario 38 as a decision and scenario 29 as a boot, and only
+// immutable_darwin_test.go can stage the second.
 func TestTightenDataDir(t *testing.T) {
 	t.Parallel()
 
