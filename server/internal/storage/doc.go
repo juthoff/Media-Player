@@ -133,6 +133,37 @@
 // power cut on a mount without shared memory into a server that never starts
 // again. Taking away the ability to put it there is the control that works.
 //
+// # Why either of these refuses a boot
+//
+// A planted path and a writable data directory are both a deliberate exception
+// to a rule internal/config states and most of this tree follows: the add-on
+// supervisor restarts a container that exits, so refusing to start over a bad
+// input turns one wrong value into a restart loop. That package says so in its
+// own comment and again on Streaming.SigningKey and Admin.Token, and follows it
+// further than is comfortable — config.Validate deliberately does not check the
+// signing key's minimum length, because a check there would be a boot failure,
+// and the refusal is left to the point of signing instead. cmd/mediaserver's
+// newProber and warnAboutConfiguration decline to fail the boot for the same
+// reason. What the two exceptions spend is availability, which is exactly what
+// that rule protects, and naming it is the point: a trade rather than a cost
+// nobody noticed.
+//
+// Where the line falls is not severity but whether carrying on would mean acting
+// on something this process cannot vouch for. It is narrower than that sentence
+// sounds, and the bound belongs with it: what departs is the file *type* at
+// those four names and the directory's write bits, and nothing else. Everything
+// else still warns and continues, confined to its own half — a mode on the index
+// itself that this process cannot repair, a library root it cannot read, a
+// missing admin token, a signing key below the floor. An index left readable by
+// somebody else is a leak that has already happened; a directory left writable
+// by them is a standing ability to replace what this server reads next.
+//
+// Recorded as [ADR 0009], which holds the alternatives that were rejected and
+// the consequences accepted. The argument is made here because this is where a
+// reader of the code meets it; the record is what survives a rewrite of any one
+// comment, and is why tightenDataDir and refusePlantedIndex point here for the
+// argument and keep only what is theirs.
+//
 // # Errors
 //
 // Callers match on ErrNotFound and ErrConflict, never on a message and never on
@@ -177,4 +208,6 @@
 // It is never rendered, only compared: it is half of the pair that decides
 // whether a file needs re-probing, and truncating it would hide an edit made
 // within the same second as the last scan.
+//
+// [ADR 0009]: https://github.com/juthoff/Media-Player/blob/main/docs/decisions/0009-refuse-to-start-rather-than-boot-a-doubtful-index.md
 package storage

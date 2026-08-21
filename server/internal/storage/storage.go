@@ -395,17 +395,19 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 // What that costs, said plainly rather than left for a household to discover: a
 // data directory whose mode nobody can change, or nobody can read, stops the
 // server every time it starts, and behind the add-on supervisor that is a
-// restart loop. Three things bound it. A /data at the 0755 an add-on volume
-// ordinarily arrives at does not refuse whoever owns it — either the chmod
-// succeeds, or it does not and the mode that stands was never plantable. A
-// directory this process created cannot trip it either, because MkdirAll asks
-// for 0750 and a umask only ever subtracts. What is left is the class of host
-// where the index could not have been trusted anyway. The way out needs no code
-// and no flag: --data-dir, or MEDIAPLAYER_DATA_DIR, pointed at a directory this
-// server owns, which the returned error says. A setting that let the boot
-// proceed on a directory anyone can write to would be a setting whose only
-// function is to reopen this hole, and the household that would reach for it is
-// the one that should not.
+// restart loop. Why that is a trade worth making is argued in the package
+// documentation, under "Why either of these refuses a boot"; what bounds it is
+// ADR 0009's Consequences — an add-on /data and
+// a directory this server created are both outside the refusal, so what is left
+// is the class of host where the index could not have been trusted anyway. The
+// mechanism under that second bound is pinned by a test rather than by this
+// sentence: plantableDataDir's table carries the 0700 row and says why.
+//
+// The way out needs no code and no flag: --data-dir, or MEDIAPLAYER_DATA_DIR,
+// pointed at a directory this server owns, which the returned error says. Not a
+// setting to proceed anyway — that would be one whose only function is to reopen
+// this hole, and the household that would reach for it is the one that should
+// not.
 //
 // The context is carried for the log records this function, tightenIndex and
 // tightenIndexFile emit, and for nothing else. It cancels no syscall here, and
@@ -860,27 +862,19 @@ func indexPaths(path string) []string {
 // Refusing here is a deliberate exception to a rule internal/config states and
 // most of this tree follows: the add-on supervisor restarts a container that
 // exits, so refusing to start over a bad input turns one wrong value into a
-// restart loop. That package says so in its own comment and again on each
-// setting it governs, and follows it further than is comfortable —
-// config.Validate deliberately does not check the signing key's minimum length,
-// because a check there would be a boot failure, and the refusal is left to the
-// point of signing instead. cmd/mediaserver's newProber and
-// warnAboutConfiguration decline to fail the boot for the same reason.
-// tightenDataDir above is the other exception, and records its own half of the
-// same trade-off.
+// restart loop. The package documentation makes the case for departing from it
+// under "Why either of these refuses a boot", naming the other places that
+// follow the rule and the availability the two exceptions spend; ADR 0009 behind
+// it records the alternatives that were rejected. tightenDataDir is the other
+// exception and records its own half.
 //
-// The exception is made because the alternative is not a clean boot. Before the
-// regular-file branch existed, a FIFO at index.db-wal that this uid could open
-// for writing was opened by the driver and carried past: Open returned a live
-// handle over the populated index behind it, and the server answered reads from
-// behind somebody else's filesystem object standing in for its write-ahead log —
-// failing every write with SQLITE_IOERR_WRITE, so a scan would have died on its
-// first transaction — until the last connection closed and unlinked the plant.
-// That is what booting instead of refusing looked like: a server running on
-// something it could not vouch for, unable to write, and destroying the evidence
-// on the way out. What refusing costs is availability, which is exactly
-// what internal/config's rule protects, and naming that is the point of writing
-// this down: it is a trade rather than a cost nobody noticed.
+// What belongs to this function rather than to that argument is what booting
+// instead of refusing actually did. The server came up on the plant, answered
+// reads from the index behind it, could not write at all, and unlinked what it
+// had been running on when its last connection closed — indexPaths records that
+// sequence and the measurements behind it. What it leaves an operator is the
+// argument for this branch: a server that looked healthy, could not scan, and
+// destroyed the evidence on the way out.
 //
 // The way out is to take away what was planted, or to point --data-dir
 // (MEDIAPLAYER_DATA_DIR) at a directory that has none. There is no mode to
