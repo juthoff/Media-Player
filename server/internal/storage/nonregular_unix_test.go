@@ -57,12 +57,12 @@
 // empty-index half of scenario 37. Neither hangs at 0666, because the driver's
 // first open of that name is O_RDWR and a FIFO answers that at once; what a
 // build without the gate does instead — measured on one, not assumed — is open
-// the pipe, carry on, and unlink it, in both. What separates them is therefore
-// not the unlink but what stood behind it. On a first run the boot destroys a
-// plant in front of a database it is creating itself at that moment; scenario 37
-// has it destroy one in front of an installed server's populated index, which is
-// the shape an operator actually has and why that scenario seeds a root and
-// reads it back.
+// the pipe and carry on, in both. When the plant goes is what separates them.
+// On a first run it goes during the open, replaced by an ordinary write-ahead
+// log for the database being created at that moment; beside an installed
+// server's populated index it is left standing and serves as the log until the
+// handle that opened it closes. Scenario 37 has that second shape, which is the
+// one an operator actually has, and why it seeds a root and reads it back.
 //
 // So the deadline is deliberately not the only assertion that reddens on a build
 // without the gate, and that is a design constraint rather than a preference. No
@@ -104,7 +104,7 @@
 //     companion was created, that the pipe is still there as it was staged, and
 //     that the seeded root behind it reads back once the pipe is removed
 //  37. a named pipe at index.db-wal beside an index that already holds pages is
-//     refused rather than opened over and unlinked — the plant an installed
+//     refused rather than opened over and served from — the plant an installed
 //     server actually meets, staged at the one mode that never blocks — checks:
 //     the error against ErrIndexNotRegular and against ErrIndexSymlink, that no
 //     handle came back with it, that the message names the write-ahead log
@@ -771,11 +771,11 @@ func TestOpenRefusesPipeAtTheWriteAheadLog(t *testing.T) {
 	// This is the name where the driver opens O_RDWR first, which a FIFO answers
 	// immediately — so 0666 is precisely the mode that does *not* hang, and on a
 	// build without the gate it is the mode that used to succeed: the open went
-	// through, the boot carried on over the populated index behind it, and the
-	// pipe was unlinked on the way. Scenario 24 already stages the writer-denying
-	// 0444 that reaches the blocking read-only retry through this same driver
-	// path, so staging that here would test the hang and miss this finding
-	// entirely.
+	// through and the boot carried on over the populated index behind it, with the
+	// pipe standing where it was planted for as long as the handle lived. Scenario
+	// 24 already stages the writer-denying 0444 that reaches the blocking
+	// read-only retry through this same driver path, so staging that here would
+	// test the hang and miss this finding entirely.
 	staged := stagePipe(t, path+"-wal", 0o666)
 
 	db, err := openWithDeadline(t, path)
@@ -824,10 +824,22 @@ func TestOpenRefusesPipeAtTheWriteAheadLog(t *testing.T) {
 	// regression rather than the discriminator, and simplifying the rest away on
 	// the assumption that it is load-bearing would leave a suite that proves
 	// nothing. Measured on a build with the regular-file branch taken out, Open
-	// returns a nil error and a live handle in milliseconds, and the pipe is gone:
-	// SQLite opened the name, carried on over the populated index behind it, and
-	// unlinked what it found. A boot that quietly destroys a filesystem object it
-	// did not create leaves the operator nothing to find and no reason to look.
+	// returns a nil error and a live handle in milliseconds, and by the time this
+	// assertion runs the pipe is gone. What takes it is this test rather than the
+	// driver, which is worth knowing before reading a mechanism into it: the
+	// db != nil branch above closes the handle it should never have been handed,
+	// and that last close is what unlinks whatever stands at the name, a planted
+	// pipe included — the lifecycle indexPaths records. The unlink is what was
+	// measured; a checkpoint into a pipe was not. Suppress that one Close on the
+	// same build and the pipe is still there, carrying 0600 rather than the 0666
+	// it was staged with. Not this package's doing: tightenIndexFile returns on
+	// anything that is not a regular file, which scenario 13 asserts. It is the
+	// driver, which gives the log the mode of the database file — measured with a
+	// bare sql.Open and no internal/storage in the picture at all, where a 0666
+	// pipe took 0644 beside a 0644 index. Either way the plant survives the open and goes at
+	// the close of the handle that opened it, and a boot that carries on over a
+	// filesystem object it did not create leaves the operator nothing to find and
+	// no reason to look.
 	//
 	// Before assertNamesMode rather than after it, which is not cosmetic. That
 	// helper lstats the staged path to read a mode out of, so on the build this
