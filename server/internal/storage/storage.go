@@ -633,10 +633,32 @@ func refuseWritableDataDir(dir string, mode fs.FileMode) error {
 	// pasted into a shell, where a data directory under /Volumes/My Media would
 	// otherwise chmod two paths that are not this one. shellQuote and not %q,
 	// which quotes for Go and not for sh.
-	// Three constants are spelled for a shell in here: g-w,o-w is
-	// dataDirRefuseMask, dmask=0027 is dataDirTightenMask and fmask=0177 is
-	// indexFileMode. Change one of them and change this, or the message advises a
-	// chmod that does not clear the refusal it explains.
+	//
+	// Two of the three modes in here are formatted rather than spelled. dmask and
+	// fmask name the bits a mount *removes*, so each is the complement of the mode
+	// this server wants the filesystem to present — 0o777 &^ dataDirMode for the
+	// directory, 0o777 &^ indexFileMode for the index — and building them from those
+	// two constants is what stops the remount advice drifting away from what the
+	// code goes on to enforce.
+	//
+	// Anchored on dataDirMode and not on dataDirTightenMask, which holds the same
+	// 0o027 today and reads as the more obvious source. That equality is an
+	// agreement between the two and not a definition: dataDirTightenMask is built as
+	// dataDirRefuseMask | 0o005, so widening the refusal would move it, and the
+	// remount would quietly stop describing the mode the directory is meant to end
+	// up at. The complement of the target is what a mount option actually means.
+	//
+	// The third is still spelled out: g-w,o-w is dataDirRefuseMask written the way
+	// chmod takes it, and nothing here turns 0o022 into that. Scenario 39 derives
+	// it from the constant and matches it against this message, so moving the mask
+	// without moving the text is a red build rather than a chmod that does not clear
+	// the refusal it explains.
+	//
+	// The chmod and the remount name different masks on purpose. The command clears
+	// dataDirRefuseMask alone — the two write bits a boot is refused over — while the
+	// mount options describe dataDirMode, the wider floor this server narrows to
+	// when it can. dataDirRefuseMask's declaration spends a paragraph on why the line
+	// goes there; the gap between them is reasoned, not a mismatch to tidy up.
 	return fmt.Errorf("%w: %s is %s and this server could not narrow it — a directory anyone on "+
 		"this machine can create a name in is one where the index, and the stream-URL signing key "+
 		"beside it, can be replaced under the server between one syscall and the next; a rollback "+
@@ -645,10 +667,11 @@ func refuseWritableDataDir(dir string, mode fs.FileMode) error {
 		"its library lives stops being this server's to vouch for. Run `chmod g-w,o-w %s` as its "+
 		"owner, or point --data-dir (MEDIAPLAYER_DATA_DIR) at a directory this server owns. On a "+
 		"filesystem that carries no Unix mode — exFAT, or a CIFS mount — the chmod is accepted and "+
-		"changes nothing: remount it with dmask=0027,fmask=0177, or put the data directory on a "+
+		"changes nothing: remount it with dmask=%04o,fmask=%04o, or put the data directory on a "+
 		"filesystem that has modes. On a volume with NFSv4-style access control lists the mode is "+
 		"not the whole story either, and an entry granting another user write has to go as well",
-		ErrDataDirWritable, dir, mode, shellQuote(dir))
+		ErrDataDirWritable, dir, mode, shellQuote(dir),
+		0o777&^dataDirMode, 0o777&^indexFileMode)
 }
 
 // shellQuote wraps s so that a shell reading it sees one word, whatever is in
