@@ -55,7 +55,10 @@
 // disk to make it.
 //
 // Out of scope:
-//   - main itself, which is four lines wrapping run and a call to os.Exit.
+//   - main itself, which wraps run in a call to os.Exit and, before it, the one
+//     thing it does that run does not: installing the process umask. The floor
+//     is umask_test.go's subject; the wrapping and the exit are what no test in
+//     this binary can observe, because nothing here runs main.
 //   - Signal handling. run registers SIGINT and SIGTERM through
 //     signal.NotifyContext; delivering a real signal to the test process would
 //     be delivering it to the test runner, and the cancellation path it feeds
