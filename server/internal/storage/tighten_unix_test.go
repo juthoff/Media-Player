@@ -29,7 +29,9 @@
 // Build-tagged for storage_unix_test.go's reason. A permission bit, a symbolic
 // link and a named pipe are what these scenarios stage, and none of the three
 // decides anything on Windows — an untagged version of this file would pass
-// there while proving nothing.
+// there while proving nothing. Scenario 39 stages none of the three and belongs
+// behind the tag all the same: what it reads is a chmod command and two mount
+// options, advice that means nothing on a system with no modes to advise about.
 //
 // The numbering continues storage_test.go and storage_unix_test.go rather than
 // restarting, because scenarios 9 and 10 are the other half of this subject:
@@ -105,6 +107,11 @@
 //     and three failed read-backs. This is the survived-chmod refusal covered
 //     on the platform the add-on ships to; scenario 29 stages the same answer
 //     through a real filesystem, and only darwin can run it
+//  39. the remediation text is spelled from the constants it advises on —
+//     checks: the symbolic chmod against dataDirRefuseMask, and the dmask and
+//     fmask mount options against dataDirMode and indexFileMode. Scenario 35
+//     pins the quoting of that same command and asserts nothing about which
+//     bits it names, so a mask that moved without the message moving was green
 //
 // Out of scope:
 //   - The chmod that fails after the open succeeded, for an index file. Staging
@@ -159,6 +166,7 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -1069,6 +1077,79 @@ func TestTightenDataDir(t *testing.T) {
 		if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
 			t.Errorf("the log is %s, want it to say %q: the errno is the only thing this branch has "+
 				"to offer an operator", logged.String(), want)
+		}
+	})
+}
+
+// TestRefuseWritableDataDir covers the one part of the refusal's message that
+// this package also decides in code: the modes it tells an operator to set. See
+// scenario 39 in the file header.
+//
+// Its own function and not a subtest of TestTightenDataDir, because it stages no
+// filesystem at all. refuseWritableDataDir is handed a path and a mode and hands
+// back the error, so there is no directory to chmod, no descriptor to open and
+// no root runner to skip for. Scenario 35 asserts on the same message and has to
+// do all three, which is what makes it the wrong place to hang this: a runner
+// that skips that scenario would take the drift check with it.
+func TestRefuseWritableDataDir(t *testing.T) {
+	t.Parallel()
+
+	// One directory and one mode, neither of which decides anything below. Both
+	// are named the way an operator would recognise them rather than left as
+	// placeholders, because a failure prints the whole message.
+	const dir = "/data"
+	const found = fs.ModeDir | 0o777
+
+	t.Run("the remediation text is spelled from the constants it advises on", func(t *testing.T) {
+		// Attributes checked: the symbolic chmod against dataDirRefuseMask, and the
+		// dmask and fmask mount options against dataDirMode and indexFileMode.
+		t.Parallel()
+
+		msg := refuseWritableDataDir(dir, found).Error()
+
+		// The chmod's symbolic form, derived here rather than restated. Nothing in the
+		// package turns 0o022 into "g-w,o-w" — the message spells it by hand — so this
+		// table is the whole of what stands between dataDirRefuseMask moving and a
+		// remediation naming the wrong bits. Clear clauses and not set ones, because
+		// clearing is the only direction this message ever advises: every bit in the
+		// mask is one the operator has to take away.
+		symbolicClear := func(m fs.FileMode) string {
+			classes := []struct {
+				ch    rune
+				shift uint
+			}{{'u', 6}, {'g', 3}, {'o', 0}}
+			bits := []struct {
+				ch   rune
+				mask fs.FileMode
+			}{{'r', 4}, {'w', 2}, {'x', 1}}
+			var clauses []string
+			for _, c := range classes {
+				for _, b := range bits {
+					if m&(b.mask<<c.shift) != 0 {
+						clauses = append(clauses, fmt.Sprintf("%c-%c", c.ch, b.ch))
+					}
+				}
+			}
+			return strings.Join(clauses, ",")
+		}
+
+		if want := "chmod " + symbolicClear(dataDirRefuseMask); !strings.Contains(msg, want) {
+			t.Errorf("the refusal is %s, want the command to be %q: the chmod an operator pastes has "+
+				"to clear every bit the refusal fires on, and this message names them by hand — a "+
+				"mask that moved without the text moving leaves them running a command that changes "+
+				"nothing they were refused over", msg, want)
+		}
+
+		// The mount options are formatted from the constants at the call site, so what
+		// is left to get wrong is the rendering. Built independently here — four octal
+		// digits, dmask first, one comma, no space — because %o where %04o was meant,
+		// or the two the wrong way round, is a remount that fails or quietly sets the
+		// wrong floor while both constants are perfectly correct.
+		if want := fmt.Sprintf("dmask=%04o,fmask=%04o",
+			0o777&^dataDirMode, 0o777&^indexFileMode); !strings.Contains(msg, want) {
+			t.Errorf("the refusal is %s, want the remount to be %q: dmask and fmask name the bits a "+
+				"mount takes away, so each is the complement of the mode this server would have "+
+				"narrowed the path to itself", msg, want)
 		}
 	})
 }
