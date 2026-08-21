@@ -100,6 +100,17 @@ const dataDirRefuseMask fs.FileMode = 0o022
 // without also tightening would never be reached. Building the wider set out of
 // the narrower one is what keeps that subset relation true by construction
 // instead of by coincidence.
+//
+// It has a mirror in another package, which is worth knowing before editing it:
+// cmd/mediaserver's processUmask is this value written out as a literal, so that
+// the floor under everything the process creates and the repair applied here
+// agree — a file created under that floor needs no repair from this one. Only
+// the value is shared, not the constant: exporting an internal detail so one
+// caller in another directory can read it is the worse trade, which is the
+// argument signingkey.go spends a paragraph on for dataDirMode. So the two are
+// held together by a test at each end rather than by the compiler, the way
+// nonOwnerPermBits is, and both ends say so: see scenario 40 below, and
+// TestApplyUmask's own pin in cmd/mediaserver.
 const dataDirTightenMask fs.FileMode = dataDirRefuseMask | 0o005
 
 // nonOwnerPermBits is every bit belonging to somebody other than the owner, and
