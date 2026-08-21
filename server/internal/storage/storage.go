@@ -378,10 +378,8 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 // blanket rule. A failed chmod is warned about and decides nothing. A stat that
 // fails before the chmod returns in silence, because nothing at that point has
 // established the directory is open to anyone. A stat that fails after it is the
-// exception in the other direction: by then a mode has been found wanting by the
-// wider mask and a repair attempted that nobody can confirm, so the refusal is
-// put to the mode as it was found — and answers only if the narrower mask does
-// too.
+// exception in the other direction, and plantableAfterRepair is where that
+// argument lives, next to the table that holds it to it.
 //
 // A directory that cannot be opened at all is the one that costs a second path
 // resolution. The mode goes unread through the descriptor, and refusing every
@@ -531,23 +529,73 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error 
 			"error", withoutPath(err))
 	}
 
-	survived, err := file.Stat()
-	if err != nil {
-		// The last mode this function managed to read is the one it already found
-		// wanting, and a repair whose result cannot be seen is not a repair — so if
-		// what the chmod was called on was open to anyone, that is still the
-		// answer. Re-tested rather than refused outright, because reaching here
-		// means only that the wider mask was dirty: a root-owned 0755 mount trips
-		// that without ever having been plantable.
-		if plantableDataDir(found.Mode()) {
-			return refuseWritableDataDir(dir, found.Mode())
-		}
-		return nil
+	survived, restatErr := file.Stat()
+	// Zero when the read-back failed, and the guard is load-bearing rather than
+	// tidy: every os.File.Stat in the standard library hands back a nil FileInfo
+	// alongside its error, so survived.Mode() on that path is a panic on a boot
+	// this function exists to let through. Passing zero is safe because the
+	// judgement below does not read survived when restatErr is set — never
+	// because zero happens not to be plantable.
+	// Nothing exercises this branch: no test can make a live descriptor's fstat
+	// fail, so scenario 38 stages restatErr for the callee and not for this.
+	var survivedMode fs.FileMode
+	if restatErr == nil {
+		survivedMode = survived.Mode()
 	}
-	if plantableDataDir(survived.Mode()) {
-		return refuseWritableDataDir(dir, survived.Mode())
+	if mode, plantable := plantableAfterRepair(found.Mode(), survivedMode, restatErr); plantable {
+		return refuseWritableDataDir(dir, mode)
 	}
 	return nil
+}
+
+// plantableAfterRepair reports the mode that stops the boot, and whether one
+// does, once the chmod above has been attempted.
+//
+// Its own function because it is the one decision in tightenDataDir that no
+// portable test could reach: refusing on the mode that survived needs a chmod
+// that fails on a directory this process can still read, which nothing but
+// darwin's immutable flag lets a test stage. tighten_unix_test.go's
+// out-of-scope notes record the three routes to that state and why the other
+// two are closed to a test. Over two modes and an error it is a table instead,
+// and scenario 38 there is that table.
+//
+// survived is read only when restatErr is nil; the caller passes a zero mode
+// with a non-nil one, having no mode to pass. A repair whose result cannot be
+// seen is not a repair, so what answers then is the mode already found wanting —
+// re-tested rather than refused outright, because reaching here means only that
+// the wider mask was dirty, and a root-owned 0755 mount trips that without ever
+// having been plantable.
+//
+// It is the mode that stands that decides, never the one that was found, and
+// that matters in both directions. A chmod that took some of the bits and not
+// all of them has to be named at what is left, because the message tells an
+// operator what to chmod. A directory another process widened between the chmod
+// and the read-back has to be refused at what it was widened to, even though
+// what this function found was not plantable at all.
+//
+// The whole fs.FileMode is carried through rather than Perm(), because
+// refuseWritableDataDir prints dtrwxrwxrwx where a plain directory prints
+// drwxrwxrwx, and dataDirRefuseMask spends a paragraph on why the sticky bit is
+// not an exemption.
+//
+// The fallback higher up does not come through here, and the boundary is worth
+// naming. That one judges a mode read over the path with no repair attempted,
+// so where its stat fails there is no mode to fall back on and it declines
+// instead of refusing — the opposite polarity. Two questions, and folding them
+// together would cost the asymmetry both are written to keep.
+func plantableAfterRepair(found, survived fs.FileMode, restatErr error) (fs.FileMode, bool) {
+	// Initialised from found and overwritten, rather than the other way round, so
+	// that survived is never named on the path where the caller had no mode to
+	// give. The guard here mirrors the one at the call site, which is what keeps
+	// the two from drifting apart.
+	judged := found
+	if restatErr == nil {
+		judged = survived
+	}
+	if plantableDataDir(judged) {
+		return judged, true
+	}
+	return 0, false
 }
 
 // plantableDataDir reports whether mode leaves the data directory open for
@@ -568,14 +616,14 @@ func plantableDataDir(mode fs.FileMode) bool {
 // refuseWritableDataDir builds the error that stops the boot over a data
 // directory anyone can write to.
 //
-// Its own function because the message is long and there are three call sites, and
+// Its own function because the message is long and there are two call sites, and
 // long for a reason: cmd/mediaserver prints what Open returns to stderr rather
 // than through the logger, so this sentence stands alone in front of whoever has
 // to fix it. The warning above it names the mode as it was *found*, which is what
 // says how long the exposure ran; this names the mode that is still there, which
 // is what a chmod has to change.
 func refuseWritableDataDir(dir string, mode fs.FileMode) error {
-	// The whole mode rather than Perm(), matching refusePlantedIndex: drwxrwxrwt
+	// The whole mode rather than Perm(), matching refusePlantedIndex: dtrwxrwxrwx
 	// and drwxrwxrwx are different findings, and the sticky one is the case
 	// dataDirRefuseMask spends a paragraph explaining is not an exemption. An
 	// operator shown a bare 0777 cannot tell that theirs was the case considered.

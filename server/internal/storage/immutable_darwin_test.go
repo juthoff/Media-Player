@@ -27,9 +27,10 @@
 // skips. So this covers its half of the refusal on a developer machine and not in
 // CI — which is survivable precisely because it is no longer the only coverage
 // the refusal has. Scenario 30 reaches ErrDataDirWritable end to end on every
-// non-root runner, scenario 26 pins the predicate all of it is made of on
-// synthetic modes and no filesystem at all, and scenarios 27 and 31 pin the two
-// ways a directory must *not* be refused.
+// non-root runner, scenario 38 pins the decision this file stages — which of the
+// two modes answers once the chmod has been tried — on synthetic modes and no
+// filesystem at all, scenario 26 pins the predicate that decision is made of,
+// and scenarios 27 and 31 pin the two ways a directory must *not* be refused.
 //
 // Package storage_test, continuing the external package storage_test.go
 // establishes and reusing capturingLogger, indexPerm and assertAbsent. Going
