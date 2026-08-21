@@ -329,8 +329,8 @@ its signature declares.
    explicit file list. **"The diff"** is NOT acceptable — your `Bash` cannot run `git`; ask the
    caller for the file list.
 2. `Read` each target file in full. Read `README.md` when the subject touches a spec'd behavior —
-   the episode-numbering rules, the configuration model and the seven architecture decisions live
-   there and are authoritative.
+   the episode-numbering rules and the configuration model live there and are authoritative, as
+   does a summary of the architecture decisions; `docs/decisions/` holds each of those in full.
 3. `Glob` for adjacent tests: existing coverage *and* the naming convention.
 4. Build the plan and output it. **Stop here in PLAN mode — no Bash, no test runs.**
 5. In IMPLEMENT mode: write the test files and any `testdata/` fixtures, run them, iterate to

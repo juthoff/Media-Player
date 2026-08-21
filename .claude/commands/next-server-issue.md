@@ -124,7 +124,7 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
     git checkout -b <type>/issue-<number>-<slug> origin/main
     ```
   - If the approval amended the branch name, or asked you to continue on the current branch instead, respect that and note it in the final report.
-- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture, the configuration model, the episode-numbering spec and the seven recorded decisions — read it, and read `CLAUDE.md` at the repository root, which is the project-instruction file the harness loads every session and which points at the rest.
+- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture, the configuration model, the episode-numbering spec and the recorded decisions — its rationale table summarises the ones taken during planning, and `docs/decisions/` holds every record in full. Read it, and read `CLAUDE.md` at the repository root, which is the project-instruction file the harness loads every session and which points at the rest.
   - **`gofmt`-clean and `go vet ./server/...` clean** before you call the change done.
   - **No cgo.** The add-on binary must cross-compile with `GOOS=linux GOARCH=arm64`, which is why SQLite goes through `modernc.org/sqlite`. A cgo-requiring dependency is a deployment break, not a style choice.
   - **Contract-first.** Any change to the HTTP surface starts in `contracts/openapi.yaml`, then `make generate`. Never hand-edit `server/internal/api/gen/**`. If the issue turns out to need a contract change, it is no longer server-only — say so, since the TypeScript client regenerates too.

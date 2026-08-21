@@ -209,9 +209,10 @@ liability — it must outweigh its own future-rot risk.
 ## Repo orientation
 
 A fast path, **not** a replacement for reading the repo. `README.md` is the canonical document for
-architecture, the seven recorded decisions, the configuration model and the episode-numbering
-spec — read it before claiming an invariant. `CLAUDE.md` at the repository root carries the
-project instructions the harness loads each session, and points at both.
+architecture, the recorded decisions, the configuration model and the episode-numbering spec — read
+it before claiming an invariant, and `docs/decisions/` for a decision in full, since the README's
+rationale table summarises only the ones taken during planning. `CLAUDE.md` at the repository root
+carries the project instructions the harness loads each session, and points at both.
 
 - **Layout** (per README; most of it not yet created) — `contracts/openapi.yaml`; `server/` with
   `cmd/mediaserver` and `internal/{api,config,library,media,naming,scanner,storage,streaming,webui}`
@@ -231,9 +232,10 @@ project instructions the harness loads each session, and points at both.
    explicit file list. **"The diff"** is NOT acceptable — you have no `Bash`; ask the caller for the
    file list.
 2. `Read` each target file in full.
-3. Read `README.md` when a candidate touches a spec'd behavior — the numbering rules and the seven
-   decisions are the source of most *strong* candidates, and quoting them wrongly is worse than
-   staying silent.
+3. Read `README.md` when a candidate touches a spec'd behavior — the numbering rules and the
+   recorded decisions are the source of most *strong* candidates, and quoting them wrongly is worse
+   than staying silent. `docs/decisions/` holds each decision in full where the README only
+   summarises it.
 4. For candidates involving cross-module coupling or shared invariants, `Grep` to confirm the
    coupling exists before claiming it. Don't invent couplings.
 5. Build the plan — thorough sweep, severity-tagged, eligibility-checked,

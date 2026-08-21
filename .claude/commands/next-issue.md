@@ -102,7 +102,7 @@ The exact commands that prove the change works end to end — `go test ./server/
     git checkout -b <type>/issue-<number>-<slug> origin/main
     ```
   - If the approval amended the branch name, or asked you to continue on the current branch instead, respect that and note it in the final report.
-- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture, the configuration model, the episode-numbering spec and the seven recorded decisions — read it, and read `CLAUDE.md` at the repository root, which is the project-instruction file the harness loads every session and which points at the rest.
+- Implement the change following this repo's conventions. `README.md` is the canonical description of the architecture, the configuration model, the episode-numbering spec and the recorded decisions — its rationale table summarises the ones taken during planning, and `docs/decisions/` holds every record in full. Read it, and read `CLAUDE.md` at the repository root, which is the project-instruction file the harness loads every session and which points at the rest.
   - **Go server** — `gofmt`-clean and `go vet ./server/...` clean. **No cgo**: the add-on binary must cross-compile with `GOOS=linux GOARCH=arm64`, which is why SQLite goes through `modernc.org/sqlite`.
   - **Contract-first** — any API change starts in `contracts/openapi.yaml`, then `make generate`. Never hand-edit `server/internal/api/gen/**` or `packages/api-client/**`, and commit regenerated output together with the spec change that produced it.
   - **Web** — npm workspaces; use `npm`, never `pnpm` or `yarn`. The PWA reaches the server only through the generated client in `packages/api-client/`.

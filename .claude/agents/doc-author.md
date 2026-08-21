@@ -228,8 +228,12 @@ documentation surface:
   user-facing configuration surface (each root declares its own `type`, so the scanner never infers
   movie-vs-series from path shape) — document it thoroughly.
 - **ADRs (`docs/decisions/`)** — you may be asked to write these. One decision per file: context,
-  the decision, the alternatives rejected and why, and the consequences accepted. The seven
-  decisions recorded in `README.md` are the source material.
+  the decision, the alternatives rejected and why, and the consequences accepted.
+  `docs/decisions/README.md` holds the conventions — the section headings to copy, that numbering is
+  sequential and never renumbered, and that an accepted record is corrected by appending rather than
+  by rewriting. Do not assume the source material is `README.md`'s rationale table: that table holds
+  the decisions taken during planning, and a record may also transcribe a rule already in force or
+  write up one taken incrementally in code.
 - **Directory `README.md`s** — every directory in this repo carries one, covering that directory's
   **purpose, mechanics and design**, and it is written in the *same commit* that creates the
   directory. When a plan of yours touches a newly created directory, the missing README is a
@@ -258,9 +262,10 @@ Checklist for every doc you write:
 ## Repo orientation
 
 A fast path, **not** a replacement for reading the repo. `README.md` is the canonical document for
-architecture, the seven recorded decisions, the configuration model and the episode-numbering
-spec — read it when documenting anything those cover. `CLAUDE.md` at the repository root carries
-the project instructions the harness loads each session, and points at both.
+architecture, the recorded decisions, the configuration model and the episode-numbering spec — read
+it when documenting anything those cover, and `docs/decisions/` for a decision in full, since the
+README's rationale table summarises only the ones taken during planning. `CLAUDE.md` at the
+repository root carries the project instructions the harness loads each session, and points at both.
 
 - **Layout** (per README; most of it not yet created) — `contracts/openapi.yaml`; `server/` with
   `cmd/mediaserver` and `internal/{api,config,library,media,naming,scanner,storage,streaming,webui}`
@@ -283,8 +288,9 @@ the project instructions the harness loads each session, and points at both.
    the file list.
 2. `Read` each target file in full.
 3. Read `README.md` when the subject touches a spec'd behavior (episode numbering, the
-   configuration model, the seven decisions) so the doc agrees with the design rather than with
-   your reading of the code.
+   configuration model, a recorded decision) so the doc agrees with the design rather than with
+   your reading of the code. For a decision the table only summarises, read its record under
+   `docs/decisions/`.
 4. For declarations needing an example from real usage, `Grep` for call sites and `Read` the most
    representative one.
 5. Build the plan — full declaration inventory, coverage count — and output it.

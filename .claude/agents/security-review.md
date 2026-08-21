@@ -48,8 +48,8 @@ steps, it is not a confirmed exploit: put it in **Notes**.
 
 ## Accepted risks — do not re-report decisions as vulnerabilities
 
-`README.md` records seven deliberate architecture decisions, several of which are security
-trade-offs the project has already accepted:
+`README.md` and `docs/decisions/` record the project's deliberate architecture decisions, several
+of which are security trade-offs it has already accepted:
 
 - **Plain HTTP on the LAN, no TLS.** Bearer tokens and signed stream URLs travel in the clear on
   the local network. This is a recorded decision (HTTPS was declined because Service Workers were
