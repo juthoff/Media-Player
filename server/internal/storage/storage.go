@@ -704,6 +704,33 @@ func shellQuote(s string) string {
 // while the journal lives only for a write transaction — so a missing one is
 // the ordinary case wherever this list is walked.
 //
+// That lifecycle belongs to the name and not to whatever stands at it, which is
+// worth recording because it is the thing a scenario staged against these paths
+// ends up measuring. A named pipe left at index.db-wal beside a database that
+// already holds pages is opened as though it were the log and stands there: reads
+// taken over the handle answer from the index behind it, every write fails with
+// SQLITE_IOERR_WRITE because a log frame goes out through pwrite and a pipe is
+// not seekable, and the name is unlinked at the same last close an ordinary
+// companion is. What reaches that unlink is a checkpoint that finds nothing to
+// copy — a pipe reports a size of zero, so no frame is ever read out of it, the
+// passive checkpoint returns OK, and the delete behind it is taken. So a plant
+// found gone after an open of a database holding pages is evidence that
+// something closed the handle, not that the open removed it.
+//
+// What decides that is the page count, and the page count is the file size
+// rounded up: an index.db of one byte already has a page. So the name is deleted
+// during the open in exactly one case, a database of zero length — a first run,
+// or a file left empty behind it. Everything larger takes the branch above,
+// truncated or not. Where the delete is taken, a pipe planted at the name is
+// replaced by an ordinary log with the handle still live and the writes above
+// succeed.
+//
+// Measured on darwin with refusePlantedIndex's regular-file branch removed, so
+// that the open is reached at all. That carries to the add-on's linux/arm64
+// despite being a different translation of the driver: the two targets get
+// separate files for the functions this rests on, and they differ only in the
+// errno accessor and in which memcpy variant is called.
+//
 // One list rather than two literals, because the paths that are refused before
 // the open and the paths that are narrowed after it have to be the same set. A
 // path added to one and not the other would be a hole nobody could see from
@@ -844,14 +871,16 @@ func indexPaths(path string) []string {
 //
 // The exception is made because the alternative is not a clean boot. Before the
 // regular-file branch existed, a FIFO at index.db-wal that this uid could open
-// for writing was opened by the driver, carried past, and unlinked on the way:
-// Open returned a live handle over the populated index behind it, and the pipe
-// was gone. That is what booting instead of refusing looked like — a server
-// silently destroying a filesystem object it did not create, leaving the
-// operator nothing to find and no reason to look. What refusing costs is
-// availability, which is exactly what internal/config's rule protects, and
-// naming that is the point of writing this down: it is a trade rather than a
-// cost nobody noticed.
+// for writing was opened by the driver and carried past: Open returned a live
+// handle over the populated index behind it, and the server answered reads from
+// behind somebody else's filesystem object standing in for its write-ahead log —
+// failing every write with SQLITE_IOERR_WRITE, so a scan would have died on its
+// first transaction — until the last connection closed and unlinked the plant.
+// That is what booting instead of refusing looked like: a server running on
+// something it could not vouch for, unable to write, and destroying the evidence
+// on the way out. What refusing costs is availability, which is exactly
+// what internal/config's rule protects, and naming that is the point of writing
+// this down: it is a trade rather than a cost nobody noticed.
 //
 // The way out is to take away what was planted, or to point --data-dir
 // (MEDIAPLAYER_DATA_DIR) at a directory that has none. There is no mode to
