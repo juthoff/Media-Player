@@ -99,5 +99,5 @@ place for it, which `go doc` and every editor already read. A README beside it w
 copy that drifts. This file covers the set of them and the direction they depend in; the packages
 cover their own contents.
 
-That is one of the three exceptions to the repository's directory-README convention. The other two,
-and the convention itself, are in [`../../docs/README.md`](../../docs/README.md).
+That is one of the exceptions to the repository's directory-README convention. The others, and the
+convention itself, are in [`../../docs/README.md`](../../docs/README.md).

@@ -11,7 +11,7 @@ Each one covers that directory's purpose, mechanics and design.
 
 **Every directory carries a `README.md`** covering its purpose, its mechanics and its design.
 Creating a directory means writing its README in the same commit — not as a follow-up. The full
-convention, its required sections and its three exceptions are in
+convention, its required sections and the exceptions to it are in
 [`docs/README.md`](docs/README.md).
 
 Code documentation is separate and stricter: every declaration is documented, exported and

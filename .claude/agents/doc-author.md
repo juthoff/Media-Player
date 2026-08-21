@@ -234,9 +234,9 @@ documentation surface:
   **purpose, mechanics and design**, and it is written in the *same commit* that creates the
   directory. When a plan of yours touches a newly created directory, the missing README is a
   finding: list it alongside the undocumented declarations. `docs/README.md` holds the required
-  sections, the house style, and the three exceptions — individual Go packages under
-  `server/internal/` (which use a `doc.go` package comment instead), generated trees, and build
-  output.
+  sections, the house style, and the exceptions to the rule — the one you will meet most often is
+  individual Go packages under `server/internal/` and `server/cmd/`, which use a `doc.go` package
+  comment instead. Read the list there rather than working from memory; it has grown once already.
 
 ## Documentation quality bar
 
