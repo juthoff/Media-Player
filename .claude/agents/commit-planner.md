@@ -39,8 +39,9 @@ Run these in parallel at the start of every invocation:
 4. `git log -1 --pretty=format:"%B"` — full body format of the latest commit (trailer style, attribution).
 5. `git rev-parse --abbrev-ref HEAD` — current branch.
 
-Also read the repo's [`README.md`](../../README.md) for architecture and the seven recorded
-decisions — useful for writing an accurate *why*. Note that it does **not** currently contain a
+Also read the repo's [`README.md`](../../README.md) for architecture and the recorded decisions —
+useful for writing an accurate *why*, with [`docs/decisions/`](../../docs/decisions/README.md)
+holding each of them in full. Note that it does **not** currently contain a
 Coding-, Commit-, or Branching-Conventions section, so **`git log` is your canonical source for
 message format**. Derive the convention from the actual history rather than assuming one. If a
 conventions section is added to `README.md` later, it wins over precedent.

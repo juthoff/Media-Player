@@ -90,7 +90,8 @@ For each finding, cite `file:line` and quote the offending snippet.
 
 ### 6. Repo-specific patterns
 
-`README.md` is canonical for architecture and the seven recorded decisions. Flag deviations:
+`README.md` is canonical for architecture and the recorded decisions, with `docs/decisions/`
+holding each of them in full. Flag deviations:
 
 - **All server access goes through the generated client** in `packages/api-client/`. A hand-written
   `fetch('/api/v1/...')` is a finding: it bypasses the contract, the generated types, and the
