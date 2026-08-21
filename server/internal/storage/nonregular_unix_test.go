@@ -644,6 +644,14 @@ func TestOpenRefusesPipeAtTheJournal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first Open() = %v, want nil", err)
 	}
+	// Registered before the seeding below, which can Fatalf: the explicit Close
+	// underneath is the one that matters — it is what leaves a populated index
+	// with none of the companions standing, which is the state the plant is made
+	// against — but a seedRoot that ends the test would otherwise leave both pools
+	// open while t.TempDir unlinks the files under them. Closing twice is
+	// harmless; not closing at all is the one path in this scenario that leaks a
+	// handle.
+	t.Cleanup(func() { _ = first.Close() })
 	seeded := seedRoot(t, first, "Filme", "/media/filme", library.TypeMovie)
 	if err := first.Close(); err != nil {
 		t.Fatalf("closing the first handle: %v", err)
