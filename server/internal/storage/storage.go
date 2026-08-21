@@ -70,12 +70,15 @@ const dataDirMode = 0o750
 // What the other-read bit leaves reachable is a smaller thing than the write
 // bits and not nothing, which is worth stating rather than waving at
 // indexFileMode. That mode is applied in one pass just after migrating, so it
-// covers the index and whichever companions exist then; a rollback journal
-// created afterwards is covered by nothing, and index.db itself is at SQLite's
-// own 0644 less umask for the length of the migration. On a directory left
-// searchable, both are a local read of index metadata — library roots, watch
-// history, token hashes. Hashes rather than tokens, and no credential: the
-// signing key is written 0600 by an explicit chmod that no umask can widen.
+// covers the index and whichever companions exist then. A rollback journal
+// created afterwards is not one of them, and is not bare either: SQLite gives
+// it the mode of the database file, which the pass has already narrowed. What
+// is genuinely reachable is index.db itself, at SQLite's own 0644 less umask
+// for the length of the migration — on a directory left searchable, a local
+// read of index metadata: library roots, watch history, token hashes. A caller
+// that sets a umask floor narrows that window too, and cmd/mediaserver sets
+// one. Hashes rather than tokens, and no credential: the signing key is written
+// 0600 by an explicit chmod that no umask can widen.
 //
 // Mode bits are the whole of the test, and that is complete on the deployment
 // target and not everywhere. Under POSIX.1e ACLs — ext4, overlayfs, the Pi — the
@@ -650,9 +653,11 @@ func shellQuote(s string) string {
 // and that is a by-product rather than a second purpose — a thin one, worth
 // discounting rather than claiming. The tightening pass walks this list once,
 // just after migrating, and a journal exists only while a write transaction is
-// open, so that pass will normally find nothing at this name to narrow. A file
-// created after the pass is covered by nothing here at all; only a process-wide
-// umask floor would cover one, and this process does not set one.
+// open, so that pass will normally find nothing at this name to narrow. One
+// created after the pass is not left bare, though nothing here reaches it:
+// SQLite creates a journal with the mode of the database file itself, so it
+// carries whatever index.db carries by then — the 0600 the pass put there, or
+// whatever the pass could not change.
 //
 // The suffixes are written out rather than named by a constant. They are
 // SQLite's, not this package's, and a constant here would read as though this

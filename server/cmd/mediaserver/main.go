@@ -6,9 +6,12 @@
 // roots are reconciled as rows, and the files under them are indexed when a scan
 // is asked for through the admin API. Everything it does beyond that lives in
 // internal/: this package is wiring, and holds as little logic of its own as it
-// can. The exception is provisioning the stream-URL signing key — see
-// signingkey.go, which explains why that one decision belongs to the command
-// rather than to a package under internal/.
+// can. Two things are its own. One is provisioning the stream-URL signing key —
+// see signingkey.go, which explains why that decision belongs to the command
+// rather than to a package under internal/. The other is the process umask, and
+// it is here for a different reason than the key is: a umask is an attribute of
+// the process rather than a decision about the library, and only the entry
+// point owns the process.
 package main
 
 import (
@@ -89,11 +92,88 @@ const minAdminTokenBytes = 32
 // stop grace period.
 const shutdownTimeout = 10 * time.Second
 
-// main runs the server and exits 1 on failure.
+// processUmask is the floor under the permission bits of every file and
+// directory this process creates, for the life of the process.
 //
-// It is one call on purpose: os.Exit runs no deferred function, so everything
-// with cleanup to do lives in run and this frame owns nothing.
+// Group-write plus everything belonging to anyone else. That is the requirement
+// written as a mask rather than rounded to a more familiar number, and it is by
+// value internal/storage's dataDirTightenMask — the floor and the repair agree.
+// Written out here rather than borrowed from there for the reason signingkey.go
+// gives at length for dataDirMode: exporting a package's internal detail so one
+// caller in another directory can read it is the worse trade.
+//
+// Not 0o077. That would take every data directory this server creates down to
+// 0700 and revoke, from another package, the group read-and-traverse
+// dataDirMode grants on purpose. 0o027 is the widest floor this tree's stated
+// intent allows, and it is also exactly what is wanted: nothing
+// group-writable, nothing readable by the rest of the machine.
+//
+// What it buys is narrower than a umask usually sounds, and worth saying
+// without inflating. os.MkdirAll's 0750 and os.CreateTemp's 0600 already sit
+// under it, so nothing this command asks for moves. The one creation it
+// narrows is the index itself, which SQLite makes at 0644 less the umask —
+// and internal/storage's tightening pass takes it to 0600 just after
+// migrating, so what the floor covers on its own is the window in between.
+// The names SQLite uses beside the index are not reached by it at all: a
+// write-ahead log, a shared-memory file or a rollback journal is created with
+// the mode of the database file, and an fchmod puts it back there if the umask
+// took anything away. They inherit this floor through index.db or not at all.
+//
+// Untyped, so it converts to the int syscall.Umask takes. internal/storage's
+// masks are fs.FileMode because they are tested against a mode; this one never
+// is.
+//
+// There is no setting for it. A knob that let an operator widen this would be a
+// knob whose only function is to reopen what it closes.
+const processUmask = 0o027
+
+// applyUmask installs processUmask and returns the mask it replaced.
+//
+// Set once and never lifted. A floor taken away around any window is not a
+// floor, and there is nothing to lift it for: the mask belongs to the process
+// for its whole life, and main's failure path leaves through os.Exit, which
+// would run no restore even if one were deferred.
+//
+// The returned mask has no consumer in the running server — main discards it —
+// and is returned so that what it replaced can be asserted on, which is the
+// only way to tell this apart from a call that reports the mask it installed.
+// run's ready parameter is the same shape for the same reason.
+//
+// A child process inherits it, so ffprobe runs under it too. ffprobe creates
+// nothing, so that is a consequence rather than a purpose.
+func applyUmask() int {
+	return syscall.Umask(processUmask)
+}
+
+// main sets the umask, runs the server, and exits 1 on failure.
+//
+// This frame owns nothing with cleanup to do, which is the invariant the
+// one-call shape was protecting: os.Exit runs no deferred function, so anything
+// that has to be closed, drained or restored lives in run. applyUmask qualifies
+// because it has nothing to undo.
+//
+// The floor is set here rather than in run because run is built to be called
+// from a test, and a umask is process-global state that parallel tests would
+// fight over — the same argument this file makes about slog.SetDefault below.
+// No assertion in the package would flip today: signingkey_test.go and its
+// Unix half stage files at 0644 and 0666 in parallel and chmod each one after
+// creating it, because the mask the runner carries is already not theirs to
+// control.
+// What run must not become is the thing that moves it.
+//
+// Nor in an init function, which fires in the test binary too and offers no
+// way to opt out. main is the earliest point in the program that does not, so
+// what the floor cannot cover is whatever an imported package's init created
+// before it — nothing does today — and there is no seam earlier than this one
+// that a test can be kept out of.
+//
+// Nor through a hook handed to run: that would leave the floor the shipped
+// binary sets untested by the path the tests actually drive, and would not make
+// the thing that matters — that it is installed before anything creates a
+// file — observable either.
 func main() {
+	applyUmask()
+
 	if err := run(context.Background(), os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr, nil); err != nil {
 		fmt.Fprintln(os.Stderr, "mediaserver:", err)
 		os.Exit(1)
@@ -107,6 +187,9 @@ func main() {
 // server end to end. ready, when non-nil, is called with the bound address once
 // the listener exists, which is how a test started on port 0 discovers the port
 // it was given.
+//
+// It is main's body less one thing: the process umask, which main installs
+// before calling this and which cannot move in here for the reason main gives.
 func run(
 	ctx context.Context,
 	args []string,
