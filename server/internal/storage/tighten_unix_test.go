@@ -112,6 +112,12 @@
 //     fmask mount options against dataDirMode and indexFileMode. Scenario 35
 //     pins the quoting of that same command and asserts nothing about which
 //     bits it names, so a mask that moved without the message moving was green
+//  40. the repair mask still holds the value cmd/mediaserver writes out as its
+//     umask floor — checks: dataDirTightenMask against 0o027, and that it stays
+//     the complement of dataDirMode. The floor and the repair are the same bits
+//     on purpose, so a file created under the floor needs no repair from here;
+//     the value is shared and the constant is not, which leaves a literal in
+//     another directory tracking a constant derived in this one
 //
 // Out of scope:
 //   - The chmod that fails after the open succeeded, for an index file. Staging
@@ -1077,6 +1083,55 @@ func TestTightenDataDir(t *testing.T) {
 		if want := dataDirOpenFailed; !strings.Contains(logged.String(), want) {
 			t.Errorf("the log is %s, want it to say %q: the errno is the only thing this branch has "+
 				"to offer an operator", logged.String(), want)
+		}
+	})
+}
+
+// TestDataDirTightenMaskValue covers the value cmd/mediaserver's process umask
+// mirrors. See scenario 40 in the file header.
+//
+// Its own function, for the reason TestRefuseWritableDataDir below gives about
+// its own: it stages no filesystem, so hanging it off a scenario that needs a
+// chmod would let a root runner skip the drift check away with it.
+//
+// It asserts a literal rather than reaching for cmd/mediaserver's constant,
+// which it cannot see — that package is a main and its tests are forced into
+// package main, so nothing there can import this one's unexported constants
+// either. Both ends therefore pin the same stated number independently, which is
+// the shape withoutpath_test.go already records for a value duplicated rather
+// than shared: tested twice, with neither test reaching across.
+func TestDataDirTightenMaskValue(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the repair mask is the value the process umask floor mirrors", func(t *testing.T) {
+		// Attributes checked: dataDirTightenMask against the literal
+		// cmd/mediaserver writes out, and against the complement of dataDirMode.
+		t.Parallel()
+
+		// The number cmd/mediaserver's processUmask is written as. Spelled here
+		// rather than derived from dataDirRefuseMask, because deriving it would
+		// re-state the constant's own definition and go green on exactly the
+		// change this is here to catch: widening the refusal moves the derived
+		// value, and the floor in the other directory would not move with it.
+		const floor fs.FileMode = 0o027
+
+		if dataDirTightenMask != floor {
+			t.Errorf("dataDirTightenMask = %#o, want %#o — cmd/mediaserver's processUmask is that "+
+				"number written out as a literal so the floor under everything the process creates "+
+				"and the repair this package applies agree. Moving this constant without moving "+
+				"that one leaves files created below the floor for this pass to find",
+				dataDirTightenMask, floor)
+		}
+
+		// The relation that makes the value the right one rather than a number
+		// two places happen to share: what is cleared is what dataDirMode does
+		// not grant. If the directory this server wants ever stops being 0750,
+		// the floor is wrong even when both literals still read 0o027.
+		if want := fs.FileMode(0o777) &^ dataDirMode; dataDirTightenMask != want {
+			t.Errorf("dataDirTightenMask = %#o, want %#o — it is dataDirMode read backwards, and "+
+				"cmd/mediaserver's floor mirrors it on that basis. A dataDirMode that moved without "+
+				"this moving would leave the floor describing a mode nothing wants",
+				dataDirTightenMask, want)
 		}
 	})
 }

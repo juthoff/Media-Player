@@ -50,6 +50,11 @@
 //     bits of five freshly created entries, one per row of the table, covering
 //     the widest a file and a directory can ask for, what SQLite asks for, what
 //     os.CreateTemp and the signing key ask for, and dataDirMode
+//  3. the floor still holds the value internal/storage repairs to — checks:
+//     processUmask against 0o027. Scenario 2's dir-0750 row catches this floor
+//     being tightened to 0o077 and nothing catches it being widened, or the
+//     mask on the other side of the boundary moving; this is the half of the
+//     pair that lives here, and internal/storage's scenario 40 is the other
 //
 // Out of scope:
 //   - Driving run end to end under the floor. internal/storage narrows the
@@ -113,6 +118,32 @@ func TestApplyUmask(t *testing.T) {
 		if replaced != sentinelUmask {
 			t.Errorf("applyUmask() = %#o, want %#o — the mask it replaced, which is what a "+
 				"caller needs to put the process back", replaced, sentinelUmask)
+		}
+	})
+
+	t.Run("the floor still holds the value internal/storage repairs to", func(t *testing.T) {
+		// Attributes checked: processUmask against the number internal/storage's
+		// dataDirTightenMask comes to.
+		//
+		// A literal and not that constant, which this package cannot see: it is
+		// unexported, and a main package's tests cannot import their own package
+		// let alone reach across for an internal detail. Both ends pin the same
+		// stated number independently instead, which is what withoutpath_test.go
+		// records about a value duplicated rather than shared — tested twice,
+		// with neither test reaching across. internal/storage's scenario 40 is
+		// the other half, and says so.
+		//
+		// Not folded into the table below. Those rows assert on a mode read back
+		// off a file the floor was applied to, which is the floor's effect; this
+		// asserts the floor's value, and a row that created nothing would have to
+		// explain itself in a column the table does not have.
+		const repair = 0o027
+
+		if processUmask != repair {
+			t.Errorf("processUmask = %#o, want %#o — internal/storage's dataDirTightenMask is what "+
+				"it mirrors, and the two agree so that a file created under this floor needs no "+
+				"repair from that pass. A floor that widened without the mask widening leaves a "+
+				"window this command exists to close", processUmask, repair)
 		}
 	})
 
