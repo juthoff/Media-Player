@@ -19,8 +19,10 @@
 // Scenarios:
 //  1. the writer's DSN names the four pragmas — checks: the parsed `file:`
 //     prefix, the path, and the set of `_pragma` values
-//  2. the reader's DSN adds query_only, last — checks: the same set plus
-//     query_only, and that journal_mode precedes it
+//  2. the reader's DSN adds query_only, and the driver applies it after
+//     journal_mode — checks: the same set plus query_only, that neither is
+//     hoisted by the driver's busy_timeout rule, and that journal_mode sorts
+//     ahead of it under the key the driver actually orders by
 //  3. the driver honours the writer's DSN — checks: PRAGMA journal_mode,
 //     foreign_keys, busy_timeout and synchronous read back from a connection
 //     opened with it
@@ -46,9 +48,12 @@ import (
 	"testing"
 )
 
-// pragmasOf returns the `_pragma` values a DSN carries, in the order they
-// appear. Order is part of the meaning: query_only has to come after
-// journal_mode, because setting a journal mode is itself a write.
+// pragmasOf returns the `_pragma` values a DSN carries, in the order they appear
+// in the query string.
+//
+// That order is not the order they are applied in, and nothing should assert on
+// it as though it were: the driver sorts these values before running them. See
+// driverSortKey, and scenario 2 for the property that does hold.
 func pragmasOf(t *testing.T, dataSource string) []string {
 	t.Helper()
 
@@ -63,6 +68,41 @@ func pragmasOf(t *testing.T, dataSource string) []string {
 		t.Fatalf("parsing the DSN %q: %v", dataSource, err)
 	}
 	return parsed.Query()["_pragma"]
+}
+
+// driverSortKey is the key modernc.org/sqlite orders the `_pragma` values by
+// before applying them: the value trimmed and lowercased.
+//
+// Duplicated from the driver rather than imported, because it is unexported
+// there. That makes this a copy that can go stale, which is the trade — the
+// alternative is asserting nothing about application order at all, which is what
+// scenario 2 used to do. The rest of the rule, that a busy_timeout prefix is
+// hoisted ahead of everything, is asserted in the scenario rather than
+// reimplemented here: one comparison is worth mirroring, a sort is not.
+func driverSortKey(pragma string) string {
+	return strings.TrimSpace(strings.ToLower(pragma))
+}
+
+// onlyWithPrefix returns the single `_pragma` value whose name is prefix,
+// failing the test if there is not exactly one.
+//
+// By prefix rather than by whole value so that a scenario asserting where a
+// pragma is applied does not also have to know what it is set to — and so that
+// changing journal_mode(WAL) to journal_mode(wal) does not silently stop
+// matching, leaving the ordering unasserted.
+func onlyWithPrefix(t *testing.T, pragmas []string, prefix string) string {
+	t.Helper()
+
+	var found []string
+	for _, p := range pragmas {
+		if strings.HasPrefix(driverSortKey(p), prefix) {
+			found = append(found, p)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the DSN carries %d values named %s among %v, want exactly one", len(found), prefix, pragmas)
+	}
+	return found[0]
 }
 
 // openWith opens a single connection using the given DSN and closes it when the
@@ -124,23 +164,45 @@ func TestDSN(t *testing.T) {
 		}
 	})
 
-	t.Run("the reader's connection string adds query_only, after journal_mode", func(t *testing.T) {
+	t.Run("the reader's connection string adds query_only, applied after journal_mode", func(t *testing.T) {
 		// Attributes checked: the presence of query_only among the _pragma values,
-		// and its position relative to journal_mode.
+		// that neither it nor journal_mode is hoisted by the driver's busy_timeout
+		// rule, and that journal_mode sorts ahead of it under the driver's key.
 		t.Parallel()
 
 		got := pragmasOf(t, dsn("/var/lib/mediaplayer/index.db", true))
 
-		journal := slices.Index(got, "journal_mode(WAL)")
-		readOnly := slices.Index(got, "query_only(true)")
-		if readOnly < 0 {
-			t.Fatalf("dsn(..., true) carries %v, want it to include query_only(true) — a stray "+
-				"write on the reader pool would otherwise take the write lock", got)
-		}
+		journal := onlyWithPrefix(t, got, "journal_mode")
+		readOnly := onlyWithPrefix(t, got, "query_only")
+
 		// Setting a journal mode is itself a write, so a connection made read-only
-		// first could not apply it.
-		if journal < 0 || readOnly < journal {
-			t.Errorf("dsn(..., true) carries %v, want query_only after journal_mode", got)
+		// first could not apply it. What used to be asserted here was the order
+		// these two appear in the DSN, which decides nothing: the driver sorts the
+		// values before it runs them, so appending query_only last does not make it
+		// run last, and the assertion stayed green whatever order the driver then
+		// chose. The two halves below are the sort rule itself, and between them
+		// they are what actually holds the ordering up.
+		//
+		// The hoist first. A value whose name begins busy_timeout jumps the queue
+		// whatever else is in the list, so a pragma renamed into that prefix would
+		// reverse the pair without touching either of these lines.
+		for _, v := range []string{journal, readOnly} {
+			if strings.HasPrefix(driverSortKey(v), "busy_timeout") {
+				t.Errorf("dsn(..., true) carries %q, which the driver hoists to the front of the "+
+					"pragma list: the order between journal_mode and query_only is then no longer "+
+					"the alphabetical one this scenario relies on", v)
+			}
+		}
+
+		// Then the alphabet, which is the whole of the rest of the rule. This is a
+		// coincidence that happens to be true rather than something the DSN builder
+		// arranges — storage.go says so — and it is why it is asserted here rather
+		// than assumed there.
+		if driverSortKey(readOnly) < driverSortKey(journal) {
+			t.Errorf("the driver applies %q before %q: it sorts the _pragma values case-"+
+				"insensitively, and under that key these two are the wrong way round. Setting a "+
+				"journal mode is a write, so a connection already made read-only cannot apply it",
+				readOnly, journal)
 		}
 	})
 
