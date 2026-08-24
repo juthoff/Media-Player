@@ -923,6 +923,20 @@ func indexPaths(path string) []string {
 // index.db-journal passes here and is played back into the index. That one is
 // not this function's to catch and never was.
 //
+// And one that sits above all of it rather than beside it: the directory chain
+// over the one this package judges. Open creates the data directory with
+// MkdirAll, which makes every missing ancestor at the same mode, and then hands
+// tightenDataDir the leaf alone. No ancestor is inspected — neither the ones
+// MkdirAll created nor the ones that were already there. Somebody who can write
+// one of them has no use for these four names at all: they can move the leaf
+// aside and leave their own directory where it stood, index and companions
+// together, and from the leaf inward the result is exactly what a legitimate
+// data directory looks like. What bounds that is the deployment rather than any
+// check here — an add-on /data is a supervisor-created volume under a root-owned
+// chain — and what is done about it is this paragraph. Walking the chain would
+// need an answer for where to stop walking, and a mount point, a container
+// boundary and a home directory each give a different one.
+//
 // Two other things it does not tell apart: a hard link, and a regular file
 // another user planted and owns. Neither differs from the index by file type,
 // which is all this reads, and no owner check is made here the way
