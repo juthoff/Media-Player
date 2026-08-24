@@ -770,6 +770,17 @@ func shellQuote(s string) string {
 // replaced by an ordinary log with the handle still live and the writes above
 // succeed.
 //
+// A pipe with a live writer behind it changes none of that, which is worth
+// recording because it is the version of the plant that sounds dangerous. Fed a
+// valid write-ahead log header, the name is still opened as the log, reads still
+// answer from the index behind it, and the header is still sitting in the pipe
+// afterwards — measured by priming it with exactly one header and reading the
+// same bytes back with the handle still live. Nothing is consumed because
+// nothing is read: the frame count comes from a size, and a pipe reports zero.
+// So there is no route from a written pipe to a page in the index, which is the
+// thing that would have made this worse than a nuisance, since everything above
+// this package trusts what the index says.
+//
 // Measured on darwin with refusePlantedIndex's regular-file branch removed, so
 // that the open is reached at all. That carries to the add-on's linux/arm64
 // despite being a different translation of the driver: the two targets get
