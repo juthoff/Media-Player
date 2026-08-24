@@ -65,6 +65,9 @@ type rootIndex struct {
 //   - The removal pass runs before the titles are written. A file that has gone
 //     frees the episode slot it held, so removing first turns most of what
 //     would otherwise be a unique-index collision into an ordinary insert.
+//   - Thumbnails are extracted after the removal and before the titles. After,
+//     so that no frame is grabbed from a file that has gone; before, because the
+//     title rows are what carry the identifiers the extraction produces.
 //   - The unmatched set is written last, in one transaction, so that a root
 //     which failed anywhere above leaves the previous scan's report intact
 //     rather than a half-erased one.
@@ -129,11 +132,21 @@ func (s *Scanner) scanRoot(ctx context.Context, lib library.Library, mode scanMo
 		return summary, nil, err
 	}
 
+	// After the removal so that a file which has gone is not extracted for, and
+	// before the titles because they are what write the identifiers it returns.
+	// It runs over every file still present rather than only the ones this scan
+	// probed: a library indexed by a build before thumbnails existed has
+	// unchanged rows and an empty cache, and so has one whose extraction failed
+	// last run or whose images somebody deleted. None of those is ever a probe
+	// target, so tying the two together would make a backfill cost a full
+	// re-probe of the library over SMB.
+	images := s.thumbnailAll(ctx, lib, current)
+
 	var parseFindings []finding
 	if lib.Type == library.TypeSeries {
-		parseFindings, err = s.reconcileSeries(ctx, lib, current, removed, index, &summary)
+		parseFindings, err = s.reconcileSeries(ctx, lib, current, removed, index, images, &summary)
 	} else {
-		parseFindings, err = s.reconcileMovies(ctx, lib, current, index)
+		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images)
 	}
 	if err != nil {
 		return summary, nil, err

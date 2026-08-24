@@ -100,8 +100,9 @@
 // # The order the passes run in
 //
 // Per root: walk, load what the index holds, probe what changed, write those
-// rows, remove the files that have gone, write the titles, prune what nothing
-// points at, and record the unmatched set last. None of those commutes.
+// rows, remove the files that have gone, cache a thumbnail for each file that
+// has none, write the titles, prune what nothing points at, and record the
+// unmatched set last. None of those commutes.
 //
 // Removal before titles is what makes a renumbered season work. An episode slot
 // is unique within a season, so a file that has gone has to give its slot up
@@ -152,6 +153,66 @@
 // would turn a broken image into a restart loop, and would take an
 // already-indexed library away from a household that can still watch it.
 //
+// # Thumbnails
+//
+// A frame is grabbed from each file with ffmpeg and cached on the server's own
+// disk, because the mount is read-only. Which frame is internal/media's
+// business; what this package decides is which files are worth asking about and
+// what a failure costs.
+//
+// The identifier is derived rather than minted — from the library, the relative
+// path, the size, the modification time and the extraction recipe — so it is
+// computable from a row this package already holds, and whether the work is
+// already done is one stat rather than a column to keep in step. That is the
+// whole of why a rescan is still nearly free: an unchanged file yields the
+// identifier it yielded last time, the cached file is found, and no ffmpeg runs.
+// It is self-healing in the same stroke, because a cache somebody emptied is
+// simply a stat that misses — though only as far as the next extraction
+// succeeds. One that fails leaves the row pointing at a file that is not there,
+// which is the better of the two available wrongs.
+//
+// The pass runs over every file still present rather than only the ones this
+// scan probed, and that is deliberate. A library indexed before thumbnails
+// existed has unchanged rows and an empty cache, and so has one whose extraction
+// failed last time; none of those is ever a probe target, so tying the two
+// together would make a backfill cost a full re-probe of the library over the
+// network. As it is, an ordinary incremental scan fills them in.
+//
+// One extraction at a time, where two files are probed at once. A probe reads a
+// header and waits on the network; a decode is this machine's CPU and memory,
+// on hardware that may be serving a film at the same time. The first scan after
+// an upgrade therefore takes markedly longer than the walk alone would suggest,
+// which is a one-off.
+//
+// A failure costs a thumbnail and never a title. It is logged and not recorded
+// against the file: the unmatched set describes files the scan could not place,
+// and a title whose frame grab failed is indexed, playable and placed — putting
+// it there would tell the household a working film was a problem. The row keeps
+// whatever image it already had, on the same rule keepFile follows.
+//
+// A file whose probe read no duration is skipped rather than guessed at. The
+// runtime is what places the frame, and an identifier is stable, so a frame
+// taken at the wrong offset would be cached for ever rather than corrected.
+//
+// A series has no file of its own and borrows its earliest episode's image,
+// keeping it for as long as that image is still one of its episodes' —
+// otherwise an intermittent failure would move a series' picture back and forth
+// and write the row every time. What an episode has, for this purpose, is what
+// its row will carry rather than what this scan extracted, so a failed
+// extraction does not move a series any more than it moves the episode.
+//
+// A run that produced nothing at all for a series leaves the stored image
+// standing, which is the file-level rule above applied one level up. It has to
+// be said separately because a series does not reach that rule through the same
+// path an episode does, and getting it wrong blanks every series in the library
+// the first time a deployment loses its ffmpeg.
+//
+// Nothing sweeps the cache. A file that changed leaves its old image behind, at
+// tens of kilobytes a time, and deleting the directory is the remedy until a
+// sweep is written; doing it safely needs to know that a run covered every root
+// and that none of them aborted, which is a scan-wide fact rather than a
+// per-root one.
+//
 // # Known and accepted limits
 //
 // A file's identity is its path. Renaming a file is a removal and an addition,
@@ -168,9 +229,5 @@
 // else, which on a Mac-authored share is a great many report entries. Issue #50
 // is where they stop being.
 //
-// Thumbnails are not generated here; image identifiers already in the index are
-// carried across a rewrite rather than cleared, so that issue #8 can fill them
-// in without this package needing to know. Numbering-mode overrides are issue
-// #45. The HTTP operations that drive this package are issue #9 — nothing calls
-// Start yet.
+// Numbering-mode overrides are issue #45.
 package scanner

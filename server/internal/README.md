@@ -16,7 +16,7 @@ contains.
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
-| `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | probe only |
+| `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | real |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
@@ -32,7 +32,7 @@ contains.
       api/  ────implements────►  api/gen.ServerInterface   (generated from the contract)
         │
         ├──► auth/ ──────► storage/   (check a token, run the pairing flow)
-        ├──► scanner/ ──► media/    (ffprobe)
+        ├──► scanner/ ──► media/    (ffprobe, and ffmpeg for thumbnails)
         │        └─────► naming/    (path and episode parsing)
         │        └─────► storage/   (reconcile against the index)
         ├──► streaming/ ──► storage/  (resolve an id to a path, then serve bytes)
@@ -44,8 +44,10 @@ contains.
 ```
 
 One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA
-exists. One operation is unserved — `getImage` answers `501` because no scan generates thumbnails,
-so `image_id` is null on every row and there would be nothing to return.
+exists. One operation is unserved — `getImage` answers `501`, and no longer because there is nothing to
+return: scans generate thumbnails and `image_id` is populated. What it now waits on is the question
+of how a request for one is to be authenticated, since an `<img>` tag cannot send a bearer header
+and the contract asks it to. That is issue #26.
 Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner, the streamer
 and the authenticator, `startScan` is what asks the scanner to run, `createStreamUrl` and
 `streamMedia` are what ask the streamer to mint a signed URL and serve the bytes behind it, and the

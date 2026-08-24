@@ -20,9 +20,12 @@ and `api/`, which now reads the index rather than only reporting health.
 `streaming/` is real too: it signs expiring URLs and range-serves the files
 behind them. So is `auth/`: it runs the pairing flow, keeps each device's token
 as a hash and checks the credential on every request that needs one, with the
-admin token kept separate from a device's. `media/` carries its `ffprobe` half,
-but not its `ffmpeg` one. One operation still answers `501`: `getImage`, which
-waits on thumbnails. `webui/` and all of `web/src/` are empty.
+admin token kept separate from a device's. `media/` carries both halves: `ffprobe`
+reads what is in a file, and `ffmpeg` grabs the frame a scan caches as that
+title's thumbnail. One operation still answers `501`: `getImage`, which no longer
+waits on the pictures but on how a request for one is to be authenticated — an
+`<img>` tag cannot send the bearer header the contract asks for, which is issue
+#26. `webui/` and all of `web/src/` are empty.
 
 | Path | Responsibility |
 |---|---|
@@ -193,6 +196,9 @@ derives from the library is written next to the media:
 | Generated stream-URL signing key | The Pi's SSD |
 
 The two derived stores are disposable — a rescan rebuilds them from the files.
+The thumbnails are the more disposable of the two: an image is named by an
+identifier derived from the file it came from, so deleting one costs a single
+`ffmpeg` run on the next scan, and deleting the directory costs one per title.
 The signing key is not: nothing rebuilds it, and wiping the data directory
 invalidates every stream URL outstanding at that moment, bounded by the one-hour
 lifetime cap. It is also the one thing in there that is a credential rather than

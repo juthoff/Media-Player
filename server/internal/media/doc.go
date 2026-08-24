@@ -1,10 +1,13 @@
-// Package media inspects the files on the mount. Today that is one thing:
-// running ffprobe over a file, once, and turning what it says into the fields
-// the index holds and a verdict on whether the file can be played.
+// Package media inspects the files on the mount. Two things: running ffprobe
+// over a file, once, and turning what it says into the fields the index holds
+// and a verdict on whether the file can be played; and running ffmpeg over it to
+// grab the single frame a scan caches as that title's thumbnail.
 //
-// Nothing here decodes, re-encodes or rewrites anything. ADR 0005 makes direct
-// play the whole playback model, and the mount is read-only in any case, so this
-// package reads and reports and never acts on what it finds.
+// Nothing here re-encodes or rewrites anything on the mount. ADR 0005 makes
+// direct play the whole playback model and the mount is read-only in any case,
+// so this package reads and reports; the one thing it produces is a thumbnail,
+// which is a new image handed back to the caller rather than a change to
+// anything it read. ADR 0005 names that as the sole use of ffmpeg here.
 //
 // # What one probe learns
 //
@@ -109,6 +112,37 @@
 // it: whatever was substituted in between, what gets probed is a regular file
 // inside the root, or the probe fails with ErrNotRegularFile.
 //
+// # One frame, and what fixes which
+//
+// Extract seeks a tenth of the way into the runtime and takes one frame, scales
+// it and returns it as JPEG bytes. A tenth is far enough in to be past a black
+// lead-in, a distributor card or an opening title, and not so far as to give
+// anything away; a fraction rather than a fixed number of seconds, so a
+// twenty-minute episode and a three-hour film are both sampled somewhere
+// representative.
+//
+// The runtime comes from the caller, which read it from the probe. A file that
+// reported none is refused rather than sampled at zero: the offset is the whole
+// of what makes the frame worth having, and an identifier derived from the file
+// is stable, so a frame taken at the wrong place would be cached for ever rather
+// than corrected on the next scan.
+//
+// ThumbnailRecipe names those parameters, and exists so that a caller can fold
+// it into the identifier it stores. Changing the offset, the scale, the quality
+// or the argv means bumping it, which invalidates every cached image by
+// construction instead of leaving a library split between two generations with
+// no way to tell them apart.
+//
+// The bytes come back on ffmpeg's standard output rather than through a path it
+// was given. So the one process here that parses bytes nobody in this repository
+// wrote is never able to create a file: where the image ends up is the caller's
+// decision and the caller's syscall.
+//
+// A clean exit is not taken as proof of an image. ffmpeg exits zero having
+// written nothing when the seek lands past the end of the stream, which a
+// container overstating its duration produces, so the output is checked for the
+// JPEG start-of-image marker instead.
+//
 // # Errors
 //
 // The outcomes are not interchangeable, because the response to each differs. No
@@ -134,13 +168,41 @@
 // names the fault and nothing else, so it is safe the whole way out. Stderr is
 // logged here and goes no further.
 //
+// The extraction side has the same shape and one asymmetry. No ffmpeg on the
+// machine is NewThumbnailer's problem, wrapping ErrExtractUnavailable; a file
+// ffmpeg refuses is an *ExtractError; output past the cap is ErrExtractTooLarge,
+// an ffmpeg killed by a signal is ErrExtractInterrupted, and a clean exit that
+// produced no frame is ErrNoFrame.
+//
+// The asymmetry is that ExtractError carries an exit status and nothing else,
+// where ProbeError carries a description. ffmpeg has no -show_error, so there is
+// no path-free account of the fault to be had — every line it writes has the
+// input path glued to the front. That costs nothing, because nothing acts on
+// why: a probe failure decides whether a file is a title at all, while a failed
+// extraction only ever costs a picture. It also means the rule above holds here
+// by construction rather than by care.
+//
 // # Cost, and reading files nobody in the household wrote
 //
 // Each Probe forks a process and holds one file handle for as long as it runs,
-// so the caller is what bounds concurrency. Each probe is bounded in time end to
+// so the caller is what bounds concurrency. Each Extract does the same and costs
+// far more while it does: a probe reads a header, where an extraction seeks into
+// the file and decodes a frame, which is why it carries its own and longer
+// deadline and why internal/scanner runs one at a time against two probes. Each probe is bounded in time end to
 // end, ffprobe's environment is emptied so that a compromised child inherits no
 // secret, and what it prints is capped — so a file crafted to hang or to print
 // gigabytes costs one slot for one timeout rather than the scan.
+//
+// The two binaries are given deliberately different input policies, and the
+// difference is a duty rather than an oversight. Both are held to
+// -protocol_whitelist file, so neither can be steered onto the network. Only the
+// extraction also carries -format_whitelist: a demuxer is chosen by content, so
+// a file the household wrote can be an ffconcat script or an HLS playlist
+// whatever it is named. The probe cannot refuse those, because ADR 0005 requires
+// a file this server will not play to be recorded with a reason a human can act
+// on, and finding the reason means demuxing it. An extraction owes nobody that
+// explanation — a failure costs a picture and nothing branches on why — so it
+// refuses everything outside the family this server plays.
 //
 // The cap bounds what this process holds, not what ffprobe allocates while
 // demuxing. A file that makes ffprobe itself exhaust memory is bounded by the
@@ -170,6 +232,15 @@
 // handing the descriptor to the child as /dev/fd/N, which changes the argv this
 // package documents and needs proving against the ffmpeg build the add-on ships;
 // issue #95 is where that goes.
+//
+// Extract has the same hole and a worse consequence. It opens under the root the
+// same way and hands ffmpeg the same path, so a substitution winning the same
+// window has a frame decoded out of a different inode — and unlike a probe's
+// codec fields, that frame is written into the cache and is what the household
+// is shown as the title's picture. The identifier it is cached under is derived
+// from the file the index names, so nothing later notices the disagreement.
+// Handing the child a descriptor closes both at once, which is why issue #95 is
+// one issue rather than two.
 //
 // One reporting gap goes with it. ErrNotRegularFile covers the final path
 // component; an intermediate directory that has become a link out of the root

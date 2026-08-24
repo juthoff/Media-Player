@@ -7,10 +7,11 @@
 // stops, a process that outlives its deadline. A fake injected through an
 // interface would replace exactly the part being relied on, so instead a
 // #!/bin/sh script written into t.TempDir() stands in for ffprobe: it records
-// its argv, prints a canned document read from a sibling file, prints canned
-// diagnostics on stderr, and exits with a chosen status. Keeping the JSON in its
-// own file rather than inside the script means no amount of quoting can corrupt
-// it. Production code gains no test-only seam.
+// its argv, prints canned output read from a sibling file, prints canned
+// diagnostics on stderr, and exits with a chosen status. Keeping the output in
+// its own file rather than inside the script means no amount of quoting can
+// corrupt it — which is what also lets the same script stand in for ffmpeg and
+// print bytes that are not text at all. Production code gains no test-only seam.
 //
 // Package media_test: New, Probe, Binary, Info and the three error values are
 // the whole surface, and asserting from outside proves the scanner can use them
@@ -37,6 +38,9 @@
 // Out of scope:
 //   - Probe itself, which probe_test.go drives against canned ffprobe documents
 //     and faststart_test.go against canned bytes.
+//   - NewThumbnailer and Extract, which thumbnail_test.go drives against the
+//     same fake standing in for ffmpeg, and thumbnail_unix_test.go for the
+//     entries that are not regular files.
 //   - Real ffprobe, which integration_test.go covers when the binary is there.
 //   - Concurrent use of one Prober. It holds no mutable state after New, so a
 //     test would be asserting that three fields are never written to. What backs
@@ -155,17 +159,43 @@ type fakeProbe struct {
 }
 
 // newFake stands ffprobe up as a shell script and returns a Prober that runs it.
-//
-// The script, its canned stdout and its canned stderr all live in the test's own
-// temporary directory, so two fakes in one test cannot see each other's files.
 func newFake(t *testing.T, opts fakeOptions) *fakeProbe {
 	t.Helper()
 
+	binaryPath, argvPath := stageFakeBinary(t, "ffprobe", opts)
+
+	logger := opts.logger
+	if logger == nil {
+		logger = discardLogger()
+	}
+	prober, err := media.New(media.Options{Binary: binaryPath, Timeout: opts.timeout, Logger: logger})
+	if err != nil {
+		t.Fatalf("New() with the fake ffprobe = %v, want nil", err)
+	}
+	return &fakeProbe{prober: prober, argvPath: argvPath}
+}
+
+// stageFakeBinary writes the shell script that stands in for one of the two
+// binaries this package runs, and returns the script's path together with the
+// file it records its argv into.
+//
+// The script, its canned stdout and its canned stderr all live in the test's own
+// temporary directory, so two fakes in one test cannot see each other's files.
+//
+// It is split out of newFake because ffmpeg needs exactly the same treatment:
+// the process failures worth covering — a non-zero status, a signal, output past
+// a cap, a run that outlives its deadline — are the same failures whichever
+// binary is behind them, and only the Options they are handed to differ.
+func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, argvPath string) {
+	t.Helper()
+
 	dir := t.TempDir()
-	stdoutPath := filepath.Join(dir, "stdout.json")
+	// Not "stdout.json": the same script prints an ffprobe document for one
+	// caller and JPEG bytes for the other, and only the shell ever reads it.
+	stdoutPath := filepath.Join(dir, "stdout")
 	stderrPath := filepath.Join(dir, "stderr.txt")
-	argvPath := filepath.Join(dir, "argv.txt")
-	binaryPath := filepath.Join(dir, "ffprobe")
+	argvPath = filepath.Join(dir, "argv.txt")
+	binaryPath = filepath.Join(dir, name)
 
 	writeFile(t, stdoutPath, []byte(opts.stdout))
 	writeFile(t, stderrPath, []byte(opts.stderr))
@@ -195,25 +225,25 @@ func newFake(t *testing.T, opts fakeOptions) *fakeProbe {
 	fmt.Fprintf(&script, "exit %d\n", opts.exit)
 
 	if err := os.WriteFile(binaryPath, []byte(script.String()), 0o755); err != nil {
-		t.Fatalf("staging the fake ffprobe: %v", err)
+		t.Fatalf("staging the fake %s: %v", name, err)
 	}
-
-	logger := opts.logger
-	if logger == nil {
-		logger = discardLogger()
-	}
-	prober, err := media.New(media.Options{Binary: binaryPath, Timeout: opts.timeout, Logger: logger})
-	if err != nil {
-		t.Fatalf("New() with the fake ffprobe = %v, want nil", err)
-	}
-	return &fakeProbe{prober: prober, argvPath: argvPath}
+	return binaryPath, argvPath
 }
 
 // arguments returns the argv the fake recorded, and nil when the fake never ran.
 func (f *fakeProbe) arguments(t *testing.T) []string {
 	t.Helper()
 
-	raw, err := os.ReadFile(f.argvPath)
+	return recordedArguments(t, f.argvPath)
+}
+
+// recordedArguments reads back the argv a fake wrote, one argument per line, and
+// returns nil when the file is not there — which is how a scenario proves the
+// binary was never started at all.
+func recordedArguments(t *testing.T, argvPath string) []string {
+	t.Helper()
+
+	raw, err := os.ReadFile(argvPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

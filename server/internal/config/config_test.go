@@ -22,16 +22,19 @@
 //  3. SigningKeyPath places the key file inside the data directory — checks:
 //     the returned path for the default data directory and for a configured
 //     one, and that it is not the index's own path
-//  4. Format accepts only the two rendered forms — checks: Format.Valid for
+//  4. ThumbnailDir places the thumbnail cache inside the data directory —
+//     checks: the returned path for the default data directory and for a
+//     configured one, and that it collides with neither the index nor the key
+//  5. Format accepts only the two rendered forms — checks: Format.Valid for
 //     text, json, the empty string, an uppercase spelling and an unknown one
-//  5. Validate accepts a well-formed configuration with library roots — checks:
+//  6. Validate accepts a well-formed configuration with library roots — checks:
 //     that Validate returns nil when every rule is satisfied
-//  6. Validate names each malformed setting — checks, per case: the number of
+//  7. Validate names each malformed setting — checks, per case: the number of
 //     problems the joined error carries, the substrings identifying the setting
 //     and the index of the offending library, and that unrelated settings are
 //     not mentioned
-//  7. Validate reports every problem at once — checks: the count of joined
-//     problems and that all five expected substrings appear in one error
+//  8. Validate reports every problem at once — checks: the count of joined
+//     problems and that all six expected substrings appear in one error
 //
 // Out of scope:
 //   - normalize, which is unexported and observable only through Load; its one
@@ -178,6 +181,35 @@ func TestConfig(t *testing.T) {
 		// each be a data directory with one usable file in it.
 		if cfg.SigningKeyPath() == cfg.IndexPath() {
 			t.Errorf("SigningKeyPath() and IndexPath() are both %q", cfg.IndexPath())
+		}
+	})
+
+	t.Run("ThumbnailDir places the thumbnail cache inside the data directory", func(t *testing.T) {
+		// Attributes checked: the path returned by ThumbnailDir for the default
+		// data directory and for a configured one, and that it differs from
+		// IndexPath and from SigningKeyPath.
+		t.Parallel()
+
+		// Beside the index and the key rather than on the mount, and that placement
+		// is the decision worth pinning: a thumbnail is derived state that the Pi
+		// regenerates, and writing it onto the NAS would spin up a household's disks
+		// and litter their library with files they did not put there.
+		if got, want := config.Defaults().ThumbnailDir(),
+			filepath.Join("data", "thumbnails"); got != want {
+			t.Errorf("Defaults().ThumbnailDir() = %q, want %q", got, want)
+		}
+
+		cfg := config.Defaults()
+		cfg.Data.Dir = filepath.Join("/var", "lib", "mediaplayer")
+		want := filepath.Join("/var", "lib", "mediaplayer", "thumbnails")
+		if got := cfg.ThumbnailDir(); got != want {
+			t.Errorf("ThumbnailDir() = %q, want %q", got, want)
+		}
+		// A cache directory sharing a name with either file would make the data
+		// directory hold one usable thing instead of three.
+		if cfg.ThumbnailDir() == cfg.IndexPath() || cfg.ThumbnailDir() == cfg.SigningKeyPath() {
+			t.Errorf("ThumbnailDir() = %q, which collides with the index at %q or the signing "+
+				"key at %q", cfg.ThumbnailDir(), cfg.IndexPath(), cfg.SigningKeyPath())
 		}
 	})
 
@@ -394,7 +426,7 @@ func TestConfig(t *testing.T) {
 
 	t.Run("Validate reports every problem at once", func(t *testing.T) {
 		// Attributes checked: the number of problems in the joined error, and that
-		// all five expected substrings appear in the single returned error.
+		// all six expected substrings appear in the single returned error.
 		t.Parallel()
 
 		// This configuration is edited through an add-on form and read back on a

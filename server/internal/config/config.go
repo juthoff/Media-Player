@@ -41,6 +41,16 @@ const indexFileName = "index.db"
 // entry to keep in step with the other three.
 const signingKeyFileName = "stream-signing.key"
 
+// thumbnailDirName is the directory of generated thumbnails inside the data
+// directory, one JPEG per file the scanner grabbed a frame from.
+//
+// A directory rather than a file, and the one entry here that holds many. Its
+// contents are named by the image identifier the index carries, which is derived
+// from the source file rather than minted — so the scanner decides whether a
+// thumbnail already exists with a stat, and a rescan of a library nothing has
+// touched runs no ffmpeg at all.
+const thumbnailDirName = "thumbnails"
+
 // Format is how log records are rendered.
 type Format string
 
@@ -65,8 +75,8 @@ func (f Format) Valid() bool { return f == FormatText || f == FormatJSON }
 type Config struct {
 	// HTTP is how the server listens.
 	HTTP HTTP
-	// Data is where the server writes its own state — the derived index, and the
-	// one thing in there that is not derived.
+	// Data is where the server writes its own state — the derived index, the
+	// thumbnail cache, and the one thing in there that is not derived.
 	Data Data
 	// Log is how the server reports what it is doing.
 	Log Log
@@ -93,16 +103,17 @@ type HTTP struct {
 // Data is where the server's own state is written.
 //
 // It is never the media mount. The NAS is mounted read-only on purpose, so
-// everything the server derives — the index, and later the thumbnail cache —
-// lives on the machine's own disk instead.
+// everything the server derives — the index and the thumbnail cache — lives on
+// the machine's own disk instead.
 //
 // Not everything in there is derived, though, and the difference matters to
 // whoever backs the directory up or wipes it: the stream-URL signing key is
 // generated once and kept, so the directory holds a credential as well as a
 // cache. A rescan rebuilds the index; nothing rebuilds the key.
 type Data struct {
-	// Dir is the directory holding the SQLite index and the generated
-	// stream-URL signing key. It is created at startup if it does not exist.
+	// Dir is the directory holding the SQLite index, the generated stream-URL
+	// signing key and the thumbnail cache. It is created at startup if it does
+	// not exist.
 	Dir string
 }
 
@@ -217,6 +228,20 @@ func (c Config) IndexPath() string {
 // discovered by grepping for the packages that write into it.
 func (c Config) SigningKeyPath() string {
 	return filepath.Join(c.Data.Dir, signingKeyFileName)
+}
+
+// ThumbnailDir returns the directory holding the generated thumbnails.
+//
+// The third of the three paths declared here, for the reason the other two
+// give: what the data directory holds is stated in one place rather than
+// discovered by grepping for the packages that write into it.
+//
+// It is the only one that is disposable in full. Deleting it costs a rescan of
+// the frames and nothing else — where deleting the index strands playback
+// progress, and deleting the signing key invalidates every stream URL
+// outstanding.
+func (c Config) ThumbnailDir() string {
+	return filepath.Join(c.Data.Dir, thumbnailDirName)
 }
 
 // Validate reports every problem with the configuration at once, joined into a

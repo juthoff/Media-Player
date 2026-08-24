@@ -53,6 +53,39 @@ var (
 	// would publish a verdict on a title that is very likely fine, and leave it
 	// there until someone rescans.
 	ErrProbeInterrupted = errors.New("media: ffprobe was killed before it finished")
+
+	// ErrExtractUnavailable reports that the ffmpeg binary could not be found.
+	// NewThumbnailer returns it wrapped, the counterpart to ErrProbeUnavailable
+	// and told apart from it for the same reason: it is a fact about the
+	// deployment rather than about any file.
+	//
+	// The two are separate values even though one package ships both binaries,
+	// because an image installed with only one of them is a real state and the
+	// consequences differ. No ffprobe means no scan can index anything; no
+	// ffmpeg means a scan indexes normally and generates no thumbnails.
+	ErrExtractUnavailable = errors.New("media: ffmpeg was not found")
+
+	// ErrExtractTooLarge reports that ffmpeg printed more image than this
+	// package is willing to hold. A scaled-down single frame is tens of
+	// kilobytes, so output large enough to reach the cap is a file answering
+	// with something other than the thumbnail that was asked for.
+	ErrExtractTooLarge = errors.New("media: the extracted image exceeded the size limit")
+
+	// ErrNoFrame reports that ffmpeg exited cleanly and wrote nothing.
+	//
+	// A seek past the end of a shorter-than-advertised file is the case that
+	// matters: the container's duration is what fixes the offset, and a
+	// container may overstate it. It is a fact about the file rather than about
+	// the machine, and it costs that file its thumbnail and nothing more.
+	ErrNoFrame = errors.New("media: ffmpeg produced no frame")
+
+	// ErrExtractInterrupted reports that ffmpeg was killed by a signal rather
+	// than exiting on its own.
+	//
+	// The counterpart to ErrProbeInterrupted, and the OOM killer on a Pi is the
+	// case that matters here too — more so, because decoding a frame costs far
+	// more memory than reading a header does. It says nothing about the file.
+	ErrExtractInterrupted = errors.New("media: ffmpeg was killed before it finished")
 )
 
 // ProbeError reports that ffprobe ran and refused the file — it is not media,
@@ -90,4 +123,28 @@ func (e *ProbeError) Error() string {
 		return fmt.Sprintf("ffprobe exited with status %d", e.ExitCode)
 	}
 	return "ffprobe rejected the file: " + e.Message
+}
+
+// ExtractError reports that ffmpeg ran and refused the file — there was no frame
+// in it to grab, or none this build of ffmpeg can decode.
+//
+// It carries only the exit status, where ProbeError also carries a message.
+// ffprobe has -show_error, which names a fault on stdout without naming the
+// file; ffmpeg has no equivalent, and writes its diagnostics to stderr with the
+// input path glued into them. Those are logged inside this package and go no
+// further, so what is left to report out here is the status.
+//
+// That costs nothing this server acts on: unlike a probe failure, which decides
+// whether a file is a title at all, a failed extraction only ever costs a
+// thumbnail. Nothing branches on why.
+type ExtractError struct {
+	// ExitCode is the status ffmpeg exited with, always positive. A process
+	// killed by a signal never reaches this type — that is ErrExtractInterrupted.
+	ExitCode int
+}
+
+// Error renders the fault without disclosing which file it was, so that the
+// string is safe to log beside a title's name.
+func (e *ExtractError) Error() string {
+	return fmt.Sprintf("ffmpeg exited with status %d", e.ExitCode)
 }

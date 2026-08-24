@@ -13,9 +13,11 @@ them, never re-encoding anything. And it now authenticates: `auth/` runs the con
 pairing flow, stores each device's token as a hash, and checks the credential on every request that
 needs one, with the admin token kept separate from a device's. `config/`, `library/`, `storage/`,
 `naming/`, `scanner/`, `api/`, `streaming/` and `auth/` are real, and so are both schema migrations.
-`media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, but the
-thumbnail half of that package is not written. One operation still answers `501` — `getImage`, which
-waits on those thumbnails — and `webui/` is still empty.
+`media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, and grabs a
+frame with `ffmpeg` for the thumbnail a scan caches. One operation still answers `501` — `getImage`,
+which now waits not on the pictures but on how a request for one is to be authenticated, since an
+`<img>` tag cannot send the bearer header the contract asks for (issue #26) — and `webui/` is still
+empty.
 
 ## What's in here
 

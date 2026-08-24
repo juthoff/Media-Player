@@ -23,8 +23,8 @@
 //
 // Package scanner_test: New, Start, Status, Shutdown, the three errors and the
 // four reason constants are the whole surface, and asserting from outside
-// proves the HTTP handlers of issue #9 can drive it the way they will. Nothing
-// unexported is reached for.
+// proves the HTTP handlers in internal/api can drive it the way they do.
+// Nothing unexported is reached for.
 //
 // The suite needs a POSIX shell for the fake ffprobe, so TestMain skips it
 // whole on Windows.
@@ -47,11 +47,13 @@
 //     status_test.go drives.
 //   - A file that stops being a file while the scan is probing, which
 //     substitution_unix_test.go drives through the afterProbing hook below.
-//   - The HTTP operations that will call Start and Status. They still answer
-//     501; issue #9 is where they stop.
-//   - Thumbnails (#8), dotfile and AppleDouble skipping (#50), the resource
-//     bounds of #51 and the numbering-mode overrides of #45. None of them is
-//     built.
+//   - Thumbnail generation, which thumbnail_test.go drives through a second
+//     fake binary standing in for ffmpeg — including the rescan that must fork
+//     none of them.
+//   - The HTTP operations that call Start and Status. They are internal/api's
+//     subject, and its scan_test.go is where they are covered.
+//   - Dotfile and AppleDouble skipping (#50), the resource bounds of #51 and
+//     the numbering-mode overrides of #45. None of them is built.
 //   - Real ffprobe, covered by internal/media's integration_test.go, and the
 //     numbering rules themselves, covered by internal/naming.
 package scanner_test
@@ -352,6 +354,19 @@ func mp4Format(duration float64) string {
 		`"size":"112","bit_rate":"222536"}`, duration)
 }
 
+// matroskaFormat is the container block of a Matroska lasting the given number
+// of seconds — a file ffprobe reads perfectly well and this server will not
+// play.
+//
+// It is the shape of a mis-named file on a share the household writes to, and
+// ADR 0005 requires such a file to be indexed with a reason rather than dropped.
+// Container therefore carries the demuxer's own name verbatim, which is what
+// tells it apart from the MP4 family.
+func matroskaFormat(duration float64) string {
+	return fmt.Sprintf(`{"format_name":"matroska,webm","duration":"%f",`+
+		`"size":"112","bit_rate":"222536"}`, duration)
+}
+
 // probeJSON renders an ffprobe document from a format block and the stream
 // blocks that follow it.
 func probeJSON(format string, streams ...string) string {
@@ -605,18 +620,30 @@ func recordingScanner(t *testing.T, db *storage.DB, fake *fakeFFprobe) (*scanner
 }
 
 // scannerWith builds a Scanner over an index, a prober and a logger the
-// scenario chose, and shuts it down when the test ends. It is the one place
-// this package calls scanner.New from with a Scanner to hand back, so the
-// shutdown newScanner describes is registered for every scenario alike.
+// scenario chose, and shuts it down when the test ends.
 func scannerWith(t *testing.T, db *storage.DB, prober *media.Prober, logger *slog.Logger) *scanner.Scanner {
 	t.Helper()
 
-	s, err := scanner.New(scanner.Options{
+	return scannerFrom(t, scanner.Options{
 		DB:         db,
 		Prober:     prober,
 		Extensions: indexedExtensions,
 		Logger:     logger,
 	})
+}
+
+// scannerFrom builds a Scanner from options a scenario assembled itself, and
+// shuts it down when the test ends.
+//
+// It is the one place this package calls scanner.New from with a Scanner to hand
+// back, so the shutdown newScanner describes is registered for every scenario
+// alike. thumbnail_test.go is why it takes whole Options rather than the three
+// values scannerWith does: a Scanner that generates thumbnails needs two more
+// fields set, and they belong to the scenarios that are about them.
+func scannerFrom(t *testing.T, opts scanner.Options) *scanner.Scanner {
+	t.Helper()
+
+	s, err := scanner.New(opts)
 	if err != nil {
 		t.Fatalf("scanner.New() = %v, want a Scanner", err)
 	}
