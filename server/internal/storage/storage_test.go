@@ -29,6 +29,12 @@
 //     and that Open returned no handle
 //  8. the reader pool bound tolerates zero and negative values — checks: that
 //     Open succeeds and that concurrent reads answer
+//  41. the write-ahead log and its shared-memory file are gone once the last
+//     connection closes — checks: that at least one companion was there while
+//     the handle was open, that both names are absent afterwards, the error
+//     Close returned, and that a second Open reads back the root seeded before
+//     it. This is the lifecycle indexPaths states and the precondition
+//     scenarios 18, 25 and 37 each stage against without asserting
 //
 // Out of scope:
 //   - Migration behaviour, which migrate_test.go drives directly against
@@ -443,5 +449,80 @@ func readersName(maxReaders int) string {
 		return "a negative bound selects the default"
 	default:
 		return "a single reader is honoured"
+	}
+}
+
+// TestCloseUnlinksCompanions covers what Close leaves on disk. See scenario 41
+// in the file header.
+//
+// Untagged, unlike most of what asserts on these two names: it stages no mode,
+// no link and no named pipe, so none of the reasons the other files carry a
+// build constraint apply here.
+func TestCloseUnlinksCompanions(t *testing.T) {
+	// Attributes checked: how many of the two companions existed while the handle
+	// was open, that neither exists afterwards, the error from Close, and the
+	// library root read back through a second Open.
+	t.Parallel()
+
+	path := indexPath(t)
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("Open() = %v, want nil", err)
+	}
+	// Registered before the seeding, which can Fatalf: the explicit Close below is
+	// the one this scenario is about, but a seedRoot that ends the test would
+	// otherwise leave both pools open while t.TempDir unlinks the files under them.
+	t.Cleanup(func() { _ = db.Close() })
+	seeded := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+
+	// Which of the two the driver has materialised by now is its business, and a
+	// loop that tolerates both being absent asserts nothing at all — the same hole
+	// scenario 10 closes from the other side with its examined count. One of them
+	// has to have been there for "gone afterwards" to mean anything.
+	companions := []string{path + "-wal", path + "-shm"}
+	present := 0
+	for _, companion := range companions {
+		if _, err := os.Lstat(companion); err == nil {
+			present++
+		}
+	}
+	if present == 0 {
+		t.Fatal("neither index.db-wal nor index.db-shm was there while the connection was open, so " +
+			"the assertions below would pass against a driver that never created either")
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close() = %v, want nil", err)
+	}
+
+	// The claim itself. indexPaths says the two WAL companions live only while a
+	// connection is open and are unlinked when the last one closes, and three
+	// scenarios stage plants at these names on the strength of it — 18 puts
+	// leftovers back by hand, 25 and 37 plant against a name they need absent. None
+	// of them asserts it. A driver that stopped unlinking would surface there as
+	// stagePipe failing EEXIST, which reports a staging fault rather than the
+	// finding; here it reports the finding.
+	for _, companion := range companions {
+		if _, err := os.Lstat(companion); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("os.Lstat(%s) = %v, want it not to be there: the last connection closing is "+
+				"what checkpoints the write-ahead log and unlinks both companions", companion, err)
+		}
+	}
+
+	// And the pages went into the index rather than away with the log. Checkpointing
+	// is the half of that sentence a missing file cannot show.
+	second, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("the second Open() = %v, want nil", err)
+	}
+	defer second.Close()
+
+	roots, err := second.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("listing the library roots = %v, want the index to answer", err)
+	}
+	if len(roots) != 1 || roots[0].ID != seeded.ID || roots[0].Name != seeded.Name {
+		t.Errorf("the index holds %v, want the %q root seeded before the close: the checkpoint has "+
+			"to land the pages in index.db, not lose them with the log it unlinked", roots, seeded.Name)
 	}
 }
