@@ -1,0 +1,374 @@
+package scanner
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/media"
+)
+
+// defaultThumbnailConcurrency is how many frames are extracted at once.
+//
+// One, where defaultProbeConcurrency is two, and the halving is deliberate.
+// ffprobe reads a header; ffmpeg seeks into the file, decodes a frame and scales
+// it, which costs an order more memory and CPU for a whole second rather than
+// milliseconds. The deployment target is a Pi 4 with a gigabyte that may be
+// range-serving a film while this runs, and a stuttering stream is a worse
+// outcome than a first scan that takes longer.
+//
+// The work is also not the same shape as a probe's. A probe is dominated by SMB
+// latency, so a second worker buys most of what parallelism has to offer; a
+// decode is dominated by this machine's CPU, where a second worker buys the
+// contention it causes.
+const defaultThumbnailConcurrency = 1
+
+// thumbnailFileMode is the permission on a cached image.
+//
+// 0640 rather than the 0600 the signing key takes: this is a cache of frames out
+// of files the household can already read, so the group that internal/storage
+// deliberately admits to the data directory may read these too. Nothing here is
+// a credential.
+const thumbnailFileMode = 0o640
+
+// thumbnailDirMode is the permission on the cache directory, and matches the
+// floor internal/storage holds the data directory to. It is masked by the
+// process umask like any other, which cmd/mediaserver sets.
+const thumbnailDirMode = 0o750
+
+// thumbnailAll makes sure every file in current has a cached thumbnail, and
+// returns the image identifier of each one that does, keyed by media file
+// identifier.
+//
+// Keyed by identifier rather than by relative path because the two title passes
+// hold the file at the line where the image is assigned, and because the series
+// path spells a relative path two ways — the root-relative key of current, and
+// the folder-stripped form handed to the parser. A key with one spelling cannot
+// be looked up with the other by mistake.
+//
+// The identifier is derived from the file's own identity — library, path, size
+// and modification time — together with the recipe internal/media extracted it
+// under. So it is computable from a row this pass already holds, without opening
+// anything, and deciding whether the work is already done costs one stat. That
+// is the whole of what "rescanning does not redo the work" means here: an
+// unchanged file yields the identifier it yielded last time, the file behind it
+// is found, and no ffmpeg runs.
+//
+// It is self-healing in the direction that matters, with one honest limit. A
+// cache directory somebody emptied, or a single image deleted, is extracted
+// again on the next scan — but only if that extraction succeeds. When it does
+// not, the row keeps the identifier it had and does point at a file that is not
+// there, which is the better of the two available wrongs: the alternative is
+// clearing a picture that the next successful scan would put back.
+//
+// Nothing removes a cached frame that no row points at any more. A file that
+// changed leaves its old image behind, and the remedy until a sweep is written
+// is deleting the directory, which costs one extraction per title.
+//
+// It returns no error, and that is the policy rather than an omission: a frame
+// that could not be grabbed costs its title a thumbnail and must never cost the
+// household the title itself, let alone the root. Failures are logged and the
+// path is simply absent from the map, which leaves whatever the index already
+// held for it standing.
+//
+// A file whose container this server cannot demux is skipped before ffmpeg is
+// forked at all, because a refusal caches nothing and would be repeated on every
+// later scan.
+//
+// A file whose runtime cannot place a frame is skipped for the same reason it is
+// not guessed at in internal/media: the runtime is what fixes the offset, and
+// without a usable one there is nowhere honest to seek to. That covers a file
+// nobody probed and one whose container reported a runtime no frame can sit in;
+// runtimeOf draws the line. Unlike a failed extraction, a skip is silent — there
+// is nothing an operator could do about a container that describes itself that
+// way.
+//
+// The extractions run concurrently and every write to the map happens under the
+// mutex. Nothing here touches the database — the identifiers are handed to the
+// title passes, which are what write them.
+//
+// A cancelled scan stops the loop and returns what it has rather than erroring:
+// the caller is shutting down, the titles it has already got are still worth
+// writing, and a worker that was interrupted is deliberately not logged.
+func (s *Scanner) thumbnailAll(
+	ctx context.Context,
+	lib library.Library,
+	current map[string]library.MediaFile,
+) map[string]string {
+	images := make(map[string]string, len(current))
+	if s.thumbnailer == nil {
+		// This deployment has no ffmpeg. The scan indexes normally and generates
+		// nothing; the warning was written once at startup rather than once per
+		// file here.
+		return images
+	}
+
+	if err := os.MkdirAll(s.thumbnailDir, thumbnailDirMode); err != nil {
+		// One line for the whole root rather than one per file: if the cache
+		// directory cannot be created, every extraction below would fail
+		// identically and the reason is the same for all of them.
+		s.logger.WarnContext(ctx, "could not create the thumbnail cache directory",
+			"error", err)
+		return images
+	}
+
+	var (
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		slots = make(chan struct{}, s.thumbnailConcurrency)
+	)
+
+	// Sorted so that two scans of one unchanged library extract and log in the
+	// same order, the same reason reconcileSeries sorts its folders.
+	for _, relPath := range slices.Sorted(maps.Keys(current)) {
+		file := current[relPath]
+		duration, usable := runtimeOf(file.DurationSeconds)
+		if !usable {
+			continue
+		}
+		// Asked before forking rather than discovered afterwards. internal/media
+		// refuses to demux anything outside the MP4 family, and a refusal caches
+		// nothing — so a file this scan cannot get a frame from would be tried
+		// again on every scan for the life of the library, at a process and a
+		// warning each time. A row this server will not play is still indexed and
+		// still reported, which is what makes such a file ordinary rather than
+		// exceptional.
+		if !media.ExtractableContainer(file.Container) {
+			continue
+		}
+		// The same size-and-mtime pair needsProbe compares on. The two
+		// definitions of "this file changed" have to move together: if change
+		// detection ever drops mtime, an identifier still keyed on it would
+		// regenerate every scan.
+		id := library.ImageID(media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
+			file.SizeBytes, file.ModTime.UnixNano())
+		path := s.thumbnailPath(id)
+
+		// The cache hit, and the reason a rescan is nearly free. Checked before
+		// a slot is taken, so a library that is entirely cached never blocks on
+		// the extraction bound at all.
+		//
+		// Under the mutex even though this runs on the loop's own goroutine: a
+		// worker started for an earlier file may still be recording its result,
+		// and two goroutines writing one map is a fatal error rather than a
+		// stale read.
+		if _, err := os.Stat(path); err == nil {
+			mu.Lock()
+			images[file.ID] = id
+			mu.Unlock()
+			continue
+		}
+
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+		}
+		// Both cases can be ready at once and Go picks at random, so a slot may
+		// have been taken and is then abandoned here with no worker to give it
+		// back. Harmless rather than a leak, for the reason probeAll gives:
+		// nothing else waits on this channel and it is dropped below.
+		if ctx.Err() != nil {
+			break
+		}
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+
+			image, err := s.thumbnailer.Extract(ctx, lib.Path, relPath, duration)
+			if err != nil {
+				// Only Canceled is swallowed. It means Shutdown stopped the scan,
+				// so every worker in flight would report the same thing and a
+				// restart would write one line per file. A deadline is the
+				// opposite — a fact about this one file, and worth saying.
+				if !errors.Is(err, context.Canceled) {
+					// No path, on the rule the reasons table states: the library
+					// and the title's own relative path are what identify it,
+					// and the mount point is never disclosed. This one is a log
+					// line rather than an unmatched_file row, for the reason
+					// this method's own documentation gives.
+					s.logger.WarnContext(ctx, "could not generate a thumbnail",
+						"library", lib.Name, "file", relPath, "error", err)
+				}
+				return
+			}
+			if err := writeThumbnail(path, image); err != nil {
+				s.logger.WarnContext(ctx, "could not write a thumbnail to the cache",
+					"library", lib.Name, "file", relPath, "error", err)
+				return
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			images[file.ID] = id
+		}()
+	}
+
+	wg.Wait()
+	return images
+}
+
+// runtimeOf converts a probed runtime in seconds into a Duration, and reports
+// whether it names one a frame can be placed in.
+//
+// A nil runtime is the ordinary case rather than an error: the column is
+// nullable because a container need not report one, and a file nobody has
+// probed has nothing here at all. It is not usable for the reason a zero is
+// not — the runtime is what places the frame.
+//
+// The upper bound is not a judgement about how long a film may be — it is what stops
+// the conversion itself from being undefined. Go leaves a float-to-integer
+// conversion implementation-dependent when the value does not fit, and the two
+// architectures this project builds for disagree: arm64 saturates to the largest
+// Duration, amd64 wraps to the smallest. A container claiming an implausible
+// runtime — and internal/media accepts any positive finite number, because a
+// duration is not something it can second-guess — would therefore be skipped on
+// a developer's machine and seeked to nonsense on the Pi.
+//
+// There are two bounds, and NaN is rejected by the lower one rather than by a
+// test of its own: every ordering against NaN is false, so a runtime that is not
+// a number fails "at least a nanosecond" the same way a negative one does.
+func runtimeOf(seconds *float64) (time.Duration, bool) {
+	if seconds == nil {
+		return 0, false
+	}
+	// Checked in nanoseconds rather than in seconds, and the upper bound is
+	// strict. float64 cannot hold math.MaxInt64 exactly — it rounds up to 2^63,
+	// one past the largest Duration — so a seconds-side comparison against
+	// MaxInt64/1e9 admits a value that then overflows on the multiply, which is
+	// the conversion this function exists to keep defined. Every float64
+	// strictly below 2^63 is representable as an int64, so "<" is the whole
+	// difference between a bound that holds and one that is off by one.
+	//
+	// The lower bound is a nanosecond rather than "greater than zero seconds",
+	// so that a runtime too short to round to one is refused here rather than
+	// converting to a zero Duration that internal/media then rejects — one
+	// warning per scan, for ever, for a file this function claimed was usable.
+	// No container reports such a runtime, ffprobe printing six decimals, but
+	// the claim in the name should be exact.
+	//
+	// Both comparisons are positive assertions rather than negated ones, and
+	// the negation is around the pair: every ordering against NaN is false, so
+	// NaN fails this and is rejected without a test of its own. Rewriting it as
+	// two negative clauses joined by || would let NaN through.
+	//
+	// Computed before it is validated, which is safe and worth saying because it
+	// reads like the defect this function exists to prevent. A float multiply
+	// cannot trap: an overflow yields +Inf and NaN propagates, and both then
+	// fail the bound below. Only the conversion afterwards is undefined out of
+	// range, and nothing reaches it that has not passed.
+	nanos := *seconds * float64(time.Second)
+	if !(nanos >= 1 && nanos < float64(math.MaxInt64)) {
+		return 0, false
+	}
+	return time.Duration(nanos), true
+}
+
+// thumbnailPath returns where the image with this identifier is cached.
+//
+// A flat directory rather than a sharded one. The identifier is the whole
+// filename, so a household's few thousand titles are a few thousand entries —
+// which every filesystem this could run on indexes, and which nothing in this
+// server ever lists. Sharding would buy a directory level to reason about and
+// nothing else.
+//
+// The join is safe by construction rather than by checking: the identifier comes
+// from library.ImageID, whose output is a prefix, an underscore and base32, so
+// it can contain neither a separator nor a traversal segment. That is also what
+// the contract's Id pattern promises for the identifier arriving on the serving
+// side, for the same reason.
+func (s *Scanner) thumbnailPath(id string) string {
+	return filepath.Join(s.thumbnailDir, id+".jpg")
+}
+
+// writeThumbnail puts an image at path, atomically.
+//
+// Written to a temporary name in the same directory, flushed, and renamed into
+// place, so that a crash or a full disk leaves either no file or a complete one.
+// The flush is half of that guarantee rather than a refinement of it: a rename
+// is atomic with respect to the name and says nothing about whether the bytes
+// behind it reached the disk. It costs one fsync per newly generated frame and
+// none at all on a rescan, which does not reach this function. It cannot
+// leave a truncated JPEG, which matters more here than it looks: the stat in
+// thumbnailAll treats any file at that name as the finished work, so a partial
+// write would be cached as though it were an image and never regenerated.
+//
+// Same directory rather than the system temporary one, because a rename is only
+// atomic within a filesystem and the data directory is routinely a mount of its
+// own.
+func writeThumbnail(path string, image []byte) error {
+	dir := filepath.Dir(path)
+	temp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	// Removed on every path that does not reach the rename, so a failure leaves
+	// no litter behind for a later scan to find. Harmless once the rename has
+	// succeeded: the name no longer exists.
+	defer os.Remove(temp.Name())
+
+	if _, err := temp.Write(image); err != nil {
+		temp.Close()
+		return err
+	}
+	// CreateTemp makes the file 0600, which is narrower than this cache is meant
+	// to be; the mode is set explicitly rather than left to the umask, which
+	// would only ever remove bits.
+	if err := temp.Chmod(thumbnailFileMode); err != nil {
+		temp.Close()
+		return err
+	}
+	// Flushed before the rename, not merely closed. A rename is atomic with
+	// respect to the name rather than to the bytes behind it, so a power cut on
+	// the Pi can otherwise leave a zero-length file at the final name — and the
+	// stat above treats any file there as finished work, so with a derived and
+	// stable identifier nothing would ever regenerate it. That is the same
+	// permanent poisoning the rename exists to prevent, one layer down.
+	//
+	// One fsync per newly generated thumbnail, never on a rescan: a library that
+	// is already cached does not reach this function at all.
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
+	// Checked, unlike the closes on the paths above, which have the deferred
+	// remove behind them. A write error can surface here rather than at Write,
+	// and renaming after one publishes a short JPEG that the next scan's stat
+	// calls done.
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	// The containing directory is deliberately not synced after this, which is
+	// the fifth step of the durable-replace idiom and the one left out. Losing
+	// the rename to a power cut costs a cache entry, and a missing cache entry
+	// is exactly the case the stat in thumbnailAll regenerates — where a
+	// half-written file at the final name is the case it cannot.
+	return os.Rename(temp.Name(), path)
+}
+
+// carryImage decides what image identifier a title row should hold.
+//
+// This scan's identifier when it produced one, and otherwise whatever the row
+// already had. The fallback is what keeps a title's picture through a run that
+// could not regenerate it — an ffmpeg that failed, a deployment that lost its
+// ffmpeg, a file skipped for want of a probed duration — on the same judgement
+// keepFile encodes for the row itself: a failure that says nothing about the
+// file must not cost the household something it already had.
+//
+// It is also what makes the no-op rescan invariant hold. An unchanged file
+// yields the identifier it yielded last time, so the value compares equal to the
+// stored one through samePtr and the title is not rewritten.
+func carryImage(images map[string]string, mediaFileID string, stored *string) *string {
+	if id, ok := images[mediaFileID]; ok {
+		return &id
+	}
+	return stored
+}

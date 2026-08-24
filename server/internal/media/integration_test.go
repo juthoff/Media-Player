@@ -31,6 +31,10 @@
 //  5. a file that is not media at all is refused — checks: that Probe returns a
 //     *ProbeError, and that neither the error nor the log-free path of it names
 //     the file
+//  6. a real ffmpeg grabs a real frame out of a real file — checks: that the
+//     returned bytes begin with the JPEG start-of-image marker, the decoded
+//     image's width against the scale the package asks for, and that its height
+//     follows the source's aspect ratio
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -43,12 +47,15 @@ package media_test
 import (
 	"bytes"
 	"errors"
+	"image"
+	_ "image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
@@ -97,6 +104,24 @@ func requireTools(t *testing.T) *media.Prober {
 		t.Fatalf("New() = %v, want a Prober: ffprobe was found on PATH a moment ago", err)
 	}
 	return prober
+}
+
+// requireThumbnailer skips the calling test unless both binaries are present,
+// and returns a Thumbnailer wired to the real ffmpeg.
+//
+// Both, rather than only ffmpeg: the fixture an extraction needs is one this
+// machine's ffmpeg has to encode first, which is the same requirement every
+// other scenario in this file has.
+func requireThumbnailer(t *testing.T) *media.Thumbnailer {
+	t.Helper()
+
+	requireTools(t)
+
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer: ffmpeg was found on PATH a moment ago", err)
+	}
+	return thumbnailer
 }
 
 // requireEncoder skips the calling test unless this ffmpeg carries the encoder.
@@ -373,5 +398,56 @@ func TestIntegrationNotMedia(t *testing.T) {
 	if strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "Manitu") {
 		t.Errorf("Probe() error = %q, want it to disclose neither the directory %q nor the file name",
 			err.Error(), root)
+	}
+}
+
+// TestIntegrationExtract covers a real frame out of a real file. See scenario 6
+// in the file header.
+func TestIntegrationExtract(t *testing.T) {
+	// Attributes checked: the JPEG start-of-image marker at the front of the
+	// returned bytes, the decoded image's Width and Height, and the format
+	// image.DecodeConfig names.
+	t.Parallel()
+
+	// thumbnail_test.go proves this package reads what a process printed. It
+	// cannot prove that the argv it composes still means what it meant to ffmpeg —
+	// a renamed filter, a muxer that stopped accepting "-" — which would leave
+	// every canned scenario green while a household's library grew no pictures.
+	thumbnailer := requireThumbnailer(t)
+	requireEncoder(t, "libx264")
+
+	// 320x240 at the source, so the scale the package asks for is an upscale and
+	// the resulting width cannot be the source's by coincidence.
+	root, rel := encode(t, "Der Schuh des Manitu.mp4", append(h264AAC(), "-movflags", "+faststart")...)
+
+	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second)
+	if err != nil {
+		t.Fatalf("Extract() = %v, want a frame: this ffmpeg encoded the file a moment ago", err)
+	}
+
+	// The marker Extract itself tests for, asserted here against bytes a real
+	// encoder produced rather than against the fixture that was written to satisfy
+	// it.
+	if want := []byte{0xFF, 0xD8, 0xFF}; !bytes.HasPrefix(frame, want) {
+		t.Fatalf("Extract() returned %d bytes beginning %x, want the JPEG start-of-image "+
+			"marker %x", len(frame), frame[:min(len(frame), 4)], want)
+	}
+
+	config, format, err := image.DecodeConfig(bytes.NewReader(frame))
+	if err != nil {
+		t.Fatalf("decoding the extracted frame: %v — Extract accepted it as an image", err)
+	}
+	if format != "jpeg" {
+		t.Errorf("the extracted frame decodes as %q, want jpeg", format)
+	}
+	// The width the package pins, and the height its aspect ratio implies: a grid
+	// tile on a retina display, and small enough that a library of several thousand
+	// costs tens of megabytes on the Pi's SSD rather than gigabytes.
+	if config.Width != 640 {
+		t.Errorf("the extracted frame is %d pixels wide, want 640", config.Width)
+	}
+	if config.Height != 480 {
+		t.Errorf("the extracted frame is %d pixels high, want 480 — the height follows the "+
+			"source's 4:3 aspect ratio rather than being pinned", config.Height)
 	}
 }

@@ -1,0 +1,1507 @@
+// Tests for the thumbnails a scan generates: the frame cached for every file,
+// the identifier the title rows carry, and — above all — the ffmpeg a rescan of
+// an untouched library does not fork.
+//
+// This is the file behind issue #8's done-when. The claim is that a household's
+// first scan grabs one frame per file and every scan after it grabs none, and
+// "none" is asserted rather than described: a second fake binary stands in for
+// ffmpeg beside the fake ffprobe scanner_test.go already stands up, records one
+// line per invocation, and a rescan that generates nothing is a log that gained
+// no lines. The cache directory is the other instrument — a real directory in a
+// t.TempDir(), holding real (tiny) files whose bytes, names and modes are all
+// asserted on.
+//
+// Neither binary is real, so `make test` stays green on a machine with neither
+// installed. internal/media's integration_test.go is where a real ffmpeg is
+// asked to produce a real frame, and it skips when there is none.
+//
+// Package scanner_test: see scanner_test.go for the index, the tree and the fake
+// ffprobe, and for why nothing here is a mock.
+//
+// Scenarios:
+//  1. a first scan gives every title a picture and caches one frame per file —
+//     checks: the number of ffmpeg invocations, Movie.ImageID, Episode.ImageID
+//     and Series.ImageID against library.ImageID recomputed from the stored
+//     row, the cache directory's entries, and the bytes of each cached file
+//  2. a rescan of an untouched library forks no ffmpeg and rewrites nothing —
+//     checks: the lines the fake ffmpeg's log gained, every cache file's name,
+//     size and modification time, and Movie.UpdatedAt, Series.UpdatedAt and
+//     Episode.UpdatedAt against the first run's
+//  3. a file that changed gets a new identifier and a new cached frame —
+//     checks: which file ffmpeg was run for, Movie.ImageID against the first
+//     run's, and that a file exists at the new identifier's name
+//  4. a cached frame deleted by hand is regenerated — checks: which file ffmpeg
+//     was run for, Movie.ImageID across the two runs, and the restored file's
+//     bytes
+//  5. a library indexed before there were thumbnails is backfilled without a
+//     re-probe — checks: the lines the fake ffprobe's log gained, the number of
+//     ffmpeg invocations, and Movie.ImageID before and after
+//  6. a file with no probed runtime gets no frame and no report entry — checks:
+//     the number of ffmpeg invocations, Movie.ImageID, and the root's
+//     unmatched_file rows
+//  7. an ffmpeg that refuses one file costs that file its picture and nothing
+//     else — checks: Status.State, the refused title's ImageID, its
+//     neighbours', the cache directory's entries, and the root's unmatched_file
+//     rows
+//  8. a deployment with no ffmpeg scans normally and keeps the pictures it has
+//     — checks: Status.State, Movie.DurationSeconds after a re-probe,
+//     Movie.ImageID across the two runs, and that ffmpeg was never run
+//  9. a series keeps its picture when a whole scan generates none — checks:
+//     Series.ImageID and every Episode.ImageID across a rescan with no ffmpeg,
+//     and the number of ffmpeg invocations
+//  10. a series carries its earliest episode's picture and keeps it — checks:
+//     Series.ImageID against each episode's, and across a rescan
+//  11. a series indexed before there were thumbnails gains a picture — checks:
+//     Series.ImageID before and after, Series.UpdatedAt, the lines the fake
+//     ffprobe's log gained, and the number of ffmpeg invocations
+//  12. a series keeps its picture when the episode it came from cannot be
+//     regenerated — checks: Series.ImageID against the earliest episode's and
+//     the later one's, and Series.UpdatedAt
+//  13. a series moves on when the episode it borrowed from leaves — checks:
+//     Series.ImageID against the remaining episode's, and the episode count
+//  14. a container this server cannot demux is skipped before ffmpeg is forked
+//     — checks: MediaFile.Container and MediaFile.DurationSeconds, the number
+//     of ffmpeg invocations across two scans, the cache directory's entries,
+//     Movie.ImageID, the root's unmatched_file rows and Status.State
+//  15. a series lets go of a picture whose episode has left — checks:
+//     Series.ImageID before and after, Series.UpdatedAt, the surviving
+//     episode's ImageID, and the episode count
+//  16. the cache is written where only this household can read it — checks: the
+//     mode of every cached file and of the directory holding them
+//  17. a cached frame is complete or absent, and leaves no litter — checks: the
+//     name of every entry in the cache directory and its bytes, and for a cache
+//     directory that cannot be written: Status.State, Movie.ImageID and that
+//     the directory is empty
+//  18. a thumbnailer with nowhere to cache is refused at construction — checks:
+//     the error from scanner.New, its message, and that no Scanner came back
+//
+// Out of scope:
+//   - What the frame looks like, and the argv ffmpeg is given, both of which are
+//     internal/media's. This package's subject is which files are extracted from
+//     and where the result goes.
+//   - Pruning cached frames that no row points at any more. Nothing removes them
+//     today — scenario 3 records that the superseded file stays — and a cache
+//     that grows by one file per edit is a known cost rather than a bug this
+//     suite can assert away.
+//   - A thumbnail served over HTTP: getImage still answers 501.
+package scanner_test
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// cannedJPEG is what the fake ffmpeg prints for every file it is not told to
+// refuse: the JPEG start-of-image marker, a payload, and the end-of-image
+// marker.
+//
+// internal/media checks the marker and hands the bytes on without decoding them,
+// so a fixture with real entropy coding in it would prove nothing this package
+// is about and would not be tiny. What matters here is that the bytes are
+// distinctive, so that a cached file can be compared against them exactly.
+var cannedJPEG = append(append(
+	[]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10},
+	[]byte("JFIF a frame out of Der Schuh des Manitu")...),
+	0xFF, 0xD9)
+
+// cachedImageName is the shape every entry in the cache directory has to have:
+// an identifier from library.ImageID, and the extension the scanner appends.
+//
+// It is what the litter assertions turn on. A half-written frame lives at a
+// temporary name of the form "<identifier>.jpg.1234567", which this pattern
+// rejects — so an entry that does not match is either a partial write that was
+// never cleaned up or a file this package did not mean to create.
+var cachedImageName = regexp.MustCompile(`^im_[a-z2-7]{26}\.jpg$`)
+
+// The canned ffprobe document for a file whose container reports no runtime and
+// whose tracks report none either.
+//
+// It is the one probe result that stops a thumbnail from being generated, and it
+// is not exotic: the runtime is what places the frame, and a container that does
+// not carry one leaves no honest offset to seek to.
+const (
+	// undatedFormat is an MP4 container with no duration field.
+	undatedFormat = `{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","size":"112","bit_rate":"222536"}`
+	// undatedH264Stream is a picture track that reports no duration either, so
+	// there is no fallback for the format's missing one.
+	undatedH264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// undatedAACStream is the matching sound track.
+	undatedAACStream = `{"index":1,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+)
+
+// fakeFFmpeg is a shell script standing in for ffmpeg, together with the canned
+// frame it prints, the markers that make it refuse a file, and the log it
+// records every invocation in.
+//
+// A child process rather than an injected interface, for the reason fakeFFprobe
+// is one: what the scanner drives is a process, and the failure worth covering —
+// a non-zero exit on one file out of a library — is a process's failure.
+//
+// The log is the instrument behind this file's central claim. It does not exist
+// until the first extraction, and its length is the number of times ffmpeg has
+// been forked since the fake was built.
+type fakeFFmpeg struct {
+	// dir holds the script, the canned frame, the refusal markers and the log.
+	dir string
+	// binary is the script itself, for media.ThumbnailOptions{Binary: ...}.
+	binary string
+	// argvLog is the file the script appends one line to per invocation, naming
+	// the file it was asked to grab a frame from.
+	argvLog string
+	// refusedDir holds one marker file per base name the fake should refuse.
+	refusedDir string
+	// framePath holds the bytes the fake prints on its standard output.
+	framePath string
+}
+
+// newFFmpeg stands ffmpeg up as a shell script that logs what it was asked
+// about and prints a canned frame.
+//
+// Everything it needs lives in the test's own temporary directory, so two fakes
+// in one test cannot see each other's files. The frame is kept in its own file
+// rather than inside the script, because it is not text and no amount of quoting
+// would survive being one.
+func newFFmpeg(t *testing.T) *fakeFFmpeg {
+	t.Helper()
+
+	dir := t.TempDir()
+	fake := &fakeFFmpeg{
+		dir:        dir,
+		binary:     filepath.Join(dir, "ffmpeg"),
+		argvLog:    filepath.Join(dir, "argv.log"),
+		refusedDir: filepath.Join(dir, "refused"),
+		framePath:  filepath.Join(dir, "frame.jpg"),
+	}
+	if err := os.Mkdir(fake.refusedDir, 0o755); err != nil {
+		t.Fatalf("staging the fake ffmpeg: %v", err)
+	}
+	writeFile(t, fake.framePath, cannedJPEG)
+
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\n")
+	// ffmpeg takes its input as the operand of -i rather than as a trailing
+	// argument the way ffprobe does, so the file is the word after that flag and
+	// the last argument is "-" — the standard output it writes the frame to.
+	script.WriteString("previous=\n")
+	script.WriteString("target=\n")
+	script.WriteString("for arg in \"$@\"; do\n")
+	script.WriteString("\tif [ \"$previous\" = \"-i\" ]; then target=\"$arg\"; fi\n")
+	script.WriteString("\tprevious=\"$arg\"\n")
+	script.WriteString("done\n")
+	fmt.Fprintf(&script, "printf '%%s\\n' \"$target\" >> '%s'\n", fake.argvLog)
+	script.WriteString("name=$(basename \"$target\")\n")
+	fmt.Fprintf(&script, "if [ -f '%s'/\"$name\" ]; then\n", fake.refusedDir)
+	// Real ffmpeg has no -show_error and glues the input path into every stderr
+	// line it writes. Staging that here is what makes the scenarios asserting
+	// that no path is stored or reported worth anything.
+	script.WriteString("\tprintf '%s: Output file does not contain any stream\\n' \"$target\" >&2\n")
+	script.WriteString("\texit 3\n")
+	script.WriteString("fi\n")
+	fmt.Fprintf(&script, "cat '%s'\n", fake.framePath)
+	script.WriteString("exit 0\n")
+
+	if err := os.WriteFile(fake.binary, []byte(script.String()), 0o755); err != nil {
+		t.Fatalf("staging the fake ffmpeg: %v", err)
+	}
+	return fake
+}
+
+// thumbnailer returns a media.Thumbnailer that runs the fake.
+func (f *fakeFFmpeg) thumbnailer(t *testing.T) *media.Thumbnailer {
+	t.Helper()
+
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
+		Binary: f.binary,
+		Logger: discardLogger(),
+	})
+	if err != nil {
+		t.Fatalf("media.NewThumbnailer() with the fake ffmpeg = %v, want nil", err)
+	}
+	return thumbnailer
+}
+
+// refuses makes the fake reject one file by base name, exiting non-zero after
+// printing the kind of diagnostic a real ffmpeg prints for a file it cannot
+// decode.
+//
+// Keyed on the base name because that is what a shell script can match on
+// cheaply; a scenario using it therefore gives the file a name no sibling
+// shares.
+func (f *fakeFFmpeg) refuses(t *testing.T, baseName string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.refusedDir, baseName), []byte("refused\n"))
+}
+
+// extractions returns the absolute paths the fake was asked about, in the order
+// it recorded them, and nil when it never ran.
+func (f *fakeFFmpeg) extractions(t *testing.T) []string {
+	t.Helper()
+
+	raw, err := os.ReadFile(f.argvLog)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the fake ffmpeg's log: %v", err)
+	}
+	trimmed := strings.TrimSuffix(string(raw), "\n")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+// extractedNames returns the base names the fake was asked about, sorted, so
+// that a scenario can say which files a frame was grabbed from without
+// depending on the order the workers happened to finish in.
+func (f *fakeFFmpeg) extractedNames(t *testing.T) []string {
+	t.Helper()
+
+	var names []string
+	for _, path := range f.extractions(t) {
+		names = append(names, filepath.Base(path))
+	}
+	slices.Sort(names)
+	return names
+}
+
+// extractionsAfter returns the paths the fake was asked about since a scenario
+// took the earlier log, which is how a rescan's extractions are told apart from
+// the first scan's.
+func extractionsAfter(t *testing.T, fake *fakeFFmpeg, earlier []string) []string {
+	t.Helper()
+
+	all := fake.extractions(t)
+	if len(all) < len(earlier) {
+		t.Fatalf("the fake ffmpeg's log went from %d lines to %d; it only ever grows",
+			len(earlier), len(all))
+	}
+	return all[len(earlier):]
+}
+
+// newCacheDir returns a path for the thumbnail cache that does not exist yet.
+//
+// Deliberately absent rather than created: the scanner is what creates it, at
+// the mode scenario 16 asserts on, and handing it one this test made would take
+// that assertion away.
+func newCacheDir(t *testing.T) string {
+	t.Helper()
+
+	return filepath.Join(t.TempDir(), "thumbnails")
+}
+
+// thumbnailingScanner builds a Scanner that generates thumbnails with the fake
+// ffmpeg into cacheDir, and shuts it down when the test ends.
+func thumbnailingScanner(t *testing.T, db *storage.DB, probe *fakeFFprobe, ffmpeg *fakeFFmpeg, cacheDir string) *scanner.Scanner {
+	t.Helper()
+
+	return scannerFrom(t, scanner.Options{
+		DB:           db,
+		Prober:       probe.prober(t),
+		Extensions:   indexedExtensions,
+		Logger:       discardLogger(),
+		Thumbnailer:  ffmpeg.thumbnailer(t),
+		ThumbnailDir: cacheDir,
+	})
+}
+
+// cacheEntries returns the names of the files in the thumbnail cache, sorted,
+// and nil when the directory is not there at all.
+func cacheEntries(t *testing.T, cacheDir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(cacheDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("listing the thumbnail cache: %v", err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	slices.Sort(names)
+	return names
+}
+
+// cachedFile is what a rescan must leave untouched about one cached frame.
+type cachedFile struct {
+	// size is the file's length in bytes.
+	size int64
+	// modTime is when it was last written, which is what a regeneration moves
+	// even when the bytes it writes are identical.
+	modTime time.Time
+}
+
+// statCache describes every frame in the cache directory, keyed by file name.
+//
+// A listing of names is not enough for the rescan scenario. A frame regenerated
+// for a file nobody touched lands under the identifier it already had, so the
+// directory looks unchanged from the outside; the size and the modification time
+// are what catch it. Comparing the bytes would catch it too, and would be slower
+// and no more certain — one file extracted twice yields the same frame.
+func statCache(t *testing.T, cacheDir string) map[string]cachedFile {
+	t.Helper()
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("reading the cache directory: %v", err)
+	}
+
+	cached := make(map[string]cachedFile, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			t.Fatalf("stating the cached frame %q: %v", entry.Name(), err)
+		}
+		cached[entry.Name()] = cachedFile{size: info.Size(), modTime: info.ModTime()}
+	}
+	return cached
+}
+
+// cachedFrame reads back the bytes cached under one image identifier, failing
+// the test when there is no such file.
+func cachedFrame(t *testing.T, cacheDir, imageID string) []byte {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(cacheDir, imageID+".jpg"))
+	if err != nil {
+		t.Fatalf("reading the cached frame %q: %v", imageID, err)
+	}
+	return raw
+}
+
+// derivedImageID recomputes the identifier of one file's thumbnail from the row
+// the index holds for it.
+//
+// Recomputed here rather than read back out of the title, because that is the
+// property under test: the scanner has to be able to work out what a file's
+// cached frame is called from a row it already has, without opening anything.
+// Spelling the derivation out in the test is what would catch the scanner
+// deriving it from something else — a probe timestamp, say — which would look
+// right until the first rescan.
+func derivedImageID(t *testing.T, db *storage.DB, libraryID, relPath string) string {
+	t.Helper()
+
+	file := mediaFileAt(t, db, libraryID, relPath)
+	return library.ImageID(media.ThumbnailRecipe, libraryID, relPath,
+		file.SizeBytes, file.ModTime.UnixNano())
+}
+
+// movieNamed returns the one film under a root with the given title, failing
+// the test when the index does not hold it.
+func movieNamed(t *testing.T, db *storage.DB, libraryID, title string) library.Movie {
+	t.Helper()
+
+	for _, film := range moviesUnder(t, db, libraryID) {
+		if film.Title == title {
+			return film
+		}
+	}
+	t.Fatalf("the index holds no film titled %q", title)
+	return library.Movie{}
+}
+
+// checkImageID compares a title's image identifier against an expectation,
+// rendering both as text so that a nil on either side reads as what it is.
+func checkImageID(t *testing.T, subject string, got *string, want string) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Errorf("%s.ImageID = %s, want %q — this is the name the cached frame is stored "+
+			"under, so a wrong one is a tile with no picture", subject, show(got), want)
+	}
+}
+
+// TestThumbnails checks what a scan generates, what it caches and what a second
+// scan declines to do again. See the file header for the scenario list.
+func TestThumbnails(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a first scan gives every title a picture and caches one frame per file", func(t *testing.T) {
+		// Attributes checked: the number of ffmpeg invocations and which files they
+		// were for; Movie.ImageID, Episode.ImageID and Series.ImageID against
+		// library.ImageID recomputed from the stored row; the cache directory's
+		// entries; and the bytes of each cached file.
+		t.Parallel()
+
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, "Casablanca.mp4", "Der Schuh des Manitu (2001).mp4")
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series},
+		)
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		want := []string{
+			"01 - Geheimnisse.mp4", "02 - Lügen.mp4",
+			"Casablanca.mp4", "Der Schuh des Manitu (2001).mp4",
+		}
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, want) {
+			t.Fatalf("ffmpeg was run for %v, want once for each of %v — a title with no frame "+
+				"grabbed is a tile the household sees as a grey rectangle", got, want)
+		}
+
+		// Recomputed rather than read back, because "the identifier is derivable
+		// from a row the scanner already holds" is the whole reason a rescan can be
+		// free. See derivedImageID.
+		casablanca := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		manitu := derivedImageID(t, db, roots[0].ID, "Der Schuh des Manitu (2001).mp4")
+		first := derivedImageID(t, db, roots[1].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		second := derivedImageID(t, db, roots[1].ID, "Dark/Staffel 01/02 - Lügen.mp4")
+
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID, casablanca)
+		checkImageID(t, "Movie{Der Schuh des Manitu}",
+			movieNamed(t, db, roots[0].ID, "Der Schuh des Manitu").ImageID, manitu)
+
+		dark := seriesNamed(t, db, roots[1].ID, "Dark")
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 2 {
+			t.Fatalf("Dark holds %d episodes, want 2", len(episodes))
+		}
+		checkImageID(t, "Episode{1}", episodes[0].ImageID, first)
+		checkImageID(t, "Episode{2}", episodes[1].ImageID, second)
+		// A series has no media file of its own, so it borrows its earliest
+		// episode's. Two rows holding one identifier point at one cached frame,
+		// which is a saving rather than a conflict.
+		checkImageID(t, "Series{Dark}", dark.ImageID, first)
+
+		cached := []string{casablanca + ".jpg", manitu + ".jpg", first + ".jpg", second + ".jpg"}
+		slices.Sort(cached)
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, cached) {
+			t.Fatalf("the cache holds %v, want %v — one file per frame and nothing else", got, cached)
+		}
+		for _, id := range []string{casablanca, manitu, first, second} {
+			if got := cachedFrame(t, cacheDir, id); !slices.Equal(got, cannedJPEG) {
+				t.Errorf("the frame cached at %q is %d bytes, want the %d ffmpeg printed",
+					id, len(got), len(cannedJPEG))
+			}
+		}
+	})
+
+	t.Run("a rescan of an untouched library forks no ffmpeg and rewrites nothing", func(t *testing.T) {
+		// Attributes checked: the lines the fake ffmpeg's log gained; every cache
+		// file's name, size and modification time; and Movie.UpdatedAt,
+		// Series.UpdatedAt, Season.UpdatedAt and Episode.UpdatedAt across the two
+		// runs.
+		t.Parallel()
+
+		// THE DONE-WHEN of issue #8. Generating thumbnails must not turn a rescan
+		// of a library nobody touched into an hour of a Pi decoding frames it
+		// already has — which is what any design keying the cache on something the
+		// scanner cannot recompute would do. The identifier is derived from the
+		// file's own identity, so the work is skipped after a stat.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, "Casablanca.mp4")
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series},
+		)
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		firstExtractions := ffmpeg.extractions(t)
+		if len(firstExtractions) != 3 {
+			t.Fatalf("the first scan grabbed %d frames, want 3; the rest of this scenario would "+
+				"prove nothing", len(firstExtractions))
+		}
+
+		// The cache is compared file by file rather than by count: a frame rewritten
+		// under the name it already had is invisible to a listing and is exactly the
+		// work this scenario says must not happen.
+		cachedBefore := statCache(t, cacheDir)
+		filmsBefore := moviesUnder(t, db, roots[0].ID)
+		seriesBefore := seriesUnder(t, db, roots[1].ID)
+		seasonsBefore := seasonsOf(t, db, seriesBefore[0].ID)
+		episodesBefore := episodesOf(t, db, seriesBefore[0].ID)
+
+		// Timestamps are stored to the second, so two scans inside one second would
+		// compare equal whatever the second one wrote. One second is the whole cost
+		// of making the assertions below mean something.
+		time.Sleep(1100 * time.Millisecond)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the rescan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescan grabbed frames from %v, want none — an unchanged file yields "+
+				"the identifier it yielded last time, the cached frame is found with one stat, "+
+				"and no ffmpeg is forked", gained)
+		}
+
+		cachedAfter := statCache(t, cacheDir)
+		if !slices.Equal(slices.Sorted(maps.Keys(cachedBefore)), slices.Sorted(maps.Keys(cachedAfter))) {
+			t.Errorf("the cache holds %v after the rescan, want the %v it held before",
+				slices.Sorted(maps.Keys(cachedAfter)), slices.Sorted(maps.Keys(cachedBefore)))
+		}
+		for name, before := range cachedBefore {
+			after, still := cachedAfter[name]
+			if !still {
+				// A frame that vanished is already reported by the key
+				// comparison above; skipping it keeps one missing file from
+				// failing twice with two different messages.
+				continue
+			}
+			if !after.modTime.Equal(before.modTime) || after.size != before.size {
+				t.Errorf("the cached frame %q was rewritten: %d bytes at %v, was %d bytes at %v — "+
+					"a frame regenerated for a file nobody touched is the whole cost this design "+
+					"exists to avoid", name, after.size, after.modTime, before.size, before.modTime)
+			}
+		}
+
+		filmsAfter := moviesUnder(t, db, roots[0].ID)
+		if len(filmsAfter) != 1 || !filmsAfter[0].UpdatedAt.Equal(filmsBefore[0].UpdatedAt) {
+			t.Errorf("Movie.UpdatedAt moved from %v to %v across a no-op rescan — an image "+
+				"identifier recomputed to a different value would rewrite the row every time",
+				filmsBefore[0].UpdatedAt, filmsAfter[0].UpdatedAt)
+		}
+		seriesAfter := seriesUnder(t, db, roots[1].ID)
+		if len(seriesAfter) != 1 || !seriesAfter[0].UpdatedAt.Equal(seriesBefore[0].UpdatedAt) {
+			t.Errorf("Series.UpdatedAt moved from %v to %v across a no-op rescan",
+				seriesBefore[0].UpdatedAt, seriesAfter[0].UpdatedAt)
+		}
+		seasonsAfter := seasonsOf(t, db, seriesBefore[0].ID)
+		if len(seasonsAfter) != 1 || !seasonsAfter[0].UpdatedAt.Equal(seasonsBefore[0].UpdatedAt) {
+			t.Errorf("Season.UpdatedAt moved from %v to %v across a no-op rescan",
+				seasonsBefore[0].UpdatedAt, seasonsAfter[0].UpdatedAt)
+		}
+		episodesAfter := episodesOf(t, db, seriesBefore[0].ID)
+		if len(episodesAfter) != len(episodesBefore) {
+			t.Fatalf("the series holds %d episodes after the rescan, want %d",
+				len(episodesAfter), len(episodesBefore))
+		}
+		for i := range episodesBefore {
+			if !episodesAfter[i].UpdatedAt.Equal(episodesBefore[i].UpdatedAt) {
+				t.Errorf("Episode{%s}.UpdatedAt moved from %v to %v across a no-op rescan",
+					episodesBefore[i].Title, episodesBefore[i].UpdatedAt, episodesAfter[i].UpdatedAt)
+			}
+		}
+	})
+
+	t.Run("a file that changed gets a new identifier and a new cached frame", func(t *testing.T) {
+		// Attributes checked: which file ffmpeg was run for on the rescan,
+		// Movie.ImageID against the first run's and against the recomputed
+		// identifier, and the presence and bytes of the file at the new name.
+		t.Parallel()
+
+		// The other half of the derivation: the identifier folds in the size and the
+		// modification time, so a file replaced by a different encode gets a new
+		// frame rather than keeping a picture of the film it used to be.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		firstExtractions := ffmpeg.extractions(t)
+		before := movieNamed(t, db, roots[0].ID, "Casablanca")
+
+		writeFile(t, filepath.Join(root, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
+
+		runScan(t, s, scanner.Request{})
+
+		regrabbed := extractionsAfter(t, ffmpeg, firstExtractions)
+		if len(regrabbed) != 1 || filepath.Base(regrabbed[0]) != "Casablanca.mp4" {
+			t.Fatalf("the rescan grabbed frames from %v, want only the file that changed — "+
+				"regrabbing its siblings would make one edit cost a whole library", regrabbed)
+		}
+
+		after := movieNamed(t, db, roots[0].ID, "Casablanca")
+		if equal(before.ImageID, after.ImageID) {
+			t.Errorf("Movie{Casablanca}.ImageID is still %s after the file was replaced; the "+
+				"tile would keep showing a frame from the encode that is gone", show(after.ImageID))
+		}
+		checkImageID(t, "Movie{Casablanca}", after.ImageID,
+			derivedImageID(t, db, roots[0].ID, "Casablanca.mp4"))
+		if got := cachedFrame(t, cacheDir, *after.ImageID); !slices.Equal(got, cannedJPEG) {
+			t.Errorf("the frame cached under the new identifier is %d bytes, want the %d ffmpeg "+
+				"printed", len(got), len(cannedJPEG))
+		}
+	})
+
+	t.Run("a cached frame deleted by hand is regenerated", func(t *testing.T) {
+		// Attributes checked: which file ffmpeg was run for on the rescan,
+		// Movie.ImageID across the two runs, and the restored file's bytes.
+		t.Parallel()
+
+		// The self-healing direction that matters: somebody clearing the data
+		// directory, or a partial restore, must not leave a row pointing at a file
+		// that is not there — which no amount of database consistency would fix,
+		// because the cache is not in the database.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		firstExtractions := ffmpeg.extractions(t)
+		before := movieNamed(t, db, roots[0].ID, "Casablanca")
+		if before.ImageID == nil {
+			t.Fatal("the first scan left Movie{Casablanca}.ImageID nil; there is nothing to delete")
+		}
+		if err := os.Remove(filepath.Join(cacheDir, *before.ImageID+".jpg")); err != nil {
+			t.Fatalf("deleting a cached frame by hand: %v", err)
+		}
+
+		runScan(t, s, scanner.Request{})
+
+		regrabbed := extractionsAfter(t, ffmpeg, firstExtractions)
+		if len(regrabbed) != 1 || filepath.Base(regrabbed[0]) != "Casablanca.mp4" {
+			t.Fatalf("the rescan grabbed frames from %v, want only the one whose cached frame "+
+				"was deleted", regrabbed)
+		}
+
+		after := movieNamed(t, db, roots[0].ID, "Casablanca")
+		checkImageID(t, "Movie{Casablanca}", after.ImageID, *before.ImageID)
+		if got := cachedFrame(t, cacheDir, *before.ImageID); !slices.Equal(got, cannedJPEG) {
+			t.Errorf("the restored frame is %d bytes, want the %d ffmpeg printed",
+				len(got), len(cannedJPEG))
+		}
+	})
+
+	t.Run("a library indexed before there were thumbnails is backfilled without a re-probe", func(t *testing.T) {
+		// Attributes checked: the lines the fake ffprobe's log gained, the number of
+		// ffmpeg invocations, and Movie.ImageID before and after.
+		t.Parallel()
+
+		// This is why the extraction pass runs over every file still present rather
+		// than only the ones this scan probed. A library indexed by a build that had
+		// no thumbnails has unchanged rows and an empty cache, and not one of its
+		// files is ever a probe target — so tying the two passes together would make
+		// a backfill cost a full re-probe of the whole library over SMB, which is
+		// the one thing an incremental scan exists to avoid.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		runScan(t, newScanner(t, db, probe), scanner.Request{})
+		probesBefore := probe.probes(t)
+		if len(probesBefore) != 2 {
+			t.Fatalf("the first scan probed %d files, want 2", len(probesBefore))
+		}
+		if got := movieNamed(t, db, roots[0].ID, "Casablanca").ImageID; got != nil {
+			t.Fatalf("Movie{Casablanca}.ImageID = %s after a scan with no ffmpeg, want nil; "+
+				"there would be nothing to backfill", show(got))
+		}
+		if entries := cacheEntries(t, cacheDir); len(entries) != 0 {
+			t.Fatalf("the cache holds %v before any thumbnailer existed, want nothing", entries)
+		}
+
+		// An ordinary incremental request, not a full one: the backfill has to come
+		// for free with the scan a household already runs.
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the backfilling scan ended %q (%s), want %q",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+
+		if reprobed := probesAfter(t, probe, probesBefore); len(reprobed) != 0 {
+			t.Errorf("the backfilling scan probed %v, want nothing — nothing about these files "+
+				"changed, and re-reading their headers over SMB to find that out is exactly "+
+				"what an incremental scan is for", reprobed)
+		}
+		want := []string{"Casablanca.mp4", "Metropolis.mp4"}
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, want) {
+			t.Fatalf("ffmpeg was run for %v, want %v — every file present is a candidate for a "+
+				"frame, not only the ones this scan probed", got, want)
+		}
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID,
+			derivedImageID(t, db, roots[0].ID, "Casablanca.mp4"))
+		checkImageID(t, "Movie{Metropolis}", movieNamed(t, db, roots[0].ID, "Metropolis").ImageID,
+			derivedImageID(t, db, roots[0].ID, "Metropolis.mp4"))
+	})
+
+	t.Run("a file with no probed runtime gets no frame and no report entry", func(t *testing.T) {
+		// Attributes checked: MediaFile.DurationSeconds, the number of ffmpeg
+		// invocations, Movie.ImageID, and the root's unmatched_file rows.
+		t.Parallel()
+
+		// The runtime is what places the frame — a tenth of the way in — so without
+		// one there is no honest offset to seek to, and frame zero is a black
+		// lead-in or a distributor card on most titles. A file this happens to is
+		// still a perfectly good film, which is why it is not reported: the
+		// unmatched list is what a household reads to find out what the scan could
+		// not place, and a title with no picture is not one of those.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		probe.printsDocument(t, probeJSON(undatedFormat, undatedH264Stream, undatedAACStream))
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		if got := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4").DurationSeconds; got != nil {
+			t.Fatalf("MediaFile.DurationSeconds = %s, want nil; this scenario is about the file "+
+				"that has none", show(got))
+		}
+		if grabbed := ffmpeg.extractions(t); grabbed != nil {
+			t.Errorf("ffmpeg was run for %v, want never — there is no runtime to place a frame "+
+				"in, and guessing at one caches a black rectangle under an identifier that says "+
+				"the work is done", grabbed)
+		}
+		if entries := cacheEntries(t, cacheDir); len(entries) != 0 {
+			t.Errorf("the cache holds %v, want nothing", entries)
+		}
+		if got := movieNamed(t, db, roots[0].ID, "Casablanca").ImageID; got != nil {
+			t.Errorf("Movie{Casablanca}.ImageID = %s, want nil", show(got))
+		}
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 0 {
+			t.Errorf("the scan reported %v as unplaceable, want nothing — the film is indexed "+
+				"and playable, it just has no picture", unmatched)
+		}
+	})
+
+	t.Run("an ffmpeg that refuses one file costs that file its picture and nothing else", func(t *testing.T) {
+		// Attributes checked: Status.State, the refused title's ImageID and that it
+		// is still indexed, its neighbours' ImageID, the cache directory's entries,
+		// and the root's unmatched_file rows.
+		t.Parallel()
+
+		// A failed extraction is not a verdict on the file the way a failed probe
+		// is: it costs a thumbnail, never the title and never the root. Nothing in
+		// this server branches on why one failed, which is why the reason is logged
+		// and not stored.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		ffmpeg.refuses(t, "Casablanca.mp4")
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4", "Der Schuh des Manitu (2001).mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — one file's frame must not take the root "+
+				"down with it", status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 3, added: 3})
+
+		casablanca := movieNamed(t, db, roots[0].ID, "Casablanca")
+		if casablanca.ImageID != nil {
+			t.Errorf("Movie{Casablanca}.ImageID = %s, want nil — ffmpeg refused the file, so "+
+				"there is no frame and the row must not claim one", show(casablanca.ImageID))
+		}
+		checkImageID(t, "Movie{Metropolis}", movieNamed(t, db, roots[0].ID, "Metropolis").ImageID,
+			derivedImageID(t, db, roots[0].ID, "Metropolis.mp4"))
+		checkImageID(t, "Movie{Der Schuh des Manitu}",
+			movieNamed(t, db, roots[0].ID, "Der Schuh des Manitu").ImageID,
+			derivedImageID(t, db, roots[0].ID, "Der Schuh des Manitu (2001).mp4"))
+
+		if entries := cacheEntries(t, cacheDir); len(entries) != 2 {
+			t.Errorf("the cache holds %v, want the two frames that were grabbed and nothing for "+
+				"the file that was refused", entries)
+		}
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 0 {
+			t.Errorf("the scan reported %v as unplaceable, want nothing — a film without a "+
+				"picture is not a file the household has to do anything about", unmatched)
+		}
+	})
+
+	t.Run("a deployment with no ffmpeg scans normally and keeps the pictures it has", func(t *testing.T) {
+		// Attributes checked: Status.State, Counts, MediaFile.DurationSeconds and
+		// Movie.DurationSeconds after a re-probe, Movie.ImageID across the two runs,
+		// and the number of ffmpeg invocations.
+		t.Parallel()
+
+		// Weaker than a nil Prober, deliberately: a scan with no ffprobe is refused
+		// outright because nothing can be indexed without one, while a scan with no
+		// ffmpeg indexes and reports exactly as it otherwise would. The half that is
+		// easy to get wrong is the second run — Upsert writes every column it is
+		// given, so a row rebuilt for an unrelated reason would throw the picture
+		// away unless the stored identifier is carried forward.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		before := movieNamed(t, db, roots[0].ID, "Casablanca")
+		if before.ImageID == nil {
+			t.Fatal("the first scan left Movie{Casablanca}.ImageID nil; there is nothing to keep")
+		}
+		firstExtractions := ffmpeg.extractions(t)
+
+		// The film is edited and re-probed, so its row is genuinely rewritten. A
+		// rescan that changed nothing would skip the write altogether and prove
+		// nothing about what the write carries forward.
+		writeFile(t, filepath.Join(root, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
+		const rerunDuration = 2400.0
+		probe.printsDocument(t, playableMP4JSON(rerunDuration))
+
+		status := runScan(t, newScanner(t, db, probe), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan with no ffmpeg ended %q (%s), want %q — a library without "+
+				"pictures is still a library the household can watch",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 2, updated: 1})
+
+		after := movieNamed(t, db, roots[0].ID, "Casablanca")
+		if !equal(after.DurationSeconds, ptr(rerunDuration)) {
+			t.Fatalf("Movie{Casablanca}.DurationSeconds = %s, want %v — the row was not "+
+				"rewritten, so what it kept says nothing", show(after.DurationSeconds), rerunDuration)
+		}
+		checkImageID(t, "Movie{Casablanca}", after.ImageID, *before.ImageID)
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("ffmpeg was run for %v by a Scanner that has none", gained)
+		}
+	})
+
+	t.Run("a series keeps its picture when a whole scan generates none", func(t *testing.T) {
+		// Attributes checked: Series.ImageID and every Episode.ImageID across a
+		// rescan by a Scanner with no ffmpeg, and the number of ffmpeg invocations.
+		t.Parallel()
+
+		// The series half of the scenario above, and the one that is easy to get
+		// wrong. An episode reaches its stored identifier through carryImage, which
+		// falls back to the row; a series does not — it recomputes its pick from
+		// this run's results, and a run that produced nothing at all has no pick to
+		// offer. Without a fallback of its own, seriesImage returns nil, Upsert
+		// writes every column it is given, and a household that lost its ffmpeg
+		// package comes back to a library whose every series tile has gone blank
+		// while the episodes underneath still have pictures.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+
+		runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+
+		before := seriesNamed(t, db, roots[0].ID, "Dark")
+		if before.ImageID == nil {
+			t.Fatal("the first scan left Series{Dark}.ImageID nil; there is nothing to keep")
+		}
+		episodesBefore := episodesOf(t, db, before.ID)
+		firstExtractions := ffmpeg.extractions(t)
+
+		// An episode is edited and re-probed, so the series is genuinely rewritten:
+		// a rescan that changed nothing would take upsertSeries' early return and
+		// prove nothing about what a write carries forward.
+		writeFile(t, filepath.Join(root, "Dark/Staffel 01/01 - Geheimnisse.mp4"),
+			minimalMP4(defaultFiller*4))
+		probe.printsDocument(t, playableMP4JSON(2400.0))
+
+		status := runScan(t, newScanner(t, db, probe), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan with no ffmpeg ended %q (%s), want %q",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+
+		after := seriesNamed(t, db, roots[0].ID, "Dark")
+		checkImageID(t, "Series{Dark}", after.ImageID, *before.ImageID)
+
+		// The episodes are asserted too, because the failure this guards against is
+		// asymmetric: they keep their pictures through carryImage whatever the
+		// series does, so a suite that checked only them would stay green.
+		episodesAfter := episodesOf(t, db, after.ID)
+		if len(episodesAfter) != len(episodesBefore) {
+			t.Fatalf("Dark holds %d episodes after the rescan, want %d",
+				len(episodesAfter), len(episodesBefore))
+		}
+		for i, episode := range episodesAfter {
+			if episodesBefore[i].ImageID == nil {
+				continue
+			}
+			checkImageID(t, fmt.Sprintf("Episode{%s}", episode.Title),
+				episode.ImageID, *episodesBefore[i].ImageID)
+		}
+
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("ffmpeg was run for %v by a Scanner that has none", gained)
+		}
+	})
+
+	t.Run("a series carries its earliest episode's picture and keeps it", func(t *testing.T) {
+		// Attributes checked: Series.ImageID against each of the three episodes'
+		// ImageID, and across a rescan.
+		t.Parallel()
+
+		// The pick is the earliest episode that has a frame — lowest season, then
+		// lowest episode number — and it is sticky: without that rule an
+		// intermittently failing extraction on the first episode would move the
+		// series onto the second's picture, write the row, move its updated_at and
+		// move back on the next scan, which a client watching for changes would see
+		// as the library churning every night.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/02 - Lügen.mp4",
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/01 - Anfänge.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 3 {
+			t.Fatalf("Dark holds %d episodes, want 3", len(episodes))
+		}
+		earliest := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		checkImageID(t, "Series{Dark}", dark.ImageID, earliest)
+		// Named individually rather than only "not the others", so that a series
+		// which picked season two's first episode fails with the reason visible.
+		for _, other := range []string{
+			"Dark/Staffel 01/02 - Lügen.mp4",
+			"Dark/Staffel 02/01 - Anfänge.mp4",
+		} {
+			if id := derivedImageID(t, db, roots[0].ID, other); dark.ImageID != nil && *dark.ImageID == id {
+				t.Errorf("Series{Dark}.ImageID is %q, the frame from %q, want the one from the "+
+					"earliest episode", id, other)
+			}
+		}
+
+		time.Sleep(1100 * time.Millisecond)
+		runScan(t, s, scanner.Request{})
+
+		again := seriesNamed(t, db, roots[0].ID, "Dark")
+		checkImageID(t, "Series{Dark} after a rescan", again.ImageID, earliest)
+		if !again.UpdatedAt.Equal(dark.UpdatedAt) {
+			t.Errorf("Series{Dark}.UpdatedAt moved from %v to %v across a rescan that changed "+
+				"nothing", dark.UpdatedAt, again.UpdatedAt)
+		}
+	})
+
+	t.Run("a series indexed before there were thumbnails gains a picture", func(t *testing.T) {
+		// Attributes checked: Series.ImageID before and after, Series.UpdatedAt,
+		// the lines the fake ffprobe's log gained, and the number of ffmpeg
+		// invocations.
+		t.Parallel()
+
+		// The series counterpart of the backfill above, and the one that catches
+		// upsertSeries' third comparison term. That function returns early on a
+		// series whose title and year have not moved, which is exactly a series
+		// that has only just acquired a picture — so without ImageID in the
+		// comparison the image is computed and then dropped, on every scan, for
+		// ever, and no assertion about a movie can see it.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+
+		// The first scan stands in for a build that had no thumbnails: it indexes
+		// the library and leaves every image_id null.
+		runScan(t, newScanner(t, db, probe), scanner.Request{})
+		before := seriesNamed(t, db, roots[0].ID, "Dark")
+		if before.ImageID != nil {
+			t.Fatalf("Series{Dark}.ImageID = %s after a scan with no ffmpeg, want nil; there is "+
+				"nothing to backfill", show(before.ImageID))
+		}
+		firstProbes := probesAfter(t, probe, nil)
+
+		time.Sleep(1100 * time.Millisecond)
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the backfilling scan ended %q (%s), want %q",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+
+		after := seriesNamed(t, db, roots[0].ID, "Dark")
+		checkImageID(t, "Series{Dark}", after.ImageID,
+			derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4"))
+		if !after.UpdatedAt.After(before.UpdatedAt) {
+			t.Errorf("Series{Dark}.UpdatedAt is still %v after it gained a picture; the row was "+
+				"not written, so the image was computed and thrown away", before.UpdatedAt)
+		}
+		// The whole point of running the pass over every present file rather than
+		// over this scan's probe targets: nothing had to be re-read over the mount.
+		if reprobed := probesAfter(t, probe, firstProbes); len(reprobed) != 0 {
+			t.Errorf("the backfilling scan re-probed %v, want none — a backfill must not cost a "+
+				"full re-read of the library over the network", reprobed)
+		}
+	})
+
+	t.Run("a series keeps its picture when the episode it came from cannot be regenerated", func(t *testing.T) {
+		// Attributes checked: Series.ImageID against the earliest episode's and
+		// against the later one's, and Series.UpdatedAt.
+		t.Parallel()
+
+		// The stickiness rule, which nothing else reaches. It only bites when the
+		// episode the series borrowed from has no image *this run* while a later
+		// one does — so the cached frame has to be deleted as well as the
+		// extraction made to fail, or the cache hit would re-supply the identifier
+		// and the ordinary first-wins pick would return it anyway.
+		//
+		// Without the rule the series adopts episode two's picture and writes the
+		// row; the next scan, with episode one extracting cleanly again, moves it
+		// back and writes again — a library that churns every night untouched.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		before := seriesNamed(t, db, roots[0].ID, "Dark")
+		earliest := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		later := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
+		checkImageID(t, "Series{Dark}", before.ImageID, earliest)
+
+		// Both are needed: the refusal alone would still find the cached frame.
+		ffmpeg.refuses(t, "01 - Geheimnisse.mp4")
+		if err := os.Remove(filepath.Join(cacheDir, earliest+".jpg")); err != nil {
+			t.Fatalf("removing the earliest episode's cached frame: %v", err)
+		}
+
+		// Timestamps are stored to the second, so a rescan inside one second
+		// compares equal to the first whatever it wrote — as in the rescan
+		// scenario above. It is what makes the UpdatedAt assertion below mean
+		// anything.
+		time.Sleep(1100 * time.Millisecond)
+		runScan(t, s, scanner.Request{})
+
+		after := seriesNamed(t, db, roots[0].ID, "Dark")
+		if after.ImageID != nil && *after.ImageID == later {
+			t.Errorf("Series{Dark}.ImageID moved to %q, the later episode's frame, because the "+
+				"earlier one could not be regenerated this run; it would move back on the next "+
+				"scan and the tile would change for no reason anybody can see", later)
+		}
+		checkImageID(t, "Series{Dark}", after.ImageID, earliest)
+		if !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("Series{Dark}.UpdatedAt moved from %v to %v though nothing about the series "+
+				"changed", before.UpdatedAt, after.UpdatedAt)
+		}
+	})
+
+	t.Run("a series moves on when the episode it borrowed from leaves", func(t *testing.T) {
+		// Attributes checked: Series.ImageID against the remaining episode's, and
+		// that the departed episode's row is gone.
+		t.Parallel()
+
+		// The other half of the stickiness rule, and the reason it is written as
+		// "still one of its own" rather than "keep whatever is stored". A series
+		// that held on unconditionally would point at a cached frame for a file
+		// that is no longer in the library, which nothing prunes and nothing would
+		// ever correct.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		earliest := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		later := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
+		checkImageID(t, "Series{Dark}", seriesNamed(t, db, roots[0].ID, "Dark").ImageID, earliest)
+
+		removeUnder(t, root, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		runScan(t, s, scanner.Request{})
+
+		after := seriesNamed(t, db, roots[0].ID, "Dark")
+		if episodes := episodesOf(t, db, after.ID); len(episodes) != 1 {
+			t.Fatalf("Dark holds %d episodes after one was removed, want 1", len(episodes))
+		}
+		checkImageID(t, "Series{Dark}", after.ImageID, later)
+	})
+
+	t.Run("a container this server cannot demux is skipped before ffmpeg is forked", func(t *testing.T) {
+		// Attributes checked: MediaFile.Container and MediaFile.DurationSeconds,
+		// the number of ffmpeg invocations across two scans, the cache
+		// directory's entries, Movie.ImageID, the root's unmatched_file rows and
+		// Status.State.
+		t.Parallel()
+
+		// A Matroska behind an .mp4 name is the case: ffprobe reads it, so it is
+		// indexed with a runtime and a title, and ADR 0005 requires exactly that
+		// rather than dropping it. What it cannot do is yield a frame — ffmpeg is
+		// given a format whitelist — and a refusal caches nothing, so without a
+		// check before the fork this file would cost a process and a warning on
+		// every scan for the life of the library.
+		//
+		// The duration is deliberately present and ordinary, so that what this
+		// scenario proves is the container test rather than the runtime one.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		probe.printsDocument(t, probeJSON(matroskaFormat(defaultDuration), h264Stream, aacStream))
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q — a file this server will not "+
+				"play is still indexed", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		file := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		if file.Container == nil || *file.Container != "matroska,webm" {
+			t.Fatalf("MediaFile.Container = %s, want \"matroska,webm\"; the scenario would "+
+				"otherwise be about something else", show(file.Container))
+		}
+		if !equal(file.DurationSeconds, ptr(defaultDuration)) {
+			t.Fatalf("MediaFile.DurationSeconds = %s, want %v — with no runtime the skip "+
+				"would be runtimeOf's rather than the container's",
+				show(file.DurationSeconds), defaultDuration)
+		}
+
+		if grabbed := ffmpeg.extractions(t); len(grabbed) != 0 {
+			t.Errorf("ffmpeg was run for %v, want never — the container is refused by the "+
+				"format whitelist, so the fork could only ever have been wasted", grabbed)
+		}
+		if entries := cacheEntries(t, cacheDir); len(entries) != 0 {
+			t.Errorf("the cache holds %v, want nothing", entries)
+		}
+		films := moviesUnder(t, db, roots[0].ID)
+		if len(films) != 2 {
+			t.Fatalf("the root holds %d films, want 2; the loop below would pass on an "+
+				"empty library", len(films))
+		}
+		for _, movie := range films {
+			if movie.ImageID != nil {
+				t.Errorf("Movie{%s}.ImageID = %s, want nil", movie.Title, show(movie.ImageID))
+			}
+		}
+		// Not an unmatched file: it was placed, it has a title, and the household
+		// can see why it will not play from the media details rather than from
+		// the scan report.
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 0 {
+			t.Errorf("the scan reported %d unmatched files, want none", len(unmatched))
+		}
+
+		// The second act, and the reason the check sits before the fork rather
+		// than being left to ffmpeg: a refusal writes nothing, so a design that
+		// discovered this by failing would discover it again on every scan.
+		//
+		// The log is cumulative, so this counts both scans; it reads as "the
+		// rescan forked nothing" only because the first act pinned the total at
+		// zero. A scenario whose first act does extract needs extractionsAfter.
+		runScan(t, s, scanner.Request{})
+		if grabbed := ffmpeg.extractions(t); len(grabbed) != 0 {
+			t.Errorf("the rescan ran ffmpeg for %v; a file that can never yield a frame "+
+				"must cost one skip per scan rather than one process", grabbed)
+		}
+	})
+
+	t.Run("a series lets go of a picture whose episode has left", func(t *testing.T) {
+		// Attributes checked: Series.ImageID before and after, Series.UpdatedAt,
+		// the surviving episode's ImageID, and the episode count.
+		t.Parallel()
+
+		// The other end of the stickiness rule. A series holds an image only
+		// while some episode of its own still carries it, so when the episode it
+		// borrowed from leaves and no survivor has a picture, the series lets go
+		// rather than keeping an identifier that names a frame nothing refers to
+		// — nothing prunes the cache, so a row that kept it would point at that
+		// file for ever.
+		//
+		// Episode two is refused from the start, so it never has an image to
+		// offer as a replacement. Without that the series would simply move to
+		// it and this would be "a series moves on when the episode it borrowed
+		// from leaves" again.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		ffmpeg.refuses(t, "02 - Lügen.mp4")
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+
+		before := seriesNamed(t, db, roots[0].ID, "Dark")
+		checkImageID(t, "Series{Dark}", before.ImageID,
+			derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4"))
+		episodes := episodesOf(t, db, before.ID)
+		if len(episodes) != 2 {
+			t.Fatalf("Dark holds %d episodes, want 2; the precondition below would pass "+
+				"without episode two existing at all", len(episodes))
+		}
+		if episodes[1].ImageID != nil {
+			t.Fatalf("Episode{2}.ImageID = %s, want nil; it has a picture to offer, so the "+
+				"series would simply move to it and the second act would prove nothing",
+				show(episodes[1].ImageID))
+		}
+
+		removeUnder(t, root, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		// Timestamps are stored to the second, so a rescan inside one second
+		// compares equal whatever it wrote — which the UpdatedAt check needs
+		// ruled out.
+		time.Sleep(1100 * time.Millisecond)
+		runScan(t, s, scanner.Request{})
+
+		after := seriesNamed(t, db, roots[0].ID, "Dark")
+		if after.ImageID != nil {
+			t.Errorf("Series{Dark}.ImageID = %s after the episode it borrowed from left, "+
+				"want nil — nothing sweeps the cache, so the row would name that frame "+
+				"for ever", show(after.ImageID))
+		}
+		if !after.UpdatedAt.After(before.UpdatedAt) {
+			t.Errorf("Series{Dark}.UpdatedAt is still %v; the row was not written, so the "+
+				"cleared image was computed and thrown away", before.UpdatedAt)
+		}
+		survivors := episodesOf(t, db, after.ID)
+		if len(survivors) != 1 {
+			t.Fatalf("Dark holds %d episodes after one was removed, want 1", len(survivors))
+		}
+		// What makes "the series has nothing left to borrow" an assertion rather
+		// than an assumption: a refusal that quietly stopped working would leave
+		// this episode with a picture and the series clearing for the wrong
+		// reason.
+		if survivors[0].ImageID != nil {
+			t.Errorf("Episode{2}.ImageID = %s, want nil", show(survivors[0].ImageID))
+		}
+	})
+
+	t.Run("the cache is written where only this household can read it", func(t *testing.T) {
+		// Attributes checked: the permission bits of every cached file, and of the
+		// directory holding them.
+		t.Parallel()
+
+		// The frames are of files the household can already read, so this is not a
+		// credential and does not take the signing key's 0600. What it must not be
+		// is world-readable: the data directory is held to the same floor by
+		// internal/storage, and a cache that widened it would be a hole opened by
+		// the least important thing in the server.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Casablanca.mp4")
+		seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+
+		entries := cacheEntries(t, cacheDir)
+		if len(entries) != 1 {
+			t.Fatalf("the cache holds %v, want the one frame that was grabbed", entries)
+		}
+		// Exactly 0640, because writeThumbnail chmods the file explicitly rather
+		// than leaving it to the umask — which would only ever subtract, and would
+		// make this assertion depend on whoever ran the test.
+		info, err := os.Stat(filepath.Join(cacheDir, entries[0]))
+		if err != nil {
+			t.Fatalf("stat on the cached frame: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o640 {
+			t.Errorf("the cached frame is mode %o, want 640 — os.CreateTemp makes it 600, which "+
+				"is narrower than the group internal/storage deliberately admits to the data "+
+				"directory", got)
+		}
+
+		// The directory is created with MkdirAll, whose mode the umask does mask, so
+		// what is asserted is the part that has to hold whatever the umask is: no
+		// bit beyond the 0750 that was asked for, and nothing at all for others.
+		dirInfo, err := os.Stat(cacheDir)
+		if err != nil {
+			t.Fatalf("stat on the cache directory: %v", err)
+		}
+		mode := dirInfo.Mode().Perm()
+		if mode&^0o750 != 0 {
+			t.Errorf("the cache directory is mode %o, want no bit beyond 750", mode)
+		}
+		if mode&0o007 != 0 {
+			t.Errorf("the cache directory is mode %o, want no permissions for others", mode)
+		}
+	})
+
+	t.Run("a cached frame is complete or absent, and leaves no litter", func(t *testing.T) {
+		t.Parallel()
+
+		// The stat in the extraction pass treats any file at the cached name as the
+		// finished work, so a truncated JPEG would be cached as though it were an
+		// image and — because the identifier is derived and stable — never
+		// regenerated. writeThumbnail therefore writes to a temporary name in the
+		// same directory and renames it into place, and removes the temporary file
+		// on every path that does not reach the rename.
+		t.Run("a completed scan leaves one whole frame per file and nothing else", func(t *testing.T) {
+			// Attributes checked: the name of every entry in the cache directory
+			// against the identifier pattern, and the bytes of each.
+			t.Parallel()
+
+			db := openIndex(t)
+			probe := newFFprobe(t)
+			ffmpeg := newFFmpeg(t)
+			cacheDir := newCacheDir(t)
+			root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4", "Der Schuh des Manitu (2001).mp4")
+			seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+			runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+
+			entries := cacheEntries(t, cacheDir)
+			if len(entries) != 3 {
+				t.Fatalf("the cache holds %v, want one frame per file", entries)
+			}
+			for _, name := range entries {
+				// A temporary file left behind is named "<identifier>.jpg.1234567",
+				// which this pattern rejects.
+				if !cachedImageName.MatchString(name) {
+					t.Errorf("the cache holds %q, which is not an identifier and an extension — "+
+						"a leftover temporary file is a partial JPEG nothing will ever clean up",
+						name)
+				}
+				raw, err := os.ReadFile(filepath.Join(cacheDir, name))
+				if err != nil {
+					t.Fatalf("reading %q: %v", name, err)
+				}
+				if !slices.Equal(raw, cannedJPEG) {
+					t.Errorf("the frame cached at %q is %d bytes, want the %d ffmpeg printed — a "+
+						"short one would be served as an image and never regenerated",
+						name, len(raw), len(cannedJPEG))
+				}
+			}
+		})
+
+		t.Run("a cache that cannot be written leaves nothing behind", func(t *testing.T) {
+			// Attributes checked: Status.State, Movie.ImageID, the entries in the
+			// cache directory, and the root's unmatched_file rows.
+			t.Parallel()
+
+			if os.Geteuid() == 0 {
+				t.Skip("skipping: running as root, which can write into a directory with no write bit")
+			}
+
+			db := openIndex(t)
+			probe := newFFprobe(t)
+			ffmpeg := newFFmpeg(t)
+			root := writeTree(t, "Casablanca.mp4")
+			roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+			// A full disk is the case this stands in for. The directory is there and
+			// can be stat'ed through, so the extraction runs and only the write
+			// fails, which is the path that must leave neither a partial file at the
+			// final name nor a temporary one beside it.
+			cacheDir := filepath.Join(t.TempDir(), "thumbnails")
+			if err := os.Mkdir(cacheDir, 0o500); err != nil {
+				t.Fatalf("staging an unwritable cache directory: %v", err)
+			}
+			t.Cleanup(func() {
+				// Restored so that the temporary directory can be removed at the end;
+				// a cleanup that failed here would bury the scenario's own result.
+				if err := os.Chmod(cacheDir, 0o700); err != nil {
+					t.Errorf("restoring the cache directory's mode: %v", err)
+				}
+			})
+
+			status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+			if status.State != scanner.StateCompleted {
+				t.Fatalf("Status.State = %q (%s), want %q — a cache that cannot be written costs "+
+					"pictures, not the library", status.State, status.Error, scanner.StateCompleted)
+			}
+
+			if got := movieNamed(t, db, roots[0].ID, "Casablanca").ImageID; got != nil {
+				t.Errorf("Movie{Casablanca}.ImageID = %s, want nil — nothing was cached, so a row "+
+					"claiming a frame would point at a file that is not there", show(got))
+			}
+			if entries := cacheEntries(t, cacheDir); len(entries) != 0 {
+				t.Errorf("the cache holds %v after a failed write, want nothing at all: neither a "+
+					"truncated frame at the final name nor a temporary file beside it", entries)
+			}
+			if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 0 {
+				t.Errorf("the scan reported %v as unplaceable, want nothing", unmatched)
+			}
+		})
+	})
+
+	t.Run("a thumbnailer with nowhere to cache is refused at construction", func(t *testing.T) {
+		// Attributes checked: the error scanner.New returns, its message, and that
+		// no Scanner came back with it.
+		t.Parallel()
+
+		// Caught at startup rather than at the first scan, for the reason the other
+		// three requirements are: by the time a scan runs, the household has already
+		// pressed the button — and a Thumbnailer with an empty directory would grab
+		// every frame in the library and write each one into the process's working
+		// directory.
+		s, err := scanner.New(scanner.Options{
+			DB:          openIndex(t),
+			Prober:      newFFprobe(t).prober(t),
+			Extensions:  indexedExtensions,
+			Logger:      discardLogger(),
+			Thumbnailer: newFFmpeg(t).thumbnailer(t),
+		})
+		if err == nil {
+			t.Fatal("New() = nil, want an error for a thumbnailer with no cache directory")
+		}
+		if s != nil {
+			t.Error("New() returned a Scanner alongside the error")
+		}
+		if !strings.Contains(err.Error(), "thumbnail") {
+			t.Errorf("New() = %v, want the message to name the thumbnail cache directory so "+
+				"that an operator can see which option was missing", err)
+		}
+	})
+}

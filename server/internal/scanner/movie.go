@@ -19,11 +19,16 @@ import (
 // A film whose row would not change is not written. That is what keeps a rescan
 // of an untouched library from moving every updated_at in the table, and with it
 // what makes a client's "has anything changed" question answerable.
+//
+// images are the thumbnails this scan cached, keyed by media file identifier and
+// produced by thumbnailAll. A file missing from it means "keep whatever the row
+// holds", which carryImage is what applies.
 func (s *Scanner) reconcileMovies(
 	ctx context.Context,
 	lib library.Library,
 	current map[string]library.MediaFile,
 	index rootIndex,
+	images map[string]string,
 ) ([]finding, error) {
 	var findings []finding
 
@@ -45,15 +50,18 @@ func (s *Scanner) reconcileMovies(
 		}
 
 		have, known := index.movies[file.ID]
+		// This scan's image when it produced one, and otherwise whatever the row
+		// already held: Upsert writes every column it is given, so rebuilding a
+		// film's row must not throw away the picture a previous scan generated
+		// for it. A film with no row yet has nothing to fall back to.
+		var storedImage *string
 		if known {
-			// Carried rather than dropped: Upsert writes every column it is
-			// given, and the thumbnail is not something this pass knows how to
-			// derive. Rebuilding a film's row must not throw away the image a
-			// scan generated for it.
-			want.ImageID = have.ImageID
-			if movieUnchanged(have, want) {
-				continue
-			}
+			storedImage = have.ImageID
+		}
+		want.ImageID = carryImage(images, file.ID, storedImage)
+
+		if known && movieUnchanged(have, want) {
+			continue
 		}
 
 		if _, err := s.db.Movies().Upsert(ctx, want); err != nil {

@@ -20,7 +20,8 @@
 //
 // One operation answers 501 with the contract's error body, and it waits on
 // something outside this package rather than on work here; see
-// notimplemented.go. getImage waits on thumbnails no scan generates. 501 is the
+// notimplemented.go. getImage waits on the auth model an <img> tag can satisfy,
+// which is issue #26 and not this package's to settle. 501 is the
 // honest status for a route that exists and is not served yet: 404 would deny
 // the route exists, 500 would claim something failed, and 503 would invite a
 // client to retry forever. It is a single line calling notImplemented, so what

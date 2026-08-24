@@ -32,6 +32,21 @@ type Options struct {
 	// ProbeConcurrency is how many files may be probed at once. Zero or
 	// negative selects defaultProbeConcurrency.
 	ProbeConcurrency int
+	// Thumbnailer grabs a frame from a file with ffmpeg. Nil is legal and means
+	// this deployment cannot generate thumbnails.
+	//
+	// Weaker than a nil Prober, deliberately. A scan with no ffprobe is refused
+	// outright, because nothing can be indexed without one; a scan with no
+	// ffmpeg indexes and reports exactly as it otherwise would, and every title
+	// keeps whatever image the index already held. A library without pictures is
+	// still a library the household can watch.
+	Thumbnailer *media.Thumbnailer
+	// ThumbnailDir is where generated thumbnails are cached, as
+	// config.ThumbnailDir supplies it. Required when Thumbnailer is set.
+	ThumbnailDir string
+	// ThumbnailConcurrency is how many frames may be extracted at once. Zero or
+	// negative selects defaultThumbnailConcurrency.
+	ThumbnailConcurrency int
 }
 
 // Scanner reconciles the files on the mount against the index.
@@ -51,6 +66,12 @@ type Scanner struct {
 	logger *slog.Logger
 	// probeConcurrency bounds how many ffprobes run at once.
 	probeConcurrency int
+	// thumbnailer grabs frames, or is nil when this deployment has no ffmpeg.
+	thumbnailer *media.Thumbnailer
+	// thumbnailDir is where generated thumbnails are cached.
+	thumbnailDir string
+	// thumbnailConcurrency bounds how many ffmpegs run at once.
+	thumbnailConcurrency int
 
 	// ctx is the lifetime of every scan this Scanner runs. It is stored rather
 	// than passed in because a scan belongs to the process and not to the
@@ -87,6 +108,18 @@ type Scanner struct {
 }
 
 // New builds a Scanner over an open index.
+//
+// It refuses four things, all of them programming faults rather than deployment
+// ones: a nil index, a nil logger, an empty extension list — a scanner that
+// indexes nothing would report a whole library as unmatched — and a Thumbnailer
+// with no ThumbnailDir to put its output in. The last is a pairing rather than a
+// requirement of either alone: a nil Thumbnailer is legal and means this
+// deployment generates no thumbnails, but one that exists with nowhere to write
+// would fail per file, at scan time, having already forked ffmpeg.
+//
+// A missing ffprobe or ffmpeg is deliberately not among them. Both are facts
+// about the machine, and cmd/mediaserver warns about each at startup rather than
+// refusing to boot.
 func New(opts Options) (*Scanner, error) {
 	switch {
 	case opts.DB == nil:
@@ -95,6 +128,8 @@ func New(opts Options) (*Scanner, error) {
 		return nil, errors.New("scanner: a logger is required")
 	case len(opts.Extensions) == 0:
 		return nil, errors.New("scanner: at least one file extension is required")
+	case opts.Thumbnailer != nil && opts.ThumbnailDir == "":
+		return nil, errors.New("scanner: a thumbnail cache directory is required alongside a thumbnailer")
 	}
 
 	extensions := make(map[string]struct{}, len(opts.Extensions))
@@ -107,6 +142,11 @@ func New(opts Options) (*Scanner, error) {
 		concurrency = defaultProbeConcurrency
 	}
 
+	thumbnailConcurrency := opts.ThumbnailConcurrency
+	if thumbnailConcurrency <= 0 {
+		thumbnailConcurrency = defaultThumbnailConcurrency
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Scanner{
@@ -115,9 +155,14 @@ func New(opts Options) (*Scanner, error) {
 		extensions:       extensions,
 		logger:           opts.Logger,
 		probeConcurrency: concurrency,
-		ctx:              ctx,
-		cancel:           cancel,
-		state:            StateIdle,
+
+		thumbnailer:          opts.Thumbnailer,
+		thumbnailDir:         opts.ThumbnailDir,
+		thumbnailConcurrency: thumbnailConcurrency,
+
+		ctx:    ctx,
+		cancel: cancel,
+		state:  StateIdle,
 	}, nil
 }
 

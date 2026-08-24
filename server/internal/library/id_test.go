@@ -1,17 +1,23 @@
-// Tests for internal/library.NewID, the source of every opaque identifier in
-// the index.
+// Tests for internal/library.NewID and ImageID, the two sources of every opaque
+// identifier in the index.
 //
 // Two properties matter, and they matter for different reasons. The shape has
 // to satisfy the contract's Id pattern, because an identifier reaches a URL
-// path and will one day be a thumbnail filename — a separator or a traversal
-// segment in one would be a path-handling problem rather than a cosmetic one.
-// And identifiers have to be unique, because a collision silently re-points one
-// title's rows at another's, including the playback progress a rescan cannot
-// rebuild.
+// path and is a thumbnail filename — a separator or a traversal segment in one
+// would be a path-handling problem rather than a cosmetic one. And identifiers
+// have to be unique, because a collision silently re-points one title's rows at
+// another's, including the playback progress a rescan cannot rebuild.
 //
-// Package library_test rather than package library: NewID is the whole subject
-// and it is exported, so there is nothing here that needs to be reached from
-// inside.
+// ImageID differs from every other identifier here in being derived rather than
+// minted, and that buys the property issue #8 turns on: a rescan can compute the
+// identifier of a file's thumbnail from a row it already holds, decide with one
+// stat that the work is done, and fork no ffmpeg for a library nobody touched.
+// The scenarios below are about what has to be true for that to be sound —
+// determinism, and a distinct value for every distinct input.
+//
+// Package library_test rather than package library: both functions are exported
+// and are the whole subject, so there is nothing here that needs to be reached
+// from inside.
 //
 // Scenarios:
 //  1. every prefix produces an identifier matching the contract's pattern —
@@ -20,16 +26,35 @@
 //  2. the identifier carries the prefix it was asked for — checks: the prefix
 //     and separator, and that something random follows them
 //  3. ten thousand draws collide nowhere — checks: the number of distinct
-//     values across all eight prefixes drawn together
+//     values across all eleven prefixes drawn together
 //  4. an empty prefix still yields a legal identifier — checks: the identifier
 //     against the contract's pattern
+//  5. a derived image identifier is shaped like every other one — checks: the
+//     identifier against the contract's pattern, its length, that it is
+//     lowercase, that it carries PrefixImage, and that it has no base32 padding
+//  6. the same file yields the same identifier every time — checks: the
+//     identifier across repeated calls and across an ordinary tuple, an empty
+//     one and a non-ASCII path
+//  7. each of the five inputs changes the identifier on its own — checks: the
+//     identifier against the unchanged tuple's for a moved recipe, library,
+//     path, size and modification time, including the zero and negative
+//     boundaries of the two numbers
+//  8. the inputs are length-prefixed rather than concatenated — checks: that
+//     tuples which share their concatenation but split at different places
+//     produce different identifiers, for the library-and-path pair and for the
+//     recipe-and-library pair
 //
 // Out of scope:
 //   - The quality of crypto/rand. NewID delegates to rand.Text, and a unit test
 //     that graded the distribution would be testing the standard library.
+//   - The strength of SHA-256 behind ImageID. What is asserted is that the
+//     inputs reach it distinguishably; that distinct bytes hash distinctly is
+//     crypto/sha256's claim, not this package's.
 //   - Identifier stability across a rescan. That is a property of the storage
 //     layer's natural-key lookups rather than of the generator, and it is
 //     asserted there — internal/storage/repository_test.go.
+//   - That a cached thumbnail is actually found by this identifier, which is
+//     internal/scanner's thumbnail_test.go against a real cache directory.
 package library_test
 
 import (
@@ -58,6 +83,9 @@ var allPrefixes = []string{
 	library.PrefixEpisode,
 	library.PrefixUser,
 	library.PrefixUnmatched,
+	library.PrefixDevice,
+	library.PrefixPairing,
+	library.PrefixImage,
 }
 
 // TestNewID checks the shape and the uniqueness of minted identifiers. See the
@@ -153,6 +181,252 @@ func TestNewID(t *testing.T) {
 		id := library.NewID("")
 		if !contractIDPattern.MatchString(id) {
 			t.Errorf("NewID(\"\") = %q, which does not match %s", id, contractIDPattern)
+		}
+	})
+}
+
+// imageInput is one tuple ImageID is derived from, named so that a table row can
+// move exactly one field and the failure message can say which.
+type imageInput struct {
+	// recipe names the extraction parameters the image was produced with.
+	recipe string
+	// libraryID is the root the file lives under.
+	libraryID string
+	// relPath is the file's slash-relative path below that root.
+	relPath string
+	// sizeBytes is the file's size.
+	sizeBytes int64
+	// modTimeUnixNano is the file's modification time.
+	modTimeUnixNano int64
+}
+
+// id derives the identifier for this tuple.
+func (in imageInput) id() string {
+	return library.ImageID(in.recipe, in.libraryID, in.relPath, in.sizeBytes, in.modTimeUnixNano)
+}
+
+// baseImageInput is an ordinary file: a German series episode under a real
+// library root, with a plausible size and a modification time in this decade.
+// Every case in scenario 7 is this tuple with one field moved.
+var baseImageInput = imageInput{
+	recipe:          "jpeg-v1",
+	libraryID:       "lb_7pu2h4mq3nfk5xvz6a8cdw9jre",
+	relPath:         "Der Tatortreiniger (2011)/Staffel 01/01 - Der Fluch.mp4",
+	sizeBytes:       1_374_389_534,
+	modTimeUnixNano: 1_708_012_345_678_901_234,
+}
+
+// TestImageID checks the shape and the sensitivity of a derived thumbnail
+// identifier. See the file header for the scenario list.
+func TestImageID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a derived image identifier is shaped like every other one", func(t *testing.T) {
+		t.Parallel()
+
+		// The shape matters more here than for a minted identifier, because this
+		// value is joined onto the cache directory to make a filename. A separator
+		// or a traversal segment coming out of the encoder would be a path-handling
+		// problem; the base32 alphabet and the absent padding are what rule it out.
+		tests := []struct {
+			name  string
+			input imageInput
+		}{
+			{
+				name:  "an ordinary file",
+				input: baseImageInput,
+			},
+			{
+				name:  "every input empty or zero, which no caller means but the signature allows",
+				input: imageInput{},
+			},
+			{
+				name: "a non-ASCII path, which is most of this library",
+				input: imageInput{
+					recipe:    "jpeg-v1",
+					libraryID: "lb_7pu2h4mq3nfk5xvz6a8cdw9jre",
+					relPath:   "Löwenzahn/Staffel 03/07 - Größenwahn – Teil 1.mp4",
+					sizeBytes: 512, modTimeUnixNano: 1,
+				},
+			},
+			{
+				name: "a modification time before 1970, which a NAS with a confused clock produces",
+				input: imageInput{
+					recipe: "jpeg-v1", libraryID: "lb_x", relPath: "Casablanca.mp4",
+					sizeBytes: 1, modTimeUnixNano: -1_000_000_000,
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the identifier against the contract's Id
+				// pattern, its length, that it is lowercase, that it carries
+				// PrefixImage, and that it carries no base32 padding.
+				t.Parallel()
+
+				id := tc.input.id()
+
+				if !contractIDPattern.MatchString(id) {
+					t.Fatalf("ImageID(%+v) = %q, which does not match %s — this value is joined "+
+						"onto the cache directory to make a filename", tc.input, id, contractIDPattern)
+				}
+				if len(id) > 64 {
+					t.Errorf("ImageID(%+v) = %q, %d characters; the contract allows at most 64",
+						tc.input, id, len(id))
+				}
+				if id != strings.ToLower(id) {
+					t.Errorf("ImageID(%+v) = %q, which is not lowercase; a mixed-case identifier "+
+						"is two different filenames on a case-insensitive filesystem", tc.input, id)
+				}
+				if want := library.PrefixImage + "_"; !strings.HasPrefix(id, want) {
+					t.Errorf("ImageID(%+v) = %q, want it to start with %q", tc.input, id, want)
+				}
+				// Padded base32 would put "=" in a filename and outside the
+				// contract's character set, which has none.
+				if strings.Contains(id, "=") {
+					t.Errorf("ImageID(%+v) = %q, want the unpadded encoding", tc.input, id)
+				}
+			})
+		}
+	})
+
+	t.Run("the same file yields the same identifier every time", func(t *testing.T) {
+		// Attributes checked: the identifier across repeated calls, for an
+		// ordinary tuple, an empty one and a non-ASCII path.
+		t.Parallel()
+
+		// This is what makes a rescan of an untouched library free: the scanner
+		// recomputes the identifier from the row it already has and finds the cached
+		// file by name. An identifier that varied would fork one ffmpeg per file on
+		// every scan for ever, which is the whole thing issue #8 was asked to avoid.
+		inputs := []imageInput{
+			baseImageInput,
+			{},
+			{recipe: "jpeg-v1", libraryID: "lb_x", relPath: "Löwenzahn/Staffel 03/07 - Größenwahn.mp4",
+				sizeBytes: 512, modTimeUnixNano: 1},
+		}
+
+		for _, input := range inputs {
+			first := input.id()
+			for range 100 {
+				if again := input.id(); again != first {
+					t.Fatalf("ImageID(%+v) returned %q and then %q; a thumbnail whose identifier "+
+						"moves is one that is regenerated on every scan", input, first, again)
+				}
+			}
+		}
+	})
+
+	t.Run("each of the five inputs changes the identifier on its own", func(t *testing.T) {
+		t.Parallel()
+
+		// The recipe is what makes a change to the extraction parameters invalidate
+		// every cached image by construction; the other four are what make an edited
+		// file get a new frame. An input that did not reach the hash would leave a
+		// library serving stale pictures with nothing to tell them apart.
+		tests := []struct {
+			name  string
+			input imageInput
+		}{
+			{
+				name:  "the recipe, which is a change to what the frame looks like",
+				input: func() imageInput { in := baseImageInput; in.recipe = "jpeg-v2"; return in }(),
+			},
+			{
+				name:  "the library root, which is the same relative path under a different mount",
+				input: func() imageInput { in := baseImageInput; in.libraryID = "lb_other"; return in }(),
+			},
+			{
+				name: "the relative path, which is a renamed file",
+				input: func() imageInput {
+					in := baseImageInput
+					in.relPath = "Der Tatortreiniger (2011)/Staffel 01/02 - Der Fluch.mp4"
+					return in
+				}(),
+			},
+			{
+				name:  "the size, which is a file replaced by a different encode",
+				input: func() imageInput { in := baseImageInput; in.sizeBytes++; return in }(),
+			},
+			{
+				name:  "the size falling to zero, which is a truncated file",
+				input: func() imageInput { in := baseImageInput; in.sizeBytes = 0; return in }(),
+			},
+			{
+				name:  "a negative size, which no stat reports but the signature allows",
+				input: func() imageInput { in := baseImageInput; in.sizeBytes = -1; return in }(),
+			},
+			{
+				name:  "the modification time, which is a file re-encoded in place",
+				input: func() imageInput { in := baseImageInput; in.modTimeUnixNano++; return in }(),
+			},
+			{
+				name:  "the modification time falling to the epoch",
+				input: func() imageInput { in := baseImageInput; in.modTimeUnixNano = 0; return in }(),
+			},
+			{
+				name:  "a modification time before the epoch",
+				input: func() imageInput { in := baseImageInput; in.modTimeUnixNano = -1; return in }(),
+			},
+		}
+
+		base := baseImageInput.id()
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the identifier against the unchanged tuple's.
+				t.Parallel()
+
+				if got := tc.input.id(); got == base {
+					t.Errorf("ImageID(%+v) = %q, the same as for %+v — a cached thumbnail is "+
+						"found by this name and nothing else, so an input that does not reach "+
+						"the hash is one that never invalidates anything",
+						tc.input, got, baseImageInput)
+				}
+			})
+		}
+	})
+
+	t.Run("the inputs are length-prefixed rather than concatenated", func(t *testing.T) {
+		t.Parallel()
+
+		// Without the length prefix these pairs hash identical bytes, and two
+		// distinct files share one cached frame: whichever is scanned second shows
+		// the first one's picture. Every pair below has the same concatenation and
+		// splits at a different place.
+		tests := []struct {
+			name  string
+			left  imageInput
+			right imageInput
+		}{
+			{
+				name:  "the library and the path, which is the pair a scan varies most",
+				left:  imageInput{recipe: "jpeg-v1", libraryID: "ab", relPath: "c", sizeBytes: 1, modTimeUnixNano: 2},
+				right: imageInput{recipe: "jpeg-v1", libraryID: "a", relPath: "bc", sizeBytes: 1, modTimeUnixNano: 2},
+			},
+			{
+				name:  "the recipe and the library",
+				left:  imageInput{recipe: "jpeg-v1", libraryID: "lb_x", relPath: "Casablanca.mp4", sizeBytes: 1, modTimeUnixNano: 2},
+				right: imageInput{recipe: "jpeg-v1l", libraryID: "b_x", relPath: "Casablanca.mp4", sizeBytes: 1, modTimeUnixNano: 2},
+			},
+			{
+				name:  "an empty field against the neighbour that absorbed it",
+				left:  imageInput{recipe: "", libraryID: "lb_x", relPath: "Casablanca.mp4", sizeBytes: 1, modTimeUnixNano: 2},
+				right: imageInput{recipe: "lb_x", libraryID: "", relPath: "Casablanca.mp4", sizeBytes: 1, modTimeUnixNano: 2},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the two identifiers against each other.
+				t.Parallel()
+
+				if left, right := tc.left.id(), tc.right.id(); left == right {
+					t.Errorf("ImageID(%+v) and ImageID(%+v) are both %q — the two tuples share a "+
+						"concatenation, so this is the length prefix having gone missing",
+						tc.left, tc.right, left)
+				}
+			})
 		}
 	})
 }

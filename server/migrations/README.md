@@ -8,8 +8,18 @@ index is built on, and `0002_device_pairing.sql` adds the two that device pairin
 and `pairing_attempt`. `0001` reserved them by name and said why they were not written yet: their
 shape depended on how pairing worked, which the contract settled first.
 
-The thumbnail cache is the one table still outstanding, on the same terms. It waits on a decision
-about how images are addressed.
+The thumbnail cache needs no table, and that is the decision `0001` was waiting on rather than an
+omission. An image is addressed by an identifier derived from the file it was taken from — the
+library, the relative path, the size, the modification time and the extraction recipe — so the bytes
+are a file on the server's own disk named by that identifier, and the `image_id` columns `0001`
+already put on `movie`, `series` and `episode` are the whole of what the index has to hold. The live
+set is still enumerable when something needs it: it is those three columns.
+
+`0001`'s own header still says the cache is outstanding, and **it must stay that way.** A migration
+that has run is checksummed, and the runner refuses to start against an index whose recorded
+checksum no longer matches the file — so editing that comment, however stale it reads, would stop
+every server that has already applied it. The record is corrected here instead, which is what this
+paragraph is for.
 
 ## What's in here
 

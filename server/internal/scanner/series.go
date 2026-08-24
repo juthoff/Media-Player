@@ -26,12 +26,17 @@ import (
 // file ffprobe refused is not an episode, and leaving it out of the numbering is
 // the same answer as leaving it out of the index — it is already in the report,
 // with a reason.
+//
+// images are the thumbnails this scan cached, keyed by media file identifier.
+// Episodes take theirs through carryImage; the series takes one of its
+// episodes', through seriesImage.
 func (s *Scanner) reconcileSeries(
 	ctx context.Context,
 	lib library.Library,
 	current map[string]library.MediaFile,
 	removed []library.MediaFile,
 	index rootIndex,
+	images map[string]string,
 	summary *LibrarySummary,
 ) ([]finding, error) {
 	var findings []finding
@@ -82,7 +87,7 @@ func (s *Scanner) reconcileSeries(
 			continue
 		}
 
-		seriesID, changed, err := s.upsertSeries(ctx, lib, parsed, index)
+		seriesID, changed, err := s.upsertSeries(ctx, lib, parsed, index, images, current)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +123,7 @@ func (s *Scanner) reconcileSeries(
 				touched[seriesID] = struct{}{}
 			}
 
-			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, current, index)...)
+			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, current, index, images)...)
 		}
 
 		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, queue)
@@ -146,13 +151,20 @@ func (s *Scanner) reconcileSeries(
 	return findings, nil
 }
 
-// upsertSeries writes a series row when it is new or its parsed detail moved,
-// and returns its identifier either way.
+// upsertSeries writes a series row when it is new, when its parsed detail moved,
+// or when the image it carries did, and returns its identifier either way.
+//
+// The third case is the one that is easy to miss: a series whose title and year
+// are unchanged but which has just acquired its first thumbnail has to be
+// written, or the image would be computed on every scan and dropped on every
+// scan.
 func (s *Scanner) upsertSeries(
 	ctx context.Context,
 	lib library.Library,
 	parsed naming.ParsedSeries,
 	index rootIndex,
+	images map[string]string,
+	current map[string]library.MediaFile,
 ) (string, bool, error) {
 	want := library.Series{
 		LibraryID:  lib.ID,
@@ -162,9 +174,20 @@ func (s *Scanner) upsertSeries(
 	}
 
 	have, known := index.series[parsed.FolderName]
+	var storedImage *string
 	if known {
-		want.ImageID = have.ImageID
-		if have.Title == want.Title && samePtr(have.Year, want.Year) {
+		storedImage = have.ImageID
+	}
+	want.ImageID = seriesImage(parsed, current, index, images, storedImage)
+
+	if known {
+		// ImageID joins the comparison rather than being carried past it. This
+		// function returns early on a series whose parsed detail has not moved,
+		// and a series that has only just acquired a picture is exactly that —
+		// so without the third term the image would be computed and then
+		// dropped, on every scan, for ever.
+		if have.Title == want.Title && samePtr(have.Year, want.Year) &&
+			samePtr(have.ImageID, want.ImageID) {
 			return have.ID, false, nil
 		}
 	}
@@ -225,11 +248,15 @@ type pendingEpisode struct {
 // It writes nothing itself. The whole series is queued before anything is
 // written, because an episode can move between seasons and a queue that could
 // not see the write freeing its slot would give up on it.
+//
+// images are this scan's thumbnails, keyed by media file identifier, and an
+// episode missing from it keeps whatever its row already held.
 func pendingEpisodes(
 	seriesID, seasonID string,
 	parsed naming.ParsedSeason,
 	current map[string]library.MediaFile,
 	index rootIndex,
+	images map[string]string,
 ) []pendingEpisode {
 	queue := make([]pendingEpisode, 0, len(parsed.Episodes))
 
@@ -254,14 +281,18 @@ func pendingEpisodes(
 		}
 
 		have, known := index.episodes[file.ID]
+		// This scan's image when it produced one, and otherwise whatever the row
+		// already held: Upsert writes every column it is given, so rewriting an
+		// episode must not throw away the thumbnail a previous scan generated for
+		// it. An episode with no row yet has nothing to fall back to.
+		var storedImage *string
 		if known {
-			// Carried rather than dropped: Upsert writes every column it is
-			// given, and rewriting an episode must not throw away the thumbnail
-			// a scan generated for it.
-			want.ImageID = have.ImageID
-			if episodeUnchanged(have, want) {
-				continue
-			}
+			storedImage = have.ImageID
+		}
+		want.ImageID = carryImage(images, file.ID, storedImage)
+
+		if known && episodeUnchanged(have, want) {
+			continue
 		}
 		queue = append(queue, pendingEpisode{parsedEpisode.Path, want})
 	}
@@ -382,4 +413,100 @@ func (s *Scanner) prune(ctx context.Context, lib library.Library) error {
 			"library", lib.Name, "seasons", seasons, "series", series)
 	}
 	return nil
+}
+
+// seriesImage picks the image a series carries.
+//
+// A series has no media file of its own, so it borrows one of its episodes'.
+// That is sound because an image identifier addresses a file rather than an
+// owner: a series and its first episode may hold the same value and point at one
+// cached frame, which is a saving rather than a conflict.
+//
+// The pick is the earliest episode that has an image after this scan — lowest
+// season,
+// then lowest episode number. No sort happens here: internal/naming returns
+// seasons ascending by number and their episodes ascending by episode number, so
+// the first candidate the walk meets is the earliest, and the pick does not
+// depend on the order a map was walked in.
+//
+// What an episode "has" is the image its row will carry after this scan, not the
+// one this scan extracted. The two differ exactly when an extraction failed, and
+// taking the fresh map alone is what makes the difference visible: the episode
+// keeps its stored picture through carryImage, so a series reading only this
+// run's results would step over an episode that still has a frame and adopt the
+// next one's. It would then step back on the following scan, once the extraction
+// succeeded again — a library that churns every night without anyone touching
+// it, writing a row and moving an updated_at each way.
+//
+// So a series keeps the image it already has for as long as that image is still
+// some episode's. It lets go when no episode carries that identifier any more —
+// because the episode left the library, or because its file changed and now
+// derives a different one — which are the cases where holding on would leave a
+// series pointing at a frame nothing else refers to.
+//
+// That is also what carries a series through a scan its deployment could not
+// extract anything for. A run with no ffmpeg produces an empty map, but every
+// episode still offers the image its own row holds, so the stored value is still
+// matched and the series keeps its picture rather than being blanked — which is
+// carryImage's rule reaching a series that is not written through carryImage.
+//
+// Nil when no episode has an image at all: either the series has never been
+// thumbnailed, or the episode it borrowed from has left and nothing below it has
+// a picture to offer instead. The stored value is deliberately not kept in that
+// second case — it names a frame no episode refers to any more.
+func seriesImage(
+	parsed naming.ParsedSeries,
+	current map[string]library.MediaFile,
+	index rootIndex,
+	images map[string]string,
+	stored *string,
+) *string {
+	var pick *string
+
+	for _, season := range parsed.Seasons {
+		for _, episode := range season.Episodes {
+			file, indexed := current[episode.Path]
+			if !indexed {
+				continue
+			}
+			// The image the episode's own row will end up carrying, which is not
+			// the same as the one this run extracted. An episode whose extraction
+			// failed keeps its stored picture through carryImage, and the series
+			// has to see that same value or it would walk away from an episode
+			// that still has a perfectly good frame.
+			var storedEpisode *string
+			if have, known := index.episodes[file.ID]; known {
+				storedEpisode = have.ImageID
+			}
+			effective := carryImage(images, file.ID, storedEpisode)
+			if effective == nil {
+				continue
+			}
+			// The stored image is still one this series owns, so it stands.
+			// Checked inside the walk rather than against a set built first,
+			// because the walk is already visiting exactly the episodes that
+			// could hold it.
+			if stored != nil && *stored == *effective {
+				return stored
+			}
+			// No break once a pick is found: the stored image may belong to an
+			// episode further down, and stopping here would never meet it — which
+			// is the anti-churn rule above, defeated by the obvious optimisation.
+			if pick == nil {
+				pick = effective
+			}
+		}
+	}
+	// Reaching here means the stored image matched no episode's — the sticky
+	// return above is what keeps it when it did, and that is what carries a
+	// series through a scan its deployment could not extract anything for, since
+	// each episode still offers the image its own row holds.
+	//
+	// So a nil pick here does not mean "this run was unlucky". It means no
+	// episode of this series has an image at all, and the stored one therefore
+	// belongs to a file that has left the library. Returning it would keep the
+	// series pointing at a frame nothing else refers to — which a sweep of the
+	// cache would then be obliged to preserve, and which a household that
+	// deleted the episode would still be shown.
+	return pick
 }

@@ -23,24 +23,24 @@ func (s *Server) notImplemented(w http.ResponseWriter, r *http.Request, operatio
 		"this operation is not available in this build", operation)
 }
 
-// One operation the contract declares is not served by this build, and it is
-// not work left undone here.
+// GetImage fetches a title's thumbnail. Not served by this build: it answers 501
+// through notImplemented.
 //
-// getImage needs thumbnails, which no scan generates yet, so image_id is null on
-// every row and there would be nothing to return. Answering 501 is honest in a
-// way that a route quietly missing from the mux would not be: a client generated
-// from the contract finds the path, and is told plainly that this build does not
-// serve it.
+// It is the one operation the contract declares that this build does not serve,
+// and it is not work left undone here. The pictures exist — a scan grabs a frame
+// per title and caches it, and image_id is populated on the rows that have one.
+// What is missing is not the image but the decision about who may ask for it.
 //
-// It also has a question to settle before it has an answer to give. A bearer
-// header is not something an <img> tag can send, so the auth model the contract
-// puts on it is one no browser can satisfy; that is issue #26, and the handler
+// A bearer header is not something an <img> tag can send, so the auth model the
+// contract puts on this operation is one no browser can satisfy, and the exits
+// that leaves a client author are two vulnerabilities and a decision nobody has
+// taken: a long-lived token in a query string, no auth at all, or a scheme
+// specified on purpose. Issue #26 is where that is settled, and this handler
 // arrives with the decision rather than before it.
 //
-// What remains outstanding is a single grep for notImplemented.
-
-// GetImage fetches a title's thumbnail. Not served by this build: it answers
-// 501 through notImplemented.
+// Answering 501 meanwhile is honest in a way that a route quietly missing from
+// the mux would not be: a client generated from the contract finds the path, and
+// is told plainly that this build does not serve it.
 func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId, params gen.GetImageParams) {
 	s.notImplemented(w, r, "getImage")
 }

@@ -119,6 +119,12 @@ const shutdownTimeout = 10 * time.Second
 // the mode of the database file, and an fchmod puts it back there if the umask
 // took anything away. They inherit this floor through index.db or not at all.
 //
+// The thumbnail cache is reached the same way and for the same reason. Its
+// directory is asked for at 0750 and each frame is created by os.CreateTemp at
+// 0600, both already under this floor; internal/scanner then chmods the frame
+// up to 0640 explicitly, and an fchmod is not subject to the mask, so that mode
+// is what lands whatever the umask says.
+//
 // Untyped, so it converts to the int syscall.Umask takes. internal/storage's
 // masks are fs.FileMode because they are tested against a mode; this one never
 // is.
@@ -139,8 +145,9 @@ const processUmask = 0o027
 // only way to tell this apart from a call that reports the mask it installed.
 // run's ready parameter is the same shape for the same reason.
 //
-// A child process inherits it, so ffprobe runs under it too. ffprobe creates
-// nothing, so that is a consequence rather than a purpose.
+// A child process inherits it, so ffprobe and ffmpeg run under it too. Neither
+// creates a file — ffprobe prints a document and ffmpeg writes its frame to a
+// pipe — so that is a consequence rather than a purpose.
 func applyUmask() int {
 	return syscall.Umask(processUmask)
 }
@@ -243,11 +250,18 @@ func run(
 		return err
 	}
 
+	thumbnailer, err := newThumbnailer(ctx, logger, cfg)
+	if err != nil {
+		return err
+	}
+
 	scan, err := scanner.New(scanner.Options{
-		DB:         db,
-		Prober:     prober,
-		Extensions: cfg.Scan.Extensions,
-		Logger:     logger,
+		DB:           db,
+		Prober:       prober,
+		Thumbnailer:  thumbnailer,
+		ThumbnailDir: cfg.ThumbnailDir(),
+		Extensions:   cfg.Scan.Extensions,
+		Logger:       logger,
 	})
 	if err != nil {
 		return err
@@ -414,6 +428,43 @@ func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) 
 
 	logger.InfoContext(ctx, "media inspection is ready", "ffprobe", prober.Binary())
 	return prober, nil
+}
+
+// newThumbnailer resolves ffmpeg once, and treats its absence as a warning
+// rather than a failure.
+//
+// The same judgement newProber makes, and for a milder case. A missing ffprobe
+// costs a scan the ability to index anything; a missing ffmpeg costs it only the
+// pictures, and a household with an indexed library can still browse it and
+// watch it. Refusing to boot over either would turn a broken image into a
+// restart loop under the add-on supervisor, and this one would do it for
+// thumbnails.
+//
+// In practice one package supplies both binaries — deploy/addon installs ffmpeg
+// and the add-on's only runtime dependency is that package — so a deployment
+// carrying one and not the other is unusual. It is still resolved separately,
+// because exec.LookPath is the only thing that can answer and an image built by
+// hand is not obliged to be tidy.
+//
+// Any other error from media.NewThumbnailer is a programming fault rather than a
+// deployment one, and is returned.
+func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config) (*media.Thumbnailer, error) {
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger})
+	switch {
+	case errors.Is(err, media.ErrExtractUnavailable):
+		// The error itself is not logged, for the reason newProber gives: it
+		// names the binary and repeats exec.LookPath's cause, neither of which
+		// adds anything to this sentence.
+		logger.WarnContext(ctx,
+			"ffmpeg was not found; scans will index the library but generate no thumbnails")
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+
+	logger.InfoContext(ctx, "thumbnail extraction is ready",
+		"ffmpeg", thumbnailer.Binary(), "cache", cfg.ThumbnailDir())
+	return thumbnailer, nil
 }
 
 // versionString renders the build's version for --version.
