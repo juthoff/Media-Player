@@ -36,6 +36,10 @@
 //     index is created at the path that was asked for, and that journal_mode
 //     reads back as WAL. os.Stat is the oracle rather than a URI parser,
 //     because SQLite's parser is the thing under test
+//  7. whichever pool closes last is the one that checkpoints — checks: that the
+//     write-ahead log and its shared-memory file survive the first close and go
+//     on the second, for both orders, including the one where a query_only
+//     connection is the last one open
 //
 // Out of scope:
 //   - Whether foreign keys are enforced end to end. That is asserted through
@@ -446,4 +450,109 @@ func TestDSNPath(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestCloseCheckpointsOnTheLastConnection covers which of the two pools does the
+// checkpointing, which DB.Close's doc comment rests on. See scenario 7 in the
+// file header.
+//
+// Here rather than beside DB.Close, because the pools are unexported and the
+// question is about closing them in an order DB.Close does not offer. Opening
+// two of them through dsn is what makes the order a parameter.
+func TestCloseCheckpointsOnTheLastConnection(t *testing.T) {
+	t.Parallel()
+
+	t.Run("whichever pool closes last is the one that checkpoints", func(t *testing.T) {
+		// Attributes checked, per order: that both companions are there while both
+		// pools are open, that they survive the first close, and that they are gone
+		// after the second.
+		t.Parallel()
+
+		// Both orders, because the claim being pinned is that neither is required.
+		// The reader-last row is the one that earns the scenario: it is a query_only
+		// connection, and query_only is easy to read as "this connection cannot
+		// write, so it cannot checkpoint either". It bounds what may be executed on
+		// the connection, not what SQLite does closing it.
+		tests := []struct {
+			name        string
+			readerFirst bool
+			why         string
+		}{
+			{
+				name:        "reader-first",
+				readerFirst: true,
+				why:         "the order DB.Close uses today, so the writer is last",
+			},
+			{
+				name:        "writer-first",
+				readerFirst: false,
+				why:         "the reverse, so a query_only connection is the last one open and has to checkpoint anyway",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				path := filepath.Join(t.TempDir(), "index.db")
+				writer := openUnmanaged(t, dsn(path, false))
+				if _, err := writer.ExecContext(t.Context(),
+					`CREATE TABLE probe (id INTEGER PRIMARY KEY)`); err != nil {
+					t.Fatalf("writing through the writer's DSN: %v", err)
+				}
+				reader := openUnmanaged(t, dsn(path, true))
+				var n int
+				if err := reader.QueryRowContext(t.Context(),
+					`SELECT count(*) FROM probe`).Scan(&n); err != nil {
+					t.Fatalf("reading through the reader's DSN: %v", err)
+				}
+
+				first, second := reader, writer
+				if !tt.readerFirst {
+					first, second = writer, reader
+				}
+
+				assertCompanions(t, path, true, "both pools are open")
+				if err := first.Close(); err != nil {
+					t.Fatalf("closing the first pool: %v", err)
+				}
+				assertCompanions(t, path, true, "one pool is still open, so this is not the last connection — "+tt.why)
+				if err := second.Close(); err != nil {
+					t.Fatalf("closing the second pool: %v", err)
+				}
+				assertCompanions(t, path, false, "the last connection has gone — "+tt.why)
+			})
+		}
+	})
+}
+
+// openUnmanaged opens a pool the caller closes itself.
+//
+// Not openWith, whose whole point is a t.Cleanup that closes for you: this
+// scenario's subject is when the close happens, so it has to own it. The cleanup
+// here is the belt for a path that ends early, and discards its error because by
+// then the test is already failing for its own reason.
+func openUnmanaged(t *testing.T, dataSource string) *sql.DB {
+	t.Helper()
+
+	db, err := sql.Open(driverName, dataSource)
+	if err != nil {
+		t.Fatalf("sql.Open(%q): %v", dataSource, err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// assertCompanions checks whether the write-ahead log and its shared-memory file
+// are both present or both absent, saying which state was expected and why.
+func assertCompanions(t *testing.T, path string, want bool, why string) {
+	t.Helper()
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		companion := path + suffix
+		_, err := os.Lstat(companion)
+		if got := err == nil; got != want {
+			t.Errorf("%s present = %t, want %t: %s", filepath.Base(companion), got, want, why)
+		}
+	}
 }

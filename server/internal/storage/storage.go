@@ -1140,6 +1140,16 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 //
 // Closing is what checkpoints the write-ahead log, so the returned error is
 // worth reporting even on a path that is about to exit.
+//
+// "Closing" means both pools, and that is the second reason to attempt both
+// rather than only the first. The checkpoint belongs to the last connection to
+// go, not to either pool in particular — measured in both orders, and a
+// query_only reader closing last checkpoints exactly as the writer does, since
+// query_only bounds what a connection may execute and not what SQLite does on
+// its way out. So the order below decides nothing and is not load-bearing; what
+// would be load-bearing is closing only one of them, which is what leaves a
+// write-ahead log on disk with nothing left open to own it. Scenario 7 in
+// dsn_test.go pins the pair, and scenario 41 the outcome.
 func (db *DB) Close() error {
 	var readerErr error
 	if db.reader != nil {
