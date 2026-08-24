@@ -28,6 +28,14 @@
 //     opened with it
 //  4. the reader's connections cannot write — checks: PRAGMA query_only, and
 //     the error from a CREATE TABLE issued on such a connection
+//  5. the configured path survives the connection string — checks: the filename
+//     parsed back out of the DSN, for each of the three characters that are
+//     special to a URI, and for two controls that have to keep round-tripping
+//  6. the driver opens the file the path names, with the pragmas intact —
+//     checks, against a real directory staged per special character: that the
+//     index is created at the path that was asked for, and that journal_mode
+//     reads back as WAL. os.Stat is the oracle rather than a URI parser,
+//     because SQLite's parser is the thing under test
 //
 // Out of scope:
 //   - Whether foreign keys are enforced end to end. That is asserted through
@@ -42,6 +50,7 @@ package storage
 import (
 	"database/sql"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,6 +77,32 @@ func pragmasOf(t *testing.T, dataSource string) []string {
 		t.Fatalf("parsing the DSN %q: %v", dataSource, err)
 	}
 	return parsed.Query()["_pragma"]
+}
+
+// pathOf returns the filename a DSN carries, decoded.
+//
+// url.Parse undoes the percent-encoding dsn applies, so this is the name SQLite
+// is being asked to open rather than the escaped form it travels as.
+func pathOf(t *testing.T, dataSource string) string {
+	t.Helper()
+
+	parsed, err := url.Parse(dataSource)
+	if err != nil {
+		t.Fatalf("parsing the DSN %q: %v", dataSource, err)
+	}
+	if parsed.Host != "" {
+		t.Errorf("the DSN %q carries the authority %q: a path that renders as one is a path SQLite "+
+			"refuses outright", dataSource, parsed.Host)
+	}
+	// Opaque and Path are alternatives, and a DSN built the old way fills the one
+	// this function does not read. Without this the failure would be an empty
+	// filename, which points at the parsing rather than at the construction that
+	// actually regressed.
+	if parsed.Opaque != "" {
+		t.Fatalf("the DSN %q carries an opaque body %q rather than a path: url.URL writes Opaque "+
+			"verbatim, so nothing in it is escaped", dataSource, parsed.Opaque)
+	}
+	return parsed.Path
 }
 
 // driverSortKey is the key modernc.org/sqlite orders the `_pragma` values by
@@ -277,6 +312,138 @@ func TestDSN(t *testing.T) {
 		var count int
 		if err := reader.QueryRow(`SELECT count(*) FROM probe`).Scan(&count); err != nil {
 			t.Errorf("reading through the reader's DSN: %v", err)
+		}
+	})
+}
+
+// TestDSNPath covers the filename half of the connection string, which is
+// separate from the pragmas and was for a long time asserted by nothing at all.
+// See scenarios 5 and 6 in the file header.
+func TestDSNPath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the configured path survives the connection string", func(t *testing.T) {
+		// Attributes checked: the filename parsed back out of the DSN, one row per
+		// character that means something to a URI.
+		t.Parallel()
+
+		// Each row is a character with its own way of going wrong rather than a
+		// different spelling of the same one: ? ends the filename and starts a
+		// query, # ends it and starts a fragment, and % introduces an escape that
+		// decodes to something else entirely. The plain row is what says the
+		// escaping costs nothing when there is nothing to escape.
+		tests := []struct {
+			name string
+			path string
+			why  string
+		}{
+			{
+				name: "plain",
+				path: "/var/lib/mediaplayer/index.db",
+				why:  "the ordinary case, which has to render exactly as it did before any escaping was added",
+			},
+			{
+				name: "question-mark",
+				path: "/var/lib/what?now/index.db",
+				why:  "the driver splits the DSN at the first ?, so an unescaped one truncates the filename and turns the rest of the path into query text",
+			},
+			{
+				name: "hash",
+				path: "/var/lib/tag#1/index.db",
+				why:  "# starts a URI fragment, which SQLite discards along with everything after it",
+			},
+			{
+				name: "percent",
+				path: "/var/lib/100%discount/index.db",
+				why:  "a bare % introduces an escape sequence, so the name that reaches the filesystem is not the one that was configured",
+			},
+			{
+				name: "space-and-non-ascii",
+				path: "/Volumes/Filme Über/index.db",
+				why:  "a control, not a hazard: a space and a non-ASCII name round-trip under either construction, and this row is here to say the escaping does not break an ordinary mount name on the household's NAS",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				if got := pathOf(t, dsn(tt.path, false)); got != tt.path {
+					t.Errorf("dsn(%q) names %q, want %q — %s", tt.path, got, tt.path, tt.why)
+				}
+			})
+		}
+	})
+
+	t.Run("the driver opens the file the path names, with the pragmas intact", func(t *testing.T) {
+		// Attributes checked, per row: that the index is created at the path that
+		// was asked for, and that journal_mode reads back as WAL.
+		t.Parallel()
+
+		// A real directory per row, and os.Stat as the oracle. Scenario 5 asks
+		// net/url whether net/url agrees with itself, which is worth having and is
+		// not evidence about the component that has to undo the escaping: SQLite's
+		// own URI parser is the only thing that decodes %XX before open(2), and it
+		// is a different implementation with its own rules — it strips a # fragment
+		// itself, which nothing on the Go side does. So the two characters whose
+		// handling lives entirely inside SQLite are exactly the two a round-trip
+		// test would never exercise.
+		tests := []struct {
+			name string
+			dir  string
+			why  string
+		}{
+			{
+				name: "question-mark",
+				dir:  "what?now",
+				why:  "the only one that costs both things at once: SQLite ends the filename here, and the driver's own split at the same ? swallows the first _pragma value, which is journal_mode",
+			},
+			{
+				name: "hash",
+				dir:  "tag#1",
+				why:  "SQLite strips a fragment before it opens anything, and nothing on the Go side would have noticed",
+			},
+			{
+				name: "percent",
+				dir:  "100%discount",
+				why:  "a control end to end rather than a hazard: %di is not a valid escape, so SQLite leaves it alone even unescaped, and this row is here to say the escaping does not break the common case. The literal-escape row below is the half that bites",
+			},
+			{
+				name: "literal-escape",
+				dir:  "%2Fnot-a-slash",
+				why:  "a directory whose name really is those four characters: escaping has to render %252F so SQLite decodes back to %2F, and not to the separator it would otherwise become",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				dir := filepath.Join(t.TempDir(), tt.dir)
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatalf("staging %s: %v", tt.dir, err)
+				}
+				path := filepath.Join(dir, "index.db")
+
+				db := openWith(t, dsn(path, false))
+				if _, err := db.ExecContext(t.Context(), `CREATE TABLE probe (id INTEGER PRIMARY KEY)`); err != nil {
+					t.Fatalf("creating a table through the writer's DSN: %v", err)
+				}
+
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("os.Stat(%s) = %v, want the index at the path the DSN named — %s",
+						path, err, tt.why)
+				}
+
+				var mode string
+				if err := db.QueryRowContext(t.Context(), `PRAGMA journal_mode`).Scan(&mode); err != nil {
+					t.Fatalf("reading journal_mode back: %v", err)
+				}
+				if mode != "wal" {
+					t.Errorf("journal_mode is %q, want \"wal\": a mangled query swallows the first "+
+						"_pragma value, and journal_mode is the one appended first", mode)
+				}
+			})
 		}
 	})
 }

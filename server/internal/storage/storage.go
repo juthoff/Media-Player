@@ -1156,13 +1156,39 @@ func dsn(path string, readOnly bool) string {
 	// intended sequence survives by alphabet, not by construction — worth
 	// checking if a pragma is ever added that has to precede another.
 	//
-	// Built through url.URL rather than concatenated: the file: scheme makes
-	// SQLite parse the query string at all, and it also makes SQLite
-	// percent-decode the path, so a data directory containing %, ? or # would
-	// otherwise open the wrong file or truncate the pragmas. Opaque is the
-	// right field because the path is already absolute and must not acquire a
-	// host component.
-	u := url.URL{Scheme: "file", Opaque: path, RawQuery: query.Encode()}
+	// Path rather than Opaque, which is the whole of the escaping. String writes
+	// Opaque verbatim; Path goes through EscapedPath, which is what turns a %, ?
+	// or # in the data directory into %25, %3F or %23. SQLite decodes them again
+	// before it opens the file, so what lands on disk is the name that was
+	// configured. This used to be Opaque with a comment claiming the escaping
+	// happened anyway, which is the version of the mistake that stops anyone
+	// looking.
+	//
+	// The ? is the sharper of the three, and it costs two things at two different
+	// layers — worth separating, because chasing either one in the wrong place
+	// finds nothing. The driver reads everything after the first ? as the pragma
+	// query, and then, because the string begins file:, hands the whole of it to
+	// SQLite untouched. SQLite does its own split at that same ?, and that is what
+	// ends the filename early. So the path's ? costs the name below and the
+	// pragmas above, and neither component does both.
+	//
+	// Measured against a directory named what?now: the index is created one level
+	// up under the truncated name, and journal_mode(WAL) never applies — the
+	// mangled query's first key is a fragment of the path rather than _pragma, and
+	// journal_mode is the first value appended, so it is the one absorbed. The
+	// database is left in delete mode with the reader pool above it built on the
+	// assumption that it is not.
+	//
+	// OmitHost so that a relative path renders file:index.db and not
+	// file://index.db, where index.db would be read as the authority and SQLite
+	// would refuse it. It also keeps the rendering byte-identical to what Opaque
+	// produced for an absolute path, which is what makes this a fix with no
+	// deployment visible to it. Open resolves with filepath.Abs before it gets
+	// here, so nothing reaches the relative case today. What OmitHost does not
+	// cover is a path that begins // — that still renders an authority and SQLite
+	// still refuses it — but filepath.Clean collapses those to one slash, so that
+	// one is Abs's to prevent rather than this field's.
+	u := url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: query.Encode()}
 	return u.String()
 }
 
