@@ -144,6 +144,13 @@ const nonOwnerPermBits fs.FileMode = 0o077
 const indexFileMode = 0o600
 
 // Options configures Open.
+//
+// Two of the three are consumed by the call and one is not: Logger is kept on
+// the returned DB and used for the life of the process, while Path is resolved
+// to an absolute name and MaxReaders read into a pool bound, neither of which is
+// retained. A caller that reuses an Options value can change Path or MaxReaders
+// afterwards without affecting a handle already open; changing Logger reaches
+// nothing, because the DB holds the pointer it was given.
 type Options struct {
 	// Path is the index file. Its parent directory is created if missing, and
 	// narrowed if the rest of the machine can reach into it; see Open.
@@ -193,7 +200,7 @@ type DB struct {
 // are narrowed to owner-only. Both are reported at warn level rather than
 // repaired in silence. The file tightening runs after migration, so an Open that
 // fails leaves the files exactly as it found them. See the package
-// documentation.
+// documentation, under Permissions.
 //
 // The two are not symmetrical about what they may cost. A mode on the index that
 // this process cannot change is somebody else's to fix and never fails the open.
@@ -1011,8 +1018,11 @@ func refusePlantedIndex(path string) error {
 //
 // A path that is not there is skipped in silence, for the reason indexPaths
 // gives: three of the four are usually absent, and the rollback journal is
-// absent even on the boot where it matters — see the call site for why one pass
-// cannot be what covers it.
+// absent even on the boot where it matters. One pass cannot be what covers that
+// name — this runs once, just after migrating, and a journal exists only while a
+// write transaction is open, so by the time this walks the list the migration's
+// own is long committed. What protects that name is the directory mode, not this
+// function.
 //
 // The context reaches tightenIndexFile's log records and nothing else; see
 // tightenDataDir for why it is threaded and what it does not do.
@@ -1100,10 +1110,21 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 		"path", path, "mode", fmt.Sprintf("%#o", perm))
 	// Forced to indexFileMode, where tightenDataDir only clears bits. The
 	// asymmetry is deliberate: a directory at 0700 is a choice an operator can
-	// sensibly have made and this package has no business widening it, while an
-	// index narrower than 0600 is one SQLite cannot write to — there is no
-	// setting below this worth preserving. The non-permission bits are carried
-	// across anyway, for the reason tightenDataDir gives.
+	// sensibly have made and this package has no business widening it, while what
+	// reaches this line is a file somebody other than its owner can get at, and
+	// there is no arrangement of those bits worth keeping.
+	//
+	// Note what that does and does not say. It is not "nothing below 0600 is worth
+	// preserving" — an index at 0400 or 0200 never arrives here at all, because the
+	// mask guard above returns on any mode with no non-owner bits set, and this
+	// function is not in the business of widening a file nobody else can reach.
+	// What the force does reach is a mixed mode like 0044 or 0466, where clearing
+	// the non-owner bits alone would leave the owner without the read or write
+	// SQLite needs. The owner half moving is the point of forcing rather than a
+	// side effect of it.
+	//
+	// The non-permission bits are carried across anyway, for the reason
+	// tightenDataDir gives.
 	keep := info.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	if err := file.Chmod(keep | indexFileMode); err != nil {
 		logger.WarnContext(ctx, "tightening the index failed", "path", path,

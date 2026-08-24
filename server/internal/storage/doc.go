@@ -175,7 +175,8 @@
 // nothing above this package matches on either in a handler; they are exported
 // because the refusals they name are this package's own guarantee and have to
 // be assertable as such from outside. Two rather than one because a link and a
-// pipe are not the same thing to be told about — see the paragraph above.
+// pipe are not the same thing to be told about — see A planted index, which
+// argues the difference at length.
 //
 // ErrDataDirWritable is the fifth, and belongs to startup for the same reason.
 // It reports the directory rather than anything at these four names: the mode
