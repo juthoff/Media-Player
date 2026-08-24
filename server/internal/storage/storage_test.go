@@ -255,6 +255,13 @@ func TestOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the first Open() = %v, want nil", err)
 		}
+		// Registered before the seeding below, which can Fatalf: the explicit Close
+		// underneath is the one that matters — this scenario's subject is what the
+		// second Open finds, so the first handle has to be gone before it runs — but
+		// a failed Sync would otherwise leave both pools open while t.TempDir unlinks
+		// the files under them. Closing twice is harmless; not closing at all is the
+		// one path here that leaks a handle.
+		t.Cleanup(func() { _ = first.Close() })
 		if _, err := first.Libraries().Sync(t.Context(), []library.Library{
 			{Name: "Filme", Type: library.TypeMovie, Path: "/media/filme"},
 		}); err != nil {
