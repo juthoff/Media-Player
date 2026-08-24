@@ -285,7 +285,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	writer.SetMaxIdleConns(1)
 	// Connections are never recycled: every one of them has to run the pragma
 	// set on the way up, so a closed idle connection is work to redo for
-	// nothing. There are at most five of them.
+	// nothing. There is one writer and Options.MaxReaders readers, four by
+	// default — a bound rather than a fixed number, since that field is the
+	// caller's.
 	writer.SetConnMaxIdleTime(0)
 	writer.SetConnMaxLifetime(0)
 
@@ -317,9 +319,10 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	//
 	// refusePlantedIndex is deliberately not repeated here, and repeating it would
 	// not buy what it looks like it buys. Every connection this pool opens later
-	// resolves the same name again — SetMaxOpenConns is four and the ping below
-	// materialises one — so the guarantee this package can make is about the name
-	// as it stood at startup, not about every open for the life of the process.
+	// resolves the same name again — this pool is bounded by Options.MaxReaders
+	// and the ping below materialises the first of them — so the guarantee this
+	// package can make is about the name as it stood at startup, not about every
+	// open for the life of the process.
 	// A second call here would narrow one window of several while implying an
 	// atomicity a path-taking driver cannot have. See refusePlantedIndex, "What
 	// this does not close".
@@ -466,21 +469,17 @@ func tightenDataDir(ctx context.Context, logger *slog.Logger, dir string) error 
 		// and both mean the mode below went unchecked.
 		logger.WarnContext(ctx, "the data directory could not be opened to check its "+
 			"permissions; its mode has been left as it is", "path", dir, "error", withoutPath(err))
-		// Not the end of it, because "this process cannot read the directory" is a
-		// mode somebody can choose. A directory at 0333 — traverse and create for
-		// everyone, read for nobody — fails the open above while leaving every one
-		// of these four names plantable, which is the whole of the attack this
-		// function exists to remove. Answering the open failure with a warning
-		// alone would hand an attacker who owns the directory a one-chmod way past
-		// the refusal below.
+		// Why an unreadable directory is judged rather than warned about is this
+		// function's doc comment, and the package's. What belongs here is which
+		// call answers it and why this is the one place allowed to make it: the
+		// mode is read over the path, which needs no more than search on the
+		// parent and so answers where the open did not.
 		//
-		// So the mode is read the only way still available: over the path, which
-		// needs no more than search on the parent and so answers where the open
-		// did not. That is the second resolution the top of this function is
-		// written to avoid, and it is admissible here for one reason only — this
-		// branch can refuse the boot and can never permit one. A name swapped
-		// between the failed open and this stat can add a refusal that was not
-		// earned; it cannot take one away.
+		// That is the second resolution the top of this function is written to
+		// avoid, and it is admissible on this branch alone because this branch can
+		// refuse the boot and can never permit one. A name swapped between the
+		// failed open and this stat can add a refusal that was not earned; it
+		// cannot take one away.
 		//
 		// os.Stat and never os.Lstat, which is the one call in this function where
 		// the difference decides a boot. The open above follows a symbolic link on
@@ -1097,9 +1096,12 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	// Deliberately not whether the mode equals indexFileMode exactly, for the
-	// reason tightenDataDir records. Which bits are asked about is
-	// nonOwnerPermBits' to say.
+	// A mask and not an equality test, so a file already narrower than
+	// indexFileMode is left alone. tightenDataDir tests the same way, but do not
+	// read the rest of its reasoning across: it goes on to clear rather than force
+	// precisely so that it never widens what it finds, and this function forces.
+	// What the two share is the test, not what follows it. Which bits are asked
+	// about is nonOwnerPermBits' to say.
 	perm := info.Mode().Perm()
 	if perm&nonOwnerPermBits == 0 {
 		return
