@@ -19,6 +19,10 @@ a doc comment; two independent mechanisms reversing the same stated policy is a 
 needs somewhere that survives a rewrite of either comment. The second landed after #136 was filed,
 which is why this record is scoped wider than the issue that asked for it.
 
+Corrected 2026-08-24 for
+[#170](https://github.com/juthoff/Media-Player/issues/170): the decision stands, but two statements
+of fact about the behaviour that motivated it do not — see **Corrections** at the end.
+
 ## Context
 
 This server is a Home Assistant add-on, and the supervisor restarts a container that exits. That
@@ -119,3 +123,36 @@ protects — so this is a trade rather than a cost nobody noticed.
   the next permission problem added to `internal/storage` will be a warning or a refusal according
   to whoever writes it. This is a convention, and review is the only gate on it — the same caveat
   [0008](0008-npm-workspaces.md) records of itself.
+
+## Corrections
+
+Corrected 2026-08-24 for
+[#170](https://github.com/juthoff/Media-Player/issues/170). The decision above stands, and is better
+supported than this record states: refusing is still the right call, and the failure it avoids is
+worse than the one described here. Two statements of fact about the pre-fix behaviour do not stand.
+They were written from a measurement taken through a test that closed the handle it was given, which
+is what actually removed the plant; [#153](https://github.com/juthoff/Media-Player/issues/153)
+re-measured it with that `Close` suppressed.
+
+- **"A FIFO at `index.db-wal` this uid could open for writing was opened by the driver, carried
+  past, and unlinked on the way: `Open` returned a live handle over the populated index behind it,
+  and the plant was gone."** The plant was not gone. Against a database that already holds pages the
+  FIFO is opened as the write-ahead log and *stands there* for the life of the handle: reads answer
+  from the index behind it, every write fails `SQLITE_IOERR_WRITE` because a log frame goes out
+  through `pwrite` and a pipe is not seekable, and the name is unlinked only when the last
+  connection closes. The driver clears the name during the open in one case only — a database of
+  zero length, since the page count is the file size rounded up. `indexPaths`' doc comment in
+  [`storage.go`](../../server/internal/storage/storage.go) records the measurement and the
+  conditions it was taken under.
+- **"Booting meant destroying the only evidence anything had been planted" — and, in Alternatives,
+  rejecting *Warn and continue* because "a warning about a plant already deleted is not a
+  control".** The premise is false for the populated-index case, and the conclusion survives on
+  stronger ground than the one given. An ungated boot does not delete the plant and then run; it
+  comes up *on* the plant — a server that looks healthy, answers every read, cannot write a single
+  page to its index, and destroys the evidence only on the way out. A scan would die on its first
+  transaction. Because the process never exits, the add-on supervisor never restarts it, so the
+  failure is silent and persistent rather than loud. That is a worse outcome to warn about than the
+  one this record rejected the alternative over, not a lesser one.
+
+Left standing deliberately: everything in **Decision**, **Consequences** and the remaining rejected
+alternatives. What changed is the account of the behaviour that motivated the rule, not the rule.
