@@ -132,6 +132,32 @@ const dataDirTightenMask fs.FileMode = dataDirRefuseMask | 0o005
 // both sites.
 const nonOwnerPermBits fs.FileMode = 0o077
 
+// nonOwnerReadBits is the half of nonOwnerPermBits that is a past event:
+// group-read and other-read.
+//
+// Named beside nonOwnerWriteBits so that the two halves the warning distinguishes
+// are both spelled somewhere, rather than one being a constant and the other
+// whatever is left over. What is left over is the execute pair, which is neither
+// and which exposureAdvice answers separately.
+const nonOwnerReadBits fs.FileMode = 0o044
+
+// nonOwnerWriteBits is the half of nonOwnerPermBits that is a standing ability
+// rather than a past event: group-write and other-write.
+//
+// Split out for the message and not for the test — tightenIndexFile still asks
+// nonOwnerPermBits whether anyone else has anything here at all, and repairs the
+// same way either way. What differs is what an operator has to do about it. A
+// file somebody else could read is a leak that has already happened and the
+// chmod is the whole of the repair; one somebody else could write is an ability
+// to change what this server reads next, which the chmod ends without saying
+// what was already changed.
+//
+// Numerically dataDirRefuseMask, and deliberately not that constant: that one is
+// the set of bits worth stopping a boot over on a directory, and it is only
+// coincidence that the bits which make a file untrustworthy are the same two.
+// Naming them apart keeps a change to either from silently moving the other.
+const nonOwnerWriteBits fs.FileMode = 0o022
+
 // indexFileMode is the permission on the index and on the names SQLite uses
 // beside it. Owner-only, which is narrower than the directory holding them:
 // dataDirMode lets the group in on purpose, and being able to walk a directory
@@ -1031,8 +1057,52 @@ func tightenIndex(ctx context.Context, logger *slog.Logger, path string) {
 	}
 }
 
-// tightenIndexFile reports one index file readable beyond its owner, and then
-// narrows it.
+// exposureAdvice returns what an operator has to assume about an index found at
+// perm, which is not the same sentence for every mode the tightening fires on.
+//
+// nonOwnerPermBits asks whether anyone else had anything at all, and that is the
+// right question for whether to repair. It is the wrong question for what to say
+// about it: the warning used to answer every mode with "readable", which is
+// false of 0620 and worse than useless of any mode carrying a write bit, because
+// it tells an operator to worry about disclosure when what they have is an index
+// whose contents nobody can vouch for.
+//
+// A pure function over the mode, so the sentence can be tabled rather than
+// staged — scenario 38 makes the same split for plantableAfterRepair, and for
+// the same reason: a decision reached through a filesystem is a decision only
+// one test can reach.
+func exposureAdvice(perm fs.FileMode) string {
+	const readable = "treat what the household has watched as having been readable for as long as " +
+		"the file has been there"
+	const writable = "treat what the index says as having been open to change for as long as the " +
+		"file has been there — everything above this package trusts it, including which filesystem " +
+		"root a library lives at"
+
+	readBits := perm&nonOwnerReadBits != 0
+	writeBits := perm&nonOwnerWriteBits != 0
+
+	switch {
+	case readBits && writeBits:
+		return readable + ", and " + writable
+	case writeBits:
+		return writable
+	case readBits:
+		return readable
+	default:
+		// Neither, which the mask still fires on: the execute pair is in
+		// nonOwnerPermBits and in neither half above. Nothing was reachable through
+		// it — an execute bit on a database file grants no read and no write — so
+		// there is nothing for an operator to assume, and saying either of the
+		// sentences above would invent an exposure to explain a bit that carries
+		// none. The repair still happens, because a bit belonging to somebody else
+		// has no business being there whether or not it does anything.
+		return "nothing was readable or writable through the bits that were set, so this is a " +
+			"tidy-up rather than a disclosure"
+	}
+}
+
+// tightenIndexFile reports one index file reachable by somebody other than its
+// owner, and then narrows it.
 //
 // Through a descriptor rather than through its path, which is the whole reason
 // this is not two lines of os.Stat and os.Chmod. Both of those resolve the path
@@ -1070,6 +1140,16 @@ func tightenIndex(ctx context.Context, logger *slog.Logger, path string) {
 // anybody has had access to for as long as the file has been there. See
 // ErrDataDirWritable for the other half of the asymmetry.
 //
+// That reasoning covers the read half of the mask and not the write half, which
+// is worth admitting rather than leaving a reader to notice. A mode carrying
+// group- or other-write is a standing ability rather than a past event, which is
+// the shape tightenDataDir refuses a boot over. What makes it a warning here is
+// that the fchmod below ordinarily ends it in the same breath — and where the
+// fchmod fails, on a file this process does not own, what is left is a warning
+// about a capability that still stands. exposureAdvice says so to the operator;
+// nothing in this package acts on it, and the control that would is the
+// directory mode rather than anything reachable from here.
+//
 // The context is the log records', not the syscalls'. O_NONBLOCK above is what
 // bounds this call; see tightenDataDir.
 func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
@@ -1106,10 +1186,8 @@ func tightenIndexFile(ctx context.Context, logger *slog.Logger, path string) {
 	if perm&nonOwnerPermBits == 0 {
 		return
 	}
-	logger.WarnContext(ctx, "the index is readable beyond its owner; tightening it now, "+
-		"but treat what the "+
-		"household has watched as having been readable for as long as the file has been there",
-		"path", path, "mode", fmt.Sprintf("%#o", perm))
+	logger.WarnContext(ctx, "the index was reachable by somebody other than its owner; tightening "+
+		"it now, but "+exposureAdvice(perm), "path", path, "mode", fmt.Sprintf("%#o", perm))
 	// Forced to indexFileMode, where tightenDataDir only clears bits. The
 	// asymmetry is deliberate: a directory at 0700 is a choice an operator can
 	// sensibly have made and this package has no business widening it, while what

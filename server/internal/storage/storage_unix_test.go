@@ -624,8 +624,19 @@ func TestOpenTightensIndex(t *testing.T) {
 		if perm := indexPerm(t, path); perm&0o077 != 0 {
 			t.Errorf("the index is mode %#o afterwards, want it readable by nobody but its owner", perm)
 		}
-		if want := "readable beyond its owner"; !strings.Contains(logged.String(), want) {
-			t.Errorf("the log is %s, want it to say %q", logged.String(), want)
+		// The advice rather than the lead, because the lead is the same sentence for
+		// every mode the tightening fires on and the advice is not. A staged 0644 is
+		// readable by others and writable by none, so the message has to carry the
+		// past-read half and not the standing-write one — asserting only that it
+		// warned would pass on either.
+		if want := "having been readable"; !strings.Contains(logged.String(), want) {
+			t.Errorf("the log is %s, want it to say %q: the staged mode is readable by others",
+				logged.String(), want)
+		}
+		if unwanted := "open to change"; strings.Contains(logged.String(), unwanted) {
+			t.Errorf("the log is %s, want it not to say %q: nobody but the owner could write the "+
+				"staged mode, and telling an operator otherwise sends them after a breach that did "+
+				"not happen", logged.String(), unwanted)
 		}
 		// Path and mode asserted as one contiguous pair rather than as two
 		// substrings, and that is not tidiness. Open tightens four paths whose

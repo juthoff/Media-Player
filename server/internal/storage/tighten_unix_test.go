@@ -118,6 +118,9 @@
 //     on purpose, so a file created under the floor needs no repair from here;
 //     the value is shared and the constant is not, which leaves a literal in
 //     another directory tracking a constant derived in this one
+//  43. the warning names the exposure the mode actually carries — checks: the
+//     advice returned for a read-only mode, a write-only one, one carrying both,
+//     and the execute-only mode that fires the tightening and means neither
 //
 // Out of scope:
 //   - The chmod that fails after the open succeeded, for an index file. Staging
@@ -489,8 +492,19 @@ func TestTightenIndexFile(t *testing.T) {
 
 		tightenIndexFile(t.Context(), logger, path)
 
-		if want := "readable beyond its owner"; !strings.Contains(logged.String(), want) {
-			t.Errorf("the log is %s, want it to say %q", logged.String(), want)
+		// The advice rather than the lead, because the lead is the same sentence for
+		// every mode the tightening fires on and the advice is not. A staged 0644 is
+		// readable by others and writable by none, so the message has to carry the
+		// past-read half and not the standing-write one — asserting only that it
+		// warned would pass on either.
+		if want := "having been readable"; !strings.Contains(logged.String(), want) {
+			t.Errorf("the log is %s, want it to say %q: the staged mode is readable by others",
+				logged.String(), want)
+		}
+		if unwanted := "open to change"; strings.Contains(logged.String(), unwanted) {
+			t.Errorf("the log is %s, want it not to say %q: nobody but the owner could write the "+
+				"staged mode, and telling an operator otherwise sends them after a breach that did "+
+				"not happen", logged.String(), unwanted)
 		}
 		// Path and mode asserted as one contiguous attribute pair rather than as two
 		// substrings. This function is called once per path and all four paths share
@@ -1205,6 +1219,87 @@ func TestRefuseWritableDataDir(t *testing.T) {
 			t.Errorf("the refusal is %s, want the remount to be %q: dmask and fmask name the bits a "+
 				"mount takes away, so each is the complement of the mode this server would have "+
 				"narrowed the path to itself", msg, want)
+		}
+	})
+}
+
+// TestExposureAdvice covers what the tightening tells an operator to assume. See
+// scenario 43 in the file header.
+//
+// Its own function and no filesystem, for scenario 39's reason: the subject is a
+// decision over a mode, so a test that staged a file to reach it would be
+// staging a file to reach a switch statement.
+func TestExposureAdvice(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the warning names the exposure the mode actually carries", func(t *testing.T) {
+		// Attributes checked, per row: whether the returned advice mentions having
+		// been readable, having been open to change, or both.
+		t.Parallel()
+
+		// The rows are the four shapes nonOwnerPermBits fires on, and they differ in
+		// what an operator has to do rather than in which bit is set. The 0620 row is
+		// the one the old message got wrong: it said "readable" of a file nobody else
+		// could read, and left unsaid the thing that actually mattered about it.
+		tests := []struct {
+			name  string
+			perm  fs.FileMode
+			read  bool
+			write bool
+			why   string
+		}{
+			{
+				name:  "group-read",
+				perm:  0o640,
+				read:  true,
+				write: false,
+				why:   "the ordinary case: SQLite's own 0644 less a 0027 umask, which is what a fresh index arrives at",
+			},
+			{
+				name:  "group-write-only",
+				perm:  0o620,
+				read:  false,
+				write: true,
+				why:   "the mode the old message got backwards: it said readable of a file nobody else could read, and said nothing about the thing that actually mattered",
+			},
+			{
+				name:  "other-write",
+				perm:  0o602,
+				read:  false,
+				write: true,
+				why:   "the same from the other class, and the pair says the halves are read off the bits rather than off which class set them",
+			},
+			{
+				name:  "execute-only",
+				perm:  0o011,
+				read:  false,
+				write: false,
+				why:   "in nonOwnerPermBits and in neither half: an execute bit on a database file grants no read and no write, so there is nothing to assume and the repair is a tidy-up",
+			},
+			{
+				name:  "world",
+				perm:  0o666,
+				read:  true,
+				write: true,
+				why:   "both halves, and the row that says they are joined rather than one replacing the other",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				got := exposureAdvice(tt.perm)
+
+				if gotRead := strings.Contains(got, "having been readable"); gotRead != tt.read {
+					t.Errorf("exposureAdvice(%#o) mentions a past read = %t, want %t — %s: %s",
+						tt.perm, gotRead, tt.read, tt.why, got)
+				}
+				if gotWrite := strings.Contains(got, "open to change"); gotWrite != tt.write {
+					t.Errorf("exposureAdvice(%#o) mentions a standing write = %t, want %t — %s: %s",
+						tt.perm, gotWrite, tt.write, tt.why, got)
+				}
+			})
 		}
 	})
 }
