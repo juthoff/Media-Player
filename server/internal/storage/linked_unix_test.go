@@ -327,6 +327,13 @@ func TestOpenAcceptsCompanionsLeftBehind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first Open() = %v, want nil", err)
 	}
+	// Registered before the seeding below, which can Fatalf: the explicit Close
+	// underneath is the one that matters — this scenario stages companions by hand
+	// afterwards, and it is that Close which takes away the ones the first handle
+	// made — but a seedRoot that ends the test would otherwise leave both pools
+	// open while t.TempDir unlinks the files under them. Closing twice is
+	// harmless; not closing at all is the one path here that leaks a handle.
+	t.Cleanup(func() { _ = first.Close() })
 	// Seeded before the Close that unlinks the companions, as scenarios 25 and 37
 	// do. Without it this scenario is only a false-positive guard: it proves the
 	// gate does not refuse a harmless leftover, and would stay green whatever the
