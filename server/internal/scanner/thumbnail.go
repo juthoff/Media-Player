@@ -92,6 +92,11 @@ const thumbnailDirMode = 0o750
 // forked at all, because a refusal caches nothing and would be repeated on every
 // later scan.
 //
+// A file whose declared frame is larger than this server will decode is skipped
+// on the same terms, and for a reason that is about the machine rather than the
+// file: a geometry is read from a header without decoding anything, so a small
+// file can ask for buffers a Pi cannot hold.
+//
 // A file whose runtime cannot place a frame is skipped for the same reason it is
 // not guessed at in internal/media: the runtime is what fixes the offset, and
 // without a usable one there is nowhere honest to seek to. That covers a file
@@ -151,6 +156,26 @@ func (s *Scanner) thumbnailAll(
 		// still reported, which is what makes such a file ordinary rather than
 		// exceptional.
 		if !media.ExtractableContainer(file.Container) {
+			continue
+		}
+		// And asked before the identifier is derived or the cache is stat'ed, so
+		// a file this server will not decode costs no work at all rather than a
+		// hash and a syscall. The argv carries the same bound, so a file whose
+		// header understates itself is still refused — this is the layer that
+		// keeps the honest case from costing a process. The dishonest one pays the
+		// repeat cost the container skip above describes, every scan, for ever
+		// (#194).
+		//
+		// A file already cached under a build that had no such bound keeps its
+		// picture for as long as its row still names it: nothing produced an
+		// identifier for it this run, so carryImage leaves the row alone and the
+		// sweep spares a frame a row names. The decode that was dangerous
+		// already happened, safely, once. An index rebuilt from empty against a
+		// surviving cache is the exception, and the right one — there the bound
+		// is applied to a file being indexed for the first time, and the frame it
+		// declines to vouch for is swept by the next scan sweepable admits rather
+		// than adopted.
+		if !media.DecodableGeometry(file.Width, file.Height) {
 			continue
 		}
 		// The same size-and-mtime pair needsProbe compares on. The two

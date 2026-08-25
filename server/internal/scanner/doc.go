@@ -182,13 +182,32 @@
 // existed has unchanged rows and an empty cache, and so has one whose extraction
 // failed last time; none of those is ever a probe target, so tying the two
 // together would make a backfill cost a full re-probe of the library over the
-// network. As it is, an ordinary incremental scan fills them in.
+// network. As it is, an ordinary incremental scan fills them in. The first scan
+// after an upgrade therefore takes markedly longer than the walk alone would
+// suggest, which is a one-off.
 //
 // One extraction at a time, where two files are probed at once. A probe reads a
 // header and waits on the network; a decode is this machine's CPU and memory,
-// on hardware that may be serving a film at the same time. The first scan after
-// an upgrade therefore takes markedly longer than the walk alone would suggest,
-// which is a one-off.
+// on hardware that may be serving a film at the same time. And one core at a
+// time rather than one process: the decoder and the filtergraph are each held to
+// a single thread, which is what makes that concurrency bound mean what it says.
+//
+// How many decodes run is bounded here; how large one may be is bounded in
+// internal/media, in pixels rather than in bytes (#205), and asked twice. A
+// file whose header declares a frame larger than this server will decode is
+// skipped before anything is forked, and one whose header understates it is
+// refused by the decoder before the buffers are allocated. The first is why an
+// honest oversized file costs nothing at all; the second is why a header
+// cannot be believed.
+//
+// The skip reads the geometry of the stream the probe selected, and ffmpeg maps
+// the first video stream that is not an attached picture, which is not always
+// the same one: the probe prefers a stream the muxer marked default, and it
+// discards more as artwork than capital V does. So the first of those two is an
+// optimisation for honest files rather than a guarantee: the decoder's bound
+// catches anything this one admits by mistake, but not the reverse — an
+// oversized stream marked default beside an ordinary one refuses a file that
+// would have thumbnailed fine, silently and every scan (#207).
 //
 // A failure costs a thumbnail and never a title. It is logged and not recorded
 // against the file: the unmatched set describes files the scan could not place,
@@ -199,6 +218,13 @@
 // A file whose probe read no duration is skipped rather than guessed at. The
 // runtime is what places the frame, and an identifier is stable, so a frame
 // taken at the wrong offset would be cached for ever rather than corrected.
+//
+// A file whose declared frame is too large is skipped on the same terms, and
+// silently for the same reason. One that declares no size at all is not: a
+// missing dimension says nothing about how large a frame would be, and the
+// decoder's own bound is what covers it. That reads the opposite way round from
+// the container check beside it, deliberately, and internal/media says so where
+// somebody would otherwise make the two agree.
 //
 // A series has no file of its own and borrows its earliest episode's image,
 // keeping it for as long as that image is still one of its episodes' —
@@ -226,10 +252,10 @@
 // after that.
 //
 // The set of live identifiers is otherwise read from those three columns and
-// never from what the run just extracted. A title whose file nobody touched, or whose
-// extraction failed, keeps the identifier it already had without a frame being
-// produced for it this time; a sweep that asked the run instead of the index
-// would delete exactly those pictures.
+// never from what the run just extracted. A title whose file nobody touched,
+// or whose extraction failed, keeps the identifier it already had without a
+// frame being produced for it this time; a sweep that asked the run instead of
+// the index would delete exactly those pictures.
 //
 // Three things have to hold before anything is deleted, and each closes a
 // different way of collecting a frame that is still wanted. The run has to have

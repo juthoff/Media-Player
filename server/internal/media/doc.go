@@ -128,10 +128,15 @@
 // than corrected on the next scan.
 //
 // ThumbnailRecipe names those parameters, and exists so that a caller can fold
-// it into the identifier it stores. Changing the offset, the scale, the quality
-// or the argv means bumping it, which invalidates every cached image by
-// construction instead of leaving a library split between two generations with
-// no way to tell them apart.
+// it into the identifier it stores. Changing the offset, the scale or the
+// quality means bumping it, which invalidates every cached image by construction
+// instead of leaving a library split between two generations with no way to tell
+// them apart.
+//
+// Not every argv change does. A flag that decides which files yield a frame at
+// all — a whitelist, a stream selector, a resource bound — leaves every frame
+// that is still produced byte-identical, so bumping for one would re-extract a
+// household's whole library to arrive back where it started.
 //
 // The bytes come back on ffmpeg's standard output rather than through a path it
 // was given. So the one process here that parses bytes nobody in this repository
@@ -188,10 +193,15 @@
 // so the caller is what bounds concurrency. Each Extract does the same and costs
 // far more while it does: a probe reads a header, where an extraction seeks into
 // the file and decodes a frame, which is why it carries its own and longer
-// deadline and why internal/scanner runs one at a time against two probes. Each probe is bounded in time end to
-// end, ffprobe's environment is emptied so that a compromised child inherits no
-// secret, and what it prints is capped — so a file crafted to hang or to print
-// gigabytes costs one slot for one timeout rather than the scan.
+// deadline and why internal/scanner runs one at a time against two probes. That
+// one is a core rather than a process: the decoder and the filtergraph are each
+// held to a single thread, so a concurrency of one means one core of decoding
+// and scaling rather than a child free to take every core the Pi has.
+//
+// Each probe is bounded in time end to end, ffprobe's environment is emptied so
+// that a compromised child inherits no secret, and what it prints is capped — so
+// a file crafted to hang or to print gigabytes costs one slot for one timeout
+// rather than the scan.
 //
 // The two binaries are given deliberately different input policies, and the
 // difference is a duty rather than an oversight. Both are held to
@@ -204,18 +214,43 @@
 // explanation — a failure costs a picture and nothing branches on why — so it
 // refuses everything outside the family this server plays.
 //
-// The cap bounds what this process holds, not what ffprobe allocates while
-// demuxing. A file that makes ffprobe itself exhaust memory is bounded by the
-// timeout and by whatever limit the container imposes on it, not by anything
+// The frame size is the second term of the same asymmetry. A probe must read a
+// geometry and report it, however implausible, because that number is a fact
+// about the file the contract serves; an extraction may decline to act on it.
+// One budget is stated once and asked twice — by internal/scanner before it
+// forks anything, through DecodableGeometry, and by the decoder itself through
+// -max_pixels, which refuses before the frame buffers exist. The two ask on
+// different evidence: the first on what the header claimed, the second on what
+// the bitstream turned out to hold.
+//
+// The output cap bounds what this process holds, not what ffprobe allocates
+// while demuxing. A file that makes ffprobe itself exhaust memory is bounded by
+// the timeout and by whatever limit the container imposes on it, not by anything
 // here.
+//
+// ffmpeg, which is the one of the two that decodes, is bounded further. It is
+// held to one decode thread and one filter thread, to a picture no larger than
+// maxDecodePixels, and to maxDecodeAlloc for any single block — so the
+// allocation an oversized geometry would ask for is refused rather than
+// attempted. What none of that bounds is the process's total resident size: a
+// thousand allocations inside the ceiling still add up, and nothing here counts
+// them (#204).
 //
 // The box walk applies the same caution to bytes this process reads itself: only
 // fixed-size headers are read, nothing is ever allocated from a length the file
 // supplied, and anything that stops looking like MP4 ends the walk with nil.
 //
-// Three limits are known and accepted. A file rotated by a display matrix
-// reports its coded orientation, because nothing here reads the matrix. A read
-// against a wedged SMB mount can block past any deadline — the timeout bounds
+// Four limits are known and accepted. A frame inside the pixel budget can still
+// be expensive to decode, for two reasons that compound. The budget is counted in
+// pixels, so bit depth and chroma are the file's to pick and one frame's cost
+// varies several times over inside it (#205); and -max_pixels bounds one picture
+// while -max_alloc bounds one block, so neither bounds the reference list behind
+// them. A 4K stream with a deep buffer costs hundreds of megabytes in many
+// separate allocations on a machine that has a gigabyte — the total nothing
+// counts, as above. The deadline bounds only how long it is held. A file
+// rotated by a display matrix reports its coded orientation, because nothing
+// here reads the matrix. A read against a wedged SMB mount can block past any
+// deadline — the timeout bounds
 // ffprobe, and O_NONBLOCK bounds the open, but no context cancels a syscall
 // already stuck in the kernel.
 //

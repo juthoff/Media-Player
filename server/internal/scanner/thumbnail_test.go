@@ -102,6 +102,22 @@
 //     three scans, and the ffmpeg invocations the rescans added
 //  28. a cache directory that cannot be written costs the scan nothing —
 //     checks: Status.State, Status.Error, and that the orphan is still there
+//  29. a file declaring a frame this server will not decode is skipped before
+//     ffmpeg is forked, and its neighbour is not — checks: MediaFile.Width,
+//     MediaFile.Height, MediaFile.Container and MediaFile.DurationSeconds for
+//     both files, the base names ffmpeg was run for across two scans, the cache
+//     directory's entries, both films' Movie.ImageID, the root's unmatched_file
+//     rows and Status.State
+//  30. a file that declares no geometry is extracted anyway — checks:
+//     MediaFile.Width and MediaFile.Height, the base names ffmpeg was run for,
+//     Movie.ImageID and the bytes cached under it
+//  31. the geometry the gate reads is the track the probe chose, not the one
+//     ffmpeg would decode — checks: MediaFile.Width and MediaFile.Height for a
+//     file whose second picture track is the default one, the base names ffmpeg
+//     was run for, both films' Movie.ImageID and the cache directory's entries
+//  32. a file whose extraction failed is asked again on the next scan — checks:
+//     the base names ffmpeg was run for on each of two scans, Movie.ImageID
+//     before and after, and the cache directory's entries
 //
 // Out of scope:
 //   - What the frame looks like, and the argv ffmpeg is given, both of which are
@@ -275,6 +291,21 @@ func (f *fakeFFmpeg) refuses(t *testing.T, baseName string) {
 	t.Helper()
 
 	writeFile(t, filepath.Join(f.refusedDir, baseName), []byte("refused\n"))
+}
+
+// stopsRefusing lifts a refusal set by refuses, so that a scenario can say "the
+// same file, on a build that can now decode it".
+//
+// Which is what every fix to an extraction failure looks like from a scan's
+// point of view — a raised decode bound, a repaired argv, a codec the image
+// gained — and none of them is something a fake can stage directly. Removing the
+// marker is.
+func (f *fakeFFmpeg) stopsRefusing(t *testing.T, baseName string) {
+	t.Helper()
+
+	if err := os.Remove(filepath.Join(f.refusedDir, baseName)); err != nil {
+		t.Fatalf("lifting the fake ffmpeg's refusal of %s: %v", baseName, err)
+	}
 }
 
 // extractions returns the absolute paths the fake was asked about, in the order
@@ -2185,6 +2216,298 @@ func TestThumbnails(t *testing.T) {
 		if !cachedFrameExists(t, cacheDir, stagedImageID) {
 			t.Errorf("the orphan at %q went after all; the scenario is not staging what it "+
 				"claims to", stagedImageID)
+		}
+	})
+
+	t.Run("a file declaring a frame this server will not decode is skipped before ffmpeg is forked", func(t *testing.T) {
+		// Attributes checked: MediaFile.Width, MediaFile.Height,
+		// MediaFile.Container and MediaFile.DurationSeconds for both files; the
+		// base names ffmpeg was run for, across the first scan and a rescan; the
+		// cache directory's entries; both films' Movie.ImageID; the root's
+		// unmatched_file rows; and Status.State.
+		t.Parallel()
+
+		// THE DONE-WHEN of issue #195. A geometry is read out of a header without
+		// decoding anything, so a file of a hundred bytes can declare an 8K frame
+		// and have ffmpeg allocate the better part of half a gigabyte for it — on a
+		// Pi 4 with one gigabyte that may be range-serving a film at the time. The
+		// guard is asked before the fork, so the ordinary case does not pay for it
+		// and the dangerous one does not happen at all.
+		//
+		// The neighbour is half the scenario rather than a control. A skip that
+		// applied to the whole library would satisfy every assertion about the
+		// oversized file and would quietly take every picture in the household
+		// away, so what has to be shown is that exactly one file was skipped.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		probe.printsDocumentFor(t, "Riesenbild.mp4",
+			probeJSON(mp4Format(defaultDuration), oversizedH264Stream, aacStream))
+		root := writeTree(t, "Riesenbild.mp4", "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q — a frame this server will not build is a "+
+				"file it still indexes and still serves", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		// The preconditions, and they are the whole reason this scenario is about
+		// the geometry rather than about one of the two guards beside it: an
+		// ordinary runtime rules out runtimeOf's skip, an mp4 container rules out
+		// the format whitelist's, and a frame size that really is large is what is
+		// left. Without all three the assertions below would pass on a scanner that
+		// had never heard of a pixel count.
+		oversized := mediaFileAt(t, db, roots[0].ID, "Riesenbild.mp4")
+		neighbour := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		for _, file := range []struct {
+			name string
+			row  library.MediaFile
+		}{
+			{name: "Riesenbild.mp4", row: oversized},
+			{name: "Casablanca.mp4", row: neighbour},
+		} {
+			if file.row.Container == nil || *file.row.Container != "mp4" {
+				t.Fatalf("MediaFile{%s}.Container = %s, want \"mp4\"; the skip below would be the "+
+					"format whitelist's rather than the geometry's", file.name, show(file.row.Container))
+			}
+			if !equal(file.row.DurationSeconds, ptr(defaultDuration)) {
+				t.Fatalf("MediaFile{%s}.DurationSeconds = %s, want %v; with no runtime the skip "+
+					"would be runtimeOf's", file.name, show(file.row.DurationSeconds), defaultDuration)
+			}
+		}
+		if !equal(oversized.Width, ptr(7680)) || !equal(oversized.Height, ptr(4320)) {
+			t.Fatalf("MediaFile{Riesenbild}.Width and Height are %s and %s, want 7680 and 4320 — "+
+				"the file has to declare a frame past the budget for anything below to mean "+
+				"something", show(oversized.Width), show(oversized.Height))
+		}
+		if !equal(neighbour.Width, ptr(320)) || !equal(neighbour.Height, ptr(240)) {
+			t.Fatalf("MediaFile{Casablanca}.Width and Height are %s and %s, want 320 and 240 — "+
+				"a neighbour that also declared an enormous frame would make the two files agree "+
+				"and the scenario prove nothing", show(neighbour.Width), show(neighbour.Height))
+		}
+
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, []string{"Casablanca.mp4"}) {
+			t.Fatalf("ffmpeg was run for %v, want only Casablanca.mp4 — the other file's header "+
+				"asks for buffers this machine does not have, and the point of asking first is "+
+				"that no process is started to find that out", got)
+		}
+
+		casablanca := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, []string{casablanca + ".jpg"}) {
+			t.Errorf("the cache holds %v, want just %q — one frame for the file that was "+
+				"extracted and nothing for the one that was skipped", got, casablanca+".jpg")
+		}
+		if got := movieNamed(t, db, roots[0].ID, "Riesenbild").ImageID; got != nil {
+			t.Errorf("Movie{Riesenbild}.ImageID = %s, want nil — no frame was grabbed, so a row "+
+				"claiming one would point at a file that is not there", show(got))
+		}
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID,
+			casablanca)
+		// Not an unmatched file: it was placed, it has a title and the household
+		// can watch it. What it has is no picture, which is not something anybody
+		// can act on — the same judgement the container skip beside it makes.
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 0 {
+			t.Errorf("the scan reported %v as unplaceable, want nothing — the film is indexed "+
+				"and playable, it just has no tile picture", unmatched)
+		}
+
+		// The second act, and the reason the guard sits before the fork rather than
+		// being left to the -max_pixels in the argv: a refusal caches nothing, so a
+		// design that discovered this by failing would discover it again on every
+		// scan for the life of the library.
+		firstExtractions := ffmpeg.extractions(t)
+		runScan(t, s, scanner.Request{})
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescan grabbed frames from %v, want none — a file that can never yield "+
+				"a frame must cost one comparison per scan rather than one process", gained)
+		}
+	})
+
+	t.Run("a file that declares no geometry is extracted anyway", func(t *testing.T) {
+		// Attributes checked: MediaFile.Width and MediaFile.Height, the base names
+		// ffmpeg was run for, Movie.ImageID, and the bytes cached under it.
+		t.Parallel()
+
+		// The inverted convention, pinned because it is the decision most likely to
+		// be tidied into agreement with the container guard beside it — which reads
+		// an unknown value the other way round and is right to. A container that
+		// named itself nothing has failed the question it was asked; a header that
+		// reported no frame size has said nothing about how large one is, and
+		// refusing on that silence would withdraw pictures from files that work
+		// today. The -max_pixels in the argv is what covers the case instead.
+		//
+		// One file, so the fake's single document is enough to say what this
+		// library is: every file in it declares no geometry.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		probe.printsDocument(t, probeJSON(mp4Format(defaultDuration), dimensionlessH264Stream, aacStream))
+		root := writeTree(t, "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		file := mediaFileAt(t, db, roots[0].ID, "Metropolis.mp4")
+		if file.Width != nil || file.Height != nil {
+			t.Fatalf("MediaFile{Metropolis}.Width and Height are %s and %s, want both nil — this "+
+				"scenario is about the file that declares neither", show(file.Width), show(file.Height))
+		}
+
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, []string{"Metropolis.mp4"}) {
+			t.Fatalf("ffmpeg was run for %v, want Metropolis.mp4 — a header that reported no frame "+
+				"size said nothing about how large one is, and treating that silence as a refusal "+
+				"takes the picture off every title whose container is quiet about its geometry", got)
+		}
+		imageID := derivedImageID(t, db, roots[0].ID, "Metropolis.mp4")
+		checkImageID(t, "Movie{Metropolis}", movieNamed(t, db, roots[0].ID, "Metropolis").ImageID,
+			imageID)
+		if got := cachedFrame(t, cacheDir, imageID); !slices.Equal(got, cannedJPEG) {
+			t.Errorf("the frame cached at %q is %d bytes, want the %d ffmpeg printed",
+				imageID, len(got), len(cannedJPEG))
+		}
+	})
+
+	t.Run("the geometry the gate reads is the track the probe chose, not the one ffmpeg would decode", func(t *testing.T) {
+		// Attributes checked: MediaFile.Width and MediaFile.Height for the file
+		// carrying two picture tracks, the base names ffmpeg was run for, the cache
+		// directory's entries, and both films' Movie.ImageID.
+		t.Parallel()
+
+		// Half of issue #207, demonstrated. The two layers that decide which track
+		// this server looks at do not agree, and nothing before this said so out
+		// loud. internal/media picks the track a player would use — the first of
+		// the wanted kind the muxer marked default — while the argv hands ffmpeg
+		// -map 0:V:0, which means the first video track that is not an attached
+		// picture and has no opinion about the default flag at all. For nearly
+		// every file in a household the two name the same track and the difference
+		// cannot be observed.
+		//
+		// This is a file where they do not. The feature at index 0 is an ordinary
+		// 320x240 track with the flag cleared, and a second track at index 2 is
+		// marked default and declares 7680x4320. The probe therefore reports the
+		// second one's geometry, the gate refuses the file on it, and no process is
+		// started — while the frame ffmpeg would have built is the small one the
+		// gate never considered.
+		//
+		// The direction is the mild one: it costs a picture, which is how you want
+		// to be wrong. The mirror image — a small default track shielding an
+		// enormous first one — spends the fork and is then caught by the
+		// -max_pixels in the argv, so it costs a process rather than the machine.
+		// What no fake can show is which track ffmpeg actually picks, because this
+		// one is a shell script that decodes nothing; proving that needs a real
+		// decoder and belongs with #207's fix rather than here.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		probe.printsDocumentFor(t, "Doppelspur.mp4", probeJSON(mp4Format(defaultDuration),
+			undefaultedH264Stream, aacStream, defaultOversizedH264Stream))
+		root := writeTree(t, "Doppelspur.mp4", "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		// The precondition and the claim at once: the row carries the default
+		// track's frame size rather than the first track's, which is what the gate
+		// below is answered from. A build whose stream selection stopped preferring
+		// the default track would fail here rather than further down, and that is
+		// the right place for it to fail.
+		file := mediaFileAt(t, db, roots[0].ID, "Doppelspur.mp4")
+		if !equal(file.Width, ptr(7680)) || !equal(file.Height, ptr(4320)) {
+			t.Fatalf("MediaFile{Doppelspur}.Width and Height are %s and %s, want 7680 and 4320 — "+
+				"the file's two picture tracks are 320x240 first and 7680x4320 marked default, and "+
+				"this row is which of them internal/media reported",
+				show(file.Width), show(file.Height))
+		}
+
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, []string{"Casablanca.mp4"}) {
+			t.Fatalf("ffmpeg was run for %v, want only Casablanca.mp4 — the gate reads the "+
+				"geometry the probe stored, so a file whose default track is oversized is skipped "+
+				"whichever track ffmpeg would have decoded (#207)", got)
+		}
+		if got := movieNamed(t, db, roots[0].ID, "Doppelspur").ImageID; got != nil {
+			t.Errorf("Movie{Doppelspur}.ImageID = %s, want nil — nothing was extracted, so a row "+
+				"claiming a frame would point at a file that is not there", show(got))
+		}
+		casablanca := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID,
+			casablanca)
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, []string{casablanca + ".jpg"}) {
+			t.Errorf("the cache holds %v, want just %q — the neighbour's frame and nothing for the "+
+				"file that was skipped", got, casablanca+".jpg")
+		}
+	})
+
+	t.Run("a file whose extraction failed is asked again on the next scan", func(t *testing.T) {
+		// Attributes checked: the base names ffmpeg was run for on each of the two
+		// scans, Movie.ImageID before and after, and the cache directory's entries.
+		t.Parallel()
+
+		// What makes a repaired extraction heal a household by itself, and the
+		// reason a change to one of the decode bounds does not bump
+		// ThumbnailRecipe. A failed extraction caches nothing and records nothing,
+		// so the file has no identifier standing against it and the next scan
+		// simply asks again. Raising maxDecodeAlloc from sixty-four mebibytes to
+		// ninety-six is the live example: the files it cost a picture get one back
+		// on the next scan, with no invalidation, no recipe change and nothing for
+		// an operator to do.
+		//
+		// The inverse is what this really guards. Caching a marker for a failure —
+		// an empty file, a row, anything meaning "asked already" — is the obvious
+		// way to stop paying a process per scan for a file that will never yield a
+		// frame, and issue #194 argues exactly that case. It is settled by asking
+		// before the fork instead, and for this reason: a marker would make every
+		// future fix stop reaching the libraries that need it, silently. This is
+		// the assertion that would fail if one were ever added.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		ffmpeg.refuses(t, "Casablanca.mp4")
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		if got := movieNamed(t, db, roots[0].ID, "Casablanca").ImageID; got != nil {
+			t.Fatalf("Movie{Casablanca}.ImageID = %s after the first scan, want nil — the fake "+
+				"refused the file, and without that the second scan proves nothing", show(got))
+		}
+		firstExtractions := ffmpeg.extractions(t)
+
+		// The fix, whatever it was. From this scan's side a raised bound, a
+		// corrected argv and a codec the image gained all look the same: the file
+		// did not change, and ffmpeg now answers for it.
+		ffmpeg.stopsRefusing(t, "Casablanca.mp4")
+		runScan(t, s, scanner.Request{})
+
+		var names []string
+		for _, path := range extractionsAfter(t, ffmpeg, firstExtractions) {
+			names = append(names, filepath.Base(path))
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"Casablanca.mp4"}) {
+			t.Fatalf("the second scan grabbed frames from %v, want just Casablanca.mp4 — the file "+
+				"that failed has to be tried again, and the neighbour that succeeded must not be: "+
+				"one is what makes a fix reach a household, the other is what makes a rescan free",
+				names)
+		}
+		casablanca := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID,
+			casablanca)
+		if got := cacheEntries(t, cacheDir); !slices.Contains(got, casablanca+".jpg") {
+			t.Errorf("the cache holds %v, want the retried file's frame %q among them",
+				got, casablanca+".jpg")
 		}
 	})
 }

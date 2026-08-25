@@ -20,7 +20,7 @@
 // thumbnail_test.go for the rest of Extract's scenarios.
 //
 // Scenarios:
-//  22. nothing but a regular file is extracted from, whatever the name points at
+//  23. nothing but a regular file is extracted from, whatever the name points at
 //     — checks, per entry: that the error unwraps to ErrNotRegularFile, that
 //     the fake ffmpeg recorded no argv, and that the error text names neither
 //     the root nor the entry
@@ -44,7 +44,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/media"
 )
 
-// TestExtractEntryKind covers the entries that are not files. See scenario 22 in
+// TestExtractEntryKind covers the entries that are not files. See scenario 23 in
 // the file header.
 func TestExtractEntryKind(t *testing.T) {
 	t.Parallel()

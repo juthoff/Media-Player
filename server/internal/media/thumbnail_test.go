@@ -20,8 +20,12 @@
 //
 // Scenarios:
 //  11. ffmpeg is invoked the way the package documents — checks: the recorded
-//     argv in full and in order, that -ss precedes -i, and that the offset is a
-//     tenth of the runtime
+//     argv in full and in order, that -ss precedes -i, that -threads,
+//     -max_pixels, -protocol_whitelist and -format_whitelist all precede it
+//     too — asserted by position rather than by index, so that a repaired argv
+//     comparison still fails — that -max_alloc is present at all, that it
+//     admits at least eight bytes for every pixel -max_pixels does, and that
+//     the offset is a tenth of the runtime
 //  12. a frame comes back as the bytes ffmpeg printed — checks: the returned
 //     image against the fake's canned JPEG, and that the caller's copy is not
 //     the buffer the run filled
@@ -56,6 +60,15 @@
 //  21. no error this package returns names the file — checks, for every failure
 //     above at once: that neither the error's text nor the text of anything it
 //     wraps contains the directory or the file name
+//  22. a frame too large to build is refused before ffmpeg is forked, and an
+//     unknown one is not — checks: DecodableGeometry's verdict at the budget
+//     exactly and one pixel past it, for that pair transposed, for a near-budget
+//     pair whose height divides the budget with a remainder, for UHD and for 8K,
+//     for each way a dimension can be missing, for a zero and for a negative
+//     pair, for the two pairs whose plausible width carries them past the width
+//     clause and into the height clause — the only rows that reach the guard
+//     against a divisor of zero or below — and for a pair whose product
+//     overflows
 //
 // The numbering continues probe_test.go's and probe_unix_test.go's, because the
 // package's scenarios are one list however many files they live in.
@@ -73,9 +86,11 @@ package media_test
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -144,7 +159,9 @@ func (f *fakeExtract) arguments(t *testing.T) []string {
 // header.
 func TestExtractArguments(t *testing.T) {
 	// Attributes checked: the recorded argv in full and in order, the position of
-	// -ss relative to -i, and the seek offset against a tenth of the runtime.
+	// -ss and of the four bounding flags relative to -i, the seek offset against a
+	// tenth of the runtime, the presence of -max_alloc, and its value against
+	// -max_pixels times the bytes a packed pixel costs.
 	t.Parallel()
 
 	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
@@ -153,22 +170,53 @@ func TestExtractArguments(t *testing.T) {
 		t.Fatalf("Extract() = %v, want an extraction that ran to completion", err)
 	}
 
-	// PINNED DELIBERATELY. These flags are what ThumbnailRecipe stands for, and a
-	// cached image's identifier is derived from that recipe — so a change to this
-	// list that leaves the recipe alone means every household keeps serving frames
-	// produced by the old one, for ever, with nothing to tell the two apart.
-	// Changing this expectation means bumping media.ThumbnailRecipe in the same
-	// commit.
+	// PINNED DELIBERATELY, and for two separate reasons that are worth telling
+	// apart.
+	//
+	// Some of these flags decide what a frame looks like — the scale, the
+	// quality, the pixel format, the codec, and the offset the -ss arithmetic
+	// produces. A cached image's identifier is derived from ThumbnailRecipe, so
+	// changing one of those without bumping the recipe leaves every household
+	// serving frames made by the old one, for ever, with nothing to tell the two
+	// apart. Those changes bump it in the same commit.
+	//
+	// The rest decide only which files yield a frame at all — the two whitelists,
+	// the stream selector, and the four resource bounds. They leave every frame
+	// that is still produced byte-identical, so they do not bump the recipe; they
+	// are pinned here because the argv is an interface and a silent reordering is
+	// a real defect. -ss drifting after -i is the live example, and -threads or
+	// -max_pixels drifting after it would bind the encoder instead of the decoder
+	// and quietly do nothing at all.
 	want := []string{
 		// Not merely quiet: ffmpeg prints a build banner to stderr at the default
 		// level, and any stderr at all is logged as a warning — one per file.
 		"-hide_banner",
 		"-v", "error",
 		"-nostdin",
-		// ffprobe picks a demuxer by content, so a file whose bytes are a playlist
+		// The scale filter would otherwise take one thread per core, which leaves
+		// one extraction at a time meaning one process rather than one core.
+		"-filter_threads", "1",
+		// ffmpeg picks a demuxer by content, so a file whose bytes are a playlist
 		// would otherwise make the Pi fetch an attacker-chosen host on every scan.
 		"-protocol_whitelist", "file",
 		"-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2",
+		// The first two are codec options, so before -i they bind the decoder and
+		// after it they bind the MJPEG encoder — accepted without complaint, and
+		// bounding nothing that matters. Verified against ffmpeg rather than
+		// assumed: an over-budget file is refused with -max_pixels before -i and
+		// thumbnailed cleanly with it after.
+		//
+		// -max_alloc is an fftools global and binds from either side of -i, so the
+		// index it sits at here is pinned for readability rather than for meaning:
+		// this list is the argv as written, and omitting one flag from it would
+		// read as an oversight rather than as a statement. The loop below is where
+		// position is asserted because position matters, and -max_alloc is
+		// deliberately absent from it — so moving this line to the far side of -i
+		// turns this comparison red over a change that is in fact harmless. Re-pin
+		// it there and carry on; the relation asserted below is what has to hold.
+		"-threads", "1",
+		"-max_pixels", "8847360",
+		"-max_alloc", "100663296",
 		// Before -i, which is the difference between one seek and reading a
 		// gigabyte across SMB to throw it away. Asserted again below, by position,
 		// so that a reordering shows up as the thing it is rather than as a diff.
@@ -204,6 +252,121 @@ func TestExtractArguments(t *testing.T) {
 			"output option, and ffmpeg decodes the whole file up to the offset and discards it",
 			seek, input)
 	}
+
+	// These four are positional for the same reason -ss is and with a quieter
+	// failure: moved past -i they bind the output side instead — the MJPEG encoder
+	// for the codec options, the image2 muxer for the whitelists — and ffmpeg
+	// takes them there without a word. Exit zero, a thumbnail on standard output,
+	// and nothing at all bounding the decode or the demuxer.
+	//
+	// The exact comparison above would catch that too, so what this loop is really
+	// for is the way that comparison gets repaired. A reordering fails it as a
+	// diff between two long lists with no argument attached, and the quickest fix
+	// is to copy got over want — which is silent and wrong. This is the assertion
+	// left standing afterwards, and it fails with the reason rather than with the
+	// diff.
+	//
+	// -max_alloc is deliberately not in here. It is an fftools global and binds
+	// from either side of -i, so pinning its position would state a fact that is
+	// not true and invite the conclusion that the other four are alike. What it
+	// needs instead is the relation asserted below.
+	for _, bound := range []struct {
+		// flag is the argument whose position is being asserted.
+		flag string
+		// consequence is what silently stops happening when it drifts past the
+		// input. It differs per flag, and saying which is the whole value of
+		// this loop over the comparison above.
+		consequence string
+	}{
+		{
+			flag:        "-threads",
+			consequence: "the decode takes one thread per core on a machine that may be range-serving a film at the time",
+		},
+		{
+			flag:        "-max_pixels",
+			consequence: "the decoder builds a frame of whatever size the file's header asks for",
+		},
+		{
+			flag:        "-protocol_whitelist",
+			consequence: "the input is opened through every protocol libavformat has, http:// among them",
+		},
+		{
+			flag: "-format_whitelist",
+			consequence: "the input is demuxed by anything at all, so a file the " +
+				"household wrote can be a playlist naming further paths of its own",
+		},
+	} {
+		switch at := slices.Index(got, bound.flag); {
+		case at < 0:
+			t.Errorf("%s is missing from the argv, so %s", bound.flag, bound.consequence)
+		case at > input:
+			t.Errorf("%s is at %d and -i at %d, want it before the input — past it the flag "+
+				"binds the output side and %s", bound.flag, at, input, bound.consequence)
+		}
+	}
+
+	// The only assertion anywhere that ties the two bounds together. Each is
+	// pinned above as a literal, so either can be moved on its own and stay green
+	// — which is exactly what shipped: at 64 MiB -max_alloc sat below the block a
+	// 4096x2160 packed frame needs, and the symptom was neither a crash nor an
+	// error. ffmpeg reported "Cannot allocate memory" as a demuxing failure,
+	// exited zero and wrote no frame, so the file went without a picture and the
+	// run had nothing to say about it. This keeps the two numbers from drifting
+	// back into that.
+	//
+	// A floor and not a guarantee, on the distinction maxDecodeAlloc's own comment
+	// draws: this is the widest frame a real file carries inside the pixel budget,
+	// not the widest that budget admits arithmetically. -max_pixels bounds a
+	// product, so a degenerate 8847360x1 pads out past any ceiling in this range
+	// and still lands in #210. What is asserted here is that an ordinary 4K frame
+	// in the deepest format the format whitelist can deliver is not refused by the
+	// bound sitting next to the one that just admitted it.
+	pixels, alloc := decodeBound(t, got, "-max_pixels"), decodeBound(t, got, "-max_alloc")
+	// Divided rather than multiplied to hold the same shape as the bound in
+	// DecodableGeometry; for positive integers the two admit the same pairs.
+	if alloc/bytesPerPackedPixel < pixels {
+		t.Errorf("-max_alloc is %d and -max_pixels is %d, want a ceiling of at least %d — a 4K "+
+			"frame at %d bytes per pixel is one block that large, and a ceiling under it refuses "+
+			"a frame the bound beside it just admitted: ffmpeg calls that a demuxing failure, "+
+			"exits zero and writes nothing, so the title loses its picture and no error is raised",
+			alloc, pixels, pixels*bytesPerPackedPixel, bytesPerPackedPixel)
+	}
+}
+
+// bytesPerPackedPixel is the widest pixel format the extraction's own
+// -format_whitelist can put in front of the decoder, in bytes per pixel.
+//
+// Eight: rgba64 and ayuv64 both cost that, an uncompressed track inside a .mov
+// can carry either, and a packed format's planes are one allocation rather than
+// three — so a frame at the pixel budget is 8,847,360 x 8 = 70,778,880 bytes in
+// a single block, which is the number -max_alloc has to clear.
+const bytesPerPackedPixel = 8
+
+// decodeBound returns the integer operand of one resource-bounding flag in a
+// recorded argv, failing the test when the flag is absent or carries something
+// that is not a number.
+//
+// The absence check is the point rather than a courtesy. -max_alloc is pinned by
+// the exact-argv comparison and by nothing else — it is not in the positional
+// loop and cannot be — so a repair of that comparison which dropped the flag
+// altogether would leave nothing anywhere to notice.
+func decodeBound(t *testing.T, argv []string, flag string) int {
+	t.Helper()
+
+	at := slices.Index(argv, flag)
+	if at < 0 {
+		t.Fatalf("%s is missing from %v, so that bound is whatever ffmpeg defaults to rather "+
+			"than what this package chose", flag, argv)
+	}
+	if at == len(argv)-1 {
+		t.Fatalf("%s is the last argument in %v, so it carries no value at all", flag, argv)
+	}
+	value, err := strconv.Atoi(argv[at+1])
+	if err != nil {
+		t.Fatalf("%s is %q, want an integer: ffmpeg parses it as one and refuses the whole "+
+			"command line otherwise (%v)", flag, argv[at+1], err)
+	}
+	return value
 }
 
 // TestExtractFrame covers a successful extraction. See scenario 12 in the file
@@ -769,6 +932,159 @@ func TestExtractErrorsNameNoFile(t *testing.T) {
 						"stores, and neither may disclose the mount", text, root, name)
 				}
 			}
+		})
+	}
+}
+
+// TestDecodableGeometry covers the frame sizes this package will ask a decoder
+// to build. See scenario 22 in the file header.
+func TestDecodableGeometry(t *testing.T) {
+	t.Parallel()
+
+	// A memory budget rather than a taste in formats. The DCI 4K this admits
+	// measures around 113 MB of resident size for an ordinary 8-bit 4:2:0 file,
+	// and 8K is four times the pixels — on a Pi 4 with one gigabyte that may be
+	// range-serving a film while the extraction runs. The geometry comes out of a
+	// header, so a file of a few kilobytes can ask for all of it.
+	//
+	// The constant's own doc carries the rest, including why a pixel count is not
+	// a byte budget and what a deeper format costs inside the same bound.
+	//
+	// The two rows at 4096x2160 and 4097x2160 are the pair that fails if the
+	// constant moves: one is the budget exactly and the other is a single pixel
+	// column past it. The rest say what shape the rule has.
+	tests := []struct {
+		name   string
+		width  *int
+		height *int
+		want   bool
+	}{
+		{
+			name:   "DCI 4K, which is the budget exactly and has to be admitted",
+			width:  ptr(4096),
+			height: ptr(2160),
+			want:   true,
+		},
+		{
+			name:   "one pixel column past the budget, which is the first frame refused",
+			width:  ptr(4097),
+			height: ptr(2160),
+			want:   false,
+		},
+		{
+			name:   "the same pair transposed, because the bound is a product and not a rule per axis",
+			width:  ptr(2160),
+			height: ptr(4096),
+			want:   true,
+		},
+		{
+			// The predicate divides, and every row around this one divides
+			// exactly — so none of them can tell floor(B/h) from B/h. Here the
+			// quotient is 4097.4..., the product is 8,845,423 and inside the
+			// budget, and the pair is admitted only because the truncated
+			// quotient is compared with <= rather than <. That is the arithmetic
+			// the function's own comment claims: for positive integers,
+			// w <= floor(B/h) exactly when w*h <= B.
+			name:   "a near-budget pair whose height divides the budget with a remainder",
+			width:  ptr(4097),
+			height: ptr(2159),
+			want:   true,
+		},
+		{
+			name:   "UHD, which is what a household's 4K rip actually is",
+			width:  ptr(3840),
+			height: ptr(2160),
+			want:   true,
+		},
+		{
+			name:   "8K, which this machine could not play either",
+			width:  ptr(7680),
+			height: ptr(4320),
+			want:   false,
+		},
+		{
+			name:   "a row nobody probed, which reports neither dimension",
+			width:  nil,
+			height: nil,
+			want:   true,
+		},
+		{
+			name:   "a height with no width, which is half a header and says nothing",
+			width:  nil,
+			height: ptr(2160),
+			want:   true,
+		},
+		{
+			name:   "a width with no height, which is the other half",
+			width:  ptr(320),
+			height: nil,
+			want:   true,
+		},
+		{
+			name:   "a pair of zeroes, which is a stream carrying no frame size at all",
+			width:  ptr(0),
+			height: ptr(0),
+			want:   true,
+		},
+		{
+			name:   "a negative dimension, which no probe stores and a row could still hold",
+			width:  ptr(-4096),
+			height: ptr(-2160),
+			want:   true,
+		},
+		{
+			// The row the guard actually exists for. Every case above it is
+			// caught by the width clause, so this is the only one that reaches
+			// the height clause at all — drop that clause and the divisor is
+			// zero and this panics, while the rest of the table stays green.
+			name:   "a plausible width with a zero height, which would divide by zero",
+			width:  ptr(1920),
+			height: ptr(0),
+			want:   true,
+		},
+		{
+			// And the sign, which the row above cannot speak for. Narrow that
+			// clause to *height == 0 — the tidy a reader of its comment would
+			// make, since a zero divisor is what panics and a negative one does
+			// not — and this is the row that fails: 8847360 / -1080 truncates
+			// toward zero to -8192, 1920 <= -8192 is false, and a header that
+			// said nothing intelligible about its frame size is refused a picture
+			// for ever instead of being admitted. A wrong answer rather than a
+			// crash, which is the harder kind to notice.
+			name:   "a plausible width with a negative height",
+			width:  ptr(1920),
+			height: ptr(-1080),
+			want:   true,
+		},
+		{
+			name:   "a pair whose product overflows, which must be refused rather than wrap small",
+			width:  ptr(math.MaxInt),
+			height: ptr(math.MaxInt),
+			want:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the verdict DecodableGeometry returns for one
+			// declared frame size.
+			t.Parallel()
+
+			got := media.DecodableGeometry(tc.width, tc.height)
+			if got == tc.want {
+				return
+			}
+			if tc.want {
+				t.Errorf("DecodableGeometry(%s, %s) = false, want true — this frame is inside the "+
+					"budget or says nothing about its size, and refusing it costs the title its "+
+					"picture for ever: nothing is cached, so nothing is ever retried",
+					show(tc.width), show(tc.height))
+				return
+			}
+			t.Errorf("DecodableGeometry(%s, %s) = true, want false — ffmpeg would be forked and "+
+				"asked to allocate the buffers for a frame this size on a Pi with a gigabyte, "+
+				"which the whole point of asking before forking is to avoid",
+				show(tc.width), show(tc.height))
 		})
 	}
 }

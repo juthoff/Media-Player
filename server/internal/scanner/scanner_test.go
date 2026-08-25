@@ -9,10 +9,11 @@
 // ffprobe. The only substitution is that process — a #!/bin/sh script injected
 // through the public media.Options{Binary: ...} field, exactly as
 // internal/media's own tests inject it. It writes one line per invocation into
-// a log file, prints a canned ffprobe document, and can be told to refuse a
-// named file, to dawdle, or to run a script of the scenario's own while a probe
-// is in flight. That log is the instrument the central claim of this package
-// rests on: a rescan of a library nobody touched must not add a line to it.
+// a log file, prints a canned ffprobe document — one for the whole library, or
+// one of its own for a named file — and can be told to refuse a named file, to
+// dawdle, or to run a script of the scenario's own while a probe is in flight.
+// That log is the instrument the central claim of this package rests on: a
+// rescan of a library nobody touched must not add a line to it.
 // Production code gains no test-only seam.
 //
 // The MP4 files are built byte by byte rather than muxed, because what
@@ -337,6 +338,39 @@ const (
 	h264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
 		`"width":320,"height":240,"duration":"1500.000000",` +
 		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// oversizedH264Stream is a picture track declaring a frame larger than this
+	// server will ask a decoder to build: 7680x4320 is 33,177,600 pixels against
+	// a budget of 8,847,360.
+	//
+	// A header rather than a file, which is the whole shape of the hazard: the
+	// geometry is read without decoding anything, so the fixture behind it stays
+	// the same hundred bytes every other one is while asking for a quarter of a
+	// gigabyte of buffers.
+	oversizedH264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":7680,"height":4320,"duration":"1500.000000",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// undefaultedH264Stream is h264Stream with the default flag cleared, for the
+	// one document that carries a second video track the muxer marked default
+	// instead. Everything else about it is the ordinary feature.
+	undefaultedH264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"duration":"1500.000000",` +
+		`"disposition":{"default":0,"attached_pic":0,"still_image":0}}`
+	// defaultOversizedH264Stream is a second picture track, listed after the
+	// feature and marked default, declaring the same 7680x4320 frame
+	// oversizedH264Stream does.
+	//
+	// It is the shape internal/media's stream selection and ffmpeg's -map 0:V:0
+	// disagree about: the first prefers the track the muxer marked default, the
+	// second takes the first video track that is not an attached picture and has
+	// no opinion about the flag. Issue #207.
+	defaultOversizedH264Stream = `{"index":2,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":7680,"height":4320,"duration":"1500.000000",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// dimensionlessH264Stream is a picture track with a runtime and no frame size
+	// at all — no width key and no height key, which is how a container that
+	// reports none appears rather than as a pair of zeroes.
+	dimensionlessH264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"duration":"1500.000000","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
 	// aacStream is an ordinary AAC audio track.
 	aacStream = `{"index":1,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
 		`"duration":"1500.000000","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
@@ -415,7 +449,7 @@ func newFFprobe(t *testing.T) *fakeFFprobe {
 		argvLog: filepath.Join(dir, "argv.log"),
 	}
 
-	for _, control := range []string{"refused", "after"} {
+	for _, control := range []string{"refused", "after", "documents"} {
 		if err := os.Mkdir(filepath.Join(dir, control), 0o755); err != nil {
 			t.Fatalf("staging the fake ffprobe: %v", err)
 		}
@@ -443,6 +477,14 @@ func newFFprobe(t *testing.T) *fakeFFprobe {
 	fmt.Fprintf(&script, "\tcat '%s'/\"$name\"\n", filepath.Join(dir, "refused"))
 	script.WriteString("\tprintf '%s: Invalid data found when processing input\\n' \"$target\" >&2\n")
 	script.WriteString("\texit 1\n")
+	script.WriteString("fi\n")
+	// A document of this file's own, when the scenario staged one. Before the
+	// fallback below and after the refusal above, so that a scenario can give one
+	// file a header of its own without saying anything about the others and
+	// without taking away the ability to refuse it. See printsDocumentFor.
+	fmt.Fprintf(&script, "if [ -f '%s'/\"$name\" ]; then\n", filepath.Join(dir, "documents"))
+	fmt.Fprintf(&script, "\tcat '%s'/\"$name\"\n", filepath.Join(dir, "documents"))
+	script.WriteString("\texit 0\n")
 	script.WriteString("fi\n")
 	fmt.Fprintf(&script, "cat '%s'\n", filepath.Join(dir, "document.json"))
 	script.WriteString("exit 0\n")
@@ -485,6 +527,23 @@ func (f *fakeFFprobe) printsDocument(t *testing.T, document string) {
 	t.Helper()
 
 	writeFile(t, filepath.Join(f.dir, "document.json"), []byte(document))
+}
+
+// printsDocumentFor sets what the fake prints for one file, by base name,
+// leaving every other file on whatever printsDocument last set.
+//
+// printsDocument alone cannot express a library whose files differ, because it
+// writes the one document the fake prints for everything — so a scenario about
+// one file's header among ordinary neighbours has no way to say which file it
+// means. This is that way, and it is what a scenario needs whenever the
+// neighbour is half the claim rather than scenery.
+//
+// Keyed on the base name for the reason refuses is, and with the same
+// consequence: a scenario using it gives the file a name no sibling shares.
+func (f *fakeFFprobe) printsDocumentFor(t *testing.T, baseName, document string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.dir, "documents", baseName), []byte(document))
 }
 
 // refuses makes the fake reject one file by base name, printing the
