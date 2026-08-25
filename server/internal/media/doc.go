@@ -180,12 +180,19 @@
 // produced no frame is ErrNoFrame.
 //
 // The asymmetry is that ExtractError carries an exit status and nothing else,
-// where ProbeError carries a description. ffmpeg has no -show_error, so there is
-// no path-free account of the fault to be had — every line it writes has the
-// input path glued to the front. That costs nothing, because nothing acts on
-// why: a probe failure decides whether a file is a title at all, while a failed
-// extraction only ever costs a picture. It also means the rule above holds here
-// by construction rather than by care.
+// where ProbeError carries a description when ffprobe got far enough to print
+// one. ffmpeg has no -show_error, so there is no path-free account of the
+// fault to be had — every line it writes has the input path glued to the
+// front. That costs little on the extraction side, because nothing acts on
+// why: a failed extraction only ever costs a picture. On the probe side it
+// costs more than it once did: #206's decode bound can cut ffprobe off
+// partway through the document it had begun printing, which leaves Code and Message
+// both zero and Error() falling back to the bare exit status — a probe
+// failure decides whether a file is a title at all, and for that one class of
+// refusal the household gets no better reason than a number. ExtractError's
+// simplicity means the rule above holds for it by construction rather than by
+// care: a bare exit status was never going to carry a path in the first
+// place.
 //
 // # Cost, and reading files nobody in the household wrote
 //
@@ -214,27 +221,68 @@
 // explanation — a failure costs a picture and nothing branches on why — so it
 // refuses everything outside the family this server plays.
 //
-// The frame size is the second term of the same asymmetry. A probe must read a
-// geometry and report it, however implausible, because that number is a fact
-// about the file the contract serves; an extraction may decline to act on it.
-// One budget is stated once and asked twice — by internal/scanner before it
-// forks anything, through DecodableGeometry, and by the decoder itself through
-// -max_pixels, which refuses before the frame buffers exist. The two ask on
-// different evidence: the first on what the header claimed, the second on what
-// the bitstream turned out to hold.
+// The frame size used to be a second asymmetry between the two: a probe read
+// a geometry and reported it however implausible, because that number is a
+// fact about the file the contract serves, while an extraction could decline
+// to act on it. #206 narrowed that gap rather than closing it.
+// avformat_find_stream_info opens a codec for a video stream as a routine part
+// of answering show_streams — not only when the container withheld the
+// geometry, which is the crafted case #206 was written against, but for a
+// stream whose width and height it already has — and that open carried no
+// bound of its own. So a probe now declines too, above the same ceiling
+// thumbnailArgs' own -max_pixels enforces on the extraction side —
+// probeArgs' copy asks the decoder the identical question, on what the
+// bitstream turns out to hold. DecodableGeometry is not part of this symmetry —
+// it gates an extraction on what the header already claimed, before anything
+// is forked, and a probe has no equivalent cheap gate available to it: the
+// geometry DecodableGeometry reads is one a probe produces, so a file with no
+// successful probe has none for it to read.
+//
+// What is not symmetric is the cost of losing, and that asymmetry is sharper
+// than it looks from the pixel budget alone. The extraction side pays for its
+// ceiling with a missing picture and an indexed title — maxDecodePixels' own
+// comment used to name that as the direction to be wrong in, before #206; see
+// its comment for why that is no longer the whole story. The probe side pays
+// with the title itself: reported as an unmatched file for one never indexed,
+// or, for one this library already held, removed by the same reconcile pass
+// that drops a file the walk no longer finds — the row goes, and whatever
+// movie or episode read from it goes with it. That reason also comes with
+// less than the "reason a human can act on" the -format_whitelist paragraph
+// above promises: #206's refusal can cut ffprobe off partway through the
+// document it had begun printing, in which case ProbeError carries no
+// message at all (see the Errors section above). Worse, and accepted anyway:
+// the unbounded decode this closes was never conditional on the file being
+// crafted. Real 8K content is the case that would hit it, not a fictional
+// one, and leaving that path open would have left #206's exposure reachable
+// by an honest library rather than only by an attacker.
 //
 // The output cap bounds what this process holds, not what ffprobe allocates
-// while demuxing. A file that makes ffprobe itself exhaust memory is bounded by
-// the timeout and by whatever limit the container imposes on it, not by anything
-// here.
+// while demuxing. Part of that demux is itself a decode, and that part is no
+// longer unbounded: probeArgs carries -max_pixels, at the same ceiling
+// thumbnailArgs' own copy enforces, for the same reason (#206). -max_alloc
+// rides alongside it but is not the same kind of bound — like its
+// thumbnailArgs counterpart, it is not scoped to the decode at all, but to
+// any single block libavutil's allocator hands out anywhere in the process,
+// so an index sized from a count the file claims or an edit list built from
+// one is bounded too. A third, -max_streams, bounds how many streams may each
+// pay that cost in one probe — it caps the sum rather than any single term
+// in it, and only narrows the ceiling rather than bringing it under the Pi's
+// own memory; see the residual below. What none of the three bounds is a
+// file that exhausts ffprobe's memory some other way nothing here has a name
+// for yet.
 //
-// ffmpeg, which is the one of the two that decodes, is bounded further. It is
-// held to one decode thread and one filter thread, to a picture no larger than
-// maxDecodePixels, and to maxDecodeAlloc for any single block — so the
-// allocation an oversized geometry would ask for is refused rather than
-// attempted. What none of that bounds is the process's total resident size: a
-// thousand allocations inside the ceiling still add up, and nothing here counts
-// them (#204).
+// ffmpeg decodes as its whole purpose rather than incidentally to describing
+// a file, and is bounded differently rather than strictly further: it is
+// held to one decode thread and one filter thread, and to maxDecodeAlloc for
+// any single block, but carries no stream-count ceiling of its own — nothing
+// unprobed is ever handed to it, so probeArgs' -max_streams is what bounds
+// the count reaching this child too, transitively. -max_pixels is what
+// refuses the allocation an oversized geometry would otherwise ask for,
+// before the buffers exist; -max_alloc's own residual is the one named next.
+// What none of the three bounds is the process's total resident size: a
+// thousand allocations inside the ceiling still add up, and nothing here
+// counts them (#204, for the extraction child; #212 for the probe child,
+// where -max_streams narrows rather than closes the same gap).
 //
 // The box walk applies the same caution to bytes this process reads itself: only
 // fixed-size headers are read, nothing is ever allocated from a length the file
@@ -247,12 +295,22 @@
 // while -max_alloc bounds one block, so neither bounds the reference list behind
 // them. A 4K stream with a deep buffer costs hundreds of megabytes in many
 // separate allocations on a machine that has a gigabyte — the total nothing
-// counts, as above. The deadline bounds only how long it is held. A file
-// rotated by a display matrix reports its coded orientation, because nothing
-// here reads the matrix. A read against a wedged SMB mount can block past any
-// deadline — the timeout bounds
-// ffprobe, and O_NONBLOCK bounds the open, but no context cancels a syscall
-// already stuck in the kernel.
+// counts, as above. The deadline bounds only how long it is held. The probe
+// side carries a sharper form of the same residual: probeArgs' -max_streams
+// caps how many streams one file can force avformat_find_stream_info to open
+// a decoder for in one probe, but not tightly — the ceiling has to stay
+// generous enough to admit a real film's dubs and subtitle tracks, and
+// measured against real content at that ceiling, 64 in-budget 4K streams
+// still peak around 1.4 GB resident, well past the Pi's own gigabyte. Unlike
+// the extraction side's version of this gap, an attacker can also dial the
+// number of tracks up deliberately rather than only inheriting it from a
+// legitimate file. #212 is where the remaining aggregate bound is tracked; it
+// would naturally cover this paragraph's #204 too, since both are the same
+// shape of residual on the two children this package forks. A file rotated by
+// a display matrix reports its coded orientation, because nothing here reads the
+// matrix. A read against a wedged SMB mount can block past any deadline — the
+// timeout bounds ffprobe, and O_NONBLOCK bounds the open, but no context cancels
+// a syscall already stuck in the kernel.
 //
 // And ffprobe re-opens by path. This package opens the file beneath its library
 // root and decides on the descriptor it got, then hands ffprobe the same path as
