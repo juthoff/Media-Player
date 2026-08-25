@@ -92,6 +92,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 
 	// The pure-Go SQLite driver, so a scenario can read the index run left
@@ -99,6 +100,22 @@ import (
 	// on the file opens its own connection.
 	_ "modernc.org/sqlite"
 )
+
+// TestMain answers memlimit's trampoline before anything else, for the same
+// reason internal/media's own TestMain does: os.Executable() inside a test
+// resolves to this test binary, not to the real mediaserver, and newProber
+// wires media.ProbeMemoryLimit into every Prober it builds — so a scenario
+// that ever starts a scan against a real ffprobe would otherwise have the
+// trampoline re-exec this test binary with no sentinel handler to answer it,
+// which falls through to running the whole suite again as a child of itself.
+// No scenario here does that today, but the coupling is invisible from the
+// call site that would trip it, and answering the sentinel is free for every
+// other scenario: nothing here sets a MemoryLimit greater than zero, so
+// Dispatch never recognises what go test itself passes and returns at once.
+func TestMain(m *testing.M) {
+	memlimit.Dispatch(os.Args[1:])
+	os.Exit(m.Run())
+}
 
 // syncBuffer is a writer that is safe to read while the server is still
 // writing to it. run's logger writes from every request goroutine, so a plain

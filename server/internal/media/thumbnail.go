@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 const (
@@ -82,8 +84,12 @@ const (
 	// So this bounds the pathological case — the header claiming a geometry no
 	// consumer file has — and does not bound the expensive-but-legitimate one.
 	// What would is a byte budget over the pixel format, or a limit on the
-	// process rather than on any allocation inside it; #205 holds that argument
-	// and #204 the residual it leaves.
+	// process rather than on any allocation inside it. The second of those now
+	// exists: ExtractMemoryLimit's RLIMIT_AS ceiling, applied outside this argv
+	// by internal/memlimit (#212), is what counts the sum a pixel count cannot
+	// see. It narrows what #204 raised rather than closing it, because the
+	// ceiling itself is provisional until it is re-derived against the build
+	// the add-on ships (#216); #205 still holds the byte-budget argument.
 	//
 	// If a bound this generous is ever wrong on the extraction side it will be
 	// because 8K stopped being exotic, and the symptom here will be a title
@@ -143,6 +149,24 @@ const (
 	// first written, when there was no cache to invalidate.
 	ThumbnailRecipe = "jpeg-v1"
 )
+
+// ExtractMemoryLimit is the RLIMIT_AS ceiling a caller passes as
+// ThumbnailOptions.MemoryLimit when it wants #212's aggregate bound without
+// deriving its own value. Nothing applies it by default — an unset
+// MemoryLimit runs ffmpeg directly. It is the extraction-side counterpart of
+// ProbeMemoryLimit, and cmd/mediaserver's real caller passes this constant
+// rather than a literal, the same way.
+//
+// Five hundred and twelve mebibytes, provisional for the same reason
+// ProbeMemoryLimit is — see its comment for what "provisional" means here and
+// why. Kept as its own constant rather than shared with ProbeMemoryLimit
+// because the two are scaled by different concurrency, not by the same
+// physical decode cost the way maxDecodePixels and maxDecodeAlloc are shared:
+// defaultThumbnailConcurrency is 1 against defaultProbeConcurrency's 2, and
+// the extraction pass never overlaps the probe pass (scanner/reconcile.go's
+// scanRoot runs them strictly in sequence), so this constant's worst case is
+// itself alone, never itself plus two of ProbeMemoryLimit.
+const ExtractMemoryLimit = 512 << 20
 
 // ExtractableContainer reports whether a container name is one Extract can grab
 // a frame from.
@@ -262,6 +286,15 @@ type ThumbnailOptions struct {
 	// Logger receives what an extraction could not do but did not fail over —
 	// ffmpeg's diagnostics, which name the file and so go no further. Required.
 	Logger *slog.Logger
+	// MemoryLimit bounds the total virtual memory one ffmpeg run may use, on
+	// the same terms as media.Options.MemoryLimit: zero disables the
+	// trampoline entirely, rather than selecting a default the way a
+	// non-positive Timeout does, and cmd/mediaserver passes
+	// ExtractMemoryLimit, so the shipped server extracts through it. See that
+	// field's own comment for the two preconditions a nonzero value carries —
+	// the caller answering memlimit.Dispatch, and enforcement being
+	// linux-only.
+	MemoryLimit uint64
 }
 
 // Thumbnailer grabs a single frame out of a media file by running ffmpeg.
@@ -282,6 +315,11 @@ type Thumbnailer struct {
 	timeout time.Duration
 	// logger receives the diagnostics that do not become errors.
 	logger *slog.Logger
+	// self is this process's own executable, resolved once by NewThumbnailer
+	// when memoryLimit is nonzero — see Prober.self.
+	self string
+	// memoryLimit is ThumbnailOptions.MemoryLimit, carried through unchanged.
+	memoryLimit uint64
 }
 
 // NewThumbnailer resolves the ffmpeg binary and returns a Thumbnailer that uses
@@ -315,7 +353,15 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		timeout = defaultExtractTimeout
 	}
 
-	return &Thumbnailer{binary: binary, timeout: timeout, logger: opts.Logger}, nil
+	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, "extractions")
+
+	return &Thumbnailer{
+		binary:      binary,
+		timeout:     timeout,
+		logger:      opts.Logger,
+		self:        self,
+		memoryLimit: memoryLimit,
+	}, nil
 }
 
 // Binary returns the resolved ffmpeg path, so that a startup log line can record
@@ -344,6 +390,9 @@ func (t *Thumbnailer) Binary() string { return t.binary }
 //     the walk saw one
 //   - ErrExtractTooLarge, when ffmpeg wrote more than the cap allows
 //   - ErrExtractInterrupted, when a signal killed it before it could exit
+//   - ErrExtractMemoryLimitFailed, when ThumbnailOptions.MemoryLimit is set and
+//     the trampoline could not apply its ceiling or could not start ffmpeg at
+//     all, so nothing ever read this file
 //   - an fs error, matching fs.ErrNotExist or fs.ErrPermission, when the file
 //     could not be opened
 //   - context.DeadlineExceeded when the extraction outlived the timeout, or
@@ -413,6 +462,12 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 		// running out of memory would be wrong.
 		if exitErr.ExitCode() < 0 {
 			return nil, ErrExtractInterrupted
+		}
+		// Nor, when the trampoline is in play, is an ordinary positive exit
+		// automatically one either — see Prober.output's identical check for
+		// why. Only reachable when a limit was actually configured.
+		if t.memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
+			return nil, ErrExtractMemoryLimitFailed
 		}
 		return nil, &ExtractError{ExitCode: exitErr.ExitCode()}
 	}
@@ -616,7 +671,15 @@ func (t *Thumbnailer) run(ctx context.Context, path string, offset time.Duration
 	stdout = &cappedBuffer{limit: maxImage}
 	stderr = &cappedBuffer{limit: maxStderr}
 
-	cmd := exec.CommandContext(ctx, t.binary, thumbnailArgs(path, offset)...)
+	// See Prober.run: the trampoline stands in for ffmpeg only when a memory
+	// limit was configured. cmd/mediaserver's real Thumbnailer sets one
+	// (ExtractMemoryLimit); a Thumbnailer built with ThumbnailOptions.MemoryLimit
+	// left at zero — every fake-backed test in this package — never takes it.
+	binary, args := t.binary, thumbnailArgs(path, offset)
+	if t.memoryLimit > 0 {
+		binary, args = t.self, memlimit.Args(t.memoryLimit, t.binary, args)
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay

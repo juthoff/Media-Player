@@ -54,6 +54,24 @@ var (
 	// there until someone rescans.
 	ErrProbeInterrupted = errors.New("media: ffprobe was killed before it finished")
 
+	// ErrProbeMemoryLimitFailed reports that internal/memlimit's trampoline
+	// could not run ffprobe at all — the RLIMIT_AS ceiling could not be
+	// applied, or the resolved ffprobe binary could not be started — rather
+	// than that ffprobe ran and refused the file.
+	//
+	// The exit status memlimit.Dispatch leaves behind on either failure is an
+	// ordinary positive one, the same shape a real refusal takes, on purpose:
+	// see that package's comment for why a signal there would be worse. Probe
+	// tells the two apart with memlimit.Failed before ever building a
+	// ProbeError, and this is what it returns instead — a fact about the
+	// machine that forked ffprobe, not about the file ffprobe was never
+	// handed. Only reachable when Options.MemoryLimit is set — which the
+	// shipped server does set, through cmd/mediaserver's ProbeMemoryLimit, so
+	// a caller must classify this rather than treat it as a value no
+	// deployment produces. A caller leaving the limit zero never runs the
+	// trampoline and never sees it.
+	ErrProbeMemoryLimitFailed = errors.New("media: the memory-limit trampoline could not run ffprobe")
+
 	// ErrExtractUnavailable reports that the ffmpeg binary could not be found.
 	// NewThumbnailer returns it wrapped, the counterpart to ErrProbeUnavailable
 	// and told apart from it for the same reason: it is a fact about the
@@ -86,6 +104,15 @@ var (
 	// case that matters here too — more so, because decoding a frame costs far
 	// more memory than reading a header does. It says nothing about the file.
 	ErrExtractInterrupted = errors.New("media: ffmpeg was killed before it finished")
+
+	// ErrExtractMemoryLimitFailed is ErrProbeMemoryLimitFailed's counterpart
+	// for Extract: internal/memlimit's trampoline could not run ffmpeg at
+	// all, rather than ffmpeg having run and refused the file. Only
+	// reachable when ThumbnailOptions.MemoryLimit is set, which
+	// cmd/mediaserver does through ExtractMemoryLimit. It costs the file its
+	// picture and nothing more, where its probe-side counterpart stops the
+	// scan root: an extraction that never happened leaves the title indexed.
+	ErrExtractMemoryLimitFailed = errors.New("media: the memory-limit trampoline could not run ffmpeg")
 )
 
 // ProbeError reports that ffprobe ran and refused the file — it is not media,

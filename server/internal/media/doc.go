@@ -157,8 +157,11 @@
 // (ErrMalformedOutput) or exceeds the cap (ErrOutputTooLarge), and an ffprobe
 // killed by a signal (ErrProbeInterrupted), say nothing about the file and
 // everything about the machine — they are reasons to stop a scan, not to blame a
-// title. And a file that probes cleanly but will not direct-play is not an error
-// at all: it is a verdict.
+// title. ErrProbeMemoryLimitFailed belongs to that group and is the one member of
+// it that is not about ffprobe at all: internal/memlimit's trampoline could not
+// apply its ceiling, or could not start the binary, so no file was ever read and
+// the next file would fail identically (#212). And a file that probes cleanly but
+// will not direct-play is not an error at all: it is a verdict.
 //
 // No error leaving this package names the file, including the filesystem ones —
 // an *fs.PathError renders the absolute path, so Probe unwraps it to the bare
@@ -176,7 +179,8 @@
 // The extraction side has the same shape and one asymmetry. No ffmpeg on the
 // machine is NewThumbnailer's problem, wrapping ErrExtractUnavailable; a file
 // ffmpeg refuses is an *ExtractError; output past the cap is ErrExtractTooLarge,
-// an ffmpeg killed by a signal is ErrExtractInterrupted, and a clean exit that
+// an ffmpeg killed by a signal is ErrExtractInterrupted, a trampoline that could
+// not run ffmpeg at all is ErrExtractMemoryLimitFailed, and a clean exit that
 // produced no frame is ErrNoFrame.
 //
 // The asymmetry is that ExtractError carries an exit status and nothing else,
@@ -279,10 +283,52 @@
 // the count reaching this child too, transitively. -max_pixels is what
 // refuses the allocation an oversized geometry would otherwise ask for,
 // before the buffers exist; -max_alloc's own residual is the one named next.
-// What none of the three bounds is the process's total resident size: a
-// thousand allocations inside the ceiling still add up, and nothing here
-// counts them (#204, for the extraction child; #212 for the probe child,
-// where -max_streams narrows rather than closes the same gap).
+//
+// What none of the three per-flag bounds reaches is the process's own total
+// virtual memory: a thousand allocations inside every ceiling above still add
+// up, and no flag in either argv counts them. internal/memlimit closes that
+// gap from outside both argvs rather than inside either — a re-exec
+// trampoline applies an RLIMIT_AS ceiling (ProbeMemoryLimit, ExtractMemoryLimit)
+// to the child's whole process before handing it the real binary. A refusal
+// caused by the sum rather than by any one term is meant to take the
+// identical shape a -max_alloc refusal already does, and internal/memlimit's
+// own Failed check exists because that shape is not automatic: the trampoline
+// can fail to apply the ceiling at all, or fail to start the real binary, and
+// both of those also exit positive rather than by signal, on purpose — so
+// this package tells the two apart before ever building a *ProbeError, and a
+// trampoline failure is treated as a fact about the machine (#212, and
+// scanner/probe.go's classifyProbeFailure) rather than about the file that
+// never actually reached ffprobe.
+//
+// This narrows what #204 first raised for the extraction child and what
+// #206's -max_streams could only narrow, in turn, for the probe child — it
+// does not close either completely. A file whose real memory need is genuinely
+// at the ceiling still fails, and where it fails decides what the failure costs.
+// The ceiling is not an event of its own: an allocation simply cannot be
+// satisfied inside libav*, and a build whose allocator reports that the way a
+// malloc failure is meant to be reported exits non-zero — which arrives here as
+// an ordinary *ProbeError and costs the title, exactly as any other refusal
+// does (the shape verified on real linux/arm64; see internal/memlimit's package
+// comment). A build that aborts instead arrives as a signal and routes to
+// abortRoot as it did before #212. What the ceiling buys on either path is that
+// a single child is bounded well below what the kernel OOM killer's target
+// selection otherwise leaves to chance — RLIMIT_AS ensures resident size can
+// no longer exceed it. That is not the same as excluding the OOM killer by
+// construction: defaultProbeConcurrency lets two probes overlap, so the
+// stated worst case is two ProbeMemoryLimit ceilings at once, and neither
+// constant is derived from how much RAM the deployment target actually has
+// to give — a wrong-shaped derivation could still exhaust the machine, just
+// through more children rather than one large one. What remains open past
+// that is the exact ceiling, and whether it should be derived from the
+// deployment's RAM budget rather than only from the shared-library floor —
+// both provisional pending the deployment's actual ffmpeg build; see
+// ProbeMemoryLimit's own comment and #216.
+//
+// RLIMIT_AS counts address space rather than resident size, which is why
+// that build matters as much as it does: a shared library mapped but never
+// touched still counts against the ceiling, so the practical floor a real
+// ffmpeg needs just to start is set by how many it links, not by anything
+// this package asks it to decode.
 //
 // The box walk applies the same caution to bytes this process reads itself: only
 // fixed-size headers are read, nothing is ever allocated from a length the file
@@ -295,18 +341,13 @@
 // while -max_alloc bounds one block, so neither bounds the reference list behind
 // them. A 4K stream with a deep buffer costs hundreds of megabytes in many
 // separate allocations on a machine that has a gigabyte — the total nothing
-// counts, as above. The deadline bounds only how long it is held. The probe
-// side carries a sharper form of the same residual: probeArgs' -max_streams
-// caps how many streams one file can force avformat_find_stream_info to open
-// a decoder for in one probe, but not tightly — the ceiling has to stay
-// generous enough to admit a real film's dubs and subtitle tracks, and
-// measured against real content at that ceiling, 64 in-budget 4K streams
-// still peak around 1.4 GB resident, well past the Pi's own gigabyte. Unlike
-// the extraction side's version of this gap, an attacker can also dial the
-// number of tracks up deliberately rather than only inheriting it from a
-// legitimate file. #212 is where the remaining aggregate bound is tracked; it
-// would naturally cover this paragraph's #204 too, since both are the same
-// shape of residual on the two children this package forks. A file rotated by
+// per-flag bound counts, as above. internal/memlimit's RLIMIT_AS ceiling is
+// what catches the sum instead, on both children, but its own exact value is
+// itself the residual now: it is provisional rather than measured against the
+// deployment's actual ffmpeg build, which does not exist yet, so a household
+// running a build meaningfully different from the one this was checked
+// against is not fully covered by a number chosen for a different one. The
+// deadline bounds only how long any of this is held. A file rotated by
 // a display matrix reports its coded orientation, because nothing here reads the
 // matrix. A read against a wedged SMB mount can block past any deadline — the
 // timeout bounds ffprobe, and O_NONBLOCK bounds the open, but no context cancels

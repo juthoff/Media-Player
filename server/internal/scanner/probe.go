@@ -118,11 +118,16 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 
 	case errors.Is(err, fs.ErrNotExist):
 		// ENOENT is not only what a deleted file reports. An ffprobe binary
-		// removed or replaced mid-scan surfaces the same way through exec, and so
-		// does a library root that has gone from under the walk — and this is the
-		// one disposition that deletes a row without reporting anything, so
-		// getting it wrong would silently empty a root. Confirm the file itself is
-		// gone before believing it.
+		// removed or replaced mid-scan surfaces the same way through exec — when
+		// memlimit's trampoline isn't in front of it. With #212's trampoline
+		// enabled, cmd.Start always succeeds (the process started is the
+		// trampoline's own binary, which exists by definition), and a missing or
+		// unexecutable ffprobe instead fails inside Dispatch's own exec and
+		// arrives as ErrProbeMemoryLimitFailed, below — this branch is now only
+		// reachable through a library root gone from under the walk. Either way
+		// this is the one disposition that deletes a row without reporting
+		// anything, so getting it wrong would silently empty a root. Confirm the
+		// file itself is gone before believing it.
 		//
 		// Every deleted file now arrives here, where the lstat this pass used to
 		// run before each probe would once have caught it first.
@@ -140,10 +145,15 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		// file rather than the library.
 		return keepFile, ReasonProbeTimedOut
 
-	case errors.Is(err, media.ErrMalformedOutput), errors.Is(err, media.ErrProbeInterrupted):
-		// This ffprobe is not the one the package was written against, or the
-		// OOM killer took it. internal/media's own documentation calls these
-		// reasons to stop a scan rather than to blame a title.
+	case errors.Is(err, media.ErrMalformedOutput), errors.Is(err, media.ErrProbeInterrupted),
+		errors.Is(err, media.ErrProbeMemoryLimitFailed):
+		// This ffprobe is not the one the package was written against, the
+		// OOM killer took it, or #212's memory-limit trampoline could not run
+		// it at all. internal/media's own documentation calls all three
+		// reasons to stop a scan rather than to blame a title — the last one
+		// especially: a mis-applied ceiling fails identically for every file
+		// in the root, and reading that as a wave of refusals would empty the
+		// whole library instead of the one root a bad deployment affects.
 		return abortRoot, ""
 
 	default:

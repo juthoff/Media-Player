@@ -5,6 +5,8 @@ import (
 	"math"
 	"os/exec"
 	"strconv"
+
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 const (
@@ -32,9 +34,11 @@ const (
 	// handful of such tracks exceeds the Pi's one gigabyte well under any
 	// stream count generous enough to admit real content. This flag raises
 	// that bar; it does not close it, because the tracks admitted under it
-	// can still each sit near the per-stream ceiling. #212 is where the
-	// remaining aggregate bound — a limit on the process rather than on any
-	// stream or block inside it — is tracked.
+	// can still each sit near the per-stream ceiling. What closes it is a
+	// bound on the process rather than on any stream or block inside it, and
+	// that now exists: ProbeMemoryLimit's RLIMIT_AS ceiling, applied outside
+	// this argv by internal/memlimit (#212). The sum is held there; this
+	// number only decides how many terms may be in it.
 	//
 	// Not a number meant to be tight, but well below the default it replaces:
 	// ffprobe's own -max_streams default is 1000, high enough at 4K to be no
@@ -52,6 +56,31 @@ const (
 	// measurement.
 	maxProbeStreams = 64
 )
+
+// ProbeMemoryLimit is the RLIMIT_AS ceiling a caller passes as
+// Options.MemoryLimit when it wants #212's aggregate bound without deriving
+// its own value. Nothing applies it by default — an unset MemoryLimit runs
+// ffprobe directly, with no trampoline at all. cmd/mediaserver is the one
+// real caller and passes this constant rather than a literal.
+//
+// Five hundred and twelve mebibytes, and it is provisional rather than
+// measured the way maxDecodePixels and maxDecodeAlloc are: verifying it
+// meant building a linux/arm64 rig this repository has no CI for (Docker,
+// standing in for the Pi this cannot run on directly), and what it found was
+// that dynamic-linking overhead — not decode cost — sets the practical floor.
+// Below roughly 192-256 MiB, ffprobe cannot finish loading its own shared
+// libraries under a Debian build, before a single byte of any file is read.
+// That floor moves with the deployment's actual ffmpeg build, which
+// deploy/addon/ does not decide yet (an M4 placeholder) — so this number is a
+// starting point clear of that floor with real headroom, not a final answer;
+// #216 re-derives it once the build is fixed, the way #205 already does for
+// maxDecodePixels and maxDecodeAlloc.
+//
+// defaultProbeConcurrency lets two probes run at once, and probeAll never
+// overlaps with the extraction pass (scanner/reconcile.go's scanRoot runs
+// them strictly in sequence) — so the worst case this constant contributes is
+// two of itself, not this plus ExtractMemoryLimit.
+const ProbeMemoryLimit = 512 << 20
 
 // probeArgs builds the command line for one file.
 //
@@ -115,9 +144,11 @@ const (
 // so that a budget stated once is asked the same way everywhere it applies.
 //
 // maxProbeStreams bounds a dimension neither of the above touches: how many
-// streams one file can make that open happen for, in one probe. #212 is
-// where that gap — and why this ceiling narrows it without closing it — is
-// tracked.
+// streams one file can make that open happen for, in one probe. It narrows
+// that gap without closing it — every stream it admits may still sit near the
+// per-stream ceiling — and what bounds their sum is ProbeMemoryLimit's
+// process-wide RLIMIT_AS ceiling, which internal/memlimit applies around this
+// whole argv rather than inside it (#212).
 //
 // The trailing -- guards a filename that begins with a dash. It is the second
 // line of defence rather than the first: Probe requires an absolute root and a
@@ -244,7 +275,16 @@ func (p *Prober) run(ctx context.Context, path string) (stdout, stderr *cappedBu
 	stdout = &cappedBuffer{limit: maxStdout}
 	stderr = &cappedBuffer{limit: maxStderr}
 
-	cmd := exec.CommandContext(ctx, p.binary, probeArgs(path)...)
+	// The trampoline stands in for ffprobe only when a memory limit was
+	// configured; every other caller of New leaves memoryLimit zero and gets
+	// the direct form unchanged. See memlimit's own package comment for why a
+	// re-exec is what applies the bound at all, and internal/media/doc.go for
+	// what it closes (#212).
+	binary, args := p.binary, probeArgs(path)
+	if p.memoryLimit > 0 {
+		binary, args = p.self, memlimit.Args(p.memoryLimit, p.binary, args)
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
