@@ -255,6 +255,19 @@ func run(
 		return err
 	}
 
+	// Before the Scanner exists, and therefore before any scan can be admitted:
+	// whatever is left at that shape is the residue of a process that died
+	// between a thumbnail's create and its rename, and nothing this boot has
+	// written yet.
+	//
+	// Deliberately not conditional on a thumbnailer. Litter from an earlier run
+	// is on the volume whether or not this boot found ffmpeg, and the directory
+	// is handed to the Scanner either way.
+	if litter := scanner.SweepThumbnailLitter(cfg.ThumbnailDir()); litter > 0 {
+		logger.InfoContext(ctx, "removed half-written thumbnails left by an earlier run",
+			"files", litter)
+	}
+
 	scan, err := scanner.New(scanner.Options{
 		DB:           db,
 		Prober:       prober,

@@ -43,17 +43,18 @@ devDependency, not something the script installs.
 ## Status
 
 The library is indexed, served, playable and behind a credential. On top of the build tooling, the
-contract, the two generated trees and the docs, `server/` reads its configuration, migrates a SQLite
-index and answers the contract's metadata operations; `config/`, `library/`, `storage/`, `api/`,
-`scanner/`, `streaming/` and `auth/` are real, `media/` probes a file with `ffprobe` and rules on
-whether it can be direct-played and grabs the frame a scan caches as that title's thumbnail, and
-`naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs expiring stream
-URLs and range-serves the files behind them. `auth/` runs the device-token pairing lifecycle the
-contract specifies — two codes, an approval behind the admin token, one issuance, and revocation —
-and stores every token and code as a hash; `api/` refuses any request that does not carry what its
-route requires, with four operations deliberately exempt. A scan caches one frame per title on the
-server's own disk, under a name derived from the file, so a rescan of a library nothing has touched
-regenerates none of them. One operation still answers `501` — `getImage`, which waits not on those
-pictures but on an auth model an `<img>` tag can satisfy (#26) — `webui/` and all of `web/src` are
-still empty, and the directory READMEs describe what each path is *for*, which is not always what it
-currently contains.
+contract, the two generated trees and the docs, `server/` reads its configuration, migrates a
+SQLite index and answers the contract's metadata operations; `config/`, `library/`, `storage/`,
+`api/`, `scanner/`, `streaming/` and `auth/` are real, `media/` probes a file with `ffprobe` and
+rules on whether it can be direct-played and grabs the frame a scan caches as that title's
+thumbnail, and `naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs
+expiring stream URLs and range-serves the files behind them. `auth/` runs the device-token pairing
+lifecycle the contract specifies — two codes, an approval behind the admin token, one issuance,
+and revocation — and stores every token and code as a hash; `api/` refuses any request that does
+not carry what its route requires, with four operations deliberately exempt. A scan caches one
+frame per title on the server's own disk, under a name derived from the file, so a rescan of a
+library nothing has touched regenerates none of them and a clean scan of every root sweeps the
+frames nothing points at any more. One operation still answers `501` — `getImage`, which waits not
+on those pictures but on an auth model an `<img>` tag can satisfy (#26) — `webui/` and all of
+`web/src` are still empty, and the directory READMEs describe what each path is *for*, which is
+not always what it currently contains.

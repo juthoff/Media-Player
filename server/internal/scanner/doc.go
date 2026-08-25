@@ -104,6 +104,12 @@
 // has none, write the titles, prune what nothing points at, and record the
 // unmatched set last. None of those commutes.
 //
+// One pass is not per root. Once every root has been reconciled, none of them
+// failed and the run has not been cancelled, the thumbnail cache is swept — and
+// it can only run there, because no root can tell whether an identifier belongs
+// to a title under another one. The question it answers has no answer until the
+// last root has finished.
+//
 // Removal before titles is what makes a renumbered season work. An episode slot
 // is unique within a season, so a file that has gone has to give its slot up
 // before another file can take it. What is left after that is a shift: a season
@@ -207,11 +213,45 @@
 // path an episode does, and getting it wrong blanks every series in the library
 // the first time a deployment loses its ffmpeg.
 //
-// Nothing sweeps the cache. A file that changed leaves its old image behind, at
-// tens of kilobytes a time, and deleting the directory is the remedy until a
-// sweep is written; doing it safely needs to know that a run covered every root
-// and that none of them aborted, which is a scan-wide fact rather than a
-// per-root one.
+// The cache is swept, and what makes that safe is a scan-wide fact rather than a
+// per-root one. A frame is collected when no movie, series or episode row names
+// it any more — which is what a changed file leaves behind, since a new
+// identifier abandons the old entry rather than replacing it — along with any
+// half-written frame a killed process left at that name plus a suffix.
+//
+// A frame also survives if this run produced it. Every file on the mount is
+// extracted from, but only one that parses into a title gets a row to name it,
+// so a file the scan could not place has a real frame and no reference — and
+// collecting it would mean extracting it again on the next scan, and the one
+// after that.
+//
+// The set of live identifiers is otherwise read from those three columns and
+// never from what the run just extracted. A title whose file nobody touched, or whose
+// extraction failed, keeps the identifier it already had without a frame being
+// produced for it this time; a sweep that asked the run instead of the index
+// would delete exactly those pictures.
+//
+// Three things have to hold before anything is deleted, and each closes a
+// different way of collecting a frame that is still wanted. The run has to have
+// covered every configured root, because a scan of some of them is not a
+// statement about the library. No root may have failed, because one that could
+// not be read left its half of the index as the last scan wrote it, and one
+// that failed between its thumbnail pass and its title pass has frames on disk
+// that no row names yet. And the run must not have been cancelled, which is not
+// implied by the other two: a cancellation landing after the last root has
+// already succeeded leaves no failure behind at all.
+//
+// A sweep that cannot run costs disk and nothing else, so it never fails the
+// scan. Every title still has its picture, every row still points at a real
+// file, and the index the run just wrote is entirely correct.
+//
+// A run that does not qualify says which clause stopped it, because a scan that
+// reports success while the cache grows is otherwise a state nothing connects:
+// an operator who scans one library at a time never sweeps, and neither does
+// one whose share holds a directory the walk cannot read — which anyone who can
+// write to that share can arrange and leave. A cache directory that does not
+// exist yet is the one silent case, being the ordinary state of a deployment
+// with no ffmpeg.
 //
 // # Known and accepted limits
 //

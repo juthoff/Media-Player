@@ -1,6 +1,11 @@
 // Package storage owns the SQLite index: opening it, migrating it, and reading
 // and writing it through one repository per table.
 //
+// One repository is the exception, and names the rule by breaking it: ImageRepo
+// answers for the thumbnail cache, which deliberately has no table. What the
+// index holds of it is the image_id column on movie, series and episode, so the
+// repository is over that set rather than over a row.
+//
 // Nothing above this package sees a database handle, a SQL string or a driver
 // error. Repositories take a context and return the domain types from
 // internal/library, so the layers above are written against what the index

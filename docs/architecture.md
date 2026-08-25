@@ -199,6 +199,9 @@ The two derived stores are disposable — a rescan rebuilds them from the files.
 The thumbnails are the more disposable of the two: an image is named by an
 identifier derived from the file it came from, so deleting one costs a single
 `ffmpeg` run on the next scan, and deleting the directory costs one per title.
+The directory is also self-limiting rather than only self-healing — a scan that
+reconciled every root without failing collects the frames a changed or removed
+file left behind, so the cache tracks the library instead of growing with it.
 The signing key is not: nothing rebuilds it, and wiping the data directory
 invalidates every stream URL outstanding at that moment, bounded by the one-hour
 lifetime cap. It is also the one thing in there that is a credential rather than

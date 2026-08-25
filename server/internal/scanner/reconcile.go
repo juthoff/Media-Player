@@ -71,7 +71,19 @@ type rootIndex struct {
 //   - The unmatched set is written last, in one transaction, so that a root
 //     which failed anywhere above leaves the previous scan's report intact
 //     rather than a half-erased one.
-func (s *Scanner) scanRoot(ctx context.Context, lib library.Library, mode scanMode) (LibrarySummary, []library.UnmatchedFile, error) {
+//
+// produced collects the image identifier of every frame this root has in the
+// cache — the ones extracted this run and the ones already there that it found —
+// for the scan-wide sweep to spare. It is filled rather than returned because it is
+// scan-wide state that no single root owns, and because a root that fails part
+// way through has still put real files on disk that the sweep must not treat as
+// orphans.
+func (s *Scanner) scanRoot(
+	ctx context.Context,
+	lib library.Library,
+	mode scanMode,
+	produced map[string]struct{},
+) (LibrarySummary, []library.UnmatchedFile, error) {
 	summary := LibrarySummary{LibraryID: lib.ID, Name: lib.Name, Type: lib.Type}
 
 	walked, err := s.walkRoot(ctx, lib)
@@ -141,6 +153,14 @@ func (s *Scanner) scanRoot(ctx context.Context, lib library.Library, mode scanMo
 	// target, so tying the two together would make a backfill cost a full
 	// re-probe of the library over SMB.
 	images := s.thumbnailAll(ctx, lib, current)
+	// Recorded for the sweep, which runs once every root is done. A frame is
+	// extracted for every indexed file, but only one that parses into a title
+	// gets a row to name it — so without this the sweep would collect the
+	// frame of every file it could not place, and the next scan would extract it
+	// again, for ever. The set only ever protects more than the rows do.
+	for _, id := range images {
+		produced[id] = struct{}{}
+	}
 
 	var parseFindings []finding
 	if lib.Type == library.TypeSeries {

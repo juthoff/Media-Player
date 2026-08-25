@@ -30,6 +30,13 @@ import (
 // contention it causes.
 const defaultThumbnailConcurrency = 1
 
+// thumbnailExtension is what a cached frame's name ends in.
+//
+// A constant because two passes take it apart from opposite ends: thumbnailPath
+// builds a name out of an identifier and this, and the sweep recognises one by
+// stripping it off again.
+const thumbnailExtension = ".jpg"
+
 // thumbnailFileMode is the permission on a cached image.
 //
 // 0640 rather than the 0600 the signing key takes: this is a cache of frames out
@@ -68,9 +75,12 @@ const thumbnailDirMode = 0o750
 // there, which is the better of the two available wrongs: the alternative is
 // clearing a picture that the next successful scan would put back.
 //
-// Nothing removes a cached frame that no row points at any more. A file that
-// changed leaves its old image behind, and the remedy until a sweep is written
-// is deleting the directory, which costs one extraction per title.
+// Nothing here removes a cached frame, and that is a division of labour rather
+// than a gap. This pass only ever adds: it derives a name, and if no file stands
+// at it, it makes one. sweepThumbnails only ever removes, reading the rows to
+// find out what is still spoken for. The two never run at once — one scan runs
+// at a time, and the sweep runs after the last root's extractions have been
+// waited on — which is what lets each of them ignore the other entirely.
 //
 // It returns no error, and that is the policy rather than an omission: a frame
 // that could not be grabbed costs its title a thumbnail and must never cost the
@@ -286,7 +296,7 @@ func runtimeOf(seconds *float64) (time.Duration, bool) {
 // the contract's Id pattern promises for the identifier arriving on the serving
 // side, for the same reason.
 func (s *Scanner) thumbnailPath(id string) string {
-	return filepath.Join(s.thumbnailDir, id+".jpg")
+	return filepath.Join(s.thumbnailDir, id+thumbnailExtension)
 }
 
 // writeThumbnail puts an image at path, atomically.
@@ -306,6 +316,9 @@ func (s *Scanner) thumbnailPath(id string) string {
 // own.
 func writeThumbnail(path string, image []byte) error {
 	dir := filepath.Dir(path)
+	// The name this produces is the other half of thumbnailTempGlob, which is
+	// what collects it when a process dies before the rename below. Changing the
+	// pattern here without changing that one strands litter nothing sweeps.
 	temp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
 	if err != nil {
 		return err
