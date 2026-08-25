@@ -35,6 +35,9 @@
 //     returned bytes begin with the JPEG start-of-image marker, the decoded
 //     image's width against the scale the package asks for, and that its height
 //     follows the source's aspect ratio
+//  7. a real ffmpeg refuses a frame past the decode budget — checks: that
+//     Extract returns an *ExtractError and no bytes for a file whose frame is
+//     just over maxDecodePixels
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -449,5 +452,68 @@ func TestIntegrationExtract(t *testing.T) {
 	if config.Height != 480 {
 		t.Errorf("the extracted frame is %d pixels high, want 480 — the height follows the "+
 			"source's 4:3 aspect ratio rather than being pinned", config.Height)
+	}
+}
+
+// TestIntegrationOversizedFrame covers the decode bound against a real decoder.
+// See scenario 7 in the file header.
+func TestIntegrationOversizedFrame(t *testing.T) {
+	// Attributes checked: that Extract's error is a *media.ExtractError — ffmpeg
+	// ran and refused the file — and that no image came back with it.
+	t.Parallel()
+
+	// The only scenario anywhere that proves -max_pixels is live rather than
+	// merely accepted. thumbnail_test.go pins it in the argv and asserts it sits
+	// before -i, but the fake ffmpeg it pins against is a shell script that would
+	// take any flag at all — so a spelling libavutil stopped recognising, or the
+	// bound moved after -i where it binds the encoder instead, would leave every
+	// canned scenario green while a header claiming an enormous frame had the Pi
+	// allocate for it.
+	//
+	// -max_alloc is not exercised here. Nothing in this file asks for a single
+	// block over ninety-six mebibytes, so this proves it accepted and not that it
+	// bounds anything — and its refusal path exits zero with no frame, which is
+	// #210 rather than something to assert on.
+	//
+	// DecodableGeometry is the layer that keeps the ordinary case from costing a
+	// process, and it answers from what the index was told. This is the other
+	// layer: what the bitstream turns out to hold, which no header has to agree
+	// with. Extract is called directly, so nothing but the argv can produce the
+	// refusal.
+	thumbnailer := requireThumbnailer(t)
+	requireEncoder(t, "libx264")
+
+	// 4096x2176 is 8,912,896 pixels against a budget of 8,847,360 — one macroblock
+	// row over, which is the smallest overshoot the encoder can be asked for and
+	// still about a second to produce at ultrafast. A frame far larger would prove
+	// the same thing and cost the suite real time on every run.
+	//
+	// What the refusal reads as, when this was written: "[h264 @ ...] Picture size
+	// 4096x2176 exceeds specified max pixel count 8847360". Recorded here rather
+	// than asserted on, because the wording is libavutil's and moves between
+	// builds while the exit status does not.
+	source := []string{"-f", "lavfi", "-i", "testsrc=size=4096x2176:rate=15:duration=1"}
+	args := append(append([]string{}, source...),
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p")
+	root, rel := encode(t, "Riesenbild.mp4", args...)
+
+	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second)
+
+	// Any non-zero exit satisfies this, including "Unrecognized option", so on its
+	// own it would pass just as well against an argv ffmpeg refused outright — a
+	// misspelled -max_pixels, a flag libavutil dropped. What rules that out is
+	// TestIntegrationExtract, which runs the same argv against an ordinary file
+	// and requires exit zero and a decodable frame. The two are a pair: this one
+	// says the bound refuses, that one says the command line is otherwise sound.
+	// Neither is worth much without the other, so do not skip or delete that one
+	// without reading this.
+	var extractErr *media.ExtractError
+	if !errors.As(err, &extractErr) {
+		t.Fatalf("Extract() = %v, want a *media.ExtractError — ffmpeg decoded a frame of "+
+			"8,912,896 pixels, so the bound the argv carries is not reaching the decoder and a "+
+			"file whose header declares an enormous frame would allocate for it", err)
+	}
+	if frame != nil {
+		t.Errorf("Extract() returned %d bytes alongside the error, want none", len(frame))
 	}
 }

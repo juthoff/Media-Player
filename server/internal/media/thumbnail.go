@@ -54,6 +54,63 @@ const (
 	// three-hour film are both sampled somewhere representative.
 	thumbnailOffsetFraction = 0.1
 
+	// maxDecodePixels is the largest frame this package will ask a decoder to
+	// build, in pixels: 4096x2160, which is DCI 4K.
+	//
+	// The number is a memory budget rather than a taste in formats. The
+	// deployment target is a Pi 4 with one gigabyte that may be range-serving a
+	// film while this runs, and every consumer format is inside this bound; what
+	// falls outside is either 8K, which that machine could not play anyway, or a
+	// file whose header is describing something it does not contain.
+	//
+	// Read carefully what this converts to in bytes, because a pixel count is not
+	// one. libavcodec compares width times height against it and never multiplies
+	// by bytes per pixel, so bit depth and chroma subsampling are the file's to
+	// pick. Measured when this was written, on a development host rather than the
+	// Pi, at 4096x2160 with the argv thumbnailArgs builds: an ordinary 8-bit 4:2:0
+	// file peaks around 113 MB of resident size, and a 10-bit 4:4:4 one around
+	// 304 MB. Both move with the ffmpeg build and the machine, and #205 is where
+	// they are re-derived — including against the target hardware, which this
+	// was not. Both are admitted, and against the Pi's one gigabyte the second
+	// alone would be roughly a third of it.
+	//
+	// So this bounds the pathological case — the header claiming a geometry no
+	// consumer file has — and does not bound the expensive-but-legitimate one.
+	// What would is a byte budget over the pixel format, or a limit on the
+	// process rather than on any allocation inside it; #205 holds that argument
+	// and #204 the residual it leaves.
+	//
+	// If a bound this generous is ever wrong it will be because 8K stopped being
+	// exotic, and the symptom will be a title with no picture rather than
+	// anything worse — which is the direction to be wrong in.
+	maxDecodePixels = 4096 * 2160
+
+	// maxDecodeAlloc bounds any single allocation made through libavutil's
+	// allocator, in bytes.
+	//
+	// Ninety-six mebibytes, and the number is set by the largest frame a real file
+	// carries inside the pixel budget rather than by the commonest one. Not the
+	// widest the budget admits arithmetically: -max_pixels bounds the product
+	// alone, and alignment is what a decoder adds on top of it — H.264 pads
+	// height to a multiple of sixteen plus two further lines, so a degenerate
+	// 8847360x1 pads out past this ceiling and lands in #210.
+	//
+	// A DCI 4K yuv420p frame is around thirteen megabytes, but the planes of a
+	// packed format are one allocation: at eight bytes per pixel — rgba64 or
+	// ayuv64, which an uncompressed track inside a .mov can carry — 4096x2160 is
+	// 70,778,880 bytes in a single block. A ceiling under that number would refuse
+	// a frame maxDecodePixels admitted, which is a worse fault than the exhaustion
+	// it guards against and a harder one to place: ffmpeg reports the refusal as a
+	// demuxing error and exits zero, so Extract reads no start-of-image marker and
+	// returns ErrNoFrame — the same answer a seek past the end of the stream
+	// gives, which is a different problem with a different fix (#210).
+	//
+	// What it is really there for is the allocation sites a pixel count does not
+	// reach. It is a bound on absurdity rather than a tight budget; -max_pixels
+	// is what actually holds the decode, and this catches a block sized from
+	// something the file said.
+	maxDecodeAlloc = 96 << 20
+
 	// ThumbnailRecipe names the parameters above, and is what a caller folds
 	// into a derived image identifier so that changing any of them invalidates
 	// every cached image by construction.
@@ -63,6 +120,19 @@ const (
 	// only because a comment moved would rescan a household's whole library for
 	// nothing. Bump it when the frame this package produces would look
 	// different.
+	//
+	// Which is narrower than "when the argv changes", and the difference is the
+	// whole reason to be careful. A flag that decides which files yield a frame
+	// at all — a whitelist, a stream selector, a resource bound — changes no
+	// pixel of any frame that decodes cleanly, so bumping for one would
+	// re-extract every title in every household to arrive at byte-identical
+	// images.
+	//
+	// The precedent, so that this is not re-argued from scratch each time:
+	// -threads, -filter_threads, -max_pixels and -max_alloc were all added to a
+	// shipped jpeg-v1 without bumping it, for #195. The whitelists and
+	// -map 0:V:0 are not precedent for anything — they were part of jpeg-v1 as
+	// first written, when there was no cache to invalidate.
 	ThumbnailRecipe = "jpeg-v1"
 )
 
@@ -74,11 +144,18 @@ const (
 // is refused by ffmpeg every time — and because a caller decides a thumbnail is
 // already done by finding a cached file, a refusal leaves nothing behind and is
 // retried on the next scan and every scan after it. A library holding one
-// Matroska behind an .mp4 name would pay a process and a warning for it for
-// ever.
+// Matroska behind an .mp4 name would pay a process and two warnings for it for
+// ever — this package logs ffmpeg's complaint and internal/scanner logs the
+// failure that came of it.
 //
 // A nil container is not extractable: it means a row nobody has probed, which
 // has nothing to say about what is in the file.
+//
+// DecodableGeometry reads nil the other way round, and the two are not an
+// oversight to be tidied. A container is the file's own claim about what it is,
+// so having made none it has failed the question; a geometry is a number about
+// how large a frame would be, and having given none it has said nothing about
+// whether that number is dangerous.
 //
 // The name is the one internal/media reports in Info.Container. For the MP4
 // family that is taken from the file's own extension rather than from ffprobe's
@@ -96,6 +173,69 @@ const (
 // and this test, and it costs a thumbnail rather than correctness.
 func ExtractableContainer(container *string) bool {
 	return container != nil && slices.Contains(indexedContainers, *container)
+}
+
+// DecodableGeometry reports whether a frame of the given size is one this
+// package will ask a decoder to build.
+//
+// The counterpart of ExtractableContainer, and it exists for the same reason: a
+// caller can decide before forking rather than after failing, and the number it
+// decides against belongs to the package that runs ffmpeg. The argv carries the
+// same bound, so a file that gets past this is still refused at the decoder —
+// this is what keeps a file whose header is honest about being oversized from
+// costing a process at all.
+//
+// The two do not always read the same stream, which is what makes this an
+// optimisation rather than a guarantee. The geometry handed here is the one
+// selectStream picked, and thumbnailArgs maps -map 0:V:0; a file carrying a
+// small default stream beside a large one, or a large one the probe discarded as
+// artwork, is admitted here and met by -max_pixels instead.
+//
+// The reverse costs more, and is the only stream mismatch that can
+// take away a picture that would otherwise have been made: an 8K stream marked
+// default beside an ordinary one at index zero refuses here, while -map 0:V:0
+// would have decoded the ordinary one. That skip is silent, caches nothing and
+// repeats every scan. Both directions are #207.
+//
+// The two are asked in different terms, because the evidence differs. A
+// container names itself honestly or the file is not what it claims; a geometry
+// is whatever the header says, and a header can say anything. So this answers
+// for what the index was told, and -max_pixels answers for what the bitstream
+// turns out to hold.
+//
+// Unknown geometry is decodable, which inverts ExtractableContainer's reading of
+// nil and is deliberate. A container that reported no frame size has said
+// nothing about how large one is, and refusing on that silence would withdraw
+// pictures from files that work today; the decoder's own bound is what covers
+// the case. Do not make the two predicates agree on nil — they are answering
+// opposite questions about it.
+//
+// A zero or negative dimension is read the same way and for the same reason. It
+// is not a small frame, it is a number that cannot be one, so it carries no more
+// information about the real size than a missing one does — and -max_pixels
+// still sees whatever the bitstream turns out to hold.
+func DecodableGeometry(width, height *int) bool {
+	if width == nil || height == nil {
+		return true
+	}
+	// Taken before the division below, which a zero height would panic on — and
+	// a negative one would send through a negative quotient, refusing rather
+	// than admitting. Probe stores only positive pairs, so this is about a row
+	// that came from somewhere else.
+	//
+	// The height half is the whole of the effect. A non-positive width already
+	// returns true through the comparison below, since the quotient cannot be
+	// negative once the height is positive; it is named here for symmetry with
+	// the sentence above, not because removing it would change an answer.
+	if *width <= 0 || *height <= 0 {
+		return true
+	}
+	// Division rather than *width**height <= maxDecodePixels, which a hostile
+	// header wraps: MaxInt by MaxInt is 1 as an int, and would be admitted.
+	// Truncation costs nothing here — for positive integers w <= floor(B/h) is
+	// true exactly when w*h <= B, so this admits the same pairs the product
+	// would, boundary included.
+	return *width <= maxDecodePixels/(*height)
 }
 
 // jpegMagic is the start-of-image marker every JPEG begins with. It is what
@@ -341,17 +481,29 @@ func thumbnailOffset(duration time.Duration) (time.Duration, error) {
 // because there is no filename for ffmpeg to infer the muxer from.
 func thumbnailArgs(path string, offset time.Duration) []string {
 	return []string{
-		// Changing anything below — a flag here, or any of the thumbnail
-		// constants it renders — means bumping ThumbnailRecipe. Nothing enforces
-		// it, and forgetting is silent and permanent: the identifier does not
-		// move, so every scan finds the old frame with a stat and no file is ever
-		// regenerated.
+		// Changing anything below that alters how a frame looks — the scale, the
+		// quality, the offset, the pixel format — means bumping ThumbnailRecipe.
+		// Nothing enforces it, and forgetting is silent and permanent: the
+		// identifier does not move, so every scan finds the old frame with a stat
+		// and no file is ever regenerated.
+		//
+		// A flag that only decides which files yield a frame does not: the
+		// whitelists, the stream selector and the resource bounds below all leave
+		// every frame that is still produced byte-identical, and bumping for one
+		// would re-extract a household's whole library to arrive back where it
+		// started.
+		//
 		// Not merely quiet: ffmpeg prints a build banner to stderr at the default
 		// level, and any stderr at all is treated as a warning worth logging. A
 		// chattier level means one warning per file in a scan.
 		"-hide_banner",
 		"-v", "error",
 		"-nostdin",
+		// The filtergraph gets one thread too. -threads holds the decoder;
+		// this holds the scale filter, which would otherwise spawn one per core
+		// and leave "one extraction at a time" meaning one process rather than
+		// one core.
+		"-filter_threads", "1",
 		"-protocol_whitelist", "file",
 		// The demuxer is chosen by content, not by extension, so a file the
 		// household wrote can be an ffconcat script or an HLS playlist whatever
@@ -373,6 +525,37 @@ func thumbnailArgs(path string, offset time.Duration) []string {
 		// the demuxer that reads it named here, and the two vocabularies do not
 		// line up term for term.
 		"-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2",
+		// -threads and -max_pixels stand before -i and must stay there. Both are codec
+		// options, so after the input they bind the MJPEG encoder instead of the
+		// decoder — and ffmpeg takes them there without a word: exit zero, a
+		// thumbnail on stdout, and a decode with no bound on it at all. Verified
+		// rather than assumed: an over-budget file is refused with -max_pixels
+		// before -i and thumbnailed cleanly with it after. There is nothing to
+		// notice afterwards, which is what makes the order worth a comment.
+		//
+		// The same is true of the two whitelists above, on the same mechanism and
+		// with a worse consequence: they are format options, so past -i they
+		// configure the muxer and the input falls back to libavformat's defaults —
+		// which is every demuxer and every protocol, including the network ones
+		// this server must never reach. Four flags here are positional, not two.
+		//
+		// One thread, not one per core. defaultThumbnailConcurrency bounds how
+		// many decodes run at once and says nothing about how much of the machine
+		// any one of them takes — and the Pi this ships to may be range-serving a
+		// film while this runs, where a stuttering stream is the worse outcome.
+		"-threads", "1",
+		// The same budget DecodableGeometry answers with, applied where the
+		// bitstream rather than the header decides. libavcodec refuses while
+		// setting the frame dimensions, before the buffers are allocated, so an
+		// over-budget file costs a refusal rather than the allocation this bound
+		// exists to prevent.
+		"-max_pixels", strconv.Itoa(maxDecodePixels),
+		// A ceiling on any single block, for the allocation sites a pixel count
+		// does not reach — extradata, a packet, a table sized from something the
+		// file said. Unlike the two codec options above this one is global rather
+		// than a codec option, so it binds from either side of -i; it is kept here
+		// to hold the bounds together, not because the position carries meaning.
+		"-max_alloc", strconv.Itoa(maxDecodeAlloc),
 		// 'f' rather than 'g': ffmpeg's duration parser refuses exponent
 		// notation, which 'g' produces past four digits — so 'g' would work on
 		// short files and fail on everything over about three hours.
