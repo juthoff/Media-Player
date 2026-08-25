@@ -74,15 +74,43 @@
 //     the directory is empty
 //  18. a thumbnailer with nowhere to cache is refused at construction — checks:
 //     the error from scanner.New, its message, and that no Scanner came back
+//  19. a superseded frame is swept and its untouched neighbour is not — checks:
+//     the cache directory's entries against the two current identifiers, and
+//     the size and modification time of the neighbour's frame
+//  20. a picture this run could not regenerate is not swept — checks: the bytes
+//     read back at the identifier the row still carries, Movie.ImageID, and
+//     that no file exists at the identifier the changed file would derive
+//  21. a run with a failed root sweeps nothing — checks: Status.State and that
+//     the superseded frame under the root that did scan is still there
+//  22. only a run that reconciled every root sweeps — checks, for a request
+//     naming one of two roots and for one naming both: Status.State and whether
+//     the superseded frame survived
+//  23. an episode that left releases its frame, and one two rows name does not
+//     — checks: the presence of each episode's cached frame, Series.ImageID and
+//     the episode count
+//  24. a half-written frame left by an earlier process is collected — checks:
+//     that the staged temporary name is gone, and every remaining entry against
+//     the identifier pattern
+//  25. a file this package did not write is left alone — checks: the presence
+//     of a file with no image name and of one with the wrong extension
+//  26. a series picture this run could not regenerate is not swept — checks:
+//     the bytes at the identifier the episode and series rows carry,
+//     Episode.ImageID, Series.ImageID, and that no frame exists at the
+//     identifier the replaced file derives
+//  27. a frame for a file the scan could not place is not collected — checks:
+//     the root's unmatched_file rows, the cache directory's entries across
+//     three scans, and the ffmpeg invocations the rescans added
+//  28. a cache directory that cannot be written costs the scan nothing —
+//     checks: Status.State, Status.Error, and that the orphan is still there
 //
 // Out of scope:
 //   - What the frame looks like, and the argv ffmpeg is given, both of which are
 //     internal/media's. This package's subject is which files are extracted from
 //     and where the result goes.
-//   - Pruning cached frames that no row points at any more. Nothing removes them
-//     today — scenario 3 records that the superseded file stays — and a cache
-//     that grows by one file per edit is a known cost rather than a bug this
-//     suite can assert away.
+//   - The precondition on the sweep as a rule of its own. sweepable is a
+//     conjunction of three clauses and one of them cannot be produced from
+//     outside the package; sweep_internal_test.go tables all eight combinations
+//     and says why it lives inside.
 //   - A thumbnail served over HTTP: getImage still answers 501.
 package scanner_test
 
@@ -388,6 +416,99 @@ func cachedFrame(t *testing.T, cacheDir, imageID string) []byte {
 		t.Fatalf("reading the cached frame %q: %v", imageID, err)
 	}
 	return raw
+}
+
+// stagedImageID is an identifier no scan will ever mint: the prefix and the
+// width a real one has, over a digest of nothing but "a".
+//
+// It is what the litter scenarios stage a file under. Deriving one from a
+// fixture would work and would be worse — the day that fixture's size changed,
+// the staged name could become a live frame's and the scenario would silently
+// stop being about an orphan.
+var stagedImageID = library.PrefixImage + "_" + strings.Repeat("a", 26)
+
+// stageCache creates the thumbnail cache directory and writes each named file
+// into it, which is how a scenario puts something in front of the sweep that no
+// scan ever wrote.
+//
+// The directory is normally the scanner's to create — see newCacheDir — so this
+// is the one helper that makes it first, and it uses the mode the scanner would
+// have used so that scenario 16's claim is not quietly weakened from here.
+func stageCache(t *testing.T, cacheDir string, names ...string) {
+	t.Helper()
+
+	if err := os.MkdirAll(cacheDir, 0o750); err != nil {
+		t.Fatalf("staging the thumbnail cache: %v", err)
+	}
+	for _, name := range names {
+		writeFile(t, filepath.Join(cacheDir, name), []byte("stale\n"))
+	}
+}
+
+// cachedFrameExists reports whether a file stands at one image identifier's
+// name. It is the question every sweep scenario asks, and it is separate from
+// cachedFrame because an absent file is an answer here rather than a failure.
+func cachedFrameExists(t *testing.T, cacheDir, imageID string) bool {
+	t.Helper()
+
+	_, err := os.Stat(filepath.Join(cacheDir, imageID+".jpg"))
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	}
+	t.Fatalf("stat on the cached frame %q: %v", imageID, err)
+	return false
+}
+
+// scopedSweep is the staged tree scenario 22's two halves are each judged
+// against: two roots, both already scanned and cached, with one file under the
+// first replaced so that the frame it used to have is superseded and no row
+// names it any more.
+type scopedSweep struct {
+	// scanner is the Scanner that ran the first scan, ready for a second.
+	scanner *scanner.Scanner
+	// cacheDir is where its frames are.
+	cacheDir string
+	// roots are the two library roots, in the order they were configured.
+	roots []library.Library
+	// superseded is the identifier of the frame nothing refers to any more.
+	superseded string
+}
+
+// stageScopedSweep builds that tree.
+//
+// A helper rather than a shared fixture, because each half needs its own index,
+// its own cache and its own two roots: the two rescans differ only in the
+// request that drives them, and sharing anything between them would make the
+// second half's result depend on the first half's having run.
+func stageScopedSweep(t *testing.T) scopedSweep {
+	t.Helper()
+
+	db := openIndex(t)
+	probe := newFFprobe(t)
+	ffmpeg := newFFmpeg(t)
+	cacheDir := newCacheDir(t)
+	films := writeTree(t, "Casablanca.mp4")
+	shorts := writeTree(t, "Metropolis.mp4")
+	roots := seedRoots(t, db,
+		library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+		library.Library{Name: "Kurzfilme", Type: library.TypeMovie, Path: shorts},
+	)
+	s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+	runScan(t, s, scanner.Request{})
+	superseded := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+	if !cachedFrameExists(t, cacheDir, superseded) {
+		t.Fatalf("the first scan cached no frame at %q; neither half of this scenario would "+
+			"prove anything", superseded)
+	}
+	// The edit that strands it: a new size means a new identifier, so after the
+	// rescan below no movie, series or episode row names this frame.
+	writeFile(t, filepath.Join(films, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
+
+	return scopedSweep{scanner: s, cacheDir: cacheDir, roots: roots, superseded: superseded}
 }
 
 // derivedImageID recomputes the identifier of one file's thumbnail from the row
@@ -1306,8 +1427,9 @@ func TestThumbnails(t *testing.T) {
 		after := seriesNamed(t, db, roots[0].ID, "Dark")
 		if after.ImageID != nil {
 			t.Errorf("Series{Dark}.ImageID = %s after the episode it borrowed from left, "+
-				"want nil — nothing sweeps the cache, so the row would name that frame "+
-				"for ever", show(after.ImageID))
+				"want nil — a row that kept it would pin a dead frame in the cache, "+
+				"because a referenced identifier is what the sweep will not collect",
+				show(after.ImageID))
 		}
 		if !after.UpdatedAt.After(before.UpdatedAt) {
 			t.Errorf("Series{Dark}.UpdatedAt is still %v; the row was not written, so the "+
@@ -1502,6 +1624,567 @@ func TestThumbnails(t *testing.T) {
 		if !strings.Contains(err.Error(), "thumbnail") {
 			t.Errorf("New() = %v, want the message to name the thumbnail cache directory so "+
 				"that an operator can see which option was missing", err)
+		}
+	})
+
+	t.Run("a superseded frame is swept and its untouched neighbour is not", func(t *testing.T) {
+		// Attributes checked: the cache directory's entries against the two
+		// current identifiers, and the size and modification time of the
+		// untouched film's cached frame across the rescan.
+		t.Parallel()
+
+		// THE DONE-WHEN of issue #193. Every edit to a file used to leave the
+		// frame of the encode that is gone in the cache for ever, so a library
+		// that is re-encoded once a year grows a second copy of itself in
+		// pictures on a disk the Pi has little of.
+		//
+		// The neighbour is half the scenario rather than a control: a sweep that
+		// reached the right answer by regenerating everything would leave the
+		// cache looking correct and would have cost exactly the hour of decoding
+		// issue #8's done-when exists to prevent. Its modification time is what
+		// says no ffmpeg ran.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		superseded := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		metropolis := derivedImageID(t, db, roots[0].ID, "Metropolis.mp4")
+		before := statCache(t, cacheDir)
+		if len(before) != 2 {
+			t.Fatalf("the first scan cached %v, want one frame per file", slices.Sorted(maps.Keys(before)))
+		}
+
+		writeFile(t, filepath.Join(root, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the rescan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		current := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		if current == superseded {
+			t.Fatalf("the replaced film still derives %q; nothing was superseded and the "+
+				"assertion below would pass on a scanner that sweeps nothing", superseded)
+		}
+
+		want := []string{current + ".jpg", metropolis + ".jpg"}
+		slices.Sort(want)
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, want) {
+			t.Errorf("the cache holds %v, want %v — exactly the frames the rows name, with "+
+				"the picture of the encode that is gone collected", got, want)
+		}
+
+		// The neighbour, byte for byte and to the nanosecond: a rewrite lands
+		// under the name it already had, so a listing cannot see it.
+		after := statCache(t, cacheDir)
+		kept, still := after[metropolis+".jpg"]
+		was := before[metropolis+".jpg"]
+		if !still {
+			t.Fatalf("the sweep took %q, the frame of a film nobody touched", metropolis)
+		}
+		if kept.size != was.size || !kept.modTime.Equal(was.modTime) {
+			t.Errorf("the cached frame %q is %d bytes at %v, was %d bytes at %v — the sweep "+
+				"provoked a regeneration, which is the whole cost a derived identifier exists "+
+				"to avoid", metropolis, kept.size, kept.modTime, was.size, was.modTime)
+		}
+	})
+
+	t.Run("a picture this run could not regenerate is not swept", func(t *testing.T) {
+		// Attributes checked: the bytes read back at the identifier the row still
+		// carries, Movie.ImageID, and that no file exists at the identifier the
+		// replaced file would derive.
+		t.Parallel()
+
+		// The decisive one. carryImage and seriesImage both keep an identifier a
+		// run did not regenerate — a failed extraction, a deployment that lost its
+		// ffmpeg, a file with no runtime to place a frame in — so the referenced
+		// set has to be read from the movie, series and episode rows and not from
+		// the maps thumbnailAll returned. An implementation that built it from
+		// this run's own work deletes the picture of every title whose file
+		// nobody touched, and would look right on a library where every
+		// extraction succeeds.
+		//
+		// Both halves are needed. The refusal alone leaves the identifier
+		// unchanged, so the frame is still named by this run's map; replacing the
+		// file alone succeeds and supersedes it honestly. Together they are the
+		// state the fallback exists for: the row keeps the old identifier, the
+		// old file is the only picture the film has, and no new one was written.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		kept := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID, kept)
+
+		ffmpeg.refuses(t, "Casablanca.mp4")
+		writeFile(t, filepath.Join(root, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the rescan ended %q (%s), want %q — a refused extraction costs a picture, "+
+				"never the root", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		wouldBe := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		if wouldBe == kept {
+			t.Fatalf("the replaced film still derives %q, so this run had nothing new to fail "+
+				"at and the scenario is not the one it claims to be", kept)
+		}
+		if cachedFrameExists(t, cacheDir, wouldBe) {
+			t.Fatalf("a frame was cached at %q though ffmpeg refused the file; the row would "+
+				"then name a picture that exists and the assertion below would be free", wouldBe)
+		}
+
+		// The whole point: the row still names the old frame, so the old frame
+		// has to still be there.
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID, kept)
+		if !cachedFrameExists(t, cacheDir, kept) {
+			t.Fatalf("the sweep deleted %q, which Movie{Casablanca}.ImageID still names — the "+
+				"referenced set was built from what this run extracted rather than from the "+
+				"rows, so every title whose file nobody touched loses its picture", kept)
+		}
+		if got := cachedFrame(t, cacheDir, kept); !slices.Equal(got, cannedJPEG) {
+			t.Errorf("the kept frame is %d bytes, want the %d ffmpeg printed", len(got), len(cannedJPEG))
+		}
+	})
+
+	t.Run("a run with a failed root sweeps nothing", func(t *testing.T) {
+		// Attributes checked: Status.State, and that the superseded frame under
+		// the root that did scan is still in the cache.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		// A root that could not be read left its half of the library exactly as
+		// the last scan wrote it, so the rows this run can see are not a
+		// statement about which frames are still spoken for. Sweeping anyway
+		// would delete every picture under the root whose NAS was down — a
+		// household unplugging one drive for an evening comes back to half a
+		// library of grey rectangles, and the frames are only regenerated by a
+		// scan that re-reads those files over SMB.
+		//
+		// The cost of the rule is visible here too: root A's superseded frame is
+		// genuinely dead and survives anyway, until the next clean run.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, "Casablanca.mp4")
+		shorts := writeTree(t, "Metropolis.mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+			library.Library{Name: "Kurzfilme", Type: library.TypeMovie, Path: shorts},
+		)
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		superseded := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		if !cachedFrameExists(t, cacheDir, superseded) {
+			t.Fatalf("the first scan cached no frame at %q", superseded)
+		}
+
+		writeFile(t, filepath.Join(films, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
+		if err := os.Chmod(shorts, 0o000); err != nil {
+			t.Fatalf("making the second library root unreadable: %v", err)
+		}
+		t.Cleanup(func() {
+			// Restored so the temporary directory can be cleaned up whatever the
+			// scenario did inside it.
+			_ = os.Chmod(shorts, 0o700)
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateFailed {
+			t.Fatalf("Status.State = %q (%s), want %q — the scenario needs a run that failed",
+				status.State, status.Error, scanner.StateFailed)
+		}
+
+		if !cachedFrameExists(t, cacheDir, superseded) {
+			t.Errorf("the sweep took %q on a run whose second root could not be read; the rows "+
+				"it saw are not a statement about the whole library, and the frames under the "+
+				"unreachable root are the ones a household loses", superseded)
+		}
+	})
+
+	t.Run("only a run that reconciled every root sweeps", func(t *testing.T) {
+		t.Parallel()
+
+		// The scoped half of the same rule, and the reason the flag is computed in
+		// resolveRoots rather than read off the Request: a request that names
+		// every root covers the library exactly as completely as one that names
+		// none, and two requests that scan the same library have to do the same
+		// thing. The second half below is the only cover for that arm.
+		t.Run("a request naming one of two roots leaves the superseded frame", func(t *testing.T) {
+			// Attributes checked: Status.State, and whether the superseded frame
+			// is still in the cache.
+			t.Parallel()
+
+			staged := stageScopedSweep(t)
+
+			status := runScan(t, staged.scanner, scanner.Request{
+				LibraryIDs: []string{staged.roots[0].ID},
+			})
+			if status.State != scanner.StateCompleted {
+				t.Fatalf("the scoped rescan ended %q (%s), want %q",
+					status.State, status.Error, scanner.StateCompleted)
+			}
+
+			if !cachedFrameExists(t, staged.cacheDir, staged.superseded) {
+				t.Errorf("a scan of one root out of two took %q; a frame another root's run was "+
+					"in the middle of writing is in no row yet, which is what this clause keeps "+
+					"safe", staged.superseded)
+			}
+		})
+
+		t.Run("a request naming both roots sweeps it", func(t *testing.T) {
+			// Attributes checked: Status.State, and whether the superseded frame
+			// is still in the cache.
+			t.Parallel()
+
+			staged := stageScopedSweep(t)
+
+			status := runScan(t, staged.scanner, scanner.Request{
+				LibraryIDs: []string{staged.roots[0].ID, staged.roots[1].ID},
+			})
+			if status.State != scanner.StateCompleted {
+				t.Fatalf("the rescan ended %q (%s), want %q",
+					status.State, status.Error, scanner.StateCompleted)
+			}
+
+			if cachedFrameExists(t, staged.cacheDir, staged.superseded) {
+				t.Errorf("a scan naming every root left %q behind; spelling the request out root "+
+					"by root reconciles the same library as leaving it empty, and has to sweep "+
+					"the same way", staged.superseded)
+			}
+		})
+	})
+
+	t.Run("an episode that left releases its frame, and one two rows name does not", func(t *testing.T) {
+		// Attributes checked: whether each episode's cached frame is still there,
+		// Series.ImageID, and the episode count.
+		t.Parallel()
+
+		// The series case, and the one that catches a sweep built on the movie
+		// table alone. The earliest episode's frame is named twice — by the
+		// episode row and by the series row that borrowed it — so an
+		// implementation that read only two of the three columns would still
+		// spare it here by accident. What it could not do is spare it if the
+		// episode column were the one it missed, which is why the departed
+		// episode's frame is asserted to be gone as well: the two together say
+		// the union is over the rows that actually carry an identifier.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+		first := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		second := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
+		checkImageID(t, "Series{Dark}", seriesNamed(t, db, roots[0].ID, "Dark").ImageID, first)
+		if !cachedFrameExists(t, cacheDir, second) {
+			t.Fatalf("the first scan cached no frame at %q, so there is nothing to release", second)
+		}
+
+		removeUnder(t, root, "Dark/Staffel 01/02 - Lügen.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the rescan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		if episodes := episodesOf(t, db, dark.ID); len(episodes) != 1 {
+			t.Fatalf("Dark holds %d episodes after one was removed, want 1", len(episodes))
+		}
+		if cachedFrameExists(t, cacheDir, second) {
+			t.Errorf("the frame at %q is still cached though the episode it was taken from has "+
+				"left the library; nothing will ever name it again", second)
+		}
+		// Named by two rows, and it only takes one of them to keep it.
+		checkImageID(t, "Series{Dark}", dark.ImageID, first)
+		if !cachedFrameExists(t, cacheDir, first) {
+			t.Errorf("the sweep took %q, which both Series{Dark}.ImageID and the surviving "+
+				"episode still name", first)
+		}
+	})
+
+	t.Run("a half-written frame left by an earlier process is collected", func(t *testing.T) {
+		// Attributes checked: that the staged temporary name is gone from the
+		// cache directory, and every remaining entry against the identifier
+		// pattern.
+		t.Parallel()
+
+		// writeThumbnail removes its own temporary file on every path that does
+		// not reach the rename, so this residue only exists when a process died
+		// between the two — a SIGKILL, a power cut on the Pi. No deferred call
+		// runs then, so nothing else would ever collect it and every crashed run
+		// would leave another one.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		litter := stagedImageID + ".jpg.123456789"
+		stageCache(t, cacheDir, litter)
+		root := writeTree(t, "Casablanca.mp4")
+		seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		entries := cacheEntries(t, cacheDir)
+		if slices.Contains(entries, litter) {
+			t.Errorf("the cache still holds %q; a partial JPEG at a temporary name is a file "+
+				"nothing else will ever collect", litter)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("the cache holds %v, want the one frame this scan grabbed", entries)
+		}
+		for _, name := range entries {
+			if !cachedImageName.MatchString(name) {
+				t.Errorf("the cache holds %q, which is not an identifier and an extension", name)
+			}
+		}
+	})
+
+	t.Run("a file this package did not write is left alone", func(t *testing.T) {
+		// Attributes checked: the presence of a file with no image name and of
+		// one carrying an image name under the wrong extension, and the cache
+		// directory's entries.
+		t.Parallel()
+
+		// The sweep's licence is over the cache it created, not over the
+		// directory that holds it. The data directory is a volume a household
+		// mounts and can put things in, and a pass that deleted whatever it did
+		// not recognise would be the least important thing in the server
+		// removing somebody's file.
+		//
+		// The wrong extension is the sharper of the two: it carries the prefix
+		// and the width of a real identifier, so only the suffix test tells it
+		// apart from an orphan.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		const notes = "notes.txt"
+		wrongExtension := stagedImageID + ".jpeg"
+		stageCache(t, cacheDir, notes, wrongExtension)
+		root := writeTree(t, "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		want := []string{
+			derivedImageID(t, db, roots[0].ID, "Casablanca.mp4") + ".jpg",
+			notes,
+			wrongExtension,
+		}
+		slices.Sort(want)
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, want) {
+			t.Errorf("the cache holds %v, want %v — a name this package does not mint is not "+
+				"this package's to delete", got, want)
+		}
+	})
+
+	t.Run("a series picture this run could not regenerate is not swept", func(t *testing.T) {
+		// Attributes checked: the bytes read back at the identifier the episode
+		// and series rows still carry, Episode.ImageID, Series.ImageID, and that
+		// no file exists at the identifier the replaced file would derive.
+		t.Parallel()
+
+		// The series half of the movie scenario above, and the only one that
+		// isolates the episode and series arms of the referenced union. Every
+		// other series scenario now has its frame spared by the produced set as
+		// well, because an untouched episode is a cache hit and a cache hit is
+		// recorded — so an ImageRepo that had lost those two arms would still
+		// pass them. Here the file is replaced and the extraction refused, so the
+		// rows are the only thing keeping the frame.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+
+		kept := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		if before := seriesNamed(t, db, roots[0].ID, "Dark"); before.ImageID == nil ||
+			*before.ImageID != kept {
+			t.Fatalf("Series{Dark}.ImageID = %s after the first scan, want %q",
+				show(before.ImageID), kept)
+		}
+
+		// Both halves, for the reason the movie scenario gives: the refusal alone
+		// would leave the cached frame findable and the identifier unmoved, and
+		// the replacement alone would let the extraction succeed at the new name.
+		ffmpeg.refuses(t, "01 - Geheimnisse.mp4")
+		writeFile(t, filepath.Join(root, "Dark/Staffel 01/01 - Geheimnisse.mp4"),
+			minimalMP4(defaultFiller*4))
+
+		runScan(t, s, scanner.Request{})
+
+		derived := derivedImageID(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+		if derived == kept {
+			t.Fatalf("the replaced file still derives %q; the scenario needs the two to "+
+				"differ for the sweep to have a choice to get wrong", kept)
+		}
+
+		after := seriesNamed(t, db, roots[0].ID, "Dark")
+		checkImageID(t, "Series{Dark}", after.ImageID, kept)
+		episodes := episodesOf(t, db, after.ID)
+		if len(episodes) != 1 {
+			t.Fatalf("Dark holds %d episodes, want 1", len(episodes))
+		}
+		checkImageID(t, "Episode{1}", episodes[0].ImageID, kept)
+
+		if got := cachedFrame(t, cacheDir, kept); !slices.Equal(got, cannedJPEG) {
+			t.Errorf("the frame two rows still name is %d bytes, want the %d ffmpeg "+
+				"printed — the sweep collected a picture the household can still see",
+				len(got), len(cannedJPEG))
+		}
+		if cachedFrameExists(t, cacheDir, derived) {
+			t.Errorf("a frame exists at %q, which the refused extraction never wrote",
+				derived)
+		}
+	})
+
+	t.Run("a frame for a file the scan could not place is not collected", func(t *testing.T) {
+		// Attributes checked: the root's unmatched_file rows, the cache
+		// directory's entries across three scans, and the number of ffmpeg
+		// invocations the second and third scans added.
+		t.Parallel()
+
+		// A frame is extracted for every file on the mount, but only a file that
+		// parses into a title gets a row to name it. So a file the scan indexes
+		// and cannot place — here one lying directly in a series root, with no
+		// season folder to belong to — has a real frame in the cache and appears
+		// in no image_id column anywhere.
+		//
+		// Read from the rows alone, the sweep would collect that frame on the
+		// same run that made it, and the next scan would extract it again, and
+		// the one after that: one ffmpeg per unplaceable file per scan, for ever,
+		// against the promise that a rescan of an untouched library regenerates
+		// nothing. The household is already told about such a file through the
+		// scan report; it must not also cost a decode every night.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"lost in the root.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+
+		// The precondition: the stray file really was indexed and really was not
+		// placed. Without both halves the scenario proves nothing.
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 1 {
+			t.Fatalf("the scan reported %d unmatched files, want 1 — the stray file is "+
+				"what this scenario is about", len(unmatched))
+		}
+		stray := derivedImageID(t, db, roots[0].ID, "lost in the root.mp4")
+		firstEntries := cacheEntries(t, cacheDir)
+		if !slices.Contains(firstEntries, stray+".jpg") {
+			t.Fatalf("the cache holds %v after the first scan, want the unplaceable "+
+				"file's frame %q among them", firstEntries, stray+".jpg")
+		}
+		firstExtractions := ffmpeg.extractions(t)
+
+		// Twice, because a sweep that collected the frame would leave the cache
+		// looking identical after each scan — the identifier is derived, so the
+		// re-extraction lands at the same name. What gives it away is ffmpeg
+		// running again.
+		runScan(t, s, scanner.Request{})
+		runScan(t, s, scanner.Request{})
+
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescans grabbed frames from %v, want none — the stray file's "+
+				"frame was collected and made again, which is the cost this spares", gained)
+		}
+		if after := cacheEntries(t, cacheDir); !slices.Equal(after, firstEntries) {
+			t.Errorf("the cache holds %v after two rescans, want the %v it held before",
+				after, firstEntries)
+		}
+	})
+
+	t.Run("a cache directory that cannot be written costs the scan nothing", func(t *testing.T) {
+		// Attributes checked: Status.State, Status.Error, and that the orphan is
+		// still where it was.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can unlink from a directory with no write bit")
+		}
+
+		// A sweep that could not run leaves nothing standing: every title still
+		// has its picture, every row still points at a real file, and the index
+		// this run just wrote is entirely correct. What it costs is bytes on a
+		// store this tree calls disposable, which must never cost the household
+		// the scan — the same judgement thumbnailAll makes about a frame it could
+		// not grab, applied to one it could not delete.
+		//
+		// A full disk and a volume remounted read-only are what this stands in
+		// for, and both are things a Pi does.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := filepath.Join(t.TempDir(), "thumbnails")
+		stageCache(t, cacheDir, stagedImageID+".jpg")
+		if err := os.Chmod(cacheDir, 0o500); err != nil {
+			t.Fatalf("making the thumbnail cache unwritable: %v", err)
+		}
+		t.Cleanup(func() {
+			// Restored so that the temporary directory can be removed at the end;
+			// a cleanup that failed here would bury the scenario's own result.
+			if err := os.Chmod(cacheDir, 0o700); err != nil {
+				t.Errorf("restoring the cache directory's mode: %v", err)
+			}
+		})
+		root := writeTree(t, "Casablanca.mp4")
+		seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Errorf("Status.State = %q, want %q — a cache that cannot be swept is disk this run "+
+				"does not reclaim and nothing else at all", status.State, scanner.StateCompleted)
+		}
+		if status.Error != "" {
+			t.Errorf("Status.Error = %q, want empty: the contract serves this string to clients, "+
+				"and a household reading it would go looking for a library problem that is not "+
+				"there", status.Error)
+		}
+		// Still exactly where it was, which is what "the failure costs nothing"
+		// means from the disk's side.
+		if !cachedFrameExists(t, cacheDir, stagedImageID) {
+			t.Errorf("the orphan at %q went after all; the scenario is not staging what it "+
+				"claims to", stagedImageID)
 		}
 	})
 }

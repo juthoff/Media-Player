@@ -46,6 +46,11 @@
 //     returned error and that no data directory was created
 //  9. an address already in use is reported — checks: the returned error, that
 //     ready was never called, and that the index was still closed cleanly
+//  10. a boot collects the half-written thumbnails an earlier one left —
+//     checks: the presence of a staged "<identifier>.jpg.<digits>" and of a
+//     finished "<identifier>.jpg" beside it once the listener was bound, the
+//     line recording the collection on the stderr stream and the count it
+//     carries, and run's return value
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -707,6 +712,72 @@ func TestRun(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "listening on") {
 			t.Errorf("run() = %v, want it to say what it could not do", err)
+		}
+	})
+
+	t.Run("a boot collects the half-written thumbnails an earlier one left", func(t *testing.T) {
+		// Attributes checked: the presence of the staged temporary file and of
+		// the finished frame beside it once the listener was bound, the line on
+		// the stderr stream and the count it carries, and run's return value.
+		t.Parallel()
+
+		// A SIGKILL or a power cut runs no deferred call, so writeThumbnail's own
+		// cleanup cannot reach the residue of the process that died, and every
+		// crashed run would otherwise leave another orphan nothing collects. The
+		// scanner's own sweep does not close this: it runs at the end of a scan,
+		// and a household that never presses the button never gets one.
+		//
+		// The finished frame beside it is what makes the assertion worth making.
+		// The two names differ only in the trailing dot and digits, so a pattern
+		// one character looser here would empty the whole cache on every boot —
+		// and every title would come back grey until somebody rescanned the
+		// library over SMB.
+		dataDir := filepath.Join(t.TempDir(), "data")
+		cacheDir := filepath.Join(dataDir, "thumbnails")
+		if err := os.MkdirAll(cacheDir, 0o750); err != nil {
+			t.Fatalf("staging the thumbnail cache: %v", err)
+		}
+		const (
+			litter   = "im_aaaaaaaaaaaaaaaaaaaaaaaaaa.jpg.123456789"
+			finished = "im_bbbbbbbbbbbbbbbbbbbbbbbbbb.jpg"
+		)
+		for _, name := range []string{litter, finished} {
+			if err := os.WriteFile(filepath.Join(cacheDir, name), []byte("stale\n"), 0o640); err != nil {
+				t.Fatalf("staging %s: %v", name, err)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+			"--log-format", "json",
+		)
+
+		// The sweep runs before the Scanner exists and therefore long before the
+		// listener is bound, so by the time startServer returned it has happened.
+		if _, err := os.Stat(filepath.Join(cacheDir, litter)); err == nil {
+			t.Errorf("%s is still in the cache after a boot; nothing else ever collects a "+
+				"frame a dead process left half written", litter)
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, finished)); err != nil {
+			t.Errorf("os.Stat(%s) = %v, want the finished frame untouched — the trailing dot "+
+				"is the whole difference between the two names", finished, err)
+		}
+
+		logged := server.stderr.String()
+		if want := "removed half-written thumbnails"; !strings.Contains(logged, want) {
+			t.Errorf("the log is %s, want it to record %q: this is the only trace a collected "+
+				"orphan leaves", logged, want)
+		}
+		if want := `"files":1`; !strings.Contains(logged, want) {
+			t.Errorf("the log is %s, want it to carry %q — the count is what tells an operator "+
+				"how often this deployment is being killed rather than stopped", logged, want)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
 		}
 	})
 }

@@ -18,7 +18,7 @@ contains.
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | real |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
-| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index. | real |
+| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, and sweep the thumbnail cache. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |
 | `webui/` | `go:embed` of the built web assets. | empty |

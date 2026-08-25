@@ -505,8 +505,9 @@ func seriesImage(
 	// So a nil pick here does not mean "this run was unlucky". It means no
 	// episode of this series has an image at all, and the stored one therefore
 	// belongs to a file that has left the library. Returning it would keep the
-	// series pointing at a frame nothing else refers to — which a sweep of the
-	// cache would then be obliged to preserve, and which a household that
-	// deleted the episode would still be shown.
+	// series pointing at a frame nothing else refers to — which the sweep is then
+	// obliged to preserve, since a referenced identifier is exactly what it will
+	// not collect, and which a household that deleted the episode would still be
+	// shown. Letting go is what releases the frame.
 	return pick
 }

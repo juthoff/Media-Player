@@ -191,7 +191,7 @@ func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
 	// a mutex across a query would block every Status poll for its duration. Two
 	// callers racing here both resolve and one then loses the flag below, which
 	// is the same outcome as resolving under the lock.
-	roots, err := s.resolveRoots(ctx, req.LibraryIDs)
+	roots, everyRoot, err := s.resolveRoots(ctx, req.LibraryIDs)
 	if err != nil {
 		return Status{}, err
 	}
@@ -217,7 +217,11 @@ func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
 	s.done = make(chan struct{})
 
 	done := s.done
-	go s.run(roots, scanMode{full: req.Full, allowEmptyRoot: req.AllowEmptyRoot}, done)
+	go s.run(roots, scanMode{
+		full:           req.Full,
+		allowEmptyRoot: req.AllowEmptyRoot,
+		everyRoot:      everyRoot,
+	}, done)
 
 	return s.snapshotLocked(), nil
 }
@@ -279,13 +283,18 @@ func (s *Scanner) Shutdown(ctx context.Context) error {
 // scanned for the ones it does: a caller that mistyped one identifier asked for
 // something this server cannot do, and reporting a partial scan as a success
 // hides that.
-func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.Library, error) {
+//
+// The second return reports whether those roots are every root the index holds.
+// It is a scan-wide fact that exists nowhere else: only the resolved roots and a
+// scanMode reach a run, so a pass that has to know it saw the whole library —
+// the thumbnail sweep — is told here or is not told at all.
+func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.Library, bool, error) {
 	all, err := s.db.Libraries().List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("resolving the libraries to scan: %w", err)
+		return nil, false, fmt.Errorf("resolving the libraries to scan: %w", err)
 	}
 	if len(wanted) == 0 {
-		return all, nil
+		return all, true, nil
 	}
 
 	wantedIDs := make(map[string]struct{}, len(wanted))
@@ -304,9 +313,13 @@ func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.
 		}
 	}
 	if len(wantedIDs) > 0 {
-		return nil, ErrNoSuchLibrary
+		return nil, false, ErrNoSuchLibrary
 	}
-	return roots, nil
+	// A request that names every root covers the library as completely as one
+	// that named none. What the sweep downstream needs to know is that every
+	// root was reconciled, not how the request was spelled, and two requests
+	// that scan the same library have to do the same thing.
+	return roots, len(roots) == len(all), nil
 }
 
 // run scans every root and records how it went.
@@ -363,6 +376,12 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 
 	report := &Report{}
 	var failures []string
+	// Every frame any root has in the cache — the ones extracted this run and the
+	// ones already there that it found — which the sweep spares alongside the
+	// ones the rows name. Filled unconditionally, including by a root that then
+	// fails — defensively rather than because anything depends on it today, since
+	// a failure means no sweep runs at all and the set is dropped with the run.
+	produced := make(map[string]struct{})
 
 	for _, root := range roots {
 		if s.ctx.Err() != nil {
@@ -372,7 +391,7 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 
 		s.beginRoot(root)
 
-		summary, unmatched, err := s.scanRoot(s.ctx, root, mode)
+		summary, unmatched, err := s.scanRoot(s.ctx, root, mode, produced)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				failures = append(failures, failureInterrupted)
@@ -387,6 +406,27 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 		report.Libraries = append(report.Libraries, summary)
 		report.Unmatched = append(report.Unmatched, unmatched...)
 		s.finishRoot(summary, len(unmatched))
+	}
+
+	// After every root and before the report is handed back, so the run is still
+	// in its running state while this happens: a caller — or a test — polling
+	// until the state leaves running must not be able to observe a completed
+	// scan whose sweep has not finished.
+	// Read once and used twice: the decision and the sentence explaining it have
+	// to be about the same context, or a cancellation landing between them would
+	// have the log describe a run that was never refused for that reason.
+	runErr := s.ctx.Err()
+	if sweepable(mode, failures, runErr) {
+		s.sweepThumbnails(s.ctx, produced)
+	} else {
+		// Said out loud, because a suppressed sweep is otherwise invisible: the
+		// scan reports success, the cache keeps growing, and nothing connects the
+		// two. An operator who scans one library at a time never sweeps; so does
+		// one whose share has a directory the walk cannot read, which is a state
+		// anyone who can write to it can create and leave. Naming the clause that
+		// failed is what makes that diagnosable rather than mysterious.
+		s.logger.InfoContext(s.ctx, "the thumbnail cache was not swept",
+			"reason", sweepBlockedBy(mode, failures, runErr))
 	}
 
 	return report, strings.Join(failures, "; ")

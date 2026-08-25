@@ -1358,5 +1358,11 @@ func (db *DB) UnmatchedFiles() *UnmatchedFileRepo { return &UnmatchedFileRepo{db
 // Devices returns the repository for the devices holding a token.
 func (db *DB) Devices() *DeviceRepo { return &DeviceRepo{db: db} }
 
+// Images returns the repository for the thumbnails the index refers to.
+//
+// The one accessor here whose repository is not a table's; see ImageRepo for
+// why the thumbnail cache has none.
+func (db *DB) Images() *ImageRepo { return &ImageRepo{db: db} }
+
 // PairingAttempts returns the repository for pairings in flight.
 func (db *DB) PairingAttempts() *PairingRepo { return &PairingRepo{db: db} }

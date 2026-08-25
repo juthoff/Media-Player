@@ -13,7 +13,9 @@ omission. An image is addressed by an identifier derived from the file it was ta
 library, the relative path, the size, the modification time and the extraction recipe — so the bytes
 are a file on the server's own disk named by that identifier, and the `image_id` columns `0001`
 already put on `movie`, `series` and `episode` are the whole of what the index has to hold. The live
-set is still enumerable when something needs it: it is those three columns.
+set is still enumerable when something needs it: it is those three columns, and
+`internal/storage`'s `ImageRepo` is what needs it — a scan that reconciled every root reads that
+union to decide which cached frames nothing points at any more.
 
 `0001`'s own header still says the cache is outstanding, and **it must stay that way.** A migration
 that has run is checksummed, and the runner refuses to start against an index whose recorded
