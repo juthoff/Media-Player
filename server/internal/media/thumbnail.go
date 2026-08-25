@@ -60,8 +60,13 @@ const (
 	// The number is a memory budget rather than a taste in formats. The
 	// deployment target is a Pi 4 with one gigabyte that may be range-serving a
 	// film while this runs, and every consumer format is inside this bound; what
-	// falls outside is either 8K, which that machine could not play anyway, or a
-	// file whose header is describing something it does not contain.
+	// falls outside is either 8K, which that machine could not play in any
+	// case, or a file whose header is describing something it does not
+	// contain. This paragraph is about the extraction side, where "could not
+	// play anyway" is still the whole story — a missing thumbnail costs
+	// nothing else. probeArgs carries the identical ceiling for the same
+	// reason and at a very different cost; see #206's paragraphs in doc.go
+	// and this file's own note below.
 	//
 	// Read carefully what this converts to in bytes, because a pixel count is not
 	// one. libavcodec compares width times height against it and never multiplies
@@ -80,9 +85,12 @@ const (
 	// process rather than on any allocation inside it; #205 holds that argument
 	// and #204 the residual it leaves.
 	//
-	// If a bound this generous is ever wrong it will be because 8K stopped being
-	// exotic, and the symptom will be a title with no picture rather than
-	// anything worse — which is the direction to be wrong in.
+	// If a bound this generous is ever wrong on the extraction side it will be
+	// because 8K stopped being exotic, and the symptom here will be a title
+	// with no picture rather than anything worse — which is the direction to
+	// be wrong in, for this side. probeArgs is wrong in the harder direction
+	// once the same file trips its identical ceiling: the 8K file that costs
+	// this package a thumbnail costs the probe the title (#206).
 	maxDecodePixels = 4096 * 2160
 
 	// maxDecodeAlloc bounds any single allocation made through libavutil's
@@ -479,6 +487,13 @@ func thumbnailOffset(duration time.Duration) (time.Duration, error) {
 // The output is "-", meaning standard output, which is what keeps ffmpeg from
 // writing anywhere on this machine's disk. -f image2 has to be given explicitly
 // because there is no filename for ffmpeg to infer the muxer from.
+//
+// Deliberately not carrying probeArgs' -max_streams. This argv also runs
+// avformat_find_stream_info and would pay the identical per-stream cost a
+// many-track file forces there — but nothing reaches here that has not
+// already probed cleanly, and a probe is where a many-track file is refused
+// (#206, #212). The count this child can be handed is bounded by the ceiling
+// that gate already enforces, transitively rather than by a second flag.
 func thumbnailArgs(path string, offset time.Duration) []string {
 	return []string{
 		// Changing anything below that alters how a frame looks — the scale, the

@@ -15,6 +15,42 @@ const (
 	// maxStderr bounds the diagnostics, which are only ever logged. One line is
 	// the usual case.
 	maxStderr = 8 << 10
+	// maxProbeStreams bounds how many streams one file may make
+	// avformat_find_stream_info open a decoder for in a single probe.
+	//
+	// Sixty-four, chosen against real content rather than derived: the widest
+	// legitimate track count a household's library plausibly carries is a
+	// UHD disc rip with several dubs, several commentary tracks and a couple
+	// of dozen subtitle languages, comfortably inside this — not a number
+	// meant to be tight.
+	//
+	// -max_pixels and -max_alloc bound what one stream's decode may cost;
+	// neither bounds how many streams pay that cost in the same probe. A
+	// container naming many zero-geometry tracks, each individually inside
+	// both ceilings, still forces one decode and one allocation per track —
+	// #205 measured a single in-budget 4K decode at 113-304 MB resident, so a
+	// handful of such tracks exceeds the Pi's one gigabyte well under any
+	// stream count generous enough to admit real content. This flag raises
+	// that bar; it does not close it, because the tracks admitted under it
+	// can still each sit near the per-stream ceiling. #212 is where the
+	// remaining aggregate bound — a limit on the process rather than on any
+	// stream or block inside it — is tracked.
+	//
+	// Not a number meant to be tight, but well below the default it replaces:
+	// ffprobe's own -max_streams default is 1000, high enough at 4K to be no
+	// bound at all on a machine this size.
+	//
+	// Verified rather than assumed: a file carrying more streams than this
+	// ceiling is refused before any decode is attempted, with a proper
+	// -show_error object ("Cannot allocate memory", ffprobe's own wording for
+	// the refusal) rather than the opaque exit status -max_pixels and
+	// -max_alloc's own refusal produces — the household sees an intelligible
+	// reason for this one. Measured against real ffprobe, not merely accepted:
+	// 64 in-budget 4K streams peak around 1.4 GB resident, so the ceiling
+	// narrows the exposure by roughly 15x against the 1000-stream default
+	// rather than bounding it under the Pi's own gigabyte — #212 carries the
+	// measurement.
+	maxProbeStreams = 64
 )
 
 // probeArgs builds the command line for one file.
@@ -36,11 +72,67 @@ const (
 // exit status, and ADR 0005 requires such a file to be recorded with a reason a
 // human can act on — which needs ffprobe to say what it actually is.
 //
+// -max_pixels bounds the one place ffprobe itself decodes. avformat_find_stream_info
+// opens a codec for a video stream as a routine part of filling in the fields
+// show_streams reports — not only as a fallback for a geometry the container
+// withheld, which is the trigger #206 was written against, but for a stream
+// whose width and height are already known from the container's own metadata.
+// Verified rather than assumed: an ordinary, honestly-muxed file above the
+// ceiling below is refused exactly like a crafted one, because the same open
+// is attempted either way and carried no bound of its own before this —
+// max_pixels defaults to INT_MAX, not to any figure this package chose. A
+// crafted VisualSampleEntry that declares no width or height, with a real SPS
+// carried in-band, is what #206 names, but it is one way of reaching this
+// open rather than the only one.
+//
+// -max_alloc is not the same kind of bound, and maxDecodeAlloc's own comment
+// already draws the distinction this one inherits: it is not scoped to the
+// decode at all, but to any single block libavutil's allocator hands out
+// anywhere in the process — extradata, a packet, an index table sized from a
+// count the file claims. It is carried here for the same reason it is carried
+// there: a pixel count alone does not reach every allocation site a crafted
+// header can drive.
+//
+// So the two flags cost more than #206 states: an honest file whose frame
+// sits above maxDecodePixels — real 8K content is the case, not a fictional
+// one — now fails to probe at all, where before it probed successfully at the
+// price of an unbounded decode. That is a harder consequence than the
+// equivalent bound costs on the extraction side, where the same ceiling costs
+// a picture and leaves the title indexed; here it costs the title — and worse
+// than that for a title the library already held: the failed probe reports
+// the file as no longer present, so the scanner's reconcile pass deletes its
+// media_file row and, with it, whatever movie or episode was reading from it.
+// The -format_whitelist paragraph above is the sharpest way to see how much
+// harder this is than an ordinary opaque exit status: a Matroska behind an
+// .mp4 name that also happens to be honestly oversized now gets exactly the
+// unactionable refusal that paragraph declines to produce by other means.
+// Accepted deliberately for #206 rather than overlooked: the unbounded decode
+// this closes was never conditional on the file being crafted, so leaving it
+// open for honest content would have left the exact resource exhaustion #206
+// exists to stop, just reachable by a real library instead of only an
+// attacker. #195 carried the pixel/alloc pair for the extraction side's
+// decode; #206 is where the probe side got the same two, at the same values,
+// so that a budget stated once is asked the same way everywhere it applies.
+//
+// maxProbeStreams bounds a dimension neither of the above touches: how many
+// streams one file can make that open happen for, in one probe. #212 is
+// where that gap — and why this ceiling narrows it without closing it — is
+// tracked.
+//
 // The trailing -- guards a filename that begins with a dash. It is the second
 // line of defence rather than the first: Probe requires an absolute root and a
 // local name, so the path it joins is absolute and can neither start with a dash
 // nor be read as a protocol prefix, and that holds on every ffmpeg version
 // rather than only the ones that honour --.
+//
+// All three bounds above must stand in front of that terminator, for a reason
+// simpler and stricter than thumbnailArgs' equivalent placement rule: -- stops
+// option parsing outright, so anything after it is read as another input
+// filename rather than as a flag at all — a codec option, a format option or
+// -max_alloc's process-wide global alike, unlike thumbnailArgs' -i, which only
+// closes one of two option scopes. Verified rather than assumed: moving any of
+// the three past -- fails the whole command line with "provided as input
+// filename".
 //
 // Deliberately not using -show_entries to trim the output. Its selector syntax
 // is version-sensitive enough to fail open — a mistyped selector silently omits
@@ -57,6 +149,9 @@ func probeArgs(path string) []string {
 		"-show_format",
 		"-show_streams",
 		"-protocol_whitelist", "file",
+		"-max_pixels", strconv.Itoa(maxDecodePixels),
+		"-max_alloc", strconv.Itoa(maxDecodeAlloc),
+		"-max_streams", strconv.Itoa(maxProbeStreams),
 		"--", path,
 	}
 }

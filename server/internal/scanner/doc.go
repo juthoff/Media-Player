@@ -196,9 +196,16 @@
 // internal/media, in pixels rather than in bytes (#205), and asked twice. A
 // file whose header declares a frame larger than this server will decode is
 // skipped before anything is forked, and one whose header understates it is
-// refused by the decoder before the buffers are allocated. The first is why an
-// honest oversized file costs nothing at all; the second is why a header
-// cannot be believed.
+// refused by the decoder before the buffers are allocated. The first is why
+// an honest oversized file's extraction costs nothing at all; the second is
+// why a header cannot be believed.
+//
+// "Costs nothing at all" is narrower than it reads, since #206: it describes
+// the extraction skip once a row exists to skip extraction for, not the file's
+// whole cost. internal/media's probe carries the identical ceiling now, so an
+// honestly oversized file may never reach a successful probe at all — costing
+// the title, not merely the thumbnail this paragraph is about. See #206's
+// paragraphs in internal/media's doc.go.
 //
 // The skip reads the geometry of the stream the probe selected, and ffmpeg maps
 // the first video stream that is not an attached picture, which is not always

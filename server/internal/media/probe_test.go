@@ -26,10 +26,12 @@
 //     when cover art is detectable only by its codec, when a file carries
 //     nothing but cover art, when there are two video tracks, and when the
 //     playable audio track is second but marked default
-//  4. a file ffprobe refuses becomes a ProbeError that names no path — checks:
-//     ExitCode, Code and Message, and that neither Error() nor any Info field
-//     contains the directory the file lives in, while the diagnostics that do
-//     name it reach the log
+//  4. a file ffprobe refuses becomes a ProbeError that names no path, and Info
+//     comes back as the zero value rather than half-read — checks: ExitCode,
+//     Code and Message, that Error() does not contain the directory the file
+//     lives in, while the diagnostics that do name it reach the log; and that
+//     a refusal whose body is truncated or past the size cap is still a
+//     ProbeError rather than an output fault
 //  5. output that is not a document ffprobe could have printed is reported —
 //     checks: the error for a non-zero exit with no error object, for stdout
 //     that is not JSON, and for stdout past the size cap, which must return
@@ -44,7 +46,9 @@
 //     directory case unwraps to ErrNotRegularFile; and that neither filesystem
 //     error names the file, which is the property an *fs.PathError would break
 //  8. ffprobe is invoked the way the package documents — checks: the recorded
-//     argv in full, including the root and the name joined as its last element
+//     argv in full, including the three decode-bound flags #206 added and the
+//     root and the name joined as its last element; and that -max_alloc
+//     admits at least as many bytes as -max_pixels lets through pixels
 //
 // Out of scope:
 //   - The box walk behind Info.Faststart, which faststart_test.go drives with
@@ -426,8 +430,9 @@ func TestProbeRejectedFile(t *testing.T) {
 
 	t.Run("the reason names the fault and never the file", func(t *testing.T) {
 		// Attributes checked: ProbeError.ExitCode, .Code and .Message; that
-		// Error() contains neither the directory nor the file name; and that the
-		// diagnostics which do name the file reached the log instead.
+		// Error() contains neither the directory nor the file name; that the
+		// diagnostics which do name the file reached the log instead; and that
+		// the returned Info is the zero value.
 		t.Parallel()
 
 		logger, logged := recordingLogger()
@@ -442,7 +447,7 @@ func TestProbeRejectedFile(t *testing.T) {
 			logger: logger,
 		})
 
-		_, err := fake.prober.Probe(t.Context(), root, rel)
+		info, err := fake.prober.Probe(t.Context(), root, rel)
 
 		var probeErr *media.ProbeError
 		if !errors.As(err, &probeErr) {
@@ -469,18 +474,19 @@ func TestProbeRejectedFile(t *testing.T) {
 			t.Errorf("the log recorded %q, want ffprobe's diagnostics: they are dropped from the "+
 				"error precisely so that they have to be logged", got)
 		}
+		checkInfo(t, info, media.Info{})
 	})
 
 	t.Run("a refusal with nothing to say still says which status it exited with", func(t *testing.T) {
-		// Attributes checked: that the error is a *ProbeError, its Message, and
-		// the string Error() renders without one.
+		// Attributes checked: that the error is a *ProbeError, its Message, the
+		// string Error() renders without one, and that Info is the zero value.
 		t.Parallel()
 
 		// ffprobe really does print an empty object rather than nothing when it
 		// fails before it has anything to report.
 		fake := newFake(t, fakeOptions{stdout: "{\n\n}\n", exit: 1})
 		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
-		_, err := fake.prober.Probe(t.Context(), root, rel)
+		got, err := fake.prober.Probe(t.Context(), root, rel)
 
 		var probeErr *media.ProbeError
 		if !errors.As(err, &probeErr) {
@@ -491,6 +497,85 @@ func TestProbeRejectedFile(t *testing.T) {
 		}
 		if want := "ffprobe exited with status 1"; err.Error() != want {
 			t.Errorf("Probe() error = %q, want %q", err.Error(), want)
+		}
+		checkInfo(t, got, media.Info{})
+	})
+
+	t.Run("a refusal whose output is unusable is still a refusal", func(t *testing.T) {
+		t.Parallel()
+
+		// The precedence output() documents, and it is not cosmetic. A
+		// ProbeError is a fact about one file, which the scanner drops and
+		// records; ErrMalformedOutput says the ffprobe on this machine is not
+		// the one this package was written against, which the scanner answers by
+		// abandoning the whole root without removing anything. Reading the body
+		// before the exit status would hand a file the choice between those two,
+		// and one crafted file could then end a library's scan.
+		//
+		// #206 is what makes both shapes below live rather than theoretical.
+		// Bounding the probe's decode means ffprobe can now refuse a file part
+		// of the way through a document it had already begun printing, so a
+		// non-zero status and a body nobody can parse arrive together.
+		tests := []struct {
+			name string
+			opts fakeOptions
+		}{
+			{
+				name: "a document cut off partway through",
+				opts: fakeOptions{stdout: `{"error":{"code":-22,"string":"Invalid`, exit: 1},
+			},
+			{
+				name: "output past the size cap",
+				// Five mebibytes against a four-mebibyte cap, as in
+				// TestProbeUnusableOutput — the difference here is the status.
+				opts: fakeOptions{bulkKiB: 5 * 1024, exit: 1},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ProbeError.ExitCode, .Code and .Message,
+				// that the error unwraps to neither ErrMalformedOutput nor
+				// ErrOutputTooLarge, and that the returned Info is the zero
+				// value — this is precisely the shape #206 made a live
+				// refusal, so nothing half-read from the cut-off document
+				// should reach a caller alongside it.
+				t.Parallel()
+
+				fake := newFake(t, tc.opts)
+				root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+				got, err := fake.prober.Probe(t.Context(), root, rel)
+
+				var probeErr *media.ProbeError
+				if !errors.As(err, &probeErr) {
+					t.Fatalf("Probe() = %v, want a *media.ProbeError: ffprobe exited non-zero, "+
+						"so it refused this file — what it managed to print on the way out "+
+						"does not turn that into a verdict on the binary", err)
+				}
+				if probeErr.ExitCode != 1 {
+					t.Errorf("ProbeError.ExitCode = %d, want 1", probeErr.ExitCode)
+				}
+				// A body that will not parse must yield nothing, not half of
+				// itself: the first case above carries a code and a message that
+				// a decoder reading as far as it could would pick up.
+				if probeErr.Code != 0 {
+					t.Errorf("ProbeError.Code = %d, want 0 — it comes from a document that could "+
+						"not be read, so there was no error object to take it from", probeErr.Code)
+				}
+				if probeErr.Message != "" {
+					t.Errorf("ProbeError.Message = %q, want it empty for the same reason", probeErr.Message)
+				}
+
+				if errors.Is(err, media.ErrMalformedOutput) {
+					t.Errorf("Probe() = %v, want it not to unwrap to ErrMalformedOutput: the "+
+						"scanner abandons a root on that one, and this is a fact about a file", err)
+				}
+				if errors.Is(err, media.ErrOutputTooLarge) {
+					t.Errorf("Probe() = %v, want it not to unwrap to ErrOutputTooLarge: a rejected "+
+						"file should report that it was rejected, not that its error output was long", err)
+				}
+				checkInfo(t, got, media.Info{})
+			})
 		}
 	})
 }
@@ -777,6 +862,16 @@ func TestProbeArguments(t *testing.T) {
 		"-show_streams",
 		// A crafted dref box can name an external URL as a track's source.
 		"-protocol_whitelist", "file",
+		// The same pixel/alloc pair thumbnailArgs carries, at the same values:
+		// #206. Literal decimal here rather than the unexported
+		// maxDecodePixels/maxDecodeAlloc this file cannot reach from outside
+		// the package — 8847360 is 4096x2160, 100663296 is 96 MiB. -max_streams
+		// has no extraction-side counterpart to borrow a value from; 64 is
+		// maxProbeStreams, chosen against real content rather than derived —
+		// see its own comment.
+		"-max_pixels", "8847360",
+		"-max_alloc", "100663296",
+		"-max_streams", "64",
 		// Second line of defence behind the absolute-root requirement: the root
 		// and the name reach ffprobe joined, and an absolute root joined with a
 		// local name can neither begin with a dash nor read as a protocol prefix.
@@ -790,5 +885,22 @@ func TestProbeArguments(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("argv[%d] = %q, want %q", i, got[i], want[i])
 		}
+	}
+
+	// probeArgs has no -i and no output side for any flag to drift past, so
+	// unlike TestExtractArguments there is no positional loop here — the exact
+	// comparison above is already the only positional guarantee this argv
+	// needs. What it does not guard is the two pixel/alloc numbers drifting
+	// apart from each other. decodeBound and bytesPerPackedPixel come from
+	// thumbnail_test.go, same package, and the check below is that relation —
+	// borrowed rather than re-derived: bytesPerPackedPixel is documented there
+	// as the widest format the extraction's own -format_whitelist admits, and
+	// probeArgs carries no format whitelist at all, so this is a floor for the
+	// probe side rather than its own widest case.
+	pixels, alloc := decodeBound(t, got, "-max_pixels"), decodeBound(t, got, "-max_alloc")
+	if alloc/bytesPerPackedPixel < pixels {
+		t.Errorf("-max_alloc is %d and -max_pixels is %d, want a ceiling of at least %d — see "+
+			"TestExtractArguments, which pins the same relationship for thumbnailArgs",
+			alloc, pixels, pixels*bytesPerPackedPixel)
 	}
 }

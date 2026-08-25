@@ -112,7 +112,9 @@ type ProbeError struct {
 	Code int
 	// Message is ffprobe's one-line description of the fault, such as "Invalid
 	// data found when processing input". Empty when ffprobe printed no error
-	// object, which happens when it fails before it has anything to report.
+	// object — either because it failed before it had anything to report, or
+	// because probeArgs' own decode bound cut it off partway through a
+	// document it had already begun printing, leaving nothing to parse (#206).
 	Message string
 }
 
