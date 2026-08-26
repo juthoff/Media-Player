@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
 const (
@@ -50,6 +54,27 @@ type Options struct {
 	// Logger receives what a probe could not do but did not fail over: ffprobe's
 	// diagnostics, and an unreadable box layout. Required.
 	Logger *slog.Logger
+	// MemoryLimit bounds the total virtual memory one ffprobe run may use,
+	// applied via internal/memlimit's re-exec trampoline. Zero disables the
+	// trampoline entirely — this is not "select a default" the way a
+	// non-positive Timeout is; every Probe call runs ffprobe directly, exactly
+	// as it did before this field existed. cmd/mediaserver passes
+	// ProbeMemoryLimit, so the shipped server probes through the trampoline;
+	// zero is what an embedder or a test that asks for nothing gets, and is
+	// what keeps a caller that does not answer Dispatch (below) from
+	// re-execing itself instead of reaching ffprobe.
+	//
+	// A nonzero value has two preconditions the type alone does not carry.
+	// First, the calling binary's own main (or, in a test, TestMain) must
+	// call memlimit.Dispatch as its first statement — New has no way to
+	// verify this, and a caller that skips it will have every probe spawn
+	// itself over and over rather than ever reaching ffprobe; see
+	// cmd/mediaserver's main and internal/media's own TestMain for the
+	// pattern to copy. Second, the ceiling is enforced on linux only — on
+	// every other GOOS the trampoline still runs but applies no bound,
+	// exactly as if this were left zero, which is what keeps a developer's
+	// darwin machine working unchanged.
+	MemoryLimit uint64
 }
 
 // Prober inspects media files by running ffprobe.
@@ -70,6 +95,17 @@ type Prober struct {
 	timeout time.Duration
 	// logger receives the diagnostics that do not become errors.
 	logger *slog.Logger
+	// self is this process's own executable, resolved once by New when
+	// memoryLimit is nonzero — it is the trampoline run builds invoke instead
+	// of binary directly. On linux it is "/proc/self/exe" rather than a path
+	// resolved once, which is what survives an add-on upgrade replacing the
+	// binary mid-run; see resolveTrampolineSelf. Empty when the trampoline is
+	// disabled.
+	self string
+	// memoryLimit is Options.MemoryLimit, carried through unchanged. Zero
+	// disables the trampoline; see that field's comment for why this is not
+	// treated as "select a default".
+	memoryLimit uint64
 }
 
 // New resolves the ffprobe binary and returns a Prober that uses it.
@@ -99,7 +135,62 @@ func New(opts Options) (*Prober, error) {
 		timeout = defaultProbeTimeout
 	}
 
-	return &Prober{binary: binary, timeout: timeout, logger: opts.Logger}, nil
+	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, "probes")
+
+	return &Prober{
+		binary:      binary,
+		timeout:     timeout,
+		logger:      opts.Logger,
+		self:        self,
+		memoryLimit: memoryLimit,
+	}, nil
+}
+
+// resolveTrampolineSelf resolves this process's own executable for
+// internal/memlimit's trampoline, when limitBytes is nonzero, for both New
+// and NewThumbnailer.
+//
+// It degrades rather than fails: an os.Executable() error here is a fact
+// about the container (no /proc, or a binary deleted out from under a live
+// process) rather than a programming fault, and New/NewThumbnailer must not
+// turn "the trampoline's own path could not be resolved" into a boot refusal
+// the same way they already decline to over a missing ffprobe or ffmpeg —
+// what's returned instead disables the trampoline for this instance (a zero
+// memoryLimit, same as an Options.MemoryLimit of zero), and the logger is
+// told why. what names the caller in that log line, e.g. "probes" or
+// "extractions".
+//
+// /proc/self/exe rather than os.Executable()'s own resolution, on linux
+// specifically: an add-on upgrade that replaces the binary in place while
+// this process is still running leaves os.Executable()'s answer — already
+// resolved to a path — pointing at a deleted inode, and every subsequent
+// exec of that cached path fails. /proc/self/exe is a magic symlink the
+// kernel re-resolves on every open, immune to the rename-and-replace an
+// upgrade performs. Every other platform, and a linux host with no /proc
+// mounted, falls back to os.Executable().
+func resolveTrampolineSelf(limitBytes uint64, logger *slog.Logger, what string) (self string, memoryLimit uint64) {
+	if limitBytes == 0 {
+		return "", 0
+	}
+	if runtime.GOOS == "linux" {
+		if _, err := os.Lstat("/proc/self/exe"); err == nil {
+			return "/proc/self/exe", limitBytes
+		}
+	}
+	resolved, err := os.Executable()
+	if err != nil {
+		// Error, not Warn: this degrades a bound #212 exists to enforce, and
+		// nothing on getServerInfo or getHealth surfaces the degraded state
+		// today, so the log line is the only signal an operator gets.
+		logger.Error(
+			"resolving this process's own executable for the memory-limit trampoline failed; "+
+				"will run without #212's aggregate memory bound",
+			"subsystem", what, "error", err)
+		// INVARIANT: self and memoryLimit are zeroed together. Prober.run and
+		// Thumbnailer.run gate on memoryLimit alone, and would exec "" otherwise.
+		return "", 0
+	}
+	return resolved, limitBytes
 }
 
 // Binary returns the resolved ffprobe path, so that a startup log line can
@@ -127,6 +218,9 @@ func (p *Prober) Binary() string { return p.binary }
 //   - ErrMalformedOutput, when it exited cleanly and printed something that is
 //     not the document this package reads
 //   - ErrProbeInterrupted, when a signal killed it before it could exit
+//   - ErrProbeMemoryLimitFailed, when Options.MemoryLimit is set and the
+//     trampoline could not apply its ceiling or could not start ffprobe at all,
+//     so nothing ever read this file — a fact about the machine, not about it
 //   - an fs error, matching fs.ErrNotExist or fs.ErrPermission, when the file
 //     could not be opened
 //   - context.DeadlineExceeded when the probe outlived Options.Timeout, or
@@ -264,6 +358,19 @@ func (p *Prober) output(ctx context.Context, path string) (probeOutput, error) {
 		// would blame a title for the Pi running out of memory.
 		if exitErr.ExitCode() < 0 {
 			return probeOutput{}, ErrProbeInterrupted
+		}
+		// Nor, when the trampoline is in play, is an ordinary positive exit
+		// automatically one either — memlimit.Dispatch's own failure paths
+		// exit positive on purpose (see that package's comment), so a
+		// mis-applied ceiling or a stale binary path would otherwise read as
+		// this file's own refusal and delete its row on the next scan. Only
+		// checked when a limit was actually configured: cmd/mediaserver's
+		// real Prober sets one (ProbeMemoryLimit), but a Prober built with
+		// Options.MemoryLimit left at zero — every caller before #212, and
+		// every fake-backed test in this package today — never reaches
+		// ffprobe's own exit codes through this branch at all.
+		if p.memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
+			return probeOutput{}, ErrProbeMemoryLimitFailed
 		}
 		probeErr := &ProbeError{ExitCode: exitErr.ExitCode()}
 		if decodeErr == nil && output.Error != nil {

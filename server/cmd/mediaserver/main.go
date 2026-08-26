@@ -6,12 +6,18 @@
 // roots are reconciled as rows, and the files under them are indexed when a scan
 // is asked for through the admin API. Everything it does beyond that lives in
 // internal/: this package is wiring, and holds as little logic of its own as it
-// can. Two things are its own. One is provisioning the stream-URL signing key —
+// can. Three things are its own. One is provisioning the stream-URL signing key —
 // see signingkey.go, which explains why that decision belongs to the command
-// rather than to a package under internal/. The other is the process umask, and
+// rather than to a package under internal/. Another is the process umask, and
 // it is here for a different reason than the key is: a umask is an attribute of
 // the process rather than a decision about the library, and only the entry
-// point owns the process.
+// point owns the process. The third is answering internal/memlimit's re-exec
+// trampoline, for the same reason as the umask — a bound on this process's own
+// memory is likewise a property of the process rather than of the library.
+// Dispatch is main's first statement, not the first thing that runs: every
+// package this binary imports has already had its own init() run by the time
+// main is entered, Go's own guarantee, unrelated to how the binary was
+// invoked.
 package main
 
 import (
@@ -32,6 +38,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
@@ -152,12 +159,15 @@ func applyUmask() int {
 	return syscall.Umask(processUmask)
 }
 
-// main sets the umask, runs the server, and exits 1 on failure.
+// main answers memlimit's trampoline, sets the umask, runs the server, and
+// exits 1 on failure.
 //
 // This frame owns nothing with cleanup to do, which is the invariant the
 // one-call shape was protecting: os.Exit runs no deferred function, so anything
 // that has to be closed, drained or restored lives in run. applyUmask qualifies
-// because it has nothing to undo.
+// because it has nothing to undo, and memlimit.Dispatch qualifies more strongly
+// still: on the path this process was actually re-exec'd for, it never returns
+// at all, so nothing after it in main would run in any case.
 //
 // The floor is set here rather than in run because run is built to be called
 // from a test, and a umask is process-global state that parallel tests would
@@ -179,6 +189,7 @@ func applyUmask() int {
 // the thing that matters — that it is installed before anything creates a
 // file — observable either.
 func main() {
+	memlimit.Dispatch(os.Args[1:])
 	applyUmask()
 
 	if err := run(context.Background(), os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr, nil); err != nil {
@@ -426,7 +437,7 @@ func newLogger(cfg config.Log, w io.Writer) *slog.Logger {
 // Any other error from media.New is a programming fault rather than a
 // deployment one, and is returned.
 func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) {
-	prober, err := media.New(media.Options{Logger: logger})
+	prober, err := media.New(media.Options{Logger: logger, MemoryLimit: media.ProbeMemoryLimit})
 	switch {
 	case errors.Is(err, media.ErrProbeUnavailable):
 		// The error itself is not logged: it names the binary and repeats
@@ -462,7 +473,7 @@ func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) 
 // Any other error from media.NewThumbnailer is a programming fault rather than a
 // deployment one, and is returned.
 func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config) (*media.Thumbnailer, error) {
-	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger})
+	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger, MemoryLimit: media.ExtractMemoryLimit})
 	switch {
 	case errors.Is(err, media.ErrExtractUnavailable):
 		// The error itself is not logged, for the reason newProber gives: it

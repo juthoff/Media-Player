@@ -1,0 +1,188 @@
+// Tests for memlimit.Args and memlimit.Dispatch.
+//
+// Package memlimit_test: TestMain, in this file, is what every scenario here
+// relies on — it gives this test binary the same trampoline seam a real
+// caller has.
+//
+// Dispatch's success path replaces the process image, which never returns —
+// so the only way to observe it is from outside the process it runs in.
+// TestMain is what makes that possible: called with the sentinel argv Args
+// built, this test binary becomes the trampoline itself, exactly as
+// cmd/mediaserver's main and internal/media's own TestMain do. A subprocess
+// spawned from a scenario below is therefore not a fake standing in for the
+// mechanism; it is the mechanism, running for real.
+//
+// RLIMIT_AS enforcement itself is not asserted here. It is platform-specific
+// (verified separately, by hand, against real linux/arm64 — see the package
+// comment) and proven end to end against a real ffprobe in
+// internal/media/memorylimit_test.go, which is where a refusal actually
+// matters. What this file owns is the mechanism Dispatch is responsible for
+// on every platform: recognising its own sentinel, leaving anything else
+// alone, and reaching the real target with its arguments intact — or failing
+// closed, with a distinguishable exit, when it cannot.
+//
+// Scenarios:
+//  1. an argv Args did not build is left alone — checks: Dispatch returns
+//     rather than exiting or exec'ing, for an empty argv, a too-short one, and
+//     one whose first element merely resembles the sentinel
+//  2. a trampoline invocation reaches its real target with its arguments
+//     intact — checks: a subprocess built from Args exec's into /bin/echo and
+//     its stdout is exactly the given arguments
+//  3. an unparseable limit fails closed — checks: the subprocess exits with
+//     exitSetrlimitFailed, distinguishable via Failed, rather than hanging or
+//     exec'ing anyway
+//  4. a target that cannot be started fails closed the same way — checks: the
+//     subprocess exits with exitExecFailed, distinguishable via Failed
+//
+// Out of scope:
+//   - RLIMIT_AS actually bounding anything. See the package comment and
+//     internal/media/memorylimit_test.go, above.
+//   - The Getrlimit-and-clamp behaviour around an already-stricter hard
+//     limit: reproducing one requires a limit already in place before the
+//     test binary starts, which is a fact about the test runner's own
+//     environment rather than something a scenario here can stage.
+package memlimit_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
+)
+
+// subprocessTimeout bounds every scenario below that spawns a real
+// subprocess. Generous relative to what any of them should take — a bare
+// exec or an immediate exit — and short enough that a Dispatch which
+// regressed to falling through instead of exiting (running this whole suite
+// again, in a child, forever) fails the test rather than hanging the run.
+const subprocessTimeout = 10 * time.Second
+
+// TestMain gives this test binary the trampoline seam a real caller has.
+// Every subprocess a scenario below spawns is this same binary, re-invoked;
+// without this, Dispatch's sentinel would never be recognised and every
+// scenario that spawns a subprocess would simply run the test suite again.
+func TestMain(m *testing.M) {
+	memlimit.Dispatch(os.Args[1:])
+	os.Exit(m.Run())
+}
+
+// TestDispatchIgnoresNonTrampolineArgs covers scenario 1.
+func TestDispatchIgnoresNonTrampolineArgs(t *testing.T) {
+	// Attributes checked: that Dispatch returns rather than exiting, for argv
+	// shapes that resemble but do not match a trampoline invocation. Run
+	// in-process — a Dispatch that wrongly exec'd or exited here would take
+	// the whole test binary down with it, which is itself the failure.
+	t.Parallel()
+
+	for _, args := range [][]string{
+		nil,
+		{},
+		{"too", "short"},
+		{"__mediaserver_memlimit_trampoline__not_quite"},
+	} {
+		memlimit.Dispatch(args)
+	}
+}
+
+// TestDispatchReachesRealTarget covers scenario 2.
+func TestDispatchReachesRealTarget(t *testing.T) {
+	// Attributes checked: that a subprocess given a trampoline invocation
+	// exec's into the real binary rather than merely reporting success, and
+	// that the real binary's own argv is exactly what was asked for.
+	t.Parallel()
+
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Skip("skipping: no echo on PATH")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
+	defer cancel()
+	// The ceiling only has to admit a dynamically linked echo; what it bounds is
+	// not what this asserts (see the file comment), so it is not a measured value.
+	argv := memlimit.Args(64<<20, echo, []string{"trampoline", "worked"})
+	out, err := exec.CommandContext(ctx, self, argv...).Output()
+	if err != nil {
+		t.Fatalf("subprocess = %v", err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "trampoline worked" {
+		t.Errorf("subprocess printed %q, want %q", got, "trampoline worked")
+	}
+}
+
+// TestDispatchFailsClosedOnUnparseableLimit covers scenario 3.
+func TestDispatchFailsClosedOnUnparseableLimit(t *testing.T) {
+	// Attributes checked: that a limit Args never produces (Args itself only
+	// ever writes a decimal FormatUint) still exits with exitSetrlimitFailed
+	// rather than exec'ing anyway — the parse failure has to be fatal, not
+	// ignored, because a caller that reaches Dispatch believes a bound is
+	// about to be applied. Built from Args itself, with the limit argument
+	// overwritten afterwards, rather than a hand-spelled sentinel: the two
+	// have no other tie to each other, and a rename of the unexported const
+	// would leave a hand-spelled copy silently wrong.
+	t.Parallel()
+
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Skip("skipping: no echo on PATH")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() = %v", err)
+	}
+
+	argv := memlimit.Args(64<<20, echo, nil)
+	argv[1] = "not-a-number"
+
+	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
+	defer cancel()
+	err = exec.CommandContext(ctx, self, argv...).Run()
+	var exitErr *exec.ExitError
+	if err == nil {
+		t.Fatal("subprocess exited 0, want a non-zero exit for an unparseable limit")
+	}
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("subprocess error = %v, want an *exec.ExitError", err)
+	}
+	if !memlimit.Failed(exitErr.ExitCode()) {
+		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", exitErr.ExitCode())
+	}
+}
+
+// TestDispatchFailsClosedOnUnstartableTarget covers scenario 4.
+func TestDispatchFailsClosedOnUnstartableTarget(t *testing.T) {
+	// Attributes checked: that a trampoline invocation naming a target that
+	// does not exist exits with exitExecFailed rather than falling through —
+	// a fall-through here would have the subprocess run this whole test suite
+	// again, as a child of itself.
+	t.Parallel()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), subprocessTimeout)
+	defer cancel()
+	argv := memlimit.Args(64<<20, "/nonexistent/binary-memlimit-test", nil)
+	err = exec.CommandContext(ctx, self, argv...).Run()
+	var exitErr *exec.ExitError
+	if err == nil {
+		t.Fatal("subprocess exited 0, want a non-zero exit for a target that does not exist")
+	}
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("subprocess error = %v, want an *exec.ExitError", err)
+	}
+	if !memlimit.Failed(exitErr.ExitCode()) {
+		t.Errorf("subprocess exit code = %d, want one memlimit.Failed recognises", exitErr.ExitCode())
+	}
+}

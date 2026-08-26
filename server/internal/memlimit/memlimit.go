@@ -1,0 +1,316 @@
+// Package memlimit bounds the total virtual memory one child process — an
+// ffprobe or ffmpeg this server forks — may use, by re-executing the calling
+// binary as a trampoline that applies an RLIMIT_AS ceiling to itself before
+// replacing its own process image with the real target.
+//
+// # Why a trampoline
+//
+// Go's os/exec carries no hook for a syscall between fork and exec: Cmd's
+// SysProcAttr has no rlimit field on any platform (checked against the
+// standard library's source directly), and the two Linux-only alternatives —
+// a cgroup memory.max applied through Cmd.SysProcAttr's cgroup-FD fields, or
+// a container-level limit imposed by whatever runs the add-on — are either
+// unbuilt or unverifiable from this codebase: cgroup v2 needs a pre-created
+// cgroup this package cannot assume exists, and no container-level limit is
+// committed anywhere yet — deploy/addon/ is still an empty M4 placeholder, so
+// there is no image and therefore no container limit to rely on.
+//
+// A re-exec sidesteps both problems. RLIMIT_AS is set with the plain standard
+// library — syscall.Setrlimit, syscall.Rlimit and syscall.RLIMIT_AS are all
+// portable across the platforms this matters for — and rlimits are inherited
+// across exec(2) by design, which is the entire mechanism the classic
+// "ulimit -v N; exec real-program" shell idiom relies on. This package is
+// that idiom without a shell: the calling binary re-execs itself with a
+// sentinel argv recognisable by Dispatch, which sets the limit on itself and
+// then replaces its own image with the real target — same PID throughout, so
+// nothing about os/exec's own cancellation or output plumbing changes on the
+// caller's side of the fork.
+//
+// # What was verified before this shipped
+//
+// RLIMIT_AS is not settable on darwin — syscall.Setrlimit(RLIMIT_AS, ...)
+// returns EINVAL there, confirmed directly, which is why Dispatch enforces
+// only on GOOS "linux" and proceeds unbounded everywhere else: a developer's
+// darwin machine keeps working exactly as before, and the Pi the add-on ships
+// to is linux/arm64. On real linux/arm64 (verified with Docker, since this
+// package was written on a darwin host), the limit is correctly inherited
+// across an exec into a genuinely different binary — not merely by a process
+// that continues running — and a libc malloc-based allocator (the pattern
+// ffmpeg's own allocator uses) degrades gracefully under the ceiling: malloc
+// returns NULL, the caller reports its own failure and exits with an ordinary
+// non-zero status, not a signal.
+//
+// That refusal shape is not, on its own, enough to make internal/media treat
+// it as a fact about the file. Dispatch's own failures — the ceiling could
+// not be applied, or the real target could not be started at all — also exit
+// with an ordinary positive status, because a signal-based failure here would
+// abort the whole scan root over what may be nothing but a stale binary path.
+// Positive alone is not distinguishing, so internal/media does not classify
+// on exit code shape alone: it asks Failed, below, and treats a match as a
+// fact about the machine rather than about the file it was probing.
+//
+// # Two callers, one seam
+//
+// cmd/mediaserver's main calls Dispatch as its first statement, before
+// applying the process umask, for the same reason the umask lives there
+// rather than in a package under internal/: only the entry point owns the
+// process. (The stream-signing key is provisioned in cmd/mediaserver too, but
+// on a different argument — see that package's own comment; a bound on this
+// process's memory and a floor on file permissions are both properties of
+// the process, where the key is a policy choice about what to warn a
+// household about.) internal/media's own TestMain calls Dispatch too, for the
+// same reason on the test side: go test's own binary is what os.Executable()
+// resolves to inside a test, so proving the mechanism against a real ffprobe
+// needs the test binary to answer the sentinel the same way mediaserver does.
+package memlimit
+
+import (
+	"os"
+	"runtime"
+	"strconv"
+	"syscall"
+	"unsafe"
+)
+
+// sentinel marks a trampoline invocation. It is deliberately unmistakable —
+// no real filename or flag collides with it — because Dispatch's entire
+// safety property rests on never firing for an ordinary argv.
+const sentinel = "__mediaserver_memlimit_trampoline__"
+
+// exitSetrlimitFailed and exitExecFailed are the statuses Dispatch exits with
+// when the trampoline itself cannot do its job — an unparseable limit, a
+// ceiling the kernel would not apply, or a target that could not be started.
+// Both are ordinary, positive exit codes, on purpose: a signal-shaped failure
+// here would abort the whole scan root over what may be nothing but a stale
+// binary path, and a positive one at least reaches internal/media as
+// something Failed can recognise and treat as a machine fact rather than a
+// verdict on the file that was being probed. See Failed's own comment for
+// what a caller has to do with that distinction — a positive exit alone is
+// not enough, because the real ffprobe or ffmpeg also exits positive on an
+// ordinary refusal.
+// 70 and 71 were picked from the sysexits.h range (EX_SOFTWARE, EX_OSERR)
+// rather than from ffmpeg's own space, because a collision would be read the
+// expensive way round: a real refusal landing on one of these would be taken
+// for a machine fault and abort the whole scan root. ffprobe exits 0 or 1 and
+// nothing else. ffmpeg can exit with an AVERROR, which the kernel truncates to
+// the low byte of a negative number — an AVERROR(errno) therefore arrives as
+// 256 minus that errno, which would need errno 186 or 185 to collide where
+// linux defines nothing above 133, and an FFERRTAG arrives as the two's
+// complement of the tag's own leading byte, which is 0xF8 or an ASCII letter
+// for every tag libavutil defines and so never the 0xBA or 0xB9 a collision
+// would take.
+const (
+	exitSetrlimitFailed = 70
+	exitExecFailed      = 71
+)
+
+// Failed reports whether exitCode is one Dispatch's own failure paths
+// produce, as opposed to one the real target — ffprobe or ffmpeg — exited
+// with on its own account.
+//
+// A caller that ran a probe or extraction through Args must check this
+// before building a per-file verdict from the exit status: Dispatch fails
+// with an ordinary positive code precisely so a caller does not have to tell
+// a signal apart from an exit (see the package comment), but that also means
+// a positive code alone does not say which side produced it. internal/media
+// checks Failed and, when it matches, reports a fact about the machine — the
+// same disposition an unreadable trampoline binary or a wedged mount already
+// gets — rather than dropping the title the file would otherwise have become.
+func Failed(exitCode int) bool {
+	return exitCode == exitSetrlimitFailed || exitCode == exitExecFailed
+}
+
+// Args builds the argv a caller passes to exec.CommandContext in place of
+// binary and args directly, so that the process started is the trampoline
+// rather than the real target:
+//
+//	cmd := exec.CommandContext(ctx, self, memlimit.Args(limitBytes, binary, args)...)
+//
+// self must be the calling program's own executable, and must itself call
+// Dispatch with the arguments it was started with. On linux that is
+// "/proc/self/exe" rather than a path resolved once and cached: the kernel
+// re-resolves that symlink on every open, so an add-on upgrade replacing the
+// binary in place cannot leave every later exec pointing at a deleted inode.
+// os.Executable() is the fallback everywhere else; internal/media's
+// resolveTrampolineSelf is the pattern to copy.
+//
+// binary must already be a resolved path: Dispatch hands it to the kernel
+// directly, which does no PATH search and cannot run a shell builtin.
+//
+// limitBytes is the RLIMIT_AS ceiling in bytes. Zero is a caller error — on
+// linux it makes the eventual exec fail outright, since no process can run
+// inside a zero-byte address space — and Args does not itself validate that,
+// because the zero case belongs to whoever decides whether the trampoline is
+// used at all; see internal/media's Options.MemoryLimit.
+func Args(limitBytes uint64, binary string, args []string) []string {
+	out := make([]string, 0, 3+len(args))
+	out = append(out, sentinel, strconv.FormatUint(limitBytes, 10), binary)
+	return append(out, args...)
+}
+
+// Dispatch inspects args — a caller passes os.Args[1:] or the test
+// equivalent — and, if it is a trampoline invocation built by Args, applies
+// the encoded RLIMIT_AS ceiling to the current process (on linux only; see
+// the package comment) and replaces the process image with the real target.
+// It never returns on that path: either the exec succeeds, in which case
+// this process is no longer running Go code, or it fails, in which case
+// Dispatch exits with exitSetrlimitFailed or exitExecFailed — see Failed for
+// what a caller must do with those.
+//
+// The ceiling actually applied is the lower of limitBytes and whatever this
+// process already runs under — a unit file's LimitAS=, a container's own
+// bound — soft and hard each clamped against their own counterpart, for two
+// different reasons. The hard limit clamps because an unprivileged process
+// may lower RLIMIT_AS but never raise it again, so asking to raise one would
+// fail the whole trampoline with EPERM. The soft limit clamps so that a
+// tighter Cur an operator set deliberately is never silently widened back out
+// to limitBytes, which Setrlimit would otherwise allow without complaint,
+// since raising Cur below Max needs no privilege at all. A process whose own
+// limits cannot be read is the one case neither clamp covers: limitBytes is
+// then asked for as encoded, and a hard limit already below it fails the
+// trampoline with exitSetrlimitFailed rather than leaving the child
+// unbounded.
+//
+// So a caller cannot assume the child got exactly what Args encoded; it can
+// assume the child got no more than that.
+//
+// When args is not a trampoline invocation, Dispatch returns immediately and
+// does nothing, which is what makes it safe to call unconditionally as the
+// first statement of main or TestMain regardless of how the program was
+// actually started.
+//
+// Dispatch writes nothing to stdout or stderr on any path — those file
+// descriptors are inherited from the parent's exec.Cmd, the same pipe
+// internal/media's cappedBuffer captures as the real binary's own
+// diagnostics — and it hands the real target an empty environment
+// unconditionally, matching internal/media's own cmd.Env = []string{} on the
+// hop that spawns the trampoline in the first place: the stream-signing key
+// arrives through the environment precisely so a command line staying
+// world-readable does not leak it, and nothing in this package's own
+// argv — a limit, a resolved path, the file being probed — is a secret.
+func Dispatch(args []string) {
+	if len(args) < 3 || args[0] != sentinel {
+		return
+	}
+	// INVARIANT: nothing below may print. fds 1 and 2 are the parent's exec.Cmd
+	// pipes, read as ffprobe's own JSON and diagnostics — a debug line here
+	// corrupts a probe rather than explaining it.
+	// Fatal even off linux, where no ceiling would ever be applied: an argv
+	// this package did not build is not one to exec blindly.
+	limitBytes, err := strconv.ParseUint(args[1], 10, 64)
+	if err != nil {
+		os.Exit(exitSetrlimitFailed)
+	}
+	binary := args[2]
+	// argv[0] is the program name. Unlike exec.Command, the raw exec below
+	// prepends nothing, so the target has to repeat at the head of its own
+	// argv — which args[2:] already is, since args[2] is binary itself.
+	execArgs := args[2:]
+
+	// Every conversion syscall.Exec would otherwise do internally happens
+	// here, before the limit is applied, and nothing below this point may
+	// allocate. A Go process's own reserved address space is already well
+	// above any ceiling this package would ever be asked to apply, so
+	// Setrlimit succeeds and leaves the runtime instantly over its own
+	// budget — any further allocation this process makes, including the ones
+	// syscall.Exec would make on the caller's behalf, fails as a fatal
+	// runtime error rather than as the ordinary exec failure this function
+	// promises. Converting first and calling the syscall directly closes
+	// that window rather than merely narrowing it.
+	argv0, err := syscall.BytePtrFromString(binary)
+	if err != nil {
+		os.Exit(exitExecFailed)
+	}
+	argvp, err := syscall.SlicePtrFromStrings(execArgs)
+	if err != nil {
+		os.Exit(exitExecFailed)
+	}
+	// SlicePtrFromStrings returns len+1 entries, so even for nil this is a
+	// one-element slice holding execve's NULL terminator — which is what makes
+	// &envvp[0] below a pointer to an empty environment rather than to nothing.
+	envvp, err := syscall.SlicePtrFromStrings(nil)
+	if err != nil {
+		os.Exit(exitExecFailed)
+	}
+
+	if runtime.GOOS == "linux" {
+		// Max as well as Cur: rlimits survive exec, so lowering the hard limit
+		// too denies the exec'd target the right to raise its own ceiling back.
+		rlim := syscall.Rlimit{Cur: limitBytes, Max: limitBytes}
+		// Never raise an existing hard limit: an unprivileged process may
+		// lower RLIMIT_AS but never raise it again, so doing so
+		// unconditionally would fail with EPERM the moment this process
+		// already runs under a stricter ceiling — a unit file's LimitAS=, a
+		// container's --memory-swap, or a future cgroup limit of exactly the
+		// kind this package's own comment says may arrive later. Getrlimit
+		// first and clamp rather than assume nothing tighter is already set.
+		var current syscall.Rlimit
+		// A Getrlimit error leaves rlim unclamped rather than failing here: the
+		// Setrlimit below then either succeeds or returns EPERM, which already
+		// exits exitSetrlimitFailed.
+		if syscall.Getrlimit(syscall.RLIMIT_AS, &current) == nil {
+			// The hard limit clamps for the EPERM reason above; the soft
+			// limit clamps too, on a different reason — an operator who
+			// already runs this process under a tighter Cur (a unit file's
+			// LimitAS= with no matching hard limit, say) made that ceiling
+			// deliberately, and Setrlimit would otherwise happily raise it
+			// back to limitBytes without complaint, since raising Cur below
+			// Max needs no privilege at all.
+			// RLIM_INFINITY is ^uint64(0), so an unbounded ceiling sorts above
+			// any limitBytes and these unsigned compares need no special case.
+			if current.Max < rlim.Max {
+				rlim.Max = current.Max
+			}
+			if current.Cur < rlim.Cur {
+				rlim.Cur = current.Cur
+			}
+			// Unreachable while the kernel's own Cur <= Max holds, since both
+			// clamps above take the same limitBytes as their other operand.
+			// Kept because Setrlimit rejects Cur > Max with EINVAL outright.
+			if rlim.Cur > rlim.Max {
+				rlim.Cur = rlim.Max
+			}
+		}
+		if err := syscall.Setrlimit(syscall.RLIMIT_AS, &rlim); err != nil {
+			os.Exit(exitSetrlimitFailed)
+		}
+		// From here on, nothing may run that could allocate: raw execve
+		// rather than syscall.Exec, which would redo the conversions above
+		// and reintroduce exactly the window this sequencing exists to
+		// close. RawSyscall is the correct call on linux specifically — the
+		// standard library's own syscall.Exec uses it there too, and reaches
+		// for a libc-mediated form instead on darwin and the other platforms
+		// this branch never runs on.
+		//
+		// Two things syscall.Exec also does are knowingly skipped, because
+		// both live behind unexported stdlib symbols this package cannot
+		// call: runtime_BeforeExec/AfterExec's execLock, which serialises
+		// exec against a concurrent thread creation inside the runtime
+		// (golang.org/issue/19546) — Dispatch narrows rather than closes
+		// that race, the same way it narrows rather than closes the
+		// allocation window above — and the syscall package's own init()
+		// restoring RLIMIT_NOFILE to what it was before Go raised it at
+		// process start, so the exec'd ffprobe/ffmpeg inherits whatever
+		// soft NOFILE this process happened to start with rather than the
+		// caller's original value.
+		_, _, errno := syscall.RawSyscall(syscall.SYS_EXECVE,
+			uintptr(unsafe.Pointer(argv0)),
+			uintptr(unsafe.Pointer(&argvp[0])),
+			uintptr(unsafe.Pointer(&envvp[0])))
+		if errno != 0 {
+			os.Exit(exitExecFailed)
+		}
+		// unreachable: a successful execve replaces this process image.
+	}
+
+	// Every other GOOS proceeds unbounded rather than failing: RLIMIT_AS is
+	// not settable on darwin (verified — Setrlimit returns EINVAL there), and
+	// failing a developer's local probe over a bound that only the deployment
+	// target can enforce would make the package a liability off linux rather
+	// than a no-op. No ceiling is applied on this path, so the allocation
+	// window above does not apply either — the ordinary library call is fine.
+	if err := syscall.Exec(binary, execArgs, []string{}); err != nil {
+		os.Exit(exitExecFailed)
+	}
+	// unreachable: syscall.Exec replaces this process image on success.
+}

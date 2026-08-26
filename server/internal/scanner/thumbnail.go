@@ -229,7 +229,11 @@ func (s *Scanner) thumbnailAll(
 					// and the title's own relative path are what identify it,
 					// and the mount point is never disclosed. This one is a log
 					// line rather than an unmatched_file row, for the reason
-					// this method's own documentation gives.
+					// this method's own documentation gives. That includes
+					// media.ErrExtractMemoryLimitFailed: unlike its probe-side
+					// counterpart, it does not stop this pass — see that error's
+					// own comment for why an extraction that never happened only
+					// costs a picture, not the title's row.
 					s.logger.WarnContext(ctx, "could not generate a thumbnail",
 						"library", lib.Name, "file", relPath, "error", err)
 				}

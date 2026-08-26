@@ -17,6 +17,7 @@ contains.
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | real |
+| `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, and sweep the thumbnail cache. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
@@ -28,11 +29,12 @@ contains.
 ```
   cmd/mediaserver
         │  wiring only
+        ├──► memlimit/                 (answers the trampoline before anything else runs)
         ▼
       api/  ────implements────►  api/gen.ServerInterface   (generated from the contract)
         │
         ├──► auth/ ──────► storage/   (check a token, run the pairing flow)
-        ├──► scanner/ ──► media/    (ffprobe, and ffmpeg for thumbnails)
+        ├──► scanner/ ──► media/ ──► memlimit/   (ffprobe/ffmpeg, and the trampoline that bounds them)
         │        └─────► naming/    (path and episode parsing)
         │        └─────► storage/   (reconcile against the index)
         ├──► streaming/ ──► storage/  (resolve an id to a path, then serve bytes)
@@ -96,8 +98,9 @@ before a byte is written.
 
 ## No READMEs below this point
 
-Individual packages here document themselves with a `doc.go` package comment — the idiomatic Go
-place for it, which `go doc` and every editor already read. A README beside it would be a second
+Individual packages here document themselves with a package comment — in a `doc.go` where the
+package spans several files, on the `package` clause itself where it does not, as `memlimit/` does.
+That is the idiomatic Go place for it, which `go doc` and every editor already read. A README beside it would be a second
 copy that drifts. This file covers the set of them and the direction they depend in; the packages
 cover their own contents.
 

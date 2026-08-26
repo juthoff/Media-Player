@@ -66,12 +66,23 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
-// TestMain skips the whole package on Windows. Every scenario stands ffprobe up
-// as a shell script, and the ones that do not still need a child process that
-// behaves like a POSIX one.
+// TestMain answers memlimit's trampoline before anything else, then skips the
+// whole package on Windows. Every scenario stands ffprobe up as a shell
+// script, and the ones that do not still need a child process that behaves
+// like a POSIX one.
+//
+// The Dispatch call is what lets memorylimit_test.go prove the trampoline
+// against a real ffprobe: os.Executable() inside a test resolves to this test
+// binary, not to mediaserver, so this binary has to answer the same sentinel
+// mediaserver's own main does. It is a no-op for every other scenario in this
+// package — nothing else sets Options.MemoryLimit, so Dispatch never
+// recognises what go test itself passes as a trampoline invocation and
+// returns immediately.
 func TestMain(m *testing.M) {
+	memlimit.Dispatch(os.Args[1:])
 	if runtime.GOOS == "windows" {
 		fmt.Println("skipping internal/media: the scenarios need a POSIX shell")
 		os.Exit(0)
