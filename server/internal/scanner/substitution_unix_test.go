@@ -12,16 +12,32 @@
 // fakeFFprobe.afterProbing installs.
 //
 // The ordering is deterministic rather than merely likely, and it is worth
-// stating exactly why. The walk yields files in lexical order; probeAll starts
-// them in that order behind a semaphore of ProbeConcurrency slots; and the hook
-// runs before the fake ffprobe exits, so the file it fires on is still holding
-// its slot while the substitution happens. Installing the hook on the first
-// ProbeConcurrency files therefore stops every later probe from starting until
-// one of them has finished, and each of those hooks performs every substitution
-// the scenario needs. Whichever finishes first, the mount has already changed
-// before any of the files it changed can be reached. That is why the hooks below
-// sit on the lexically first files and the substituted ones on the last, and why
-// there is no sleep anywhere in this file.
+// stating exactly why, because the reason changed. probeAll starts the files the
+// walk found in the order the walk found them, behind a semaphore of
+// ProbeConcurrency slots; and the hook runs before the fake ffprobe exits, so
+// the file it fires on is still holding its slot while the substitution happens.
+// Installing the hook on the first ProbeConcurrency files therefore stops every
+// later probe from starting until one of them has finished, and each of those
+// hooks performs every substitution the scenario needs. Whichever finishes
+// first, the mount has already changed before any of the files it changed can be
+// reached. That is why the hooks below sit on the files the walk reaches first
+// and the substituted ones on files it reaches later, and why there is no sleep
+// anywhere in this file.
+//
+// What that order is, though, is no longer something a name can decide. The walk
+// reads a directory in bounded batches and takes whatever order the filesystem
+// hands back — see walkRoot's own doc comment for why it gave up the lexical
+// order filepath.WalkDir promised, and why nothing downstream needed it. So
+// these scenarios ask the mount what the order will be, through walkOrder below,
+// and hand out the roles afterwards: the file the walk will reach first becomes
+// the trigger, and the substitutions are staged on files it will reach later.
+// That rests on exactly the assumption walkRoot documents as its working
+// condition — that an unchanged directory comes back in the same order across
+// two reads on the same live mount — and it is the honest place to rest, because
+// the alternative is a test that passes when the filesystem happens to agree
+// with the alphabet and silently proves nothing when it does not. If the
+// assumption ever fails here, the argv assertion fails loudly rather than
+// quietly passing.
 //
 // Package scanner_test: see scanner_test.go for the index, the tree builders,
 // the fake ffprobe and the counters.
@@ -128,6 +144,44 @@ func under(root, relPath string) string {
 	return filepath.Join(root, filepath.FromSlash(relPath))
 }
 
+// walkOrder returns the order the scan's walk will meet a flat root's entries
+// in, as base names.
+//
+// Read the way the walk itself reads it: (*os.File).ReadDir, which — unlike
+// os.ReadDir, the package-level function that sorts and that filepath.WalkDir
+// used internally — returns entries in whatever order the filesystem hands them
+// back. For a directory this small the walk takes the whole listing in its first
+// batch, so this is the same sequence, from the same syscall, against the same
+// unchanged directory a moment before the scan runs.
+//
+// Every caller here is a flat fixture on purpose. Nesting would make this a
+// claim about the traversal's own depth-first order as well as the filesystem's,
+// and none of these scenarios needs a subdirectory to say what it is saying.
+func walkOrder(t *testing.T, root string) []string {
+	t.Helper()
+
+	dir, err := os.Open(root)
+	if err != nil {
+		t.Fatalf("opening the fixture root to learn what order it will be walked in: %v", err)
+	}
+	// Deferred rather than registered with t.Cleanup, and deliberately: this
+	// handle must not outlive the helper — the scan opens the root again for
+	// itself, and a descriptor left over from here would be one this test was
+	// holding for no reason.
+	defer dir.Close()
+
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		t.Fatalf("reading the fixture root to learn what order it will be walked in: %v", err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
 // reportEntry returns the report entry for one path under a root, failing the
 // test when the scan recorded none.
 func reportEntry(t *testing.T, db *storage.DB, libraryID, relPath string) library.UnmatchedFile {
@@ -152,23 +206,27 @@ func TestSubstitutedFile(t *testing.T) {
 	// reason carries a path separator.
 	t.Parallel()
 
-	// The names carry the ordering: the walk yields lexically, so the trigger
-	// must sort ahead of both substituted files. Renaming one breaks it silently.
-	const (
-		trigger = "Anfang (2001).mp4"
-		pipe    = "Zwei Pfeifen (2020).mp4"
-		link    = "Zwielicht (1996).mp4"
-	)
-
 	db := openIndex(t)
 	fake := newFFprobe(t)
 	root := writeTree(t,
-		trigger,
+		"Anfang (2001).mp4",
 		"Casablanca (1942).mp4",
 		"Metropolis (1927).mp4",
-		pipe,
-		link,
+		"Zwei Pfeifen (2020).mp4",
+		"Zwielicht (1996).mp4",
 	)
+
+	// The roles come from the order the mount will hand these five names back,
+	// not from the names themselves — see the file header. With one probe slot
+	// the pass is strictly sequential, so the only thing a role needs is a
+	// position: the first file probed is the trigger, and anything after it is
+	// still on disk unprobed when the trigger's hook runs.
+	order := walkOrder(t, root)
+	if len(order) != 5 {
+		t.Fatalf("the fixture root holds %d entries, want the 5 that were written", len(order))
+	}
+	trigger, pipe, link := order[0], order[1], order[2]
+	untouched := []string{trigger, order[3], order[4]}
 	// The file the link points at is a real, playable MP4 outside the library.
 	// If anything ever followed the link, the scan would index a title from a
 	// directory nobody configured — which is the outcome the argv assertion
@@ -215,7 +273,7 @@ func TestSubstitutedFile(t *testing.T) {
 	// The other three are ordinary files that never changed, and a scan that
 	// reported two substitutions by giving up on the root would pass every
 	// assertion above.
-	for _, relPath := range []string{trigger, "Casablanca (1942).mp4", "Metropolis (1927).mp4"} {
+	for _, relPath := range untouched {
 		file := mediaFileAt(t, db, roots[0].ID, relPath)
 		if file.ProbedAt == nil {
 			t.Errorf("the indexed file %q has no ProbedAt, want the probe that wrote it", relPath)
@@ -244,25 +302,28 @@ func TestSubstitutedPipesFreeThePool(t *testing.T) {
 	// the error from a second Start.
 	t.Parallel()
 
-	// Both triggers sort ahead of both pipes, for the reason the file header
-	// gives; renaming any of the four breaks the ordering silently.
-	const (
-		firstTrigger  = "Anfang (2001).mp4"
-		secondTrigger = "Auftakt (2003).mp4"
-		firstPipe     = "Zwei Pfeifen (2020).mp4"
-		secondPipe    = "Zwielicht (1996).mp4"
-	)
-
 	db := openIndex(t)
 	fake := newFFprobe(t)
 	root := writeTree(t,
-		firstTrigger,
-		secondTrigger,
+		"Anfang (2001).mp4",
+		"Auftakt (2003).mp4",
 		"Casablanca (1942).mp4",
 		"Metropolis (1927).mp4",
-		firstPipe,
-		secondPipe,
+		"Zwei Pfeifen (2020).mp4",
+		"Zwielicht (1996).mp4",
 	)
+
+	// The roles come from the order the mount will hand these six names back —
+	// see the file header. Two slots this time, so the triggers have to be the
+	// first two files the walk found: between them they occupy the whole pool,
+	// and no third probe can start until one of them has finished and run its
+	// hook.
+	order := walkOrder(t, root)
+	if len(order) != 6 {
+		t.Fatalf("the fixture root holds %d entries, want the 6 that were written", len(order))
+	}
+	firstTrigger, secondTrigger := order[0], order[1]
+	firstPipe, secondPipe := order[2], order[3]
 
 	// Both triggers perform both substitutions, each through staging names of its
 	// own. Either one finishing is what frees the first slot, so whichever it is,

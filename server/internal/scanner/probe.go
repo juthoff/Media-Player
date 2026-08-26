@@ -192,7 +192,13 @@ type probeResult struct {
 // The probes run concurrently and every database write happens afterwards on the
 // caller's goroutine. The index has a single writer connection, so concurrent
 // upserts would only queue behind each other; serialising them keeps the
-// counters, the log and the report in path order instead.
+// counters and the writes in one fixed order instead of a racing one.
+//
+// That order is the walk's own, and the walk does not sort: walkRoot visits
+// entries in whatever order the filesystem returns them, so the fan-out here —
+// which file a child is forked for first, and the order the probes' own log
+// lines come out in — follows the mount rather than the alphabet. The report is
+// put in path order later, by dedupeFindings, and not by anything here.
 func (s *Scanner) probeAll(ctx context.Context, root string, targets []walkedFile) (map[string]probeResult, error) {
 	results := make(map[string]probeResult, len(targets))
 
