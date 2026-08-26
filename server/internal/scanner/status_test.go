@@ -30,12 +30,18 @@
 //  4. the report describes each root separately and the run as their sum —
 //     checks: LibrarySummary.Name, Type, FilesSeen, FilesAdded and
 //     AmbiguousSeasons per root, the run totals against the sum of them, the
-//     order and uniqueness of Report.Unmatched, and the episode numbers of an
-//     ambiguous season
+//     order and uniqueness of Report.Unmatched, that Report.Truncated is false
+//     for an ordinary run, and the episode numbers of an ambiguous season
 //  5. a request naming roots scans only those, and an unknown one scans nothing
 //     — checks: which roots hold rows afterwards, the report's library list,
 //     the number of probes, that Start returns ErrNoSuchLibrary, and that
 //     Status still describes the previous run
+//  6. a root past the report's cap is truncated while the count stays true —
+//     checks: Status.State, len(Report.Unmatched) against the contract's
+//     maxItems, Report.Truncated, the Path of the first and last entry kept and
+//     the absence of the one past the cap, Counts.Unmatched as the uncapped
+//     total, the unmatched_file rows the index holds, and the flag, the list,
+//     the counts and the rows again after a rescan of the tidied-up root
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -49,7 +55,9 @@ package scanner_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -284,7 +292,8 @@ func TestStatus(t *testing.T) {
 		// Attributes checked: each LibrarySummary's Name, Type, FilesSeen,
 		// FilesAdded and AmbiguousSeasons; Counts against the sum of the
 		// summaries; the order and uniqueness of Report.Unmatched and each entry's
-		// Reason; and the episode numbers of the ambiguous season.
+		// Reason; Report.Truncated; and the episode numbers of the ambiguous
+		// season.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -374,6 +383,13 @@ func TestStatus(t *testing.T) {
 		}
 		if len(status.Report.Unmatched) != len(wantEntries) {
 			t.Fatalf("the report lists %v, want %d entries", status.Report.Unmatched, len(wantEntries))
+		}
+		// Three entries is the ordinary case, and the ordinary case is not a
+		// truncated one: a flag set for a report that holds everything it found
+		// would tell the household to distrust a complete list.
+		if status.Report.Truncated {
+			t.Errorf("Report.Truncated = true for a run that reported all %d of the files it "+
+				"could not place, want false", len(wantEntries))
 		}
 		for i, want := range wantEntries {
 			got := status.Report.Unmatched[i]
@@ -506,6 +522,130 @@ func TestStatus(t *testing.T) {
 						"report the household is reading", after.StartedAt, before.StartedAt)
 				}
 			})
+		}
+	})
+
+	t.Run("a root past the report's cap is truncated while the count stays true", func(t *testing.T) {
+		// Attributes checked: Status.State, len(Report.Unmatched),
+		// Report.Truncated, the Path of the first and last entry kept and the
+		// absence of the first one dropped, Counts.Unmatched, the unmatched_file
+		// rows under the root, and the same four after a second scan of the
+		// tidied-up root.
+		t.Parallel()
+
+		// The shape #27 was opened for: an Extras tree, or a pile of .AppleDouble
+		// resource forks, producing thousands of entries where an ordinary library
+		// produces none — on getScanStatus, which clients are told to poll
+		// repeatedly and which copies the whole list on every one.
+		//
+		// The bound is written out as the literal rather than read from the
+		// package, because scanner.maxReportUnmatched is unexported and because
+		// this is the number the contract declares as ScanReport.unmatched's
+		// maxItems. Stating it independently here is what makes the two have to
+		// agree: a server that capped at some other number would generate clients
+		// whose own validation rejects its responses.
+		const reportCap = 500
+		// Past the cap by enough that the overshoot cannot be an off-by-one, and
+		// small enough to stay a few hundred kilobytes of temporary files.
+		const extras = reportCap + 120
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4")
+		// Zero-padded and four digits wide, so that the lexicographic order the
+		// report is built in is also the numeric one — which is what lets the
+		// scenario below name the last entry kept and the first one dropped.
+		for i := range extras {
+			writeUnder(t, films, fmt.Sprintf("Extras/%04d.txt", i), []byte("nichts zu sehen\n"))
+		}
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — files that cannot be classified are "+
+				"counted and listed, never a reason for the run to fail", status.State,
+				status.Error, scanner.StateCompleted)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+
+		if got := len(status.Report.Unmatched); got != reportCap {
+			t.Fatalf("Report.Unmatched holds %d entries, want %d — the contract declares "+
+				"maxItems 500 on this list, but nothing generated enforces it, so a scanner "+
+				"bug here would silently send a longer response than the contract promises",
+				got, reportCap)
+		}
+		if !status.Report.Truncated {
+			t.Error("Report.Truncated = false for a run that could not list everything it " +
+				"found, want true — without the flag a household reads a capped list as the " +
+				"whole of what the scan could not place")
+		}
+
+		// The entries kept are the first five hundred by path, which is the order
+		// the report is built in. Naming the boundary explicitly is what separates
+		// a cap from a scan that stopped classifying files partway through.
+		if got, want := status.Report.Unmatched[0].Path, "Extras/0000.txt"; got != want {
+			t.Errorf("Report.Unmatched[0].Path = %q, want %q", got, want)
+		}
+		if got, want := status.Report.Unmatched[reportCap-1].Path,
+			fmt.Sprintf("Extras/%04d.txt", reportCap-1); got != want {
+			t.Errorf("Report.Unmatched[%d].Path = %q, want %q", reportCap-1, got, want)
+		}
+		dropped := fmt.Sprintf("Extras/%04d.txt", reportCap)
+		for _, entry := range status.Report.Unmatched {
+			if entry.Path == dropped {
+				t.Errorf("the report carries %q, which is past the cap", dropped)
+			}
+		}
+
+		// The claim the whole change rests on: the list is bounded and the count is
+		// not. A client reading unmatchedCount is told how many files the scan
+		// really could not place, however few of them the report can carry.
+		checkCounts(t, status.Counts, counts{seen: 1, added: 1, unmatched: extras})
+		if status.Counts.Unmatched == len(status.Report.Unmatched) {
+			t.Errorf("Counts.Unmatched = %d, the same as the capped list — the count is the "+
+				"figure a household is told to trust, and a count that stopped where the list "+
+				"did would understate a pathological root by %d files",
+				status.Counts.Unmatched, extras-reportCap)
+		}
+
+		// The cap bounds one response, not the index. Everything the scan could not
+		// place is still recorded, so an operator who wants the whole list has
+		// somewhere to get it and the next scan reconciles against all of it.
+		if stored := unmatchedFor(t, db, roots[0].ID); len(stored) != extras {
+			t.Errorf("the index holds %d unmatched rows, want all %d — the cap is what one "+
+				"poll carries, not what the scan recorded", len(stored), extras)
+		}
+
+		// Tidied up and scanned again. The flag lives on the report a run builds
+		// from scratch, so a second run over a root with nothing left to report has
+		// to come back clean: a Truncated that survived into the next scan would
+		// have the household chasing a list that is already complete.
+		if err := os.RemoveAll(filepath.Join(films, "Extras")); err != nil {
+			t.Fatalf("removing the extras: %v", err)
+		}
+
+		tidied := runScan(t, s, scanner.Request{})
+		if tidied.State != scanner.StateCompleted {
+			t.Fatalf("the second run ended %q (%s), want %q", tidied.State, tidied.Error,
+				scanner.StateCompleted)
+		}
+		if tidied.Report == nil {
+			t.Fatal("Status.Report = nil after the second scan")
+		}
+		if tidied.Report.Truncated {
+			t.Error("Report.Truncated = true for a run that found nothing it could not place, " +
+				"want false — the flag describes this run's report, not the previous one's")
+		}
+		if got := len(tidied.Report.Unmatched); got != 0 {
+			t.Errorf("Report.Unmatched holds %v after the extras were removed, want none",
+				tidied.Report.Unmatched)
+		}
+		checkCounts(t, tidied.Counts, counts{seen: 1})
+		if stored := unmatchedFor(t, db, roots[0].ID); len(stored) != 0 {
+			t.Errorf("the index still holds %d unmatched rows, want none", len(stored))
 		}
 	})
 }

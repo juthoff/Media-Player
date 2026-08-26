@@ -404,7 +404,10 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 		}
 
 		report.Libraries = append(report.Libraries, summary)
-		report.Unmatched = append(report.Unmatched, unmatched...)
+		report.addUnmatched(unmatched)
+		// INVARIANT: the list caps, the count does not. finishRoot is given this
+		// root's own findings, never len(report.Unmatched), or #27's cap would
+		// silently understate the total the household is shown.
 		s.finishRoot(summary, len(unmatched))
 	}
 
@@ -446,6 +449,11 @@ func (s *Scanner) beginRoot(root library.Library) {
 // Unmatched is added per root rather than counted over the whole report,
 // because deduplication happens per root — unmatched_file is unique on
 // (library_id, path), so two roots may legitimately report the same path.
+//
+// The caller counts the root's own findings and not what the report accepted of
+// them. Those are two different numbers as soon as Report.addUnmatched starts
+// capping, and this is the one that has to stay true: it is what a client polls
+// and what a truncated report sends the household to instead of its own list.
 func (s *Scanner) finishRoot(summary LibrarySummary, unmatched int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
