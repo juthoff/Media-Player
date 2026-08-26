@@ -1,0 +1,379 @@
+// Tests for the cap reconcileSeries puts on one series folder: how many of a
+// folder's files it will hand to a single naming.ParseSeries call, which ones,
+// and what it reports about the rest.
+//
+// Package scanner, not scanner_test, and for the reason status_internal_test.go
+// gives about its own subject. maxSeriesFolderFiles is unexported, and from
+// outside the package the cap is reachable only through a real scan of a root
+// holding more than five thousand indexed files. status_test.go does drive
+// exactly that, because the end-to-end claim — the run completes and every
+// capped row commits — is worth making against the real thing. What a scan
+// cannot state cheaply is the arithmetic around the boundary: a folder one file
+// short of the cap, a folder that fills it exactly, two folders where only one
+// overflows, and the claim that a folder past the cap costs one report entry
+// rather than one per file it dropped. Each of those is a separate branch, and
+// each is one wrong comparison away from either losing a folder's files
+// silently or producing the very flood the cap exists to prevent.
+//
+// The fixture is a synthetic `current` map of the shape the probe pass hands
+// over — relative path to media_file row — and every path in it is a file lying
+// directly in its series folder. naming.ParseSeries rejects such a file with
+// ReasonNoSeasonFolder while still naming it, and that is what makes "which
+// files reached the parser" observable from the outside: exactly one unmatched
+// entry per path handed over, carrying that path, and none at all for a path
+// that was dropped before the call. It also keeps every scenario free of
+// series, season and episode writes, so the index behind the Scanner is only
+// there for the prune reconcileSeries ends with.
+//
+// Scenarios:
+//  1. every folder shape in the table — checks: the paths that reached
+//     naming.ParseSeries per folder and their order, the folders carrying a
+//     finding whose reason is ReasonSeriesFolderTruncated and the path each of
+//     those findings carries, and the total number of findings, which is what
+//     separates one entry per truncated folder from one per dropped file
+//  2. two runs over one unchanged input keep the same files — checks: the path
+//     and reason of every finding of the second run against the first, in order
+//  3. the series cap is reachable below the walk cap — checks:
+//     maxSeriesFolderFiles against maxWalkedFiles
+//
+// Out of scope:
+//   - Whether the surviving files are then numbered correctly. That is
+//     internal/naming's subject, and reconcileSeries hands a truncated folder to
+//     the same call it hands an untruncated one.
+//   - The rows a capped scan writes and the state it finishes in, which
+//     status_test.go drives end to end against a real root.
+//   - The walk's own cap, maxWalkedFiles, and what a truncated walk then leaves
+//     in the index. status_test.go's scenario 9 drives that end to end, at its
+//     real two-hundred-thousand-entry scale. What scenario 3 adds from this side
+//     is the one thing about it that regresses silently here: that the walk's
+//     cap stays above the cap this file is about, since a walk stopping first
+//     would make every scenario above unreachable by a real scan.
+package scanner
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// seriesFilePath is where the nth synthetic file of a folder lies.
+//
+// Zero-padded to five digits, which is wider than any count here, so that the
+// lexicographic order of the paths is also their numeric one. Every claim in
+// this file about "the first n files" is a claim about path order, and a
+// fixture whose two orders disagreed could not tell a cap that kept the first n
+// from one that kept whichever n a map happened to yield.
+func seriesFilePath(folder string, n int) string {
+	return fmt.Sprintf("%s/%05d.mp4", folder, n)
+}
+
+// seriesFolders builds the map the probe pass hands reconcileSeries: one entry
+// per file, keyed by its path below the root.
+//
+// sizes says how many files lie directly under each folder. Nothing below the
+// key is read by the code under test — the grouping works off the paths alone —
+// but the rows are filled in anyway, because a fixture that only half exists is
+// a fixture the next scenario cannot reuse.
+func seriesFolders(libraryID string, sizes map[string]int) map[string]library.MediaFile {
+	total := 0
+	for _, size := range sizes {
+		total += size
+	}
+
+	current := make(map[string]library.MediaFile, total)
+	for folder, size := range sizes {
+		for n := range size {
+			relPath := seriesFilePath(folder, n)
+			current[relPath] = library.MediaFile{
+				ID:           fmt.Sprintf("media-%s-%05d", folder, n),
+				LibraryID:    libraryID,
+				RelativePath: relPath,
+			}
+		}
+	}
+	return current
+}
+
+// reconciler builds a Scanner over a real index and returns it with a series
+// root already stored.
+//
+// SQLite is embedded, so this is the real driver against a real file, the same
+// choice scanner_test.go's openIndex makes and for the same reason. It is here
+// for one call: reconcileSeries ends with a prune, which deletes the season and
+// series rows nothing points at. None of the scenarios below write any, so the
+// index stays empty throughout — but a nil one would panic on the way out, and
+// stubbing the repository would prove the stub.
+//
+// The Scanner is built as a struct literal rather than through New, because
+// reconcileSeries reads exactly two of its fields and New would additionally
+// demand a Prober and an extension list that nothing here would ever consult.
+func reconciler(t *testing.T) (*Scanner, library.Library) {
+	t.Helper()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+
+	roots, err := db.Libraries().Sync(t.Context(), []library.Library{
+		{Name: "Serien", Type: library.TypeSeries, Path: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatalf("seeding the series root: %v", err)
+	}
+	return &Scanner{db: db, logger: logger}, roots[0]
+}
+
+// reconcile runs one pass over a synthetic library and returns what it could
+// not place.
+func reconcile(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) []finding {
+	t.Helper()
+
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, rootIndex{}, nil, &summary)
+	if err != nil {
+		t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
+	}
+	return findings
+}
+
+// handedOver returns the paths that reached naming.ParseSeries, grouped by the
+// folder they lie under and left in the order the findings arrived.
+//
+// Every fixture path in this file is a file directly inside its series folder,
+// which the parser rejects by name — so a ReasonNoSeasonFolder finding is the
+// receipt for one path having been handed over, and the absence of one is the
+// receipt for it having been dropped before the call.
+func handedOver(findings []finding) map[string][]string {
+	reached := make(map[string][]string)
+	for _, item := range findings {
+		if item.reason != naming.ReasonNoSeasonFolder {
+			continue
+		}
+		folder, _, nested := strings.Cut(item.path, "/")
+		if !nested {
+			continue
+		}
+		reached[folder] = append(reached[folder], item.path)
+	}
+	return reached
+}
+
+// truncatedFolders returns the path of every truncation finding, in the order
+// the findings arrived.
+func truncatedFolders(findings []finding) []string {
+	var folders []string
+	for _, item := range findings {
+		if item.reason == ReasonSeriesFolderTruncated {
+			folders = append(folders, item.path)
+		}
+	}
+	return folders
+}
+
+// TestReconcileSeriesFolderCap covers the bound on one series folder's
+// contribution to a single parse. See scenario 1 in the file header.
+func TestReconcileSeriesFolderCap(t *testing.T) {
+	t.Parallel()
+
+	// Restated as an expression of maxSeriesFolderFiles rather than as the
+	// literal 5000, because these rows are about the arithmetic around the
+	// boundary and not about where the boundary sits. Named limit rather than
+	// cap, which is a builtin the rows would otherwise shadow.
+	const limit = maxSeriesFolderFiles
+
+	tests := []struct {
+		name string
+		// folders is how many files lie directly under each series folder.
+		folders map[string]int
+		// wantTruncated is the folder named by each truncation finding, in the
+		// order the findings are expected to arrive.
+		wantTruncated []string
+		// wantHandedOver is how many of each folder's files are expected to
+		// reach naming.ParseSeries. They must be that folder's first, by path.
+		wantHandedOver map[string]int
+	}{
+		{
+			name:           "an ordinary folder is handed over whole",
+			folders:        map[string]int{"Dark": 3},
+			wantTruncated:  nil,
+			wantHandedOver: map[string]int{"Dark": 3},
+		},
+		{
+			// One below the boundary, so that the cap is the one the constant
+			// declares rather than an off-by-one of its own.
+			name:           "a folder one file short of the cap is handed over whole",
+			folders:        map[string]int{"Dark": limit - 1},
+			wantTruncated:  nil,
+			wantHandedOver: map[string]int{"Dark": limit - 1},
+		},
+		{
+			// Nothing was dropped, so nothing is reported. A folder that filled
+			// the cap exactly and reported itself would tell a household that
+			// part of a complete series is missing from its library.
+			name:           "a folder that fills the cap exactly is handed over whole and not reported",
+			folders:        map[string]int{"Dark": limit},
+			wantTruncated:  nil,
+			wantHandedOver: map[string]int{"Dark": limit},
+		},
+		{
+			name:           "a folder one file past the cap keeps its first 5,000 and is reported once",
+			folders:        map[string]int{"Dark": limit + 1},
+			wantTruncated:  []string{"Dark"},
+			wantHandedOver: map[string]int{"Dark": limit},
+		},
+		{
+			// The shape #51 was opened for: a folder holding far more files than
+			// one parse will take, where the count of dropped files is what a
+			// naive report would multiply itself by.
+			name:           "a folder far past the cap still hands over exactly 5,000 and is reported once",
+			folders:        map[string]int{"Dark": limit + 120},
+			wantTruncated:  []string{"Dark"},
+			wantHandedOver: map[string]int{"Dark": limit},
+		},
+		{
+			// The cap is per folder, not per root. A pathological folder must not
+			// cost its neighbours the files they were going to be numbered from.
+			name:           "only the folder past the cap is truncated",
+			folders:        map[string]int{"Dark": limit + 3, "Babylon Berlin": 4},
+			wantTruncated:  []string{"Dark"},
+			wantHandedOver: map[string]int{"Dark": limit, "Babylon Berlin": 4},
+		},
+		{
+			// Two truncation findings, in folder order rather than in whatever
+			// order a map yielded — which is what makes two scans of one
+			// unchanged library produce the same report.
+			name:           "two folders past the cap are each reported once, in folder order",
+			folders:        map[string]int{"Tatort": limit + 2, "Dark": limit + 2},
+			wantTruncated:  []string{"Dark", "Tatort"},
+			wantHandedOver: map[string]int{"Dark": limit, "Tatort": limit},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the path of every ReasonSeriesFolderTruncated
+			// finding and their order, the paths handed to naming.ParseSeries per
+			// folder and their order, and len(findings).
+			t.Parallel()
+
+			s, lib := reconciler(t)
+			findings := reconcile(t, s, lib, seriesFolders(lib.ID, tc.folders))
+
+			if got := truncatedFolders(findings); !slices.Equal(got, tc.wantTruncated) {
+				t.Errorf("the folders reported as truncated are %v, want %v — this entry is the "+
+					"only thing that tells a household part of a series folder was left out of "+
+					"this scan", got, tc.wantTruncated)
+			}
+
+			reached := handedOver(findings)
+			for folder, want := range tc.wantHandedOver {
+				got := reached[folder]
+				if len(got) != want {
+					t.Errorf("%d of %q's files reached naming.ParseSeries, want %d — over the cap "+
+						"is a folder that could take the process down with it, under it is a "+
+						"series the household is silently missing episodes of",
+						len(got), folder, want)
+					continue
+				}
+				// The kept files have to be the folder's first by path, on every
+				// run: a cap that kept an arbitrary subset would give two scans of
+				// one unchanged library two different libraries.
+				for i := range want {
+					if wantPath := seriesFilePath(folder, i); got[i] != wantPath {
+						t.Errorf("the file at position %d of %q's parse is %q, want %q — the files "+
+							"kept are the folder's first, in path order", i, folder, got[i], wantPath)
+						break
+					}
+				}
+			}
+
+			// One entry per truncated folder and one per file handed over, and
+			// nothing else. A cap that reported each dropped file would pass every
+			// assertion above and still be the flood it exists to prevent.
+			wantFindings := len(tc.wantTruncated)
+			for _, handed := range tc.wantHandedOver {
+				wantFindings += handed
+			}
+			if len(findings) != wantFindings {
+				t.Errorf("the pass produced %d findings, want %d — a truncated folder costs one "+
+					"report entry, not one per file it dropped", len(findings), wantFindings)
+			}
+		})
+	}
+}
+
+// TestReconcileSeriesFolderCapIsDeterministic checks that a pathological root
+// truncates to the same files twice. See scenario 2 in the file header.
+func TestReconcileSeriesFolderCapIsDeterministic(t *testing.T) {
+	// Attributes checked: the path and reason of every finding of the second
+	// pass, against the first, in order.
+	t.Parallel()
+
+	// Two passes inside one process rather than two scans across two, which is
+	// what makes this falsifiable at all: Go randomises map iteration order per
+	// range statement, so a grouping loop that read `current` directly would
+	// keep a different five thousand files here on the second pass than on the
+	// first. Sorting the paths up front is the whole of what stops it, and
+	// nothing else in the suite would notice its removal.
+	s, lib := reconciler(t)
+	current := seriesFolders(lib.ID, map[string]int{
+		"Dark":           maxSeriesFolderFiles + 120,
+		"Babylon Berlin": 7,
+	})
+
+	first := reconcile(t, s, lib, current)
+	second := reconcile(t, s, lib, current)
+
+	if len(first) != len(second) {
+		t.Fatalf("the two passes produced %d and %d findings over one unchanged library — a "+
+			"rescan that nothing prompted must not change what the household is told is missing",
+			len(first), len(second))
+	}
+	for i := range first {
+		if first[i] != second[i] {
+			t.Fatalf("finding %d is {%q, %q} on the first pass and {%q, %q} on the second — which "+
+				"files survive the cap has to be the same every time, or a rescan silently swaps "+
+				"one part of a series for another", i, first[i].path, first[i].reason,
+				second[i].path, second[i].reason)
+		}
+	}
+}
+
+// TestSeriesFolderCapIsReachable checks that the two bounds #51 introduced
+// compose. See scenario 3 in the file header.
+func TestSeriesFolderCapIsReachable(t *testing.T) {
+	// Attributes checked: maxSeriesFolderFiles against maxWalkedFiles.
+	t.Parallel()
+
+	// The two caps are chosen independently, in different files, against
+	// different costs — one bounds a whole root's walk, the other one call into
+	// internal/naming. Nothing but this connects them, and the connection is
+	// load-bearing: a walk that stopped at or below the series cap would mean no
+	// folder could ever reach maxSeriesFolderFiles, turning the grouping cap and
+	// its report entry into code no scan can execute. That regression compiles,
+	// passes every other test in this package, and shows up only as a library
+	// that quietly stops at the walk bound instead.
+	if maxSeriesFolderFiles >= maxWalkedFiles {
+		t.Errorf("maxSeriesFolderFiles = %d and maxWalkedFiles = %d — the walk stops first, so "+
+			"the series folder cap can never be reached and every scenario above tests a branch "+
+			"no real scan takes", maxSeriesFolderFiles, maxWalkedFiles)
+	}
+}

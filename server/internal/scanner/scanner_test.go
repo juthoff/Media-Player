@@ -53,8 +53,10 @@
 //     none of them.
 //   - The HTTP operations that call Start and Status. They are internal/api's
 //     subject, and its scan_test.go is where they are covered.
-//   - The resource bounds of #51 and the numbering-mode overrides of #45.
-//     Neither is built.
+//   - The resource bounds of #51, which are series_internal_test.go's subject
+//     for the arithmetic and status_test.go's for what a real scan of a root
+//     past them does, and the numbering-mode overrides of #45, which are not
+//     built.
 //   - Real ffprobe, covered by internal/media's integration_test.go, and the
 //     numbering rules themselves, covered by internal/naming.
 package scanner_test
@@ -812,6 +814,33 @@ func unmatchedFor(t *testing.T, db *storage.DB, libraryID string) []library.Unma
 		t.Fatalf("listing the unmatched files of %q: %v", libraryID, err)
 	}
 	return listed
+}
+
+// unmatchedPairs renders report entries as sorted "path: reason" lines, which
+// is the shape a scenario compares two runs' whole sets in.
+//
+// Sorted here rather than relied on from the query, because ListByLibrary
+// orders by the time the scan saw the file first and only then by path — a
+// tie every row of one run shares, but not one worth resting a comparison on.
+// Rendering the pair rather than the path alone is what makes a row that kept
+// its place and changed its reason a failure rather than a match.
+func unmatchedPairs(rows []library.UnmatchedFile) []string {
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, fmt.Sprintf("%s: %s", row.Path, row.Reason))
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+// reportPaths is the paths a report's unmatched list names, in the order it
+// names them.
+func reportPaths(entries []library.UnmatchedFile) []string {
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		paths = append(paths, entry.Path)
+	}
+	return paths
 }
 
 // mediaFileAt reads back the row for one path under a root, failing the test

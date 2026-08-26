@@ -64,6 +64,21 @@
 // empty one would make a mount that hiccuped indistinguishable from a library
 // somebody emptied, and the removal pass would then delete every title below it.
 //
+// A root that would visit more than maxWalkedFiles entries stops there instead
+// of failing, with one entry to say so, and everything before that point is
+// reconciled as usual. A second bound, maxWalkedBytes, stops it on the same
+// terms when the paths those entries spell run to more bytes than the walk will
+// hold — the axis a count cannot reach, since a count assumes something about
+// how long a name is and a share's names are written by whoever can write to
+// it. Either one produces the same single entry and the same handling; only the
+// warning in the log says which. It gets the same protection the abort above
+// does for the rows it could not account for: the removal pass is skipped for
+// that root entirely, rather than reading everything past the cut as gone from
+// the mount.
+// The empty-root refusal below is suspended for it too, since a root that spent
+// its budget before reaching a file this server indexes has seen nothing and is
+// not thereby empty.
+//
 // A root that walks cleanly but finds nothing where the index holds files is
 // refused for the same reason and is the likelier shape of it here: a Home
 // Assistant network-storage mount that has not come back is a directory that
@@ -146,19 +161,36 @@
 // already holds. A library that is quietly smaller than the disk it came from
 // gives the household no way to discover what is missing.
 //
-// There are two exceptions, and both are deliberate. An ordinary file or
+// There are three exceptions, and all of them are deliberate. An ordinary file or
 // directory whose name starts with "." is dropped where the walk finds it,
 // for the reason given above: it is an artefact of the client that wrote it
 // rather than something the household put there, and there is nothing to be
-// told about it. And a file that disappears
+// told about it. Dropped is not free, though, and the first exception compounds
+// the third: a silently dropped name still spends a slot of the walk's own
+// bound, so a share deep enough in resource forks can truncate a root on
+// entries its report will never name. And a file that disappears
 // between the walk and its probe is dropped with no report entry, because
 // naming it would tell the household about a file that is no longer there,
-// which the next scan could not corroborate.
+// which the next scan could not corroborate. And a root that crossed the walk's
+// own bound leaves out everything past the cut with one entry to say so instead
+// of one per file, since a bound that reported per file would produce the flood
+// it exists to prevent.
+//
+// The series folder's bound is not a fourth, and what it costs a file depends
+// on whether that file already had an episode number. One an earlier, smaller
+// scan already numbered keeps that number and stays playable; one that is new
+// this run is indexed all the same but never reaches the parser to be given a
+// number at all, and so is exactly as unreachable to a client as a file that
+// was never probed. The entry naming the folder is what tells the household
+// part of it went unnumbered — it does not distinguish the two cases, because
+// doing so per file would be the flood the bound exists to avoid.
 //
 // The reasons are persisted in unmatched_file.reason and served to clients, so
-// they are API text. None of them contains a path, a folder name or a mount
-// point; the entry's own path names the file, and it is always relative to the
-// root it was found under.
+// they are API text. None of them contains a mount point. Most carry the
+// file's own path, always relative to the root it was found under; the walk's
+// own truncation and a path that turned out not to be relative at all carry no
+// path, and a series folder's truncation carries the folder's name rather than
+// any one file's.
 //
 // One file can fail in more than one way, and one root's report shows it once:
 // the first reason wins, in walk-then-probe-then-parse order, because "the file
@@ -308,10 +340,46 @@
 // against the old one. The alternative — deriving an identifier from content —
 // costs a full read of every file on every scan, over the network.
 //
-// Peak memory scales with the largest root: the walk's file list and the index's
-// rows for that root are both held at once, and a whole series folder is handed
-// to the parser in one go because the numbering rules need it. Issue #51 is
-// where a bound on that goes.
+// Peak memory still scales with the largest root — the walk's file list and
+// the index's rows for that root are both held at once, and a whole series
+// folder is handed to the parser in one go because the numbering rules need
+// it — but the two things this package accumulates itself are now bounded
+// rather than open-ended. A root that would visit more than maxWalkedFiles
+// entries, or spell more than maxWalkedBytes of path across them, stops with
+// one ReasonWalkTruncated finding; a series folder that would hand more than
+// maxSeriesFolderFiles paths to one naming.ParseSeries call is truncated to
+// that many, with one ReasonSeriesFolderTruncated finding naming the folder.
+//
+// The two walk bounds are one bound in two variables, and the second exists
+// because the first is an assumption rather than a guarantee. maxWalkedFiles
+// reasons from a worst-case byte cost per entry, which holds for a household's
+// real filenames and not for a mount anyone can write long names to: nested far
+// enough, an entry can approach PATH_MAX and cost ten times what that figure
+// assumes, so a plausible count of them would exhaust the machine without the
+// count ever being reached. maxWalkedBytes is what makes the assumption
+// unnecessary. All three numbers are provisional — reasoned rather than
+// measured on the Pi this server targets — but what they buy is not
+// provisional: a root's report reaches unmatched_repo.ReplaceForLibrary's
+// write instead of the run dying somewhere before it, at the same point on
+// every retry, for ever.
+//
+// The walk's bound costs more than the series folder's, but neither one costs
+// a row. A truncated walk skips the removal pass for that root entirely —
+// what it never got far enough to see is not proof the file has left the
+// mount, the same reasoning the empty-root guard above applies for a
+// different cause — so nothing above the cut is deleted; it simply does not
+// gain or lose an entry until the root shrinks back under the bound or the
+// bound is raised. A file past the series folder's bound keeps its row and
+// loses only its numbering. Raising either number is a one-line change; what
+// it costs is the memory arithmetic above.
+//
+// What neither bound reaches is the cost of one directory listing.
+// filepath.WalkDir reads a directory whole before the walk sees any entry in
+// it, so a single folder of extreme size is paid for in full before the first
+// of its entries is ever counted — the walk's bound then fires on what that
+// read already produced. Closing it means reading directories in bounded
+// batches by hand rather than walking them, which is a larger change than
+// either cap; tracked as #229.
 //
 // Numbering-mode overrides are issue #45.
 package scanner

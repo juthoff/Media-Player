@@ -17,6 +17,10 @@ const seasonColumns = `s.id, s.series_id, s.number, s.folder_name, s.title,
 	(SELECT count(*) FROM episode WHERE episode.season_id = s.id) AS episode_count`
 
 // SeasonRepo reads and writes seasons.
+//
+// A cheap value built on demand by DB.Seasons rather than a handle to hold on
+// to, and safe for concurrent use because the DB behind it is: reads go to the
+// reader pool, writes serialise on the single writer connection.
 type SeasonRepo struct {
 	// db is the open index.
 	db *DB
@@ -72,8 +76,12 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 		return library.Season{}, fmt.Errorf("writing a season: %w", err)
 	}
 
+	// Truncated like every other repository's returned timestamps, so a value from
+	// here compares equal to the same row read back later.
 	stored.AddedAt = stored.AddedAt.UTC().Truncate(time.Second)
 	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
+	// EpisodeCount is read, never written; an upserted value reports what the
+	// caller supplied rather than the count seasonColumns computes.
 	return stored, nil
 }
 
@@ -121,9 +129,17 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 // A season is emptied rather than deleted directly because nothing observes a
 // folder disappearing — the walk only observes the files that are still there.
 //
-// Scoped to a root because that is the unit a scan reconciles, and safe only
-// after a walk that completed: a walk cut short has seen none of the episodes
-// it had not reached yet, and every season below that point would look empty.
+// Scoped to a root because that is the unit a scan reconciles. It carries an
+// obligation with it: a caller must already have settled which episodes under
+// this root are gone, because an absent episode reads here as a season to
+// delete and this call cannot tell "the episode was removed" from "nobody
+// looked". Deleting on the strength of the second would take a season, then the
+// series above it, and strand the progress recorded against both.
+//
+// The scanner discharges that in one of two ways — its removal pass has run for
+// the root, or it deliberately skipped the pass because the walk was truncated
+// and deleted nothing at all. A root abandoned for an unreadable directory
+// never reaches this call.
 func (r *SeasonRepo) DeleteEmptyForLibrary(ctx context.Context, libraryID string) (int, error) {
 	var removed int64
 

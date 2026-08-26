@@ -23,6 +23,10 @@ const seriesColumns = `s.id, s.library_id, s.folder_name, s.title, s.year, s.ima
 	(SELECT count(*) FROM episode WHERE episode.series_id = s.id) AS episode_count`
 
 // SeriesRepo reads and writes series.
+//
+// A cheap value built on demand by DB.Series rather than a handle to hold on
+// to, and safe for concurrent use because the DB behind it is: reads go to the
+// reader pool, writes serialise on the single writer connection.
 type SeriesRepo struct {
 	// db is the open index.
 	db *DB
@@ -76,6 +80,8 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 		return library.Series{}, fmt.Errorf("writing a series: %w", err)
 	}
 
+	// Truncated like every other repository's returned timestamps, so a value from
+	// here compares equal to the same row read back later.
 	stored.AddedAt = stored.AddedAt.UTC().Truncate(time.Second)
 	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
 	// The counts are read, never written; an upserted value reports what the
@@ -114,7 +120,9 @@ func (r *SeriesRepo) Touch(ctx context.Context, id string, at time.Time) error {
 // The counterpart of SeasonRepo.DeleteEmptyForLibrary, and it has to run after
 // it: a series becomes empty only once its last season has gone, so pruning in
 // the other order leaves every series whose seasons were about to be removed.
-// The same restriction applies — this is safe only after a walk that completed.
+// It inherits that call's obligation on the caller unchanged — the episodes
+// under this root must already have been reconciled — because it reaches the
+// same rows one level further up.
 func (r *SeriesRepo) DeleteEmptyForLibrary(ctx context.Context, libraryID string) (int, error) {
 	var removed int64
 

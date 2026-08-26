@@ -12,8 +12,10 @@ import "unicode/utf8"
 // the set is kept visible at once.
 //
 // None of them contains a path, a folder name, an extension, or anything else
-// copied off the mount. UnmatchedFile.Path already names the file, and a name on
-// a shared drive is written by whoever can write to that drive.
+// copied off the mount. UnmatchedFile.Path is where a name goes, and a name on a
+// shared drive is written by whoever can write to that drive. It is the file's
+// own path for all but the two truncation reasons, which describe a condition no
+// single file is responsible for and carry a folder's name or nothing at all.
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -52,6 +54,34 @@ const (
 	// renders with a Go package prefix and would reach a client through the scan
 	// report.
 	ReasonProbeOutputTooLarge = "the file's media details were too large to read"
+
+	// ReasonWalkTruncated is not one file's own problem: the walk stopped early
+	// because this root holds more entries — files and directories alike, and
+	// the names the walk drops in silence along with them — than one walk will
+	// visit, and whatever was past that point when it stopped is neither
+	// indexed nor reported this run. It is not treated as removed either: a
+	// walk that never reached a file is not proof the file has left the
+	// mount, so scanRoot skips its removal pass entirely for a truncated
+	// root, the same protection an unreadable directory already gets. A
+	// rescan sees the same files in the same order and stops in the same
+	// place, so nothing below the cut changes from one run to the next; it
+	// simply never rejoins the index until the root shrinks back under the
+	// bound or the bound is raised. Carries no path, the same convention
+	// naming.ReasonPathNotRelative uses for a finding no single file is
+	// responsible for.
+	ReasonWalkTruncated = "the scan stopped early because this library holds more files than one scan will process"
+
+	// ReasonSeriesFolderTruncated is a series folder with more files below it
+	// than one call into internal/naming will take at once: the whole-series
+	// numbering rules need every file below a folder together, which is what
+	// makes that folder's own size the caller's problem rather than naming's.
+	// Files past the cap are not reported individually, the same way
+	// ReasonWalkTruncated's are not: this one entry stands for all of them, and
+	// its path is the folder's name rather than any one file's. What it costs
+	// is much less, though — those files were walked, probed and indexed before
+	// the grouping ever saw them, so they keep their rows and stay playable, and
+	// only their season and episode numbers are missing.
+	ReasonSeriesFolderTruncated = "this series folder holds more files than one scan will number at once"
 )
 
 // maxReasonRunes bounds a reason built from ffprobe's own diagnostic.

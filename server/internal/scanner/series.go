@@ -14,13 +14,47 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
+// maxSeriesFolderFiles bounds how many files one series folder hands to a
+// single naming.ParseSeries call.
+//
+// This is the load-bearing cap, not a formality: ParseSeries groups every file
+// by season, scans each season's files for its lowest episode number, and
+// sorts seasons in order to carry the previous season's highest number
+// forward — real, whole-series work that scales with folder size and that a
+// caller has no way to bound except by bounding what it hands over. At a
+// generous estimate of 2 KB per file once that work's own intermediate
+// structures are counted — new Unmatched.Path strings, per-season maps and
+// slices, two sort passes — 5,000 files peaks around 10 MB for one call.
+// 5,000 files under a single series folder is already far past any real
+// series this server would index; the number is chosen for that headroom
+// rather than measured against a real deployment, the same "provisional"
+// treatment ProbeMemoryLimit documents for the same reason.
+//
+// It has to stay below maxWalkedFiles. The walk's own bound fires first on any
+// root large enough to reach both, so a value at or above it would be a cap no
+// real scan ever takes — raising one number is a reason to check the other.
+const maxSeriesFolderFiles = 5_000
+
 // reconcileSeries turns the indexed files under a series root into series,
 // seasons and episodes.
 //
 // The files are grouped by their first path segment and each group is handed to
-// internal/naming whole, because the numbering rules need the whole series:
-// deciding how one season folder is numbered requires the previous season's
-// highest number, and "previous" requires the seasons in order.
+// internal/naming whole, up to maxSeriesFolderFiles, because the numbering
+// rules need the whole series: deciding how one season folder is numbered
+// requires the previous season's highest number, and "previous" requires the
+// seasons in order.
+//
+// A folder holding more than that hands over its first maxSeriesFolderFiles
+// paths in path order and records one ReasonSeriesFolderTruncated finding
+// naming the folder — one entry for the folder, never one per file left out,
+// which would be the flood the bound exists to avoid. What the bound costs a
+// file left out depends on whether it already had an episode row: one an
+// earlier, smaller scan already numbered keeps that row standing, since
+// nothing below the cut reaches the parser to contradict it, and stays
+// playable. A file that is new this run is walked, probed and indexed all the
+// same, but never reaches ParseSeries to be given an episode row at all — it
+// is present in the index and absent from every title a client can play,
+// exactly as unreachable as if it had never been probed.
 //
 // Only the files that came out of the probe pass with a row are handed over. A
 // file ffprobe refused is not an episode, and leaving it out of the numbering is
@@ -30,6 +64,12 @@ import (
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
+//
+// It writes more than episode rows, and the last of these deletes: series and
+// season rows for every folder it could place, an updated_at stamp on each
+// series this run changed or that lost an episode to the removal pass,
+// summary.AmbiguousSeasons, and finally a prune of the seasons and series
+// nothing points at any more.
 func (s *Scanner) reconcileSeries(
 	ctx context.Context,
 	lib library.Library,
@@ -49,6 +89,8 @@ func (s *Scanner) reconcileSeries(
 	// an updated_at that nothing behind it moved. The mapping from a file to its
 	// series comes from the snapshot taken before the removal, which is the only
 	// place it still exists.
+	// An empty removed is not ambiguous: scanRoot skips the removal pass outright
+	// on a truncated walk, and there too nothing was deleted to stamp a series for.
 	touched := make(map[string]struct{})
 	for _, stored := range removed {
 		if episode, wasEpisode := index.episodes[stored.ID]; wasEpisode {
@@ -56,8 +98,19 @@ func (s *Scanner) reconcileSeries(
 		}
 	}
 
+	// Sorted rather than ranged over directly: once a folder can overflow
+	// maxSeriesFolderFiles below, which paths get kept has to be the same on
+	// every scan of an unchanged library, not whatever a map's randomised
+	// iteration order happened to keep this run. A lexical sort of the full
+	// path also clusters every path under one folder together in their own
+	// relative order, so "the first maxSeriesFolderFiles paths reached per
+	// folder" already means "that folder's own first maxSeriesFolderFiles
+	// paths, by path" — no extra bookkeeping needed to get there.
+	paths := slices.Sorted(maps.Keys(current))
+
 	folders := make(map[string][]string)
-	for relPath := range current {
+	truncatedFolders := make(map[string]struct{})
+	for _, relPath := range paths {
 		folder, below, nested := strings.Cut(relPath, "/")
 		if !nested {
 			// A file lying directly in the series root has no series folder to
@@ -67,13 +120,28 @@ func (s *Scanner) reconcileSeries(
 			findings = append(findings, finding{relPath, naming.ReasonNoSeasonFolder})
 			continue
 		}
+		// INVARIANT: the cut is lexical, not numeric — the season straddling it can
+		// lose the per-season minimum its mode keys on (README "Episode numbering").
+		if len(folders[folder]) >= maxSeriesFolderFiles {
+			// Not appended, and not reported per file: reporting each one
+			// individually would be exactly the flood this cap exists to avoid.
+			// One entry per folder, below, says which folder and leaves it there.
+			truncatedFolders[folder] = struct{}{}
+			continue
+		}
+		// The folder segment is stripped here and internal/naming joins it back
+		// on, so every path it returns is root-relative — the key current holds.
 		folders[folder] = append(folders[folder], below)
 	}
+	for _, folder := range slices.Sorted(maps.Keys(truncatedFolders)) {
+		findings = append(findings, finding{folder, ReasonSeriesFolderTruncated})
+	}
 
-	// Sorted because a map's iteration order is randomised and the log lines and
-	// report entries below would otherwise vary between two scans of one
-	// unchanged library. The paths within a folder need no such treatment:
-	// ParseSeries takes them in any order and sorts what it returns.
+	// Sorted for the same reason paths was: a map's iteration order is
+	// randomised and the log lines and report entries below would otherwise
+	// vary between two scans of one unchanged library. The paths within a
+	// folder need no further sorting here — they arrived in path order from
+	// the loop above, and ParseSeries sorts what it returns regardless.
 	for _, folder := range slices.Sorted(maps.Keys(folders)) {
 		parsed, unmatched := naming.ParseSeries(folder, folders[folder])
 		for _, item := range unmatched {
@@ -319,7 +387,17 @@ func pendingEpisodes(
 // The loop terminates whatever the numbers look like — a pass that frees no slot
 // returns. What the shift argument buys is that the files reported at that point
 // are genuinely unplaceable rather than victims of the order they were retried
-// in.
+// in — provided every file holding a slot this run wants is itself eligible to
+// move. Two of this package's own truncations can break that, the same way:
+// maxSeriesFolderFiles leaves a file past a series folder's cap with its
+// existing row untouched (see reconcileSeries), and a truncated walk leaves a
+// file past its cut present on the mount but skipped by removeVanished (see
+// scanRoot) — either way the file never enters this queue, so if some other
+// file's target slot is the one it holds, that link of the chain cannot free
+// and the shift reports ReasonDuplicateEpisode for a file that is not really a
+// duplicate of anything ParseSeries saw this run. Tracked
+// under #230, alongside the numbering-mode corruption the same truncation can
+// cause a season this cap never touched.
 func (s *Scanner) writeEpisodes(ctx context.Context, queue []pendingEpisode) ([]finding, bool, error) {
 	changed := false
 
@@ -395,9 +473,10 @@ func episodeUnchanged(have, want library.Episode) bool {
 // series listing still counts. Seasons go first: a series is empty only once its
 // last season has gone.
 //
-// This runs only for a root whose walk completed, which is what the whole of
-// scanRoot's ordering guarantees — a partial walk has seen none of the episodes
-// it did not reach, and every season below that point would look empty.
+// It runs for a truncated root too, and is correct there only because no
+// episode below the cut was deleted — a walk that removed some of what it never
+// reached and kept the rest is the one shape this could not survive. See
+// scanRoot, which is where that holds.
 func (s *Scanner) prune(ctx context.Context, lib library.Library) error {
 	seasons, err := s.db.Seasons().DeleteEmptyForLibrary(ctx, lib.ID)
 	if err != nil {
@@ -423,8 +502,7 @@ func (s *Scanner) prune(ctx context.Context, lib library.Library) error {
 // cached frame, which is a saving rather than a conflict.
 //
 // The pick is the earliest episode that has an image after this scan — lowest
-// season,
-// then lowest episode number. No sort happens here: internal/naming returns
+// season, then lowest episode number. No sort happens here: internal/naming returns
 // seasons ascending by number and their episodes ascending by episode number, so
 // the first candidate the walk meets is the earliest, and the pick does not
 // depend on the order a map was walked in.
