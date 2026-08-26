@@ -269,6 +269,13 @@ func scanStatus(status scanner.Status) gen.ScanStatus {
 
 // scanReport converts a finished run's detail, passing nil through so that a run
 // still in flight carries no report.
+//
+// Truncated is copied rather than derived. Recomputing it from the list's length
+// would call a run that found exactly the cap's worth of unplaceable files
+// truncated, and would go on being wrong in the same direction if either side
+// ever moved its bound. The total that contradicts such a list is not here
+// either: it rides on ScanStatus as unmatchedCount, sourced from the run's
+// counters.
 func scanReport(report *scanner.Report) *gen.ScanReport {
 	if report == nil {
 		return nil
@@ -299,7 +306,7 @@ func scanReport(report *scanner.Report) *gen.ScanReport {
 		})
 	}
 
-	return &gen.ScanReport{Libraries: libraries, Unmatched: unmatched}
+	return &gen.ScanReport{Libraries: libraries, Unmatched: unmatched, Truncated: report.Truncated}
 }
 
 // derefOr returns what p points at, or fallback when it points at nothing.

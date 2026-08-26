@@ -115,8 +115,13 @@ type Counts struct {
 	// alone; the wider reading is deliberate, since the alternative is an entry
 	// that has silently gone from the index without appearing in any count.
 	FilesRemoved int
-	// Unmatched is how many files could not be classified. The full list is in
-	// the report; this is here so a client can poll without pulling it down.
+	// Unmatched is how many files could not be classified, across every root the
+	// run covered and however many of them the report can carry.
+	//
+	// It is folded in from each root's own findings rather than counted off
+	// Report.Unmatched, so it stays the true total once that list starts capping.
+	// That is what makes it the figure a client polls — and the one a truncated
+	// report points at.
 	Unmatched int
 }
 
@@ -159,10 +164,83 @@ type Report struct {
 	// ordered by library name. The order does not depend on how the request was
 	// written, so two scans of one library report alike.
 	Libraries []LibrarySummary
-	// Unmatched is every file that could not be classified, with its reason,
-	// deduplicated and ordered by path so that two scans of an unchanged
-	// library produce the same report.
+	// Unmatched is what the run could not classify: one entry per path per root,
+	// each with its reason, in the order the roots were walked and by path within
+	// each root, so that two scans of an unchanged library produce the same
+	// report. It holds the first maxReportUnmatched of them rather than all of
+	// them, and Truncated says whether that bound was reached. Add to it with
+	// addUnmatched rather than appending directly, or the cap does nothing.
 	Unmatched []library.UnmatchedFile
+	// Truncated is whether Unmatched stopped short of the true total because it
+	// hit maxReportUnmatched.
+	//
+	// It records that entries were left out, not merely that the list is full: a
+	// run with exactly maxReportUnmatched unplaceable files reports every one of
+	// them and leaves this false, because a flag on a complete list would tell a
+	// household to distrust it. Counts.Unmatched, unaffected by the cap, is where
+	// the true total lives.
+	Truncated bool
+}
+
+// maxReportUnmatched bounds how many unmatched files a report carries.
+//
+// A pathological root — an Extras tree, a pile of .AppleDouble resource
+// forks — can produce thousands of entries where a normal library produces
+// none, and this is the list an endpoint clients are told to poll
+// repeatedly. Counts.Unmatched stays the true, uncapped total; this only
+// bounds what the report's own list holds, and so what clone below copies on
+// every poll.
+//
+// The same number is declared in contracts/openapi.yaml as ScanReport.unmatched's
+// maxItems — documentation only, the way every maxItems in this contract is: the
+// generated server validates no response body, so nothing but this constant
+// actually enforces the cap (see server/internal/api/scan.go's own comment on
+// maxScanLibraries for the same gap on a request). Change it in both or the
+// contract drifts from what the server actually does, silently.
+const maxReportUnmatched = 500
+
+// addUnmatched appends files to the report's unmatched list up to
+// maxReportUnmatched, and records whether anything had to be left out.
+//
+// Each root's files arrive already deduplicated and ordered by path
+// (dedupeFindings), and roots are visited in a fixed order, so capping here
+// as each root's contribution arrives still produces a fully deterministic
+// report: an unchanged library caps at the same entries in the same order
+// every time, with no separate sort-then-cap pass needed over the whole
+// report.
+//
+// Truncated is set only where something was actually dropped. A run whose
+// findings fill the report exactly still reports a complete list, and a root
+// with nothing to offer never sets the flag — including when it arrives at a
+// report that is already full. Once the flag is set, later roots contribute
+// nothing.
+//
+// Called only from the run goroutine, on a report no other goroutine can yet
+// reach — scanAll builds it locally and Scanner does not publish it (under
+// mu) until the run finishes. The read-modify-write on len(r.Unmatched) is
+// not otherwise synchronized, so a caller adding concurrency across roots
+// would need to serialize this too.
+func (r *Report) addUnmatched(files []library.UnmatchedFile) {
+	// INVARIANT: Truncated is only ever set alongside a full list, so this reaches
+	// the same answer as the arithmetic below sooner and drops nothing extra —
+	// belt-and-braces against a future room calculation getting this wrong,
+	// not behavior anything here depends on today.
+	if r.Truncated {
+		return
+	}
+	room := maxReportUnmatched - len(r.Unmatched)
+	if room <= 0 {
+		if len(files) > 0 {
+			r.Truncated = true
+		}
+		return
+	}
+	if len(files) > room {
+		r.Unmatched = append(r.Unmatched, files[:room]...)
+		r.Truncated = true
+		return
+	}
+	r.Unmatched = append(r.Unmatched, files...)
 }
 
 // LibrarySummary is what one root contributed to a scan.
@@ -205,9 +283,13 @@ func (c *Counts) add(summary LibrarySummary) {
 // clone returns a copy of a report whose slices are its own, so that the
 // scanner can keep the original and hand callers something they may hold.
 //
-// The copy is one level deep, which is enough: the only pointer below it is
-// LibrarySummary.AmbiguousSeasons, and a summary is built once and never
-// written to again.
+// The copy is one level deep: LibrarySummary.AmbiguousSeasons and
+// library.UnmatchedFile.LibraryID are both pointers reachable from the cloned
+// slices, and neither is copied further. That is safe for the same reason in
+// both cases — a summary and an unmatched-file row are each built once and
+// never written to again — but it does mean a caller holding a cloned Report
+// could, in principle, write through one of those pointers; nothing in this
+// package does.
 func (r *Report) clone() *Report {
 	if r == nil {
 		return nil
@@ -215,5 +297,6 @@ func (r *Report) clone() *Report {
 	return &Report{
 		Libraries: slices.Clone(r.Libraries),
 		Unmatched: slices.Clone(r.Unmatched),
+		Truncated: r.Truncated,
 	}
 }

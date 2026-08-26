@@ -100,23 +100,28 @@
 //     State, FinishedAt, and that `report.libraries` and `report.unmatched`
 //     decode as arrays rather than null
 //  24. a failed run says why — checks: State and Error
+//  25. a report that hit its cap says so, and the count stays the true total —
+//     checks, per fixture: ScanReport.Truncated, that the `report.truncated` key
+//     is on the wire in both of its states and carries the verdict the scanner
+//     recorded, the length of `report.unmatched`, and ScanStatus.UnmatchedCount
+//     against the run's own counter rather than against that length
 //
 // Request bodies — TestRequestBodyGuards. The two operations that take one go
 // through the same reader, so its rules are asserted once against both:
-//  25. a body past the limit is refused even though it would otherwise be
+//  26. a body past the limit is refused even though it would otherwise be
 //     accepted — checks, on both operations: the status code, Error.Code, the
 //     position stored afterwards, and the requests the scanner was handed
-//  26. a refused body is never quoted back — checks, per body and per
+//  27. a refused body is never quoted back — checks, per body and per
 //     operation: the status code, Error.Code, Error.Details, and that nothing
 //     the request carried appears in the response
-//  27. two documents in one body are refused and neither takes effect — checks,
+//  28. two documents in one body are refused and neither takes effect — checks,
 //     on both operations: the status code, Error.Code, the position stored
 //     afterwards, and the requests the scanner was handed
-//  28. a body that is only whitespace means nothing was sent — checks:
+//  29. a body that is only whitespace means nothing was sent — checks:
 //     startScan's status code, ScanStatus.State and the LibraryIDs, Full and
 //     AllowEmptyRoot it passed on; and upsertProgress's status code,
 //     Error.Code and Error.Details, and that no position was stored
-//  29. a body that stops partway is refused by both operations — checks: the
+//  30. a body that stops partway is refused by both operations — checks: the
 //     status code, Error.Code, the position stored afterwards, and the requests
 //     the scanner was handed
 //
@@ -1747,6 +1752,130 @@ func TestScanHandlers(t *testing.T) {
 		if status.Error == nil || *status.Error != reason {
 			t.Errorf("ScanStatus.Error = %v, want %q — a failed run with no reason gives the "+
 				"household nothing to act on", status.Error, reason)
+		}
+	})
+
+	t.Run("a report that hit its cap says so, and the count stays the true total", func(t *testing.T) {
+		t.Parallel()
+
+		// The two halves of #27 as they reach a client. The scanner caps
+		// Report.Unmatched at five hundred entries so that a pathological root — an
+		// Extras tree, a pile of .AppleDouble resource forks — cannot make this
+		// response unbounded, and leaves Counts.Unmatched as the uncapped total so
+		// that the household is still told how many files the scan could not place.
+		// Both have to survive the conversion: a Truncated dropped here is a capped
+		// list a client reads as complete, and an unmatchedCount recomputed from the
+		// list would understate the root by however much it overshot.
+		//
+		// A stub scanner rather than a real run, because what is under test is the
+		// conversion. internal/scanner's status_test.go drives the same claim
+		// through a real scan of a real root with six hundred unplaceable files.
+		startedAt := time.Date(2026, 8, 16, 19, 0, 0, 0, time.UTC)
+		finishedAt := startedAt.Add(11 * time.Minute)
+
+		tests := []struct {
+			name string
+			// truncated is the verdict the scanner recorded.
+			truncated bool
+			// listed is how many entries the report carries.
+			listed int
+			// total is Counts.Unmatched, which is what unmatchedCount is sourced
+			// from and is never the length of the list above.
+			total int
+		}{
+			{
+				name:      "an ordinary run, whose list is the whole of what it found",
+				truncated: false,
+				listed:    2,
+				total:     2,
+			},
+			{
+				// Deliberately far shorter than the scanner's cap of 500: the conversion
+				// has to copy Truncated, and a fixture whose own length implied the flag
+				// could not tell copying from deriving.
+				name:      "a run whose list was cut off at the cap",
+				truncated: true,
+				listed:    3,
+				total:     1247,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ScanReport.Truncated, the presence and value of
+				// the `truncated` key in the encoded report, the length of
+				// `report.unmatched`, and ScanStatus.UnmatchedCount.
+				t.Parallel()
+
+				seenAt := startedAt.Add(time.Minute)
+				unmatched := make([]library.UnmatchedFile, 0, tc.listed)
+				for i := range tc.listed {
+					unmatched = append(unmatched, library.UnmatchedFile{
+						LibraryID: ptr("lb_x7a2"),
+						Path:      fmt.Sprintf("Extras/%04d.txt", i),
+						Reason:    "the file's extension is not one this server plays",
+						SeenAt:    seenAt,
+					})
+				}
+
+				handler := newHandler(t, api.Options{Scanner: &stubScanner{current: scanner.Status{
+					State:      scanner.StateCompleted,
+					StartedAt:  &startedAt,
+					FinishedAt: &finishedAt,
+					Counts:     &scanner.Counts{FilesSeen: 3120, Unmatched: tc.total},
+					Report:     &scanner.Report{Unmatched: unmatched, Truncated: tc.truncated},
+				}}})
+
+				rec := do(t, handler, http.MethodGet, "/api/v1/admin/scan/status")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET the scan status = %d, want %d (body: %s)",
+						rec.Code, http.StatusOK, rec.Body)
+				}
+
+				var status gen.ScanStatus
+				decodeJSON(t, rec, &status)
+				if status.Report == nil {
+					t.Fatal("ScanStatus.Report is absent for a finished run")
+				}
+				if status.Report.Truncated != tc.truncated {
+					t.Errorf("ScanReport.Truncated = %t, want %t — this is the only thing that "+
+						"tells a client whether the list it received is the whole of what the "+
+						"scan could not place", status.Report.Truncated, tc.truncated)
+				}
+				if got := len(status.Report.Unmatched); got != tc.listed {
+					t.Errorf("report.unmatched holds %d entries, want the %d the run listed",
+						got, tc.listed)
+				}
+
+				// A required boolean has to be on the wire in both of its states. If
+				// the field were ever omitted when false, a client could not tell a
+				// complete list from a server too old to say, and would have to guess.
+				report, isObject := decodeObject(t, rec)["report"].(map[string]any)
+				if !isObject {
+					t.Fatalf("report is %#v, want an object", decodeObject(t, rec)["report"])
+				}
+				raw, present := report["truncated"]
+				if !present {
+					t.Fatalf("the encoded report carries no %q key: it is required in the "+
+						"contract, and a client cannot default what it never received", "truncated")
+				}
+				if raw != tc.truncated {
+					t.Errorf("report.truncated = %#v, want %t", raw, tc.truncated)
+				}
+
+				// unmatchedCount comes from the run's counters and not from the list,
+				// which is what keeps it true when the list is capped.
+				if status.UnmatchedCount == nil || *status.UnmatchedCount != tc.total {
+					t.Fatalf("ScanStatus.UnmatchedCount = %v, want %d — the count is what a "+
+						"household is told to trust when the report says it was truncated",
+						status.UnmatchedCount, tc.total)
+				}
+				if tc.truncated && *status.UnmatchedCount == len(status.Report.Unmatched) {
+					t.Errorf("ScanStatus.UnmatchedCount = %d, the same as the capped list — a "+
+						"count derived from the list would report %d files where the scan found %d",
+						*status.UnmatchedCount, tc.listed, tc.total)
+				}
+			})
 		}
 	})
 }

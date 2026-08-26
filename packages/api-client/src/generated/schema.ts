@@ -472,8 +472,9 @@ export interface paths {
          * Read the state of the current or most recent scan
          * @description Returns what the scanner is doing now, or what the last run did if none is
          *     in flight. Once a run finishes the response also carries its report: the
-         *     per-library counts, the numbering mode detected for each series, and every
-         *     file that could not be classified.
+         *     per-library counts, the numbering mode detected for each series, and the
+         *     files that could not be classified — up to a cap, with `truncated` set
+         *     when the list was cut short and `unmatchedCount` carrying the true total.
          */
         get: operations["getScanStatus"];
         put?: never;
@@ -1279,8 +1280,34 @@ export interface components {
         ScanReport: {
             /** @description Per-library counts, one entry per root the scan covered. */
             libraries: components["schemas"]["LibraryScanSummary"][];
-            /** @description Every file that could not be classified, with its reason. */
+            /**
+             * @description The files that could not be classified, with their reasons — every
+             *     one of them, unless the run found more than 500, in which case this
+             *     carries the first 500 and `truncated` is true. A pathological root —
+             *     an `Extras/` tree, a pile of `.AppleDouble` resource forks — can
+             *     produce thousands of these where a normal library produces none, and
+             *     this is the endpoint clients are told to poll repeatedly.
+             *     `unmatchedCount` on `ScanStatus` is the true, uncapped total.
+             *
+             *     Ordered by library name and then by path, and stable across runs
+             *     of the same roots that all succeed: two such scans of a library
+             *     nothing has changed list the same files in the same order, so a
+             *     capped list holds the same 500 rather than a different sample
+             *     each time. A root added, renamed ahead of another alphabetically,
+             *     or itself unreachable for the run can change which 500 survive.
+             */
             unmatched: components["schemas"]["UnmatchedFile"][];
+            /**
+             * @description Whether `unmatched` was cut off at its cap of 500 entries.
+             *
+             *     False means the list is the whole of what the run could not place,
+             *     including for a run that filled it exactly — a complete list is never
+             *     flagged. True means entries were left out: `unmatched` holds the
+             *     first 500 found, and `unmatchedCount` on `ScanStatus` is the figure
+             *     to show for the total.
+             * @example false
+             */
+            truncated: boolean;
         };
         /**
          * @description The state of the current scan, or of the most recent one if none is
@@ -1328,9 +1355,13 @@ export interface components {
              */
             filesRemoved?: number;
             /**
-             * @description How many files the run could not classify. The full list is in the
-             *     report; this count is here so a client can poll without pulling the
-             *     whole report down. Omitted while `state` is `idle`.
+             * @description How many files the run could not classify. Never capped, so when
+             *     `report.truncated` is true this is the total and the report's own
+             *     list is the first 500 of it — a total counted from
+             *     `report.unmatched` would understate a pathological root by however
+             *     far it overshot. The list itself is in the report; this count is here
+             *     so a client can poll without pulling the whole report down. Omitted
+             *     while `state` is `idle`.
              * @example 2
              */
             unmatchedCount?: number;
