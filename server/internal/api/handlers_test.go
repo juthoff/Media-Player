@@ -1760,7 +1760,7 @@ func TestScanHandlers(t *testing.T) {
 
 		// The two halves of #27 as they reach a client. The scanner caps
 		// Report.Unmatched at five hundred entries so that a pathological root — an
-		// Extras tree, a pile of .AppleDouble resource forks — cannot make this
+		// Extras tree full of files this server does not play — cannot make this
 		// response unbounded, and leaves Counts.Unmatched as the uncapped total so
 		// that the household is still told how many files the scan could not place.
 		// Both have to survive the conversion: a Truncated dropped here is a capped

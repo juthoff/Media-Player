@@ -48,6 +48,15 @@ type walkResult struct {
 // directory and nothing else. That difference is most of what makes a rescan of
 // an untouched library nearly free.
 //
+// An ordinary file or directory whose name begins with "." is excluded outright
+// — not descended into, not statted, not reported — whatever its extension
+// says, and the root itself is exempt however it is named. That makes it the
+// one thing this walk drops without a finding to show for it. What an entry is
+// outranks what it is called, though: a dot-named symbolic link or device node
+// is still reported as the irregular thing it is, because a name is a weaker
+// claim than a file type when the question is whether the entry could lead
+// somewhere outside the root.
+//
 // A directory that cannot be read aborts the whole root. It is never treated as
 // an empty directory: doing so would make a mount that hiccuped indistinguishable
 // from a library somebody emptied, and the removal pass would then delete every
@@ -84,9 +93,8 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 
 		if entry.IsDir() {
 			// The root itself is never a candidate for skipping, whatever it is
-			// called. skipDir is where issue #50 attaches: it decides nothing
-			// today, and dotfile and AppleDouble handling belongs in it.
-			if path != lib.Path && skipDir(entry.Name()) {
+			// called.
+			if path != lib.Path && isHidden(entry.Name()) {
 				return fs.SkipDir
 			}
 			return nil
@@ -103,19 +111,44 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 
 		switch {
 		case entry.Type()&fs.ModeSymlink != 0:
-			// Checked before the extension so that a symbolic link to a
-			// directory is reported as what it is rather than as a file with an
-			// unrecognised extension. Links are never followed; see
-			// ReasonNotRegularFile.
+			// Checked before isHidden and the extension: a symbolic link is
+			// reported as what it is regardless of what its name looks like,
+			// because a link is the one thing here that could point outside the
+			// root. A dot-named link is rarer than an ordinary dotfile and worth
+			// the report; #50's flood is entirely ordinary regular files, so
+			// nothing this issue exists to fix is lost by checking here first.
 			result.findings = append(result.findings, finding{relPath, ReasonNotRegularFile})
+			return nil
+
+		case !entry.Type().IsRegular():
+			// Checked ahead of isHidden for the same reason: a named pipe or a
+			// device node is worth reporting as what it is, dot-named or not.
+			//
+			// This also moved it ahead of the extension check below, which is a
+			// real change and not just a side effect to overlook: a pipe or
+			// device node named with an unindexed extension used to report
+			// ReasonUnplayableExtension, and now reports ReasonNotRegularFile
+			// regardless of its name. The new answer matches what that reason
+			// already claims to cover — "a symbolic link, a device node, a
+			// socket or a named pipe" — with no extension caveat.
+			result.findings = append(result.findings, finding{relPath, ReasonNotRegularFile})
+			return nil
+
+		case isHidden(entry.Name()):
+			// Checked ahead of the extension check specifically, because
+			// "._Foo.mp4" carries the same extension as the real sibling it
+			// shadows and would otherwise be probed as if it were media.
+			// Silently skipped rather than reported: these are artifacts of the
+			// client that wrote them, not something the household can act on,
+			// and reporting one per real file is the flood issue #50 exists to
+			// stop.
+			//
+			// Skipped is not retained: the name reaches neither list, so a row
+			// an earlier version indexed for a fork is removed on this run.
 			return nil
 
 		case !s.indexes(entry.Name()):
 			result.findings = append(result.findings, finding{relPath, ReasonUnplayableExtension})
-			return nil
-
-		case !entry.Type().IsRegular():
-			result.findings = append(result.findings, finding{relPath, ReasonNotRegularFile})
 			return nil
 		}
 
@@ -155,14 +188,30 @@ func (s *Scanner) indexes(name string) bool {
 	return ok
 }
 
-// skipDir reports whether a directory should not be descended into.
+// isHidden reports whether a name is one the walk excludes outright: a
+// directory it will not descend into, or a file it will not treat as media.
 //
-// Nothing is skipped today, and this function exists so that there is one place
-// for that to change. Issue #50 is the change it is waiting for: a macOS client
-// writing to an SMB share leaves a ".DS_Store" and a "._" resource fork beside
-// every real file, and each of those becomes its own unmatched row until the
-// walk declines to look at them.
-func skipDir(string) bool { return false }
+// It is true for any name starting with ".": ".DS_Store" and a "._" AppleDouble
+// resource fork are what a macOS client leaves beside every real file on an SMB
+// share, in quantity, and a directory like ".AppleDouble" or ".Trashes" is the
+// same problem one level up. Neither macOS itself nor this server has any use
+// for the walk descending into or reporting on any of it.
+//
+// It judges a base name and not a path, so exempting the library root is the
+// caller's job: a household that mounted its share somewhere hidden configured
+// that path deliberately, and a walk that pruned the root it was handed would
+// report a clean run over an empty library.
+//
+// The two callers return differently on true, and that is deliberate rather
+// than an inconsistency to tidy away: the directory branch returns fs.SkipDir
+// to stop descent, while the file case — reached only for an entry already
+// ruled an ordinary regular file — returns plain nil. fs.SkipDir from a
+// non-directory is not the no-op it looks like: WalkDir reads it as "skip the
+// rest of the containing directory", so returning it beside a ".DS_Store"
+// would drop the real films that sort after it in the same folder.
+func isHidden(name string) bool {
+	return strings.HasPrefix(name, ".")
+}
 
 // relativeTo returns path as a cleaned, slash-separated path below root.
 //

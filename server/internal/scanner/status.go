@@ -184,12 +184,13 @@ type Report struct {
 
 // maxReportUnmatched bounds how many unmatched files a report carries.
 //
-// A pathological root — an Extras tree, a pile of .AppleDouble resource
-// forks — can produce thousands of entries where a normal library produces
+// A pathological root — an Extras tree full of files this server does not
+// play — can produce thousands of entries where a normal library produces
 // none, and this is the list an endpoint clients are told to poll
-// repeatedly. Counts.Unmatched stays the true, uncapped total; this only
-// bounds what the report's own list holds, and so what clone below copies on
-// every poll.
+// repeatedly. A macOS client's own .DS_Store and ._ resource forks are never
+// counted here at all; see isHidden. Counts.Unmatched stays the true, uncapped
+// total; this only bounds what the report's own list holds, and so what
+// clone below copies on every poll.
 //
 // The same number is declared in contracts/openapi.yaml as ScanReport.unmatched's
 // maxItems — documentation only, the way every maxItems in this contract is: the

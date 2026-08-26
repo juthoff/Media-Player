@@ -53,8 +53,8 @@
 //     none of them.
 //   - The HTTP operations that call Start and Status. They are internal/api's
 //     subject, and its scan_test.go is where they are covered.
-//   - Dotfile and AppleDouble skipping (#50), the resource bounds of #51 and
-//     the numbering-mode overrides of #45. None of them is built.
+//   - The resource bounds of #51 and the numbering-mode overrides of #45.
+//     Neither is built.
 //   - Real ffprobe, covered by internal/media's integration_test.go, and the
 //     numbering rules themselves, covered by internal/naming.
 package scanner_test

@@ -42,6 +42,26 @@
 //     the absence of the one past the cap, Counts.Unmatched as the uncapped
 //     total, the unmatched_file rows the index holds, and the flag, the list,
 //     the counts and the rows again after a rescan of the tidied-up root
+//  7. what a macOS client leaves on the share is skipped rather than reported —
+//     three sub-tests. The first checks, for a ".DS_Store", for a "._" resource
+//     fork carrying its real sibling's extension and for media inside a
+//     ".Trashes" directory: Status.State, Report.Unmatched, Report.Truncated,
+//     the unmatched_file rows, ErrNotFound from MediaFiles().GetByLocation for
+//     each of the three, the base names ffprobe was asked about,
+//     Counts.FilesSeen, FilesAdded and Unmatched, LibrarySummary.FilesSeen and
+//     FilesAdded, and the Movie rows — one of which is also the claim that a
+//     folder with a dot in the middle of its name is descended into rather than
+//     pruned. The second covers the other name the rule must not catch: a
+//     library root whose own name begins with a dot is walked all the same,
+//     which checks Status.State, the same counters and Movie.Title again. The
+//     third is the upgrade path — a media_file row an earlier build wrote for a
+//     fork is deleted by the next scan — and checks Status.State,
+//     Counts.FilesSeen, FilesAdded and FilesRemoved, LibrarySummary.FilesRemoved,
+//     ErrNotFound from MediaFiles().Get, MediaFiles().GetByLocation and
+//     Movies().Get for the row and the tile it carried, that the removal earns
+//     neither a report entry nor an unmatched_file row, that ffprobe was asked
+//     about the surviving film alone, and that film's Movie.ID, Movie.Title and
+//     MediaFile.ID
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -50,6 +70,10 @@
 //     needs the mount to go away mid-scan, which is an integration harness
 //     rather than a scenario; what is covered here is the whole-root case,
 //     which takes the same path.
+//   - A whole-library scan asserting that the ordinary fixtures gained nothing
+//     from #50. Every tree this package writes is dotfile-free already, so the
+//     rest of the suite passing unchanged is that regression check, and a
+//     seventh copy of a full scan would only restate it.
 package scanner_test
 
 import (
@@ -60,10 +84,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
+	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
 // TestStatus checks what a run reports and what Start refuses. See the file
@@ -533,10 +559,12 @@ func TestStatus(t *testing.T) {
 		// tidied-up root.
 		t.Parallel()
 
-		// The shape #27 was opened for: an Extras tree, or a pile of .AppleDouble
-		// resource forks, producing thousands of entries where an ordinary library
+		// The shape #27 was opened for: an Extras tree full of files this server
+		// does not play, producing thousands of entries where an ordinary library
 		// produces none — on getScanStatus, which clients are told to poll
-		// repeatedly and which copies the whole list on every one.
+		// repeatedly and which copies the whole list on every one. (#50 later
+		// closed off the other half of that shape, a macOS client's own dotfiles
+		// and resource forks — those are never counted here at all.)
 		//
 		// The bound is written out as the literal rather than read from the
 		// package, because scanner.maxReportUnmatched is unexported and because
@@ -647,5 +675,278 @@ func TestStatus(t *testing.T) {
 		if stored := unmatchedFor(t, db, roots[0].ID); len(stored) != 0 {
 			t.Errorf("the index still holds %d unmatched rows, want none", len(stored))
 		}
+	})
+
+	t.Run("what a macOS client leaves on the share is skipped rather than reported", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("the artefacts beside and around a real film are neither walked nor reported", func(t *testing.T) {
+			// Attributes checked: Counts.FilesSeen, FilesAdded and Unmatched;
+			// LibrarySummary.FilesSeen and FilesAdded; Report.Unmatched and
+			// Report.Truncated; the unmatched_file rows under the root; ErrNotFound
+			// from MediaFiles().GetByLocation for each of the three artefacts; the
+			// base names ffprobe was asked about; and the Movie rows the root holds.
+			t.Parallel()
+
+			// The three shapes a macOS client writing to an SMB share leaves behind,
+			// staged beside the two ordinary files they have to be told apart from.
+			//
+			// "._Casablanca.mp4" is the one that decides the order of the walk's
+			// checks rather than merely its output: it is a well-formed MP4 by the
+			// same construction its real sibling is, and it carries the same
+			// extension, so a walk that consulted s.indexes first would probe it,
+			// index it, and hand the household the same film twice. "Best.of" is the
+			// other side of the same rule — the test is on the leading dot, not on a
+			// dot anywhere in the name, and a folder somebody called that is an
+			// ordinary folder.
+			db := openIndex(t)
+			fake := newFFprobe(t)
+			films := writeTree(t, "Casablanca.mp4", "Best.of/Metropolis.mp4")
+			writeUnder(t, films, ".DS_Store", []byte("Bud1\x00\x00\x00\x00"))
+			writeMedia(t, films, "._Casablanca.mp4", defaultFiller)
+			writeMedia(t, films, ".Trashes/Ghost.mp4", defaultFiller)
+			roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+			status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+			if status.State != scanner.StateCompleted {
+				t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+					scanner.StateCompleted)
+			}
+			if status.Report == nil {
+				t.Fatal("Status.Report = nil after a completed scan")
+			}
+
+			// Skipped means skipped: not counted as seen, and not counted as
+			// unmatched either. A share whose every real file is shadowed by a fork
+			// would otherwise report twice the library as files it could not place,
+			// which is the flood #50 exists to stop.
+			checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+			if len(status.Report.Libraries) != 1 {
+				t.Fatalf("the report covers %+v, want the one root", status.Report.Libraries)
+			}
+			if got := status.Report.Libraries[0]; got.FilesSeen != 2 || got.FilesAdded != 2 {
+				t.Errorf("the report's %q saw %d files and added %d, want 2 and 2 — the two real "+
+					"films and nothing else", got.Name, got.FilesSeen, got.FilesAdded)
+			}
+			if len(status.Report.Unmatched) != 0 {
+				t.Errorf("Report.Unmatched = %v, want none — a dotfile is an artefact of the "+
+					"client that wrote it, not something the household can act on, so it earns "+
+					"no entry and no reason of its own", status.Report.Unmatched)
+			}
+			if status.Report.Truncated {
+				t.Error("Report.Truncated = true for a run with nothing to report, want false")
+			}
+			if stored := unmatchedFor(t, db, roots[0].ID); len(stored) != 0 {
+				t.Errorf("the index holds %v, want no unmatched rows — the report is empty "+
+					"because nothing was recorded, not because a cap hid it", stored)
+			}
+
+			// Nothing indexed under any of the three paths. The fork is the one that
+			// matters: a row here is a second "Casablanca" on the household's shelf,
+			// pointing at a few hundred bytes of metadata that will not play.
+			for _, relPath := range []string{".DS_Store", "._Casablanca.mp4", ".Trashes/Ghost.mp4"} {
+				if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
+					t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound", relPath, err)
+				}
+			}
+
+			// The fake's log is what separates "skipped before the extension check"
+			// from "indexed and then discarded somewhere downstream": ffprobe is
+			// forked once per file the walk kept, so a name absent from this list was
+			// never treated as media at all. ".Trashes/Ghost.mp4" is absent for the
+			// stronger reason that its directory was never descended into.
+			probed := fake.probedNames(t)
+			if len(probed) != 2 || probed[0] != "Casablanca.mp4" || probed[1] != "Metropolis.mp4" {
+				t.Errorf("ffprobe was asked about %v, want only [Casablanca.mp4 Metropolis.mp4] — "+
+					"a fork carries its sibling's extension, so one probed here is one that "+
+					"passed for real media", probed)
+			}
+
+			// Ordered by title, so the second entry is also the claim that a folder
+			// with a dot in the middle of its name was descended into rather than
+			// pruned.
+			gotFilms := moviesUnder(t, db, roots[0].ID)
+			if len(gotFilms) != 2 {
+				t.Fatalf("the root holds %v, want the two real films", gotFilms)
+			}
+			if gotFilms[0].Title != "Casablanca" {
+				t.Errorf("Movie[0].Title = %q, want %q", gotFilms[0].Title, "Casablanca")
+			}
+			if gotFilms[1].Title != "Metropolis" {
+				t.Errorf("Movie[1].Title = %q, want %q — the film lives under \"Best.of\", and "+
+					"the rule is a leading dot rather than a dot anywhere in the name",
+					gotFilms[1].Title, "Metropolis")
+			}
+		})
+
+		t.Run("a library root whose own name begins with a dot is walked all the same", func(t *testing.T) {
+			// Attributes checked: Status.State, Counts.FilesSeen, FilesAdded and
+			// Unmatched, and Movie.Title.
+			t.Parallel()
+
+			// The exemption at the top of the walk, which only became load-bearing
+			// once isHidden started saying yes to anything. A household that mounted
+			// its share somewhere hidden configured that path deliberately, and a
+			// scan that pruned the root it was handed would report a complete run
+			// over an empty library — the one failure mode indistinguishable from a
+			// NAS that came back blank.
+			db := openIndex(t)
+			fake := newFFprobe(t)
+			// Staged by hand rather than with writeTree, which names its own root:
+			// the name under test here is the root's, not one of the files' below it.
+			hidden := filepath.Join(t.TempDir(), ".Medien")
+			if err := os.MkdirAll(hidden, 0o755); err != nil {
+				t.Fatalf("staging a hidden library root: %v", err)
+			}
+			writeMedia(t, hidden, "Metropolis.mp4", defaultFiller)
+			roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: hidden})
+
+			status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+			if status.State != scanner.StateCompleted {
+				t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+					scanner.StateCompleted)
+			}
+			checkCounts(t, status.Counts, counts{seen: 1, added: 1})
+
+			gotFilms := moviesUnder(t, db, roots[0].ID)
+			if len(gotFilms) != 1 || gotFilms[0].Title != "Metropolis" {
+				t.Errorf("the hidden root holds %v, want the one film under it — whatever the "+
+					"mount point is called, it is the path the household configured",
+					gotFilms)
+			}
+		})
+
+		t.Run("a row an earlier build wrote for a resource fork is removed on the next scan", func(t *testing.T) {
+			// Attributes checked: Status.State; Counts.FilesSeen, FilesAdded,
+			// FilesRemoved and Unmatched; LibrarySummary.FilesRemoved; ErrNotFound
+			// from MediaFiles().Get, MediaFiles().GetByLocation and Movies().Get for
+			// the fork's row and the tile it carried; Report.Unmatched and the
+			// unmatched_file rows; the base names ffprobe was asked about; and the
+			// surviving film's Movie.ID, Movie.Title and MediaFile.ID.
+			t.Parallel()
+
+			// The upgrade path, which the sibling scenarios above do not reach: they
+			// prove a fork is never indexed, and this one proves a household that
+			// already has one indexed gets it taken away again.
+			//
+			// A build that consulted the extension before the name probed
+			// "._Ghost.mp4" — a fork carries its real sibling's extension — and put a
+			// second Ghost on the shelf, playing from a few hundred bytes of
+			// metadata. The fix removes that row without a rule of its own: a skipped
+			// name reaches neither walkResult.files nor walkResult.retained, so it is
+			// absent from the present set and the ordinary removal pass deletes it,
+			// cascading to the tile.
+			//
+			// The row is written straight into the index rather than produced by a
+			// first scan, because no scanner in this tree indexes a fork any more —
+			// which is precisely the state being upgraded from. The fork is on disk
+			// too, so the walk really does meet it and really does skip it: a scan of
+			// a root the file had been deleted from would prove only that a deleted
+			// file is removed.
+			db := openIndex(t)
+			fake := newFFprobe(t)
+			films := writeTree(t, "Ghost.mp4")
+			writeMedia(t, films, "._Ghost.mp4", defaultFiller)
+			roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+			probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
+			stale, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+				LibraryID:       roots[0].ID,
+				RelativePath:    "._Ghost.mp4",
+				SizeBytes:       int64(len(minimalMP4(defaultFiller))),
+				ModTime:         probedAt,
+				Container:       ptr("mp4"),
+				VideoCodec:      ptr("h264"),
+				AudioCodec:      ptr("aac"),
+				DurationSeconds: ptr(defaultDuration),
+				Playable:        true,
+				ProbedAt:        &probedAt,
+			})
+			if err != nil {
+				t.Fatalf("seeding the row an earlier build wrote for the fork: %v", err)
+			}
+			// The title that row carried, which is what the household actually saw:
+			// the parser made of "._Ghost.mp4" what it could.
+			ghost, err := db.Movies().Upsert(t.Context(), library.Movie{
+				LibraryID:   roots[0].ID,
+				MediaFileID: stale.ID,
+				Title:       "_Ghost",
+			})
+			if err != nil {
+				t.Fatalf("seeding the tile the fork's row carried: %v", err)
+			}
+
+			status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+			if status.State != scanner.StateCompleted {
+				t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+					scanner.StateCompleted)
+			}
+			if status.Report == nil {
+				t.Fatal("Status.Report = nil after a completed scan")
+			}
+
+			// One real film seen and added, one stale row removed. The fork is not
+			// counted among the files seen — it was skipped, not looked at — so a
+			// removal counted here with no matching sighting is exactly the shape of
+			// an upgrade tidying up after an older build.
+			checkCounts(t, status.Counts, counts{seen: 1, added: 1, removed: 1})
+			if len(status.Report.Libraries) != 1 {
+				t.Fatalf("the report covers %+v, want the one root", status.Report.Libraries)
+			}
+			if got := status.Report.Libraries[0].FilesRemoved; got != 1 {
+				t.Errorf("the report's %q removed %d files, want 1 — the per-root figure is what "+
+					"tells a household which mount the upgrade tidied up",
+					status.Report.Libraries[0].Name, got)
+			}
+
+			if _, err := db.MediaFiles().Get(t.Context(), stale.ID); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("MediaFiles().Get() for the fork's row = %v, want ErrNotFound — skipping "+
+					"a name the walk used to index is only half the fix; the row that build "+
+					"already wrote has to go too", err)
+			}
+			if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "._Ghost.mp4"); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("MediaFiles().GetByLocation(\"._Ghost.mp4\") = %v, want ErrNotFound", err)
+			}
+			if _, err := db.Movies().Get(t.Context(), ghost.ID); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("Movies().Get() for the tile the fork carried = %v, want ErrNotFound — "+
+					"that tile is the second Ghost on the household's shelf, and it plays a few "+
+					"hundred bytes of metadata", err)
+			}
+
+			// Removed silently, like everything else about a dotfile: an entry
+			// telling the household about a file it never put there and cannot see is
+			// the flood #50 exists to stop.
+			if len(status.Report.Unmatched) != 0 {
+				t.Errorf("Report.Unmatched = %v, want none — the fork's row went away without a "+
+					"reason of its own", status.Report.Unmatched)
+			}
+			if stored := unmatchedFor(t, db, roots[0].ID); len(stored) != 0 {
+				t.Errorf("the index holds %v, want no unmatched rows", stored)
+			}
+			if probed := fake.probedNames(t); len(probed) != 1 || probed[0] != "Ghost.mp4" {
+				t.Errorf("ffprobe was asked about %v, want only [Ghost.mp4] — the fork is skipped "+
+					"on this run as well as removed", probed)
+			}
+
+			// The removal is exactly as wide as it should be: the real film beside
+			// the fork keeps the row it was indexed with this run and the tile built
+			// from it.
+			realFile := mediaFileAt(t, db, roots[0].ID, "Ghost.mp4")
+			gotFilms := moviesUnder(t, db, roots[0].ID)
+			if len(gotFilms) != 1 {
+				t.Fatalf("the root holds %v, want the one real film", gotFilms)
+			}
+			if gotFilms[0].Title != "Ghost" {
+				t.Errorf("Movie.Title = %q, want %q", gotFilms[0].Title, "Ghost")
+			}
+			if gotFilms[0].ID == ghost.ID {
+				t.Errorf("the surviving film is %q, the identifier the fork's tile had — the "+
+					"cascade took the wrong row", gotFilms[0].ID)
+			}
+			if gotFilms[0].MediaFileID != realFile.ID {
+				t.Errorf("the surviving film plays from %q, want the real file %q",
+					gotFilms[0].MediaFileID, realFile.ID)
+			}
+		})
 	})
 }

@@ -1284,9 +1284,12 @@ export interface components {
              * @description The files that could not be classified, with their reasons — every
              *     one of them, unless the run found more than 500, in which case this
              *     carries the first 500 and `truncated` is true. A pathological root —
-             *     an `Extras/` tree, a pile of `.AppleDouble` resource forks — can
+             *     an `Extras/` tree full of files this server does not play — can
              *     produce thousands of these where a normal library produces none, and
-             *     this is the endpoint clients are told to poll repeatedly.
+             *     this is the endpoint clients are told to poll repeatedly. A macOS
+             *     client's own `.DS_Store` and `._` resource forks are never counted
+             *     here at all: the scanner excludes any ordinary file or directory
+             *     whose name begins with a dot before it is ever classified.
              *     `unmatchedCount` on `ScanStatus` is the true, uncapped total.
              *
              *     Ordered by library name and then by path, and stable across runs
