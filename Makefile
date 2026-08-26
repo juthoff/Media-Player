@@ -142,8 +142,11 @@ test: fmt-check vet test-server typecheck-web test-web check-binaries
 # assumed: breaking the contract and re-running reports `ok (cached)`, and keeps
 # reporting it until an unrelated Go change happens to evict the entry.
 #
-# It disables caching for the whole suite, not just those two checks. The suite
-# runs in well under a second, so that is not a trade worth optimising. Note
+# It disables caching for the whole suite, not just those two checks — most of
+# it still runs in well under a second, and the one scenario that does not
+# (internal/scanner's own proof that a walk genuinely stops at its own size
+# bound, rather than merely asserting the arithmetic that is supposed to make
+# it stop) is not worth a special case just to get its result cached. Note
 # this only fixes `make test`: a bare `go test ./...` still caches, so a
 # contract edit verified that way can report a stale pass.
 ## test-server: run the Go test suite

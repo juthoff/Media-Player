@@ -42,7 +42,16 @@
 //     the absence of the one past the cap, Counts.Unmatched as the uncapped
 //     total, the unmatched_file rows the index holds, and the flag, the list,
 //     the counts and the rows again after a rescan of the tidied-up root
-//  7. what a macOS client leaves on the share is skipped rather than reported —
+//  7. a series folder past the numbering cap completes and commits its capped
+//     rows — checks: Status.State and Status.Error, Counts.FilesSeen, FilesAdded,
+//     FilesUpdated and Unmatched, Report.Truncated and len(Report.Unmatched), the
+//     Path and Reason of the report's first entry, the unmatched_file rows under
+//     the root — their number, the Path and Reason of the first and last file
+//     kept, and the absence of the first one dropped — the media_file row of a
+//     file past the cap, the Season and Episode rows of the neighbouring series
+//     folder, and all of it again after a rescan that changed nothing, compared
+//     as whole sets rather than as counts
+//  8. what a macOS client leaves on the share is skipped rather than reported —
 //     three sub-tests. The first checks, for a ".DS_Store", for a "._" resource
 //     fork carrying its real sibling's extension and for media inside a
 //     ".Trashes" directory: Status.State, Report.Unmatched, Report.Truncated,
@@ -62,6 +71,25 @@
 //     neither a report entry nor an unmatched_file row, that ffprobe was asked
 //     about the surviving film alone, and that film's Movie.ID, Movie.Title and
 //     MediaFile.ID
+//  9. a root past the walk's own bound stops rather than growing without limit
+//     — checks: Status.State and Status.Error, Counts.FilesSeen, FilesAdded,
+//     FilesRemoved and Unmatched, Report.Truncated and len(Report.Unmatched),
+//     the unmatched_file row count, that one of those rows carries
+//     ReasonWalkTruncated and that its Path is empty, that a media_file row
+//     seeded at a path past the truncation point survives the run rather than
+//     being read as vanished from the mount, that the one playable file on the
+//     mount — placed past the cut on purpose — was neither indexed nor probed,
+//     and that ffprobe was never invoked at all. The fixture's junk extension is
+//     deliberately not one this server indexes, so the scenario proves the
+//     truncating branch itself (scanner.maxWalkedFiles plus the fs.SkipAll
+//     return, and scanRoot skipping removeVanished for a truncated root)
+//     without paying for two hundred thousand probes. Because nothing indexed
+//     is reached before the cut, it is also the one scenario in which a
+//     truncated root walks to FilesSeen == 0 with rows already under it, which
+//     is what puts the empty-root guard's own !truncated term under test: a root
+//     whose entire budget went to findings is not a library somebody emptied,
+//     and reading it as one would fail the run and take the whole scan's
+//     thumbnail sweep down with it
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -82,6 +110,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -677,6 +706,220 @@ func TestStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("a series folder past the numbering cap completes and commits its capped rows", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Counts.FilesSeen,
+		// FilesAdded, FilesUpdated and Unmatched, Report.Truncated and
+		// len(Report.Unmatched), the Path and Reason of the truncation entry, the
+		// unmatched_file rows under the root — their number, the Path and Reason
+		// of the first and last one kept, and the absence of the first one
+		// dropped — the media_file row of a file past the cap, the Series, Season
+		// and Episode rows of the neighbouring folder, and every one of those
+		// again after an untouched rescan.
+		t.Parallel()
+
+		// The shape #51 was opened for: one series folder holding far more files
+		// than a single call into internal/naming will take. Handing the whole of
+		// it over is what the 1 GB Pi cannot afford, so the scan hands over the
+		// first five thousand and says so — and the claim worth making end to end
+		// is that it then *finishes*: the run reaches StateCompleted and the five
+		// thousand and one report rows are committed, rather than the process
+		// dying somewhere in the middle with the index half written.
+		//
+		// The bound is written out as a literal rather than read from the
+		// package, because scanner.maxSeriesFolderFiles is unexported and because
+		// stating it independently here is what makes the two have to agree.
+		// series_internal_test.go covers the arithmetic around it; this covers
+		// what a real scan of a real root does when it is crossed.
+		const folderCap = 5000
+		// Past the cap by enough that the overshoot cannot be an off-by-one, and
+		// small enough that the fixture stays five thousand empty inodes rather
+		// than anything with bytes in it.
+		const junk = folderCap + 120
+		// The report's own cap, which this root also crosses. Restated for the
+		// same reason as scenario 6 above: it is the contract's maxItems.
+		const reportCap = 500
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+
+		// A neighbour under the same root, small and perfectly ordinary. The cap
+		// is per folder rather than per root, so a series that would be indexed
+		// beside a pathological one has to still be indexed — a bound that took
+		// the whole root down with it would be a worse failure than the one it
+		// replaced.
+		series := writeTree(t, "Babylon Berlin/Staffel 01/01 - Anfang.mp4")
+		// Zero-length and zero-padded: the fake ffprobe answers from a canned
+		// document rather than from the bytes, so the files need no content, and
+		// five digits make the lexicographic order the numeric one — which is
+		// what lets the assertions below name the last file kept and the first
+		// one dropped. They lie directly in the series folder, with no season
+		// folder above them, which is both what a dumping ground looks like and
+		// what gives every one of them a report entry naming it.
+		for i := range junk {
+			writeUnder(t, series, fmt.Sprintf("Dark/%05d.mp4", i), nil)
+		}
+
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		// Sixteen at a time rather than the default two: this root forks the fake
+		// ffprobe once per file, and that one setting is the difference between a
+		// scenario that costs six seconds and one that costs eighteen. Measured
+		// rather than guessed, and thirty-two buys nothing further — past this
+		// the run is bounded by the index's single writer rather than by the
+		// children. It changes nothing the scenario asserts on: probeFiles bounds
+		// the fan-out, it does not order it, and every result comes back keyed by
+		// path.
+		s := scannerFrom(t, scanner.Options{
+			DB:               db,
+			Prober:           fake.prober(t),
+			Extensions:       indexedExtensions,
+			Logger:           discardLogger(),
+			ProbeConcurrency: 16,
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — a folder too large to number is a "+
+				"folder to bound, never a reason for the run to fail or to stop before it has "+
+				"written what it did index", status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+
+		// Every file is still walked, probed and indexed. The cap bounds one call
+		// into internal/naming, not what the library holds: a file past it has a
+		// row and can be played from, it simply has no episode number yet.
+		checkCounts(t, status.Counts, counts{
+			seen:      junk + 1,
+			added:     junk + 1,
+			unmatched: folderCap + 1,
+		})
+		if !status.Report.Truncated {
+			t.Error("Report.Truncated = false for a run whose list of unplaceable files was " +
+				"itself capped, want true")
+		}
+		if got := len(status.Report.Unmatched); got != reportCap {
+			t.Fatalf("Report.Unmatched holds %d entries, want %d", got, reportCap)
+		}
+		// The report is sorted by path and the folder's own name is a prefix of
+		// every file below it, so the truncation entry sorts ahead of all of them
+		// — which is where a household reading a capped list needs it to be.
+		if got, want := status.Report.Unmatched[0].Path, "Dark"; got != want {
+			t.Errorf("Report.Unmatched[0].Path = %q, want %q — the entry that explains the "+
+				"whole folder must not itself be pushed off the end of the capped list", got, want)
+		}
+		if got, want := status.Report.Unmatched[0].Reason,
+			scanner.ReasonSeriesFolderTruncated; got != want {
+			t.Errorf("Report.Unmatched[0].Reason = %q, want %q", got, want)
+		}
+
+		// The done-when condition of #51: the rows are actually in the index
+		// afterwards. ReplaceForLibrary writes the whole of one root's report in a
+		// single transaction, so a bound that produced more rows than that
+		// transaction could commit would leave a run that looked complete and an
+		// index that held none of it.
+		stored := unmatchedFor(t, db, roots[0].ID)
+		if len(stored) != folderCap+1 {
+			t.Fatalf("the index holds %d unmatched rows, want %d — the report's cap bounds one "+
+				"poll, and the folder's cap bounds one parse; neither bounds what the scan "+
+				"recorded", len(stored), folderCap+1)
+		}
+		byPath := make(map[string]string, len(stored))
+		for _, row := range stored {
+			byPath[row.Path] = row.Reason
+		}
+		if got, want := byPath["Dark"], scanner.ReasonSeriesFolderTruncated; got != want {
+			t.Errorf("the unmatched row for %q reads %q, want %q — one entry for the folder is "+
+				"the whole of what a household is told about the files past the cap",
+				"Dark", got, want)
+		}
+		// The boundary, named on both sides. The files handed over are the
+		// folder's first five thousand by path; the very next one is absent from
+		// the report entirely, which is the tradeoff the reason text describes.
+		for _, kept := range []string{
+			fmt.Sprintf("Dark/%05d.mp4", 0),
+			fmt.Sprintf("Dark/%05d.mp4", folderCap-1),
+		} {
+			if got, want := byPath[kept], naming.ReasonNoSeasonFolder; got != want {
+				t.Errorf("the unmatched row for %q reads %q, want %q — this file was inside the "+
+					"cap and should have been handed to the parser", kept, got, want)
+			}
+		}
+		for _, dropped := range []string{
+			fmt.Sprintf("Dark/%05d.mp4", folderCap),
+			fmt.Sprintf("Dark/%05d.mp4", junk-1),
+		} {
+			if reason, found := byPath[dropped]; found {
+				t.Errorf("the index holds an unmatched row for %q reading %q — a file past the "+
+					"cap is covered by the one folder entry, not reported individually",
+					dropped, reason)
+			}
+		}
+
+		// Past the cap is not out of the library. The file has a media_file row
+		// like any other; what it lacks is a season and an episode number.
+		if file := mediaFileAt(t, db, roots[0].ID, fmt.Sprintf("Dark/%05d.mp4", junk-1)); file.ID == "" {
+			t.Error("the file past the cap has an empty media_file identifier, want a real row — " +
+				"bounding the numbering must not un-index the file")
+		}
+
+		// The neighbour, indexed as if the pathological folder beside it were not
+		// there.
+		neighbour := seriesNamed(t, db, roots[0].ID, "Babylon Berlin")
+		if got := seasonsOf(t, db, neighbour.ID); len(got) != 1 {
+			t.Errorf("the neighbouring series holds %d seasons, want 1 — one folder over the "+
+				"cap must not cost the rest of the root its numbering", len(got))
+		}
+		if got := episodesOf(t, db, neighbour.ID); len(got) != 1 {
+			t.Errorf("the neighbouring series holds %d episodes, want 1", len(got))
+		}
+
+		// Nothing on the mount has changed, so the second run has to reach the
+		// same answer file for file. Which files survive a cap is decided by a
+		// sort rather than by a map's iteration order, and without that sort this
+		// is where it would show: two scans of one unchanged library disagreeing
+		// about which half of a folder the household is missing.
+		rescan := runScan(t, s, scanner.Request{})
+		if rescan.State != scanner.StateCompleted {
+			t.Fatalf("the rescan ended %q (%s), want %q", rescan.State, rescan.Error,
+				scanner.StateCompleted)
+		}
+		if rescan.Report == nil {
+			t.Fatal("Status.Report = nil after the rescan")
+		}
+		checkCounts(t, rescan.Counts, counts{
+			seen:      junk + 1,
+			unmatched: folderCap + 1,
+		})
+
+		// The whole set rather than the count: a bound that kept five thousand
+		// arbitrary files would produce the same total on every run and a
+		// different library each time.
+		before := unmatchedPairs(stored)
+		after := unmatchedPairs(unmatchedFor(t, db, roots[0].ID))
+		if len(after) != len(before) {
+			t.Fatalf("the rescan left %d unmatched rows, want the first run's %d",
+				len(after), len(before))
+		}
+		for i := range before {
+			if after[i] != before[i] {
+				t.Fatalf("unmatched row %d reads %q after the rescan and %q after the first run "+
+					"— a rescan of an untouched library must truncate to exactly the same files, "+
+					"or the household is shown a different set of missing episodes every night",
+					i, after[i], before[i])
+			}
+		}
+		if got, want := reportPaths(rescan.Report.Unmatched), reportPaths(status.Report.Unmatched); !slices.Equal(got, want) {
+			t.Errorf("the rescan's report lists different paths from the first run's over an "+
+				"unchanged library:\nfirst  %v\nrescan %v", want, got)
+		}
+		if !rescan.Report.Truncated {
+			t.Error("Report.Truncated = false on the rescan of a root that is still past both " +
+				"caps, want true")
+		}
+	})
+
 	t.Run("what a macOS client leaves on the share is skipped rather than reported", func(t *testing.T) {
 		t.Parallel()
 
@@ -948,5 +1191,184 @@ func TestStatus(t *testing.T) {
 					gotFilms[0].MediaFileID, realFile.ID)
 			}
 		})
+	})
+
+	t.Run("a root past the walk's own bound stops rather than growing without limit", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Counts.FilesSeen,
+		// FilesAdded, FilesRemoved and Unmatched, Report.Truncated and
+		// len(Report.Unmatched), the number of unmatched_file rows under the
+		// root, the presence of one carrying ReasonWalkTruncated and its Path,
+		// that a media_file row past the cut survives the run untouched, that
+		// the playable file past the cut was not indexed, and the base names
+		// ffprobe was asked about.
+		t.Parallel()
+
+		// The bound is written out as a literal for the same reason scenario 7's
+		// is: scanner.maxWalkedFiles is unexported, and restating it here is what
+		// makes the two have to agree.
+		const walkCap = 200_000
+		const junk = walkCap + 130
+		// The report's own cap, which this root also crosses. Restated for the
+		// same reason scenario 6 and 7's are: it is the contract's maxItems.
+		const reportCap = 500
+
+		// ".txt", deliberately not one of indexedExtensions: a file this server
+		// would never play still spends the walk's budget (it becomes a finding,
+		// same as any other unplayable file), but it is never handed to ffprobe.
+		// Proving the truncating branch at its real, two-hundred-thousand-entry
+		// scale is only affordable because nothing here forks a child process —
+		// see the assertion on fake.probedNames below.
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "Filme"), 0o755); err != nil {
+			t.Fatalf("creating the fixture directory: %v", err)
+		}
+		for i := range junk {
+			name := filepath.Join(root, "Filme", fmt.Sprintf("%06d.txt", i))
+			if err := os.WriteFile(name, nil, 0o644); err != nil {
+				t.Fatalf("writing fixture file %d of %d: %v", i, junk, err)
+			}
+		}
+		// One real, playable film, named so that it sorts *past* every
+		// "NNNNNN.txt" fixture above — letters sort after digits — and therefore
+		// past the point the walk stops. It is what makes this root the shape
+		// the empty-root guard's !truncated term exists for: the whole budget
+		// goes to findings, nothing with an indexed extension is ever reached,
+		// and the run arrives at that guard with FilesSeen == 0 and rows already
+		// under the root. A guard that read those two facts as "the library has
+		// been emptied" would fail the run, and the assertions below on
+		// Status.State and on ffprobe never being invoked are what hold it to
+		// the other reading.
+		writeMedia(t, root, "Filme/zzz-Vorspann.mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		// A row an earlier, uncapped scan indexed, at a path that sorts after
+		// every "NNNNNN.txt" fixture above — letters sort past digits, so this
+		// is guaranteed to fall past the point the truncated walk ever reaches.
+		// Nothing on disk needs to correspond to it: the claim under test is
+		// that a truncated walk never calls removeVanished at all, which does
+		// not depend on whether this specific path exists, only on whether the
+		// walk got far enough to say so either way.
+		probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
+		survivor, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:       roots[0].ID,
+			RelativePath:    "Filme/zzz-not-walked.mp4",
+			SizeBytes:       1024,
+			ModTime:         probedAt,
+			Container:       ptr("mp4"),
+			VideoCodec:      ptr("h264"),
+			AudioCodec:      ptr("aac"),
+			DurationSeconds: ptr(defaultDuration),
+			Playable:        true,
+			ProbedAt:        &probedAt,
+		})
+		if err != nil {
+			t.Fatalf("seeding the row an earlier, uncapped scan would have written: %v", err)
+		}
+
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — a root too large to hold in memory at "+
+				"once is a root to bound, never a reason for the run to fail. A root that spent "+
+				"its whole budget on findings before reaching anything indexable arrives here "+
+				"with FilesSeen == 0 and rows already under it, and must still not be read as a "+
+				"library somebody emptied", status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Error != "" {
+			t.Errorf("Status.Error = %q, want empty on a completed run", status.Error)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+
+		// FilesSeen and FilesAdded are 0: the only file here with an indexed
+		// extension sorts past the cut, and none of the junk fixtures has one.
+		// That pair, arriving at a root the index already holds rows for, is
+		// what the empty-root guard's !truncated term is for — without it this
+		// run fails as an emptied library instead of completing. removed is the
+		// other property this scenario exists to pin: a truncated walk must not
+		// read the seeded row below as gone from the mount.
+		//
+		// unmatched is walkCap-dirsInFixture+1. The walk's budget counts every
+		// entry it visits, not only the ones that end up in a finding, so the
+		// root itself and "Filme" each spend a slot before any file does; the
+		// remaining walkCap-dirsInFixture entries are all junk files and all
+		// become findings; and the entry that overflows the budget adds the one
+		// row that names the truncation.
+		const dirsInFixture = 2 // the root itself, and "Filme"
+		const wantUnmatched = walkCap - dirsInFixture + 1
+		checkCounts(t, status.Counts, counts{seen: 0, added: 0, removed: 0, unmatched: wantUnmatched})
+		if !status.Report.Truncated {
+			t.Error("Report.Truncated = false, want true — the root held more than the walk will hold")
+		}
+		if got := len(status.Report.Unmatched); got != reportCap {
+			t.Fatalf("Report.Unmatched holds %d entries, want %d — the contract's own cap on top "+
+				"of the walk's", got, reportCap)
+		}
+
+		stored := unmatchedFor(t, db, roots[0].ID)
+		if len(stored) != wantUnmatched {
+			t.Fatalf("the index holds %d unmatched rows, want %d — the walk's own budget shared "+
+				"between the two directories and the junk findings, plus the one row that names "+
+				"the truncation, and every one of them has to have reached ReplaceForLibrary's "+
+				"transaction for it to have committed at all", len(stored), wantUnmatched)
+		}
+		var truncation *library.UnmatchedFile
+		for i := range stored {
+			if stored[i].Reason == scanner.ReasonWalkTruncated {
+				truncation = &stored[i]
+				break
+			}
+		}
+		if truncation == nil {
+			t.Fatal("no unmatched row carries ReasonWalkTruncated — the walk grew past its bound " +
+				"without ever saying so")
+		}
+		if truncation.Path != "" {
+			t.Errorf("the truncation row's Path = %q, want empty — no single file is responsible "+
+				"for a root that was simply too large", truncation.Path)
+		}
+
+		// The row this scenario exists to pin: a truncated walk skips the
+		// removal pass entirely, so a file the run never got far enough to see
+		// is not read as one that left the mount. Fetched by identifier rather
+		// than by path, so the assertion fails loudly if the row were deleted
+		// and something else re-minted a row at the same path instead of
+		// leaving this one alone.
+		if got, err := db.MediaFiles().Get(t.Context(), survivor.ID); err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row an earlier scan wrote — a truncated "+
+				"walk must not delete what it never got far enough to see", survivor.ID, err)
+		} else if got.RelativePath != survivor.RelativePath {
+			t.Errorf("the surviving row's RelativePath = %q, want %q", got.RelativePath, survivor.RelativePath)
+		}
+
+		// Nothing past the cut is walked, so nothing past it is indexed either —
+		// including the one file on this mount the server would otherwise have
+		// been glad to play. It gets no row and no report entry of its own: the
+		// single ReasonWalkTruncated row above stands for it and for everything
+		// else the run never reached.
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID,
+			"Filme/zzz-Vorspann.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().GetByLocation for the film past the cut = %v, want %v — the "+
+				"walk stopped before it, so no pass below the walk can have seen it",
+				err, storage.ErrNotFound)
+		}
+
+		// The claim the fixture's extension exists to make: ffprobe was never
+		// invoked at all. A flood of files this server cannot play was bounded
+		// on findings alone, at the walk, before the probe pass — which is the
+		// only reason a scenario at this scale is affordable.
+		if probed := fake.probedNames(t); len(probed) != 0 {
+			t.Errorf("ffprobe was asked about %v, want nothing — every junk fixture here has an "+
+				"extension this server does not index, and the one file that has an indexed "+
+				"extension lies past the point the walk stopped", probed)
+		}
 	})
 }

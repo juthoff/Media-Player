@@ -17,8 +17,10 @@ import (
 // so that the walk, the probe and the parser can all report in the same shape
 // without any of them needing to know the root's identifier.
 type finding struct {
-	// path is the file's path below the root, or empty for a path that was not
-	// below it at all.
+	// path is the file's path below the root — or a series folder's name, for a
+	// finding about the folder rather than about one file in it, or empty for a
+	// finding no single path is responsible for: a path that was not below the
+	// root at all, and the walk's own truncation.
 	path string
 	// reason is one of this package's or internal/naming's reason constants, or
 	// a message ffprobe composed about the file.
@@ -58,10 +60,17 @@ type rootIndex struct {
 //
 // The order of the passes is the design, and none of them commutes:
 //
-//   - The walk comes first and may abort the whole root. Nothing below it runs
-//     for a root whose walk did not finish, because a partial walk has seen
-//     none of the files it did not reach and the removal pass would delete
-//     every one of them.
+//   - The walk comes first and may abort the whole root, for a directory it
+//     could not read — nothing below it runs, because a walk that got that
+//     little done cannot be reconciled at all. A walk that ran to the end but
+//     hit its own size bound is a different case: everything below it still
+//     runs, with two exceptions. The removal pass is skipped, since a truncated
+//     walk has seen none of the files past its cut and would otherwise delete
+//     every one of them. And the empty-root refusal does not apply, because a
+//     root whose whole budget went to entries this server does not index
+//     reports no files seen while being nothing like empty — refusing it would
+//     fail a scan that can otherwise complete, and take the run's thumbnail
+//     sweep down with it.
 //   - The removal pass runs before the titles are written. A file that has gone
 //     frees the episode slot it held, so removing first turns most of what
 //     would otherwise be a unique-index collision into an ordinary insert.
@@ -102,7 +111,9 @@ func (s *Scanner) scanRoot(
 		return summary, nil, err
 	}
 
-	if summary.FilesSeen == 0 && len(index.files) > 0 {
+	// FilesSeen counts indexed extensions only, so a root that walked cleanly but
+	// holds nothing this server plays is refused here too, not just an empty one.
+	if summary.FilesSeen == 0 && len(index.files) > 0 && !walked.truncated {
 		if !mode.allowEmptyRoot {
 			// The walk succeeded and found nothing where the index says there
 			// was something. On this deployment that is far likelier to be a
@@ -110,6 +121,14 @@ func (s *Scanner) scanRoot(
 			// reconciling it would delete every row under the root and cascade
 			// through every title. AllowEmptyRoot on the request is how an
 			// operator says the root really is empty.
+			//
+			// Gated on !walked.truncated: a root whose entire budget went to
+			// findings before it ever reached an indexed file — a huge
+			// unplayable dump sorting ahead of the real media — also has
+			// FilesSeen == 0, and is not empty at all. Reading that as an
+			// empty root would refuse a scan this package can otherwise
+			// complete, and the refusal blocks the whole run's thumbnail
+			// sweep along with it.
 			return summary, nil, errRootEmptied
 		}
 		// Logged before anything is deleted rather than after, so that a run
@@ -139,9 +158,22 @@ func (s *Scanner) scanRoot(
 		return summary, nil, err
 	}
 
-	removed, err := s.removeVanished(ctx, index, present, &summary)
-	if err != nil {
-		return summary, nil, err
+	// A truncated walk is not proof that anything past its cut has left the
+	// mount — it never got far enough to look. Reconciling it anyway would
+	// read every unvisited file as vanished and delete its row, stranding
+	// the title and the progress recorded against it, in the exact shape
+	// the empty-root guard above exists to prevent for a different cause.
+	// The rest of this pass still runs: what the walk did see is still
+	// indexed, only nothing is concluded about what it did not.
+	// prune, at the end of reconcileSeries, still runs and stays correct only
+	// because of this skip: rows past the cut keep the episodes that hang off
+	// them, so no season below the cut is left looking empty.
+	var removed []library.MediaFile
+	if !walked.truncated {
+		removed, err = s.removeVanished(ctx, index, present, &summary)
+		if err != nil {
+			return summary, nil, err
+		}
 	}
 
 	// After the removal so that a file which has gone is not extracted for, and
@@ -389,15 +421,22 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // ordered by path.
 //
 // Both halves are load-bearing rather than tidy. unmatched_file is unique on
-// (library_id, path), and the reason a path is not relative is reported with an
-// empty path — so two such files under one root would collide inside
-// ReplaceForLibrary's single transaction and take the whole root's report down
-// with them. And a stable order is what makes two scans of an unchanged library
-// produce the same report, which is the only way a household can tell that
-// nothing changed.
+// (library_id, path), and two of the reasons are reported with an empty path —
+// a path that is not relative, and a walk that stopped at its own bound — so
+// two such entries under one root would collide inside ReplaceForLibrary's
+// single transaction and take the whole root's report down with them. And a
+// stable order is what makes two scans of an unchanged library produce the
+// same report, which is the only way a household can tell that nothing
+// changed.
 //
 // The first reason for a path wins, so the caller's accumulation order is the
-// precedence.
+// precedence. Which settles the empty-path case above: the walk can only record
+// a non-relative path before it stops at its bound, never after, so on the
+// vanishingly rare root that produced both it is the truncation notice that is
+// dropped and the non-relative path that is reported. Only the report line goes
+// missing. The cut itself is carried by walkResult.truncated, which is what
+// scanRoot reads to skip the removal pass, so nothing about how the root is
+// reconciled turns on which of the two entries survived here.
 func dedupeFindings(findings []finding) []finding {
 	seen := make(map[string]struct{}, len(findings))
 	unique := make([]finding, 0, len(findings))

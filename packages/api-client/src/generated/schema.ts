@@ -1245,10 +1245,21 @@ export interface components {
          */
         UnmatchedFile: {
             /**
-             * @description The file's path relative to its library root — always relative, always
-             *     cleaned, never containing a `..` segment and never a resolved symlink
-             *     target outside the root. The mount point is deliberately not
-             *     disclosed.
+             * @description Where the entry was found, relative to its library root. When it names
+             *     a file it is always relative, always cleaned, never contains a `..`
+             *     segment and is never a resolved symlink target outside the root. The
+             *     mount point is deliberately not disclosed.
+             *
+             *     Three reasons produce a value that does not name a file, and a client
+             *     that renders this as a link, or assumes it addresses something
+             *     playable, must check the reason before it does. A series-folder
+             *     truncation carries the name of the series folder instead — one path
+             *     segment, no separators — because that condition belongs to the folder
+             *     rather than to any single file in it. A walk truncation carries the
+             *     empty string: it reports a root too large to finish walking, which no
+             *     one name identifies. So does a path that resolved outside its root,
+             *     which is recorded rather than dropped precisely because there is
+             *     nothing safe to name it with.
              *
              *     The value is attacker-influenced: it is a filename off a shared drive,
              *     and whoever adds files chooses it. Render it as text. A UI that puts
@@ -1262,7 +1273,12 @@ export interface components {
              */
             libraryId?: components["schemas"]["Id"];
             /**
-             * @description Why it could not be indexed — no leading episode number, no season folder, or an unreadable file.
+             * @description Why it could not be indexed — no leading episode number, no season
+             *     folder, an unreadable file, or one of the two bounds a scan applies to
+             *     an oversized root. The text is stable enough to show a household
+             *     directly but is not an enumeration to switch on; treat an unrecognised
+             *     value as displayable prose. It is the reason that says whether `path`
+             *     names a file, a series folder or nothing at all.
              * @example no season folder above the file
              */
             reason: string;
