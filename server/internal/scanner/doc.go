@@ -44,9 +44,20 @@
 // extension is one the configuration lists, so a root full of subtitles, artwork
 // and sidecar files costs one directory read per directory and nothing more.
 //
+// An ordinary file or directory whose name starts with "." is never descended
+// into or reported on: a ".DS_Store" or a "._" AppleDouble resource fork is what
+// a macOS client leaves beside every real file on an SMB share, and reporting
+// one per real file would drown the report in entries nobody can act on. A
+// configured root is exempt from its own name: a share mounted somewhere hidden
+// is a path the household chose, and pruning it would report a clean run over a
+// library that was never looked at.
+//
 // Symbolic links are never followed. A link out of the root would produce a
 // stored path that is not below it, and a link back into the root a cycle the
-// walk has no defence against; both are reported as what they are instead.
+// walk has no defence against; both are reported as what they are instead. That
+// classification is made before the leading dot is consulted, so a dot-named
+// link or device node is reported rather than skipped: what an entry is outranks
+// what it is called, and only ordinary files are dropped in silence.
 //
 // A directory that cannot be read aborts the whole root, and the root is left
 // exactly as the index already had it. Treating an unreadable directory as an
@@ -135,10 +146,14 @@
 // already holds. A library that is quietly smaller than the disk it came from
 // gives the household no way to discover what is missing.
 //
-// There is one exception, and it is deliberate: a file that disappears between
-// the walk and its probe is dropped with no report entry. Naming it would tell
-// the household about a file that is no longer there, which the next scan could
-// not corroborate.
+// There are two exceptions, and both are deliberate. An ordinary file or
+// directory whose name starts with "." is dropped where the walk finds it,
+// for the reason given above: it is an artefact of the client that wrote it
+// rather than something the household put there, and there is nothing to be
+// told about it. And a file that disappears
+// between the walk and its probe is dropped with no report entry, because
+// naming it would tell the household about a file that is no longer there,
+// which the next scan could not corroborate.
 //
 // The reasons are persisted in unmatched_file.reason and served to clients, so
 // they are API text. None of them contains a path, a folder name or a mount
@@ -297,10 +312,6 @@
 // rows for that root are both held at once, and a whole series folder is handed
 // to the parser in one go because the numbering rules need it. Issue #51 is
 // where a bound on that goes.
-//
-// Dotfiles and AppleDouble resource forks are walked and reported like anything
-// else, which on a Mac-authored share is a great many report entries. Issue #50
-// is where they stop being.
 //
 // Numbering-mode overrides are issue #45.
 package scanner

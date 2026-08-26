@@ -1,12 +1,15 @@
 //go:build unix
 
-// Tests for what a scan does about a file that stops being a file between the
-// walk that found it and the probe that reads it.
+// Tests for what a scan does about an entry under a library root that is not a
+// regular file — one that stops being a file between the walk that found it and
+// the probe that reads it, and one that was never a file to begin with and is
+// named like something the walk otherwise skips.
 //
-// A separate file, and build-tagged, because staging the substitutions needs
-// mkfifo(1) and symbolic links. The scenarios in scan_test.go and rescan_test.go
-// change the tree between two scans, which is a different subject: this one
-// changes it during one, through the hook fakeFFprobe.afterProbing installs.
+// A separate file, and build-tagged, because staging any of it needs
+// syscall.Mkfifo and symbolic links. The scenarios in scan_test.go and
+// rescan_test.go change the tree between two scans, which is a different
+// subject: the first two here change it during one, through the hook
+// fakeFFprobe.afterProbing installs.
 //
 // The ordering is deterministic rather than merely likely, and it is worth
 // stating exactly why. The walk yields files in lexical order; probeAll starts
@@ -34,22 +37,32 @@
 //     Status.State after a run whose two substituted files fill the whole probe
 //     pool, the report entries for both, and that a second Start is admitted
 //     rather than refused with ErrScanInProgress
+//  3. a dot-named symbolic link or named pipe is reported as what it is rather
+//     than skipped for what it is called — checks: the report entries' Path and
+//     Reason for a ".AppleDouble" link pointing out of the root and for a "._"
+//     named pipe carrying a real film's extension, that an ordinary dotfile
+//     beside them earns no entry at all, the number of unmatched_file rows,
+//     ErrNotFound from MediaFiles().GetByLocation for all three, the base names
+//     ffprobe was asked about, the three counters, and the Movie rows
 //
 // Out of scope:
 //   - The window between the check and the open inside one probe.
 //     internal/media reproduces that with a renaming goroutine, against the two
 //     stats and the O_NONBLOCK open that close it; from here it is one
 //     indistinguishable error.
-//   - A file substituted before the walk rather than after it, which
-//     rescan_test.go covers as an ordinary symbolic link.
+//   - An ordinarily named file substituted before the walk rather than after it,
+//     which rescan_test.go covers as an ordinary symbolic link.
 package scanner_test
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -287,6 +300,109 @@ func TestSubstitutedPipesFreeThePool(t *testing.T) {
 	if second.State != scanner.StateCompleted {
 		t.Errorf("the second run ended %q (%s), want %q", second.State, second.Error,
 			scanner.StateCompleted)
+	}
+}
+
+// TestDotNamedIrregularEntriesAreReported covers the order the walk's file
+// classification asks its questions in. See scenario 3 in the file header.
+func TestDotNamedIrregularEntriesAreReported(t *testing.T) {
+	// Attributes checked: the report entries' Path and Reason for the dot-named
+	// symbolic link and the dot-named named pipe, the absence of any entry for the
+	// ordinary dotfile, len(unmatched_file rows), ErrNotFound from
+	// MediaFiles().GetByLocation for all three, the fake ffprobe's base names,
+	// Counts.FilesSeen, FilesAdded and Unmatched, and the Movie rows.
+	t.Parallel()
+
+	// The regression guard for what #50 nearly cost. Skipping a dotfile outright
+	// is the whole point of that issue, but "what an entry is" has to outrank
+	// "what it is called": a link named ".AppleDouble" is a name a macOS share is
+	// full of and a link is the one entry here that can lead out of the root, so
+	// the household has to be told it exists rather than have it disappear into
+	// the same silence a ".DS_Store" earns. Moving the hidden-name test back to
+	// the top of walk.go's switch looks like a harmless simplification and would
+	// make both of these vanish without a word; this scenario is what turns red
+	// when it happens.
+	const (
+		film    = "Casablanca (1942).mp4"
+		link    = ".AppleDouble"
+		pipe    = "._Casablanca (1942).mp4"
+		dotfile = ".DS_Store"
+	)
+
+	db := openIndex(t)
+	fake := newFFprobe(t)
+	root := writeTree(t, film)
+
+	// A real, playable MP4 in a directory nobody configured, so that the link is a
+	// route out of the library rather than a dangling name. Anything that followed
+	// it would put "Geheim" on the household's shelf, and the argv assertion below
+	// is what rules that out at the only place it could happen.
+	outside := t.TempDir()
+	writeMedia(t, outside, "Geheim.mp4", defaultFiller)
+	if err := os.Symlink(outside, filepath.Join(root, link)); err != nil {
+		t.Fatalf("staging the dot-named symbolic link: %v", err)
+	}
+	// Named as a resource fork of the real film, so it carries an indexed
+	// extension too: this one entry is therefore ahead of both the hidden-name
+	// test and the extension test in the switch, and a report entry reading
+	// ReasonNotRegularFile is the proof of both orderings at once.
+	if err := syscall.Mkfifo(filepath.Join(root, pipe), 0o644); err != nil {
+		t.Fatalf("staging the dot-named named pipe: %v", err)
+	}
+	// The contrast: an ordinary regular dotfile, which stays silent.
+	writeUnder(t, root, dotfile, []byte("Bud1\x00\x00\x00\x00"))
+
+	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+	status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+
+	if status.State != scanner.StateCompleted {
+		t.Fatalf("Status.State = %q (%s), want %q — an entry that is not a file is that "+
+			"entry's problem, not the library's", status.State, status.Error, scanner.StateCompleted)
+	}
+
+	for _, relPath := range []string{link, pipe} {
+		entry := reportEntry(t, db, roots[0].ID, relPath)
+		if entry.Reason != scanner.ReasonNotRegularFile {
+			t.Errorf("the report entry for %q reads %q, want %q — a name is a weaker claim than "+
+				"a file type when the question is whether the entry could lead outside the root",
+				relPath, entry.Reason, scanner.ReasonNotRegularFile)
+		}
+	}
+
+	// Exactly two: the ordinary dotfile beside them is still skipped in silence,
+	// which is the half of #50 this scenario must not undo. reportEntry above
+	// would fail on an absent entry but says nothing about an extra one.
+	stored := unmatchedFor(t, db, roots[0].ID)
+	if len(stored) != 2 {
+		t.Errorf("the index holds %v, want the link and the pipe alone — a %q is an artefact of "+
+			"the client that wrote it and earns no entry", stored, dotfile)
+	}
+
+	// Reported is not indexed: none of the three is a file the server can serve.
+	for _, relPath := range []string{link, pipe, dotfile} {
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound — nothing was read, "+
+				"so there is nothing to record about it", relPath, err)
+		}
+	}
+
+	// ffprobe is a child process handed a filename. A pipe reaching it parks the
+	// probe in open(2) with no writer to free it, and a name resolving outside the
+	// library is the exposure the link exists to represent; the log is one line
+	// per invocation, so the film alone is the whole claim.
+	probed := fake.probedNames(t)
+	if !slices.Equal(probed, []string{film}) {
+		t.Errorf("ffprobe was asked about %v, want only [%s] — neither a named pipe nor a link "+
+			"out of the root is media, whatever it is called", probed, film)
+	}
+
+	checkCounts(t, status.Counts, counts{seen: 1, added: 1, unmatched: 2})
+
+	gotFilms := moviesUnder(t, db, roots[0].ID)
+	if len(gotFilms) != 1 || gotFilms[0].Title != "Casablanca" {
+		t.Errorf("the root holds %v, want the one real film — a scan that reported the two "+
+			"irregular entries by giving up on the root would satisfy every assertion above",
+			gotFilms)
 	}
 }
 
