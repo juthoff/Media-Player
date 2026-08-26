@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -17,15 +18,32 @@ import (
 // so that the walk, the probe and the parser can all report in the same shape
 // without any of them needing to know the root's identifier.
 type finding struct {
-	// path is the file's path below the root — or a series folder's name, for a
-	// finding about the folder rather than about one file in it, or empty for a
-	// finding no single path is responsible for: a path that was not below the
-	// root at all, and the walk's own truncation.
+	// path is the file's path below the root — or a directory's own relative
+	// path, for a finding about a whole subtree rather than about one file in
+	// it, which is a series folder holding more files than one parse will take
+	// or a subtree the walk skipped for being unreadable or nested too deep. It
+	// is empty for a finding no single path is responsible for: a path that was
+	// not below the root at all, and the walk's own truncation.
 	path string
 	// reason is one of this package's or internal/naming's reason constants, or
 	// a message ffprobe composed about the file.
 	reason string
 }
+
+// presentPaths is the set of relative paths applyProbes found still on the
+// mount, keyed for O(1) membership. Named rather than a bare
+// map[string]struct{} so that removeVanished's two set parameters cannot be
+// passed in the wrong order and compile anyway — present and skipped protect
+// a row for opposite reasons, and a transposed call would silently invert
+// which rows survive.
+type presentPaths map[string]struct{}
+
+// skippedPrefixes is the set of relative paths walkRoot pruned rather than
+// enumerated, built once in scanRoot from walkResult.skipped and shared
+// between the empty-root risk check and removeVanished. See presentPaths for
+// why this is its own type rather than the same bare map both would
+// otherwise share.
+type skippedPrefixes map[string]struct{}
 
 // rootIndex is everything the index already holds for one root, read in one
 // pass before anything is written.
@@ -60,17 +78,25 @@ type rootIndex struct {
 //
 // The order of the passes is the design, and none of them commutes:
 //
-//   - The walk comes first and may abort the whole root, for a directory it
-//     could not read — nothing below it runs, because a walk that got that
-//     little done cannot be reconciled at all. A walk that ran to the end but
-//     hit its own size bound is a different case: everything below it still
-//     runs, with two exceptions. The removal pass is skipped, since a truncated
-//     walk has seen none of the files past its cut and would otherwise delete
-//     every one of them. And the empty-root refusal does not apply, because a
-//     root whose whole budget went to entries this server does not index
-//     reports no files seen while being nothing like empty — refusing it would
-//     fail a scan that can otherwise complete, and take the run's thumbnail
-//     sweep down with it.
+//   - The walk comes first and may abort the whole root, for the root itself
+//     failing to open or read — nothing below it runs, because a walk that got
+//     that little done cannot be reconciled at all. An interior directory
+//     failing the same way — or one the walk refused to descend into for
+//     nesting too deep — does not abort anything: only that one subtree is
+//     skipped, and its previously-indexed rows are protected below rather than
+//     the whole root being given up on — and the empty-root refusal does not
+//     apply to it either, for the same reason it does not apply to a
+//     truncation: a root whose only content sits behind a skipped subtree
+//     reports no files seen without being empty, and refusing it would
+//     discard the very finding that skip exists to record. A walk that ran to
+//     the end but hit one of its own whole-root size bounds is a third case:
+//     everything below it still runs, with two exceptions. The removal pass
+//     is skipped, since a truncated walk has seen none of the files past its
+//     cut and would otherwise delete every one of them. And the empty-root
+//     refusal does not apply, because a root whose whole budget went to
+//     entries this server does not index reports no files seen while being
+//     nothing like empty — refusing it would fail a scan that can otherwise
+//     complete, and take the run's thumbnail sweep down with it.
 //   - The removal pass runs before the titles are written. A file that has gone
 //     frees the episode slot it held, so removing first turns most of what
 //     would otherwise be a unique-index collision into an ordinary insert.
@@ -111,9 +137,39 @@ func (s *Scanner) scanRoot(
 		return summary, nil, err
 	}
 
+	// Built once and shared with removeVanished below, rather than checked by
+	// walked.skipped being merely non-empty: an unrelated skip elsewhere in
+	// the root must never be read as covering for content the walk genuinely
+	// failed to find. See emptyRootRisk immediately below for why this
+	// distinction is load-bearing rather than cosmetic.
+	skippedSet := make(skippedPrefixes, len(walked.skipped))
+	for _, prefix := range walked.skipped {
+		skippedSet[prefix] = struct{}{}
+	}
+
+	// True when at least one row this library already had is not accounted
+	// for by anything this walk saw — not sitting under a subtree the walk
+	// chose not to enumerate rather than one it looked at and found gone. The
+	// loop only checks that, not presence, and is only ever consulted below
+	// under summary.FilesSeen == 0 — which is what makes that safe rather
+	// than a shortcut that happens to work today: FilesSeen == 0 means
+	// walked.files and walked.retained are both empty, so applyProbes'
+	// present set (built later, from those two) is necessarily empty too,
+	// and "not present" already holds for every row without needing to
+	// compute it here. Moving this check to run where FilesSeen could be
+	// nonzero, or reusing it outside the guard below, would need present
+	// added back into the condition.
+	emptyRootRisk := false
+	for _, stored := range index.files {
+		if !underSkippedSubtree(stored.RelativePath, skippedSet) {
+			emptyRootRisk = true
+			break
+		}
+	}
+
 	// FilesSeen counts indexed extensions only, so a root that walked cleanly but
 	// holds nothing this server plays is refused here too, not just an empty one.
-	if summary.FilesSeen == 0 && len(index.files) > 0 && !walked.truncated {
+	if summary.FilesSeen == 0 && len(index.files) > 0 && !walked.truncated && emptyRootRisk {
 		if !mode.allowEmptyRoot {
 			// The walk succeeded and found nothing where the index says there
 			// was something. On this deployment that is far likelier to be a
@@ -129,6 +185,19 @@ func (s *Scanner) scanRoot(
 			// empty root would refuse a scan this package can otherwise
 			// complete, and the refusal blocks the whole run's thumbnail
 			// sweep along with it.
+			//
+			// Gated on emptyRootRisk rather than on walked.skipped being
+			// non-empty, deliberately: a root whose ENTIRE indexed content
+			// sits behind one skipped subtree should reach this branch with
+			// emptyRootRisk false and proceed normally, since nothing outside
+			// that subtree is at risk and removeVanished protects the subtree
+			// itself. But a skip anywhere in the root is not a blanket excuse
+			// — a root with ten indexed files, one skipped subtree that
+			// covers none of them, and a mount hiccup that hid the other ten
+			// must still be refused here, or the ten genuinely-still-there
+			// files are deleted on the strength of an unrelated directory a
+			// few mkdir calls away from anyone who can write to the share.
+			// See emptyRootRisk's own definition above.
 			return summary, nil, errRootEmptied
 		}
 		// Logged before anything is deleted rather than after, so that a run
@@ -168,9 +237,15 @@ func (s *Scanner) scanRoot(
 	// prune, at the end of reconcileSeries, still runs and stays correct only
 	// because of this skip: rows past the cut keep the episodes that hang off
 	// them, so no season below the cut is left looking empty.
+	//
+	// walked.skipped is passed regardless of walked.truncated: an unreadable
+	// or over-deep interior directory is not a whole-root truncation, so it
+	// does not gate the removal pass the way the two whole-root bounds do —
+	// removeVanished still runs for the rest of an otherwise-untruncated root,
+	// it just leaves the skipped subtree's own rows alone within that pass.
 	var removed []library.MediaFile
 	if !walked.truncated {
-		removed, err = s.removeVanished(ctx, index, present, &summary)
+		removed, err = s.removeVanished(ctx, index, present, skippedSet, &summary)
 		if err != nil {
 			return summary, nil, err
 		}
@@ -290,6 +365,16 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex,
 // produced. A file that was not probed at all is the ordinary case on a rescan:
 // its stored row is carried forward untouched, which is what "nearly free"
 // means — no write, no timestamp moved, no identifier re-minted.
+//
+// The present set is built out of what the walk actually saw — the files it
+// statted and the paths it retained — so a path below a subtree the walk
+// skipped is deliberately not in it, along with everything else that was never
+// enumerated. Absence from present is therefore not a claim that a file has
+// gone, and present is not the whole account of what is on the mount:
+// removeVanished is given walkResult.skipped separately and leaves those rows
+// standing. Any later reader of this set owes the same allowance, because
+// taking it as complete would delete every title behind one unreadable
+// directory.
 func (s *Scanner) applyProbes(
 	ctx context.Context,
 	lib library.Library,
@@ -297,9 +382,9 @@ func (s *Scanner) applyProbes(
 	index rootIndex,
 	probes map[string]probeResult,
 	summary *LibrarySummary,
-) (map[string]library.MediaFile, map[string]struct{}, []finding, error) {
+) (map[string]library.MediaFile, presentPaths, []finding, error) {
 	current := make(map[string]library.MediaFile, len(walked.files))
-	present := make(map[string]struct{}, len(walked.files)+len(walked.retained))
+	present := make(presentPaths, len(walked.files)+len(walked.retained))
 	var findings []finding
 
 	// A file the walk could not stat is still a file that is there. Marking it
@@ -370,16 +455,33 @@ func (s *Scanner) applyProbes(
 // The rows come back because the caller cannot reconstruct them afterwards: the
 // series that lost an episode has to be stamped as changed, and by then the
 // episode row that named it is gone.
+//
+// skipped is scanRoot's skippedSet, built once from walkResult.skipped and
+// shared with the emptyRootRisk check above it rather than rebuilt here: a
+// row under one of those prefixes is left standing rather than deleted,
+// whether or not this scan is truncated overall. Nothing below a skipped
+// path was confirmed still there or confirmed gone by the walk's end (see
+// walkResult.skipped for the one case where part of it was enumerated before
+// the failure that skipped the rest), so a row under one is not a row the
+// walk found absent — it is a row the walk never finished looking for — and
+// reading that as vanished would delete every title an unreadable or
+// over-deep interior directory happens to hold, on the strength of a
+// permission bit or a directory's own depth rather than anything about the
+// files themselves.
 func (s *Scanner) removeVanished(
 	ctx context.Context,
 	index rootIndex,
-	present map[string]struct{},
+	present presentPaths,
+	skipped skippedPrefixes,
 	summary *LibrarySummary,
 ) ([]library.MediaFile, error) {
 	var removed []library.MediaFile
 
 	for _, stored := range index.files {
 		if _, still := present[stored.RelativePath]; still {
+			continue
+		}
+		if underSkippedSubtree(stored.RelativePath, skipped) {
 			continue
 		}
 		if err := s.db.MediaFiles().Delete(ctx, stored.ID); err != nil {
@@ -389,6 +491,47 @@ func (s *Scanner) removeVanished(
 		summary.FilesRemoved++
 	}
 	return removed, nil
+}
+
+// underSkippedSubtree reports whether path falls under one of the walk's
+// skipped subtree prefixes, given as a set scanRoot builds once and shares
+// between the empty-root risk check and the removal pass, rather than a
+// fresh one per row or per caller.
+//
+// A path segment match, not a bare string prefix: a skipped "Foo/Bar" must
+// not protect "Foo/Barn.mp4", which a bare strings.HasPrefix would let
+// through, since "Foo/Barn.mp4" is not actually below "Foo/Bar" on disk. The
+// match walks path's own ancestor directories instead of scanning skipped —
+// "a/b/c/d.mp4" checks "a/b/c", then "a/b", then "a" against the set, each a
+// single lookup — which is what makes it a segment match without needing a
+// separator character spliced onto every candidate. path is already
+// slash-separated and cleaned by relativeTo, the same precondition present's
+// lookup one line above already relies on, so splitting on "/" needs no
+// further normalising.
+//
+// Bounded by nesting depth rather than by how many subtrees were skipped: one
+// lookup per path segment, however large skipped is. For a path this build's
+// own walk produced that is at most maxWalkDepth; a row from before that bound
+// existed could in principle nest deeper, so the true worst case is the
+// deepest path ever indexed, not the constant — still linear in that path's
+// own depth either way, never in len(skipped).
+func underSkippedSubtree(path string, skipped skippedPrefixes) bool {
+	if len(skipped) == 0 {
+		return false
+	}
+	if _, ok := skipped[path]; ok {
+		// A file's own relative path can never equal a skipped directory's in
+		// practice — the two can't share a path on disk — but the check costs
+		// one lookup and removes any need to rely on that holding.
+		return true
+	}
+	for i := strings.LastIndexByte(path, '/'); i >= 0; i = strings.LastIndexByte(path, '/') {
+		path = path[:i]
+		if _, ok := skipped[path]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // mediaFileFrom builds the row for a file that has just been probed.

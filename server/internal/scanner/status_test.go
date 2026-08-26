@@ -91,9 +91,61 @@
 //     somebody emptied, and reading it as one would fail the run and take the
 //     whole scan's thumbnail sweep down with it. The junk extension is
 //     deliberately not one this server indexes, so the scenario proves the
-//     truncating branch itself (scanner.maxWalkedFiles and the depth/byte
-//     bounds beside it, and scanRoot skipping removeVanished for a truncated
-//     root) without paying for two hundred thousand probes.
+//     truncating branch itself (scanner.maxWalkedFiles and scanner.maxWalkedBytes,
+//     and scanRoot skipping removeVanished for a truncated root) without
+//     paying for two hundred thousand probes.
+//  10. an unreadable subdirectory is skipped while the rest of the root
+//     reconciles — checks: Status.State and Status.Error, Report.Truncated
+//     (false — this is not a whole-root truncation), Counts.FilesSeen,
+//     FilesAdded and FilesRemoved, the one unmatched row carrying
+//     ReasonSubtreeUnreadable and the subdirectory's own relative path, that a
+//     media_file row under the skipped subdirectory survives the run
+//     untouched, that a media_file row for a film genuinely removed elsewhere
+//     in the same root is deleted in the same scan, and that ffprobe was
+//     asked about only the films the walk could still see. #57 and #235 share
+//     this proof: an unreadable interior directory here, an over-deep one for
+//     #235, both scope to the one subtree rather than the whole root.
+//  11. an over-deep subdirectory is skipped while the rest of the root
+//     reconciles — the same claim as scenario 10 for the other cause, and the
+//     one #235 exists for. Checks: Status.State and Status.Error,
+//     Report.Truncated, Counts.FilesSeen, FilesAdded and FilesRemoved, the one
+//     unmatched row carrying ReasonSubtreeTooDeep and the whole relative path
+//     of the over-deep directory, that a media_file row under that directory
+//     survives the run untouched, that a row for a film genuinely removed
+//     elsewhere in the same root is deleted in the same scan, and the base
+//     names ffprobe was asked about
+//  12. one scan skipping subtrees for both causes reports both — checks:
+//     Status.State, Report.Truncated, Counts.FilesSeen, FilesAdded, FilesRemoved
+//     and Unmatched, both unmatched rows as path-and-reason pairs, that the
+//     media_file row under each skipped subtree survives, that the genuinely
+//     vanished row elsewhere is still deleted, and the base names ffprobe was
+//     asked about
+//  13. the rows a skip protected are reconciled again once the subtree can be
+//     read — checks, across three scans: Status.State of each, Counts.FilesSeen,
+//     FilesAdded, FilesUpdated, FilesRemoved and Unmatched of each, the
+//     unmatched rows after the skipping scan and after the recovering one,
+//     ErrNotFound for the row of a file deleted while its directory was
+//     unreadable, the surviving row's ID and RelativePath, and the paths
+//     ffprobe was asked about on the recovering scan
+//  14. a root whose only content sits behind a skipped subtree completes rather
+//     than being refused as emptied — checks: Status.State, Status.Error and
+//     that it names neither the library nor allowEmptyRoot, Counts.FilesSeen,
+//     FilesAdded, FilesRemoved and Unmatched, the one unmatched row's Path and
+//     Reason, and the ID and RelativePath of the row under the skipped subtree
+//  15. a series root keeps its series, seasons and episodes across a skipped
+//     season folder — checks: Status.State, Report.Truncated, Counts.FilesSeen,
+//     FilesUpdated and FilesRemoved, the one unmatched row's Path and Reason,
+//     the number of Series rows and the ID of the one of them, the Number and
+//     NumberingMode of both Season rows, and the ID, SeasonNumber and
+//     EpisodeNumber of all three Episode rows against what the first scan wrote
+//  16. one unrelated skipped subtree does not excuse a root that lost its
+//     content some other way — scenario 14's counterpart, and the mass-deletion
+//     path a guard suppressed by the mere existence of a skip would open.
+//     Checks: Status.State, Status.Error and that it names the library and
+//     allowEmptyRoot while carrying no mount point, Counts.FilesRemoved, the ID
+//     and RelativePath of both media_file rows the run must not have deleted,
+//     the number of Movie rows under the root, and the unmatched rows the
+//     refused run left behind
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -106,6 +158,18 @@
 //     from #50. Every tree this package writes is dotfile-free already, so the
 //     rest of the suite passing unchanged is that regression check, and a
 //     seventh copy of a full scan would only restate it.
+//   - The shape of the prefix match a skipped subtree's rows are protected by:
+//     which paths count as below one and which merely start with the same
+//     bytes. Every scenario here holds one skipped subtree and rows plainly
+//     inside or plainly outside it, so all of them would pass against a bare
+//     strings.HasPrefix. reconcile_internal_test.go's table is where that is
+//     stated, against underSkippedSubtree directly.
+//   - A season whose numbering mode is recomputed without the neighbouring
+//     season a skip hid from ParseSeries, and a file that keeps an episode slot
+//     another file's new number wants because the skip kept it out of the
+//     write queue. Both are real and neither is fixed here — see the note in
+//     scenario 15, which flags them as a third cause of #230 alongside the two
+//     that issue already names.
 package scanner_test
 
 import (
@@ -1367,4 +1431,953 @@ func TestStatus(t *testing.T) {
 				"extension this server does not index", probed)
 		}
 	})
+
+	t.Run("an unreadable subdirectory is skipped while the rest of the root reconciles", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Report.Truncated,
+		// Counts.FilesSeen, FilesAdded and FilesRemoved, the one unmatched row
+		// naming the skipped subdirectory, that a media_file row under that
+		// subdirectory survives untouched, and that a media_file row for a
+		// film genuinely removed elsewhere in the same root is deleted in the
+		// same scan.
+		//
+		// #57 and #235 share this proof: whichever cause skips a subtree — an
+		// unreadable interior directory here, an over-deep one for #235 — the
+		// removal pass still runs for everything else in the root during the
+		// same scan, rather than the whole root being given up on the way a
+		// truncation still is.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		root := t.TempDir()
+		writeMedia(t, root, "Casablanca (1942).mp4", defaultFiller)
+		writeMedia(t, root, "Metropolis (1927).mp4", defaultFiller)
+		closed := filepath.Join(root, "Serien")
+		if err := os.MkdirAll(closed, 0o755); err != nil {
+			t.Fatalf("creating the subdirectory: %v", err)
+		}
+		writeMedia(t, root, "Serien/Dark.mp4", defaultFiller)
+		if err := os.Chmod(closed, 0o000); err != nil {
+			t.Fatalf("making %q unreadable: %v", filepath.Base(closed), err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		// The row this scenario exists to pin as protected: seeded under the
+		// subdirectory the walk cannot open this run, so nothing about it is
+		// re-confirmed one way or the other.
+		probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
+		shielded, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:       roots[0].ID,
+			RelativePath:    "Serien/Dark.mp4",
+			SizeBytes:       1024,
+			ModTime:         probedAt,
+			Container:       ptr("mp4"),
+			VideoCodec:      ptr("h264"),
+			AudioCodec:      ptr("aac"),
+			DurationSeconds: ptr(defaultDuration),
+			Playable:        true,
+			ProbedAt:        &probedAt,
+		})
+		if err != nil {
+			t.Fatalf("seeding the row under the subdirectory the walk will not open: %v", err)
+		}
+
+		// The row this scenario exists to pin as removed: elsewhere in the
+		// same root, unrelated to the skip, and genuinely gone from disk. If
+		// this scan reconciled nothing but the skip it would still be here
+		// afterwards.
+		vanished, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:       roots[0].ID,
+			RelativePath:    "Vanished (1999).mp4",
+			SizeBytes:       1024,
+			ModTime:         probedAt,
+			Container:       ptr("mp4"),
+			VideoCodec:      ptr("h264"),
+			AudioCodec:      ptr("aac"),
+			DurationSeconds: ptr(defaultDuration),
+			Playable:        true,
+			ProbedAt:        &probedAt,
+		})
+		if err != nil {
+			t.Fatalf("seeding the row for a film genuinely removed elsewhere in the root: %v", err)
+		}
+
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — an unreadable interior directory is "+
+				"scoped to that one subtree, never a reason for the whole run to fail",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Error != "" {
+			t.Errorf("Status.Error = %q, want empty on a completed run", status.Error)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+		if status.Report.Truncated {
+			t.Error("Report.Truncated = true, want false — an unreadable interior directory is " +
+				"not a whole-root truncation")
+		}
+
+		// FilesSeen and FilesAdded count the two films the walk could still
+		// see; FilesRemoved is the one row genuinely gone from the mount,
+		// proving the removal pass ran rather than being skipped for the
+		// whole root the way a truncation skips it.
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2, removed: 1, unmatched: 1})
+
+		stored := unmatchedFor(t, db, roots[0].ID)
+		if len(stored) != 1 {
+			t.Fatalf("the index holds %d unmatched rows, want exactly 1", len(stored))
+		}
+		if stored[0].Reason != scanner.ReasonSubtreeUnreadable {
+			t.Errorf("the unmatched row's Reason = %q, want %q", stored[0].Reason, scanner.ReasonSubtreeUnreadable)
+		}
+		if stored[0].Path != "Serien" {
+			t.Errorf("the unmatched row's Path = %q, want %q — the subdirectory's own relative "+
+				"path, not any file inside it", stored[0].Path, "Serien")
+		}
+
+		// The row this scenario exists to pin: a subtree the walk could not
+		// open must not be read as having lost the file below it.
+		if got, err := db.MediaFiles().Get(t.Context(), shielded.ID); err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row under the unreadable subdirectory — "+
+				"a subtree the walk never opened must not be read as one that lost its files",
+				shielded.ID, err)
+		} else if got.RelativePath != shielded.RelativePath {
+			t.Errorf("the shielded row's RelativePath = %q, want %q", got.RelativePath, shielded.RelativePath)
+		}
+
+		// The row this scenario exists to pin the other way: reconciliation
+		// still happens for the rest of the root in the same scan.
+		if _, err := db.MediaFiles().Get(t.Context(), vanished.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a file genuinely gone elsewhere in the "+
+				"root must still be reconciled during a scan that also skips an unreadable "+
+				"subtree, not just during one that completes cleanly",
+				vanished.ID, err, storage.ErrNotFound)
+		}
+
+		// ffprobe was asked about the two films it could still see and never
+		// about the one behind the unreadable directory.
+		probed := fake.probedNames(t)
+		slices.Sort(probed)
+		want := []string{"Casablanca (1942).mp4", "Metropolis (1927).mp4"}
+		if !slices.Equal(probed, want) {
+			t.Errorf("ffprobe was asked about %v, want %v", probed, want)
+		}
+	})
+
+	t.Run("an over-deep subdirectory is skipped while the rest of the root reconciles", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Report.Truncated,
+		// Counts.FilesSeen, FilesAdded, FilesUpdated, FilesRemoved and
+		// Unmatched, the one unmatched row's Reason and Path, that a
+		// media_file row below the over-deep directory survives the run, that
+		// a row for a film genuinely removed elsewhere in the same root is
+		// deleted in the same scan, and the base names ffprobe was asked about.
+		//
+		// Scenario 10's claim for the other cause, and the one #235 exists to
+		// make. Worth its own scenario rather than a second arm of that one,
+		// because the two arrive at the skip through different code entirely:
+		// an unreadable directory fails an open the walk attempted, while an
+		// over-deep one is never opened at all — the bound is checked before
+		// the open, so that a directory the walk refuses to descend into never
+		// costs a file descriptor. Only the treatment afterwards is shared, and
+		// "these two converge" is exactly what a test has to state rather than
+		// assume.
+		t.Parallel()
+
+		root := t.TempDir()
+		writeMedia(t, root, "Casablanca (1942).mp4", defaultFiller)
+		writeMedia(t, root, "Metropolis (1927).mp4", defaultFiller)
+		// A real film at the bottom of the chain, so that "ffprobe was never
+		// asked about it" is a claim about a file that is really there rather
+		// than about a path that never existed.
+		tooDeep := overDeepChain(t, root, "Tief")
+		writeMedia(t, root, tooDeep+"/Der Film (2001).mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		// The row this scenario exists to pin as protected: below the
+		// directory the walk refuses to open, so nothing about it is
+		// re-confirmed one way or the other this run.
+		shielded := seedIndexedRow(t, db, roots[0].ID, tooDeep+"/Der Film (2001).mp4")
+		// And the row it exists to pin as still removed: elsewhere in the same
+		// root, unrelated to the skip, and genuinely gone from disk.
+		vanished := seedIndexedRow(t, db, roots[0].ID, "Vanished (1999).mp4")
+
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — one directory nesting past the walk's "+
+				"depth bound says nothing about the rest of the root, so it is skipped rather "+
+				"than a reason for the run to fail", status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Error != "" {
+			t.Errorf("Status.Error = %q, want empty on a completed run", status.Error)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+		if status.Report.Truncated {
+			t.Error("Report.Truncated = true, want false — an over-deep subtree is skipped, not a " +
+				"whole-root truncation: the difference is that the removal pass still runs for " +
+				"everything else in the root")
+		}
+
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2, removed: 1, unmatched: 1})
+
+		stored := unmatchedFor(t, db, roots[0].ID)
+		if len(stored) != 1 {
+			t.Fatalf("the index holds %d unmatched rows, want exactly 1 — %v",
+				len(stored), unmatchedPairs(stored))
+		}
+		if stored[0].Reason != scanner.ReasonSubtreeTooDeep {
+			t.Errorf("the unmatched row's Reason = %q, want %q — an operator's answer to a "+
+				"directory that nests too deep is to flatten it, which is a different action "+
+				"from fixing a permission bit", stored[0].Reason, scanner.ReasonSubtreeTooDeep)
+		}
+		if stored[0].Path != tooDeep {
+			t.Errorf("the unmatched row's Path = %q, want %q — the whole relative path of the "+
+				"directory that was left as it was, so the household can find it",
+				stored[0].Path, tooDeep)
+		}
+
+		if got, err := db.MediaFiles().Get(t.Context(), shielded.ID); err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row below the over-deep directory — a "+
+				"subtree the walk never opened must not be read as one that lost its files",
+				shielded.ID, err)
+		} else if got.RelativePath != shielded.RelativePath {
+			t.Errorf("the shielded row's RelativePath = %q, want %q",
+				got.RelativePath, shielded.RelativePath)
+		}
+
+		if _, err := db.MediaFiles().Get(t.Context(), vanished.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a film genuinely gone elsewhere in the "+
+				"root must still be reconciled during a scan that also skips an over-deep subtree",
+				vanished.ID, err, storage.ErrNotFound)
+		}
+
+		probed := fake.probedNames(t)
+		want := []string{"Casablanca (1942).mp4", "Metropolis (1927).mp4"}
+		if !slices.Equal(probed, want) {
+			t.Errorf("ffprobe was asked about %v, want %v — nothing below a skipped directory is "+
+				"walked, statted or probed", probed, want)
+		}
+	})
+
+	t.Run("one scan skipping subtrees for both causes reports both", func(t *testing.T) {
+		// Attributes checked: Status.State, Report.Truncated, Counts.FilesSeen,
+		// FilesAdded, FilesUpdated, FilesRemoved and Unmatched, both unmatched
+		// rows as path-and-reason pairs, that the media_file row below each
+		// skipped subtree survives, that the genuinely vanished row elsewhere
+		// is still deleted, and the base names ffprobe was asked about.
+		//
+		// Scenarios 10 and 11 each hold one skipped subtree, so both would
+		// pass against a walk that could only ever record one — a single
+		// prefix rather than a list, or a report that dropped every skip after
+		// the first. Two subtrees, of two different causes, in one root is
+		// what separates "the mechanism works" from "the mechanism scales past
+		// one", and a household's share reaches that the first time a second
+		// folder loses its read bit.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		root := t.TempDir()
+		writeMedia(t, root, "Casablanca (1942).mp4", defaultFiller)
+		writeMedia(t, root, "Serien/Dark.mp4", defaultFiller)
+		tooDeep := overDeepChain(t, root, "Tief")
+		writeMedia(t, root, tooDeep+"/Der Film (2001).mp4", defaultFiller)
+		makeUnreadableDir(t, filepath.Join(root, "Serien"))
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		unreadableRow := seedIndexedRow(t, db, roots[0].ID, "Serien/Dark.mp4")
+		tooDeepRow := seedIndexedRow(t, db, roots[0].ID, tooDeep+"/Der Film (2001).mp4")
+		vanished := seedIndexedRow(t, db, roots[0].ID, "Vanished (1999).mp4")
+
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — two skipped subtrees are two scoped "+
+				"skips", status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+		if status.Report.Truncated {
+			t.Error("Report.Truncated = true, want false")
+		}
+
+		checkCounts(t, status.Counts, counts{seen: 1, added: 1, removed: 1, unmatched: 2})
+
+		// Compared as pairs rather than as a count, because the failure worth
+		// catching is the one where both rows arrive and one of them carries
+		// the other's reason.
+		gotPairs := unmatchedPairs(unmatchedFor(t, db, roots[0].ID))
+		wantPairs := unmatchedPairs([]library.UnmatchedFile{
+			{Path: "Serien", Reason: scanner.ReasonSubtreeUnreadable},
+			{Path: tooDeep, Reason: scanner.ReasonSubtreeTooDeep},
+		})
+		if !slices.Equal(gotPairs, wantPairs) {
+			t.Errorf("the index holds the unmatched rows %v, want %v — one entry per skipped "+
+				"subtree, each naming the cause that actually applied to it", gotPairs, wantPairs)
+		}
+
+		for _, protected := range []library.MediaFile{unreadableRow, tooDeepRow} {
+			if got, err := db.MediaFiles().Get(t.Context(), protected.ID); err != nil {
+				t.Errorf("MediaFiles().Get(%q) = %v, want the row below the skipped subtree %q",
+					protected.ID, err, protected.RelativePath)
+			} else if got.RelativePath != protected.RelativePath {
+				t.Errorf("the protected row's RelativePath = %q, want %q",
+					got.RelativePath, protected.RelativePath)
+			}
+		}
+
+		if _, err := db.MediaFiles().Get(t.Context(), vanished.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get(%q) = %v, want %v — two skips in one root must not switch "+
+				"the removal pass off for the rest of it", vanished.ID, err, storage.ErrNotFound)
+		}
+
+		probed := fake.probedNames(t)
+		want := []string{"Casablanca (1942).mp4"}
+		if !slices.Equal(probed, want) {
+			t.Errorf("ffprobe was asked about %v, want %v", probed, want)
+		}
+	})
+
+	t.Run("the rows a skip protected are reconciled again once the subtree can be read", func(t *testing.T) {
+		// Attributes checked, across three scans: Status.State of each,
+		// Counts.FilesSeen, FilesAdded, FilesUpdated, FilesRemoved and
+		// Unmatched of each, the unmatched rows after the skipping scan and
+		// after the recovering one, ErrNotFound for the row of a file deleted
+		// while its directory was unreadable, the ID and RelativePath of the
+		// row that is still there, and the paths ffprobe was asked about on
+		// the recovering scan.
+		//
+		// The claim the other scenarios cannot make: the protection is a
+		// deferral, not an amnesty. A skipped subtree's rows survive because
+		// this run could not say anything about them — so the moment a run
+		// can, they have to be reconciled like any others, including the one
+		// whose file really did leave while nobody could look. Without this,
+		// every scenario here would still pass against an implementation that
+		// remembered a subtree as skipped for ever.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		root := t.TempDir()
+		writeMedia(t, root, "Casablanca (1942).mp4", defaultFiller)
+		writeMedia(t, root, "Serien/Dark.mp4", defaultFiller)
+		writeMedia(t, root, "Serien/Gone (1998).mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		} else {
+			checkCounts(t, first.Counts, counts{seen: 3, added: 3})
+		}
+		dark := mediaFileAt(t, db, roots[0].ID, "Serien/Dark.mp4")
+		gone := mediaFileAt(t, db, roots[0].ID, "Serien/Gone (1998).mp4")
+
+		// The subdirectory loses its read bit — a permission change, a mount
+		// that came back wrong, whichever. Nothing below it is walked this run.
+		closed := filepath.Join(root, "Serien")
+		makeUnreadableDir(t, closed)
+
+		skipping := runScan(t, s, scanner.Request{})
+		if skipping.State != scanner.StateCompleted {
+			t.Fatalf("the skipping Status.State = %q (%s), want %q", skipping.State, skipping.Error,
+				scanner.StateCompleted)
+		}
+		checkCounts(t, skipping.Counts, counts{seen: 1, added: 0, removed: 0, unmatched: 1})
+		if pairs := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); len(pairs) != 1 ||
+			pairs[0] != "Serien: "+scanner.ReasonSubtreeUnreadable {
+			t.Fatalf("the skipping scan left the unmatched rows %v, want the one naming the "+
+				"unreadable subtree", pairs)
+		}
+
+		// The read bit comes back, and one of the two files behind it really
+		// did leave while nobody could see. Both changes at once, deliberately:
+		// this is the run that has to tell the two rows apart, and it has no
+		// memory of the skip to help it.
+		probesBefore := fake.probes(t)
+		if err := os.Chmod(closed, 0o755); err != nil {
+			t.Fatalf("restoring the subdirectory's permissions: %v", err)
+		}
+		removeUnder(t, root, "Serien/Gone (1998).mp4")
+
+		recovered := runScan(t, s, scanner.Request{})
+		if recovered.State != scanner.StateCompleted {
+			t.Fatalf("the recovering Status.State = %q (%s), want %q", recovered.State,
+				recovered.Error, scanner.StateCompleted)
+		}
+		// FilesRemoved is the whole point: the row the skip protected last run
+		// is deleted this run, because this run really did look.
+		checkCounts(t, recovered.Counts, counts{seen: 2, added: 0, updated: 0, removed: 1, unmatched: 0})
+		if rows := unmatchedFor(t, db, roots[0].ID); len(rows) != 0 {
+			t.Errorf("the index holds the unmatched rows %v after the subtree became readable, "+
+				"want none — the finding describes this run, and this run could read it",
+				unmatchedPairs(rows))
+		}
+
+		if _, err := db.MediaFiles().Get(t.Context(), gone.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a file that left while its directory "+
+				"was unreadable is reconciled by the first run that can read it, or the row "+
+				"outlives the library", gone.ID, err, storage.ErrNotFound)
+		}
+		if got, err := db.MediaFiles().Get(t.Context(), dark.ID); err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row of the file that is still there",
+				dark.ID, err)
+		} else if got.RelativePath != dark.RelativePath {
+			t.Errorf("the surviving row's RelativePath = %q, want %q — the same row the first "+
+				"scan wrote, not one re-minted at the same path", got.RelativePath, dark.RelativePath)
+		}
+
+		// Neither surviving file changed on disk, so a subtree coming back
+		// costs nothing over SMB beyond the walk itself. A recovery that
+		// re-probed everything behind the skip would turn one permission blip
+		// into a full re-read of that part of the library.
+		if probed := probesAfter(t, fake, probesBefore); len(probed) != 0 {
+			t.Errorf("ffprobe was asked about %v on the recovering scan, want nothing — the files "+
+				"behind the skip kept their size and modification time, and change detection "+
+				"never stopped applying to them", probed)
+		}
+	})
+
+	t.Run("a root whose only content sits behind a skipped subtree completes rather than being refused", func(t *testing.T) {
+		// Attributes checked: Status.State, Status.Error and that it names
+		// neither the library nor allowEmptyRoot, Counts.FilesSeen, FilesAdded,
+		// FilesRemoved and Unmatched, the one unmatched row's Path and Reason,
+		// and the ID and RelativePath of the row below the skipped subtree.
+		//
+		// The interaction between the skip and the empty-root guard, which is
+		// the one place the two could quietly cancel each other out. The guard
+		// refuses a scan whose walk found nothing while the index holds rows,
+		// because on this deployment that is far likelier to be a mount that
+		// has not come back than a library somebody emptied. A root whose only
+		// content sits behind one unreadable directory reaches it with exactly
+		// that pair of facts and is nothing like empty — the walk simply never
+		// got to look. Refusing it would fail the whole run before the finding
+		// this scan produced was ever written, which trades the one thing #57
+		// and #235 exist to preserve for the refusal a genuinely empty root
+		// gets.
+		//
+		// The suppression is narrow, and scenario 16 is its other half. What
+		// makes this root safe to proceed with is not that a skip happened but
+		// that every row the index holds lies below the skipped subtree, so
+		// nothing outside it is at risk and removeVanished protects what is
+		// inside it. A skip covering none of the missing rows would prove
+		// nothing about them, and scanRoot refuses that case rather than this
+		// one. Neither scenario is worth much without the other: a guard that
+		// suppressed on any skip at all passes here and empties a library
+		// there, and one that never suppressed fails here.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		// Nothing else at all in the root: no film beside the directory, no
+		// second folder. That is what makes FilesSeen == 0 while rows exist,
+		// which is the shape the guard keys on.
+		root := t.TempDir()
+		writeMedia(t, root, "Serien/Dark.mp4", defaultFiller)
+		makeUnreadableDir(t, filepath.Join(root, "Serien"))
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		shielded := seedIndexedRow(t, db, roots[0].ID, "Serien/Dark.mp4")
+
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — a root whose only content sits behind a "+
+				"skipped subtree walks to no files seen without being empty, and refusing it "+
+				"would discard the very finding the skip exists to record",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+		// Named specifically rather than only checking the state, because this
+		// is the sentence a household would be shown if the guard fired: it
+		// tells them to rescan with allowEmptyRoot, which would then really
+		// empty the library the moment the directory became readable again.
+		if status.Error != "" {
+			t.Errorf("Status.Error = %q, want empty — an unreadable subtree is not an emptied root",
+				status.Error)
+		}
+		if strings.Contains(status.Error, "allowEmptyRoot") {
+			t.Errorf("Status.Error = %q, want no mention of allowEmptyRoot — telling a household "+
+				"to confirm this root is empty would have them delete every title behind a "+
+				"directory nobody could read", status.Error)
+		}
+
+		checkCounts(t, status.Counts, counts{seen: 0, added: 0, removed: 0, unmatched: 1})
+
+		// The finding is committed rather than lost with the refusal, which is
+		// what the guard's suppression buys: the household is told which part
+		// of the library was left as it was.
+		stored := unmatchedFor(t, db, roots[0].ID)
+		if len(stored) != 1 {
+			t.Fatalf("the index holds %d unmatched rows, want exactly 1 — %v",
+				len(stored), unmatchedPairs(stored))
+		}
+		if stored[0].Path != "Serien" || stored[0].Reason != scanner.ReasonSubtreeUnreadable {
+			t.Errorf("the unmatched row = {%q, %q}, want {%q, %q}",
+				stored[0].Path, stored[0].Reason, "Serien", scanner.ReasonSubtreeUnreadable)
+		}
+
+		if got, err := db.MediaFiles().Get(t.Context(), shielded.ID); err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row below the skipped subtree — "+
+				"completing the scan must not cost the row that refusing it protected",
+				shielded.ID, err)
+		} else if got.RelativePath != shielded.RelativePath {
+			t.Errorf("the shielded row's RelativePath = %q, want %q",
+				got.RelativePath, shielded.RelativePath)
+		}
+	})
+
+	t.Run("a series root keeps its series, seasons and episodes across a skipped season folder", func(t *testing.T) {
+		// Attributes checked: Status.State, Report.Truncated, Counts.FilesSeen,
+		// FilesAdded, FilesUpdated, FilesRemoved and Unmatched, the one
+		// unmatched row's Path and Reason, the number of Series rows and the ID
+		// of the one of them, the Number and NumberingMode of both Season rows,
+		// and the ID, SeasonNumber and EpisodeNumber of all three Episode rows
+		// against what the first scan wrote.
+		//
+		// A movie root loses a row and a tile when a skip goes wrong. A series
+		// root loses more: the episode cascades from the media_file row, the
+		// season is then empty and the prune at the end of reconcileSeries
+		// deletes it, and a series whose last season went with it is deleted
+		// too — three tables' worth of rows, and every bit of watch progress
+		// recorded against them, gone because one folder lost its read bit for
+		// one scan. That chain is only interrupted at its first link, by the
+		// media_file row surviving, so it is worth stating that the whole chain
+		// really does hold.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/02 - Weiter.mp4",
+			"Dark/Staffel 02/01 - Neu.mp4",
+		)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		seasonsBefore := seasonsOf(t, db, dark.ID)
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(seasonsBefore) != 2 || len(episodesBefore) != 3 {
+			t.Fatalf("the first scan wrote %d seasons and %d episodes, want 2 and 3 — the rest of "+
+				"this scenario is about what survives them", len(seasonsBefore), len(episodesBefore))
+		}
+
+		// FOLLOW-UP, for followup-tracker: a skipped subtree is a third cause
+		// of what #230 already records for two. writeEpisodes' own doc names
+		// maxSeriesFolderFiles and a truncated walk as the two ways a file can
+		// be present on the mount, keep its row, and still never reach
+		// ParseSeries — and a subtree skipped by #57 or #235 is now a third,
+		// with the same shape. Two consequences follow, neither fixed here and
+		// neither reachable by this fixture: a file below the skip that holds
+		// an episode slot another file's new number wants cannot move, so the
+		// shift stalls and ReasonDuplicateEpisode is reported for a file that
+		// is not a duplicate of anything; and a season hidden behind the skip
+		// drops out of the series-wide numbering carry-forward, so a *visible*
+		// season's NumberingMode can be recomputed without the neighbour whose
+		// highest episode number it keys on — season-absolute numbering read as
+		// season-relative, and every episode below it renumbered. This fixture
+		// deliberately holds neither shape: both seasons are plainly
+		// season-relative and independent, so the assertions below are about
+		// survival alone and stay true whichever way #230 is eventually fixed.
+		closed := filepath.Join(root, "Dark", "Staffel 02")
+		makeUnreadableDir(t, closed)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+		if status.Report.Truncated {
+			t.Error("Report.Truncated = true, want false")
+		}
+		checkCounts(t, status.Counts, counts{seen: 2, added: 0, updated: 0, removed: 0, unmatched: 1})
+
+		if pairs := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); len(pairs) != 1 ||
+			pairs[0] != "Dark/Staffel 02: "+scanner.ReasonSubtreeUnreadable {
+			t.Errorf("the index holds the unmatched rows %v, want the one naming the season "+
+				"folder that could not be read", pairs)
+		}
+
+		// The series itself, by identifier: a series deleted and rebuilt under
+		// a new one would leave every client's bookmark pointing at nothing,
+		// which a count alone would not catch.
+		all := seriesUnder(t, db, roots[0].ID)
+		if len(all) != 1 {
+			t.Fatalf("the root holds %d series after the skipping scan, want 1", len(all))
+		}
+		if all[0].ID != dark.ID {
+			t.Errorf("the series' ID = %q, want %q — the series was deleted and rebuilt rather "+
+				"than left alone", all[0].ID, dark.ID)
+		}
+
+		// The season the walk could not read, specifically. Its episode kept
+		// its media_file row, so the season is not empty, so the prune at the
+		// end of reconcileSeries leaves it standing — the middle link of the
+		// chain this scenario exists to check.
+		seasons := seasonsOf(t, db, dark.ID)
+		if len(seasons) != len(seasonsBefore) {
+			t.Fatalf("the series holds %d seasons after the skipping scan, want %d — a season "+
+				"whose folder could not be read still has its episodes, so the prune has nothing "+
+				"to collect", len(seasons), len(seasonsBefore))
+		}
+		for i := range seasonsBefore {
+			if seasons[i].ID != seasonsBefore[i].ID || seasons[i].Number != seasonsBefore[i].Number {
+				t.Errorf("season %d is {%q, %d} after the skipping scan and was {%q, %d} before",
+					i, seasons[i].ID, seasons[i].Number, seasonsBefore[i].ID, seasonsBefore[i].Number)
+			}
+			if seasons[i].NumberingMode != seasonsBefore[i].NumberingMode {
+				t.Errorf("season %d is numbered %q after the skipping scan and was %q before — a "+
+					"season nobody could read is not a season whose numbering changed",
+					seasons[i].Number, seasons[i].NumberingMode, seasonsBefore[i].NumberingMode)
+			}
+		}
+
+		// And the episodes, including the one behind the skip. Compared by
+		// identifier and by the pair a client orders a season on, because an
+		// episode re-minted at the same number is still a bookmark broken.
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != len(episodesBefore) {
+			t.Fatalf("the series holds %d episodes after the skipping scan, want %d — the one "+
+				"behind the unreadable folder plays from a media_file row the removal pass left "+
+				"alone, and an episode cascades from that row",
+				len(episodes), len(episodesBefore))
+		}
+		for i := range episodesBefore {
+			if episodes[i].ID != episodesBefore[i].ID ||
+				episodes[i].SeasonNumber != episodesBefore[i].SeasonNumber ||
+				episodes[i].EpisodeNumber != episodesBefore[i].EpisodeNumber {
+				t.Errorf("episode %d is {%q, S%02dE%02d} after the skipping scan and was "+
+					"{%q, S%02dE%02d} before", i,
+					episodes[i].ID, episodes[i].SeasonNumber, episodes[i].EpisodeNumber,
+					episodesBefore[i].ID, episodesBefore[i].SeasonNumber, episodesBefore[i].EpisodeNumber)
+			}
+		}
+	})
+
+	t.Run("one unrelated skipped subtree does not excuse a root that lost its content some other way", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, that the error
+		// names the library and allowEmptyRoot and carries no mount point,
+		// Counts.FilesRemoved, the ID and RelativePath of both media_file rows
+		// the run must not have deleted, the number of Movie rows under the
+		// root, and the unmatched rows the refused run left behind.
+		//
+		// The most important scenario in this file, and the one every other
+		// scenario about a skipped subtree would pass without. Scenario 14
+		// establishes that a skip suppresses the empty-root refusal; this one
+		// establishes the limit of that, and the gap between the two is a
+		// whole library.
+		//
+		// The attack it drives is cheap and needs no credential beyond write
+		// access to the share, which every device on the LAN has by design:
+		//
+		//   1. Plant a chain of empty directories deep enough to trip
+		//      maxWalkDepth. It holds nothing, costs a few dozen mkdir calls,
+		//      and produces exactly one entry in walkResult.skipped.
+		//   2. Rename the real media folder to give it a leading dot. isHidden
+		//      then prunes it in silence — it is not walked, not counted, not
+		//      skipped and not retained — so the walk's account of the root is
+		//      empty while every file is still sitting there.
+		//
+		// A guard suppressed by walkResult.skipped merely being non-empty then
+		// reads step 1 as covering for step 2, runs the removal pass, and
+		// deletes every media_file row under the root — cascading to every
+		// movie or episode that played from one, and stranding every bit of
+		// watch progress recorded against them. On an ordinary scan, with no
+		// allowEmptyRoot anywhere near the request, and with the household's
+		// files still on the mount the whole time. Nothing about the skipped
+		// chain says anything whatsoever about the rows it took down.
+		//
+		// So the refusal is the assertion here, and it is the conservative
+		// answer by design: this run cannot tell "the library was emptied"
+		// from "the library moved out from under me", and the difference
+		// between those two is only recoverable in one direction.
+		t.Parallel()
+
+		// The library as the household really has it: a folder of films below
+		// the configured root, indexed by an ordinary scan.
+		root := t.TempDir()
+		writeMedia(t, root, hiddenLibraryFolder+"/Casablanca (1942).mp4", defaultFiller)
+		writeMedia(t, root, hiddenLibraryFolder+"/Metropolis (1927).mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		// Recording rather than discarding, because of the one precondition
+		// this scenario cannot observe through the index: a refused root never
+		// reaches ReplaceForLibrary, so the finding naming the over-deep chain
+		// is never committed and nothing in the database says the walk skipped
+		// anything at all. Without the log, a scan refused because it produced
+		// no skip whatsoever would satisfy every assertion below — which is
+		// precisely the old behaviour this scenario exists to distinguish from
+		// the new one.
+		s, recorder := recordingScanner(t, db, fake)
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		casablanca := mediaFileAt(t, db, roots[0].ID, hiddenLibraryFolder+"/Casablanca (1942).mp4")
+		metropolis := mediaFileAt(t, db, roots[0].ID, hiddenLibraryFolder+"/Metropolis (1927).mp4")
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
+			t.Fatalf("the first scan indexed %d films, want 2 — the rest of this scenario is "+
+				"about whether the next scan deletes them", len(films))
+		}
+
+		// Step 1. Empty, unrelated, and nowhere near the films: nothing the
+		// index holds lies below it, which is the whole point — it is a skip
+		// that explains nothing.
+		overDeepChain(t, root, "Tief")
+
+		// Step 2. The films are still on the mount, byte for byte, under a
+		// name the walk will not look at. Nothing in walkResult records that
+		// this happened, which is what makes the guard's own conservatism the
+		// only thing standing between the rename and the removal pass.
+		renameUnder(t, root, hiddenLibraryFolder, renamedLibraryFolder)
+
+		status := runScan(t, s, scanner.Request{})
+
+		if status.State != scanner.StateFailed {
+			t.Fatalf("Status.State = %q (%s), want %q — a walk that found no files while the "+
+				"index holds rows the walk's own skips do not account for must be refused, not "+
+				"reconciled. One over-deep directory holding nothing says nothing about %q and %q, "+
+				"and treating it as though it did deletes them both",
+				status.State, status.Error, scanner.StateFailed,
+				casablanca.RelativePath, metropolis.RelativePath)
+		}
+		// The sentence the household is shown is load-bearing: it is where an
+		// operator whose habit was "run a full scan" finds out that the habit
+		// no longer reaches this, and what does.
+		if !strings.Contains(status.Error, "Filme") {
+			t.Errorf("Status.Error = %q, want it to name the library %q", status.Error, "Filme")
+		}
+		if !strings.Contains(status.Error, "allowEmptyRoot") {
+			t.Errorf("Status.Error = %q, want it to name allowEmptyRoot — the refusal is only "+
+				"tolerable because it says how to override it for a root that really is empty",
+				status.Error)
+		}
+		if strings.Contains(status.Error, root) || strings.Contains(status.Error, "/") {
+			t.Errorf("Status.Error = %q, want no mount point in it: the contract serves this "+
+				"string to clients", status.Error)
+		}
+
+		// The rows themselves, by identifier: this is the damage the refusal
+		// exists to prevent, and a count alone would not catch rows deleted
+		// and re-minted.
+		for _, protected := range []library.MediaFile{casablanca, metropolis} {
+			got, err := db.MediaFiles().Get(t.Context(), protected.ID)
+			if err != nil {
+				t.Errorf("MediaFiles().Get(%q) = %v, want the row for %q — the file is still on "+
+					"the mount and the scan that could not see it must leave its row alone",
+					protected.ID, err, protected.RelativePath)
+				continue
+			}
+			if got.RelativePath != protected.RelativePath {
+				t.Errorf("the protected row's RelativePath = %q, want %q",
+					got.RelativePath, protected.RelativePath)
+			}
+		}
+		// And the tiles that play from them, which is what the household would
+		// actually notice going missing: the schema cascades from media_file,
+		// so a row deleted here takes its film with it.
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
+			t.Errorf("the root holds %d films after the refused scan, want 2 — deleting a "+
+				"media_file row cascades to the film that played from it, and no later scan can "+
+				"put back the progress recorded against it", len(films))
+		}
+
+		// Counts is the run's own account of the same claim. A refused root
+		// contributes nothing to the run's totals, so every one of them is
+		// zero — FilesRemoved most of all.
+		checkCounts(t, status.Counts, counts{})
+
+		// The refusal costs this run its report, including the finding naming
+		// the over-deep chain: scanRoot returns before ReplaceForLibrary, so
+		// the previous scan's report stands rather than being half-replaced.
+		// That is a real trade and worth pinning rather than discovering — the
+		// household is told the root looks empty, which is the more urgent of
+		// the two things this scan learned, and the chain is still there to be
+		// reported by whichever scan next completes.
+		if rows := unmatchedFor(t, db, roots[0].ID); len(rows) != 0 {
+			t.Errorf("the index holds the unmatched rows %v after the refused scan, want none — "+
+				"the previous scan's report is left intact rather than half-replaced, and this "+
+				"root's previous scan had nothing to report", unmatchedPairs(rows))
+		}
+
+		// The precondition, asserted last because it is what makes everything
+		// above a claim about the new guard rather than about the old one.
+		// The refusal has to have happened *despite* the walk having skipped a
+		// subtree — a refusal reached with an empty walkResult.skipped would
+		// prove only that the guard still fires when there is nothing to
+		// suppress it, which was never in doubt. The aggregate skip warning is
+		// the only trace the run left of it, since the refusal cost the report
+		// that would otherwise have named the chain.
+		var skipped bool
+		for _, record := range recorder.warnings(t) {
+			if record.Message == "one or more subtrees were skipped rather than walked in this scan" {
+				skipped = true
+			}
+		}
+		if !skipped {
+			t.Error("the refused run logged no skipped subtree — the fixture is supposed to trip " +
+				"the walk's depth bound, so the refusal above was reached with nothing to suppress " +
+				"it and this scenario proved nothing about a skip excusing a missing library")
+		}
+	})
+}
+
+// hiddenLibraryFolder is the media folder of the fixture below, and the name it
+// is renamed to.
+//
+// A leading dot is all it takes: isHidden prunes such a directory outright —
+// not descended into, not statted, not reported, not counted as skipped and not
+// counted as retained — so the whole subtree leaves the walk's account of the
+// root without a trace. That silence is #50's design and is right; what it
+// costs is that "the walk found nothing here" and "the walk was told not to
+// look here" are the same observation afterwards, which is exactly the
+// ambiguity the empty-root guard exists to resolve conservatively.
+const (
+	hiddenLibraryFolder  = "Kino"
+	renamedLibraryFolder = ".Kino"
+)
+
+// walkDepthCap restates scanner.maxWalkDepth, which is unexported.
+//
+// Written out here for the reason scenario 9's walkCap is: the two have to
+// agree, and a test that read the constant could not notice them drifting
+// apart. A change to the bound fails overDeepChain's own guard below rather
+// than silently building a chain the walk descends into happily.
+const walkDepthCap = 64
+
+// overDeepChain writes a chain of directories below top that reaches one level
+// past the walk's depth bound, and returns the relative path of the one
+// directory the walk will refuse to open.
+//
+// A directory's depth is one for the library root plus one per segment of its
+// relative path, so the first directory whose relative path holds walkDepthCap
+// segments is the first the walk will not descend into. Everything above it is
+// walked normally, which is what lets a scenario put an over-deep subtree in a
+// root that is otherwise an ordinary library.
+func overDeepChain(t *testing.T, root, top string) string {
+	t.Helper()
+
+	segments := []string{top}
+	for len(segments) < walkDepthCap {
+		segments = append(segments, fmt.Sprintf("d%02d", len(segments)))
+	}
+	relPath := strings.Join(segments, "/")
+	if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(relPath)), 0o755); err != nil {
+		t.Fatalf("creating the over-deep chain below %q: %v", top, err)
+	}
+	return relPath
+}
+
+// makeUnreadableDir takes every permission off a directory and gives them back
+// when the test ends, so that the temporary tree can still be removed.
+//
+// Registered with t.Cleanup rather than deferred by the caller, because this
+// returns long before the scenario does.
+func makeUnreadableDir(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("making %q unreadable: %v", filepath.Base(path), err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+}
+
+// seedIndexedRow writes the media_file row an earlier scan would have left at a
+// path, so that a scenario can state whether this run removes it.
+//
+// Written through the index rather than by scanning, because the point of every
+// caller is a row whose path this run's walk will not confirm one way or the
+// other — which is precisely what a scan cannot be made to produce on demand.
+// The probe-derived fields are plausible rather than meaningful: nothing reads
+// them back, and a row with none of them set would be a shape a real scan never
+// writes.
+func seedIndexedRow(t *testing.T, db *storage.DB, libraryID, relPath string) library.MediaFile {
+	t.Helper()
+
+	probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
+	row, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:       libraryID,
+		RelativePath:    relPath,
+		SizeBytes:       1024,
+		ModTime:         probedAt,
+		Container:       ptr("mp4"),
+		VideoCodec:      ptr("h264"),
+		AudioCodec:      ptr("aac"),
+		DurationSeconds: ptr(defaultDuration),
+		Playable:        true,
+		ProbedAt:        &probedAt,
+	})
+	if err != nil {
+		t.Fatalf("seeding the row an earlier scan would have written at %q: %v", relPath, err)
+	}
+	return row
 }

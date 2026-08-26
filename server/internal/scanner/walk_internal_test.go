@@ -1,22 +1,34 @@
-// Tests for the three bounds walkRoot spends on one library root, and for the
-// batched traversal that makes them enforceable: which entries cost a slot
-// against maxWalkedFiles, which of their paths cost bytes against
-// maxWalkedBytes, how deep the walk will hold directories open against
+// Tests for the two whole-root bounds walkRoot spends on one library root, for
+// the depth bound and the interior-directory skip that shares its mechanism,
+// and for the batched traversal that makes all of it enforceable: which
+// entries cost a slot against maxWalkedFiles, which of their paths cost bytes
+// against maxWalkedBytes, how deep the walk will hold directories open against
 // maxWalkDepth, which entries cost nothing at all, and what the walk reports
-// when any of the three runs out.
+// when a whole-root bound runs out or an interior directory is skipped.
 //
 // Package scanner, not scanner_test, and for the reason status_internal_test.go
 // and series_internal_test.go give about theirs. walkRoot, walkResult.truncated,
-// maxWalkedFiles and maxWalkDepth are all unexported, and from outside the
-// package the bounds are reachable only through a full scan. status_test.go's
-// scenario 9 does drive exactly that, because the end-to-end claim — the run
-// completes, the removal pass is skipped, the report says so — is worth making
-// against the real thing. What a scan cannot state is which kinds of entry the
-// budget counts. Its fixture is one flat directory of ordinary files, so it
-// would pass unchanged against a counter that still exempted directories from
-// the budget, or hidden entries, or that descended into a hidden directory
-// before counting anything inside it. Each of those is an unbounded tree the cap
-// exists to stop, and each of them regresses silently.
+// walkResult.skipped, maxWalkedFiles and maxWalkDepth are all unexported, and
+// from outside the package the bounds are reachable only through a full scan.
+// status_test.go's scenario 9 does drive exactly that, because the end-to-end
+// claim — the run completes, the removal pass is skipped, the report says so —
+// is worth making against the real thing. What a scan cannot state is which
+// kinds of entry the budget counts. Its fixture is one flat directory of
+// ordinary files, so it would pass unchanged against a counter that still
+// exempted directories from the budget, or hidden entries, or that descended
+// into a hidden directory before counting anything inside it. Each of those is
+// an unbounded tree the cap exists to stop, and each of them regresses
+// silently.
+//
+// maxWalkDepth is not a third whole-root bound, and has not been since #57 and
+// #235 landed together. An unreadable interior directory and an over-deep one
+// get the same treatment: the one subtree is skipped, walkResult.skipped
+// records its path, one finding names it, and the walk continues with the rest
+// of the root — never a whole-root truncation, and never the abort a failure
+// on the root itself still is. Scenarios 8-11 below cover that skip; the
+// removal-pass side of it — that a skipped subtree's previously-indexed rows
+// survive while everything else in the same root still reconciles — belongs to
+// status_test.go, which is the layer that owns the index.
 //
 // Ordering, and what it costs these tests. walkRoot no longer promises one: it
 // reads a directory in readDirBatchSize-sized batches through
@@ -69,6 +81,19 @@
 // than 260,000 files to cross the byte bound and the entry bound would stop it
 // first.
 //
+// TestWalkChargesSkippedSubtreePaths holds the shape neither of those two can
+// reach: a root that spends the whole byte budget without the walk ever
+// computing a single file's relative path. A skipped subtree's path is retained
+// in walkResult.skipped for the rest of the run and handed to the removal pass
+// afterwards, so it costs exactly what a file's path costs — and a budget that
+// charged only files would let a tree of nothing but skipped directories retain
+// the same tens of megabytes maxWalkedBytes exists to bound while every one of
+// the walk's own counters reported room to spare. Its fixture is one chain as
+// deep as the walk will go with a flood of children at the bottom, each of them
+// one level too deep to open: one mkdir per skip, and a relative path made long
+// by the sixty-three segments above it rather than by any single name, which is
+// what keeps it to the fewest directories that can cross the bound at all.
+//
 // TestWalkBoundsDirectoryDepth holds what neither of the other two can reach: a
 // chain of directories. maxWalkedFiles counts a directory once however deep it
 // sits, so a chain of many small directories spends the same slot per level a
@@ -79,8 +104,11 @@
 // for a second batch while sixty-three ancestors are still open. That is the
 // shape #229 exists for, and the one thing a test cannot state about it is the
 // memory: what is asserted instead is the behaviour the bound buys, which is
-// that such a tree completes, that every entry at every level is reported
-// exactly once, and that no descriptor is left open when it does.
+// that such a tree completes and that every entry at every level is reported
+// exactly once. One directory past the bound is a different scenario now: the
+// walk skips it and keeps going rather than stopping, so what that fixture
+// proves is narrower and separate — that the one over-deep directory, and
+// nothing else, is what gets left out.
 //
 // Each large tree is built once and mutated between scenarios, so they run in
 // order and none of them is parallel. Fixtures at the first two bounds' scale
@@ -91,9 +119,11 @@
 // same reason: an indexed file is a name with an extension and a few bytes
 // behind it, because the walk stats what it might index and opens nothing.
 //
-// Scenarios, four on the entry budget, three on the byte budget, four on the
-// depth bound, one on the batching underneath all three, and one table over the
-// ways a walk can fail:
+// Scenarios, four on the entry budget, six on the byte budget — three spending
+// it on file paths and three on the paths of skipped subtrees, which are
+// retained just as long and cost just as much — eight on the depth bound and
+// the interior-directory skip it shares its mechanism with, one on the batching
+// underneath all of it, and one table over the ways a walk can fail:
 //  1. a tree of exactly the walk's budget is walked to the end — checks:
 //     walkResult.truncated, the absence of any ReasonWalkTruncated finding,
 //     len(walkResult.files), len(walkResult.findings), len(walkResult.retained),
@@ -132,43 +162,98 @@
 //  9. a hidden directory one level past the depth limit is pruned rather than
 //     tripping the bound — checks: walkResult.truncated, len(walkResult.files),
 //     and that no reported path lies under the hidden directory
-//  10. one directory past the depth limit truncates and names the depth bound —
-//     checks: walkResult.truncated, len(walkResult.findings) and the reason and
-//     path of the one of them, len(walkResult.files), len(walkResult.retained),
-//     and the announcement's Level, library, cause, limit and visited
-//  11. a walk that stops at the depth bound leaves no directory open — checks:
-//     the number of descriptors this process holds open before and after both a
-//     completing and a truncating walk of a deep tree
-//  12. a directory's listing is read to its end across every batch boundary —
+//  10. one directory past the depth limit is skipped rather than truncating the
+//     walk — checks: walkResult.truncated (false), len(walkResult.skipped) and
+//     its one path, len(walkResult.findings) and the reason and path of the
+//     one of them, len(walkResult.files), len(walkResult.retained), and the
+//     one log record's Level, library and limit
+//  11. an unreadable interior directory is skipped rather than aborting the
+//     root — checks: the error (nil), walkResult.truncated (false),
+//     len(walkResult.skipped) and its one path, len(walkResult.findings) and
+//     the reason and path of the one of them, that the files and findings from
+//     everywhere else in the root still arrive, and the one log record's
+//     Level, library and message
+//  12. a walk cancelled several levels down closes every directory it held
+//     open — checks: the number of descriptors this process holds open before
+//     and after three walks cancelled partway into a chain, the error each of
+//     them returned, and every field of the walkResult each returned
+//  13. a directory's listing is read to its end across every batch boundary —
 //     checks: len(walkResult.findings) and the number of distinct paths among
 //     them for directories of readDirBatchSize-1, readDirBatchSize and
 //     readDirBatchSize+1 entries, the reason each carries, the two non-ASCII
 //     paths byte for byte, that an empty directory earns no finding,
 //     walkResult.truncated, and every field of the result for an empty root
-//  13. a walk that cannot finish returns nothing rather than part of a root —
-//     checks, for each of five ways to fail: the error against errRootUnreadable
+//  14. a walk that cannot finish returns nothing rather than part of a root —
+//     checks, for each of four ways to fail: the error against errRootUnreadable
 //     or context.Canceled, every field of the returned walkResult against the
 //     zero value, the number of log records and the message they carry, and that
 //     none of them renders the path that failed
+//  16. several skipped subtrees of both causes are announced in one line —
+//     checks: walkResult.truncated (false), walkResult.skipped as a sorted set,
+//     the reason each of the four findings carries against the path it names,
+//     len(walkResult.files), the number of log records, and the one record's
+//     Level, library, Message, Skipped, Unreadable and TooDeep
+//  17. a skipped subtree several levels down records its whole relative path
+//     while its siblings are still walked — checks: walkResult.skipped and its
+//     one path, the path the finding carries, the relPath of every walked file
+//     as a sorted set, len(walkResult.findings), and walkResult.truncated
+//  18. neither skip path leaks a directory handle — checks: the number of
+//     descriptors this process holds open before and after five completed walks
+//     over a root holding one unreadable subtree and one over-deep one, the
+//     error each walk returned, and len(walkResult.skipped) for each
+//  19. a flood of skipped subtrees just under the byte budget is walked to the
+//     end — checks: walkResult.truncated, the absence of any ReasonWalkTruncated
+//     finding, len(walkResult.skipped), len(walkResult.findings) and the reason
+//     each carries, the number of log records and the one record's Message,
+//     Skipped, Unreadable and TooDeep, and the tree's entry count against
+//     maxWalkedFiles
+//  20. a flood of skipped subtrees past the byte budget truncates the walk —
+//     checks: walkResult.truncated, the number of ReasonWalkTruncated findings
+//     and the path the one of them carries, len(walkResult.skipped),
+//     len(walkResult.findings), the number of log records, the one record's
+//     Level, library, Message, Cause, Limit, Unreadable and TooDeep, that no
+//     record renders the root's own path, and the tree's entry count against
+//     maxWalkedFiles
+//  21. truncating from inside a skip leaves no directory open — checks: the
+//     number of descriptors this process holds open before and after three
+//     walks that truncate at the deepest level the bound allows, and
+//     walkResult.truncated for each
 //
-// Scenarios 3, 7 and 10 are a set, and none is worth much alone: a truncation
-// that always blamed the entry count would pass 3 and fail the other two, and it
-// would send an operator counting files under a root whose file count was never
-// the problem.
+// Scenario 15 is in walk_unix_internal_test.go, which needs os.Symlink and is
+// build-tagged for it.
+//
+// Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
+// that always blamed the entry count would pass 3 and fail 7, and it would
+// send an operator counting files under a root whose file count was never the
+// problem. Scenarios 10 and 11 are a different kind of pair — not two ways to
+// report the same shape, but proof that two different causes (too deep, and
+// unreadable) converge on the identical treatment: a subtree skipped, not the
+// walk stopped. Scenario 16 is what those two cannot say between them: each of
+// them holds exactly one skipped subtree, so both would pass unchanged against
+// a walk that reported "1" for every count it aggregates and against one that
+// still wrote a line per skip. A directory of many small unreadable or
+// over-deep subdirectories is reachable by anyone who can write to the share,
+// and one WARN record per subtree — up to maxWalkedFiles of them — would end
+// up on the Home Assistant supervisor's log.
 //
 // Out of scope:
-//   - Determinism on the byte and depth bounds. Scenario 4 makes that claim on
-//     the entry budget, and all three bounds stop the walk through one shared
+//   - Determinism on the byte bound. Scenario 4 makes that claim on the entry
+//     budget, and both whole-root bounds stop the walk through one shared
 //     closure, so a second copy of it would restate the mechanism rather than
-//     test it.
-//   - A root that trips two budgets at once. There is one truncated flag, one
-//     reason and one finding whichever bound fires, and scenarios 2, 6 and 10
-//     assert that shape independently; which of them got there first is the
-//     log's business, and that is scenarios 3, 7 and 10.
-//   - What a scan then does with a truncated walk — the removal pass it skips,
-//     the rows that survive, the report it commits. status_test.go's scenario 9
-//     drives all of it end to end, and its flat fixture of one shape is also
-//     where the exact count of what a walk keeps past a cut is stated.
+//     test it. There is no equivalent claim to make about the depth bound or
+//     the interior-directory skip, since neither one truncates the walk at
+//     all — skipping one subtree is deterministic by construction, since it
+//     never depends on what order the rest of the tree was visited in.
+//   - A root that trips two whole-root budgets at once. There is one
+//     truncated flag, one reason and one finding whichever bound fires, and
+//     scenarios 2 and 6 assert that shape independently; which of them got
+//     there first is the log's business, and that is scenarios 3 and 7.
+//   - What a scan then does with a truncated walk, or with a walk that skipped
+//     a subtree — the removal pass it skips or partially runs, the rows that
+//     survive, the report it commits. status_test.go's scenario 9 drives the
+//     truncated case end to end, and a scenario alongside it drives the
+//     skipped-subtree case; both are where the exact count of what a walk
+//     keeps past a cut is stated.
 //   - That dot-named entries are skipped rather than reported, and that a
 //     hidden directory is not descended into. Those are #50's claims and
 //     status_test.go's scenario 8 covers them; what is asserted here is only
@@ -177,7 +262,7 @@
 //     order the walk's classification asks its questions in.
 //     substitution_unix_test.go owns those: they need syscall.Mkfifo and a full
 //     scan. A symbolic link standing where the root itself should be is a
-//     different claim and is scenario 14, in walk_unix_internal_test.go.
+//     different claim and is scenario 15, in walk_unix_internal_test.go.
 //   - The memory the depth bound saves. It is not observable from a Go test
 //     without instrumenting the allocator; scenario 8 asserts the behaviour it
 //     buys instead.
@@ -187,11 +272,26 @@
 //     not a scenario. rescan_test.go covers the reason it produces end to end.
 //   - relativeTo reporting a path outside the root, which walkRoot's own comment
 //     records as unreachable: every path it builds is joined onto the root it
-//     opened.
-//   - (*os.File).ReadDir failing on a handle that opened cleanly. It is not
-//     reproducible portably, and it returns through the same branch, with the
-//     same message and the same zero result, as scenario 13's unopenable
-//     subdirectory.
+//     opened. Scenario 11's skipSubtree call shares that same fallback and the
+//     same reasoning.
+//   - (*os.File).ReadDir failing on the root's own handle after its Open
+//     already succeeded. It is not reproducible portably, and it aborts the
+//     whole root through the same branch, with the same message, as
+//     scenario 14's unopenable root.
+//   - (*os.File).ReadDir failing on an *interior* directory's handle after its
+//     Open already succeeded — the branch walkResult.skipped's own doc calls
+//     "the one exception", where a batch of the directory was processed before
+//     the handle went bad. Reproducing it means revoking a permission or
+//     dropping a mount between the open and the read, which is a race rather
+//     than a scenario, and staging it would need a seam in walkRoot that
+//     exists for no other reason than to be tested. What it does when it fires
+//     is not left uncovered by that: it calls the same skipSubtree with the
+//     same ReasonSubtreeUnreadable and lands in the same walkResult.skipped as
+//     scenario 11's failed open, so its reason, its finding and its protection
+//     of the subtree's rows are exactly what scenarios 11, 16 and 17 already
+//     state. The one thing it does that no other skip site does is close and
+//     pop a frame that is neither at EOF nor holding pending entries, and that
+//     is the descriptor claim scenario 18 makes.
 package scanner
 
 import (
@@ -439,6 +539,16 @@ type budgetLogRecord struct {
 	// number telling an operator whether a root that ran out of path bytes or
 	// depth was large as well as deep.
 	Visited int `json:"visited"`
+	// Skipped is how many subtrees the walk pruned rather than aborting the
+	// whole root for, carried on the one aggregate record a walk with any
+	// skips writes at its own end.
+	Skipped int `json:"skipped"`
+	// Unreadable is how many of those were an interior directory the walk
+	// could not open or read.
+	Unreadable int `json:"unreadable"`
+	// TooDeep is how many were a directory the walk refused to descend into
+	// for nesting past maxWalkDepth.
+	TooDeep int `json:"tooDeep"`
 	// Raw is the line the fields above were decoded from.
 	Raw string `json:"-"`
 }
@@ -518,6 +628,9 @@ func checkNothingWalked(t *testing.T, result walkResult, why string) {
 	}
 	if len(result.retained) != 0 {
 		t.Errorf("the failed walk retained %v, want nothing — %s", result.retained, why)
+	}
+	if len(result.skipped) != 0 {
+		t.Errorf("the failed walk skipped %v, want nothing — %s", result.skipped, why)
 	}
 	if result.truncated {
 		t.Errorf("the failed walk returned truncated = true, want false — %s", why)
@@ -983,6 +1096,329 @@ func TestWalkBudgetBoundsPathBytes(t *testing.T) {
 	})
 }
 
+// budgetSkipPathMax is the longest absolute path the skipped-path fixture will
+// risk writing, held well inside the 1,024 bytes of the strictest platform the
+// server is built for — the same bound budgetDeepPathMax holds the byte-budget
+// fixture to, and for the same reason.
+const budgetSkipPathMax = 1_000
+
+// skipFlood is the fixture TestWalkChargesSkippedSubtreePaths walks: one chain
+// of directories as deep as the walk will go, with as many children at the
+// bottom of it as it takes to spend the byte budget on their paths alone.
+//
+// Every child sits one level past maxWalkDepth, so the walk refuses to open any
+// of them and each becomes one skipped subtree costing exactly one mkdir. The
+// bytes come from the sixty-three segments above them rather than from any
+// single name: a child's own name cannot exceed the 255 bytes a filesystem
+// allows one component, while the prefix it inherits is charged in full on
+// every one of them. That is what keeps this fixture to tens of thousands of
+// directories rather than the hundreds of thousands a flat tree of
+// maximum-length names would need.
+type skipFlood struct {
+	// deepest is the absolute path of the directory the children are created
+	// in — the last level the walk will descend into.
+	deepest string
+	// nameLen is how long every segment of the fixture is, chosen against
+	// budgetSkipPathMax so that the paths are as long as the platform allows
+	// and the fixture is therefore as small as it can be.
+	nameLen int
+	// perSkip is what one skipped child charges against maxWalkedBytes: the
+	// length of its whole relative path below the root. Every child charges
+	// exactly this, which is what makes the counts below independent of the
+	// order the walk meets them in.
+	perSkip int
+	// overflowAt is how many children it takes to cross the byte budget, so
+	// one fewer is the largest number that still walks to the end.
+	overflowAt int
+}
+
+// buildSkipFlood digs the chain and works out how wide the bottom of it has to
+// be, without creating any of the children yet.
+//
+// The name length is derived from the root's own length rather than fixed,
+// because the whole fixture is sized by what PATH_MAX leaves once a temporary
+// directory has taken its share: longer segments mean more bytes charged per
+// skip and so fewer directories to create, and the shortest fixture that can
+// state this boundary at all is worth the arithmetic.
+func buildSkipFlood(t *testing.T, root string) skipFlood {
+	t.Helper()
+
+	// A skipped child's relative path is maxWalkDepth segments joined by
+	// maxWalkDepth-1 separators: the maxWalkDepth-1 chain directories below the
+	// root, and the child itself. Its absolute path adds the root and one more
+	// separator.
+	nameLen := (budgetSkipPathMax - len(root) - 1 - (maxWalkDepth - 1)) / maxWalkDepth
+	if nameLen < 4 {
+		t.Skipf("this scenario needs paths of %d segments inside %d bytes, and the temporary "+
+			"directory %q already spends %d of them — there is no room left to build the fixture in",
+			maxWalkDepth, budgetSkipPathMax, root, len(root))
+	}
+
+	tree := skipFlood{
+		deepest: root,
+		nameLen: nameLen,
+		perSkip: maxWalkDepth*nameLen + maxWalkDepth - 1,
+	}
+	// The file that trips the bound is the one whose charge takes the total
+	// past it, so this many children is the smallest number that truncates and
+	// one fewer is the largest that does not — the same arithmetic
+	// TestWalkBudgetBoundsPathBytes does for its files.
+	tree.overflowAt = maxWalkedBytes/tree.perSkip + 1
+
+	// The claim that makes this fixture about the byte budget rather than the
+	// entry one. The chain, its children and the root itself are all entries
+	// the walk counts, and a retuning that let the entry bound fire first would
+	// leave every assertion below passing for the wrong reason.
+	if entries := tree.overflowAt + maxWalkDepth; entries >= maxWalkedFiles {
+		t.Fatalf("crossing the %d-byte budget at %d bytes a skipped path takes %d entries, which "+
+			"is past the %d-entry budget — the entry count would stop this walk first and the "+
+			"byte bound would never be reached",
+			maxWalkedBytes, tree.perSkip, entries, maxWalkedFiles)
+	}
+
+	for level := 1; level < maxWalkDepth; level++ {
+		tree.deepest = filepath.Join(tree.deepest, skipFloodName(tree.nameLen, level))
+	}
+	if err := os.MkdirAll(tree.deepest, 0o755); err != nil {
+		t.Fatalf("digging the chain of the skipped-path fixture: %v", err)
+	}
+	if longest := len(tree.deepest) + 1 + tree.nameLen; longest > budgetSkipPathMax {
+		t.Fatalf("the fixture's longest absolute path would be %d bytes, past the %d it holds "+
+			"itself to — the arithmetic above has drifted from what it builds", longest, budgetSkipPathMax)
+	}
+	return tree
+}
+
+// skipFloodName is the nth segment of the fixture, padded to exactly width
+// bytes so that every skipped child's relative path is the same length. That
+// sameness is what the scenarios rest on rather than any ordering: the walk
+// stops on the nth path it charges whichever child that turns out to be.
+func skipFloodName(width, n int) string {
+	return fmt.Sprintf("%0*d", width, n)
+}
+
+// addSkipChildren creates the children numbered [from, to) at the bottom of the
+// chain. Each is a directory one level past maxWalkDepth, so the walk will
+// refuse to open it and record it as skipped.
+func addSkipChildren(t *testing.T, tree skipFlood, from, to int) {
+	t.Helper()
+
+	for i := from; i < to; i++ {
+		if err := os.Mkdir(filepath.Join(tree.deepest, skipFloodName(tree.nameLen, i)), 0o755); err != nil {
+			t.Fatalf("creating child %d of the skipped-path fixture: %v", i, err)
+		}
+	}
+}
+
+// TestWalkChargesSkippedSubtreePaths covers the half of maxWalkedBytes that
+// file paths cannot reach: the paths of the subtrees the walk skipped, which it
+// retains for the rest of the run. See the file header for the scenario list.
+//
+// Not parallel, and neither are the scenarios: they share one fixture of tens
+// of thousands of directories and it is mutated between the first and the
+// second, the same arrangement the two budget tests above use and for the same
+// reason.
+func TestWalkChargesSkippedSubtreePaths(t *testing.T) {
+	root := t.TempDir()
+	tree := buildSkipFlood(t, root)
+	addSkipChildren(t, tree, 0, tree.overflowAt-1)
+
+	t.Run("a flood of skipped subtrees just under the byte budget is walked to the end", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated, the number of
+		// ReasonWalkTruncated findings, len(walkResult.skipped),
+		// len(walkResult.findings) and the reason each carries, the number of
+		// log records and the one record's Message, Skipped, Unreadable and
+		// TooDeep.
+		s, lib, written := walkFixture(t, root)
+		result := walk(t, s, lib)
+
+		// The other half of the pair, and the one that keeps the charge from
+		// being over-eager: a walk that charged a skipped path twice, or that
+		// charged the chain's own directories as well, would stop here — on a
+		// root whose skipped paths spend one byte less than the budget allows.
+		if result.truncated {
+			t.Fatalf("walkResult.truncated = true over a tree whose skipped paths spend %d bytes "+
+				"against a budget of %d — the bound is what the walk will accumulate, so the last "+
+				"path it can afford must still be recorded",
+				(tree.overflowAt-1)*tree.perSkip, maxWalkedBytes)
+		}
+		if got := truncationFindings(result); len(got) != 0 {
+			t.Errorf("the walk recorded %d truncation findings, want none — a root that fits is a "+
+				"root the household must not be told was cut short", len(got))
+		}
+
+		if len(result.skipped) != tree.overflowAt-1 {
+			t.Fatalf("walkResult.skipped holds %d paths, want %d — one per child at the bottom of "+
+				"the chain, every one of them a level too deep to open",
+				len(result.skipped), tree.overflowAt-1)
+		}
+		if len(result.findings) != tree.overflowAt-1 {
+			t.Errorf("the walk recorded %d findings, want %d — one per skipped child and nothing "+
+				"else, since this fixture holds no file at all",
+				len(result.findings), tree.overflowAt-1)
+		}
+		for _, item := range result.findings {
+			if item.reason != ReasonSubtreeTooDeep {
+				t.Fatalf("the finding for %q reads %q, want %q — every child of this fixture is "+
+					"refused for its depth", item.path, item.reason, ReasonSubtreeTooDeep)
+			}
+		}
+
+		// One line for tens of thousands of skips, which is the whole reason
+		// the counters exist: at one record per skipped subtree this fixture
+		// alone would write eighty thousand WARN lines to the supervisor's log.
+		records := budgetLog(t, written)
+		if len(records) != 1 {
+			t.Fatalf("the walk wrote %d log records over %d skipped subtrees, want exactly 1",
+				len(records), tree.overflowAt-1)
+		}
+		if records[0].Message != skipMessage {
+			t.Errorf("the walk logged %q, want the aggregate skip message", records[0].Message)
+		}
+		if records[0].Skipped != tree.overflowAt-1 ||
+			records[0].TooDeep != tree.overflowAt-1 || records[0].Unreadable != 0 {
+			t.Errorf("the record reports skipped=%d unreadable=%d tooDeep=%d, want %d/0/%d",
+				records[0].Skipped, records[0].Unreadable, records[0].TooDeep,
+				tree.overflowAt-1, tree.overflowAt-1)
+		}
+	})
+
+	// One child more, and the skipped paths alone are over the byte bound while
+	// the entry count is still nowhere near its own. Added between the
+	// scenarios rather than built as a second tree, for the reason the two
+	// budget fixtures above are: the pair is the assertion.
+	addSkipChildren(t, tree, tree.overflowAt-1, tree.overflowAt)
+
+	t.Run("a flood of skipped subtrees past the byte budget truncates the walk", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated, the number of
+		// ReasonWalkTruncated findings and the path the one of them carries,
+		// len(walkResult.skipped), len(walkResult.findings), the number of log
+		// records, the one record's Level, library, Message, Cause, Limit,
+		// Unreadable and TooDeep, that no record renders the root's own path,
+		// and the entries this walk visited against maxWalkedFiles.
+		s, lib, written := walkFixture(t, root)
+		result := walk(t, s, lib)
+
+		// The claim this whole fixture exists for. Not one file's relative path
+		// is computed anywhere in this tree, so a budget that charged only
+		// files sees a walk spending nothing at all while it accumulates tens
+		// of megabytes of skipped paths — every one of them retained until the
+		// removal pass has finished with it. Reaching that state costs whoever
+		// can already write to the share one mkdir per skip.
+		if !result.truncated {
+			t.Fatalf("walkResult.truncated = false over a tree whose %d skipped paths carry %d "+
+				"bytes against a %d-byte budget — a skipped subtree's path is kept for the whole "+
+				"of the run, so leaving it uncharged is a way to spend the memory this bound "+
+				"exists to protect without the bound ever seeing it",
+				tree.overflowAt, tree.overflowAt*tree.perSkip, maxWalkedBytes)
+		}
+
+		truncations := truncationFindings(result)
+		if len(truncations) != 1 {
+			t.Fatalf("the walk recorded %d truncation findings, want exactly 1 — two of them carry "+
+				"the same empty path and would collide inside ReplaceForLibrary's transaction",
+				len(truncations))
+		}
+		if truncations[0].path != "" {
+			t.Errorf("the truncation finding's path = %q, want empty — no single directory is "+
+				"responsible for a root that was simply too large", truncations[0].path)
+		}
+
+		// The skip that tipped the budget over is still recorded, and that is
+		// the right answer rather than an accident: its path was charged
+		// because it is retained, so charging it and then dropping it would
+		// bill the run for a string it did not keep — and the row below it
+		// would lose the protection the charge was paying for.
+		if len(result.skipped) != tree.overflowAt {
+			t.Errorf("walkResult.skipped holds %d paths, want %d — every child the walk refused, "+
+				"including the one whose path took the total past the bound",
+				len(result.skipped), tree.overflowAt)
+		}
+		if len(result.findings) != tree.overflowAt+1 {
+			t.Errorf("the walk recorded %d findings, want %d — one per skipped child, plus the "+
+				"one that names the truncation", len(result.findings), tree.overflowAt+1)
+		}
+
+		// Exactly one record, which is two claims at once: the truncation is
+		// announced, and the aggregate skip line at the end of the walk is not
+		// also written — a truncating return leaves that function through
+		// another door, so this record is the only place a run that skipped
+		// eighty thousand subtrees and then truncated says how many.
+		records := budgetLog(t, written)
+		if len(records) != 1 {
+			t.Fatalf("the walk wrote %d log records, want exactly 1 — the truncation, and not the "+
+				"aggregate skip line as well", len(records))
+		}
+		record := announcement(t, written, lib.Path)
+		if record.Library != lib.Name {
+			t.Errorf("the truncation names the library %q, want %q", record.Library, lib.Name)
+		}
+		if record.Cause != "bytes" {
+			t.Errorf("the truncation reports cause %q, want %q — this root holds a fraction of the "+
+				"%d entries the count budget allows and not one file, and was stopped by the "+
+				"length of the paths it was keeping", record.Cause, "bytes", maxWalkedFiles)
+		}
+		if record.Limit != maxWalkedBytes {
+			t.Errorf("the truncation reports a limit of %d, want %d — the limit is reported in "+
+				"whichever unit the cause names", record.Limit, maxWalkedBytes)
+		}
+		// The counters ride along on this record for exactly this shape of
+		// run. Without them an operator sees a root that ran out of path bytes
+		// and no indication that every one of those bytes belongs to a subtree
+		// nothing could read or descend into — which is the difference between
+		// looking for long filenames and looking for a directory layout.
+		if record.TooDeep != tree.overflowAt || record.Unreadable != 0 {
+			t.Errorf("the truncation reports unreadable=%d tooDeep=%d, want 0/%d — the aggregate "+
+				"skip line never runs on a truncating return, so this record is the only account "+
+				"of what was skipped", record.Unreadable, record.TooDeep, tree.overflowAt)
+		}
+
+		// Stated as its own assertion because it is what separates this
+		// scenario from the entry-budget one: had the walk stopped on count, it
+		// would have taken maxWalkedFiles entries to do it.
+		if visited := tree.overflowAt + maxWalkDepth; visited >= maxWalkedFiles {
+			t.Errorf("the walk visited at most %d entries, which is not fewer than the %d-entry "+
+				"budget — this root is supposed to be stopped by its path bytes while its entry "+
+				"count is never in question", visited, maxWalkedFiles)
+		}
+	})
+
+	t.Run("truncating from inside a skip leaves no directory open", func(t *testing.T) {
+		// Attributes checked: the number of descriptors this process holds
+		// open before and after three walks that truncate from inside a skip,
+		// and walkResult.truncated for each.
+		//
+		// This is the one exit from walkRoot that leaves the deepest stack
+		// behind it: the truncation happens while the walk is standing at the
+		// last level the depth bound allows, so all maxWalkDepth frames are
+		// open when it returns and every one of them has to be closed by the
+		// deferred sweep. Scenario 12 makes the same claim for a cancelled
+		// walk; this one makes it for the branch a skipped path's own byte
+		// charge opens, which no other scenario reaches at all.
+		before := openDescriptors(t)
+
+		const walks = 3
+		for i := range walks {
+			s, lib, _ := walkFixture(t, root)
+			result := walk(t, s, lib)
+			// Stated per walk so that this scenario cannot pass by never
+			// truncating — a fixture that stopped crossing the bound would
+			// otherwise leave a descriptor count that trivially matches.
+			if !result.truncated {
+				t.Fatalf("walk %d of %d did not truncate — this scenario is only about the "+
+					"descriptors the truncating return leaves behind", i+1, walks)
+			}
+		}
+
+		if after := openDescriptors(t); after != before {
+			t.Errorf("the process holds %d descriptors open after %d walks that truncated at "+
+				"depth %d and %d before — the walk holds one open directory per level, and every "+
+				"one of them has to be closed on the way out or the server runs out of "+
+				"descriptors after enough scans", after, walks, maxWalkDepth, before)
+		}
+	})
+}
+
 // The shape of the depth fixture: one chain of directories exactly as deep as
 // the walk will go, wide enough at both ends of the stack to need more than one
 // batch per level.
@@ -1167,11 +1603,12 @@ func openDescriptors(t *testing.T) int {
 	return 0
 }
 
-// TestWalkBoundsDirectoryDepth covers maxWalkDepth: the third bound, and the
-// only one that sees a chain of directories at all. See the file header for the
-// scenario list.
+// TestWalkBoundsDirectoryDepth covers maxWalkDepth and the interior-directory
+// skip it shares its mechanism with — the only bound that sees a chain of
+// directories at all, and the only trigger for a skip that is not a whole-root
+// failure. See the file header for the scenario list.
 //
-// Not parallel, and scenario 11 in particular cannot be: it counts the
+// Not parallel, and scenario 12 in particular cannot be: it counts the
 // descriptors the whole process holds open, which is only a statement about this
 // walk while nothing else in the binary is opening files. Go resumes parallel
 // tests only once the serial ones have finished, so a serial test has the
@@ -1297,38 +1734,59 @@ func TestWalkBoundsDirectoryDepth(t *testing.T) {
 		}
 	})
 
-	t.Run("one directory past the depth limit truncates and names the depth bound", func(t *testing.T) {
-		// Attributes checked: walkResult.truncated, len(walkResult.findings)
-		// with the reason and path of the one of them, len(walkResult.files),
-		// len(walkResult.retained), and the announcement's Level, library,
-		// cause, limit and visited.
+	t.Run("one directory past the depth limit is skipped rather than truncating the walk", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated (false), len(walkResult.skipped)
+		// with its one path, len(walkResult.findings) with the reason and path of
+		// the one of them, len(walkResult.files), len(walkResult.retained), and
+		// the one log record's Level, library and limit.
 		s, lib, written := walkFixture(t, pastTheBound)
 		result := walk(t, s, lib)
 
-		if !result.truncated {
-			t.Fatalf("walkResult.truncated = false over a chain %d levels deep against a bound of "+
-				"%d — the walk holds one open handle and one in-flight batch per level, and a "+
-				"chain long enough is the one shape the entry count cannot see, since it charges "+
-				"a directory once however deep it sits", maxWalkDepth+1, maxWalkDepth)
+		// The claim #235 exists to make: one over-deep directory says nothing
+		// about the rest of the root, so it no longer stops the walk the way
+		// the two whole-root bounds do.
+		if result.truncated {
+			t.Fatalf("walkResult.truncated = true over a chain %d levels deep against a bound of "+
+				"%d — an over-deep directory is skipped now, not a reason to give up on "+
+				"everything after it", maxWalkDepth+1, maxWalkDepth)
+		}
+		if got := truncationFindings(result); len(got) != 0 {
+			t.Errorf("the walk recorded %d ReasonWalkTruncated findings, want none — depth no "+
+				"longer raises that reason at all", len(got))
 		}
 
-		// Exact, because a chain of nothing but directories leaves no entry
-		// pending on any frame when the walk returns.
+		// The chain this fixture builds has exactly one directory past the
+		// bound and nothing else in the tree, so the skip is exact: one path,
+		// one finding, naming that directory and nothing else.
+		segments := make([]string, maxWalkDepth)
+		for i := range maxWalkDepth {
+			segments[i] = fmt.Sprintf("d%02d", i+1)
+		}
+		wantPath := strings.Join(segments, "/")
+
+		if len(result.skipped) != 1 {
+			t.Fatalf("walkResult.skipped holds %d paths, want exactly 1 — this fixture has one "+
+				"directory past the bound and nothing else the walk could have skipped",
+				len(result.skipped))
+		}
+		if result.skipped[0] != wantPath {
+			t.Errorf("the skipped path = %q, want %q — the relative path of the one directory "+
+				"the bound refused to open", result.skipped[0], wantPath)
+		}
 		if len(result.findings) != 1 {
 			t.Fatalf("the walk recorded %d findings, want exactly 1 — this fixture holds no file "+
-				"the walk can reach, so the entry naming the truncation is the only thing to "+
+				"the walk can reach past the skip, so the entry naming it is the only thing to "+
 				"report", len(result.findings))
 		}
-		if result.findings[0].reason != ReasonWalkTruncated {
-			t.Errorf("the finding reads %q, want %q", result.findings[0].reason, ReasonWalkTruncated)
+		if result.findings[0].reason != ReasonSubtreeTooDeep {
+			t.Errorf("the finding reads %q, want %q", result.findings[0].reason, ReasonSubtreeTooDeep)
 		}
-		if result.findings[0].path != "" {
-			t.Errorf("the truncation finding's path = %q, want empty — no single file is "+
-				"responsible for a root that was simply too deep", result.findings[0].path)
+		if result.findings[0].path != wantPath {
+			t.Errorf("the finding's path = %q, want %q — the skipped directory's own relative "+
+				"path, the same one walkResult.skipped carries", result.findings[0].path, wantPath)
 		}
-		// The file at the bottom of the too-deep directory. Nothing past the cut
-		// is walked, statted or reported — stated here without naming which
-		// entry was cut, because this fixture has only one candidate.
+		// The file at the bottom of the too-deep directory. Nothing inside a
+		// skipped subtree is walked, statted or reported.
 		if len(result.files) != 0 {
 			t.Errorf("the walk found %d files to index, want none — the only indexed file in this "+
 				"fixture lies inside the directory the bound refused to open", len(result.files))
@@ -1337,67 +1795,504 @@ func TestWalkBoundsDirectoryDepth(t *testing.T) {
 			t.Errorf("the walk retained %v, want nothing", result.retained)
 		}
 
-		record := announcement(t, written, lib.Path)
+		records := budgetLog(t, written)
+		if len(records) != 1 {
+			t.Fatalf("the walk wrote %d log records, want exactly 1 aggregating the skip — one line "+
+				"per skipped subtree would be the flood this design avoids", len(records))
+		}
+		record := records[0]
+		if strings.Contains(record.Raw, lib.Path) {
+			t.Errorf("the log record %q renders the library root's own path", record.Raw)
+		}
+		if record.Message != skipMessage {
+			t.Errorf("the skip logged %q, want the aggregate skip message", record.Message)
+		}
+		if record.Level != "WARN" {
+			t.Errorf("the skip was logged at %q, want WARN", record.Level)
+		}
 		if record.Library != lib.Name {
-			t.Errorf("the truncation names the library %q, want %q", record.Library, lib.Name)
+			t.Errorf("the skip names the library %q, want %q", record.Library, lib.Name)
 		}
-		if record.Cause != "depth" {
-			t.Errorf("the truncation reports cause %q, want %q — this root holds a few dozen "+
-				"entries and a few kilobytes of path, so neither of the other two bounds was "+
-				"anywhere near being reached", record.Cause, "depth")
-		}
-		if record.Limit != maxWalkDepth {
-			t.Errorf("the truncation reports a limit of %d, want %d — the limit is reported in "+
-				"whichever unit the cause names, so a depth truncation reporting the entry budget "+
-				"would read as a root of %d files", record.Limit, maxWalkDepth, maxWalkedFiles)
-		}
-		// The root and one entry per level, and nothing else: this is what tells
-		// an operator that a root cut short on depth was not also large.
-		if record.Visited != maxWalkDepth+1 {
-			t.Errorf("the truncation reports %d entries visited, want %d — the root itself and one "+
-				"directory per level, up to and including the one that would not fit",
-				record.Visited, maxWalkDepth+1)
-		}
-		if record.Visited >= maxWalkedFiles {
-			t.Errorf("the truncation reports %d entries visited against an entry budget of %d — "+
-				"this root is supposed to be stopped by its depth while its entry count is never "+
-				"in question", record.Visited, maxWalkedFiles)
+		if record.Skipped != 1 || record.Unreadable != 0 || record.TooDeep != 1 {
+			t.Errorf("the skip reports skipped=%d unreadable=%d tooDeep=%d, want 1/0/1 — an operator "+
+				"has to be able to tell this cause apart from an unreadable directory's own skip",
+				record.Skipped, record.Unreadable, record.TooDeep)
 		}
 	})
 
-	t.Run("a walk that stops at the depth bound leaves no directory open", func(t *testing.T) {
-		// Attributes checked: the number of descriptors this process holds open
-		// before and after a completing walk and a truncating walk of a deep
-		// tree.
+	t.Run("an unreadable interior directory is skipped rather than aborting the root", func(t *testing.T) {
+		// Attributes checked: the error (nil), walkResult.truncated (false),
+		// len(walkResult.skipped) with its one path, len(walkResult.findings)
+		// with the reason and path of the one of them, that the files and
+		// findings from everywhere else in the root still arrive, and the one
+		// log record's Level, library and message.
+		writeIndexedFile := func(t *testing.T, path string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(depthMediaBody), 0o644); err != nil {
+				t.Fatalf("writing %q: %v", filepath.Base(path), err)
+			}
+		}
+
+		root := t.TempDir()
+		writeIndexedFile(t, filepath.Join(root, "Casablanca (1942).mp4"))
+		writeIndexedFile(t, filepath.Join(root, "Metropolis (1927).mp4"))
+		closed := filepath.Join(root, "Serien")
+		if err := os.Mkdir(closed, 0o755); err != nil {
+			t.Fatalf("creating the subdirectory: %v", err)
+		}
+		writeIndexedFile(t, filepath.Join(closed, "Dark.mp4"))
+		if err := os.Chmod(closed, 0o000); err != nil {
+			t.Fatalf("making %q unreadable: %v", filepath.Base(closed), err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+
+		s, lib, written := walkFixture(t, root)
+		result, err := s.walkRoot(t.Context(), lib)
+
+		if err != nil {
+			t.Fatalf("walkRoot() = %v, want nil — an interior directory failing to read is scoped "+
+				"to that one subtree now, not a reason to abort the whole root", err)
+		}
+		if result.truncated {
+			t.Errorf("walkResult.truncated = true, want false — an unreadable interior directory " +
+				"is not a whole-root truncation")
+		}
+		if len(result.skipped) != 1 || result.skipped[0] != "Serien" {
+			t.Fatalf("walkResult.skipped = %v, want [\"Serien\"] — the one directory the walk "+
+				"could not open", result.skipped)
+		}
+		if len(result.findings) != 1 {
+			t.Fatalf("the walk recorded %d findings, want exactly 1", len(result.findings))
+		}
+		if result.findings[0].reason != ReasonSubtreeUnreadable {
+			t.Errorf("the finding reads %q, want %q", result.findings[0].reason, ReasonSubtreeUnreadable)
+		}
+		if result.findings[0].path != "Serien" {
+			t.Errorf("the finding's path = %q, want %q", result.findings[0].path, "Serien")
+		}
+		// The rest of the root is not collateral damage: both top-level films
+		// are still walked and indexed, exactly as if the unreadable
+		// subdirectory were not there at all.
+		if len(result.files) != 2 {
+			t.Fatalf("the walk found %d files to index, want 2 — the two films alongside the "+
+				"unreadable directory", len(result.files))
+		}
+
+		records := budgetLog(t, written)
+		if len(records) != 1 {
+			t.Fatalf("the walk wrote %d log records, want exactly 1", len(records))
+		}
+		record := records[0]
+		if strings.Contains(record.Raw, root) {
+			t.Errorf("the log record %q renders the library root's own path", record.Raw)
+		}
+		if record.Message != skipMessage {
+			t.Errorf("the skip logged %q, want the aggregate skip message — an operator has to be "+
+				"able to tell this apart from the root itself failing to read, which logs a "+
+				"different message and aborts everything", record.Message)
+		}
+		if record.Level != "WARN" {
+			t.Errorf("the skip was logged at %q, want WARN", record.Level)
+		}
+		if record.Library != lib.Name {
+			t.Errorf("the skip names the library %q, want %q", record.Library, lib.Name)
+		}
+		if record.Skipped != 1 || record.Unreadable != 1 || record.TooDeep != 0 {
+			t.Errorf("the skip reports skipped=%d unreadable=%d tooDeep=%d, want 1/1/0",
+				record.Skipped, record.Unreadable, record.TooDeep)
+		}
+	})
+
+	t.Run("a walk cancelled several levels down closes every directory it held open", func(t *testing.T) {
+		// Attributes checked: the number of descriptors this process holds
+		// open before and after three walks cancelled several levels into a
+		// chain, the error each of them returned, and every field of the
+		// walkResult each of them returned.
 		//
-		// The failure this rules out does not fail: a walk that abandons a stack
-		// of open directories on its way out leaks one descriptor per level, and
-		// nothing goes wrong until some later scan cannot open a file at all.
-		// The truncating arm is the one that matters — a walk that finishes
-		// normally has already popped and closed every frame by the time it
-		// returns, while a truncation returns with all of them still on the
-		// stack and only the deferred sweep to close them.
+		// The failure this rules out does not fail on its own: a walk that
+		// abandons a stack of open directories on its way out leaks one
+		// descriptor per level, and nothing goes wrong until some later scan
+		// cannot open a file at all. What is under test here is the deferred
+		// sweep specifically — the one thing that closes a stack the walk left
+		// standing when it returned from the middle of the traversal, which
+		// cancellation is the only portable way to arrange. The two skip paths
+		// return no such stack and are scenario 18's claim, not this one's.
 		before := openDescriptors(t)
 
-		const walks = 3
+		const (
+			walks     = 3
+			chainDeep = 20
+		)
 		for range walks {
-			deep, deepLib, _ := walkFixture(t, atTheBound)
-			if result := walk(t, deep, deepLib); result.truncated {
-				t.Fatalf("the completing arm truncated, so it is no longer the arm it claims to be")
+			root := t.TempDir()
+			dir := root
+			for level := 1; level <= chainDeep; level++ {
+				dir = filepath.Join(dir, fmt.Sprintf("c%02d", level))
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatalf("creating level %d of the cancellation fixture: %v", level, err)
+				}
 			}
-			cut, cutLib, _ := walkFixture(t, pastTheBound)
-			if result := walk(t, cut, cutLib); !result.truncated {
-				t.Fatalf("the truncating arm completed, so it is no longer the arm it claims to be")
+
+			s, lib, _ := walkFixture(t, root)
+			ctx := &countdownContext{Context: t.Context(), limit: chainDeep}
+			result, err := s.walkRoot(ctx, lib)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("walkRoot() = %v, want an error matching context.Canceled — the fixture "+
+					"is deep enough that the countdown must fire before the walk completes", err)
+			}
+			checkNothingWalked(t, result, "a cancelled walk is not a partial account of the root")
+		}
+
+		if after := openDescriptors(t); after != before {
+			t.Errorf("the process holds %d descriptors open after %d cancelled walks and %d "+
+				"before — a walk cancelled partway down holds one open directory per level, and "+
+				"every one of them has to be closed on the way out or the server runs out of "+
+				"descriptors after enough scans", after, walks, before)
+		}
+	})
+
+	t.Run("several skipped subtrees of both causes are announced in one line", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated, walkResult.skipped as a
+		// sorted set, the reason each finding carries against the path it
+		// names, len(walkResult.files), the number of log records, and the one
+		// record's Level, library, Message, Skipped, Unreadable and TooDeep.
+		refuseAsRoot(t)
+
+		// Four subtrees, two of each cause, in one root. Scenarios 10 and 11
+		// each hold exactly one, so both of them pass unchanged against a walk
+		// that hard-coded the counts it aggregates and against one that still
+		// wrote a record per skip. Neither is a hypothetical: a directory of
+		// many small unreadable or over-deep subdirectories costs whoever can
+		// write to the share a few dozen calls, and the flood lands in the
+		// supervisor's log.
+		root := t.TempDir()
+		writeWalkableFile(t, filepath.Join(root, "Casablanca (1942).mp4"))
+		writeWalkableFile(t, filepath.Join(root, "Metropolis (1927).mp4"))
+
+		for _, name := range []string{"Serien", "Musik"} {
+			closed := filepath.Join(root, name)
+			if err := os.Mkdir(closed, 0o755); err != nil {
+				t.Fatalf("creating %q: %v", name, err)
+			}
+			writeWalkableFile(t, filepath.Join(closed, "Dark.mp4"))
+			makeUnreadable(t, closed)
+		}
+		tiefA := buildOverDeepChain(t, root, "TiefA")
+		tiefB := buildOverDeepChain(t, root, "TiefB")
+
+		s, lib, written := walkFixture(t, root)
+		result, err := s.walkRoot(t.Context(), lib)
+
+		if err != nil {
+			t.Fatalf("walkRoot() = %v, want nil — four skipped subtrees are four scoped skips, "+
+				"never a reason to give up on the root that holds them", err)
+		}
+		if result.truncated {
+			t.Error("walkResult.truncated = true, want false — no number of skipped subtrees is a " +
+				"whole-root truncation, because none of them says anything about the rest of the root")
+		}
+
+		wantSkipped := []string{"Musik", "Serien", tiefA, tiefB}
+		gotSkipped := slices.Clone(result.skipped)
+		slices.Sort(gotSkipped)
+		if !slices.Equal(gotSkipped, wantSkipped) {
+			t.Fatalf("walkResult.skipped = %v, want %v — every skipped subtree has to be listed, "+
+				"because removeVanished protects the previously-indexed rows below each of them by "+
+				"prefix and a prefix that never arrived protects nothing",
+				gotSkipped, wantSkipped)
+		}
+
+		// One finding per skipped subtree, each carrying the cause that
+		// actually applied to it. A walk that reported one reason for both
+		// causes would tell an operator to go looking at permissions under a
+		// directory whose only problem was how deep it nested.
+		wantReason := map[string]string{
+			"Musik":  ReasonSubtreeUnreadable,
+			"Serien": ReasonSubtreeUnreadable,
+			tiefA:    ReasonSubtreeTooDeep,
+			tiefB:    ReasonSubtreeTooDeep,
+		}
+		if len(result.findings) != len(wantReason) {
+			t.Fatalf("the walk recorded %d findings, want %d — one per skipped subtree, and nothing "+
+				"else in this fixture is unindexable", len(result.findings), len(wantReason))
+		}
+		for _, item := range result.findings {
+			want, named := wantReason[item.path]
+			if !named {
+				t.Errorf("the walk recorded a finding for %q, which is not one of the four skipped "+
+					"subtrees", item.path)
+				continue
+			}
+			if item.reason != want {
+				t.Errorf("the finding for %q reads %q, want %q", item.path, item.reason, want)
+			}
+		}
+
+		// The rest of the root is not collateral damage, however many subtrees
+		// were skipped: both top-level films are still walked and indexed.
+		if len(result.files) != 2 {
+			t.Errorf("the walk found %d files to index, want 2 — the films at the top of a root "+
+				"holding four skipped subtrees are still the walk's to report", len(result.files))
+		}
+
+		records := budgetLog(t, written)
+		if len(records) != 1 {
+			t.Fatalf("the walk wrote %d log records over four skipped subtrees, want exactly 1 — "+
+				"one line per skip is the flood the aggregate exists to avoid, and a root can hold "+
+				"as many skips as it holds entries", len(records))
+		}
+		record := records[0]
+		if strings.Contains(record.Raw, root) {
+			t.Errorf("the log record %q renders the library root's own path", record.Raw)
+		}
+		if record.Message != skipMessage {
+			t.Errorf("the skips logged %q, want %q", record.Message, skipMessage)
+		}
+		if record.Level != "WARN" {
+			t.Errorf("the skips were logged at %q, want WARN — a library the walk could only "+
+				"partly read is not ordinary progress", record.Level)
+		}
+		if record.Library != lib.Name {
+			t.Errorf("the skips name the library %q, want %q", record.Library, lib.Name)
+		}
+		// The three counters are the whole of what an aggregate line can say
+		// that a per-skip line said by existing, so a wrong one here is the
+		// information the aggregation traded away and did not pay back.
+		if record.Skipped != 4 || record.Unreadable != 2 || record.TooDeep != 2 {
+			t.Errorf("the record reports skipped=%d unreadable=%d tooDeep=%d, want 4/2/2 — the "+
+				"counts are all that is left of the four lines this replaced, and an operator "+
+				"decides between a permission bit and a directory layout on them",
+				record.Skipped, record.Unreadable, record.TooDeep)
+		}
+	})
+
+	t.Run("a skipped subtree several levels down records its whole relative path", func(t *testing.T) {
+		// Attributes checked: walkResult.skipped and its one path, the path
+		// the one finding carries, the relPath of every walked file as a
+		// sorted set, len(walkResult.findings), and walkResult.truncated.
+		refuseAsRoot(t)
+
+		// Scenarios 10 and 11 both skip a directory sitting at the top of the
+		// root, where a base name and a relative path are the same string.
+		// This one is three levels down, so they are not: what
+		// removeVanished's prefix match consumes is a cleaned,
+		// slash-separated, multi-segment relative path, and a skip that
+		// recorded "Staffel 02" instead would protect nothing under
+		// "Serien/Dark/Staffel 02" — or, worse on a root that holds one, every
+		// season folder of that name under every series.
+		root := t.TempDir()
+		writeWalkableFile(t, filepath.Join(root, "Casablanca (1942).mp4"))
+		for _, relPath := range []string{
+			"Serien/Dark/Staffel 01/01 - Anfang.mp4",
+			"Serien/Dark/Übersicht.mp4",
+			"Serien/Babylon Berlin/01 - Auftakt.mp4",
+			"Serien/Dark/Staffel 02/01 - Neu.mp4",
+		} {
+			path := filepath.Join(root, filepath.FromSlash(relPath))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatalf("creating the directories above %q: %v", relPath, err)
+			}
+			writeWalkableFile(t, path)
+		}
+		const skippedPath = "Serien/Dark/Staffel 02"
+		makeUnreadable(t, filepath.Join(root, filepath.FromSlash(skippedPath)))
+
+		s, lib, _ := walkFixture(t, root)
+		result, err := s.walkRoot(t.Context(), lib)
+
+		if err != nil {
+			t.Fatalf("walkRoot() = %v, want nil", err)
+		}
+		if result.truncated {
+			t.Error("walkResult.truncated = true, want false")
+		}
+		if len(result.skipped) != 1 {
+			t.Fatalf("walkResult.skipped = %v, want exactly one path", result.skipped)
+		}
+		if result.skipped[0] != skippedPath {
+			t.Errorf("the skipped path = %q, want %q — the whole relative path below the root, "+
+				"slash-separated, not the directory's own name: the removal pass matches this "+
+				"against a row's RelativePath one path segment at a time",
+				result.skipped[0], skippedPath)
+		}
+		if len(result.findings) != 1 {
+			t.Fatalf("the walk recorded %d findings, want exactly 1 — every file in this fixture "+
+				"carries an indexed extension, so the skip is the only thing to report",
+				len(result.findings))
+		}
+		if result.findings[0].path != skippedPath {
+			t.Errorf("the finding's path = %q, want %q — the report names the same path the "+
+				"protection keys on, so the household can see which part of the library was left "+
+				"as it was", result.findings[0].path, skippedPath)
+		}
+		if result.findings[0].reason != ReasonSubtreeUnreadable {
+			t.Errorf("the finding reads %q, want %q", result.findings[0].reason, ReasonSubtreeUnreadable)
+		}
+
+		// The siblings at every level above and beside the skip: the film at
+		// the root, the file lying directly in the series folder beside the
+		// skipped season, the season beside it, and the other series
+		// altogether. A skip that pruned any one of those would be scoping to
+		// an ancestor rather than to the directory that failed.
+		var walked []string
+		for _, file := range result.files {
+			walked = append(walked, file.relPath)
+		}
+		slices.Sort(walked)
+		want := []string{
+			"Casablanca (1942).mp4",
+			"Serien/Babylon Berlin/01 - Auftakt.mp4",
+			"Serien/Dark/Staffel 01/01 - Anfang.mp4",
+			"Serien/Dark/Übersicht.mp4",
+		}
+		if !slices.Equal(walked, want) {
+			t.Errorf("the walk found %v, want %v — one unreadable season folder prunes that season "+
+				"and nothing else", walked, want)
+		}
+	})
+
+	t.Run("neither skip path leaks a directory handle", func(t *testing.T) {
+		// Attributes checked: the number of descriptors this process holds
+		// open before and after five completed walks over a root holding one
+		// unreadable subtree and one over-deep one, the error each walk
+		// returned, and len(walkResult.skipped) for each.
+		//
+		// Separate from scenario 12, which cancels its walks and so proves the
+		// deferred sweep rather than the skip paths. These walks run to their
+		// own end, so the sweep has an empty stack by the time it runs and
+		// every handle involved was closed by the traversal itself: an
+		// over-deep directory is never opened at all, an unreadable one fails
+		// its open, and the interior-ReadDir failure the file header puts out
+		// of scope closes and pops a frame that is neither at EOF nor holding
+		// pending entries — the one place in the walk where a frame leaves the
+		// stack without either. Five walks rather than one, because a single
+		// leaked handle per walk is invisible against a process's own
+		// descriptor count until it repeats.
+		refuseAsRoot(t)
+
+		root := t.TempDir()
+		writeWalkableFile(t, filepath.Join(root, "Casablanca (1942).mp4"))
+		closed := filepath.Join(root, "Serien")
+		if err := os.Mkdir(closed, 0o755); err != nil {
+			t.Fatalf("creating the subdirectory: %v", err)
+		}
+		writeWalkableFile(t, filepath.Join(closed, "Dark.mp4"))
+		makeUnreadable(t, closed)
+		buildOverDeepChain(t, root, "Tief")
+
+		// Taken after the fixture is on disk, so that nothing the build itself
+		// opened is counted as the walk's.
+		before := openDescriptors(t)
+
+		const walks = 5
+		for i := range walks {
+			s, lib, _ := walkFixture(t, root)
+			result, err := s.walkRoot(t.Context(), lib)
+			if err != nil {
+				t.Fatalf("walk %d of %d = %v, want nil", i+1, walks, err)
+			}
+			// Stated per walk so that this scenario cannot pass by never
+			// reaching either skip path — a fixture that stopped being skippable
+			// would otherwise leave a descriptor count that trivially matches.
+			if len(result.skipped) != 2 {
+				t.Fatalf("walk %d of %d skipped %v, want one unreadable subtree and one over-deep "+
+					"one — this scenario is only about the descriptors those two paths cost",
+					i+1, walks, result.skipped)
 			}
 		}
 
 		if after := openDescriptors(t); after != before {
-			t.Errorf("the process holds %d descriptors open after %d deep walks and %d before — a "+
-				"walk that stops partway down holds one open directory per level, and every one "+
-				"of them has to be closed on the way out or the server runs out of descriptors "+
-				"after enough scans", after, walks*2, before)
+			t.Errorf("the process holds %d descriptors open after %d completed walks and %d "+
+				"before — a skip that closed no handle leaks one per skipped subtree per scan, "+
+				"and nothing goes wrong until some later scan cannot open a file at all",
+				after, walks, before)
 		}
 	})
+}
+
+// skipMessage is the one line a walk writes when it pruned any subtree at all,
+// however many it pruned and whichever causes they were.
+const skipMessage = "one or more subtrees were skipped rather than walked in this scan"
+
+// writeWalkableFile writes one small file with an extension walkFixture's
+// Scanner indexes, so that a scenario can state which files a walk still
+// reached.
+//
+// Non-empty for the reason depthMediaBody is: the size the walk reports is then
+// a value only entry.Info could have produced.
+func writeWalkableFile(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte(depthMediaBody), 0o644); err != nil {
+		t.Fatalf("writing %q: %v", filepath.Base(path), err)
+	}
+}
+
+// makeUnreadable takes every permission off a directory and gives them back
+// when the test ends, so that the temporary tree can still be removed.
+//
+// Registered with t.Cleanup rather than deferred by the caller, because this
+// returns long before the scenario does.
+func makeUnreadable(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("making %q unreadable: %v", filepath.Base(path), err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+}
+
+// refuseAsRoot skips a scenario that stages an unreadable directory when the
+// tests are running as the superuser, who can read a directory with no read bit
+// and would therefore see the walk succeed where a household's server would not.
+func refuseAsRoot(t *testing.T) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Skip("skipping: running as root, which can read a directory with no read bit")
+	}
+}
+
+// buildOverDeepChain writes a chain of directories below top that reaches one
+// level past maxWalkDepth, and returns the relative path of the one directory
+// the walk will refuse to open.
+//
+// A directory's depth is one for the root plus one per segment of its relative
+// path, so the first directory whose relative path holds maxWalkDepth segments
+// is the first the walk will not descend into. Everything above it is walked
+// normally, which is what makes this usable as one skipped subtree among others
+// in a root that is otherwise perfectly ordinary — unlike buildDepthOverflow,
+// which builds a whole root out of nothing but the chain.
+func buildOverDeepChain(t *testing.T, root, top string) string {
+	t.Helper()
+
+	segments := []string{top}
+	for len(segments) < maxWalkDepth {
+		segments = append(segments, fmt.Sprintf("d%02d", len(segments)))
+	}
+	relPath := strings.Join(segments, "/")
+	if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(relPath)), 0o755); err != nil {
+		t.Fatalf("creating the over-deep chain below %q: %v", top, err)
+	}
+	return relPath
+}
+
+// countdownContext cancels itself once its Err method has been called more
+// than limit times, so a test can force a walk to stop at a deterministic
+// point in its traversal without depending on timing. Every other method
+// delegates to the embedded Context.
+type countdownContext struct {
+	context.Context
+	calls int
+	limit int
+}
+
+func (c *countdownContext) Err() error {
+	c.calls++
+	if c.calls > c.limit {
+		return context.Canceled
+	}
+	return c.Context.Err()
 }
 
 // The shape of the batching fixture: sibling directories whose listings sit on
@@ -1559,8 +2454,11 @@ func TestWalkReadsEveryEntryOfADirectory(t *testing.T) {
 	})
 }
 
-// TestWalkAbandonsTheRootRatherThanReportingPartOfIt covers every way one walk
-// can fail. See scenario 13 in the file header.
+// TestWalkAbandonsTheRootRatherThanReportingPartOfIt covers every way the root
+// itself can fail the whole walk. See scenario 14 in the file header. An
+// interior directory failing the same way is a different claim now, covered by
+// scenario 11 in TestWalkBoundsDirectoryDepth: only the root's own failure
+// still aborts everything.
 //
 // Table-driven because the claim is the same for all of them and it is the
 // claim that matters: whatever went wrong, the caller gets an error and the
@@ -1569,7 +2467,7 @@ func TestWalkReadsEveryEntryOfADirectory(t *testing.T) {
 // library somebody had emptied, and the removal pass would then delete every
 // title below the point it failed at.
 //
-// Not parallel: two of the cases chmod a directory to nothing, and t.TempDir's
+// Not parallel: one of the cases chmods a directory to nothing, and t.TempDir's
 // own cleanup has to be able to remove it again afterwards.
 func TestWalkAbandonsTheRootRatherThanReportingPartOfIt(t *testing.T) {
 	// unreadable takes every permission off a directory and gives them back
@@ -1611,23 +2509,6 @@ func TestWalkAbandonsTheRootRatherThanReportingPartOfIt(t *testing.T) {
 			build: func(t *testing.T) string {
 				root := t.TempDir()
 				unreadable(t, root)
-				return root
-			},
-			wantErr:     errRootUnreadable,
-			wantMessage: directoryMessage,
-		},
-		{
-			name: "a directory below the root that cannot be opened",
-			build: func(t *testing.T) string {
-				root := t.TempDir()
-				writeBudgetEntry(t, filepath.Join(root, "Casablanca (1942).mp4"))
-				writeBudgetEntry(t, filepath.Join(root, "Metropolis (1927).mp4"))
-				closed := filepath.Join(root, "Serien")
-				if err := os.Mkdir(closed, 0o755); err != nil {
-					t.Fatalf("creating the subdirectory: %v", err)
-				}
-				writeBudgetEntry(t, filepath.Join(closed, "Dark.mp4"))
-				unreadable(t, closed)
 				return root
 			},
 			wantErr:     errRootUnreadable,

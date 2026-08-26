@@ -1521,16 +1521,17 @@ type UnmatchedFile struct {
 	// segment and is never a resolved symlink target outside the root. The
 	// mount point is deliberately not disclosed.
 	//
-	// Three reasons produce a value that does not name a file, and a client
+	// Five reasons produce a value that does not name a file, and a client
 	// that renders this as a link, or assumes it addresses something
 	// playable, must check the reason before it does. A series-folder
-	// truncation carries the name of the series folder instead — one path
-	// segment, no separators — because that condition belongs to the folder
-	// rather than to any single file in it. A walk truncation carries the
-	// empty string: it reports a root too large to finish walking, which no
-	// one name identifies. So does a path that resolved outside its root,
-	// which is recorded rather than dropped precisely because there is
-	// nothing safe to name it with.
+	// truncation, an unreadable interior directory and one nested too
+	// deep to walk each carry a directory's own relative path instead —
+	// not a single file's, because the condition belongs to the
+	// directory rather than to anything under it. A walk truncation
+	// carries the empty string: it reports a root too large to finish
+	// walking, which no one name identifies. So does a path that
+	// resolved outside its root, which is recorded rather than dropped
+	// precisely because there is nothing safe to name it with.
 	//
 	// The value is attacker-influenced: it is a filename off a shared drive,
 	// and whoever adds files chooses it. Render it as text. A UI that puts
@@ -1541,11 +1542,12 @@ type UnmatchedFile struct {
 	Path string `json:"path"`
 
 	// Reason Why it could not be indexed — no leading episode number, no season
-	// folder, an unreadable file, or one of the two bounds a scan applies to
-	// an oversized root. The text is stable enough to show a household
+	// folder, an unreadable file, one of the two bounds a scan applies to
+	// an oversized root, or a subdirectory the scan skipped rather than
+	// walked into. The text is stable enough to show a household
 	// directly but is not an enumeration to switch on; treat an unrecognised
 	// value as displayable prose. It is the reason that says whether `path`
-	// names a file, a series folder or nothing at all.
+	// names a file, a directory, or nothing at all.
 	//
 	//
 	// Example: no season folder above the file

@@ -37,8 +37,16 @@ var (
 	ErrUnscopedEmptyRoot = errors.New("scanner: an empty root must name the libraries it applies to")
 )
 
-// errRootUnreadable is what a walk returns when a directory below a root could
-// not be read.
+// errRootUnreadable is what a walk returns when the root itself could not be
+// read: its own stat failing, the configured path turning out not to be a
+// directory, its open failing, or one of its own batched reads failing partway
+// through. Every one of those gives the whole root up, and the caller leaves
+// every row under it exactly as the index already had it.
+//
+// A directory below the root failing the same way is specifically not this.
+// That case is scoped rather than fatal — the walk prunes just that subtree,
+// names it with a ReasonSubtreeUnreadable finding and returns normally — so
+// matching on this sentinel means the root, and nothing narrower.
 //
 // It carries no cause on purpose. The cause is an *fs.PathError naming the
 // absolute path, and this value's only job is to be matched: rootFailure turns
