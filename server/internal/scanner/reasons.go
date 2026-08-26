@@ -55,20 +55,25 @@ const (
 	// report.
 	ReasonProbeOutputTooLarge = "the file's media details were too large to read"
 
-	// ReasonWalkTruncated is not one file's own problem: the walk stopped early
-	// because this root holds more entries — files and directories alike, and
-	// the names the walk drops in silence along with them — than one walk will
-	// visit, and whatever was past that point when it stopped is neither
-	// indexed nor reported this run. It is not treated as removed either: a
-	// walk that never reached a file is not proof the file has left the
-	// mount, so scanRoot skips its removal pass entirely for a truncated
-	// root, the same protection an unreadable directory already gets. A
-	// rescan sees the same files in the same order and stops in the same
-	// place, so nothing below the cut changes from one run to the next; it
-	// simply never rejoins the index until the root shrinks back under the
-	// bound or the bound is raised. Carries no path, the same convention
-	// naming.ReasonPathNotRelative uses for a finding no single file is
-	// responsible for.
+	// ReasonWalkTruncated is not one file's own problem: this root holds more
+	// than one walk will take on — more entries than it will visit, counting
+	// directories and the names the walk drops in silence along with the files;
+	// or more path bytes than it will hold; or more nesting than it will
+	// descend — and whatever was past the point it stopped is neither indexed
+	// nor reported this run. It is not treated as removed either: a walk that
+	// never reached a file is not proof the file has left the mount, so
+	// scanRoot skips its removal pass entirely for a truncated root, the same
+	// protection an unreadable directory already gets.
+	//
+	// A rescan of an unchanged root stops in much the same place, but that is
+	// an observation about the mount rather than a promise this package makes:
+	// the walk visits entries in whatever order the filesystem returns them and
+	// re-sorts nothing, so which entries fall past the cut can move if that
+	// order does. What cannot move is the consequence — nothing past the cut is
+	// read as removed, whichever entries landed there, and none of it rejoins
+	// the index until the root shrinks back under the bound or the bound is
+	// raised. Carries no path, the same convention naming.ReasonPathNotRelative
+	// uses for a finding no single file is responsible for.
 	ReasonWalkTruncated = "the scan stopped early because this library holds more files than one scan will process"
 
 	// ReasonSeriesFolderTruncated is a series folder with more files below it

@@ -76,20 +76,24 @@
 //     FilesRemoved and Unmatched, Report.Truncated and len(Report.Unmatched),
 //     the unmatched_file row count, that one of those rows carries
 //     ReasonWalkTruncated and that its Path is empty, that a media_file row
-//     seeded at a path past the truncation point survives the run rather than
-//     being read as vanished from the mount, that the one playable file on the
-//     mount — placed past the cut on purpose — was neither indexed nor probed,
-//     and that ffprobe was never invoked at all. The fixture's junk extension is
+//     seeded at a path the walk never visits on disk survives the run rather
+//     than being read as vanished from the mount, and that ffprobe was never
+//     invoked at all. The fixture holds no file with an indexed extension at
+//     all, deliberately: walkRoot no longer promises a fixed visiting order
+//     (see its own doc comment for why), so a scenario that needs one specific
+//     file to land on one specific side of the cut can no longer arrange that
+//     by naming it — the filesystem decides the order, not this file. Holding
+//     out every indexed extension sidesteps that: FilesSeen stays 0 whichever
+//     order the walk visits the junk in. That also makes this the one scenario
+//     in which a truncated root walks to FilesSeen == 0 with rows already under
+//     it, which is what puts the empty-root guard's own !truncated term under
+//     test: a root whose entire budget went to findings is not a library
+//     somebody emptied, and reading it as one would fail the run and take the
+//     whole scan's thumbnail sweep down with it. The junk extension is
 //     deliberately not one this server indexes, so the scenario proves the
-//     truncating branch itself (scanner.maxWalkedFiles plus the fs.SkipAll
-//     return, and scanRoot skipping removeVanished for a truncated root)
-//     without paying for two hundred thousand probes. Because nothing indexed
-//     is reached before the cut, it is also the one scenario in which a
-//     truncated root walks to FilesSeen == 0 with rows already under it, which
-//     is what puts the empty-root guard's own !truncated term under test: a root
-//     whose entire budget went to findings is not a library somebody emptied,
-//     and reading it as one would fail the run and take the whole scan's
-//     thumbnail sweep down with it
+//     truncating branch itself (scanner.maxWalkedFiles and the depth/byte
+//     bounds beside it, and scanRoot skipping removeVanished for a truncated
+//     root) without paying for two hundred thousand probes.
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -1198,9 +1202,9 @@ func TestStatus(t *testing.T) {
 		// FilesAdded, FilesRemoved and Unmatched, Report.Truncated and
 		// len(Report.Unmatched), the number of unmatched_file rows under the
 		// root, the presence of one carrying ReasonWalkTruncated and its Path,
-		// that a media_file row past the cut survives the run untouched, that
-		// the playable file past the cut was not indexed, and the base names
-		// ffprobe was asked about.
+		// that a media_file row seeded at a path the walk never visits on disk
+		// survives the run untouched, and the base names ffprobe was asked
+		// about.
 		t.Parallel()
 
 		// The bound is written out as a literal for the same reason scenario 7's
@@ -1228,30 +1232,34 @@ func TestStatus(t *testing.T) {
 				t.Fatalf("writing fixture file %d of %d: %v", i, junk, err)
 			}
 		}
-		// One real, playable film, named so that it sorts *past* every
-		// "NNNNNN.txt" fixture above — letters sort after digits — and therefore
-		// past the point the walk stops. It is what makes this root the shape
-		// the empty-root guard's !truncated term exists for: the whole budget
-		// goes to findings, nothing with an indexed extension is ever reached,
-		// and the run arrives at that guard with FilesSeen == 0 and rows already
-		// under the root. A guard that read those two facts as "the library has
-		// been emptied" would fail the run, and the assertions below on
-		// Status.State and on ffprobe never being invoked are what hold it to
-		// the other reading.
-		writeMedia(t, root, "Filme/zzz-Vorspann.mp4", defaultFiller)
+		// Deliberately no real, playable film anywhere in this fixture. Once
+		// the walk stopped promising a fixed order across a batched, hand-rolled
+		// traversal (see walkRoot's own doc comment), naming a single file so it
+		// sorts past the cut is no longer a lever this test can pull — the
+		// filesystem, not this file, decides the order entries are visited in.
+		// What the test needs instead is a shape where no order the walk could
+		// visit these in ever produces an indexed extension: nothing here has
+		// one. That is what makes this root the shape the empty-root guard's
+		// !truncated term exists for: the whole budget goes to findings, and the
+		// run arrives at that guard with FilesSeen == 0 and rows already under
+		// the root. A guard that read those two facts as "the library has been
+		// emptied" would fail the run, and the assertions below on Status.State
+		// and on ffprobe never being invoked are what hold it to the other
+		// reading.
 
 		db := openIndex(t)
 		fake := newFFprobe(t)
 		roots := seedRoots(t, db,
 			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
 
-		// A row an earlier, uncapped scan indexed, at a path that sorts after
-		// every "NNNNNN.txt" fixture above — letters sort past digits, so this
-		// is guaranteed to fall past the point the truncated walk ever reaches.
-		// Nothing on disk needs to correspond to it: the claim under test is
-		// that a truncated walk never calls removeVanished at all, which does
-		// not depend on whether this specific path exists, only on whether the
-		// walk got far enough to say so either way.
+		// A row an earlier, uncapped scan indexed. Nothing on disk needs to
+		// correspond to it, and deliberately nothing does: the claim under
+		// test is that a truncated walk never calls removeVanished at all,
+		// which does not depend on whether this specific path exists on the
+		// mount, only on whether the walk got far enough to say either way —
+		// and a path the walk was never going to find on disk in the first
+		// place is the cleanest way to be sure of that regardless of the
+		// order the walk happens to visit the fixture's real files in.
 		probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
 		survivor, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
 			LibraryID:       roots[0].ID,
@@ -1288,13 +1296,14 @@ func TestStatus(t *testing.T) {
 			t.Fatal("Status.Report = nil after a completed scan")
 		}
 
-		// FilesSeen and FilesAdded are 0: the only file here with an indexed
-		// extension sorts past the cut, and none of the junk fixtures has one.
-		// That pair, arriving at a root the index already holds rows for, is
-		// what the empty-root guard's !truncated term is for — without it this
-		// run fails as an emptied library instead of completing. removed is the
-		// other property this scenario exists to pin: a truncated walk must not
-		// read the seeded row below as gone from the mount.
+		// FilesSeen and FilesAdded are 0: nothing in the fixture has an indexed
+		// extension, so this holds regardless of what order the walk visits
+		// the junk in. That pair, arriving at a root the index already holds
+		// rows for, is what the empty-root guard's !truncated term is for —
+		// without it this run fails as an emptied library instead of
+		// completing. removed is the other property this scenario exists to
+		// pin: a truncated walk must not read the seeded row below as gone
+		// from the mount.
 		//
 		// unmatched is walkCap-dirsInFixture+1. The walk's budget counts every
 		// entry it visits, not only the ones that end up in a finding, so the
@@ -1349,26 +1358,13 @@ func TestStatus(t *testing.T) {
 			t.Errorf("the surviving row's RelativePath = %q, want %q", got.RelativePath, survivor.RelativePath)
 		}
 
-		// Nothing past the cut is walked, so nothing past it is indexed either —
-		// including the one file on this mount the server would otherwise have
-		// been glad to play. It gets no row and no report entry of its own: the
-		// single ReasonWalkTruncated row above stands for it and for everything
-		// else the run never reached.
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID,
-			"Filme/zzz-Vorspann.mp4"); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().GetByLocation for the film past the cut = %v, want %v — the "+
-				"walk stopped before it, so no pass below the walk can have seen it",
-				err, storage.ErrNotFound)
-		}
-
 		// The claim the fixture's extension exists to make: ffprobe was never
 		// invoked at all. A flood of files this server cannot play was bounded
 		// on findings alone, at the walk, before the probe pass — which is the
 		// only reason a scenario at this scale is affordable.
 		if probed := fake.probedNames(t); len(probed) != 0 {
-			t.Errorf("ffprobe was asked about %v, want nothing — every junk fixture here has an "+
-				"extension this server does not index, and the one file that has an indexed "+
-				"extension lies past the point the walk stopped", probed)
+			t.Errorf("ffprobe was asked about %v, want nothing — every fixture here has an "+
+				"extension this server does not index", probed)
 		}
 	})
 }

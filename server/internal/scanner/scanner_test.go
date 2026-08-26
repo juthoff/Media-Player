@@ -571,8 +571,10 @@ func (f *fakeFFprobe) refuses(t *testing.T, baseName, message string) {
 // else for a file the pass has not reached yet — which is the race the walk and
 // the probe are two separate passes over.
 //
-// What makes the ordering deterministic rather than likely is where the
-// substituted files sit: see substitution_unix_test.go, the only caller.
+// What makes the ordering deterministic rather than likely is that the caller
+// asks the mount which file the walk will reach first and hooks that one, rather
+// than assuming a name decides it: see walkOrder in substitution_unix_test.go,
+// the only caller.
 //
 // Keyed on the base name for the same reason refuses is, and with the same
 // consequence: a scenario using it gives the file a name no sibling shares.
