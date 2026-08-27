@@ -14,8 +14,11 @@ import "unicode/utf8"
 // None of them contains a path, a folder name, an extension, or anything else
 // copied off the mount. UnmatchedFile.Path is where a name goes, and a name on a
 // shared drive is written by whoever can write to that drive. It is the file's
-// own path for all but the two truncation reasons, which describe a condition no
-// single file is responsible for and carry a folder's name or nothing at all.
+// own path for all but four reasons, which describe a condition no single file
+// is responsible for: the two truncation reasons carry a folder's name or
+// nothing at all, and the two subtree reasons below carry a directory's own
+// relative path — the one the walk skipped rather than any file inside it,
+// since nothing inside was ever enumerated to have a path of its own this run.
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -57,13 +60,15 @@ const (
 
 	// ReasonWalkTruncated is not one file's own problem: this root holds more
 	// than one walk will take on — more entries than it will visit, counting
-	// directories and the names the walk drops in silence along with the files;
-	// or more path bytes than it will hold; or more nesting than it will
-	// descend — and whatever was past the point it stopped is neither indexed
-	// nor reported this run. It is not treated as removed either: a walk that
-	// never reached a file is not proof the file has left the mount, so
-	// scanRoot skips its removal pass entirely for a truncated root, the same
-	// protection an unreadable directory already gets.
+	// directories and the names the walk drops in silence along with the
+	// files; or more path bytes than it will hold — and whatever was past the
+	// point it stopped is neither indexed nor reported this run. Nesting is
+	// not one of these two: an over-deep directory is pruned on its own,
+	// through ReasonSubtreeTooDeep, rather than stopping the whole walk. It is
+	// not treated as removed either: a walk that never reached a file is not
+	// proof the file has left the mount, so scanRoot skips its removal pass
+	// entirely for a truncated root, the same protection an unreadable
+	// directory already gets.
 	//
 	// A rescan of an unchanged root stops in much the same place, but that is
 	// an observation about the mount rather than a promise this package makes:
@@ -87,6 +92,29 @@ const (
 	// the grouping ever saw them, so they keep their rows and stay playable, and
 	// only their season and episode numbers are missing.
 	ReasonSeriesFolderTruncated = "this series folder holds more files than one scan will number at once"
+
+	// ReasonSubtreeUnreadable is a directory below the root the walk could not
+	// open or read — a permission the mount does not grant, ordinarily. Unlike
+	// the root itself failing the same way, this does not abort the scan: only
+	// this one subtree is skipped, and its previously-indexed rows are left
+	// standing rather than read as removed — the same protection
+	// ReasonUnreadableFile gives a single file, scaled to everything a
+	// directory this walk could not confirm might have held, whether that is
+	// everything below it or, for a handle that failed partway through
+	// reading it, whatever a batch of it still left unconfirmed. The rest of
+	// the root is walked and reconciled normally in the same scan.
+	ReasonSubtreeUnreadable = "this part of the library could not be read and was left as it was"
+
+	// ReasonSubtreeTooDeep is a directory below the root the walk refused to
+	// descend into because doing so would nest deeper than one scan will hold
+	// open at once. Handled the same way ReasonSubtreeUnreadable is: this one
+	// subtree is skipped, its rows are left standing, and the rest of the root
+	// is walked and reconciled normally. Reaching this reason costs whoever can
+	// already write to the share only a handful of nested directories — a
+	// signal that something about that one pocket of the tree is unusual, not
+	// that the library itself has outgrown this server the way the whole-root
+	// bounds mean when they trip.
+	ReasonSubtreeTooDeep = "this part of the library nests too deep and was left as it was"
 )
 
 // maxReasonRunes bounds a reason built from ffprobe's own diagnostic.

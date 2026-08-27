@@ -61,10 +61,19 @@
 // link or device node is reported rather than skipped: what an entry is outranks
 // what it is called, and only ordinary files are dropped in silence.
 //
-// A directory that cannot be read aborts the whole root, and the root is left
-// exactly as the index already had it. Treating an unreadable directory as an
-// empty one would make a mount that hiccuped indistinguishable from a library
+// The root itself failing to read aborts the whole root, and the root is left
+// exactly as the index already had it. Treating an unreadable root as an empty
+// one would make a mount that hiccuped indistinguishable from a library
 // somebody emptied, and the removal pass would then delete every title below it.
+// An interior directory failing the same way does not carry the same weight: a
+// single permission bit several levels down says nothing about the rest of the
+// root, so only that one subtree is skipped — never opened or read, its own
+// relative path recorded and one finding naming it, while the walk continues
+// with everything else exactly as if that directory were not there. What the
+// household actually feels is the rows below it standing untouched: the
+// removal pass is told which subtrees were skipped and leaves them alone,
+// because a directory the walk could not open is not a directory whose files
+// have gone. Everything outside it is reconciled in the same scan as usual.
 //
 // A root that would visit more than maxWalkedFiles entries stops there instead
 // of failing, with one entry to say so, and everything before that point is
@@ -72,16 +81,23 @@
 // terms when the paths those entries spell run to more bytes than the walk will
 // hold — the axis a count cannot reach, since a count assumes something about
 // how long a name is and a share's names are written by whoever can write to
-// it. A third, maxWalkDepth, stops it when the tree nests further down than the
-// walk will descend, which is the axis neither of the others can see: a chain of
-// directories costs one entry and no path bytes per level while the walk holds
-// every level of it open at once. All three produce the same single entry and
-// the same handling; only the warning in the log says which. It gets the same
-// protection the abort above does for the rows it could not account for: the
-// removal pass is skipped for that root entirely, rather than reading
-// everything past the cut as gone from the mount. The empty-root refusal below
-// is suspended for it too, since a root that spent its budget before reaching
-// a file this server indexes has seen nothing and is not thereby empty.
+// it. Both produce the same single entry and the same handling; only the
+// warning in the log says which. Both get the same protection an unreadable
+// root gets for the rows it could not account for: the removal pass is skipped
+// for that root entirely, rather than reading everything past the cut as gone
+// from the mount. The empty-root refusal below is suspended for it too, since a
+// root that spent its budget before reaching a file this server indexes has
+// seen nothing and is not thereby empty.
+//
+// A third bound, maxWalkDepth, stops the walk from holding more directories
+// open at once than it will — the axis neither of the other two can see, since
+// a chain of directories costs one entry and no path bytes per level while the
+// walk holds every level of it open at once. Its response is scoped like an
+// unreadable interior directory's rather than like the two bounds above: one
+// over-deep directory is skipped, its rows protected the same way, and the rest
+// of the root is walked and reconciled normally in the same scan — never a
+// whole-root truncation over what a few dozen nested, otherwise-empty
+// directories cost whoever can already write to the share to produce.
 //
 // A root that walks cleanly but finds nothing where the index holds files is
 // refused for the same reason and is the likelier shape of it here: a Home
@@ -189,12 +205,24 @@
 // part of it went unnumbered — it does not distinguish the two cases, because
 // doing so per file would be the flood the bound exists to avoid.
 //
+// A skipped subtree is not a fourth either, and for the opposite reason to the
+// series folder's: nothing below it is dropped, because nothing below it was
+// ever looked at. The directory itself is named by an entry saying which of
+// the two it was — unreadable, or nested too deep to descend into — and every
+// row already indexed under it stays exactly as it was, playable and
+// untouched. What goes unsaid is whatever changed down there while the walk
+// could not see it, which no scan could report without reading the directory;
+// the first scan that can read it reports it then.
+//
 // The reasons are persisted in unmatched_file.reason and served to clients, so
 // they are API text. None of them contains a mount point. Most carry the
 // file's own path, always relative to the root it was found under; the walk's
-// own truncation and a path that turned out not to be relative at all carry no
-// path, and a series folder's truncation carries the folder's name rather than
-// any one file's.
+// own whole-root truncation and a path that turned out not to be relative at
+// all carry no path; a series folder's truncation, an unreadable interior
+// directory and an over-deep one each carry a directory's own relative path
+// rather than any one file's — the folder or subtree the condition describes,
+// not something inside it, since nothing inside was ever enumerated to have a
+// path of its own this run.
 //
 // One file can fail in more than one way, and one root's report shows it once:
 // the first reason wins, in walk-then-probe-then-parse order, because "the file
@@ -349,42 +377,56 @@
 // folder is handed to the parser in one go because the numbering rules need
 // it — but the two things this package accumulates itself are now bounded
 // rather than open-ended. A root that would visit more than maxWalkedFiles
-// entries, spell more than maxWalkedBytes of path across them, or nest deeper
-// than maxWalkDepth stops with one ReasonWalkTruncated finding; a series folder
-// that would hand more than maxSeriesFolderFiles paths to one
-// naming.ParseSeries call is truncated to that many, with one
-// ReasonSeriesFolderTruncated finding naming the folder.
+// entries, or spell more than maxWalkedBytes of path across them, stops with
+// one ReasonWalkTruncated finding; a series folder that would hand more than
+// maxSeriesFolderFiles paths to one naming.ParseSeries call is truncated to
+// that many, with one ReasonSeriesFolderTruncated finding naming the folder.
 //
-// The first two walk bounds are one bound in two variables, and the second
-// exists because the first is an assumption rather than a guarantee.
-// maxWalkedFiles reasons from a worst-case byte cost per entry, which holds
-// for a household's real filenames and not for a mount anyone can write long
-// names to: nested far enough, an entry can approach PATH_MAX and cost ten
-// times what that figure assumes, so a plausible count of them would exhaust
-// the machine without the count ever being reached. maxWalkedBytes is what
-// makes the assumption unnecessary.
+// These two walk bounds are one bound in two variables, and the second exists
+// because the first is an assumption rather than a guarantee. maxWalkedFiles
+// reasons from a worst-case byte cost per entry, which holds for a household's
+// real filenames and not for a mount anyone can write long names to: nested
+// far enough, an entry can approach PATH_MAX and cost ten times what that
+// figure assumes, so a plausible count of them would exhaust the machine
+// without the count ever being reached. maxWalkedBytes is what makes the
+// assumption unnecessary.
 //
-// maxWalkDepth is the third, and it bounds what neither of those describes:
-// not what the walk keeps but what it holds open while it is still descending.
-// A chain of directories spends one entry and no path bytes per level, while
-// costing an open handle and a batch of buffered entries at every level of it
-// — so a tree nested deeply enough exhausts the machine while both of the
-// other two still report a root that has barely started.
+// maxWalkDepth bounds a third thing neither of those describes: not what the
+// walk keeps but what it holds open while it is still descending. A directory
+// the walk descends into spends one entry and no path bytes, while costing an
+// open handle and a batch of buffered entries at every level of it — so a
+// tree nested deeply enough exhausts the machine while both of the other two
+// still report a root that has barely started. Unlike them, tripping it does
+// not by itself truncate the walk. One over-deep directory says nothing about
+// the rest of the root — reaching it costs whoever can already write to the
+// share a few dozen mkdir calls, not the genuine accumulation the other two
+// need — so only that one subtree is skipped rather than the whole walk
+// stopped: walkResult.skipped records its path, and the walk continues with
+// everything else. An unreadable interior directory gets the identical
+// treatment for the same reason: what failed is local, and the response is
+// scoped to match. The skipped directory's own path is charged against
+// maxWalkedBytes the same as a file's, though, so enough over-deep or
+// unreadable directories in one root can still exhaust that budget and stop
+// the walk outright — not because any one of them said anything about the
+// rest of the root, but because a flood of them is exactly the volume
+// maxWalkedBytes exists to catch.
 //
-// All four numbers are provisional — reasoned rather than measured on the Pi
+// All five numbers are provisional — reasoned rather than measured on the Pi
 // this server targets — but what they buy is not provisional: a root's report
 // reaches unmatched_repo.ReplaceForLibrary's write instead of the run dying
 // somewhere before it, at the same point on every retry, for ever.
 //
-// The walk's bound costs more than the series folder's, but neither one costs
-// a row. A truncated walk skips the removal pass for that root entirely —
-// what it never got far enough to see is not proof the file has left the
-// mount, the same reasoning the empty-root guard above applies for a
-// different cause — so nothing above the cut is deleted; it simply does not
-// gain or lose an entry until the root shrinks back under the bound or the
-// bound is raised. A file past the series folder's bound keeps its row and
-// loses only its numbering. Raising either number is a one-line change; what
-// it costs is the memory arithmetic above.
+// None of the four costs a row. A truncated walk skips the removal pass for
+// that root entirely — what it never got far enough to see is not proof the
+// file has left the mount, the same reasoning the empty-root guard above
+// applies for a different cause — so nothing above the cut is deleted; it
+// simply does not gain or lose an entry until the root shrinks back under the
+// bound or the bound is raised. A skipped subtree gets the same protection
+// without the same cost to the rest of the root: removeVanished still runs
+// for everything outside it in the same scan, leaving only that one
+// subtree's rows untouched. A file past the series folder's bound keeps its
+// row and loses only its numbering. Raising any of these numbers is a
+// one-line change; what it costs is the memory arithmetic above.
 //
 // The cost of one directory listing used to escape all of this, and no longer
 // does. filepath.WalkDir reads a directory whole before the walk sees any entry

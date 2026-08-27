@@ -22,7 +22,7 @@
 // target and then range-serves it to anyone the household has paired.
 //
 // Scenario:
-//  14. a library root that is a symbolic link is refused rather than followed —
+//  15. a library root that is a symbolic link is refused rather than followed —
 //     checks: the error against errRootUnreadable, every field of the returned
 //     walkResult, the number of log records and the message the one of them
 //     carries, and that neither the link, its target, nor the name of the file
@@ -48,7 +48,7 @@ import (
 )
 
 // TestWalkRefusesASymbolicLinkAsARoot covers the guard on the one directory the
-// walk opens by name. See scenario 14 in the file header.
+// walk opens by name. See scenario 15 in walk_internal_test.go's file header.
 //
 // Not parallel, for the reason nothing in walk_internal_test.go is.
 func TestWalkRefusesASymbolicLinkAsARoot(t *testing.T) {

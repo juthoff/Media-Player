@@ -44,16 +44,43 @@ type walkResult struct {
 	// findings are the paths that could not be placed, with their reasons. An
 	// entry carries no path when no single file is responsible for it — the
 	// walk's own truncation, and a path that turned out not to be below the
-	// root at all.
+	// root at all. An entry's path names a directory rather than a file when
+	// the walk pruned a whole subtree instead of finishing it: the
+	// ReasonSubtreeUnreadable and ReasonSubtreeTooDeep entries that pair with
+	// skipped below carry the pruned directory's own relative path, because
+	// nothing inside it was ever enumerated to have a path of its own this
+	// run.
 	findings []finding
-	// truncated is whether any of the walk's three bounds cut it short —
-	// maxWalkedFiles on how many entries it visits, maxWalkedBytes on how many
-	// path bytes those entries spend, maxWalkDepth on how far down it will
-	// descend. Which one tripped is deliberately not recorded: all three raise
-	// the same single ReasonWalkTruncated finding and have exactly the
-	// consequences below, so nothing downstream has cause to distinguish them.
-	// The warning logged at the moment of the cut names the cause and carries
-	// both counters, and is where an operator tells them apart.
+	// skipped are the relative paths of subtrees the walk pruned rather than
+	// finishing — an interior directory it could not open or read, or one it
+	// refused to descend into for nesting too deep. Most never had anything
+	// inside them enumerated at all; the one exception is a directory whose
+	// handle went bad partway through a batched read, where some of what was
+	// inside it was already processed before the failure. Either way, nothing
+	// below a skipped path was confirmed still there or confirmed gone by this
+	// run's end, which is what removeVanished needs to know: reconciling a
+	// skipped subtree's previously-indexed rows against what this walk found
+	// would read every one of them as gone. Each entry also has a finding of
+	// its own (ReasonSubtreeUnreadable or ReasonSubtreeTooDeep), but the
+	// finding alone is not enough for that — removeVanished consults this
+	// list directly, by prefix, rather than trying to recover the same
+	// information from findings' reason strings.
+	skipped []string
+	// truncated is whether either of the walk's two whole-root bounds cut it
+	// short — maxWalkedFiles on how many entries it visits, maxWalkedBytes on
+	// how many path bytes those entries spend. Which one tripped is
+	// deliberately not recorded: both raise the same single ReasonWalkTruncated
+	// finding and have exactly the consequences below, so nothing downstream
+	// has cause to distinguish them. The warning logged at the moment of the
+	// cut names the cause and carries both counters, and is where an operator
+	// tells them apart.
+	//
+	// maxWalkDepth is not one of these two. Unlike the other bounds, one
+	// over-deep directory says nothing about the rest of the root, so tripping
+	// it prunes just that subtree — through skipped and a
+	// ReasonSubtreeTooDeep finding, the same way an unreadable interior
+	// directory is handled — rather than stopping the walk outright. See
+	// maxWalkDepth's own doc for why that asymmetry is the right call.
 	//
 	// It is what stops a partial walk from being read as a complete account of
 	// the root, and scanRoot consults it twice rather than once: it skips the
@@ -105,9 +132,13 @@ type walkResult struct {
 // a cap that only looked at what got kept. The same goes for the dot-named
 // entries the walk drops in silence: they spend the budget without ever
 // appearing in the report, so a share buried under AppleDouble forks can
-// truncate a root on entries the household is never shown. A hidden directory
-// is the one bargain in that — it spends one slot and its whole subtree spends
-// none, because it is never opened or descended into at all.
+// truncate a root on entries the household is never shown. A directory the
+// walk never opens is the one bargain in that — it spends one slot and its
+// whole subtree spends none, however much is under it. Three things reach that
+// bargain: a hidden directory, one that could not be opened or read, and one
+// nested too deep to descend into. The first is pruned in silence and the
+// other two leave a finding naming the directory, but all three cost this
+// budget one entry in place of everything below them.
 //
 // Exactly this many entries are processed. The next entry visited is the one
 // that trips the bound, and it is neither indexed nor reported as itself: the
@@ -140,14 +171,22 @@ const maxWalkedFiles = 200_000
 // after two hundred thousand.
 //
 // Charged the way maxWalkedFiles is charged for a file — on being visited, not
-// on being kept — but not for a directory: nothing here has a relative path to
-// charge until relativeTo runs, and that only happens once an entry has
-// already been ruled a file. A flood of dot-named files with long names still
-// costs real allocation and comparison work even though none of them are
-// retained, and a budget that only charged what got kept would miss exactly
-// the entries this exists to bound; an unbounded tree of directories is the
-// other two bounds' to catch instead — a wide one maxWalkedFiles', since every
-// directory does spend a slot there, and a deep one maxWalkDepth's.
+// on being kept. A directory the walk descends into has no relative path
+// computed for it at all, so it costs nothing here. One the walk prunes
+// rather than descends into is different: skipSubtree charges its single
+// relative path against this budget the same way a file's is charged,
+// because that path is retained in walkResult.skipped for the rest of the
+// run, standing in for everything below it that this walk will never
+// enumerate — a flood of long-named unreadable or over-deep directories can
+// spend just as much of this budget as a flood of long-named files can, and
+// leaving it uncharged would let that flood bypass the bound entirely without
+// ever computing a file's own path. A flood of dot-named files with long
+// names still costs real allocation and comparison work even though none of
+// them are retained, and a budget that only charged what got kept would miss
+// exactly the entries this exists to bound; an unbounded tree of directories
+// that descends rather than being pruned is the other two bounds' to catch
+// instead — a wide one maxWalkedFiles', since every directory does spend a
+// slot there, and a deep one maxWalkDepth's.
 const maxWalkedBytes = 64 << 20
 
 // maxWalkDepth bounds how many directories deep the walk will hold open at
@@ -177,30 +216,28 @@ const maxWalkedBytes = 64 << 20
 // siblings first; a traversal that pushed siblings would leave this bounding
 // how wide a directory is instead of how deep the tree goes. See walkRoot.
 //
-// Tripping it stops the walk exactly like the other two bounds: one
-// ReasonWalkTruncated finding, through the same truncate closure, with
-// "depth" as the logged cause. It is checked only when the walk is about to
-// descend into a new directory — a directory pruned by isHidden below never
-// reaches it, matching the "one slot, no subtree cost" bargain hidden
-// directories already get from the other two bounds.
+// Unlike maxWalkedFiles and maxWalkedBytes, tripping this bound by itself does
+// not stop the walk. Those two need genuine volume to reach — a real
+// accumulation of files or path bytes, which is itself the signal that a root
+// has outgrown this server — so stopping outright is proportionate. A chain
+// of nested, otherwise-empty directories has no such property: reaching this
+// bound costs whoever can already write to the share a few dozen mkdir calls
+// and nothing else, which says something about that one pocket of the tree
+// and nothing about the rest of it. So the response is scoped to match what
+// tripped it — the one over-deep directory is never opened, walkResult.skipped
+// records its path, and one ReasonSubtreeTooDeep finding names it, the same
+// treatment an interior directory the walk cannot open or read gets. The walk
+// continues with the rest of the root exactly as if that one directory were
+// not there, and removeVanished is told to leave its previously-indexed rows
+// standing rather than reading them as gone, since nothing under a skipped
+// path was ever visited to say otherwise.
 //
-// That response is asymmetric with what trips it, and worth being honest
-// about rather than papering over. maxWalkedFiles and maxWalkedBytes both
-// need genuine volume to reach — a real accumulation of files or path bytes,
-// which is itself the signal that a root has outgrown this server. Sixty-
-// four nested, otherwise-empty directories cost whoever can already write to
-// the share a few dozen mkdir calls and nothing else, and produce the same
-// whole-root stop: the rest of an otherwise ordinary library goes unwalked
-// this run, and — because scanRoot skips removeVanished for the whole root
-// on any truncation, not only a deep one — genuinely deleted files under it
-// stop being reaped until the anomaly is removed or this bound is raised. No
-// row is ever lost either way; what is lost is how promptly the index
-// reflects removals, for the whole root, over one small and cheap pocket of
-// it. A response scoped to just the offending subtree — pruned the way a
-// hidden directory is, with a finding naming it rather than a whole-root
-// truncation — would close that gap without weakening the bound itself, and
-// is deliberately not what this does yet; tracked as #235 rather than folded
-// into this change.
+// "By itself" carries real weight: skipSubtree charges the skipped
+// directory's own path against maxWalkedBytes the same way a file's path is
+// charged, so a flood of over-deep directories can still tip that budget and
+// stop the whole walk — not because depth demanded it, but because the flood
+// itself is the kind of volume maxWalkedBytes exists to catch. One over-deep
+// directory never does; enough of them, named long enough, still can.
 const maxWalkDepth = 64
 
 // readDirBatchSize bounds how many entries walkRoot asks for in one
@@ -248,28 +285,58 @@ const readDirBatchSize = 512
 // claim than a file type when the question is whether the entry could lead
 // somewhere outside the root.
 //
-// A directory that cannot be opened or read aborts the whole root. It is never
+// The root itself failing to open or read aborts the whole root. It is never
 // treated as an empty directory: doing so would make a mount that hiccuped
 // indistinguishable from a library somebody emptied, and the removal pass
 // would then delete every title below it. The caller leaves the root's rows
 // exactly as they were — this function returns the zero walkResult alongside
 // the error on that path, not whatever it had accumulated before the failure.
 //
-// Three independent bounds can stop the walk short of the whole tree instead
-// of failing it: maxWalkedFiles on how many entries the walk visits,
-// maxWalkedBytes on how many path bytes those entries spend, and maxWalkDepth
-// on how many directories deep the walk will hold open at once. Whichever one
-// trips, the consequence is identical — nothing past the cut is walked,
-// statted or reported, one ReasonWalkTruncated finding stands in for
+// An interior directory failing the same way is treated differently: only that
+// one subtree is skipped, not the whole root. Its path goes into
+// walkResult.skipped and one ReasonSubtreeUnreadable finding names it — most
+// of the time before anything inside it is opened, statted or reported at
+// all, since most of these failures happen at the open itself; see
+// walkResult.skipped for the one case where a batch of it was already
+// processed before the handle failed. Either way the walk continues with
+// everything else in the root exactly as if that directory were not there.
+// The asymmetry with the root's own case is deliberate — the alternative
+// (aborting on any unreadable directory anywhere in the tree) makes one bad
+// permission bit or one SMB-share hiccup several levels down disable
+// reconciliation for the entire library, which is disproportionate to what
+// actually went wrong. See ReasonSubtreeUnreadable's own doc.
+//
+// Two independent bounds can stop the whole walk short of the rest of the tree
+// instead of failing it outright: maxWalkedFiles on how many entries the walk
+// visits, and maxWalkedBytes on how many path bytes those entries spend.
+// Whichever one trips, the consequence is identical — nothing past the cut is
+// walked, statted or reported, one ReasonWalkTruncated finding stands in for
 // everything past it, and the moment is logged naming which bound it was. See
 // each constant's own doc for its reasoning.
 //
-// The result says whether any of them tripped (walkResult.truncated), which is
-// what keeps a partial walk from being mistaken for proof that everything past
-// the cut is gone: the caller skips its removal pass entirely on a truncated
-// root, the same protection errRootUnreadable already gives a directory that
-// could not be read, rather than deleting rows for files this run never got
-// far enough to see.
+// A third bound, maxWalkDepth, stops the walk from holding too many
+// directories open at once — but its response is scoped like an unreadable
+// interior directory's rather than like the two bounds above: the one
+// over-deep directory is skipped, not the whole root. See maxWalkDepth's own
+// doc for why that asymmetry is the right call.
+//
+// The result says whether either of the two whole-root bounds tripped
+// (walkResult.truncated) — maxWalkDepth never sets it, because pruning one
+// subtree leaves the rest of the root a complete account of itself — and that
+// flag is what keeps a partial walk from being mistaken for proof that
+// everything past the cut is gone: the caller skips its removal pass entirely
+// on a truncated root, the same protection errRootUnreadable already gives a
+// root that could not be read at all, rather than deleting rows for files this
+// run never got far enough to see.
+//
+// walkResult.skipped carries the parallel obligation for the scoped case, and
+// the caller owes it the same care for the same reason: a row under one of
+// those prefixes was neither confirmed present nor confirmed gone, so it must
+// be handed to the removal pass rather than left to be read as a deletion, and
+// a walk that found no files but skipped a subtree must not be read as an
+// empty root. The difference from truncated is how much it costs: skipped
+// suspends nothing, and everything outside those prefixes is reconciled
+// normally in the same scan.
 //
 // The traversal is depth-first and takes exactly one entry per step, so a
 // subdirectory is opened and explored to its end before any of its parent's
@@ -311,17 +378,18 @@ const readDirBatchSize = 512
 // *fs.PathError, whose message embeds the absolute path.
 func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult, error) {
 	var result walkResult
-	var visited, pathBytes int
+	var visited, pathBytes, unreadableSkips, tooDeepSkips int
 
-	// Shared by all three bounds above, so that tripping any one of them
+	// Shared by both whole-root bounds above, so that tripping either one
 	// leaves the same single finding and the same warning shape, with "cause"
-	// naming which — three differently-worded truncations would be exactly
-	// the kind of divergence dedupeFindings' path-keyed dedup does not protect
-	// against for a pathless reason. Every call site below returns immediately
-	// after calling this, so it cannot run twice for one walk and needs no
-	// re-entry guard; a fourth bound added here must keep that, or two pathless
-	// ReasonWalkTruncated findings collide inside ReplaceForLibrary's
-	// transaction and take the root's whole report down.
+	// naming which. Every call site below returns immediately after calling
+	// this, so it cannot run twice for one walk and needs no re-entry guard;
+	// a third whole-root bound added here must keep that. It is not a
+	// correctness guard — dedupeFindings' path-keyed dedup already collapses
+	// any two pathless findings to the first, empty path included, so a
+	// second call could never corrupt the write — but it would silently cost
+	// the second truncation's own cause and counters, kept only in this call's
+	// log line and nowhere in the persisted report.
 	truncate := func(cause string, limit int) {
 		// Logged before the truncation finding below is appended, so files
 		// and findings report what the walk actually accumulated rather than
@@ -330,13 +398,76 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		// operator can tell a library that has genuinely outgrown the bound
 		// from a flood of entries the report never names — a large visited
 		// with a small files/findings count, or a small pathBytes with an
-		// enormous visited, points at the latter.
+		// enormous visited, points at the latter. unreadableSkips and
+		// tooDeepSkips ride along too: a truncating return skips the
+		// aggregate skip line at the end of this function entirely, so this
+		// is the only place a run that both skipped subtrees and then
+		// truncated gets to say how many, however it got there — including
+		// the case where the skips themselves are what tipped pathBytes over.
 		s.logger.WarnContext(ctx, "a library root holds more than the walk will process in one scan",
 			"library", lib.Name, "cause", cause, "limit", limit,
 			"visited", visited, "pathBytes", pathBytes,
-			"files", len(result.files), "findings", len(result.findings))
+			"files", len(result.files), "findings", len(result.findings),
+			"unreadable", unreadableSkips, "tooDeep", tooDeepSkips)
 		result.findings = append(result.findings, finding{reason: ReasonWalkTruncated})
 		result.truncated = true
+	}
+
+	// skipSubtree records that one interior directory was pruned without being
+	// enumerated at all — too deep to open, or failed to open or read — rather
+	// than stopping the whole walk the way truncate does. dirPath is absolute;
+	// what gets recorded is the relative path relativeTo makes of it, which is
+	// what removeVanished later consults, by prefix, to leave that subtree's
+	// previously-indexed rows standing rather than reading them as gone, since
+	// nothing under a skipped path was ever visited to say otherwise. Falling
+	// back to a pathless finding on the vanishingly-unreachable case relativeTo
+	// fails matches naming.ReasonPathNotRelative's own fallback for a file in
+	// the same position — but a pathless finding here cannot protect anything
+	// by prefix, since there is no prefix to protect; that gap is accepted the
+	// same way the file case already is, on the same "unreachable in practice"
+	// grounds.
+	// skipSubtree's bool return is whether the walk should keep going: false
+	// means it already called truncate and the caller must return result, nil
+	// immediately, the same as every other truncate call site does.
+	skipSubtree := func(dirPath string, reason string) bool {
+		relPath, ok := relativeTo(lib.Path, dirPath)
+		if !ok {
+			result.findings = append(result.findings, finding{reason: naming.ReasonPathNotRelative})
+			return true
+		}
+		result.skipped = append(result.skipped, relPath)
+		result.findings = append(result.findings, finding{relPath, reason})
+		// Counted here rather than logged here: a directory of many small
+		// unreadable or over-deep subdirectories could otherwise write one
+		// WARN record per subtree — up to maxWalkedFiles of them — to logs
+		// that end up on the Home Assistant supervisor. One aggregate line at
+		// the end of the walk, keyed by these two counters, carries the same
+		// information without the flood.
+		// A switch on the two known reasons rather than an else, so a third
+		// skip reason added later is neither silently attributed to
+		// "unreadable" nor left uncounted — it would fall through to
+		// neither counter and stand out against len(result.skipped) in the
+		// aggregate log instead of quietly inflating the wrong one.
+		switch reason {
+		case ReasonSubtreeTooDeep:
+			tooDeepSkips++
+		case ReasonSubtreeUnreadable:
+			unreadableSkips++
+		}
+		// Charged the same way a file's path is charged, and for the same
+		// reason: a skipped directory's relative path is retained in
+		// result.skipped for the rest of this run, so a flood of long-named
+		// unreadable or over-deep directories can spend just as much memory
+		// as a flood of long-named files can — the exact axis maxWalkedBytes
+		// exists to bound. Leaving it uncharged here would let an attacker
+		// reach the same retained-byte total maxWalkedBytes was built to stop
+		// without ever computing a file's own relative path at all.
+		pathBytes += len(relPath)
+		if pathBytes > maxWalkedBytes {
+			truncate("bytes", maxWalkedBytes)
+			return false
+		}
+		return true
 	}
 
 	// dirFrame is one directory the traversal is currently holding open: the
@@ -412,6 +543,30 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		}
 	}()
 
+	// popTop closes the current top frame's handle, clears its slot and
+	// shrinks the stack by one — the one way a frame ever leaves the stack
+	// before the walk ends. Not a use-after-free hazard — a string or a
+	// *os.File a caller already read out of the old top, including a path
+	// handed to skipSubtree, stays valid on its own — but stack shrinks by
+	// one underneath whatever index a caller was using, so call this last:
+	// deriving top.path or top.file again afterward reads a different frame
+	// or panics on an out-of-range index, not the one just popped. The clear
+	// (rather than a bare reslice) is what keeps the closed handle and its
+	// path from staying reachable through the backing array until some later
+	// push happens to overwrite them, on a function whose purpose is
+	// bounding what the walk holds onto; the reslice rather than the clear
+	// is what keeps this from being a double close against the deferred
+	// sweep above, which ranges over stack as it stands at return, not as it
+	// stood at defer.
+	popTop := func() {
+		// Same reasoning as the deferred sweep's Close: a read-only
+		// directory handle has nothing buffered, so there is no flush to
+		// fail and nothing here could act on the error.
+		_ = stack[len(stack)-1].file.Close()
+		stack[len(stack)-1] = dirFrame{}
+		stack = stack[:len(stack)-1]
+	}
+
 	// The root itself is visited too, the same as every directory below it —
 	// see maxWalkedFiles' own doc for why a directory has to spend a slot.
 	visited++
@@ -434,32 +589,49 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 
 		if len(top.pending) == 0 {
 			if top.atEOF {
-				// Popping is what keeps this from being a double
-				// close: the deferred sweep above ranges over stack
-				// as it stands at return, not as it stood at defer.
-				// Same reasoning as the deferred sweep's Close: nothing
-				// here can act on an error closing a directory handle.
-				_ = top.file.Close()
-				// Cleared rather than merely resliced, so the closed handle
-				// and its path do not stay reachable through the backing
-				// array until some later push happens to overwrite them —
-				// worth doing on a function whose purpose is bounding what
-				// the walk holds onto.
-				stack[len(stack)-1] = dirFrame{}
-				stack = stack[:len(stack)-1]
+				popTop()
 				continue
 			}
 			entries, readErr := top.file.ReadDir(readDirBatchSize)
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
-				s.logger.WarnContext(ctx, "a directory under a library root could not be read",
-					"library", lib.Name, "error", bareCause(readErr))
-				return walkResult{}, errRootUnreadable
+				if len(stack) == 1 {
+					// top is the root's own frame: stack[0] is the root's
+					// and is never popped before the walk ends, so
+					// len(stack) == 1 is exactly top == &stack[0] — on
+					// the root's later batches too, after subtrees below
+					// it have been walked and popped, not only on its
+					// first. A read failure here, after the root's own
+					// Open already succeeded, is still the root itself
+					// failing to read — the same abort as that Open
+					// failing, not the scoped treatment an interior
+					// directory gets below.
+					s.logger.WarnContext(ctx, "a directory under a library root could not be read",
+						"library", lib.Name, "error", bareCause(readErr))
+					return walkResult{}, errRootUnreadable
+				}
+				// An interior directory's handle went bad partway through
+				// reading it — rarer than the open itself failing, but
+				// reachable the same way: a permission or mount change
+				// between the open above and this read. Skipped exactly
+				// like that open failing would have been, including the
+				// pop below, which this frame would otherwise never get
+				// since it is not at EOF and has nothing pending. Logged
+				// once, in aggregate, at the end of the walk — see
+				// skipSubtree. Earlier batches from this handle were
+				// already processed, so unlike the other two skip sites
+				// this one protects rows the walk did enumerate, not only
+				// ones it never reached — see walkResult.skipped.
+				if !skipSubtree(top.path, ReasonSubtreeUnreadable) {
+					return result, nil
+				}
+				popTop()
+				continue
 			}
 			// An empty batch ends the frame even without io.EOF:
 			// (*os.File).ReadDir(n>0) documents io.EOF as the end, but on
 			// a nil-error empty batch this loop would otherwise spin
 			// forever — nothing is popped, so no counter moves and none
-			// of the three bounds can fire.
+			// of the bounds below can fire.
 			top.atEOF = errors.Is(readErr, io.EOF) || len(entries) == 0
 			top.pending = entries
 			continue
@@ -503,22 +675,39 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				// directly above and is never discovered as an entry of
 				// itself. Not pushed, and its subtree never read: the same
 				// "one slot, no subtree cost" bargain hidden directories get
-				// from the other two bounds.
+				// from the other bounds.
 				continue
 			}
-			// Checked against the depth the push would create, and
-			// before the open — the bound is on handles held at once,
-			// so nothing past it ever costs an fd.
-			if len(stack)+1 > maxWalkDepth {
-				truncate("depth", maxWalkDepth)
-				return result, nil
-			}
 			dirPath := filepath.Join(top.path, entry.Name())
+			// Checked against the depth the push would create, and before
+			// the open — the bound is on handles held at once, so a
+			// directory this walk refuses to descend into never costs an
+			// fd. Unlike the two whole-root bounds, tripping maxWalkDepth
+			// itself does not stop the walk: see maxWalkDepth's own doc for
+			// why one over-deep directory is skipped rather than aborting
+			// everything after it. skipSubtree can still stop the walk from
+			// underneath this, though, if the skip's own path tips
+			// maxWalkedBytes over — a flood of over-deep directories is
+			// exactly the flood that bound exists to catch.
+			if len(stack)+1 > maxWalkDepth {
+				// Logged once, in aggregate, at the end of the walk — see
+				// skipSubtree.
+				if !skipSubtree(dirPath, ReasonSubtreeTooDeep) {
+					return result, nil
+				}
+				continue
+			}
 			dir, openErr := os.Open(dirPath)
 			if openErr != nil {
-				s.logger.WarnContext(ctx, "a directory under a library root could not be read",
-					"library", lib.Name, "error", bareCause(openErr))
-				return walkResult{}, errRootUnreadable
+				// Interior, always — the root's own Open happens once,
+				// above this loop, and aborts on failure there instead.
+				// Skipped rather than aborting, the same as an interior
+				// ReadDir failure a few lines up, and logged the same
+				// aggregated way.
+				if !skipSubtree(dirPath, ReasonSubtreeUnreadable) {
+					return result, nil
+				}
+				continue
 			}
 			stack = append(stack, dirFrame{file: dir, path: dirPath})
 			continue
@@ -613,6 +802,16 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		})
 	}
 
+	// One line for the whole walk rather than one per skip — see skipSubtree.
+	// unreadableSkips and tooDeepSkips add up to len(result.skipped), less
+	// whatever fell into the pathless-fallback case skipSubtree accepts as
+	// unreachable in practice.
+	if len(result.skipped) > 0 {
+		s.logger.WarnContext(ctx, "one or more subtrees were skipped rather than walked in this scan",
+			"library", lib.Name, "skipped", len(result.skipped),
+			"unreadable", unreadableSkips, "tooDeep", tooDeepSkips)
+	}
+
 	return result, nil
 }
 
@@ -663,6 +862,13 @@ func isHidden(name string) bool {
 // parent segments filepath.Rel would otherwise produce — a stored path that
 // climbs out of its root would put a piece of the mount layout in a value the
 // contract promises never discloses one.
+//
+// It runs for every file path the walk computes and for the one directory path
+// per subtree the walk prunes rather than descends into. Both get the same
+// answer on the same terms, which is what makes the two comparable later:
+// walkResult.skipped holds this function's output, so a skipped prefix is
+// cleaned and slash-separated exactly as the stored file paths removeVanished
+// matches it against are.
 func relativeTo(root, path string) (string, bool) {
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
