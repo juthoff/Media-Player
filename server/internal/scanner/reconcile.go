@@ -865,6 +865,8 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 		DurationSeconds:   info.DurationSeconds,
 		Width:             info.Width,
 		Height:            info.Height,
+		PixFmt:            info.PixFmt,
+		BitsPerRawSample:  info.BitsPerRawSample,
 		BitrateBps:        info.BitrateBps,
 		Faststart:         info.Faststart,
 		Playable:          info.Playable,

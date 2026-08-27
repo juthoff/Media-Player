@@ -32,6 +32,27 @@ type Info struct {
 	// Height is the frame height in pixels, as coded. It is set exactly when
 	// Width is.
 	Height *int
+	// PixFmt is the storage pixel format the selected video stream decodes
+	// into, such as yuv420p. Nil when the file carries no video stream, or
+	// ffprobe named none for it. Unlike Width and Height it is not paired
+	// with BitsPerRawSample: a pix_fmt alone already says something about
+	// decode cost, and requiring both would silently drop it on the common
+	// case where only depth is unreported.
+	//
+	// It is carried for what it costs rather than for what it looks like:
+	// with BitsPerRawSample it is what DecodableGeometry scales a decode
+	// budget by, so that a frame is bounded in bytes and not only in pixels.
+	// Nothing serves it to a client.
+	PixFmt *string
+	// BitsPerRawSample is the source sample depth the container reports, in
+	// bits per component. Nil far more often than PixFmt is — many codecs
+	// never populate the field, so nil means "not reported," not "eight-bit."
+	//
+	// It can also disagree with PixFmt, which is not a fault in either: this
+	// is the precision the source had, and PixFmt is the width libavcodec
+	// stores it at. Where both are present the name wins, because the name is
+	// what gets allocated.
+	BitsPerRawSample *int64
 	// BitrateBps is the overall bitrate the container reports. Nil when it
 	// reports none: this is not synthesised from size and duration, because the
 	// contract makes the field nullable precisely so that a file with nothing to

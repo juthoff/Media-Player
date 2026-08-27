@@ -319,6 +319,13 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		width, height := video.Width, video.Height
 		info.Width, info.Height = &width, &height
 	}
+	// Independent of each other, unlike Width and Height: bits_per_raw_sample
+	// is absent from ffprobe's output far more often than pix_fmt is, and a
+	// pix_fmt alone already says something about decode cost.
+	if video != nil {
+		info.PixFmt = reportedPixFmt(video)
+		info.BitsPerRawSample = parseInt(video.BitsPerRawSample)
+	}
 	info.Playable, info.PlayabilityReason = verdict(isMP4, container, video, audio)
 
 	return info, nil

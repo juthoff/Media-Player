@@ -126,6 +126,24 @@ func reportedCodec(s *probeStream) *string {
 	return &name
 }
 
+// reportedPixFmt is the pix_fmt for an Info field: nil where ffprobe named
+// none, on the same reading of "named none" reportedCodec applies to a codec.
+//
+// Only the empty string, though, where reportedCodec also has the literal
+// "none" to refuse. ffprobe omits pix_fmt entirely for a stream whose format
+// it could not name rather than printing a placeholder, so there is no second
+// spelling to catch. A name that does arrive and means nothing to this
+// package is deliberately passed through rather than dropped: bytesPerPixel
+// is what reads it as unknown, and that is a permissive answer rather than a
+// refusal.
+func reportedPixFmt(s *probeStream) *string {
+	if s == nil || s.PixFmt == "" {
+		return nil
+	}
+	name := s.PixFmt
+	return &name
+}
+
 // codecName renders a stream's codec for a reason string.
 func codecName(s *probeStream) string {
 	name, ok := namedCodec(s)

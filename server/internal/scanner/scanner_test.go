@@ -384,6 +384,19 @@ const (
 	defaultOversizedH264Stream = `{"index":2,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
 		`"width":7680,"height":4320,"duration":"1500.000000",` +
 		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// dciH264Stream is a picture track at 4096x2160 — DCI 4K, which is the
+	// decode budget exactly — in the ordinary eight-bit 4:2:0 that budget was
+	// measured against. It is the admitted half of the pair below.
+	dciH264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":4096,"height":2160,"duration":"1500.000000","pix_fmt":"yuv420p",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// deepDCIH264Stream is the same frame size in ten-bit 4:4:4, which is four
+	// times the bytes for the identical pixel count: #205 measured this decode
+	// at roughly 304 MB resident against the Pi's one gigabyte, and a pixel
+	// count alone cannot tell it from the row above.
+	deepDCIH264Stream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":4096,"height":2160,"duration":"1500.000000","pix_fmt":"yuv444p10le",` +
+		`"bits_per_raw_sample":"10","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
 	// dimensionlessH264Stream is a picture track with a runtime and no frame size
 	// at all — no width key and no height key, which is how a container that
 	// reports none appears rather than as a pair of zeroes.

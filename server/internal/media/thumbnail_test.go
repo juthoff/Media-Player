@@ -68,7 +68,19 @@
 //     pair, for the two pairs whose plausible width carries them past the width
 //     clause and into the height clause — the only rows that reach the guard
 //     against a divisor of zero or below — and for a pair whose product
-//     overflows
+//     overflows. Every one of those rows names no pixel format at all, which is
+//     what a caller predating #205 hands it, and each has to answer exactly what
+//     it answered before that issue
+//  23. the same budget is narrowed by what a pixel actually costs — checks:
+//     DecodableGeometry's verdict for the baseline eight-bit 4:2:0 frame at the
+//     ceiling, for the ten-bit 4:4:4 frame of the same size #205 measured at
+//     roughly 304 MB, for ten-bit 4:2:0 UHD, for both sides of the scaled 4:2:2
+//     boundary together with the same pair carrying no format, for a format the
+//     table does not list with and without a depth, for a depth carried only in
+//     bits_per_raw_sample and for one the name and the container disagree
+//     about, for a format cheaper than the baseline — which must not raise the
+//     ceiling — and for the nil, zero and negative geometries reached with a
+//     format costly enough to have narrowed one
 //
 // The numbering continues probe_test.go's and probe_unix_test.go's, because the
 // package's scenarios are one list however many files they live in.
@@ -937,7 +949,7 @@ func TestExtractErrorsNameNoFile(t *testing.T) {
 }
 
 // TestDecodableGeometry covers the frame sizes this package will ask a decoder
-// to build. See scenario 22 in the file header.
+// to build. See scenarios 22 and 23 in the file header.
 func TestDecodableGeometry(t *testing.T) {
 	t.Parallel()
 
@@ -953,11 +965,27 @@ func TestDecodableGeometry(t *testing.T) {
 	// The two rows at 4096x2160 and 4097x2160 are the pair that fails if the
 	// constant moves: one is the budget exactly and the other is a single pixel
 	// column past it. The rest say what shape the rule has.
+	//
+	// Every row down to the overflow pair names no pixel format, which is what
+	// the whole of this package's history handed the predicate before #205 —
+	// and each answers exactly what it answered then. That is not incidental
+	// coverage: the budget in the code only ever shrinks, so a nil format is
+	// the row that proves it never moved for the callers that came first. The
+	// rows after them are #205's own, where the format is what narrows it.
+	//
+	// The arithmetic those later rows are computed against, stated once so no
+	// row has to restate it: the budget is 4096*2160 = 8,847,360 pixels at the
+	// baseline of 1.5 bytes per pixel, and a format costing bpp bytes is
+	// admitted 8,847,360 * 1.5 / bpp of them. So 4:2:2 eight-bit (2 bytes) gets
+	// 6,635,520, ten-bit 4:2:0 (3 bytes) gets 4,423,680, and ten-bit 4:4:4
+	// (6 bytes) gets 2,211,840.
 	tests := []struct {
-		name   string
-		width  *int
-		height *int
-		want   bool
+		name             string
+		width            *int
+		height           *int
+		pixFmt           *string
+		bitsPerRawSample *int64
+		want             bool
 	}{
 		{
 			name:   "DCI 4K, which is the budget exactly and has to be admitted",
@@ -1062,29 +1090,212 @@ func TestDecodableGeometry(t *testing.T) {
 			height: ptr(math.MaxInt),
 			want:   false,
 		},
+
+		// #205's own rows begin here. Everything above answers for a caller that
+		// names no format; everything below is about the format narrowing the
+		// same ceiling.
+		{
+			// The reference pair the issue is stated in. An eight-bit 4:2:0 frame
+			// is what maxDecodePixels was measured against — roughly 113 MB
+			// resident at this size — so naming that format has to leave the
+			// answer exactly where the row at the top of this table put it.
+			// Scaling that moved this pixel would be scaling up, and the whole
+			// design is that the budget only shrinks.
+			name:   "DCI 4K in the eight-bit 4:2:0 the budget is stated in, which is unchanged",
+			width:  ptr(4096),
+			height: ptr(2160),
+			pixFmt: ptr("yuv420p"),
+			want:   true,
+		},
+		{
+			// The measurement #205 was opened on: the same frame size, admitted
+			// before this fix, costing roughly 304 MB against the Pi's one
+			// gigabyte. Six bytes a pixel against the baseline's 1.5 leaves
+			// 2,211,840 pixels, and 2160 rows of them is 1024 columns.
+			name:   "the same frame at ten bits and 4:4:4, which is the 304 MB decode #205 measured",
+			width:  ptr(4096),
+			height: ptr(2160),
+			pixFmt: ptr("yuv444p10le"),
+			want:   false,
+		},
+		{
+			// The commonest costly file a household actually holds, and the
+			// clearest statement of what this fix takes away: an HDR rip is
+			// three bytes a pixel, so the budget halves to 4,423,680 and UHD's
+			// 8,294,400 no longer fits. The row above it in this table admits
+			// the same geometry at eight bits.
+			name:   "ten-bit 4:2:0 UHD, which is what an HDR rip is and is now past the budget",
+			width:  ptr(3840),
+			height: ptr(2160),
+			pixFmt: ptr("yuv420p10le"),
+			want:   false,
+		},
+		{
+			// The scaled boundary, which no row above can reach: 4:2:2 at eight
+			// bits is two bytes a pixel, so the budget is 6,635,520 and 2160
+			// rows of it is exactly 3072 columns. This is the pair the scaling
+			// arithmetic itself is pinned by — get the multiplication or the
+			// truncation wrong by one and one of these two rows fails.
+			name:   "eight-bit 4:2:2 at the scaled budget exactly",
+			width:  ptr(3072),
+			height: ptr(2160),
+			pixFmt: ptr("yuv422p"),
+			want:   true,
+		},
+		{
+			name:   "one pixel column past the scaled budget, which the unscaled one still admits",
+			width:  ptr(3073),
+			height: ptr(2160),
+			pixFmt: ptr("yuv422p"),
+			want:   false,
+		},
+		{
+			// The control for the two rows above, and the reason they prove
+			// anything. 3073x2160 is 6,637,680 pixels, comfortably inside the
+			// unscaled 8,847,360 — so the refusal above is the format's doing
+			// and not the pixel count's. Without this row a predicate that had
+			// simply lowered maxDecodePixels would pass the pair.
+			name:   "the same over-budget-when-scaled pair with no format named, which stays admitted",
+			width:  ptr(3073),
+			height: ptr(2160),
+			want:   true,
+		},
+		{
+			// Read the permissive way, like an unknown geometry rather than like
+			// an unknown container: this package's table lists the families a
+			// consumer library holds, and a Bayer sensor format is not one of
+			// them. The geometry is the full ceiling, so any narrowing at all
+			// would refuse it — which is how this row can tell "unrecognized"
+			// from "assumed expensive".
+			name:   "a pixel format the table does not list, which narrows nothing",
+			width:  ptr(4096),
+			height: ptr(2160),
+			pixFmt: ptr("bayer_bggr8"),
+			want:   true,
+		},
+		{
+			// And a depth cannot narrow one on its own. Without a chroma family
+			// there is no bytes-per-pixel to scale by at all, so sixteen bits of
+			// something unrecognized is still the baseline ceiling.
+			name:             "an unlisted pixel format carrying a depth, which still narrows nothing",
+			width:            ptr(4096),
+			height:           ptr(2160),
+			pixFmt:           ptr("bayer_bggr16le"),
+			bitsPerRawSample: ptr(int64(16)),
+			want:             true,
+		},
+		{
+			// The fallback path: yuv420p carries no depth marker in its name, so
+			// the container's own bits_per_raw_sample is the only thing that says
+			// this frame is not eight-bit. Three bytes a pixel, 4,423,680 pixels,
+			// 2048 columns at this height — refused where the identical name with
+			// no depth beside it is admitted two rows further up.
+			name:             "a depth the format's own name does not carry, taken from the container",
+			width:            ptr(4096),
+			height:           ptr(2160),
+			pixFmt:           ptr("yuv420p"),
+			bitsPerRawSample: ptr(int64(10)),
+			want:             false,
+		},
+		{
+			// The other side of that line. Eight bits is the baseline, so the
+			// fallback must leave the ceiling alone rather than treating any
+			// reported depth as a reason to narrow.
+			name:             "the same format at eight bits, which is the baseline and narrows nothing",
+			width:            ptr(4096),
+			height:           ptr(2160),
+			pixFmt:           ptr("yuv420p"),
+			bitsPerRawSample: ptr(int64(8)),
+			want:             true,
+		},
+		{
+			// Precedence, and it is worth a row because the two sources really do
+			// disagree on real files: bits_per_raw_sample is the source's
+			// precision and the pix_fmt name is the storage width libavcodec
+			// allocates. A ten-bit name against a container claiming eight is
+			// still two bytes a sample, because two bytes is what gets allocated.
+			name:             "a ten-bit name against a container claiming eight, where the name decides",
+			width:            ptr(4096),
+			height:           ptr(2160),
+			pixFmt:           ptr("yuv420p10le"),
+			bitsPerRawSample: ptr(int64(8)),
+			want:             false,
+		},
+		{
+			// Cheaper than the baseline, which must not buy a larger frame.
+			// Grayscale is one byte a pixel against 1.5, so an unclamped scaling
+			// would admit 13,271,040 pixels and this row would pass — it is the
+			// row that fails if the "only ever shrinks" clamp is dropped.
+			name:   "one pixel past the ceiling in grayscale, which is cheap and still refused",
+			width:  ptr(4097),
+			height: ptr(2160),
+			pixFmt: ptr("gray"),
+			want:   false,
+		},
+		{
+			name:   "grayscale at the ceiling exactly, which is admitted like everything else there",
+			width:  ptr(4096),
+			height: ptr(2160),
+			pixFmt: ptr("gray"),
+			want:   true,
+		},
+		{
+			name:   "an overflowing pair in a costly format, which is refused for the size either way",
+			width:  ptr(math.MaxInt),
+			height: ptr(math.MaxInt),
+			pixFmt: ptr("yuv444p10le"),
+			want:   false,
+		},
+		{
+			// The guard order, which the scaling must not have disturbed. A row
+			// nobody probed can still carry a format — Info leaves the two
+			// independent — and a costly format is no reason to refuse a frame
+			// whose size was never reported.
+			name:   "a row reporting a costly format and no geometry at all",
+			pixFmt: ptr("yuv444p10le"),
+			want:   true,
+		},
+		{
+			// And the divisor guard, reached with a narrowed budget rather than
+			// the full one: scaling happens before the division, so a zero height
+			// would panic against the scaled number just as readily.
+			name:   "a zero height in a costly format, which would divide by zero",
+			width:  ptr(1920),
+			height: ptr(0),
+			pixFmt: ptr("yuv444p10le"),
+			want:   true,
+		},
+		{
+			name:   "a negative height in a costly format, which is a header saying nothing",
+			width:  ptr(1920),
+			height: ptr(-1080),
+			pixFmt: ptr("yuv444p10le"),
+			want:   true,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: the verdict DecodableGeometry returns for one
-			// declared frame size.
+			// declared frame size, pixel format and sample depth.
 			t.Parallel()
 
-			got := media.DecodableGeometry(tc.width, tc.height)
+			got := media.DecodableGeometry(tc.width, tc.height, tc.pixFmt, tc.bitsPerRawSample)
 			if got == tc.want {
 				return
 			}
 			if tc.want {
-				t.Errorf("DecodableGeometry(%s, %s) = false, want true — this frame is inside the "+
-					"budget or says nothing about its size, and refusing it costs the title its "+
-					"picture for ever: nothing is cached, so nothing is ever retried",
-					show(tc.width), show(tc.height))
+				t.Errorf("DecodableGeometry(%s, %s, %s, %s) = false, want true — this frame is inside "+
+					"the budget its format is entitled to, or says nothing about its size, and "+
+					"refusing it costs the title its picture for ever: nothing is cached, so nothing "+
+					"is ever retried",
+					show(tc.width), show(tc.height), show(tc.pixFmt), show(tc.bitsPerRawSample))
 				return
 			}
-			t.Errorf("DecodableGeometry(%s, %s) = true, want false — ffmpeg would be forked and "+
-				"asked to allocate the buffers for a frame this size on a Pi with a gigabyte, "+
-				"which the whole point of asking before forking is to avoid",
-				show(tc.width), show(tc.height))
+			t.Errorf("DecodableGeometry(%s, %s, %s, %s) = true, want false — ffmpeg would be forked "+
+				"and asked to allocate the buffers for a frame this size in this format on a Pi with "+
+				"a gigabyte, which the whole point of asking before forking is to avoid",
+				show(tc.width), show(tc.height), show(tc.pixFmt), show(tc.bitsPerRawSample))
 		})
 	}
 }

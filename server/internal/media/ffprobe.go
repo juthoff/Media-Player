@@ -245,6 +245,14 @@ type probeStream struct {
 	// Duration is this track's own runtime in seconds, as text, used when the
 	// container reports none.
 	Duration string `json:"duration"`
+	// PixFmt is the storage pixel format libavcodec decodes this stream into,
+	// such as yuv420p or yuv444p10le. Empty for a non-video track or one
+	// ffprobe could not identify.
+	PixFmt string `json:"pix_fmt"`
+	// BitsPerRawSample is the source sample depth, printed as text like every
+	// other numeric field ffprobe emits. Frequently absent even for an
+	// ordinary 8-bit stream — the codec has to report it, and many do not.
+	BitsPerRawSample string `json:"bits_per_raw_sample"`
 	// Disposition is the set of flags the muxer attached to the track.
 	Disposition probeDisposition `json:"disposition"`
 }

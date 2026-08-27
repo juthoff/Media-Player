@@ -1,0 +1,58 @@
+-- 0003_decode_byte_budget.sql
+--
+-- What this changes: adds media_file.pix_fmt and media_file.bits_per_raw_sample,
+-- the two probe-reported fields the extraction pass's decode-byte budget needs.
+-- Nothing existing is altered.
+--
+-- Why now: 0001's width and height columns bound a decode attempt by pixel
+-- count alone, and the process-wide memory ceiling #212 added around each
+-- ffmpeg and ffprobe child is a backstop behind that bound rather than a
+-- replacement for it — it kills a process already running, where this decides
+-- before one is forked. A pixel count cannot tell an eight-bit 4:2:0 frame
+-- from a ten-bit 4:4:4 one at the same geometry, and the second costs several
+-- times the first to decode. These two columns are what let internal/media
+-- scale its pixel budget by chroma subsampling and bit depth instead of by
+-- geometry alone (#205).
+--
+-- Ordering constraints: none — both columns are added to the existing
+-- media_file table.
+--
+-- No backfill: both are nullable and populated only by the next probe of each
+-- file, the same way every other probe-derived column in 0001 arrives. A row
+-- probed under an older build simply reads nil here until it is next probed,
+-- and the byte-aware budget reads a nil pix_fmt the same permissive way it
+-- always read an unknown geometry.
+--
+-- The conventions of 0001 apply unchanged: STRICT, opaque TEXT identifiers,
+-- RFC 3339 UTC text timestamps, named unique indexes, and no triggers.
+
+-- pix_fmt is the storage pixel format the probe's selected video stream decodes
+-- into — ffprobe's own name for it, such as yuv420p or yuv444p10le, stored
+-- verbatim and never parsed by SQL. It is what says how many bytes a pixel of
+-- this file costs: the chroma family is read off the front of the name and the
+-- storage depth off the back, so most files need this column and nothing else.
+--
+-- Null for a row nobody has probed, for a file with no video stream, and for
+-- one whose codec ffprobe could not name a format for. All three are read the
+-- same permissive way — the budget stays at the pixel ceiling it was before
+-- this migration — because withholding a thumbnail from a file that would have
+-- decoded fine is the worse of the two errors available here.
+--
+-- Nothing serves this to a client; no contract field carries it. It is an
+-- input to a decision the server makes about its own memory, which is also why
+-- it needs no CHECK: an unrecognised name is already handled, so constraining
+-- the set would refuse a row over a format ffmpeg added after this was
+-- written.
+ALTER TABLE media_file ADD COLUMN pix_fmt TEXT;
+
+-- bits_per_raw_sample is the source's own sample depth in bits per component,
+-- as the container reports it. It is the fallback for a pix_fmt whose name
+-- does not state a depth, never an override of one that does — the name is
+-- what libavcodec allocates against, and the two legitimately disagree when a
+-- deeper source was encoded into a shallower stream or the reverse.
+--
+-- Null far more often than pix_fmt is, and independently of it: many codecs
+-- never populate the field at all, so null means "not reported" rather than
+-- eight-bit. That is why the two are separate nullable columns rather than a
+-- pair written together the way width and height are.
+ALTER TABLE media_file ADD COLUMN bits_per_raw_sample INTEGER;

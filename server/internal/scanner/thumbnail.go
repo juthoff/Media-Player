@@ -95,7 +95,13 @@ const thumbnailDirMode = 0o750
 // A file whose declared frame is larger than this server will decode is skipped
 // on the same terms, and for a reason that is about the machine rather than the
 // file: a geometry is read from a header without decoding anything, so a small
-// file can ask for buffers a Pi cannot hold.
+// file can ask for buffers a Pi cannot hold. "Larger" is measured in bytes
+// rather than in pixels, so the row's pix_fmt and sample depth decide it
+// alongside its width and height: two files declaring the identical frame are
+// not equally expensive, and the deeper or less subsampled of them is admitted
+// at fewer pixels. A row with no pix_fmt, or one internal/media does not
+// recognise, is admitted at the pixel ceiling exactly as it was before those
+// columns existed.
 //
 // A file whose runtime cannot place a frame is skipped for the same reason it is
 // not guessed at in internal/media: the runtime is what fixes the offset, and
@@ -160,22 +166,30 @@ func (s *Scanner) thumbnailAll(
 		}
 		// And asked before the identifier is derived or the cache is stat'ed, so
 		// a file this server will not decode costs no work at all rather than a
-		// hash and a syscall. The argv carries the same bound, so a file whose
-		// header understates itself is still refused — this is the layer that
-		// keeps the honest case from costing a process. The dishonest one pays the
-		// repeat cost the container skip above describes, every scan, for ever
-		// (#194).
+		// hash and a syscall. The argv's -max_pixels is the backstop behind this
+		// rather than the same bound: it stays maxDecodePixels unscaled, so a
+		// header that understates itself is still refused above the pixel
+		// ceiling — but the pix_fmt and depth narrowing below it happens only
+		// here (#205). The dishonest case pays the repeat cost the container skip
+		// above describes, every scan, for ever (#194).
 		//
-		// A file already cached under a build that had no such bound keeps its
-		// picture for as long as its row still names it: nothing produced an
-		// identifier for it this run, so carryImage leaves the row alone and the
-		// sweep spares a frame a row names. The decode that was dangerous
-		// already happened, safely, once. An index rebuilt from empty against a
-		// surviving cache is the exception, and the right one — there the bound
-		// is applied to a file being indexed for the first time, and the frame it
-		// declines to vouch for is swept by the next scan sweepable admits rather
-		// than adopted.
-		if !media.DecodableGeometry(file.Width, file.Height) {
+		// Both new columns are nil for every row probed before migration 0003,
+		// which backfills nothing: such a row is admitted at the unscaled pixel
+		// ceiling until a full scan or a size/mtime change sends it back through
+		// needsProbe. An untouched library therefore keeps the pre-#205 answer
+		// for a while.
+		//
+		// A file already cached under a build that had no such bound, or a
+		// narrower one, keeps its picture for as long as its row still names it —
+		// #205 widened that class rather than changing the argument: nothing
+		// produced an identifier for it this run, so carryImage leaves the row
+		// alone and the sweep spares a frame a row names. The decode that was
+		// dangerous already happened, safely, once. An index rebuilt from empty
+		// against a surviving cache is the exception, and the right one — there
+		// the bound is applied to a file being indexed for the first time, and
+		// the frame it declines to vouch for is swept by the next scan
+		// sweepable admits rather than adopted.
+		if !media.DecodableGeometry(file.Width, file.Height, file.PixFmt, file.BitsPerRawSample) {
 			continue
 		}
 		id := thumbnailID(file)

@@ -81,23 +81,51 @@ const (
 	// was not. Both are admitted, and against the Pi's one gigabyte the second
 	// alone would be roughly a third of it.
 	//
-	// So this bounds the pathological case — the header claiming a geometry no
-	// consumer file has — and does not bound the expensive-but-legitimate one.
-	// What would is a byte budget over the pixel format, or a limit on the
-	// process rather than on any allocation inside it. The second of those now
-	// exists: ExtractMemoryLimit's RLIMIT_AS ceiling, applied outside this argv
-	// by internal/memlimit (#212), is what counts the sum a pixel count cannot
-	// see. It narrows what #204 raised rather than closing it, because the
-	// ceiling itself is provisional until it is re-derived against the build
-	// the add-on ships (#216); #205 still holds the byte-budget argument.
+	// So on its own this bounds only the pathological case — the header
+	// claiming a geometry no consumer file has — and not the
+	// expensive-but-legitimate one. Two things narrow that residual now.
+	// ExtractMemoryLimit's RLIMIT_AS ceiling, applied outside this argv by
+	// internal/memlimit (#212), counts the sum a pixel count cannot see; it
+	// is provisional until re-derived against the build the add-on ships
+	// (#216), and it is a backstop rather than a decision — it kills a
+	// process already running rather than skipping one. The decision itself
+	// is DecodableGeometry, below, which is byte-aware on the extraction
+	// side: it scales this same pixel ceiling down by pix_fmt and bit depth
+	// before a process is ever forked, using the 113/304 MB pair above as
+	// its own reference point (#205).
 	//
-	// If a bound this generous is ever wrong on the extraction side it will be
-	// because 8K stopped being exotic, and the symptom here will be a title
-	// with no picture rather than anything worse — which is the direction to
-	// be wrong in, for this side. probeArgs is wrong in the harder direction
-	// once the same file trips its identical ceiling: the 8K file that costs
-	// this package a thumbnail costs the probe the title (#206).
+	// -max_pixels itself stays exactly this number, unscaled, on both argv
+	// this constant reaches. That is deliberate rather than an oversight: on
+	// the extraction side it is now a redundant backstop behind
+	// DecodableGeometry's decision, not the primary defense, and on the probe
+	// side there is no pix_fmt to scale by yet — probing is how pix_fmt gets
+	// discovered, so probeArgs cannot gate on information it does not have
+	// until after the process it would gate exits. If a bound this generous
+	// is ever wrong there it will be because 8K stopped being exotic, and the
+	// symptom will be a title with no picture rather than anything worse —
+	// which is the direction to be wrong in, for this side. probeArgs is
+	// wrong in the harder direction once the same file trips its identical
+	// ceiling: the 8K file that costs this package a thumbnail costs the
+	// probe the title (#206).
 	maxDecodePixels = 4096 * 2160
+
+	// baselineBytesPerPixel is the reference DecodableGeometry scales its
+	// byte-aware budget against, in bytes per pixel averaged over the planes:
+	// an eight-bit 4:2:0 frame, which is 1.5 samples of one byte each and is
+	// the format maxDecodePixels' own doc comment measures at roughly 113 MB
+	// resident for a 4096x2160 frame. Scaling down from maxDecodePixels for
+	// anything costlier than this, and never up for anything cheaper, is what
+	// keeps that constant a ceiling rather than a floor.
+	//
+	// So this is what "the pixel budget" is denominated in, and moving it
+	// moves every file rather than the deep ones. Lower it and an ordinary
+	// 4:2:0 file — the overwhelming majority of a household's library — is
+	// bounded below the pixel ceiling it has always been admitted at, taking
+	// thumbnails away from files that work; raise it and every deeper format
+	// is granted more pixels than the measurement behind maxDecodePixels
+	// supports. It is a property of the format the measurement was taken on,
+	// not a tuning knob, and it moves when that measurement is re-derived.
+	baselineBytesPerPixel = 1.5
 
 	// maxDecodeAlloc bounds any single allocation made through libavutil's
 	// allocator, in bytes.
@@ -246,7 +274,29 @@ func ExtractableContainer(container *string) bool {
 // is not a small frame, it is a number that cannot be one, so it carries no more
 // information about the real size than a missing one does — and -max_pixels
 // still sees whatever the bitstream turns out to hold.
-func DecodableGeometry(width, height *int) bool {
+//
+// pixFmt and bitsPerRawSample are Info.PixFmt and Info.BitsPerRawSample as
+// the probe reported them for that same stream — the storage format a frame
+// decodes into, and the source's own sample depth — and they are what turn a
+// bound on pixels into a bound on bytes. They scale the admitted geometry
+// down for a format the pixel count alone would flatter, so that a deeper or
+// less subsampled frame is admitted at fewer pixels for the same byte cost,
+// against the 113/304 MB pair maxDecodePixels' own comment measures. They
+// never scale it up: an ordinary eight-bit 4:2:0 file is admitted at exactly
+// the pixel ceiling it always was, and no format is ever granted more than
+// maxDecodePixels however cheap it is.
+//
+// Nil or unrecognized pixFmt leaves the budget there too, read the same
+// permissive way as an unknown geometry: a format this package's small table
+// does not list costs a process that is already bounded by ExtractMemoryLimit
+// and -max_pixels, so the wrong direction to err in here is withholding a
+// picture this could have made, not admitting a frame it should not have. A
+// caller with a depth and no format therefore gets the unscaled ceiling —
+// bitsPerRawSample narrows nothing on its own, because a sample width says
+// nothing about how many samples a pixel is. It is consulted only where
+// pixFmt's own name does not already state the storage width, since the name
+// is what libavcodec allocates against.
+func DecodableGeometry(width, height *int, pixFmt *string, bitsPerRawSample *int64) bool {
 	if width == nil || height == nil {
 		return true
 	}
@@ -262,12 +312,28 @@ func DecodableGeometry(width, height *int) bool {
 	if *width <= 0 || *height <= 0 {
 		return true
 	}
-	// Division rather than *width**height <= maxDecodePixels, which a hostile
+	// budgetPixels only ever shrinks from maxDecodePixels: a nil, unrecognized
+	// or no-costlier-than-baseline pixFmt leaves it exactly where it started,
+	// so every caller that predates pix_fmt awareness sees the identical
+	// answer it always did. Named for the unit it is in, in a file whose whole
+	// argument is that a pixel count and a byte count are not the same thing.
+	budgetPixels := maxDecodePixels
+	if pixFmt != nil {
+		if bpp, ok := bytesPerPixel(*pixFmt, bitsPerRawSample); ok {
+			// bpp is never <= 0 here — bytesPerPixel's own guard fails closed
+			// to ok=false first — so this division cannot reach +Inf or the
+			// implementation-defined int conversion that would follow it.
+			if scaled := int(float64(maxDecodePixels) * baselineBytesPerPixel / bpp); scaled < budgetPixels {
+				budgetPixels = scaled
+			}
+		}
+	}
+	// Division rather than *width**height <= budgetPixels, which a hostile
 	// header wraps: MaxInt by MaxInt is 1 as an int, and would be admitted.
 	// Truncation costs nothing here — for positive integers w <= floor(B/h) is
 	// true exactly when w*h <= B, so this admits the same pairs the product
 	// would, boundary included.
-	return *width <= maxDecodePixels/(*height)
+	return *width <= budgetPixels/(*height)
 }
 
 // jpegMagic is the start-of-image marker every JPEG begins with. It is what
@@ -614,11 +680,12 @@ func thumbnailArgs(path string, offset time.Duration) []string {
 		// any one of them takes — and the Pi this ships to may be range-serving a
 		// film while this runs, where a stuttering stream is the worse outcome.
 		"-threads", "1",
-		// The same budget DecodableGeometry answers with, applied where the
-		// bitstream rather than the header decides. libavcodec refuses while
-		// setting the frame dimensions, before the buffers are allocated, so an
-		// over-budget file costs a refusal rather than the allocation this bound
-		// exists to prevent.
+		// The unscaled pixel ceiling, not the byte-aware budget DecodableGeometry
+		// answers with — this is the backstop behind that decision rather than a
+		// restatement of it, applied where the bitstream rather than the header
+		// decides. libavcodec refuses while setting the frame dimensions, before
+		// the buffers are allocated, so an over-budget file costs a refusal
+		// rather than the allocation this bound exists to prevent.
 		"-max_pixels", strconv.Itoa(maxDecodePixels),
 		// A ceiling on any single block, for the allocation sites a pixel count
 		// does not reach — extradata, a packet, a table sized from something the
