@@ -122,7 +122,7 @@ downgrade or skip.
    the season number comes from the folder (`Season 01` / German `Staffel 01`, authoritative); the
    rules key on the **per-season minimum**, never on digit run length; gaps are expected; a leading
    `103` is absolute episode 103 and never `S01E03`; an unresolvable season is marked ambiguous,
-   indexed anyway, and surfaced in the scan report. Any body implementing part of this deserves a
+   indexed anyway, and counted in the scan report. Any body implementing part of this deserves a
    comment tying it back to the rule, and to the README section that defines it.
    *Example:* `// INVARIANT: keys on the season's minimum, not the run length — gaps are expected.`
 2. **ffprobe / ffmpeg contract.** Flag semantics, the shape and nullability of the JSON fields

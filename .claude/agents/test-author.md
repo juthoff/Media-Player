@@ -175,7 +175,8 @@ Subject areas the roadmap already defines, and what "covered" means for each:
   fixture set that includes a deliberately unsupported file.
 - **Scanner** — full scan, no-op rescan (nothing changes when nothing changed), and rescan after
   add / remove / rename; extension filtering; skip-unchanged by size+mtime; removal of vanished
-  entries; the scan report's per-library counts, per-series numbering mode, and unmatched list.
+  entries; the scan report's per-library counts, including its ambiguous-season count, and
+  unmatched list.
 - **Range streaming** — `206` with a correct `Content-Range` for a mid-file range, `200` for no
   Range header, open-ended (`bytes=N-`), suffix (`bytes=-N`), unsatisfiable (`416`), and
   `Accept-Ranges: bytes` advertised.

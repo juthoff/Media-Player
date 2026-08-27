@@ -265,7 +265,10 @@ type LibrarySummary struct {
 	FilesRemoved int
 	// AmbiguousSeasons is how many seasons under this root could not be
 	// classified as season-relative or absolute. They are indexed anyway; a
-	// non-zero count is a prompt to set the mode in configuration. Nil for a
+	// non-zero count is a prompt to set the mode in configuration. It is a count
+	// and nothing more — the report has nowhere to name the seasons it counted,
+	// so each one is logged as the scan meets it and the mode itself is read
+	// back per season through the contract's getSeries operation. Nil for a
 	// movie root, which has no seasons to classify, and which the contract
 	// omits the field for.
 	AmbiguousSeasons *int

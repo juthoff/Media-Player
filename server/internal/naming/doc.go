@@ -103,7 +103,7 @@
 //     starting at 10 is not absolute on the technicality that 10 exceeds
 //     nothing.
 //   - Neither: the folder is ambiguous. It is still indexed, with its numbers
-//     as written, and it is surfaced in the scan report.
+//     as written, and counted — not named — in the scan report.
 //
 // The order of those last three is the precedence and is fixed. A short first
 // season followed by a season starting at 3 satisfies both readings, and
