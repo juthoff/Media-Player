@@ -107,8 +107,13 @@
 // AllowEmptyRoot on the request is how an operator says a root really was
 // emptied, and it names the roots it applies to. It is separate from a full scan
 // because a full scan is expensive and repeatable while this is neither: it
-// deletes every row under the root, takes every title with it, and strands the
-// viewing history that pointed at them.
+// deletes every row under the root the removal pass can still reach — every
+// one not sitting under a subtree the walk could not enumerate, and not
+// under a directory this scan itself protected as dot-renamed rather than
+// reaped — takes every title with it, and strands the viewing history that
+// pointed at them. It reaches neither exception: a household that wants a
+// protected directory's rows gone still has to make the walk see them as
+// gone first, by clearing whatever it is that is protecting them.
 //
 // What the walk classified is never trusted by the time the file is probed. The
 // share is writable by the household and a scan takes minutes; between the two, a
@@ -214,15 +219,53 @@
 // could not see it, which no scan could report without reading the directory;
 // the first scan that can read it reports it then.
 //
+// A directory renamed to a dot-prefix gets a version of that same protection,
+// at any depth, but only when the walk can actually tell a rename from a
+// deletion. Both leave the identical absence — no file, no finding, no
+// retained path under the name the index still has — because a dot-named
+// directory is dropped where the walk finds it, per the first exception
+// above, before anything about it beyond its own path is ever recorded. What
+// tells the two apart is that path: a rename leaves a same-named,
+// dot-prefixed sibling behind for the walk to see, in the same place, and a
+// genuine deletion leaves nothing at all. Only the first case is protected. A
+// household that actually removes a folder still has it reaped, the same as
+// always, at whatever depth it sits; a folder that only lost its name — to a
+// household's own sync tool, or to whoever else can write to the share —
+// keeps its rows until the name is put back or found some other way. A
+// season folder renamed inside an otherwise untouched series is reached the
+// same way a renamed series folder itself is: the series still being live
+// elsewhere does not excuse the one season that is not, and the search for
+// a dot-prefixed sibling climbs past an active ancestor rather than stopping
+// at it.
+//
+// Two gaps remain, both accepted rather than fixed. A rename to an unrelated
+// dot-name is invisible to this: "Alien (1979)" to ".disabled" leaves no
+// ".Alien (1979)" for the walk to find, and the two names are not compared
+// for any relationship beyond an exact match — fixing it would mean
+// comparing directory contents rather than names, the same network cost
+// identity by path was chosen to avoid in the first place. And a
+// dot-prefixed directory that predates the deletion it is mistaken for the
+// product of a rename protects a genuinely deleted sibling indefinitely: the
+// evidence is "does a matching dot-name exist right now", not "did one just
+// appear", so a share that has always carried, say, a stray ".Kino" will
+// keep "Kino"'s rows for ever once "Kino" itself is actually removed — a
+// title that stays listed, unplayable, until the name is put back or found
+// some other way. The report does say so, every scan, the same as a genuine
+// rename would — a ReasonDirectoryRenamed entry naming "Kino" — but the
+// entry cannot itself distinguish an actual rename from this gap, since
+// nothing this package observes ever could. Telling those apart would need
+// the walk to remember more than one scan's own account of the root — out
+// of scope for what a single walk can observe.
+//
 // The reasons are persisted in unmatched_file.reason and served to clients, so
 // they are API text. None of them contains a mount point. Most carry the
 // file's own path, always relative to the root it was found under; the walk's
 // own whole-root truncation and a path that turned out not to be relative at
 // all carry no path; a series folder's truncation, an unreadable interior
-// directory and an over-deep one each carry a directory's own relative path
-// rather than any one file's — the folder or subtree the condition describes,
-// not something inside it, since nothing inside was ever enumerated to have a
-// path of its own this run.
+// directory, an over-deep one, and a directory found dot-renamed each carry a
+// directory's own relative path rather than any one file's — the folder or
+// subtree the condition describes, not something inside it, since nothing
+// inside was ever enumerated to have a path of its own this run.
 //
 // One file can fail in more than one way, and one root's report shows it once:
 // the first reason wins, in walk-then-probe-then-parse order, because "the file
@@ -371,6 +414,22 @@
 // which mints a new identifier and orphans the playback progress recorded
 // against the old one. The alternative — deriving an identifier from content —
 // costs a full read of every file on every scan, over the network.
+//
+// A directory's rename to a dot-prefix is the one shape of that same problem
+// this package protects against, at whatever depth it happens, because that
+// is where the walk can tell a rename from a deletion — a dot-prefixed
+// sibling with the exact missing name in the exact missing place is what
+// makes the difference. Two narrower gaps remain, both accepted rather than
+// fixed. A rename to an unrelated dot-name — "Alien (1979)" to ".disabled" —
+// leaves no ".Alien (1979)" for the walk to find, and the two names are not
+// compared for any relationship beyond an exact match; fixing it would need
+// comparing directory contents rather than names, the same network cost
+// identity by path was chosen to avoid in the first place. And a
+// dot-prefixed directory that predates the deletion it is mistaken for the
+// product of a rename protects a genuinely-removed sibling forever, since
+// the evidence is only ever "does a matching name exist now" — fixing that
+// would need the walk to remember more than one scan's own account of the
+// root.
 //
 // Peak memory still scales with the largest root — the walk's file list and
 // the index's rows for that root are both held at once, and a whole series

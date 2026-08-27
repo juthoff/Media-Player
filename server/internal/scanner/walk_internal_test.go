@@ -123,7 +123,10 @@
 // it on file paths and three on the paths of skipped subtrees, which are
 // retained just as long and cost just as much — eight on the depth bound and
 // the interior-directory skip it shares its mechanism with, one on the batching
-// underneath all of it, and one table over the ways a walk can fail:
+// underneath all of it, one table over the ways a walk can fail, and four on
+// what walkResult.hiddenDirs records — #238's own evidence, which of a
+// directory's dot-prefixed name, its depth, and its being a directory rather
+// than a file decide whether it is recorded at all:
 //  1. a tree of exactly the walk's budget is walked to the end — checks:
 //     walkResult.truncated, the absence of any ReasonWalkTruncated finding,
 //     len(walkResult.files), len(walkResult.findings), len(walkResult.retained),
@@ -218,6 +221,16 @@
 //     number of descriptors this process holds open before and after three
 //     walks that truncate at the deepest level the bound allows, and
 //     walkResult.truncated for each
+//  22. a dot-prefixed directory is recorded under its exact relative path, at
+//     any depth — checks: walkResult.hiddenDirs against the exact set of two
+//     paths the fixture holds, one a root child and one two levels down,
+//     len(walkResult.files) and len(walkResult.findings)
+//  23. a dot-prefixed file is not recorded as a hidden directory — checks:
+//     walkResult.hiddenDirs (empty)
+//  24. a root that is itself dot-named records nothing for itself — checks:
+//     walkResult.hiddenDirs (empty) and len(walkResult.files)
+//  25. a walk with no hidden directory leaves the map nil — checks:
+//     walkResult.hiddenDirs (nil, not merely empty)
 //
 // Scenario 15 is in walk_unix_internal_test.go, which needs os.Symlink and is
 // build-tagged for it.
@@ -254,10 +267,12 @@
 //     truncated case end to end, and a scenario alongside it drives the
 //     skipped-subtree case; both are where the exact count of what a walk
 //     keeps past a cut is stated.
-//   - That dot-named entries are skipped rather than reported, and that a
-//     hidden directory is not descended into. Those are #50's claims and
-//     status_test.go's scenario 8 covers them; what is asserted here is only
-//     that being skipped is not the same as being free.
+//   - That a dot-named *file* is skipped rather than reported. That is #50's
+//     own claim and status_test.go's scenario 8 covers it end to end.
+//     Scenario 22 does assert that a hidden *directory* is neither
+//     descended into nor reported — the precondition walkResult.hiddenDirs
+//     rests on — but only as part of proving what gets recorded, not as a
+//     restatement of #50 for its own sake.
 //   - A symbolic link, a device node or a named pipe under the root, and the
 //     order the walk's classification asks its questions in.
 //     substitution_unix_test.go owns those: they need syscall.Mkfifo and a full
@@ -301,6 +316,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -613,7 +629,7 @@ func budgetLog(t *testing.T, written *bytes.Buffer) []budgetLogRecord {
 //
 // Compared field by field rather than against walkResult{} as a whole because
 // the struct's fields are unexported and this package deliberately carries no
-// assertion library; four fields read more plainly here than the reflection
+// assertion library; six fields read more plainly here than the reflection
 // would. The claim is the one walkRoot's doc makes about every path that
 // returns an error: what it had accumulated before the failure is discarded, so
 // that a partial account of a root can never be mistaken for a complete one.
@@ -631,6 +647,9 @@ func checkNothingWalked(t *testing.T, result walkResult, why string) {
 	}
 	if len(result.skipped) != 0 {
 		t.Errorf("the failed walk skipped %v, want nothing — %s", result.skipped, why)
+	}
+	if len(result.hiddenDirs) != 0 {
+		t.Errorf("the failed walk recorded %v hidden directories, want none — %s", result.hiddenDirs, why)
 	}
 	if result.truncated {
 		t.Errorf("the failed walk returned truncated = true, want false — %s", why)
@@ -1601,6 +1620,123 @@ func openDescriptors(t *testing.T) int {
 	t.Skipf("this scenario counts the descriptors the process holds open and neither source "+
 		"could be read (%s), so the platform does not publish them", strings.Join(refused, "; "))
 	return 0
+}
+
+// TestWalkRecordsHiddenDirectories covers walkResult.hiddenDirs — the
+// evidence scanRoot's #238 dot-rename protection is built on. See the file
+// header for the scenario list (22-25). Each scenario builds its own small
+// tree directly rather than sharing one of this file's budget fixtures: what
+// is under test here is which paths get recorded, not how many of them a
+// bound will hold, and a handful of directories neither competes for inodes
+// with the two-hundred-thousand-entry fixtures above nor holds enough
+// descriptors open at once to matter to a process-wide count — unlike most
+// of this file's tests, every scenario here is safely parallel.
+func TestWalkRecordsHiddenDirectories(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a dot-prefixed directory is recorded under its exact relative path, at any depth", func(t *testing.T) {
+		// Attributes checked: walkResult.hiddenDirs against the exact set of
+		// two paths the fixture holds, len(walkResult.files) and
+		// len(walkResult.findings).
+		t.Parallel()
+
+		root := t.TempDir()
+		writeWalkableFile(t, filepath.Join(root, "Other Title.mp4"))
+		mustMkdirAll(t, filepath.Join(root, ".Bladerunner (1982)"))
+		mustMkdirAll(t, filepath.Join(root, "Serien", "Dark"))
+		writeWalkableFile(t, filepath.Join(root, "Serien", "Dark", "01.mp4"))
+		mustMkdirAll(t, filepath.Join(root, "Serien", "Dark", ".Staffel 01"))
+
+		s, lib, _ := walkFixture(t, root)
+		result := walk(t, s, lib)
+
+		want := map[string]struct{}{
+			".Bladerunner (1982)":     {},
+			"Serien/Dark/.Staffel 01": {},
+		}
+		if !maps.Equal(result.hiddenDirs, want) {
+			t.Errorf("walkResult.hiddenDirs = %v, want %v — a dot-prefixed directory's own "+
+				"relative path is what scanRoot's rename check looks up, at any depth, not "+
+				"only the root's own children", result.hiddenDirs, want)
+		}
+		if len(result.files) != 2 {
+			t.Errorf("the walk found %d files, want 2 — nothing under either hidden directory "+
+				"was ever opened to look for one", len(result.files))
+		}
+		if len(result.findings) != 0 {
+			t.Errorf("the walk recorded %d findings, want none — a hidden directory is pruned "+
+				"in silence, the same as a hidden file", len(result.findings))
+		}
+	})
+
+	t.Run("a dot-prefixed file is not recorded as a hidden directory", func(t *testing.T) {
+		// Attributes checked: walkResult.hiddenDirs (empty).
+		t.Parallel()
+
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, ".Alien (1979)"), []byte("x"), 0o644); err != nil {
+			t.Fatalf("writing the dot-prefixed file: %v", err)
+		}
+		writeWalkableFile(t, filepath.Join(root, "Other Title.mp4"))
+
+		s, lib, _ := walkFixture(t, root)
+		result := walk(t, s, lib)
+
+		if len(result.hiddenDirs) != 0 {
+			t.Errorf("walkResult.hiddenDirs = %v, want none — a dot-prefixed file is not a "+
+				"directory, and cannot stand in for one that was renamed", result.hiddenDirs)
+		}
+	})
+
+	t.Run("a root that is itself dot-named records nothing for itself", func(t *testing.T) {
+		// Attributes checked: walkResult.hiddenDirs (empty) and
+		// len(walkResult.files).
+		t.Parallel()
+
+		root := filepath.Join(t.TempDir(), ".library")
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatalf("creating the dot-named root: %v", err)
+		}
+		writeWalkableFile(t, filepath.Join(root, "Other Title.mp4"))
+
+		s, lib, _ := walkFixture(t, root)
+		result := walk(t, s, lib)
+
+		if len(result.hiddenDirs) != 0 {
+			t.Errorf("walkResult.hiddenDirs = %v, want none — the root's own name is exempt "+
+				"from isHidden, and never reaches the branch that records one", result.hiddenDirs)
+		}
+		if len(result.files) != 1 {
+			t.Errorf("the walk found %d files, want 1 — the root's own dot-name must not have "+
+				"pruned it as if it were one of its own children", len(result.files))
+		}
+	})
+
+	t.Run("a walk with no hidden directory leaves the map nil", func(t *testing.T) {
+		// Attributes checked: walkResult.hiddenDirs (nil, not merely empty).
+		t.Parallel()
+
+		root := t.TempDir()
+		writeWalkableFile(t, filepath.Join(root, "Other Title.mp4"))
+
+		s, lib, _ := walkFixture(t, root)
+		result := walk(t, s, lib)
+
+		if result.hiddenDirs != nil {
+			t.Errorf("walkResult.hiddenDirs = %v, want nil — the ordinary rescan, which is the "+
+				"common case, must not allocate for a feature it never uses", result.hiddenDirs)
+		}
+	})
+}
+
+// mustMkdirAll creates a directory and every parent above it, failing the
+// test on any error.
+func mustMkdirAll(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatalf("creating %q: %v", path, err)
+	}
 }
 
 // TestWalkBoundsDirectoryDepth covers maxWalkDepth and the interior-directory

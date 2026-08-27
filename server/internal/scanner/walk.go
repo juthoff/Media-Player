@@ -62,10 +62,35 @@ type walkResult struct {
 	// skipped subtree's previously-indexed rows against what this walk found
 	// would read every one of them as gone. Each entry also has a finding of
 	// its own (ReasonSubtreeUnreadable or ReasonSubtreeTooDeep), but the
-	// finding alone is not enough for that — removeVanished consults this
-	// list directly, by prefix, rather than trying to recover the same
-	// information from findings' reason strings.
+	// finding alone is not enough for that — this is one of the two sources
+	// scanRoot folds into the prefix set it hands removeVanished, by prefix,
+	// rather than trying to recover the same information from findings'
+	// reason strings. The other source is hiddenDirs, by way of a different
+	// mechanism entirely — see scanRoot's own use of both.
 	skipped []string
+	// hiddenDirs are the relative paths of every dot-prefixed directory the
+	// walk pruned, at any depth — not for any of the reasons that populate
+	// skipped, which stands for a directory the walk positively found but
+	// could not finish examining. Recorded so scanRoot can tell a directory
+	// renamed to a dot-prefix from one genuinely deleted: both leave the
+	// identical absence in files, findings, retained and skipped, since
+	// neither ever produces a path for the name the index still has — but
+	// only a rename leaves a same-named, dot-prefixed sibling behind for the
+	// walk to see. Keyed by the sibling's own relative path, dot included,
+	// which is exactly the string scanRoot's lookup builds by walking an
+	// indexed row's own ancestor chain. See scanRoot's own use of this.
+	//
+	// Its own path is charged against maxWalkedBytes, on the same rule a
+	// skipped subtree's is: it is retained for the rest of the run, so a
+	// flood of long-named dot-prefixed directories can spend just as much of
+	// that budget as a flood of long-named files or skipped subtrees can. A
+	// walk that truncates may hold only part of this set — safe only because
+	// scanRoot skips the whole mechanism this feeds outright on a truncated
+	// walk, so no row's fate and no report entry ever turns on a dot-rename
+	// the cut happened to come before. Nil, not merely empty, on a walk that
+	// met no hidden directory at all — the ordinary rescan, which must not
+	// allocate for a feature it never uses.
+	hiddenDirs map[string]struct{}
 	// truncated is whether either of the walk's two whole-root bounds cut it
 	// short — maxWalkedFiles on how many entries it visits, maxWalkedBytes on
 	// how many path bytes those entries spend. Which one tripped is
@@ -676,6 +701,33 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				// itself. Not pushed, and its subtree never read: the same
 				// "one slot, no subtree cost" bargain hidden directories get
 				// from the other bounds.
+				//
+				// Its own relative path is recorded before the continue, at
+				// the cost of a byte charge against maxWalkedBytes — see
+				// hiddenDirs' own doc for why, and skipSubtree just above for
+				// the identical charge on a skipped directory's path.
+				// relativeTo's failure case is left unrecorded rather than
+				// falling back to a pathless finding, the same as every
+				// other hidden entry: the one thing this walk drops without
+				// a finding to show for it.
+				//
+				// A cut here leaves hiddenDirs partial for the rest of this
+				// walk — safe only because scanRoot skips removeVanished
+				// entirely on a truncated root, so no row's fate ever turns
+				// on a dot-rename this budget cut the walk off before
+				// seeing.
+				hiddenPath := filepath.Join(top.path, entry.Name())
+				if relPath, ok := relativeTo(lib.Path, hiddenPath); ok {
+					pathBytes += len(relPath)
+					if pathBytes > maxWalkedBytes {
+						truncate("bytes", maxWalkedBytes)
+						return result, nil
+					}
+					if result.hiddenDirs == nil {
+						result.hiddenDirs = make(map[string]struct{})
+					}
+					result.hiddenDirs[relPath] = struct{}{}
+				}
 				continue
 			}
 			dirPath := filepath.Join(top.path, entry.Name())
@@ -843,10 +895,12 @@ func (s *Scanner) indexes(name string) bool {
 // Both callers skip the entry outright, and what skipping costs differs by
 // which one it was. A hidden directory is never opened or descended into, so it
 // spends one entry of the walk's budget and its whole subtree spends none —
-// nothing below it is read, statted or reported, and no bound ever sees it. A
-// hidden file is only left unrecorded, which is not the same as being retained:
-// the name reaches neither list, so a row an earlier build indexed for a
-// resource fork is read as gone and removed.
+// nothing below it is read, statted or reported. It spends a second thing too:
+// its own relative path is retained in walkResult.hiddenDirs and charged
+// against maxWalkedBytes the same as any other retained string, at any depth —
+// see hiddenDirs' own doc for why. A hidden file is only left unrecorded, which
+// is not the same as being retained: the name reaches neither list, so a row an
+// earlier build indexed for a resource fork is read as gone and removed.
 func isHidden(name string) bool {
 	return strings.HasPrefix(name, ".")
 }

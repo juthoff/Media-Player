@@ -14,11 +14,12 @@ import "unicode/utf8"
 // None of them contains a path, a folder name, an extension, or anything else
 // copied off the mount. UnmatchedFile.Path is where a name goes, and a name on a
 // shared drive is written by whoever can write to that drive. It is the file's
-// own path for all but four reasons, which describe a condition no single file
+// own path for all but five reasons, which describe a condition no single file
 // is responsible for: the two truncation reasons carry a folder's name or
-// nothing at all, and the two subtree reasons below carry a directory's own
-// relative path — the one the walk skipped rather than any file inside it,
-// since nothing inside was ever enumerated to have a path of its own this run.
+// nothing at all, and the two subtree reasons and ReasonDirectoryRenamed below
+// carry a directory's own relative path — the one the walk skipped, or found
+// dot-renamed, rather than any file inside it, since nothing inside was ever
+// enumerated to have a path of its own this run.
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -115,6 +116,26 @@ const (
 	// that the library itself has outgrown this server the way the whole-root
 	// bounds mean when they trip.
 	ReasonSubtreeTooDeep = "this part of the library nests too deep and was left as it was"
+
+	// ReasonDirectoryRenamed is a directory the index has rows under that the
+	// walk found no live evidence of, but for which it also saw a
+	// dot-prefixed sibling with that exact name in that exact place — the
+	// positive evidence that turns what would otherwise look like a deletion
+	// into a protected rename. Handled the way ReasonSubtreeUnreadable and
+	// ReasonSubtreeTooDeep are: this one directory's rows are left standing
+	// and the rest of the root is reconciled normally, but for the opposite
+	// reason — those two mark a directory the walk could not finish looking
+	// at, this one marks a directory the walk has positive reason to believe
+	// is still there under a different name. Without this reason a protected
+	// directory would leave no trace anywhere a household can see: the
+	// dot-rename itself is pruned in silence, the same as any hidden entry,
+	// and Status.Counts would say nothing happened — an operator has the
+	// scan's own aggregate WARN log line, but a household reading the API
+	// has only this. Never written for a truncated walk, the one case
+	// scanRoot skips this whole mechanism for: the removal pass is skipped
+	// too, so the rows this reason would protect are already safe without
+	// it.
+	ReasonDirectoryRenamed = "this part of the library appears to have been renamed to a hidden name and was left as it was"
 )
 
 // maxReasonRunes bounds a reason built from ffprobe's own diagnostic.
