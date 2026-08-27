@@ -12,10 +12,13 @@
 // the helpers used below.
 //
 // Scenarios:
-//  1. a document becomes an Info — checks: all ten Info fields, over a table
+//  1. a document becomes an Info — checks: all twelve Info fields, over a table
 //     covering the playable case, HEVC, an .m4v extension, an absent bitrate,
 //     absent and half-present dimensions, a duration that only the video track
-//     reports, and ffprobe's "N/A"
+//     reports, ffprobe's "N/A", a stream naming both its pixel format and its
+//     sample depth, one naming only the format, one whose format is empty and
+//     whose depth is unavailable, one reporting a depth of zero, and a file
+//     whose only picture track is cover art carrying a format of its own
 //  2. a file that will not direct-play comes back with a reason rather than an
 //     error — checks: Info.Playable, Info.PlayabilityReason and Info.Container
 //     for an unsupported container, video codec and audio codec, for a missing
@@ -122,6 +125,43 @@ const (
 	// no frame at all.
 	halfDimensionedVideoStream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
 		`"width":320,"height":0,"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+
+	// The four streams that say something about what a decoded frame would
+	// cost, which is what #205's byte-aware decode budget is scaled by. They
+	// carry pix_fmt and bits_per_raw_sample in the shape a real ffprobe prints
+	// them: the format as a bare name, the depth as text like every other
+	// numeric field, and either of them absent, empty or "N/A" whenever the
+	// codec did not report it.
+
+	// deepVideoStream names both halves: a ten-bit 4:2:0 storage format and the
+	// source depth to match, which is what an HDR rip in this library is.
+	deepVideoStream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":3840,"height":2160,"duration":"1.000000","pix_fmt":"yuv420p10le",` +
+		`"bits_per_raw_sample":"10","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// pixFmtOnlyVideoStream names a format and no depth at all, which is the
+	// common case rather than the exception: many codecs never populate
+	// bits_per_raw_sample, and the two fields are recorded independently for
+	// exactly that reason.
+	pixFmtOnlyVideoStream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"duration":"1.000000","pix_fmt":"yuv420p",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// unreportedFormatVideoStream is ffprobe's two ways of declining the
+	// question at once: an empty pix_fmt and a depth of "N/A".
+	unreportedFormatVideoStream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"duration":"1.000000","pix_fmt":"","bits_per_raw_sample":"N/A",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// zeroDepthVideoStream reports a depth of zero, which is a number and still
+	// not an answer — no sample is nought bits wide.
+	zeroDepthVideoStream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"duration":"1.000000","pix_fmt":"yuv420p",` +
+		`"bits_per_raw_sample":"0","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// formattedCoverArtStream is artwork that names a pixel format of its own,
+	// which is what every real JPEG cover does. It is the track selection's
+	// business rather than the format's: a file whose only picture is artwork
+	// has no video stream, so nothing about the artwork may reach an Info.
+	formattedCoverArtStream = `{"index":0,"codec_type":"video","codec_name":"mjpeg","codec_tag_string":"jpeg",` +
+		`"width":600,"height":600,"pix_fmt":"yuvj420p","bits_per_raw_sample":"8",` +
+		`"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
 
 	// mkvFormat is a Matroska file, whatever its name says.
 	mkvFormat = `{"format_name":"matroska,webm","duration":"1.000000","bit_rate":"222536"}`
@@ -231,6 +271,78 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), BitrateBps: ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// What a frame costs to decode, which is a different question from how
+			// large it is and needs both fields to answer. The extraction gate
+			// scales its pixel budget by them (#205), so a document that carries
+			// them and a row that does not is the whole failure mode.
+			name:     "a stream naming its pixel format and its depth records both",
+			file:     "Manitu.mp4",
+			document: probeJSON(mp4Format, deepVideoStream, aacStream),
+			want: media.Info{
+				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(3840), Height: ptr(2160),
+				PixFmt: ptr("yuv420p10le"), BitsPerRawSample: ptr(int64(10)),
+				BitrateBps: ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// The two are not paired the way Width and Height are, and this row is
+			// what says so. Requiring both would drop the pixel format on the
+			// commonest file there is — one whose codec never reported a depth —
+			// and leave the gate with nothing to scale by for most of the library.
+			name:     "a pixel format with no depth beside it is still recorded",
+			file:     "Manitu.mp4",
+			document: probeJSON(mp4Format, pixFmtOnlyVideoStream, aacStream),
+			want: media.Info{
+				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
+				PixFmt: ptr("yuv420p"), BitrateBps: ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// ffprobe's non-answers, which must arrive as nil rather than as an
+			// empty string and a zero. The gate reads a nil format as "assume the
+			// baseline"; a format of "" would go through the family table and come
+			// back unrecognized, which is the same verdict by accident rather than
+			// by decision.
+			name:     "an empty pixel format and an unavailable depth are not answers",
+			file:     "Manitu.mp4",
+			document: probeJSON(mp4Format, unreportedFormatVideoStream, aacStream),
+			want: media.Info{
+				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
+				BitrateBps: ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// A number that is not a depth, read the way parseInt reads every
+			// other non-positive figure ffprobe prints: as nothing recorded. The
+			// format beside it survives, because the two are independent.
+			name:     "a depth of zero is a number and still not a depth",
+			file:     "Manitu.mp4",
+			document: probeJSON(mp4Format, zeroDepthVideoStream, aacStream),
+			want: media.Info{
+				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
+				PixFmt: ptr("yuv420p"), BitrateBps: ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// The artwork's format is not the file's. A file whose only picture
+			// track is cover art has no video stream at all, so the pixel format
+			// follows the geometry and the codec into nothing — recording the
+			// poster's yuvj420p would hand the decode gate a fact about a 600x600
+			// still and let it speak for a feature nobody probed.
+			name:     "cover art's own pixel format is not the file's",
+			file:     "Manitu.mp4",
+			document: probeJSON(mp4Format, formattedCoverArtStream, aacStream),
+			want: media.Info{
+				Container: ptr("mp4"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), BitrateBps: ptr(int64(222536)),
+				PlayabilityReason: ptr("no video stream"),
 			},
 		},
 	}

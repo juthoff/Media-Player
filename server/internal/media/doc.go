@@ -242,6 +242,15 @@
 // geometry DecodableGeometry reads is one a probe produces, so a file with no
 // successful probe has none for it to read.
 //
+// It is asked in different units, too, and that is the second half of the
+// same asymmetry. -max_pixels counts pixels on both argvs and can count
+// nothing else, because libavcodec compares width times height against it and
+// never multiplies by bytes per pixel. DecodableGeometry has the pix_fmt and
+// the sample depth beside the geometry, so it scales that same ceiling by
+// what a pixel of this particular format costs (#205) — which is available to
+// it for exactly the reason the gate itself is: a probe already ran and said
+// so.
+//
 // What is not symmetric is the cost of losing, and that asymmetry is sharper
 // than it looks from the pixel budget alone. The extraction side pays for its
 // ceiling with a missing picture and an indexed title — maxDecodePixels' own
@@ -335,11 +344,15 @@
 // supplied, and anything that stops looking like MP4 ends the walk with nil.
 //
 // Four limits are known and accepted. A frame inside the pixel budget can still
-// be expensive to decode, for two reasons that compound. The budget is counted in
-// pixels, so bit depth and chroma are the file's to pick and one frame's cost
-// varies several times over inside it (#205); and -max_pixels bounds one picture
-// while -max_alloc bounds one block, so neither bounds the reference list behind
-// them. A 4K stream with a deep buffer costs hundreds of megabytes in many
+// be expensive to decode, for two reasons that compound. Both -max_pixels flags
+// count pixels and can count nothing else, so wherever a bound is stated to a
+// child rather than decided before forking one, bit depth and chroma are still
+// the file's to pick and one frame's cost varies several times over inside the
+// same ceiling — DecodableGeometry closes that only for a file whose header is
+// honest about its geometry, and only on the extraction side, since it reads
+// fields a probe has to have produced first (#205). And -max_pixels bounds one
+// picture while -max_alloc bounds one block, so neither bounds the reference
+// list behind them. A 4K stream with a deep buffer costs hundreds of megabytes in many
 // separate allocations on a machine that has a gigabyte — the total nothing
 // per-flag bound counts, as above. internal/memlimit's RLIMIT_AS ceiling is
 // what catches the sum instead, on both children, but its own exact value is

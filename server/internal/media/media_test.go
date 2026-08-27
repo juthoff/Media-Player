@@ -407,6 +407,17 @@ func checkInfo(t *testing.T, got, want media.Info) {
 	if !equal(got.Height, want.Height) {
 		t.Errorf("Info.Height = %s, want %s", show(got.Height), show(want.Height))
 	}
+	// The two fields the extraction-side decode gate is scaled by (#205). Each
+	// is compared on its own rather than as a pair, because unlike Width and
+	// Height they are independently nilable: a pix_fmt with no depth beside it
+	// is the ordinary case, not half an answer.
+	if !equal(got.PixFmt, want.PixFmt) {
+		t.Errorf("Info.PixFmt = %s, want %s", show(got.PixFmt), show(want.PixFmt))
+	}
+	if !equal(got.BitsPerRawSample, want.BitsPerRawSample) {
+		t.Errorf("Info.BitsPerRawSample = %s, want %s",
+			show(got.BitsPerRawSample), show(want.BitsPerRawSample))
+	}
 	if !equal(got.BitrateBps, want.BitrateBps) {
 		t.Errorf("Info.BitrateBps = %s, want %s", show(got.BitrateBps), show(want.BitrateBps))
 	}

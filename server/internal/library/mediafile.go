@@ -44,6 +44,20 @@ type MediaFile struct {
 	Width *int
 	// Height is the frame height in pixels.
 	Height *int
+	// PixFmt is the storage pixel format the last probe's selected video
+	// stream decoded into, such as yuv420p. Nil when the file carries no
+	// video stream, or the probe reported none.
+	//
+	// It is held for what a frame of it costs rather than for anything a
+	// client is shown: with BitsPerRawSample it is what lets the thumbnail
+	// pass size a decode from the row alone, before an ffmpeg is forked.
+	// Nothing serves either field.
+	PixFmt *string
+	// BitsPerRawSample is the source sample depth the last probe reported, in
+	// bits per component. Nil far more often than PixFmt is — many codecs
+	// never populate it, so nil means "not reported" rather than eight-bit,
+	// and it can disagree with PixFmt without either being wrong.
+	BitsPerRawSample *int64
 	// BitrateBps is the overall bitrate, when the file reports one.
 	BitrateBps *int64
 	// Faststart records whether the moov atom precedes the media data, which

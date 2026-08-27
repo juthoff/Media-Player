@@ -18,8 +18,8 @@
 //
 // Scenarios:
 //  1. a file ffmpeg produced to be playable is read as playable — checks:
-//     Container, VideoCodec, AudioCodec, Width, Height, DurationSeconds,
-//     BitrateBps, Faststart and Playable
+//     Container, VideoCodec, AudioCodec, Width, Height, PixFmt,
+//     BitsPerRawSample, DurationSeconds, BitrateBps, Faststart and Playable
 //  2. the moov position is read from the bytes, not from ffprobe — checks:
 //     Info.Faststart for the same content muxed with and without
 //     -movflags +faststart
@@ -216,7 +216,14 @@ func TestIntegrationPlayable(t *testing.T) {
 	checkInfo(t, got, media.Info{
 		Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 		DurationSeconds: got.DurationSeconds, BitrateBps: got.BitrateBps,
-		Width: ptr(320), Height: ptr(240), Faststart: ptr(true), Playable: true,
+		Width: ptr(320), Height: ptr(240),
+		// Pinned by the argv above rather than left to the encoder's taste, which
+		// is what makes it assertable here at all: h264AAC passes -pix_fmt
+		// yuv420p, so a real ffprobe naming anything else means this package read
+		// the field off the wrong stream or not at all.
+		PixFmt:           ptr("yuv420p"),
+		BitsPerRawSample: got.BitsPerRawSample,
+		Faststart:        ptr(true), Playable: true,
 	})
 	// Duration and bitrate depend on the encoder's exact output, so they are
 	// checked for plausibility rather than for a value.
@@ -225,6 +232,16 @@ func TestIntegrationPlayable(t *testing.T) {
 	}
 	if got.BitrateBps == nil || *got.BitrateBps <= 0 {
 		t.Errorf("Info.BitrateBps = %s, want a positive bitrate", show(got.BitrateBps))
+	}
+	// The depth is the encoder's to report rather than the argv's to demand:
+	// bits_per_raw_sample is filled in from the bitstream's own SPS, and a build
+	// whose x264 does not write it leaves the field absent. What cannot happen is
+	// a value other than eight, because the pixel format above is an eight-bit
+	// one — that would mean the two halves of the decode-cost estimate were read
+	// off different streams.
+	if got.BitsPerRawSample != nil && *got.BitsPerRawSample != 8 {
+		t.Errorf("Info.BitsPerRawSample = %s for a yuv420p encode, want 8 or nothing at all",
+			show(got.BitsPerRawSample))
 	}
 }
 

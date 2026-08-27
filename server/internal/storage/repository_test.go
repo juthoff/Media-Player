@@ -27,7 +27,9 @@
 //     root still gets a fresh ID
 //  3. an indexed file keeps its identifier across a re-probe — checks: the
 //     returned ID before and after, CreatedAt, and every probe-derived field
-//     read back through GetByLocation, including the nil ones
+//     read back through GetByLocation, including the nil ones and the two
+//     decode-cost columns 0003_decode_byte_budget.sql added — and that both of
+//     those read back nil for a file only the walk has seen
 //  4. a file under a root that does not exist is refused — checks: that the
 //     write returns ErrConflict, which is the foreign key being enforced
 //  5. removing a file removes the title that played from it — checks: that
@@ -455,6 +457,13 @@ func TestRepositories(t *testing.T) {
 		probed.DurationSeconds = ptr(5432.5)
 		probed.Width = ptr(1920)
 		probed.Height = ptr(1080)
+		// What a frame costs to decode rather than how large it is. The
+		// extraction gate scales its pixel budget by these two (#205) and reads
+		// them off this row rather than off the probe that produced them, so a
+		// column that dropped either would leave every rescan gating on the
+		// baseline again — silently, since the answer would still be a verdict.
+		probed.PixFmt = ptr("yuv420p10le")
+		probed.BitsPerRawSample = ptr(int64(10))
 		probed.BitrateBps = ptr(int64(8_000_000))
 		probed.Faststart = ptr(true)
 		probed.Playable = true
@@ -502,6 +511,15 @@ func TestRepositories(t *testing.T) {
 		if read.Width == nil || *read.Width != 1920 || read.Height == nil || *read.Height != 1080 {
 			t.Errorf("MediaFile frame size = %v x %v, want 1920 x 1080", read.Width, read.Height)
 		}
+		if read.PixFmt == nil || *read.PixFmt != "yuv420p10le" {
+			t.Errorf("MediaFile.PixFmt = %v, want yuv420p10le — the thumbnail pass reads this "+
+				"column to decide whether a frame is worth forking ffmpeg for, and a nil here "+
+				"admits a decode four times the budget it was measured against", read.PixFmt)
+		}
+		if read.BitsPerRawSample == nil || *read.BitsPerRawSample != 10 {
+			t.Errorf("MediaFile.BitsPerRawSample = %v, want 10 — it is the only evidence of depth "+
+				"for a pixel format whose own name carries none", read.BitsPerRawSample)
+		}
 		if read.BitrateBps == nil || *read.BitrateBps != 8_000_000 {
 			t.Errorf("MediaFile.BitrateBps = %v, want 8000000", read.BitrateBps)
 		}
@@ -535,6 +553,15 @@ func TestRepositories(t *testing.T) {
 		}
 		if readBack.PlayabilityReason == nil || *readBack.PlayabilityReason == "" {
 			t.Error("an unplayable file carries no reason; nothing is dropped silently")
+		}
+		// A file only the walk has seen has nothing to say about what its frames
+		// would cost, and that has to survive as nil rather than as an empty
+		// string and a zero: the decode gate reads a nil format as "assume the
+		// baseline", while "" would go through the family table and come back
+		// unrecognized — the same verdict reached by accident.
+		if readBack.PixFmt != nil || readBack.BitsPerRawSample != nil {
+			t.Errorf("MediaFile.PixFmt = %v and BitsPerRawSample = %v for a file nothing has "+
+				"probed, want both nil", readBack.PixFmt, readBack.BitsPerRawSample)
 		}
 
 		// Listing is by path, because a scan compares it against what the walk saw

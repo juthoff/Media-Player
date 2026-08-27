@@ -130,6 +130,11 @@
 //     checks: the same set, with Status.Error naming the unreachable root, so
 //     that the protection is the walk's own fallback rather than the empty-root
 //     guard's
+//  35. two files of identical frame size are separated by what a pixel costs —
+//     checks: MediaFile.Width, MediaFile.Height, MediaFile.PixFmt and
+//     MediaFile.BitsPerRawSample for both files, the base names ffmpeg was run
+//     for, the cache directory's entries, both films' Movie.ImageID, the root's
+//     unmatched_file rows and Status.State
 //
 // Out of scope:
 //   - What the frame looks like, and the argv ffmpeg is given, both of which are
@@ -2832,5 +2837,98 @@ func TestThumbnails(t *testing.T) {
 		}
 
 		checkUntouchedProtection(t, staged)
+	})
+
+	t.Run("two files of identical frame size are separated by what a pixel costs", func(t *testing.T) {
+		// Attributes checked: MediaFile.Width, MediaFile.Height, MediaFile.PixFmt
+		// and MediaFile.BitsPerRawSample for both files; the base names ffmpeg was
+		// run for; the cache directory's entries; both films' Movie.ImageID; the
+		// root's unmatched_file rows; and Status.State.
+		t.Parallel()
+
+		// THE DONE-WHEN of issue #205, and the one claim that cannot be made in
+		// internal/media alone: the pixel format has to survive the whole pipeline
+		// — ffprobe's document, the Info, the media_file row, and back out again
+		// on the scan that reads it — for the gate to have anything to decide on.
+		// TestDecodableGeometry owns the arithmetic; this owns the wiring.
+		//
+		// Both files declare 4096x2160. That is the point: a pixel count cannot
+		// tell them apart, so a build that had lost the format anywhere along that
+		// path would extract from both and pass every assertion about geometry
+		// while admitting the 304 MB decode the issue was opened on. The neighbour
+		// is half the scenario rather than a control, for the reason scenario 29
+		// gives: a skip that applied to both would satisfy everything said about
+		// the deep file and quietly take every 4K picture in the household away.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		probe.printsDocumentFor(t, "Tiefenbild.mp4",
+			probeJSON(mp4Format(defaultDuration), deepDCIH264Stream, aacStream))
+		probe.printsDocumentFor(t, "Flachbild.mp4",
+			probeJSON(mp4Format(defaultDuration), dciH264Stream, aacStream))
+		root := writeTree(t, "Tiefenbild.mp4", "Flachbild.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, thumbnailingScanner(t, db, probe, ffmpeg, cacheDir), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q — a frame this server will not build is a "+
+				"file it still indexes and still serves", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		// The preconditions, and they are what make the two rows comparable at
+		// all. Equal geometry rules out the pixel count as the thing that
+		// separated them, and the two formats are what is left.
+		deep := mediaFileAt(t, db, roots[0].ID, "Tiefenbild.mp4")
+		shallow := mediaFileAt(t, db, roots[0].ID, "Flachbild.mp4")
+		for _, file := range []struct {
+			name string
+			row  library.MediaFile
+		}{
+			{name: "Tiefenbild.mp4", row: deep},
+			{name: "Flachbild.mp4", row: shallow},
+		} {
+			if !equal(file.row.Width, ptr(4096)) || !equal(file.row.Height, ptr(2160)) {
+				t.Fatalf("MediaFile{%s}.Width and Height are %s and %s, want 4096 and 2160 — both "+
+					"files have to declare the same frame for the skip below to be about anything "+
+					"other than their size", file.name, show(file.row.Width), show(file.row.Height))
+			}
+		}
+		if !equal(deep.PixFmt, ptr("yuv444p10le")) || !equal(deep.BitsPerRawSample, ptr(int64(10))) {
+			t.Fatalf("MediaFile{Tiefenbild}.PixFmt and BitsPerRawSample are %s and %s, want "+
+				"yuv444p10le and 10 — the format is what ffprobe reported and the row is where the "+
+				"thumbnail pass reads it from, so a nil here is the pipeline losing it rather than "+
+				"the gate deciding anything", show(deep.PixFmt), show(deep.BitsPerRawSample))
+		}
+		if !equal(shallow.PixFmt, ptr("yuv420p")) || shallow.BitsPerRawSample != nil {
+			t.Fatalf("MediaFile{Flachbild}.PixFmt and BitsPerRawSample are %s and %s, want yuv420p "+
+				"and nil — the neighbour is the baseline format, reported the way most files report "+
+				"it: a name and no depth at all", show(shallow.PixFmt), show(shallow.BitsPerRawSample))
+		}
+
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, []string{"Flachbild.mp4"}) {
+			t.Fatalf("ffmpeg was run for %v, want only Flachbild.mp4 — the two files declare the "+
+				"same number of pixels and the deeper one costs four times the bytes for them, "+
+				"which is the whole of #205: a pixel count is not a byte budget", got)
+		}
+
+		flachbild := derivedImageID(t, db, roots[0].ID, "Flachbild.mp4")
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, []string{flachbild + ".jpg"}) {
+			t.Errorf("the cache holds %v, want just %q — one frame for the file that was extracted "+
+				"and nothing for the one that was skipped", got, flachbild+".jpg")
+		}
+		checkImageID(t, "Movie{Flachbild}", movieNamed(t, db, roots[0].ID, "Flachbild").ImageID,
+			flachbild)
+		if got := movieNamed(t, db, roots[0].ID, "Tiefenbild").ImageID; got != nil {
+			t.Errorf("Movie{Tiefenbild}.ImageID = %s, want nil — no frame was grabbed, so a row "+
+				"claiming one would point at a file that is not there", show(got))
+		}
+		// Indexed, placed and playable. What it has is no tile picture, which is
+		// not something a household can act on — the same judgement every other
+		// skip in this file makes.
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 0 {
+			t.Errorf("the scan reported %v as unplaceable, want nothing — the film is indexed and "+
+				"playable, it just has no tile picture", unmatched)
+		}
 	})
 }

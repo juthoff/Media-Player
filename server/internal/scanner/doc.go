@@ -337,12 +337,14 @@
 // a single thread, which is what makes that concurrency bound mean what it says.
 //
 // How many decodes run is bounded here; how large one may be is bounded in
-// internal/media, in pixels rather than in bytes (#205), and asked twice. A
-// file whose header declares a frame larger than this server will decode is
-// skipped before anything is forked, and one whose header understates it is
-// refused by the decoder before the buffers are allocated. The first is why
-// an honest oversized file's extraction costs nothing at all; the second is
-// why a header cannot be believed.
+// internal/media, and asked twice, in different terms each time. The skip
+// before anything is forked reads pix_fmt and bit depth alongside geometry,
+// so it scales with bytes per pixel rather than pixel count alone (#205); the
+// decoder's own refusal, once a file's header understates itself, still only
+// ever sees the pixel count, because probing is how those other two fields
+// are discovered in the first place. The first is why an honest oversized
+// file's extraction costs nothing at all; the second is why a header cannot
+// be believed.
 //
 // "Costs nothing at all" is narrower than it reads, since #206: it describes
 // the extraction skip once a row exists to skip extraction for, not the file's
@@ -371,11 +373,17 @@
 // taken at the wrong offset would be cached for ever rather than corrected.
 //
 // A file whose declared frame is too large is skipped on the same terms, and
-// silently for the same reason. One that declares no size at all is not: a
-// missing dimension says nothing about how large a frame would be, and the
-// decoder's own bound is what covers it. That reads the opposite way round from
-// the container check beside it, deliberately, and internal/media says so where
-// somebody would otherwise make the two agree.
+// silently for the same reason. Too large in bytes rather than in pixels: the
+// row's pix_fmt and sample depth are read beside its width and height, so of
+// two files declaring the same frame the deeper or less subsampled one is
+// admitted at fewer pixels than its neighbour. One that declares no size at
+// all is not skipped: a missing dimension says nothing about how large a frame
+// would be, and the decoder's own bound is what covers it. A missing or
+// unrecognised pix_fmt is read the same permissive way, which is why a library
+// indexed before those two columns existed keeps every picture it had until it
+// is next probed. All of that reads the opposite way round from the container
+// check beside it, deliberately, and internal/media says so where somebody
+// would otherwise make the two agree.
 //
 // A series has no file of its own and borrows its earliest episode's image,
 // keeping it for as long as that image is still one of its episodes' —
