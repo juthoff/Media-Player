@@ -201,18 +201,19 @@
 // keeping.
 //
 // An episode number of zero is not an episode. 00 - Recap is reported rather
-// than indexed, which keeps 1 as the floor everywhere instead of having one
-// floor for detection and another for storage. A genuine episode 0 therefore
-// needs the override in #45; it shows up in the scan report until then. Leading
-// zeros themselves are only padding — 0001 is episode 1.
+// than indexed as an episode, which keeps 1 as the floor everywhere instead of
+// having one floor for detection and another for storage. A genuine episode 0
+// therefore needs the override in #45; it shows up in the scan report until
+// then. Leading zeros themselves are only padding — 0001 is episode 1.
 //
 // A digit run longer than four significant digits is not an episode either,
 // which is what a date-named file produces — 20240115 - News is reported rather
 // than indexed as episode twenty million.
 //
-// Two files that resolve to the same slot cannot both be indexed, because the
+// Two files that resolve to the same slot cannot both hold it, because the
 // index makes (season, episode number) unique. The one whose path sorts first
-// wins and the rest are reported.
+// wins and the rest are reported — still indexed as files, just without an
+// episode of their own.
 //
 // Two folders claiming one season number are the same problem a level up, which
 // is what a series holding both "Season 1" and "Staffel 01" produces. There the

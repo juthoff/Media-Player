@@ -23,29 +23,41 @@
 //  2. a renamed file is one removal and one addition — checks: FilesAdded and
 //     FilesRemoved, the new MediaFile.ID against the old, ErrNotFound for the
 //     old one, and the resulting Episode.EpisodeNumber and Title
-//  3. an emptied series folder leaves no orphan rows — checks: Series().List,
+//  3. a movie renamed to a name that no longer parses is indexed and reported
+//     at once — checks: Counts.FilesAdded, FilesRemoved and Unmatched;
+//     ErrNotFound for the old MediaFileID; the new MediaFile.ID against the
+//     old and its DurationSeconds; that the new path gets a media_file row
+//     with Movies().List holding no title for it; and the report entry's
+//     Path and Reason
+//  4. an episode file renamed to a name with no leading number is indexed and
+//     reported while its series stands — checks: Counts.FilesAdded,
+//     FilesRemoved and Unmatched; ErrNotFound for the old MediaFileID; the
+//     new MediaFile.ID against the old; the season's remaining episodes and
+//     EpisodeCount; that the series row survives with its EpisodeCount; and
+//     the report entry's Path and Reason
+//  5. an emptied series folder leaves no orphan rows — checks: Series().List,
 //     Seasons().ListBySeries and Series().Get for the emptied series, and the
 //     other series' identifier and EpisodeCount
-//  4. unmatched files are replaced rather than accumulated — checks: the Path
+//  6. unmatched files are replaced rather than accumulated — checks: the Path
 //     and Reason of each root's report entries after both scans, Counts.
 //     Unmatched, and the episode the offending file became
-//  5. two files claiming one episode slot are reported rather than resolved —
+//  7. two files claiming one episode slot are reported rather than resolved —
 //     checks: the season's episodes, the loser's report entry and its Reason,
 //     that the loser keeps its media_file row, and that a later unreadable
 //     probe replaces its reason rather than adding a second entry
-//  6. a file ffprobe refuses is reported and not indexed — checks: ErrNotFound
+//  8. a file ffprobe refuses is reported and not indexed — checks: ErrNotFound
 //     from MediaFiles().GetByLocation, the report entry's Reason and that it
 //     carries no path, and that the rest of the root is indexed
-//  7. a symbolic link is reported rather than followed — checks: the report
+//  9. a symbolic link is reported rather than followed — checks: the report
 //     entries and their Reason for a link to a file and a link to a directory,
 //     Counts.FilesSeen, and that nothing below the linked directory was indexed
-//  8. a probe that outlives its deadline costs one file rather than the title —
+//  10. a probe that outlives its deadline costs one file rather than the title —
 //     checks: the report entry's Reason, that the file keeps its media_file row
 //     and its previously probed fields, and that nothing was removed
-//  9. a series is stamped as changed when it gains or loses an episode —
+//  11. a series is stamped as changed when it gains or loses an episode —
 //     checks: Series.UpdatedAt after an addition, after a removal, and after a
 //     rescan that changed nothing
-//  10. a root that walks to nothing is refused rather than emptied, and only
+//  12. a root that walks to nothing is refused rather than emptied, and only
 //     allowEmptyRoot lets it through — checks: Status.State and Status.Error,
 //     that every media_file, movie and unmatched_file row survives both an
 //     incremental and a full rescan, Counts.FilesRemoved for each, that a
@@ -53,10 +65,10 @@
 //     allowEmptyRoot completes the removal for the root it names and leaves the
 //     root it does not alone, and the warning that removal writes — its level,
 //     its library, its count of doomed rows, and that it names no mount point
-//  11. allowEmptyRoot changes nothing about a root that still has its files —
+//  13. allowEmptyRoot changes nothing about a root that still has its files —
 //     checks: the five counters, the paths ffprobe was asked about after the
 //     first run, and every MediaFile.ID and Movie.ID
-//  12. allowEmptyRoot naming no library is refused by the scanner itself —
+//  14. allowEmptyRoot naming no library is refused by the scanner itself —
 //     checks: the error Start returns, Status.State afterwards, and that the
 //     movie rows of a root that walked to nothing survive it
 //
@@ -232,6 +244,144 @@ func TestRescan(t *testing.T) {
 		if episodes[1].Title != "Geheimnisse" || episodes[1].MediaFileID != after.ID {
 			t.Errorf("episode 3 is %q playing from %q, want %q playing from the renamed file",
 				episodes[1].Title, episodes[1].MediaFileID, "Geheimnisse")
+		}
+	})
+
+	t.Run("a movie renamed to a name that no longer parses is indexed and reported at once", func(t *testing.T) {
+		// Attributes checked: Counts.FilesAdded, FilesRemoved and Unmatched;
+		// ErrNotFound for the old MediaFileID; the new MediaFile.ID against
+		// the old and its DurationSeconds; that the new path gets a
+		// media_file row with Movies().List holding no title for it; and the
+		// report entry's Path and Reason.
+		t.Parallel()
+
+		// The old identifier is torn down like any other rename, above. What
+		// is new is the new one: ffprobe reads it before ParseMovie ever sees
+		// the name, so it gets a media_file row regardless of whether that
+		// name parses — the same state a duplicate episode slot's loser is
+		// already left in, not a gap this rename introduces.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Der Schuh des Manitu (2001).mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		before := mediaFileAt(t, db, roots[0].ID, "Der Schuh des Manitu (2001).mp4")
+		if movies := moviesUnder(t, db, roots[0].ID); len(movies) != 1 {
+			t.Fatalf("the first scan holds %v, want the one film before its rename", movies)
+		}
+
+		// Separators with nothing between them: naming.ParseMovie has no title
+		// left to read from this name, but it does not start with "." — the
+		// walk's dotfile exception is a different case from this one.
+		renameUnder(t, films, "Der Schuh des Manitu (2001).mp4", "- -.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 1, added: 1, removed: 1, unmatched: 1})
+
+		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file "+
+				"at that path is not there any more", err)
+		}
+
+		after := mediaFileAt(t, db, roots[0].ID, "- -.mp4")
+		if after.ID == before.ID {
+			t.Errorf("the renamed file kept the identifier %q; a path is what this index "+
+				"keys a file by, so a rename mints a new one", after.ID)
+		}
+		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+			t.Errorf("MediaFile.DurationSeconds = %s, want the %v ffprobe read — the row comes "+
+				"from a real probe, not a placeholder for a file nothing could name",
+				show(after.DurationSeconds), defaultDuration)
+		}
+
+		if movies := moviesUnder(t, db, roots[0].ID); len(movies) != 0 {
+			t.Errorf("Movies().List() = %v, want none — the new name left no title for a "+
+				"movie row to hold", movies)
+		}
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "- -.mp4" {
+			t.Fatalf("the root reports %v, want the one file under its new, unparseable name", report)
+		}
+		if report[0].Reason != naming.ReasonNoTitle {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the file is both indexed, because "+
+				"ffprobe already read it, and reported, because its name is not one a title "+
+				"can be built from", report[0].Reason, naming.ReasonNoTitle)
+		}
+	})
+
+	t.Run("an episode file renamed to a name with no leading number is indexed and reported while its series stands", func(t *testing.T) {
+		// Attributes checked: Counts.FilesAdded, FilesRemoved and Unmatched;
+		// ErrNotFound for the old MediaFileID; the new MediaFile.ID against
+		// the old; the season's remaining episodes and EpisodeCount; that the
+		// series row survives with its EpisodeCount; and the report entry's
+		// Path and Reason.
+		t.Parallel()
+
+		// The movie case above shows a name with no title at all. This is the
+		// same state reached the other way a file can fail to parse: the
+		// folder still says which series and season it belongs to, but
+		// nothing in the filename says which episode, so ParseSeries has no
+		// slot to give it. The file keeps its media_file row for the same
+		// reason the movie case does.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		// Two episodes, because what is asserted here is what survives: with
+		// only the renamed file in it, the season and series rows would be pruned.
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		before := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+
+		// Still inside its season folder, so only the number is missing:
+		// ParseSeries reads it from the start of the filename or nowhere else.
+		renameUnder(t, series,
+			"Dark/Staffel 01/02 - Lügen.mp4",
+			"Dark/Staffel 01/Lügen ohne Nummer.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1, unmatched: 1})
+
+		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file "+
+				"at that path is not there any more", err)
+		}
+		after := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/Lügen ohne Nummer.mp4")
+		if after.ID == before.ID {
+			t.Errorf("the renamed file kept the identifier %q; a rename mints a new one", after.ID)
+		}
+
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 1 || episodes[0].EpisodeNumber != 1 {
+			t.Errorf("Dark holds episodes %v, want only episode 1 — the renamed file lost its "+
+				"slot rather than keeping the old one", episodes)
+		}
+		if seasons := seasonsOf(t, db, dark.ID); len(seasons) != 1 || seasons[0].EpisodeCount != 1 {
+			t.Errorf("the season is %v, want it kept with the one episode still in it", seasons)
+		}
+		if still := seriesNamed(t, db, roots[0].ID, "Dark"); still.EpisodeCount != 1 {
+			t.Errorf("Series.EpisodeCount = %d, want 1 — the series stands, it just lost an "+
+				"episode, the same as any other file that stops parsing", still.EpisodeCount)
+		}
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Dark/Staffel 01/Lügen ohne Nummer.mp4" {
+			t.Fatalf("the root reports %v, want the one file under its new, unparseable name", report)
+		}
+		if report[0].Reason != naming.ReasonNoEpisodeNumber {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the file is both indexed and "+
+				"reported, the same as the movie case above", report[0].Reason,
+				naming.ReasonNoEpisodeNumber)
 		}
 	})
 
@@ -687,7 +837,7 @@ func TestRescan(t *testing.T) {
 	})
 }
 
-// TestEmptiedRoot covers scenarios 10 to 12 in the file header: a root the walk
+// TestEmptiedRoot covers scenarios 12 to 14 in the file header: a root the walk
 // finds nothing in, which on this deployment is far likelier to be a mount that
 // has not come back than a library somebody emptied, and the flag that says
 // otherwise — what it takes to arm, what it does not reach, and what it costs.

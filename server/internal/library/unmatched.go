@@ -6,10 +6,13 @@ import "time"
 // episode number, no season folder, an extension this server never plays, or a
 // file it could not read at all.
 //
-// Nothing is dropped silently. A file that cannot be indexed is recorded with a
-// reason and surfaced in the scan report, because the alternative — a library
-// that is quietly smaller than the disk it came from — gives the household no
-// way to find out what is missing.
+// Nothing is dropped silently. A file that cannot be placed under a title is
+// recorded with a reason and surfaced in the scan report, whether or not it
+// also has a media_file row — a file ffprobe could read keeps that row
+// regardless of whether a name could be built from it, so this record does
+// not imply the file went unindexed. The alternative to recording it at all
+// — a library that is quietly smaller than the disk it came from — gives the
+// household no way to find out what is missing.
 type UnmatchedFile struct {
 	// ID is the opaque identifier of this record.
 	ID string

@@ -180,11 +180,32 @@
 //
 // # Nothing is dropped silently
 //
-// Every file below a root comes back either indexed or reported: a wrong
+// Every file below a root comes back indexed, reported, or both. A wrong
 // extension, a symbolic link, a file that could not be read, a file ffprobe
 // refused, a name with no leading episode number, a season slot another file
-// already holds. A library that is quietly smaller than the disk it came from
-// gives the household no way to discover what is missing.
+// already holds: all of these land in the report. A row does not always
+// survive alongside that entry, and which reason it was does not by itself
+// say which: a wrong extension, and a non-regular entry — a symbolic link, a
+// device node, a socket, a named pipe — the walk itself finds in a file's
+// place withdraw a row from an earlier scan before a probe is ever
+// attempted, the same way a vanished file's row is withdrawn; so does a
+// probe's own refusal once it runs. The identical non-regular substitution
+// is gentler when the walk misses it and the probe catches it instead: the
+// row is kept, on the same rule as an unreadable file — a substitution says
+// nothing about the title that was there this morning, so a race landing in
+// that narrow window costs a report entry but not the row. A file the walk
+// could not examine at all is kept the same way, retained rather than
+// dropped. And a name that fails to parse — no leading episode number, or a
+// season slot another file already holds — never puts a row at risk in the
+// first place: naming is judged only after the walk and the probe already
+// counted the file present, so its media_file row exists before the name is
+// ever tried and survives regardless of what the name says. What being
+// indexed and being reported never rule out, between them, is each other —
+// what they do rule out is a file that is neither: no row, no report entry,
+// gone in a way nothing downstream can detect. The
+// three exceptions below are the only place that
+// happens on purpose. A library that is quietly smaller than the disk it
+// came from gives the household no way to discover what is missing.
 //
 // There are three exceptions, and all of them are deliberate. An ordinary file or
 // directory whose name starts with "." is dropped where the walk finds it,
@@ -410,10 +431,18 @@
 //
 // # Known and accepted limits
 //
-// A file's identity is its path. Renaming a file is a removal and an addition,
-// which mints a new identifier and orphans the playback progress recorded
-// against the old one. The alternative — deriving an identifier from content —
-// costs a full read of every file on every scan, over the network.
+// A file's identity is its path. Renaming a file is a removal and an
+// addition, which mints a new identifier and orphans the playback progress
+// recorded against the old one. The alternative — deriving an identifier
+// from content — costs a full read of every file on every scan, over the
+// network.
+//
+// Should the new name be one ParseMovie or ParseSeries rejects, that new
+// identifier never gets a movie or episode built for it — it is indexed all
+// the same, because ffprobe read it before the name was ever tried, and
+// reported all the same, because the name failed. The two are not in
+// tension with each other; it is the same state a duplicate episode slot
+// already leaves its loser in, not a gap the rename introduces.
 //
 // A directory's rename to a dot-prefix is the one shape of that same problem
 // this package protects against, at whatever depth it happens, because that

@@ -10,8 +10,10 @@ import "github.com/juthoff/Media-Player/server/internal/library"
 // file by internal/media.
 type ParsedMovie struct {
 	// Title is the display title. It is never empty — a name that leaves
-	// nothing behind is reported as unmatched instead, so that no film is
-	// indexed under a blank.
+	// nothing behind is reported as unmatched instead, so that no movie row
+	// is ever built under a blank title. The file itself is a separate
+	// question: it stays indexed if ffprobe could already read it, the same
+	// as any other file this package cannot place.
 	Title string
 	// Year is the release year, and only when the name carried it in brackets.
 	// Nil is the ordinary case rather than the exception: most names have no
@@ -98,9 +100,12 @@ type ParsedEpisode struct {
 // Unmatched is a path that could not be placed, and why.
 //
 // It is the parsed half of a library.UnmatchedFile: the scanner adds the
-// library it was found under and the time it was seen. Nothing is dropped
-// silently, so every path handed to this package comes back either indexed or
-// reported here.
+// library it was found under and the time it was seen; storage mints the
+// record's own identity. Nothing is dropped silently, so every path this
+// package rejects comes back reported here — whether or not the scanner
+// also indexed it. The two are independent: a file ffprobe could read stays
+// indexed even when this package cannot place it under a title, so being
+// reported here does not mean the file went unindexed.
 type Unmatched struct {
 	// Path is the file's path relative to the library root, slash-separated.
 	//

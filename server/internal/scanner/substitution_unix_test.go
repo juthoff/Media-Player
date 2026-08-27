@@ -439,7 +439,8 @@ func TestDotNamedIrregularEntriesAreReported(t *testing.T) {
 			"the client that wrote it and earns no entry", stored, dotfile)
 	}
 
-	// Reported is not indexed: none of the three is a file the server can serve.
+	// All three were rejected by the walk, so no probe ran and no row exists —
+	// unlike a file the probe read whose name will not parse, which is both.
 	for _, relPath := range []string{link, pipe, dotfile} {
 		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, relPath); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound — nothing was read, "+
