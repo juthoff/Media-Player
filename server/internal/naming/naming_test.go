@@ -592,7 +592,7 @@ func TestParseMovie(t *testing.T) {
 		}
 	})
 
-	t.Run("a name that leaves no title behind is reported rather than indexed", func(t *testing.T) {
+	t.Run("a name that leaves no title behind is reported instead of yielding a film", func(t *testing.T) {
 		t.Parallel()
 
 		tests := []struct {
