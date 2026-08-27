@@ -23,9 +23,11 @@ const (
 	// folder with no previous season to continue from at all.
 	//
 	// It is a resolved value rather than a failure — the season is indexed with
-	// its numbers as written and surfaced in the scan report, rather than
-	// guessed at. Configuration is to be able to override it, at series and
-	// season level; that is issue #45 and is not built yet.
+	// its numbers as written, rather than guessed at. A scan's report counts how
+	// many seasons came back ambiguous but has nowhere to name them; this value
+	// itself is read per season through the contract's getSeries operation.
+	// Configuration is to be able to override it, at series and season level;
+	// that is issue #45 and is not built yet.
 	NumberingAmbiguous NumberingMode = "ambiguous"
 )
 

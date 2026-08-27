@@ -149,7 +149,7 @@ This is resolved **per season folder**, not per file:
 3. For each season folder, compute the **min** and **max** of those numbers. Seasons are processed in order, and season 1 anchors the series.
 4. `min ≈ 1` → **season-relative**. This is normal for *any* season; a fourth season whose files start at `01` is not an anomaly.
 5. `min > max(previous season)` → **absolute**. The season-relative number is `n − max(previous season)`, and the absolute number is kept alongside it.
-6. Neither holds → the season is marked ambiguous, indexed anyway, and surfaced in the scan report rather than guessed at.
+6. Neither holds → the season is marked ambiguous, indexed anyway, and counted in the scan report rather than guessed at.
 
 Worked example — season 4 of a series whose season 3 ends at `60`:
 
@@ -167,7 +167,7 @@ Two constraints worth stating explicitly:
 
 `server/internal/naming` implements this, and pins down three things the rules above leave open. The `min ≈ 1` of rule 4 is `min ≤ 3`, so that a season missing its first episode or two still counts from its own start. A `Season 0` folder is indexed but never anchors rule 5 — specials are numbered independently of the run of episodes, so a bonus disc must not decide how season 1 reads. And rule 5 needs a previous season that actually produced a number: with no anchor there is nothing for an absolute reading to continue from, so a first season starting at `10` is ambiguous rather than absolute on the technicality that `10` exceeds nothing.
 
-The detected mode is stored per season, shown in the scan report, and overridable in config at both series and season level. Auto-detection will occasionally be wrong, and fixing it must never require a code change.
+The detected mode is stored per season and served with the season, counted — not named — in the scan report. Auto-detection will occasionally be wrong, and fixing it must never require a code change: the mode is meant to be overridable in config at both series and season level, but that override is not built yet ([#45](https://github.com/juthoff/Media-Player/issues/45)).
 
 Files that cannot be classified at all are recorded with a reason and reported. Nothing is silently dropped.
 

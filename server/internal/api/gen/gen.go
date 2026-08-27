@@ -547,8 +547,11 @@ type ItemType string
 type LibraryScanSummary struct {
 	// AmbiguousSeasons How many seasons in this library could not be classified as
 	// season-relative or absolute. They are indexed anyway; a non-zero count
-	// is a prompt to set the mode in configuration. Omitted for a movie
-	// library, which has no seasons to classify.
+	// is a prompt to set the mode in configuration. It is a count and
+	// nothing more — the report does not name the seasons it counted, so
+	// finding them means reading `Season.numberingMode` per season from
+	// `getSeries`. Omitted for a movie library, which has no seasons to
+	// classify.
 	//
 	//
 	// Example: 0
@@ -837,10 +840,15 @@ type MovieSummary struct {
 // appear in the library: `season-relative` when the season's lowest number
 // is around 1, `absolute` when its lowest number continues on from the
 // previous season's highest. `ambiguous` means neither held — the season is
-// indexed anyway and surfaced in the scan report rather than guessed at.
+// indexed anyway, with this value, rather than guessed at. A scan's report
+// only counts how many seasons came back ambiguous
+// (`LibraryScanSummary.ambiguousSeasons`) and never names them; this value,
+// carried per season by `getSeries`, is where a client reads which ones
+// they were and what mode every other season resolved to.
 //
-// Auto-detection is occasionally wrong, so the mode is overridable in
-// configuration at both series and season level.
+// Auto-detection is occasionally wrong. Configuration is meant to be able
+// to override it, at both series and season level, but that override is
+// not built yet.
 //
 // Example: season-relative
 type NumberingMode string
@@ -1290,10 +1298,15 @@ type Season struct {
 	// appear in the library: `season-relative` when the season's lowest number
 	// is around 1, `absolute` when its lowest number continues on from the
 	// previous season's highest. `ambiguous` means neither held — the season is
-	// indexed anyway and surfaced in the scan report rather than guessed at.
+	// indexed anyway, with this value, rather than guessed at. A scan's report
+	// only counts how many seasons came back ambiguous
+	// (`LibraryScanSummary.ambiguousSeasons`) and never names them; this value,
+	// carried per season by `getSeries`, is where a client reads which ones
+	// they were and what mode every other season resolved to.
 	//
-	// Auto-detection is occasionally wrong, so the mode is overridable in
-	// configuration at both series and season level.
+	// Auto-detection is occasionally wrong. Configuration is meant to be able
+	// to override it, at both series and season level, but that override is
+	// not built yet.
 	//
 	//
 	// Example: season-relative
