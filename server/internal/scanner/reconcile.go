@@ -20,10 +20,12 @@ import (
 type finding struct {
 	// path is the file's path below the root — or a directory's own relative
 	// path, for a finding about a whole subtree rather than about one file in
-	// it, which is a series folder holding more files than one parse will take
-	// or a subtree the walk skipped for being unreadable or nested too deep. It
-	// is empty for a finding no single path is responsible for: a path that was
-	// not below the root at all, and the walk's own truncation.
+	// it, which is a series folder holding more files than one parse will
+	// take, a subtree the walk skipped for being unreadable or nested too
+	// deep, or a directory scanRoot found dot-renamed and protected rather
+	// than reaped. It is empty for a finding no single path is responsible
+	// for: a path that was not below the root at all, and the walk's own
+	// truncation.
 	path string
 	// reason is one of this package's or internal/naming's reason constants, or
 	// a message ffprobe composed about the file.
@@ -38,11 +40,15 @@ type finding struct {
 // which rows survive.
 type presentPaths map[string]struct{}
 
-// skippedPrefixes is the set of relative paths walkRoot pruned rather than
-// enumerated, built once in scanRoot from walkResult.skipped and shared
-// between the empty-root risk check and removeVanished. See presentPaths for
-// why this is its own type rather than the same bare map both would
-// otherwise share.
+// skippedPrefixes is the set of relative paths a row's own presence should
+// not be judged against, built once in scanRoot and shared between the
+// empty-root risk check and removeVanished. Two different things populate
+// it: walkResult.skipped, the subtrees walkRoot itself pruned rather than
+// enumerated, and a directory's own path scanRoot adds after recognising it
+// as a dot-rename rather than a deletion, from walkResult.hiddenDirs.
+// underSkippedSubtree treats every entry the same regardless of which put it
+// there. See presentPaths for why this is its own type rather than the same
+// bare map both would otherwise share.
 type skippedPrefixes map[string]struct{}
 
 // rootIndex is everything the index already holds for one root, read in one
@@ -97,6 +103,22 @@ type rootIndex struct {
 //     entries this server does not index reports no files seen while being
 //     nothing like empty — refusing it would fail a scan that can otherwise
 //     complete, and take the run's thumbnail sweep down with it.
+//   - Before anything below is reconciled, an indexed directory the walk found
+//     no live evidence under is checked against the dot-prefixed siblings the
+//     walk saw: a match protects that directory's rows from the removal pass
+//     and from the empty-root refusal above, and no match leaves it to be
+//     reaped as an ordinary deletion. The conservative direction is
+//     deliberate — absence alone would mean a household that genuinely
+//     deleted a folder never gets it reaped. The check reaches any depth,
+//     not only a root's own children, and does not stop at an active
+//     ancestor: a series that plainly still has content says nothing about
+//     one season inside it. A protected directory gets one
+//     ReasonDirectoryRenamed entry of its own in the root's report, naming
+//     the directory, plus one aggregate warning per root naming how many —
+//     the entry for the household, the log for the operator. Neither is
+//     written on a truncated walk, where this whole check is skipped: the
+//     removal pass above is skipped too, so the rows it would protect are
+//     already safe without it.
 //   - The removal pass runs before the titles are written. A file that has gone
 //     frees the episode slot it held, so removing first turns most of what
 //     would otherwise be a unique-index collision into an ordinary insert.
@@ -145,6 +167,155 @@ func (s *Scanner) scanRoot(
 	skippedSet := make(skippedPrefixes, len(walked.skipped))
 	for _, prefix := range walked.skipped {
 		skippedSet[prefix] = struct{}{}
+	}
+
+	// A second source for skippedSet, folded in before it is used below: an
+	// indexed directory, at any depth, a dot-rename has moved out from under
+	// its own name. The walk reports the identical absence for that name
+	// whether it was renamed or genuinely deleted — neither ever produces a
+	// file, a finding or a retained path under it — so absence alone cannot
+	// tell the two apart, and protecting on absence alone would mean a
+	// directory a household actually deleted never gets reaped, silently,
+	// forever. What distinguishes them is positive evidence: whether the
+	// walk also saw a dot-prefixed sibling with that exact name in that
+	// exact place. walked.hiddenDirs is exactly that evidence, recorded at
+	// walk time for no other reason than to answer this question here.
+	//
+	// Skipped entirely when there is no evidence to check against, or when
+	// this walk cannot be trusted to have seen all of it. Not a rare gate —
+	// a share any macOS client has touched routinely carries .Trashes,
+	// .Spotlight-V100 or similar, so walked.hiddenDirs is non-empty on
+	// plenty of ordinary scans — but its value is what it buys on the scans
+	// where it is empty: the climb below, one per indexed row, has nothing
+	// to check against and is skipped entirely rather than run for nothing.
+	// A truncated walk is skipped for a different reason: neither of
+	// skippedSet's two consumers below decides anything on one, so building
+	// against a partial hiddenDirs would still buy nothing — and not only a
+	// saving, since a cut leaves activeDirs equally partial, so a live
+	// directory past it would reach the report as renamed. Findings are
+	// written on a truncated walk even though removeVanished is not.
+	//
+	// renameFindings is declared here, outside the block, so it can still
+	// be concatenated into this run's report below even though everything
+	// that fills it is scoped to the block that needs walked.hiddenDirs.
+	var renameFindings []finding
+	if len(walked.hiddenDirs) > 0 && !walked.truncated {
+		// activeDirs marks every directory the walk found some live
+		// evidence under — a file, a finding, a retained path, or a
+		// subtree it could not finish looking at — so that a rename check
+		// never runs against a directory that plainly still has content
+		// under its own name. Ancestors only, the same shape
+		// underSkippedSubtree already walks: a live path three levels down
+		// proves its parent and its parent's parent are still there, not
+		// that the leaf path itself is a directory. Upward-closed as a
+		// consequence: marking every ancestor of one live path means that
+		// if a directory is active, every one of its own ancestors is
+		// active too.
+		activeDirs := make(map[string]struct{}, len(walked.files))
+		markActiveAncestors := func(relPath string) {
+			for i := strings.LastIndexByte(relPath, '/'); i >= 0; i = strings.LastIndexByte(relPath, '/') {
+				relPath = relPath[:i]
+				activeDirs[relPath] = struct{}{}
+			}
+		}
+		for _, f := range walked.files {
+			markActiveAncestors(f.relPath)
+		}
+		for _, f := range walked.findings {
+			markActiveAncestors(f.path)
+		}
+		for _, p := range walked.retained {
+			markActiveAncestors(p)
+		}
+		for _, p := range walked.skipped {
+			markActiveAncestors(p)
+		}
+		// For each indexed row, walk its ancestor chain from its immediate
+		// parent upward, deepest first, until one of three things ends the
+		// search. An active ancestor ends it with nothing found: activeDirs'
+		// own upward closure means every ancestor above it is active too,
+		// so nothing further up this chain could ever match either. A
+		// prefix already in skippedSet for an unrelated reason — from
+		// walked.skipped, populated above, or from one this loop itself
+		// already protected — ends it the same way, left alone rather than
+		// reattributed to this mechanism, which is what renamedDirs' count
+		// promises to report. Otherwise an inactive ancestor with no
+		// dot-prefixed sibling is not a rename either, by the same "absence
+		// alone proves nothing" reasoning as above — deletion one level up
+		// looks identical to this loop — so the search climbs past it: a
+		// live series proves the series folder itself is not a rename,
+		// while one season inside it can still be one of its own. Only a
+		// match ends the search with something found: everything below a
+		// protected prefix is already covered by underSkippedSubtree's own
+		// prefix matching, so climbing further once one is found would only
+		// repeat work already settled.
+		//
+		// renamedDirs is kept separate from skippedSet rather than counted
+		// off it directly, so the WARN below reports this mechanism alone.
+		// Keyed by directory, not counted per row: one renamed folder can
+		// carry however many rows the index holds under it, and the WARN
+		// reports directories, not rows.
+		renamedDirs := make(map[string]struct{})
+		for _, stored := range index.files {
+			for path := stored.RelativePath; ; {
+				i := strings.LastIndexByte(path, '/')
+				if i < 0 {
+					// Either the top of the chain was reached with nothing
+					// protecting it, or this was a bare top-level file to
+					// begin with — a file has no "under itself" for a
+					// rename to hide anything behind, so it is left to the
+					// existing, unrelated handling for a hidden file: read
+					// as gone, removed, matching the accepted behaviour
+					// isHidden's own doc already documents for that case.
+					break
+				}
+				path = path[:i]
+				if _, active := activeDirs[path]; active {
+					break
+				}
+				// Prefix-matched rather than a bare skippedSet[path] lookup:
+				// walkResult.skipped's one partial-batch case (see its own
+				// doc) can leave a hiddenDirs entry below a skipped prefix
+				// — some of a directory's own contents were enumerated
+				// before its handle failed — and an exact lookup would
+				// climb past that prefix and reattribute the entry to this
+				// mechanism. It also fires for a prefix an earlier row
+				// already protected in this very loop, not only for one
+				// from walked.skipped — skippedSet grows a few lines below,
+				// inside this same range over index.files. Breaking is
+				// safe either way: the match catches path itself and
+				// everything already protected above it.
+				if underSkippedSubtree(path, skippedSet) {
+					break
+				}
+				if _, renamed := walked.hiddenDirs[dotSibling(path)]; renamed {
+					skippedSet[path] = struct{}{}
+					renamedDirs[path] = struct{}{}
+					break
+				}
+			}
+		}
+		// Logged once, in aggregate, the same treatment skipSubtree's own
+		// two skip reasons get: without this, a library indexed by a
+		// household that dot-renamed every top-level folder in it would
+		// report Status.State: completed, FilesRemoved: 0 and an empty
+		// unmatched report — indistinguishable from "nothing changed" until
+		// a title fails to play. The set behind this pass is bounded by how
+		// many directories the index already has rows under, not by
+		// anything on the share, so there is no flood here for one line per
+		// root to avoid. A ReasonDirectoryRenamed finding is written below,
+		// one per protected directory, for the same reason
+		// ReasonSubtreeUnreadable and ReasonSubtreeTooDeep each get one: the
+		// WARN reaches the add-on's own log, but the finding is what reaches
+		// the household, through the report this scan writes.
+		if len(renamedDirs) > 0 {
+			s.logger.WarnContext(ctx, "one or more directories were protected as dot-renamed rather than reconciled as removed",
+				"library", lib.Name, "protected", len(renamedDirs))
+			renameFindings = make([]finding, 0, len(renamedDirs))
+			for dir := range renamedDirs {
+				renameFindings = append(renameFindings, finding{dir, ReasonDirectoryRenamed})
+			}
+		}
 	}
 
 	// True when at least one row this library already had is not accounted
@@ -281,8 +452,15 @@ func (s *Scanner) scanRoot(
 
 	// The accumulation order is what the deduplication below preserves: a file
 	// that failed to be read and also failed to parse is reported as unreadable,
-	// which is the more actionable of the two.
-	findings := slices.Concat(walked.findings, probeFindings, parseFindings)
+	// which is the more actionable of the two. renameFindings cannot collide
+	// with the other three, but not simply because it carries a directory's
+	// path — ReasonSubtreeUnreadable, ReasonSubtreeTooDeep and
+	// ReasonSeriesFolderTruncated do too. It is that the loop which builds it
+	// breaks on a path already in walked.skipped, and on a path with any live
+	// evidence under it, before it is ever added to renamedDirs — the first
+	// rules out both subtree reasons, the second the series-folder one, since
+	// a folder that handed files to the parser this run is active.
+	findings := slices.Concat(walked.findings, probeFindings, parseFindings, renameFindings)
 	unmatched := attribute(lib.ID, time.Now(), dedupeFindings(findings))
 
 	if err := s.db.UnmatchedFiles().ReplaceForLibrary(ctx, lib.ID, unmatched); err != nil {
@@ -456,18 +634,22 @@ func (s *Scanner) applyProbes(
 // series that lost an episode has to be stamped as changed, and by then the
 // episode row that named it is gone.
 //
-// skipped is scanRoot's skippedSet, built once from walkResult.skipped and
-// shared with the emptyRootRisk check above it rather than rebuilt here: a
-// row under one of those prefixes is left standing rather than deleted,
-// whether or not this scan is truncated overall. Nothing below a skipped
-// path was confirmed still there or confirmed gone by the walk's end (see
-// walkResult.skipped for the one case where part of it was enumerated before
-// the failure that skipped the rest), so a row under one is not a row the
-// walk found absent — it is a row the walk never finished looking for — and
-// reading that as vanished would delete every title an unreadable or
-// over-deep interior directory happens to hold, on the strength of a
-// permission bit or a directory's own depth rather than anything about the
-// files themselves.
+// skipped is scanRoot's skippedSet, shared with the emptyRootRisk check
+// above it rather than rebuilt here: a row under one of those prefixes is
+// left standing rather than deleted, whether or not this scan is truncated
+// overall. It carries two kinds of entry, for two different reasons a row
+// under them is left standing. Most come from walkResult.skipped: nothing
+// below one of those paths was confirmed still there or confirmed gone by
+// the walk's end (see walkResult.skipped for the one case where part of it
+// was enumerated before the failure that skipped the rest), so a row under
+// one is not a row the walk found absent — it is a row the walk never
+// finished looking for — and reading that as vanished would delete every
+// title an unreadable or over-deep interior directory happens to hold, on
+// the strength of a permission bit or a directory's own depth rather than
+// anything about the files themselves. The rest come from scanRoot's own
+// dot-rename check: the opposite basis, positive evidence that the
+// directory is still there under a different, dot-prefixed name, rather
+// than the walk simply never having finished with it.
 func (s *Scanner) removeVanished(
 	ctx context.Context,
 	index rootIndex,
@@ -532,6 +714,26 @@ func underSkippedSubtree(path string, skipped skippedPrefixes) bool {
 		}
 	}
 	return false
+}
+
+// dotSibling returns the relative path a dot-rename of dirPath's own last
+// segment would leave behind — the exact string scanRoot looks up in
+// walked.hiddenDirs to tell a rename from a deletion.
+//
+// Only the last segment gains the dot: "Serien/Dark" becomes "Serien/.Dark",
+// not ".Serien/.Dark" with every segment prefixed, because a rename only
+// ever touches the one directory being renamed, never its ancestors. A path
+// with no separator at all is a root's own direct child and gains its dot at
+// the front instead: "Kino" becomes ".Kino". dirPath is already relative and
+// slash-separated, the same precondition underSkippedSubtree's own callers
+// rely on, so no further normalising is needed here either — and no segment
+// of it is ever itself dot-prefixed, since the walk never enumerates
+// anything below a hidden directory, so the result is never a double dot.
+func dotSibling(dirPath string) string {
+	if i := strings.LastIndexByte(dirPath, '/'); i >= 0 {
+		return dirPath[:i+1] + "." + dirPath[i+1:]
+	}
+	return "." + dirPath
 }
 
 // mediaFileFrom builds the row for a file that has just been probed.

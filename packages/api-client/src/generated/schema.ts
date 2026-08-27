@@ -1184,13 +1184,17 @@ export interface components {
              *     indistinguishable.
              *
              *     This is the destructive override, and what it costs cannot be undone by
-             *     scanning again. Every indexed file under that root is deleted, and the
-             *     film or episode that played from each one goes with it. Titles are
-             *     identified by a value the server mints rather than by their path, so
-             *     when the files return they return as different titles — while every
-             *     saved playback position still refers to the old ones. Nothing rejoins
-             *     the two afterwards: continue-watching for that library is empty from
-             *     then on, permanently.
+             *     scanning again. Every indexed file under that root is deleted, except
+             *     one the scan itself found reason to leave standing — a subtree it
+             *     could not finish looking at, or a directory it found renamed to a
+             *     hidden name rather than genuinely gone; the response's `unmatched`
+             *     array names those. For everything else, the film or episode that
+             *     played from each deleted file goes with it. Titles are identified by
+             *     a value the server mints rather than by their path, so when the files
+             *     return they return as different titles — while every saved playback
+             *     position still refers to the old ones. Nothing rejoins the two
+             *     afterwards: continue-watching for that library is empty from then on,
+             *     permanently.
              *
              *     Send it only for a root confirmed by hand to be genuinely empty. It is
              *     independent of `full`, and neither implies the other.
@@ -1240,8 +1244,11 @@ export interface components {
             ambiguousSeasons?: number;
         };
         /**
-         * @description A file the parser could not classify. Recorded with a reason rather than
-         *     dropped — nothing disappears from the library without an explanation.
+         * @description An entry the scan could not place — usually a file the parser could not
+         *     classify, sometimes a directory the scan skipped or protected instead of
+         *     walking into, sometimes a whole-root condition with no single path
+         *     responsible for it. Recorded with a reason rather than dropped — nothing
+         *     disappears from the library without an explanation.
          */
         UnmatchedFile: {
             /**
@@ -1250,16 +1257,17 @@ export interface components {
              *     segment and is never a resolved symlink target outside the root. The
              *     mount point is deliberately not disclosed.
              *
-             *     Five reasons produce a value that does not name a file, and a client
+             *     Six reasons produce a value that does not name a file, and a client
              *     that renders this as a link, or assumes it addresses something
              *     playable, must check the reason before it does. A series-folder
-             *     truncation, an unreadable interior directory and one nested too
-             *     deep to walk each carry a directory's own relative path instead —
-             *     not a single file's, because the condition belongs to the
-             *     directory rather than to anything under it. A walk truncation
-             *     carries the empty string: it reports a root too large to finish
-             *     walking, which no one name identifies. So does a path that
-             *     resolved outside its root, which is recorded rather than dropped
+             *     truncation, an unreadable interior directory, one nested too
+             *     deep to walk, and one the scan found renamed to a hidden name
+             *     each carry a directory's own relative path instead — not a
+             *     single file's, because the condition belongs to the directory
+             *     rather than to anything under it. A walk truncation carries the
+             *     empty string: it reports a root too large to finish walking,
+             *     which no one name identifies. So does a path that resolved
+             *     outside its root, which is recorded rather than dropped
              *     precisely because there is nothing safe to name it with.
              *
              *     The value is attacker-influenced: it is a filename off a shared drive,
@@ -1276,10 +1284,12 @@ export interface components {
             /**
              * @description Why it could not be indexed — no leading episode number, no season
              *     folder, an unreadable file, one of the two bounds a scan applies to
-             *     an oversized root, or a subdirectory the scan skipped rather than
-             *     walked into. The text is stable enough to show a household
-             *     directly but is not an enumeration to switch on; treat an unrecognised
-             *     value as displayable prose. It is the reason that says whether `path`
+             *     an oversized root, a subdirectory the scan skipped rather than
+             *     walked into, or a directory the scan found renamed to a hidden
+             *     name and left standing rather than reconciled as removed. The
+             *     text is stable enough to show a household directly but is not an
+             *     enumeration to switch on; treat an unrecognised value as
+             *     displayable prose. It is the reason that says whether `path`
              *     names a file, a directory, or nothing at all.
              * @example no season folder above the file
              */

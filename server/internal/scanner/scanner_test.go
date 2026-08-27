@@ -317,8 +317,24 @@ func removeUnder(t *testing.T, root, relPath string) {
 	}
 }
 
-// renameUnder moves a file from one slash-separated path below root to another,
-// creating the directories above the destination.
+// removeDirUnder deletes a whole directory, and everything under it, at a
+// slash-separated path below root — what a household deleting a folder it no
+// longer wants looks like to the next scan, as distinct from renameUnder,
+// which is what a folder merely moving looks like.
+func removeDirUnder(t *testing.T, root, relPath string) {
+	t.Helper()
+
+	if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(relPath))); err != nil {
+		t.Fatalf("removing %s: %v", relPath, err)
+	}
+}
+
+// renameUnder moves a file or a whole directory from one slash-separated path
+// below root to another, creating the directories above the destination.
+// Renaming a directory to a dot-prefixed name is how the dot-rename scenarios
+// reproduce #238: it leaves exactly the sibling the walk needs to see, as
+// distinct from removeDirUnder, which is what a folder genuinely deleted
+// looks like to the next scan.
 func renameUnder(t *testing.T, root, from, to string) {
 	t.Helper()
 

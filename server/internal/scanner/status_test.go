@@ -146,6 +146,53 @@
 //     and RelativePath of both media_file rows the run must not have deleted,
 //     the number of Movie rows under the root, and the unmatched rows the
 //     refused run left behind
+//  17. a top-level directory renamed to a dot-prefix keeps its rows while
+//     everything else reconciles — #238's own positive case, and scenario 16's
+//     counterpart: the identical walk shape, but with the one piece of
+//     evidence (a dot-prefixed sibling with the missing name) that turns a
+//     refusal into a completed scan. Checks: Status.State and Status.Error,
+//     Counts.FilesSeen, FilesAdded, FilesRemoved and Unmatched, the ID and
+//     RelativePath of the renamed folder's surviving row, the one unmatched
+//     row's Path and Reason, and the number of Movie rows left — proving a
+//     folder genuinely deleted in the very same scan is still reaped
+//  18. a series root's whole series folder keeps its seasons and episodes
+//     across a dot-rename — the series-root variant of scenario 17. Checks:
+//     Status.State, Counts.FilesSeen, FilesRemoved and Unmatched, the one
+//     unmatched row's Path and Reason, the number of Series rows and the ID
+//     of the surviving one, and the Number of both surviving Season rows
+//  19. a season folder renamed to a dot-prefix keeps its rows while the rest
+//     of its series reconciles — the nested case scenarios 17 and 18 do not
+//     reach, one level below a library root's own direct children, with a
+//     genuinely deleted season in the same series still reaped in the same
+//     scan. Checks: Status.State, Counts.FilesSeen, FilesRemoved and
+//     Unmatched, the one unmatched row's Path and Reason, the ID and
+//     RelativePath of the renamed season's surviving row, and the number
+//     of Season rows left
+//  20. a rename to an unrelated dot-name is not protected — the accepted-gap
+//     counterpart to scenario 17: an exact name match is what the evidence
+//     is, not any dot-prefixed sibling appearing nearby. Checks: Status.State,
+//     Counts.FilesRemoved, and the number of Movie rows left
+//  21. a stray dot-sibling does not protect a file deleted from a folder
+//     that still has content — falsifies a build with scanRoot's activeDirs
+//     removed entirely, which scenarios 17 through 20 all pass unchanged
+//     against, since every one of them makes its target directory produce
+//     no live path at all. Checks: Status.State, Counts.FilesSeen,
+//     FilesRemoved and Unmatched, that the deleted episode's row is gone,
+//     the ID of the surviving episode's row, and the Number of the one
+//     surviving Season
+//  22. two directories renamed in one scan are each reported once, in path
+//     order — falsifies a report that collapses several rename findings
+//     into one, drops all but the first, or writes them in whatever order
+//     renamedDirs' map iteration happened to produce. Checks: Status.State,
+//     Counts.FilesSeen, FilesRemoved and Unmatched, both unmatched rows'
+//     Path and Reason in report order, that both protected rows survive,
+//     and the number of Movie rows left
+//  23. a subtree already skipped as unreadable is not also reported as
+//     renamed — a coincidental dot-sibling beside an unreadable directory
+//     must not be misattributed to the rename mechanism's own aggregate
+//     WARN. Checks: Status.State, Counts.Unmatched, the one unmatched
+//     row's Path and Reason, that the skip WARN was logged and the rename
+//     WARN was not, and Counts.FilesRemoved
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -163,7 +210,13 @@
 //     bytes. Every scenario here holds one skipped subtree and rows plainly
 //     inside or plainly outside it, so all of them would pass against a bare
 //     strings.HasPrefix. reconcile_internal_test.go's table is where that is
-//     stated, against underSkippedSubtree directly.
+//     stated, against underSkippedSubtree directly — including scanRoot's own
+//     rename loop, which consults the same function rather than a bare
+//     skippedSet[path] lookup. The one shape where the two would diverge —
+//     a hiddenDirs entry left below a skipped prefix by walkResult.skipped's
+//     partial-batch case — needs a mount that fails mid-read to reproduce,
+//     which is the same integration-harness territory the second bullet
+//     above already puts out of scope.
 //   - A season whose numbering mode is recomputed without the neighbouring
 //     season a skip hid from ParseSeries, and a file that keeps an episode slot
 //     another file's new number wants because the skip kept it out of the
@@ -2138,31 +2191,33 @@ func TestStatus(t *testing.T) {
 		//   1. Plant a chain of empty directories deep enough to trip
 		//      maxWalkDepth. It holds nothing, costs a few dozen mkdir calls,
 		//      and produces exactly one entry in walkResult.skipped.
-		//   2. Rename the real media folder to give it a leading dot. isHidden
-		//      then prunes it in silence — it is not walked, not counted, not
-		//      skipped and not retained — so the walk's account of the root is
-		//      empty while every file is still sitting there.
+		//   2. Delete the real media folder outright — not renamed, not
+		//      hidden, genuinely gone. The walk's account of the root is
+		//      empty because there is truly nothing left to find there.
 		//
-		// A guard suppressed by walkResult.skipped merely being non-empty then
-		// reads step 1 as covering for step 2, runs the removal pass, and
-		// deletes every media_file row under the root — cascading to every
+		// A guard suppressed by walkResult.skipped merely being non-empty
+		// would read step 1 as covering for step 2, run the removal pass, and
+		// delete every media_file row under the root — cascading to every
 		// movie or episode that played from one, and stranding every bit of
 		// watch progress recorded against them. On an ordinary scan, with no
-		// allowEmptyRoot anywhere near the request, and with the household's
-		// files still on the mount the whole time. Nothing about the skipped
+		// allowEmptyRoot anywhere near the request. Nothing about the skipped
 		// chain says anything whatsoever about the rows it took down.
 		//
-		// So the refusal is the assertion here, and it is the conservative
-		// answer by design: this run cannot tell "the library was emptied"
-		// from "the library moved out from under me", and the difference
-		// between those two is only recoverable in one direction.
+		// Deletion rather than a dot-rename deliberately: scanRoot now
+		// recognises a top-level folder renamed to a dot-prefix as exactly
+		// that, provided the walk sees the dot-prefixed sibling — see the
+		// scenario below this one. A genuine deletion leaves no such sibling
+		// for the walk to find, so it stays exactly what it always was: the
+		// one case this guard cannot resolve except by refusing, because
+		// "the library was emptied" and "the library moved out from under me
+		// some other way this run cannot name" produce the identical walk.
 		t.Parallel()
 
 		// The library as the household really has it: a folder of films below
 		// the configured root, indexed by an ordinary scan.
 		root := t.TempDir()
-		writeMedia(t, root, hiddenLibraryFolder+"/Casablanca (1942).mp4", defaultFiller)
-		writeMedia(t, root, hiddenLibraryFolder+"/Metropolis (1927).mp4", defaultFiller)
+		writeMedia(t, root, deletedLibraryFolder+"/Casablanca (1942).mp4", defaultFiller)
+		writeMedia(t, root, deletedLibraryFolder+"/Metropolis (1927).mp4", defaultFiller)
 
 		db := openIndex(t)
 		fake := newFFprobe(t)
@@ -2182,8 +2237,8 @@ func TestStatus(t *testing.T) {
 			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
 				scanner.StateCompleted)
 		}
-		casablanca := mediaFileAt(t, db, roots[0].ID, hiddenLibraryFolder+"/Casablanca (1942).mp4")
-		metropolis := mediaFileAt(t, db, roots[0].ID, hiddenLibraryFolder+"/Metropolis (1927).mp4")
+		casablanca := mediaFileAt(t, db, roots[0].ID, deletedLibraryFolder+"/Casablanca (1942).mp4")
+		metropolis := mediaFileAt(t, db, roots[0].ID, deletedLibraryFolder+"/Metropolis (1927).mp4")
 		if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
 			t.Fatalf("the first scan indexed %d films, want 2 — the rest of this scenario is "+
 				"about whether the next scan deletes them", len(films))
@@ -2194,11 +2249,13 @@ func TestStatus(t *testing.T) {
 		// that explains nothing.
 		overDeepChain(t, root, "Tief")
 
-		// Step 2. The films are still on the mount, byte for byte, under a
-		// name the walk will not look at. Nothing in walkResult records that
-		// this happened, which is what makes the guard's own conservatism the
-		// only thing standing between the rename and the removal pass.
-		renameUnder(t, root, hiddenLibraryFolder, renamedLibraryFolder)
+		// Step 2. Gone — not moved, not hidden, not recoverable from anything
+		// the walk could see. No dot-prefixed sibling is left behind for
+		// scanRoot's rename check to find, so nothing here can tell this
+		// apart from the ordinary case of a household deleting a folder it
+		// no longer wants, which is what makes the guard's own conservatism
+		// the only thing standing between this and the removal pass.
+		removeDirUnder(t, root, deletedLibraryFolder)
 
 		status := runScan(t, s, scanner.Request{})
 
@@ -2289,22 +2346,546 @@ func TestStatus(t *testing.T) {
 				"it and this scenario proved nothing about a skip excusing a missing library")
 		}
 	})
+
+	t.Run("a top-level directory renamed to a dot-prefix keeps its rows while everything else reconciles", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Counts.FilesSeen,
+		// FilesAdded, FilesRemoved and Unmatched, the ID and RelativePath of
+		// the renamed folder's surviving row, that the genuinely deleted
+		// folder's row is gone, the one unmatched row's Path and Reason, and
+		// the number of Movie rows left under the root.
+		//
+		// #238 itself: the positive case scenario 16 exists to be distinguished
+		// from. A folder renamed to a dot-prefix produces the identical walk
+		// scenario 16 refuses over — no file, no finding, no retained path
+		// under its old name — but this time the walk also sees a dot-prefixed
+		// sibling with that exact name, which is the one piece of evidence
+		// scenario 16's fixture never has. That evidence is what turns a
+		// refusal into a completed scan that leaves the renamed folder's rows
+		// standing, and a genuinely deleted folder elsewhere in the very same
+		// scan is still reaped normally — proof this is a precise exception,
+		// not a blanket one.
+		t.Parallel()
+
+		root := t.TempDir()
+		writeMedia(t, root, "Alien (1979)/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Other Title/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Vanished Title/Movie.mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		alien := mediaFileAt(t, db, roots[0].ID, "Alien (1979)/Movie.mp4")
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 3 {
+			t.Fatalf("the first scan indexed %d films, want 3", len(films))
+		}
+
+		renameUnder(t, root, "Alien (1979)", ".Alien (1979)")
+		removeDirUnder(t, root, "Vanished Title")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — a renamed top-level directory is "+
+				"protected, not a reason to refuse the scan", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+
+		// FilesSeen is 1: the walk finds Other Title's film alone. Alien's is
+		// hidden behind its own dot-prefix and Vanished Title's is simply gone.
+		// FilesAdded is 0 — Other Title was already indexed and is unchanged —
+		// FilesRemoved is 1, Vanished Title's, proving the removal pass still
+		// runs normally everywhere this new protection does not reach — and
+		// Unmatched is 1: the protection is silent toward removeVanished but
+		// not toward the report, which is what the assertion below checks.
+		checkCounts(t, status.Counts, counts{seen: 1, added: 0, removed: 1, unmatched: 1})
+
+		if len(status.Report.Unmatched) != 1 {
+			t.Fatalf("Report.Unmatched has %d entries, want 1", len(status.Report.Unmatched))
+		}
+		if got, want := status.Report.Unmatched[0].Path, "Alien (1979)"; got != want {
+			t.Errorf("Report.Unmatched[0].Path = %q, want %q — the entry names the protected "+
+				"directory itself, not any file under it", got, want)
+		}
+		if got, want := status.Report.Unmatched[0].Reason, scanner.ReasonDirectoryRenamed; got != want {
+			t.Errorf("Report.Unmatched[0].Reason = %q, want %q", got, want)
+		}
+
+		got, err := db.MediaFiles().Get(t.Context(), alien.ID)
+		if err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row for %q — a directory the walk "+
+				"finds renamed to its own dot-prefix must not be read as one that lost its files",
+				alien.ID, err, alien.RelativePath)
+		} else if got.RelativePath != alien.RelativePath {
+			t.Errorf("the protected row's RelativePath = %q, want %q — it is left exactly as it "+
+				"was, not rewritten to the name on disk now", got.RelativePath, alien.RelativePath)
+		}
+
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
+			t.Errorf("the root holds %d films after the scan, want 2 — Alien's and Other "+
+				"Title's survive, Vanished Title's is reaped with the rest of the removal pass",
+				len(films))
+		}
+	})
+
+	t.Run("a series root's whole series folder keeps its seasons and episodes across a dot-rename", func(t *testing.T) {
+		// Attributes checked: Status.State, Counts.FilesSeen, FilesRemoved
+		// and Unmatched, the one unmatched row's Path and Reason, the number
+		// of Series rows and the ID of the surviving one, and the Number of
+		// both surviving Season rows.
+		//
+		// The series-root variant of the scenario above: a series folder is a
+		// top-level directory too, so the same protection reaches it, and the
+		// same three-table cascade scenario 15 traces for an unreadable season
+		// applies here for a renamed series — episode, then season, then
+		// series itself, each surviving only because the one below it did.
+		t.Parallel()
+
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 02/01 - Neu.mp4",
+		)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		seasonsBefore := seasonsOf(t, db, dark.ID)
+		if len(seasonsBefore) != 2 {
+			t.Fatalf("the first scan wrote %d seasons, want 2", len(seasonsBefore))
+		}
+
+		renameUnder(t, root, "Dark", ".Dark")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 0, removed: 0, unmatched: 1})
+
+		if len(status.Report.Unmatched) != 1 {
+			t.Fatalf("Report.Unmatched has %d entries, want 1", len(status.Report.Unmatched))
+		}
+		if got, want := status.Report.Unmatched[0].Path, "Dark"; got != want {
+			t.Errorf("Report.Unmatched[0].Path = %q, want %q", got, want)
+		}
+		if got, want := status.Report.Unmatched[0].Reason, scanner.ReasonDirectoryRenamed; got != want {
+			t.Errorf("Report.Unmatched[0].Reason = %q, want %q", got, want)
+		}
+
+		all := seriesUnder(t, db, roots[0].ID)
+		if len(all) != 1 || all[0].ID != dark.ID {
+			t.Fatalf("the root holds series %v after the scan, want just {%q} — a renamed series "+
+				"folder must not be deleted and rebuilt under a new identifier", all, dark.ID)
+		}
+		seasons := seasonsOf(t, db, dark.ID)
+		if len(seasons) != len(seasonsBefore) {
+			t.Errorf("the series holds %d seasons after the scan, want %d — both keep the "+
+				"episodes that keep their media_file rows, so the prune has nothing to collect",
+				len(seasons), len(seasonsBefore))
+		}
+	})
+
+	t.Run("a season folder renamed to a dot-prefix keeps its rows while the rest of its series reconciles", func(t *testing.T) {
+		// Attributes checked: Status.State, Counts.FilesSeen, FilesRemoved
+		// and Unmatched, the one unmatched row's Path and Reason, the ID and
+		// RelativePath of the renamed season's surviving row, and the
+		// number of Season rows left.
+		//
+		// The nested case scenario 18 does not reach: a season folder is not
+		// one of a library root's own direct children. Unlike scenario 18,
+		// where the whole series is renamed and the match is only found by
+		// climbing past the season below it, this one matches at the
+		// renamed season's own level directly — its series, Dark, is active
+		// throughout because Staffel 02 is still there under its own name.
+		t.Parallel()
+
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 02/01 - Neu.mp4",
+			"Dark/Staffel 03/01 - Ende.mp4",
+		)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		seasonsBefore := seasonsOf(t, db, dark.ID)
+		if len(seasonsBefore) != 3 {
+			t.Fatalf("the first scan wrote %d seasons, want 3", len(seasonsBefore))
+		}
+		staffel01 := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/01 - Anfang.mp4")
+
+		renameUnder(t, root, "Dark/Staffel 01", "Dark/.Staffel 01")
+		removeDirUnder(t, root, "Dark/Staffel 03")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — a renamed season is protected, not a "+
+				"reason to refuse the scan", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		// FilesSeen is 1: only Staffel 02's episode is walked. Staffel 01's
+		// is hidden behind its own dot-prefix and Staffel 03's is simply
+		// gone. FilesRemoved is 1 — Staffel 03's episode — proving the
+		// removal pass still runs normally one level below where this
+		// protection reaches, and Unmatched is 1 for the same reason
+		// scenarios 17 and 18 report one: the protection names itself in
+		// the report even though it is silent toward removeVanished.
+		checkCounts(t, status.Counts, counts{seen: 1, removed: 1, unmatched: 1})
+
+		if len(status.Report.Unmatched) != 1 {
+			t.Fatalf("Report.Unmatched has %d entries, want 1", len(status.Report.Unmatched))
+		}
+		if got, want := status.Report.Unmatched[0].Path, "Dark/Staffel 01"; got != want {
+			t.Errorf("Report.Unmatched[0].Path = %q, want %q — the entry names the renamed "+
+				"season, not the series above it or the episode inside it", got, want)
+		}
+		if got, want := status.Report.Unmatched[0].Reason, scanner.ReasonDirectoryRenamed; got != want {
+			t.Errorf("Report.Unmatched[0].Reason = %q, want %q", got, want)
+		}
+
+		got, err := db.MediaFiles().Get(t.Context(), staffel01.ID)
+		if err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row for %q — a season the walk finds "+
+				"renamed to its own dot-prefix must not be read as one that lost its files",
+				staffel01.ID, err, staffel01.RelativePath)
+		} else if got.RelativePath != staffel01.RelativePath {
+			t.Errorf("the protected row's RelativePath = %q, want %q", got.RelativePath,
+				staffel01.RelativePath)
+		}
+
+		seasons := seasonsOf(t, db, dark.ID)
+		if len(seasons) != 2 {
+			t.Errorf("the series holds %d seasons after the scan, want 2 — Staffel 01's and "+
+				"Staffel 02's survive, Staffel 03's is pruned with its last episode gone",
+				len(seasons))
+		}
+	})
+
+	t.Run("a rename to an unrelated dot-name is not protected", func(t *testing.T) {
+		// Attributes checked: Status.State, Counts.FilesRemoved, and the
+		// number of Movie rows left.
+		//
+		// Locks in the accepted gap doc.go now states: the evidence is an
+		// exact match on the missing folder's own name, not any dot-prefixed
+		// sibling appearing nearby. A folder renamed to something that no
+		// longer carries its original name is reaped exactly as if it had
+		// been deleted outright.
+		t.Parallel()
+
+		root := t.TempDir()
+		writeMedia(t, root, "Alien (1979)/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Other Title/Movie.mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+
+		renameUnder(t, root, "Alien (1979)", ".disabled")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, removed: 1})
+
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 {
+			t.Errorf("the root holds %d films after the scan, want 1 — a dot-name that does not "+
+				"match the missing folder's own name gives it no protection", len(films))
+		}
+	})
+
+	t.Run("a stray dot-sibling does not protect a file deleted from a folder that still has content", func(t *testing.T) {
+		// Attributes checked: Status.State, Counts.FilesSeen, FilesRemoved
+		// and Unmatched, that the deleted episode's row is gone, the ID of
+		// the surviving episode's row, and the Number of the one surviving
+		// Season.
+		//
+		// Not a rename: ".Staffel 01" is present from the very first scan,
+		// alongside "Staffel 01" itself — a sync tool's stray, or leftover
+		// from some earlier state of the share, not evidence of anything
+		// moving. What is under test is scanRoot's activeDirs, the half of
+		// the mechanism scenarios 17 through 19 never falsify: every one of
+		// them deletes or renames a directory that ends up producing no
+		// live path at all, so a build with activeDirs removed entirely —
+		// treating every ancestor as inactive — would still pass all four.
+		// Here "Staffel 01" keeps one live episode throughout, which is
+		// exactly the case activeDirs exists to recognise: a directory that
+		// plainly still has content under its own name is never a rename
+		// candidate, dot-sibling or not, so the file actually deleted from
+		// inside it is reaped like any other.
+		t.Parallel()
+
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/02 - Weiter.mp4",
+		)
+		if err := os.MkdirAll(filepath.Join(root, "Dark", ".Staffel 01"), 0o755); err != nil {
+			t.Fatalf("creating the stray dot-sibling: %v", err)
+		}
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		kept := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/01 - Anfang.mp4")
+
+		removeUnder(t, root, "Dark/Staffel 01/02 - Weiter.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, removed: 1, unmatched: 0})
+
+		got, err := db.MediaFiles().Get(t.Context(), kept.ID)
+		if err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the surviving episode's row — a stray "+
+				"dot-sibling must not pin a folder that still has live content", kept.ID, err)
+		} else if got.RelativePath != kept.RelativePath {
+			t.Errorf("the surviving row's RelativePath = %q, want %q", got.RelativePath,
+				kept.RelativePath)
+		}
+
+		seasons := seasonsOf(t, db, dark.ID)
+		if len(seasons) != 1 || seasons[0].Number != 1 {
+			t.Errorf("the series holds seasons %v after the scan, want just season 1 — the "+
+				"deleted episode's own season row is unaffected by the stray dot-sibling",
+				seasons)
+		}
+	})
+
+	t.Run("two directories renamed in one scan are each reported once, in path order", func(t *testing.T) {
+		// Attributes checked: Status.State, Counts.FilesSeen, FilesRemoved
+		// and Unmatched, both unmatched rows' Path and Reason in report
+		// order, that both protected rows survive, and the number of Movie
+		// rows left.
+		//
+		// Every one of scenarios 17 through 21 protects exactly one
+		// directory, so none of them can tell a report that names each
+		// protected directory once apart from one that collapses several
+		// into one entry, drops all but the first, or writes them in
+		// whatever order a map's iteration happened to produce this run.
+		// dedupeFindings' own sort is what pins the order asserted below;
+		// this scenario is what puts more than one rename finding in front
+		// of it to sort.
+		t.Parallel()
+
+		root := t.TempDir()
+		writeMedia(t, root, "Alien (1979)/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Blade Runner (1982)/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Other Title/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Lose Datei.mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := scannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+		})
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 4 {
+			t.Fatalf("the first scan indexed %d films, want 4", len(films))
+		}
+		alien := mediaFileAt(t, db, roots[0].ID, "Alien (1979)/Movie.mp4")
+		bladeRunner := mediaFileAt(t, db, roots[0].ID, "Blade Runner (1982)/Movie.mp4")
+
+		renameUnder(t, root, "Alien (1979)", ".Alien (1979)")
+		renameUnder(t, root, "Blade Runner (1982)", ".Blade Runner (1982)")
+		removeUnder(t, root, "Lose Datei.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+
+		// FilesSeen is 1: Other Title's film alone, since both renamed
+		// directories are hidden and the bare top-level file is simply
+		// gone. FilesRemoved is 1 for that bare file — exercised here with
+		// the rename mechanism actually enabled (hiddenDirs non-empty),
+		// which no scenario that removes a bare top-level file otherwise
+		// does. Unmatched is 2, one entry per protected directory, not per
+		// row underneath either of them.
+		checkCounts(t, status.Counts, counts{seen: 1, removed: 1, unmatched: 2})
+
+		if len(status.Report.Unmatched) != 2 {
+			t.Fatalf("Report.Unmatched has %d entries, want 2", len(status.Report.Unmatched))
+		}
+		wantPaths := []string{"Alien (1979)", "Blade Runner (1982)"}
+		for i, want := range wantPaths {
+			if got := status.Report.Unmatched[i].Path; got != want {
+				t.Errorf("Report.Unmatched[%d].Path = %q, want %q", i, got, want)
+			}
+			if got := status.Report.Unmatched[i].Reason; got != scanner.ReasonDirectoryRenamed {
+				t.Errorf("Report.Unmatched[%d].Reason = %q, want %q", i, got, scanner.ReasonDirectoryRenamed)
+			}
+		}
+
+		for _, row := range []library.MediaFile{alien, bladeRunner} {
+			got, err := db.MediaFiles().Get(t.Context(), row.ID)
+			if err != nil {
+				t.Errorf("MediaFiles().Get(%q) = %v, want the row for %q", row.ID, err, row.RelativePath)
+			} else if got.RelativePath != row.RelativePath {
+				t.Errorf("the protected row's RelativePath = %q, want %q", got.RelativePath, row.RelativePath)
+			}
+		}
+
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 3 {
+			t.Errorf("the root holds %d films after the scan, want 3 — both renamed titles "+
+				"survive, the deleted bare file's does not", len(films))
+		}
+	})
+
+	t.Run("a subtree already skipped as unreadable is not also reported as renamed", func(t *testing.T) {
+		// Attributes checked: Status.State, Counts.Unmatched, the one
+		// unmatched row's Path and Reason, that no aggregate dot-rename
+		// WARN was logged even though the aggregate skip WARN was, and
+		// Counts.FilesRemoved.
+		//
+		// Not a rename: "Staffel 01" loses its read bit, and a dot-prefixed
+		// sibling with its exact name happens to sit beside it the whole
+		// time — a coincidence a real share can produce (a sync tool's own
+		// staging copy, alongside a permission slip on the real folder),
+		// not evidence of anything moving. What is under test is the
+		// underSkippedSubtree check in scanRoot's rename loop: without it,
+		// an unreadable-but-coincidentally-dot-shadowed directory would be
+		// double-counted into renamedDirs and its aggregate WARN. This
+		// fixture's own path happens to be an exact skippedSet member, the
+		// same case a bare skippedSet[path] lookup already caught, so
+		// dedupeFindings' first-wins rule keeps the report itself correct
+		// either way here — walked.findings' own ReasonSubtreeUnreadable
+		// entry wins the collision. The WARN is the only place the check's
+		// absence would show for this exact fixture; a shallower skipped
+		// ancestor with a deeper mismatched row would also lose a report
+		// entry to the same collision, but reproducing that needs the
+		// mid-read partial-batch case walkResult.skipped documents, which
+		// is integration-harness territory this file already puts out of
+		// scope.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 02/01 - Neu.mp4",
+		)
+		if err := os.MkdirAll(filepath.Join(root, "Dark", ".Staffel 01"), 0o755); err != nil {
+			t.Fatalf("creating the coincidental dot-sibling: %v", err)
+		}
+		makeUnreadableDir(t, filepath.Join(root, "Dark", "Staffel 01"))
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		// Seeded directly rather than by an earlier scan: nothing behind an
+		// unreadable directory can be indexed by any scan, this one
+		// included, so an earlier row is the only way this fixture gets
+		// one — the same reason the two-skipped-subtrees scenario above
+		// seeds its rows this way too.
+		seedIndexedRow(t, db, roots[0].ID, "Dark/Staffel 01/01 - Anfang.mp4")
+		s, recorder := recordingScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, added: 1, removed: 0, unmatched: 1})
+
+		if len(status.Report.Unmatched) != 1 {
+			t.Fatalf("Report.Unmatched has %d entries, want 1", len(status.Report.Unmatched))
+		}
+		if got, want := status.Report.Unmatched[0].Path, "Dark/Staffel 01"; got != want {
+			t.Errorf("Report.Unmatched[0].Path = %q, want %q", got, want)
+		}
+		if got, want := status.Report.Unmatched[0].Reason, scanner.ReasonSubtreeUnreadable; got != want {
+			t.Errorf("Report.Unmatched[0].Reason = %q, want %q — an unreadable directory keeps "+
+				"its own reason even when a dot-sibling happens to sit beside it", got, want)
+		}
+
+		warnings := recorder.warnings(t)
+		var sawSkip, sawRename bool
+		for _, w := range warnings {
+			switch w.Message {
+			case "one or more subtrees were skipped rather than walked in this scan":
+				sawSkip = true
+			case "one or more directories were protected as dot-renamed rather than reconciled as removed":
+				sawRename = true
+			}
+		}
+		if !sawSkip {
+			t.Error("no warning logged for the skipped subtree — the fixture is supposed to " +
+				"trip it, so the rest of this scenario proves nothing about a spurious rename " +
+				"warning being absent")
+		}
+		if sawRename {
+			t.Error("a dot-rename warning was logged for a directory that was only ever " +
+				"unreadable — the skippedSet check that keeps renamedDirs to this mechanism's " +
+				"own protections did not hold")
+		}
+	})
 }
 
-// hiddenLibraryFolder is the media folder of the fixture below, and the name it
-// is renamed to.
-//
-// A leading dot is all it takes: isHidden prunes such a directory outright —
-// not descended into, not statted, not reported, not counted as skipped and not
-// counted as retained — so the whole subtree leaves the walk's account of the
-// root without a trace. That silence is #50's design and is right; what it
-// costs is that "the walk found nothing here" and "the walk was told not to
-// look here" are the same observation afterwards, which is exactly the
-// ambiguity the empty-root guard exists to resolve conservatively.
-const (
-	hiddenLibraryFolder  = "Kino"
-	renamedLibraryFolder = ".Kino"
-)
+// deletedLibraryFolder is the media folder of the fixture below, deleted
+// outright rather than moved, hidden or otherwise recoverable from the walk's
+// own account of the root.
+const deletedLibraryFolder = "Kino"
 
 // walkDepthCap restates scanner.maxWalkDepth, which is unexported.
 //
