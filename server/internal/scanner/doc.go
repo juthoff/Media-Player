@@ -155,11 +155,12 @@
 // has none, write the titles, prune what nothing points at, and record the
 // unmatched set last. None of those commutes.
 //
-// One pass is not per root. Once every root has been reconciled, none of them
-// failed and the run has not been cancelled, the thumbnail cache is swept — and
-// it can only run there, because no root can tell whether an identifier belongs
-// to a title under another one. The question it answers has no answer until the
-// last root has finished.
+// One pass is not per root. Once every root has either been reconciled or
+// failed in a way that is known to have changed nothing about it, and the run
+// has not been cancelled, the thumbnail cache is swept — and it can only run
+// there, because no root can tell whether an identifier belongs to a title
+// under another one. The question it answers has no answer until the last root
+// has finished.
 //
 // Removal before titles is what makes a renumbered season work. An episode slot
 // is unique within a season, so a file that has gone has to give its slot up
@@ -378,7 +379,12 @@
 // extracted from, but only one that parses into a title gets a row to name it,
 // so a file the scan could not place has a real frame and no reference — and
 // collecting it would mean extracting it again on the next scan, and the one
-// after that.
+// after that. A root whose scan failed at its walk, its empty-root guard or a
+// probe pass — each before any database write, and each with its index rows
+// still readable independently of what failed — gets the same protection a
+// different way: it never reaches extraction this run, so its own untitled
+// frames are added on its behalf from those rows instead of from anything
+// just produced.
 //
 // The set of live identifiers is otherwise read from those three columns and
 // never from what the run just extracted. A title whose file nobody touched,
@@ -389,12 +395,17 @@
 // Three things have to hold before anything is deleted, and each closes a
 // different way of collecting a frame that is still wanted. The run has to have
 // covered every configured root, because a scan of some of them is not a
-// statement about the library. No root may have failed, because one that could
-// not be read left its half of the index as the last scan wrote it, and one
-// that failed between its thumbnail pass and its title pass has frames on disk
-// that no row names yet. And the run must not have been cancelled, which is not
-// implied by the other two: a cancellation landing after the last root has
-// already succeeded leaves no failure behind at all.
+// statement about the library. No root's failure may have left something this
+// run cannot account for: one that failed before writing anything, with its
+// index rows still readable, left its half of the index exactly as the last
+// scan wrote it and had those rows protect its own untitled frames on the way
+// out — a walk, the empty-root guard or a probe pass, in that shape. Anything
+// else still blocks: a root whose own index read is what failed, because that
+// read is the one thing the protection above needs and there is then nothing
+// to derive it from, on the same footing as a root that failed after it may
+// already have written something. And the run must not have been cancelled,
+// which is not implied by the other two: a cancellation landing after the
+// last root has already succeeded leaves no failure behind at all.
 //
 // A sweep that cannot run costs disk and nothing else, so it never fails the
 // scan. Every title still has its picture, every row still points at a real
@@ -403,10 +414,10 @@
 // A run that does not qualify says which clause stopped it, because a scan that
 // reports success while the cache grows is otherwise a state nothing connects:
 // an operator who scans one library at a time never sweeps, and neither does
-// one whose share holds a directory the walk cannot read — which anyone who can
-// write to that share can arrange and leave. A cache directory that does not
-// exist yet is the one silent case, being the ordinary state of a deployment
-// with no ffmpeg.
+// one whose root's own index read failed, or whose root failed after it may
+// have already written something this run cannot untangle from what the index
+// now shows. A cache directory that does not exist yet is the one silent case,
+// being the ordinary state of a deployment with no ffmpeg.
 //
 // # Known and accepted limits
 //

@@ -366,6 +366,14 @@ func (s *Scanner) run(roots []library.Library, mode scanMode, done chan struct{}
 //
 // A cancelled run is the one exception: there is no point walking the remaining
 // roots when the process is leaving.
+//
+// It keeps two accounts of a run's root failures rather than one: failures,
+// the whole list, becomes Status.Error regardless of what follows; blocking, a
+// subset of it, is what the cache sweep's eligibility is judged on.
+// rootUntouchedError is the discriminator scanRoot marks a failure with, and
+// the split changes only whether the cache is swept, never the run's own
+// verdict — a run with a root failure that left blocking untouched still
+// records failed and still names that root (#201).
 func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, string) {
 	if s.prober == nil {
 		// Refused before anything is walked. Every file would fail its probe
@@ -376,16 +384,34 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 
 	report := &Report{}
 	var failures []string
-	// Every frame any root has in the cache — the ones extracted this run and the
-	// ones already there that it found — which the sweep spares alongside the
-	// ones the rows name. Filled unconditionally, including by a root that then
-	// fails — defensively rather than because anything depends on it today, since
-	// a failure means no sweep runs at all and the set is dropped with the run.
+	// The subset of failures that leave the sweep unsafe to run. Every root
+	// failure joins failures, which is what the run's own Status.Error reports
+	// regardless of the sweep; only the ones that were not a rootUntouchedError
+	// join this list too, which is what sweepable and sweepBlockedBy are asked
+	// about instead — so a root whose scan failed before it wrote anything does
+	// not disable the sweep for every root that did reconcile.
+	var blocking []string
+	// recordFailure is what keeps the two lists above from drifting apart: the
+	// risk of appending to one and forgetting the other, by hand, at three call
+	// sites, is exactly issue #201 again — silently, with a green build. The
+	// parameter is named rootUntouched rather than untouched so it cannot
+	// shadow the package-level untouched function this loop calls indirectly
+	// through scanRoot.
+	recordFailure := func(message string, rootUntouched bool) {
+		failures = append(failures, message)
+		if !rootUntouched {
+			blocking = append(blocking, message)
+		}
+	}
+	// Every frame any root has in the cache: the ones extracted this run, the
+	// ones already there that thumbnailAll found, and the ones untouched added
+	// on a root's behalf when its failure left it out of blocking. The sweep
+	// spares all of them alongside the ones the rows name.
 	produced := make(map[string]struct{})
 
 	for _, root := range roots {
 		if s.ctx.Err() != nil {
-			failures = append(failures, failureInterrupted)
+			recordFailure(failureInterrupted, false)
 			break
 		}
 
@@ -394,12 +420,17 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 		summary, unmatched, err := s.scanRoot(s.ctx, root, mode, produced)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				failures = append(failures, failureInterrupted)
+				// Recorded as blocking here too, not left to runErr alone:
+				// sweepBlockedBy checks this list for failureInterrupted
+				// precisely because a root can report Canceled while s.ctx is
+				// not Err() yet.
+				recordFailure(failureInterrupted, false)
 				break
 			}
 			s.logger.ErrorContext(s.ctx, "a library root could not be scanned",
 				"library", root.Name, "error", err)
-			failures = append(failures, rootFailure(root, err))
+			var untouchedErr *rootUntouchedError
+			recordFailure(rootFailure(root, err), errors.As(err, &untouchedErr))
 			continue
 		}
 
@@ -419,17 +450,18 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 	// to be about the same context, or a cancellation landing between them would
 	// have the log describe a run that was never refused for that reason.
 	runErr := s.ctx.Err()
-	if sweepable(mode, failures, runErr) {
+	if sweepable(mode, blocking, runErr) {
 		s.sweepThumbnails(s.ctx, produced)
 	} else {
 		// Said out loud, because a suppressed sweep is otherwise invisible: the
 		// scan reports success, the cache keeps growing, and nothing connects the
 		// two. An operator who scans one library at a time never sweeps; so does
-		// one whose share has a directory the walk cannot read, which is a state
-		// anyone who can write to it can create and leave. Naming the clause that
-		// failed is what makes that diagnosable rather than mysterious.
+		// one whose root failed after it had already written something this run
+		// cannot untangle from what the referenced set now shows. Naming the
+		// clause that failed is what makes that diagnosable rather than
+		// mysterious.
 		s.logger.InfoContext(s.ctx, "the thumbnail cache was not swept",
-			"reason", sweepBlockedBy(mode, failures, runErr))
+			"reason", sweepBlockedBy(mode, blocking, runErr))
 	}
 
 	return report, strings.Join(failures, "; ")

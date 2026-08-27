@@ -102,7 +102,7 @@ type rootIndex struct {
 //     refusal does not apply, because a root whose whole budget went to
 //     entries this server does not index reports no files seen while being
 //     nothing like empty — refusing it would fail a scan that can otherwise
-//     complete, and take the run's thumbnail sweep down with it.
+//     complete.
 //   - Before anything below is reconciled, an indexed directory the walk found
 //     no live evidence under is checked against the dot-prefixed siblings the
 //     walk saw: a match protects that directory's rows from the removal pass
@@ -135,6 +135,20 @@ type rootIndex struct {
 // scan-wide state that no single root owns, and because a root that fails part
 // way through has still put real files on disk that the sweep must not treat as
 // orphans.
+//
+// An error return is not one thing. The empty-root guard and a probe pass —
+// both reached only once the index has already been read — come back wrapped
+// in rootUntouchedError, and protectIndexed has by then already added this
+// root's cached-but-untitled frames to produced. A failed walk comes back
+// wrapped the same way only if the index read this function then makes on its
+// own behalf succeeds, so protectIndexed still has something to derive from;
+// if that read fails too, the walk's error comes back bare instead. The index
+// read failing on its own ordinary path is never wrapped, for the same
+// reason — it is the one thing every wrap site needs in hand, so its own
+// failure leaves nothing to protect by. Every failure at or after applyProbes'
+// first write comes back bare as well, because a write may already have
+// happened. scanAll is what reads the distinction, and only for whether the
+// scan-wide sweep still runs — the run itself is reported failed either way.
 func (s *Scanner) scanRoot(
 	ctx context.Context,
 	lib library.Library,
@@ -145,6 +159,32 @@ func (s *Scanner) scanRoot(
 
 	walked, err := s.walkRoot(ctx, lib)
 	if err != nil {
+		// The walk never writes anything, so this root's referenced ids are
+		// exactly what the last successful scan left them. Its media_file rows
+		// are a separate read that does not depend on the walk having
+		// succeeded, so they can still be read here for the one thing
+		// referenced alone does not cover: a cached frame for a file this
+		// index holds but that named no title, which only protectIndexed's
+		// addition to produced spares from the sweep. The plain ListByLibrary
+		// read rather than loadRoot's full one: protectIndexed needs nothing
+		// else loadRoot fetches, and a series root's season and episode
+		// queries failing for a reason of their own must not turn a root that
+		// wrote nothing into one this run cannot untangle. See
+		// rootUntouchedError.
+		files, listErr := s.db.MediaFiles().ListByLibrary(ctx, lib.ID)
+		if listErr == nil {
+			return summary, nil, untouched(produced, files, err)
+		}
+		// The read will not answer either, so there is nothing to protect by
+		// and nothing distinguishes this root's untitled frames from ones a
+		// write in progress could have produced. Left unwrapped: blocking.
+		//
+		// Logged rather than discarded, at the level every other "could not"
+		// line in this package uses: the walk's own error is what rootFailure
+		// renders and what reaches an operator, so without this line nothing
+		// says the index read was the reason the sweep stayed off too.
+		s.logger.WarnContext(ctx, "could not read the index to protect a root's frames after its walk failed",
+			"library", lib.Name, "error", listErr)
 		return summary, nil, err
 	}
 	// Retained entries count too: a file the walk could not stat is still a file
@@ -156,6 +196,10 @@ func (s *Scanner) scanRoot(
 	// snapshot, and after the removal that mapping exists nowhere else.
 	index, err := s.loadRoot(ctx, lib)
 	if err != nil {
+		// The read that would tell protectIndexed what to spare is exactly
+		// what failed, so there is nothing to protect by. Left unwrapped:
+		// blocking, on the same reasoning as the walk's own failed-index case
+		// above.
 		return summary, nil, err
 	}
 
@@ -354,8 +398,7 @@ func (s *Scanner) scanRoot(
 			// unplayable dump sorting ahead of the real media — also has
 			// FilesSeen == 0, and is not empty at all. Reading that as an
 			// empty root would refuse a scan this package can otherwise
-			// complete, and the refusal blocks the whole run's thumbnail
-			// sweep along with it.
+			// complete.
 			//
 			// Gated on emptyRootRisk rather than on walked.skipped being
 			// non-empty, deliberately: a root whose ENTIRE indexed content
@@ -369,7 +412,11 @@ func (s *Scanner) scanRoot(
 			// files are deleted on the strength of an unrelated directory a
 			// few mkdir calls away from anyone who can write to the share.
 			// See emptyRootRisk's own definition above.
-			return summary, nil, errRootEmptied
+			//
+			// Fires before removeVanished ever runs, so nothing has been
+			// deleted yet; see rootUntouchedError. index.files is already in
+			// hand, so untouched spares this root's untitled frames too.
+			return summary, nil, untouched(produced, index.files, errRootEmptied)
 		}
 		// Logged before anything is deleted rather than after, so that a run
 		// interrupted partway through the removal still left the record of what
@@ -390,11 +437,18 @@ func (s *Scanner) scanRoot(
 
 	probes, err := s.probeAll(ctx, lib.Path, targets)
 	if err != nil {
-		return summary, nil, err
+		// Every probe runs read-only; every database write happens afterwards
+		// in applyProbes, which an error here means was never reached. See
+		// rootUntouchedError. index.files is already in hand, so untouched
+		// spares this root's untitled frames too.
+		return summary, nil, untouched(produced, index.files, err)
 	}
 
 	current, present, probeFindings, err := s.applyProbes(ctx, lib, walked, index, probes, &summary)
 	if err != nil {
+		// applyProbes is the first pass in this function that writes
+		// (MediaFiles().Upsert), so from here down a failure can have left
+		// rows behind and is never wrapped in rootUntouchedError.
 		return summary, nil, err
 	}
 
@@ -467,6 +521,63 @@ func (s *Scanner) scanRoot(
 		return summary, nil, err
 	}
 	return summary, unmatched, nil
+}
+
+// untouched spares this root's already-cached, untitled frames on files'
+// behalf and returns its failure wrapped in rootUntouchedError, so a wrap
+// site can never do one without the other. It is this package's only route
+// to constructing a rootUntouchedError; protectIndexed is not meant to be
+// called any other way.
+//
+// The two used to be a comment above a bare &rootUntouchedError{err} at each
+// site, which is exactly the shape a fourth wrap point could be added under
+// without the protection — silently reopening the gap #201's fix closed.
+// Requiring files here instead makes that easy to get wrong loudly rather
+// than silently: a wrap site with nothing to protect by has to say so by
+// skipping this function, not by forgetting a line next to it.
+func untouched(produced map[string]struct{}, files []library.MediaFile, err error) error {
+	protectIndexed(produced, files)
+	return &rootUntouchedError{err}
+}
+
+// protectIndexed derives the cached-frame identifier of every file in files
+// and adds it to produced, so a root that fails before thumbnailAll ever runs
+// for it still spares whatever a prior scan cached for those files.
+//
+// referenced, read fresh from the database at sweep time, already spares any
+// frame a movie, series or episode row names — that half needs nothing here,
+// since none of those rows changes on the paths that call this. What
+// referenced does not cover is a frame for a file that is indexed but parsed
+// into no title: thumbnailAll's own comment on produced is why those survive
+// an ordinary successful scan, and a root this function is called for never
+// reaches thumbnailAll to repeat that. Without this, such a frame is
+// collected the next time the sweep runs and re-extracted, at a full ffmpeg
+// cost, the next time this root scans cleanly — a cost a share writer could
+// otherwise force on demand by toggling the root between reconciling and
+// failing untouched. See rootUntouchedError.
+//
+// Takes the files rather than a whole rootIndex on purpose: this is the one
+// thing every caller needs, and untouched's own walk-failure caller reads it
+// with a plain MediaFiles().ListByLibrary rather than loadRoot's full read —
+// a series root's season and episode queries have nothing to do with
+// protecting a frame, and a failure in one of them must not turn a root that
+// wrote nothing into one this run cannot untangle.
+//
+// Deriving the identifier here rather than reading it off a row is the same
+// move thumbnailAll makes and for the same reason: it is computable from a
+// row this pass already holds, without opening anything, so protecting a
+// frame costs a hash and a map insert rather than a stat or a read.
+// thumbnailID is the one place that derivation runs, precisely so this and
+// thumbnailAll cannot drift from each other and protect a name nothing on
+// disk uses, silently.
+//
+// Every file gets an entry whether or not it ever had a frame cached, since
+// nothing here stats the cache directory — harmless, because produced only
+// ever spares an id, never requires one to exist.
+func protectIndexed(produced map[string]struct{}, files []library.MediaFile) {
+	for _, file := range files {
+		produced[thumbnailID(file)] = struct{}{}
+	}
 }
 
 // loadRoot reads what the index already holds for a root, before anything is
