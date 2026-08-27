@@ -76,6 +76,55 @@ var errRootUnreadable = errors.New("scanner: a library root could not be read")
 // silently, asking for this.
 var errRootEmptied = errors.New("scanner: a library root that held files walked to nothing")
 
+// rootUntouchedError marks a scanRoot failure that happened before that
+// root's scan attempted a single database write: the empty-root guard, a
+// probe pass, or a walk failure whose own fallback read of the root's
+// media_file rows still answers. A root that fails at any of those points
+// leaves the index, and so the thumbnail cache's referenced-id set, exactly
+// as the previous scan left them: nothing this run could have swept out from
+// under a title it did not touch. It also cached no new frame of its own,
+// since every one of those points precedes thumbnailAll — the other
+// direction the sweep could be wrong in.
+//
+// A root's own index read failing on its ordinary path is never one of
+// these, and neither is a walk failure whose own fallback read also fails:
+// both are left bare rather than wrapped, because the read that would say
+// what to protect is exactly the one that did not answer.
+//
+// scanAll is what reads this: a root wrapped in it still names the run's
+// overall failure the same as any other, but it is left out of the narrower
+// list that decides whether the cache sweep runs, so one unreachable root does
+// not disable the sweep for every root that did reconcile (#201) — a household
+// with one drive unplugged used to reclaim no cache byte for as long as it
+// stayed unplugged, on every other root too.
+//
+// It wraps rather than replaces the underlying error, via Unwrap, so that
+// rootFailure's own errors.Is switch and scanAll's context.Canceled check
+// still see straight through it.
+//
+// untouched is this package's only route to constructing one: it calls
+// protectIndexed with the files a wrap site has in hand — the empty-root
+// guard and a probe failure already have index.files from an earlier loadRoot,
+// and the walk-failure path reads its own with a plain
+// MediaFiles().ListByLibrary rather than loadRoot's full read, since a series
+// root's season and episode queries have nothing to do with protecting a
+// frame — before returning the wrapped error, so a rootUntouchedError can
+// never exist without the protection its safety argument depends on.
+type rootUntouchedError struct {
+	// err is the failure being marked, never nil: untouched, this package's
+	// only route to one, always passes an error a call just returned.
+	err error
+}
+
+// Error returns the wrapped error's message, unchanged — this type exists to
+// be matched with errors.As, not read from.
+func (e *rootUntouchedError) Error() string { return e.err.Error() }
+
+// Unwrap exposes the wrapped error to errors.Is and errors.As: rootFailure's
+// sentinel switch and scanAll's context.Canceled check both match straight
+// through this wrapper because of it.
+func (e *rootUntouchedError) Unwrap() error { return e.err }
+
 // failureProbeUnavailable is what a scan reports when the deployment has no
 // ffprobe.
 //

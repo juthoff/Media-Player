@@ -80,8 +80,11 @@
 //  20. a picture this run could not regenerate is not swept — checks: the bytes
 //     read back at the identifier the row still carries, Movie.ImageID, and
 //     that no file exists at the identifier the changed file would derive
-//  21. a run with a failed root sweeps nothing — checks: Status.State and that
-//     the superseded frame under the root that did scan is still there
+//  21. a root that fails before it wrote anything does not stop the sweep for
+//     the roots that reconciled — checks: Status.State, the cache directory's
+//     entries, that the superseded frame under the healthy root is gone, and
+//     the failed root's own Movie.ImageID and the size and modification time of
+//     the frame it names
 //  22. only a run that reconciled every root sweeps — checks, for a request
 //     naming one of two roots and for one naming both: Status.State and whether
 //     the superseded frame survived
@@ -118,6 +121,15 @@
 //  32. a file whose extraction failed is asked again on the next scan — checks:
 //     the base names ffmpeg was run for on each of two scans, Movie.ImageID
 //     before and after, and the cache directory's entries
+//  33. a root that walked to nothing keeps the frame of a file no row names —
+//     checks: Status.State, that Status.Error names the empty-root refusal, the
+//     cache directory's entries after the failed run, that the healthy root's
+//     superseded frame is gone, and that the unplaceable file's frame — absent
+//     from Images().ReferencedIDs before the run — is still there
+//  34. a root that would not be read keeps the frame of a file no row names —
+//     checks: the same set, with Status.Error naming the unreachable root, so
+//     that the protection is the walk's own fallback rather than the empty-root
+//     guard's
 //
 // Out of scope:
 //   - What the frame looks like, and the argv ffmpeg is given, both of which are
@@ -127,6 +139,14 @@
 //     conjunction of three clauses and one of them cannot be produced from
 //     outside the package; sweep_internal_test.go tables all eight combinations
 //     and says why it lives inside.
+//   - The other half of scenario 21's rule: a root that failed *after* it had
+//     begun writing — mid-removal, mid-extraction or mid-title-write — does
+//     still block the sweep, and there is no way to provoke one of those from
+//     outside the package, because every root a request can reach is one
+//     storage minted a row for and so one whose writes succeed.
+//     scanner_internal_test.go drives that arm against a root whose identifier
+//     names no library row, so its very first write is a foreign-key violation;
+//     sweepable's own table covers the rule it is judged by.
 //   - A thumbnail served over HTTP: getImage still answers 501.
 package scanner_test
 
@@ -540,6 +560,160 @@ func stageScopedSweep(t *testing.T) scopedSweep {
 	writeFile(t, filepath.Join(films, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
 
 	return scopedSweep{scanner: s, cacheDir: cacheDir, roots: roots, superseded: superseded}
+}
+
+// untouchedProtection is the staged pair of roots that scenarios 33 and 34 are
+// each judged against: a series root holding one episode the parser places and
+// one file it cannot, a movie root whose own frame an edit has just stranded,
+// and one scan already run over both so that every frame is in the cache.
+//
+// The unplaceable file is the whole point of it. Every indexed file is
+// extracted from, and only one that parses into a title gets a row to name the
+// result — so that file's frame is in the cache and in no image_id column
+// anywhere, and the only thing that can spare it from the sweep is the produced
+// set. A root that fails before thumbnailAll never reaches the pass that fills
+// that set, which is why protectIndexed exists and why both scenarios stage
+// exactly this file.
+type untouchedProtection struct {
+	// scanner is the Scanner that ran the first scan, ready for a second.
+	scanner *scanner.Scanner
+	// db is the index behind it, for reading rows back.
+	db *storage.DB
+	// cacheDir is where its frames are.
+	cacheDir string
+	// roots are the movie root and the series root, in that order.
+	roots []library.Library
+	// seriesRoot is the mount of the series root, which each scenario breaks in
+	// its own way.
+	seriesRoot string
+	// stray is the identifier of the unplaceable file's cached frame: the one no
+	// movie, series or episode row names.
+	stray string
+	// episode is the identifier of the placeable episode's frame, which both the
+	// episode row and the series row name and which is therefore safe from the
+	// sweep however the run goes. It is here so that the cache can be compared
+	// whole rather than one file at a time.
+	episode string
+	// superseded is the identifier of the movie root's frame that the edit below
+	// stranded: gone once the sweep runs, still there if a failed root held the
+	// sweep back.
+	superseded string
+}
+
+// stageUntouchedProtection builds that pair and leaves the series root intact,
+// for the caller to break.
+//
+// A helper rather than a shared fixture, for stageScopedSweep's reason: the two
+// scenarios fail the same root in two different ways, and each needs its own
+// index, its own cache and its own mount to do it to.
+func stageUntouchedProtection(t *testing.T) untouchedProtection {
+	t.Helper()
+
+	db := openIndex(t)
+	probe := newFFprobe(t)
+	ffmpeg := newFFmpeg(t)
+	cacheDir := newCacheDir(t)
+	films := writeTree(t, "Casablanca.mp4")
+	series := writeTree(t,
+		"Dark/Staffel 01/01 - Geheimnisse.mp4",
+		"lost in the root.mp4",
+	)
+	roots := seedRoots(t, db,
+		library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+		library.Library{Name: "Serien", Type: library.TypeSeries, Path: series},
+	)
+	s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+	runScan(t, s, scanner.Request{})
+
+	staged := untouchedProtection{
+		scanner:    s,
+		db:         db,
+		cacheDir:   cacheDir,
+		roots:      roots,
+		seriesRoot: series,
+		stray:      derivedImageID(t, db, roots[1].ID, "lost in the root.mp4"),
+		episode:    derivedImageID(t, db, roots[1].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4"),
+		superseded: derivedImageID(t, db, roots[0].ID, "Casablanca.mp4"),
+	}
+
+	// The preconditions, all four of them load-bearing: without any one, both
+	// scenarios below would pass against a scanner that never learned to
+	// protect anything.
+	if entries := unmatchedFor(t, db, roots[1].ID); len(entries) != 1 ||
+		entries[0].Path != "lost in the root.mp4" {
+		t.Fatalf("the first scan reported %v as unplaceable, want exactly the stray file — "+
+			"a file the parser placed after all would have a row naming its frame, and the "+
+			"sweep would spare it for a reason these scenarios are not about",
+			unmatchedPairs(entries))
+	}
+	for _, id := range []string{staged.stray, staged.episode, staged.superseded} {
+		if !cachedFrameExists(t, cacheDir, id) {
+			t.Fatalf("the first scan cached no frame at %q; there is nothing for the second "+
+				"one to keep or collect", id)
+		}
+	}
+	referenced, err := db.Images().ReferencedIDs(t.Context())
+	if err != nil {
+		t.Fatalf("reading which frames the rows name: %v", err)
+	}
+	if _, named := referenced[staged.stray]; named {
+		t.Fatalf("a row names the stray file's frame %q, so the sweep would spare it whatever "+
+			"produced held — the scenarios below would then prove nothing about "+
+			"protectIndexed", staged.stray)
+	}
+	if _, named := referenced[staged.episode]; !named {
+		t.Fatalf("no row names the placed episode's frame %q, so the cache comparison below "+
+			"would be asserting the wrong shape", staged.episode)
+	}
+
+	// The edit that strands the movie root's frame: a new size means a new
+	// identifier, so after the second scan no row names this one and it is an
+	// orphan the sweep must collect — which is how each scenario tells a sweep
+	// that ran from one that was held back.
+	writeFile(t, filepath.Join(films, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
+
+	return staged
+}
+
+// checkUntouchedProtection asserts what a run whose series root failed
+// untouched must have left on disk: the healthy root's orphan collected, and
+// the failed root's unreferenced frame kept.
+//
+// Shared by scenarios 33 and 34 because the claim really is the same one — the
+// two differ only in where inside scanRoot the series root gives up, and each
+// asserts that difference itself before calling this.
+func checkUntouchedProtection(t *testing.T, staged untouchedProtection) {
+	t.Helper()
+
+	current := derivedImageID(t, staged.db, staged.roots[0].ID, "Casablanca.mp4")
+	if current == staged.superseded {
+		t.Fatalf("the replaced film still derives %q; nothing was superseded, so the sweep "+
+			"had no orphan to collect and half of this scenario would pass on a scanner "+
+			"that sweeps nothing", staged.superseded)
+	}
+
+	want := []string{current + ".jpg", staged.episode + ".jpg", staged.stray + ".jpg"}
+	slices.Sort(want)
+	if got := cacheEntries(t, staged.cacheDir); !slices.Equal(got, want) {
+		t.Errorf("the cache holds %v, want %v", got, want)
+	}
+	if cachedFrameExists(t, staged.cacheDir, staged.superseded) {
+		t.Errorf("the sweep left %q, the frame of an encode no row names any more — the root "+
+			"that failed wrote nothing, so it stranded nothing and must not hold the sweep "+
+			"back for the root that did reconcile", staged.superseded)
+	}
+	// The assertion the fix is for. This frame belongs to a file the failed root
+	// has indexed and could not place, so no row names it and the run that
+	// failed never reached the pass that would have put it in produced.
+	// protectIndexed is the only thing standing between it and the sweep.
+	if !cachedFrameExists(t, staged.cacheDir, staged.stray) {
+		t.Errorf("the sweep took %q, the frame of a file the failed root has indexed and "+
+			"could not place — no row names it and that root never reached thumbnailAll, so "+
+			"without protectIndexed it looks like an orphan; collecting it costs a full "+
+			"ffmpeg the next time that root scans cleanly, on demand, to anyone who can "+
+			"take the root away and give it back", staged.stray)
+	}
 }
 
 // derivedImageID recomputes the identifier of one file's thumbnail from the row
@@ -1789,25 +1963,31 @@ func TestThumbnails(t *testing.T) {
 		}
 	})
 
-	t.Run("a run with a failed root sweeps nothing", func(t *testing.T) {
-		// Attributes checked: Status.State, and that the superseded frame under
-		// the root that did scan is still in the cache.
+	t.Run("a root that fails before it wrote anything does not stop the sweep for the roots that reconciled", func(t *testing.T) {
+		// Attributes checked: Status.State, that the superseded frame under the
+		// root that did reconcile is gone, and that the unreadable root's own
+		// frame is still there at the size and modification time it had, with
+		// Movie.ImageID on its row unchanged.
 		t.Parallel()
 
 		if os.Geteuid() == 0 {
 			t.Skip("skipping: running as root, which can read a directory with no read bit")
 		}
 
-		// A root that could not be read left its half of the library exactly as
-		// the last scan wrote it, so the rows this run can see are not a
-		// statement about which frames are still spoken for. Sweeping anyway
-		// would delete every picture under the root whose NAS was down — a
-		// household unplugging one drive for an evening comes back to half a
-		// library of grey rectangles, and the frames are only regenerated by a
-		// scan that re-reads those files over SMB.
+		// The narrow reading of the rule, and issue #201. A root whose walk
+		// never got off the ground wrote nothing at all — no probe applied, no
+		// row removed, no title reconciled — so every identifier its half of the
+		// library refers to is exactly the one the last successful scan left
+		// there, and its half of the referenced set is complete. The rows under
+		// the roots that did reconcile are complete too, because those roots
+		// finished. Between them the set is a true statement about the whole
+		// library, and refusing to sweep on it meant a household with one drive
+		// unplugged never reclaimed a byte for as long as it stayed unplugged.
 		//
-		// The cost of the rule is visible here too: root A's superseded frame is
-		// genuinely dead and survives anyway, until the next clean run.
+		// So both halves are asserted here, and they are the two halves of the
+		// claim: the dead frame under the healthy root goes, and the live frame
+		// under the failed root — which this run could not have regenerated,
+		// nor even re-derived an identifier for — stays exactly where it is.
 		db := openIndex(t)
 		probe := newFFprobe(t)
 		ffmpeg := newFFmpeg(t)
@@ -1825,6 +2005,16 @@ func TestThumbnails(t *testing.T) {
 		if !cachedFrameExists(t, cacheDir, superseded) {
 			t.Fatalf("the first scan cached no frame at %q", superseded)
 		}
+		// The frame of the root that is about to fail, and the one the sweep
+		// must not confuse for an orphan just because this run learned nothing
+		// new about it.
+		stranded := derivedImageID(t, db, roots[1].ID, "Metropolis.mp4")
+		checkImageID(t, "Movie{Metropolis}", movieNamed(t, db, roots[1].ID, "Metropolis").ImageID, stranded)
+		before := statCache(t, cacheDir)
+		if _, ok := before[stranded+".jpg"]; !ok {
+			t.Fatalf("the first scan cached no frame at %q, so the second root has nothing to "+
+				"keep and half of this scenario would pass on any scanner", stranded)
+		}
 
 		writeFile(t, filepath.Join(films, "Casablanca.mp4"), minimalMP4(defaultFiller*4))
 		if err := os.Chmod(shorts, 0o000); err != nil {
@@ -1837,15 +2027,51 @@ func TestThumbnails(t *testing.T) {
 		})
 
 		status := runScan(t, s, scanner.Request{})
+		// Unchanged by the fix, and deliberately so: what a walk that would not
+		// run costs is still the whole run's verdict. Only the sweep's licence
+		// was ever at stake.
 		if status.State != scanner.StateFailed {
 			t.Fatalf("Status.State = %q (%s), want %q — the scenario needs a run that failed",
 				status.State, status.Error, scanner.StateFailed)
 		}
 
-		if !cachedFrameExists(t, cacheDir, superseded) {
-			t.Errorf("the sweep took %q on a run whose second root could not be read; the rows "+
-				"it saw are not a statement about the whole library, and the frames under the "+
-				"unreachable root are the ones a household loses", superseded)
+		current := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		if current == superseded {
+			t.Fatalf("the replaced film still derives %q; nothing was superseded and the "+
+				"assertion below would pass on a scanner that sweeps nothing", superseded)
+		}
+
+		want := []string{current + ".jpg", stranded + ".jpg"}
+		slices.Sort(want)
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, want) {
+			t.Errorf("the cache holds %v, want %v — a root that failed at its walk wrote no row "+
+				"and so stranded no frame, and holding the sweep back for it leaves the dead "+
+				"picture of a root that did reconcile in the cache for as long as that root "+
+				"stays unreadable", got, want)
+		}
+		if cachedFrameExists(t, cacheDir, superseded) {
+			t.Errorf("the sweep left %q, the frame of an encode no row names any more, because "+
+				"another root could not be read — the failing root wrote nothing, so it stranded "+
+				"nothing and takes nothing with it", superseded)
+		}
+
+		// The other half. Nothing under the failed root was re-read, so its row
+		// still names the frame it named before, and that frame has to be
+		// untouched — byte length and mtime, since a deletion and a
+		// regeneration are both visible there and neither may happen.
+		checkImageID(t, "Movie{Metropolis}", movieNamed(t, db, roots[1].ID, "Metropolis").ImageID, stranded)
+		after := statCache(t, cacheDir)
+		kept, still := after[stranded+".jpg"]
+		if !still {
+			t.Fatalf("the sweep took %q, which Movie{Metropolis}.ImageID still names — the run "+
+				"could not read that root, so it learned nothing that makes the frame an orphan",
+				stranded)
+		}
+		was := before[stranded+".jpg"]
+		if kept.size != was.size || !kept.modTime.Equal(was.modTime) {
+			t.Errorf("the cached frame %q is %d bytes at %v, was %d bytes at %v — the run rewrote "+
+				"the picture of a root it never read", stranded, kept.size, kept.modTime,
+				was.size, was.modTime)
 		}
 	})
 
@@ -2509,5 +2735,102 @@ func TestThumbnails(t *testing.T) {
 			t.Errorf("the cache holds %v, want the retried file's frame %q among them",
 				got, casablanca+".jpg")
 		}
+	})
+
+	t.Run("a root that walked to nothing keeps the frame of a file no row names", func(t *testing.T) {
+		// Attributes checked: Status.State, that Status.Error carries the
+		// empty-root refusal's own sentence, the cache directory's entries, that
+		// the healthy root's superseded frame is gone, and that the unplaceable
+		// file's frame — asserted absent from Images().ReferencedIDs while the
+		// root was still healthy — is still there.
+		t.Parallel()
+
+		// The half of #201 that scenario 21 does not reach. That one fails a root
+		// holding only files the parser places, so every frame under it is named
+		// by a row and the referenced set alone keeps it safe. The frames that
+		// set says nothing about are the ones belonging to files a root has
+		// indexed and could not place — probed, given a media_file row, extracted
+		// from, and never given a movie or episode row to name the result.
+		//
+		// An ordinary successful scan spares those through produced, which
+		// thumbnailAll fills. A root that fails at the empty-root guard never
+		// gets that far: it stops four passes earlier, contributes nothing, and
+		// before protectIndexed took the same rows and derived the same
+		// identifiers off them, the sweep collected every one of its unplaceable
+		// files' frames the moment it failed. The cost is not the disk — it is
+		// the ffmpeg per file the next clean scan of that root has to pay, which
+		// anyone who can write to the share can ask for on demand by moving the
+		// directory aside and putting it back.
+		staged := stageUntouchedProtection(t)
+
+		// What a Home Assistant network-storage mount looks like when the NAS is
+		// down: the directory is there and readable, and holds nothing. Without
+		// allowEmptyRoot the scan refuses to reconcile it — before removeVanished,
+		// so not a row moves and not a frame is stranded.
+		removeUnder(t, staged.seriesRoot, "lost in the root.mp4")
+		removeDirUnder(t, staged.seriesRoot, "Dark")
+
+		status := runScan(t, staged.scanner, scanner.Request{})
+
+		if status.State != scanner.StateFailed {
+			t.Fatalf("Status.State = %q (%s), want %q — the run's own verdict is unchanged by "+
+				"the fix, and the scenario needs a failed one",
+				status.State, status.Error, scanner.StateFailed)
+		}
+		// Which failure it was, and not merely that there was one: the walk
+		// succeeded here, so a run that failed for any other reason would be
+		// exercising a different arm of scanRoot than this scenario claims.
+		if !strings.Contains(status.Error, "allowEmptyRoot") {
+			t.Fatalf("Status.Error = %q, want the empty-root refusal — this scenario is about "+
+				"the guard that fires after a walk that ran fine, and any other failure "+
+				"reaches protectIndexed by a different path", status.Error)
+		}
+
+		checkUntouchedProtection(t, staged)
+	})
+
+	t.Run("a root that would not be read keeps the frame of a file no row names", func(t *testing.T) {
+		// Attributes checked: Status.State, that Status.Error names the root as
+		// unreachable, the cache directory's entries, that the healthy root's
+		// superseded frame is gone, and that the unplaceable file's frame is
+		// still there.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		// The same claim as the scenario above, at the one wrap site that cannot
+		// take its index from the pass before it. The empty-root guard and the
+		// probe failure both run after loadRoot has already succeeded, so each
+		// has the rows in hand; a walk that would not start has nothing, and
+		// scanRoot has to go and read the index itself before it can derive what
+		// to protect. That fallback is a second database call on a path that
+		// exists precisely because the mount is unwell, so it is worth an
+		// assertion of its own rather than being taken on the strength of the
+		// scenario above.
+		staged := stageUntouchedProtection(t)
+
+		if err := os.Chmod(staged.seriesRoot, 0o000); err != nil {
+			t.Fatalf("making the series root unreadable: %v", err)
+		}
+		t.Cleanup(func() {
+			// Restored so the temporary directory can be cleaned up whatever the
+			// scenario did inside it.
+			_ = os.Chmod(staged.seriesRoot, 0o700)
+		})
+
+		status := runScan(t, staged.scanner, scanner.Request{})
+
+		if status.State != scanner.StateFailed {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error, scanner.StateFailed)
+		}
+		if !strings.Contains(status.Error, "unreachable") {
+			t.Fatalf("Status.Error = %q, want the unreadable-root sentence — a run that failed "+
+				"anywhere else would be reaching protectIndexed with an index a later pass had "+
+				"already loaded, which is the case the scenario above covers", status.Error)
+		}
+
+		checkUntouchedProtection(t, staged)
 	})
 }

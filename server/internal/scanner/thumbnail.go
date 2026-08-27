@@ -178,12 +178,7 @@ func (s *Scanner) thumbnailAll(
 		if !media.DecodableGeometry(file.Width, file.Height) {
 			continue
 		}
-		// The same size-and-mtime pair needsProbe compares on. The two
-		// definitions of "this file changed" have to move together: if change
-		// detection ever drops mtime, an identifier still keyed on it would
-		// regenerate every scan.
-		id := library.ImageID(media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
-			file.SizeBytes, file.ModTime.UnixNano())
+		id := thumbnailID(file)
 		path := s.thumbnailPath(id)
 
 		// The cache hit, and the reason a rescan is nearly free. Checked before
@@ -309,6 +304,25 @@ func runtimeOf(seconds *float64) (time.Duration, bool) {
 		return 0, false
 	}
 	return time.Duration(nanos), true
+}
+
+// thumbnailID returns the identifier the cached frame for file is, or would
+// be, named under.
+//
+// The same size-and-mtime pair needsProbe compares on. The two definitions of
+// "this file changed" have to move together: if change detection ever drops
+// mtime, an identifier still keyed on it would regenerate every scan.
+//
+// This is the one place that derivation runs. protectIndexed (reconcile.go)
+// calls this too, for a file whose row it holds but whose frame this run
+// never extracts — a second copy of the formula there would only need to
+// drift once for its protection to stop matching what the cache actually
+// holds, silently: the frame it exists to spare would still be swept, and the
+// next clean scan of that root would re-extract it with nothing in a log to
+// explain why.
+func thumbnailID(file library.MediaFile) string {
+	return library.ImageID(media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
+		file.SizeBytes, file.ModTime.UnixNano())
 }
 
 // thumbnailPath returns where the image with this identifier is cached.

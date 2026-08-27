@@ -38,20 +38,34 @@ const thumbnailTempGlob = library.PrefixImage + "_*" + thumbnailExtension + ".*"
 // that the rule can be stated in one sentence rather than resting on that
 // argument.
 //
-// No failures, because a root that could not be read left its half of the
-// library exactly as the last scan wrote it, and one that failed between its
-// thumbnail pass and its title pass has frames on disk that no row names yet.
+// No sweep-blocking failures — blocking is that narrower list, not every root
+// failure the run had; scanAll keeps the two separately, and the wider one is
+// what becomes Status.Error regardless of this. scanAll leaves a root out of
+// this one when its failure is wrapped in rootUntouchedError, and every wrap
+// is paired with protectIndexed sparing that root's cached-but-untitled
+// frames — never one without the other, by construction (see untouched).
+// That covers a walk that failed with its own index read still answering, the
+// empty-root guard, and a probe pass, all of which precede any database write
+// scanRoot can make. A root's index read failing on its own ordinary path is
+// never one of these: it is the one thing every wrap needs in hand, so its
+// own failure leaves nothing to protect by and still blocks, on the same
+// footing as everything from applyProbes onward, which may have written
+// something the referenced set has not caught up with.
 //
 // And a nil run error, which is not implied by the other two: a cancel landing
 // after the last root has already succeeded leaves no failure behind at all, so
 // the run records completed and would otherwise sweep on its way out of a
 // process that is shutting down.
-func sweepable(mode scanMode, failures []string, runErr error) bool {
-	return mode.everyRoot && len(failures) == 0 && runErr == nil
+func sweepable(mode scanMode, blocking []string, runErr error) bool {
+	return mode.everyRoot && len(blocking) == 0 && runErr == nil
 }
 
 // sweepBlockedBy names the first condition a run failed, for the log line that
 // says the cache was left alone.
+//
+// blocking is the same sweep-blocking list sweepable is given, not the run's
+// whole failure list — so its "a library root could not be scanned" arm below
+// only ever names a root whose failure was not wrapped in rootUntouchedError.
 //
 // One reason rather than all of them: an operator reading it wants the thing to
 // look at, and the clauses are checked in the order they are worth acting on.
@@ -63,20 +77,19 @@ func sweepable(mode scanMode, failures []string, runErr error) bool {
 // fault they can go and find.
 //
 // The strings are diagnostic rather than API text — they reach a log and never
-// Status.Error — but they still name no library and no path, because a root's
-// name comes off a mount somebody else can write to.
-func sweepBlockedBy(mode scanMode, failures []string, runErr error) string {
+// Status.Error.
+func sweepBlockedBy(mode scanMode, blocking []string, runErr error) string {
 	switch {
 	// Interruption is asked about first, and not last where sweepable checks it.
-	// A cancelled run appends failureInterrupted to failures on its way out, so a
+	// A cancelled run appends failureInterrupted to blocking on its way out, so a
 	// shutdown reaches here looking exactly like a root that would not read —
 	// and telling an operator to go and find a broken mount that does not exist
 	// is worse than saying nothing.
-	case runErr != nil || slices.Contains(failures, failureInterrupted):
+	case runErr != nil || slices.Contains(blocking, failureInterrupted):
 		return failureInterrupted
 	case !mode.everyRoot:
 		return "the scan covered only some of the configured libraries"
-	case len(failures) > 0:
+	case len(blocking) > 0:
 		return "a library root could not be scanned"
 	default:
 		// Unreachable: the caller asks only when sweepable said no, and these are
@@ -159,14 +172,17 @@ func removeLitter(dir string, entries []os.DirEntry) int {
 //
 // It is the one pass in this package that is not per root, and it could not be:
 // no root can tell whether an identifier belongs to a title under another one,
-// so the question "is this frame still spoken for" only has an answer once every
-// root has been reconciled. sweepable is what establishes that, and scanAll is
-// where it is asked.
+// so the question "is this frame still spoken for" only has an answer once
+// every root has either been reconciled or is known, via rootUntouchedError,
+// to be exactly as the last successful scan left it. sweepable is what
+// establishes that, and scanAll is where it is asked.
 //
-// A frame survives if a row names it or if this run produced it. The first is
-// the whole of the safety; the second is what stops the sweep from eating the
-// frames of files the scan could not place, which are extracted for like any
-// other indexed file and end up in no row at all.
+// A frame survives if a row names it or if this run produced it — the second
+// including, for an untouched root, whatever protectIndexed added on its
+// behalf. The first is the whole of the safety for a title; the second is what
+// stops the sweep from eating the frames of files the scan could not place,
+// which are extracted for like any other indexed file and end up in no row at
+// all.
 //
 // The referenced set is read from the movie, series and episode rows rather than
 // from the maps thumbnailAll returned, and that is the whole of the safety here.
