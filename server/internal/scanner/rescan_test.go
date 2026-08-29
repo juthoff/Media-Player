@@ -54,10 +54,14 @@
 //  10. a probe that outlives its deadline costs one file rather than the title —
 //     checks: the report entry's Reason, that the file keeps its media_file row
 //     and its previously probed fields, and that nothing was removed
-//  11. a series is stamped as changed when it gains or loses an episode —
+//  11. an already-indexed file that starts refusing opaquely keeps its row —
+//     checks: Status.State, the five counters, the report entry's Path and
+//     Reason, and that the file's MediaFile.ID, its DurationSeconds, and the
+//     Movie built from it are the ones the first scan wrote
+//  12. a series is stamped as changed when it gains or loses an episode —
 //     checks: Series.UpdatedAt after an addition, after a removal, and after a
 //     rescan that changed nothing
-//  12. a root that walks to nothing is refused rather than emptied, and only
+//  13. a root that walks to nothing is refused rather than emptied, and only
 //     allowEmptyRoot lets it through — checks: Status.State and Status.Error,
 //     that every media_file, movie and unmatched_file row survives both an
 //     incremental and a full rescan, Counts.FilesRemoved for each, that a
@@ -65,10 +69,10 @@
 //     allowEmptyRoot completes the removal for the root it names and leaves the
 //     root it does not alone, and the warning that removal writes — its level,
 //     its library, its count of doomed rows, and that it names no mount point
-//  13. allowEmptyRoot changes nothing about a root that still has its files —
+//  14. allowEmptyRoot changes nothing about a root that still has its files —
 //     checks: the five counters, the paths ffprobe was asked about after the
 //     first run, and every MediaFile.ID and Movie.ID
-//  14. allowEmptyRoot naming no library is refused by the scanner itself —
+//  15. allowEmptyRoot naming no library is refused by the scanner itself —
 //     checks: the error Start returns, Status.State afterwards, and that the
 //     movie rows of a root that walked to nothing survive it
 //
@@ -783,6 +787,67 @@ func TestRescan(t *testing.T) {
 		}
 	})
 
+	t.Run("an already-indexed file that starts refusing opaquely keeps its row", func(t *testing.T) {
+		// Attributes checked: Status.State, the five counters, the report
+		// entry's Path and Reason, and that the file's MediaFile.ID, its
+		// DurationSeconds, and the Movie built from it are the ones the first
+		// scan wrote.
+		t.Parallel()
+
+		// -max_pixels and -max_alloc's own refusal (#206) is verified to carry
+		// no -show_error object — a *media.ProbeError with a zero Code and an
+		// empty Message — indistinguishable here from an honestly oversized
+		// file. Before #213 this read as the file having gone, and the second
+		// scan deleted a row a household could still play; it must not.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		runScan(t, newScanner(t, db, fake), scanner.Request{})
+		before := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		beforeFilms := moviesUnder(t, db, roots[0].ID)
+		if len(beforeFilms) != 1 {
+			t.Fatalf("the first scan indexed %d films, want 1", len(beforeFilms))
+		}
+
+		fake.refusesOpaquely(t, "Casablanca.mp4")
+		moved := time.Date(2021, 6, 5, 4, 3, 2, 0, time.UTC)
+		if err := os.Chtimes(filepath.Join(films, "Casablanca.mp4"), moved, moved); err != nil {
+			t.Fatalf("moving the modification time: %v", err)
+		}
+
+		status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Errorf("Status.State = %q (%s), want %q — a refusal ffprobe did not explain is not "+
+				"a failed scan", status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, unmatched: 1})
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Casablanca.mp4" {
+			t.Fatalf("the root reports %v, want the one file ffprobe refused opaquely", report)
+		}
+		if report[0].Reason != scanner.ReasonProbeRefusalUnexplained {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the refusal named no fault to blame "+
+				"the file for", report[0].Reason, scanner.ReasonProbeRefusalUnexplained)
+		}
+
+		after := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		if after.ID != before.ID {
+			t.Errorf("the file is now %q, was %q — an unexplained refusal must not read as the "+
+				"file having gone", after.ID, before.ID)
+		}
+		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+			t.Errorf("MediaFile.DurationSeconds = %s, want the %v the earlier probe read: a "+
+				"probe ffprobe refused without explanation has nothing to overwrite it with",
+				show(after.DurationSeconds), defaultDuration)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].ID != beforeFilms[0].ID {
+			t.Errorf("the movie built from this file did not survive: %v", films)
+		}
+	})
+
 	t.Run("a series is stamped as changed when it gains or loses an episode", func(t *testing.T) {
 		// Attributes checked: Series.UpdatedAt after an episode is added, after
 		// one is removed, and after a rescan that changed nothing.
@@ -837,7 +902,7 @@ func TestRescan(t *testing.T) {
 	})
 }
 
-// TestEmptiedRoot covers scenarios 12 to 14 in the file header: a root the walk
+// TestEmptiedRoot covers scenarios 13 to 15 in the file header: a root the walk
 // finds nothing in, which on this deployment is far likelier to be a mount that
 // has not come back than a library somebody emptied, and the flag that says
 // otherwise — what it takes to arm, what it does not reach, and what it costs.

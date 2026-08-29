@@ -621,6 +621,23 @@ func (f *fakeFFprobe) refuses(t *testing.T, baseName, message string) {
 		[]byte(`{"error":{"code":-1094995529,"string":"`+message+`"}}`))
 }
 
+// refusesOpaquely makes the fake reject one file by base name with a bare
+// non-zero exit and no -show_error object at all — the shape -max_pixels and
+// -max_alloc's own refusal produces (#206), unlike refuses, which always
+// prints one.
+//
+// The same "refused" control directory refuses uses, with nothing in it: the
+// script cats the file before exiting non-zero, so an empty one leaves stdout
+// empty, internal/media's (*Prober).output cannot decode a document out of it,
+// and the *media.ProbeError it builds keeps Code and Message at zero. That is
+// the whole difference between the two, and it is the difference between a
+// file the next scan drops and one it keeps (#213).
+func (f *fakeFFprobe) refusesOpaquely(t *testing.T, baseName string) {
+	t.Helper()
+
+	writeFile(t, filepath.Join(f.dir, "refused", baseName), []byte{})
+}
+
 // afterProbing makes the fake run a shell script when it is asked about one
 // file, after it has logged its argv and before it answers.
 //
