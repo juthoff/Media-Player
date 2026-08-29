@@ -418,6 +418,20 @@ func checkInfo(t *testing.T, got, want media.Info) {
 		t.Errorf("Info.BitsPerRawSample = %s, want %s",
 			show(got.BitsPerRawSample), show(want.BitsPerRawSample))
 	}
+	// The stream the two extraction-side layers have to agree on (#207). It is
+	// compared here rather than only in the scenarios that are about stream
+	// selection, because every row in every table is a statement about which
+	// track the probe picked — and this is the field the extraction's own -map
+	// is built from. A row whose geometry, codec and format all come from the
+	// track a player would use, carrying an index naming a different one, is
+	// exactly the disagreement that made the decode budget answer for the wrong
+	// stream.
+	if !equal(got.VideoStreamIndex, want.VideoStreamIndex) {
+		t.Errorf("Info.VideoStreamIndex = %s, want %s — this is the number thumbnailArgs maps "+
+			"by, so the stream DecodableGeometry was answered for and the stream ffmpeg decodes "+
+			"are the same one only while it names the track the fields above came from",
+			show(got.VideoStreamIndex), show(want.VideoStreamIndex))
+	}
 	if !equal(got.BitrateBps, want.BitrateBps) {
 		t.Errorf("Info.BitrateBps = %s, want %s", show(got.BitrateBps), show(want.BitrateBps))
 	}

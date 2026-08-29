@@ -325,6 +325,13 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	if video != nil {
 		info.PixFmt = reportedPixFmt(video)
 		info.BitsPerRawSample = parseInt(video.BitsPerRawSample)
+		// The index joins them for the same reason and one step further: a
+		// stream with neither a stated geometry nor a nameable codec is still
+		// one -map can target, so long as ffprobe named its number. A document
+		// that omitted the number is the one case this does not carry forward —
+		// video.Index is nil there too, and Info.VideoStreamIndex stays nil with
+		// it rather than defaulting to a stream this package never confirmed.
+		info.VideoStreamIndex = video.Index
 	}
 	info.Playable, info.PlayabilityReason = verdict(isMP4, container, video, audio)
 

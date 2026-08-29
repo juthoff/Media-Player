@@ -1,0 +1,43 @@
+-- 0004_video_stream_index.sql
+--
+-- What this changes: adds media_file.video_stream_index, the probe-selected
+-- video stream's absolute ffprobe index. Nothing existing is altered.
+--
+-- Why now: the extraction pass used to choose its own video stream
+-- independently of the probe, by asking ffmpeg for the first stream in file
+-- order that was not an attached picture. That rule and the probe's own
+-- selectStream can disagree — a stream the muxer marked default beside a
+-- larger one, or a still image the probe reads as cover art but ffmpeg does
+-- not — and when they disagree, the decode-byte budget in internal/media
+-- (0003, #205) is evaluated against the wrong stream's geometry: the one the
+-- probe recorded, not the one ffmpeg goes on to decode (#207). This column
+-- lets the extraction pass map to the exact stream the probe already vetted,
+-- instead of guessing at it again with a weaker rule.
+--
+-- Ordering constraints: none — the column is added to the existing media_file
+-- table.
+--
+-- No backfill: nullable, and populated only by the next probe of each file,
+-- the same way pix_fmt and bits_per_raw_sample arrived in 0003. A row probed
+-- before this migration reads nil here until it is next probed, and the
+-- extraction pass treats that the same permissive way it already treats a
+-- file with no eligible video stream — no thumbnail is attempted rather than
+-- one being attempted against a guess.
+--
+-- The conventions of 0001 apply unchanged: STRICT, opaque TEXT identifiers,
+-- RFC 3339 UTC text timestamps, named unique indexes, and no triggers.
+
+-- video_stream_index is ffprobe's own absolute stream number for the video
+-- track selectStream picked — the same number the extraction pass now maps
+-- by, in place of asking ffmpeg to pick again by a different rule.
+--
+-- Null for a row nobody has probed since this migration, and for a file with
+-- no eligible video stream at all: no video track, or every video track read
+-- as cover art. Both are read the same way — the extraction pass skips the
+-- file rather than falling back to a guess, since there is no longer a rule
+-- of its own to guess with.
+--
+-- Nothing serves this to a client; no contract field carries it, the same as
+-- pix_fmt and bits_per_raw_sample. It is an input to which stream the server
+-- asks ffmpeg to decode, not a fact about the file the contract reports.
+ALTER TABLE media_file ADD COLUMN video_stream_index INTEGER;

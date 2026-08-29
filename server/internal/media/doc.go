@@ -12,10 +12,14 @@
 // # What one probe learns
 //
 // Probe returns an Info: container, video and audio codec, duration, frame
-// size, bitrate, a faststart flag, and the verdict. Those fields mirror the
-// probe-derived half of library.MediaFile, so the scanner copies them across
-// and stamps its own ProbedAt — which is why Info has no timestamp of its own
-// and this package needs no clock.
+// size, bitrate, a faststart flag, and the verdict — and three further fields
+// nothing serves to a client, which are there for what a frame of the file
+// would cost this machine and which stream it would be taken from: the storage
+// pixel format, the source sample depth, and the selected video stream's own
+// ffprobe index. Those fields mirror the probe-derived half of
+// library.MediaFile, so the scanner copies them across and stamps its own
+// ProbedAt — which is why Info has no timestamp of its own and this package
+// needs no clock.
 //
 // Every field but Playable and its reason is a pointer, and nil means the file
 // reports nothing. That is a real state rather than a defensive one: a container
@@ -134,9 +138,19 @@
 // them apart.
 //
 // Not every argv change does. A flag that decides which files yield a frame at
-// all — a whitelist, a stream selector, a resource bound — leaves every frame
-// that is still produced byte-identical, so bumping for one would re-extract a
-// household's whole library to arrive back where it started.
+// all — a whitelist, a resource bound — leaves every frame that is still
+// produced byte-identical, so bumping for one would re-extract a household's
+// whole library to arrive back where it started.
+//
+// A stream selector is not in that class, and used to be listed as though it
+// were. Which stream -map targets decides which pixels the frame is made of, so
+// two files that decode cleanly under both the old rule and the new one can
+// still end up with different pictures where the two rules disagree about them.
+// jpeg-v2 is that case and the first of it: -map asks for the exact stream the
+// probe selected, by its ffprobe index, in place of the first stream ffmpeg
+// finds that is not an attached picture (#207). A file where the two disagreed
+// had its cached thumbnail made from the wrong stream, silently, and only the
+// bump replaces it. See ThumbnailRecipe for the precedent in full.
 //
 // The bytes come back on ffmpeg's standard output rather than through a path it
 // was given. So the one process here that parses bytes nobody in this repository

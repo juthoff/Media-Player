@@ -464,6 +464,15 @@ func TestRepositories(t *testing.T) {
 		// baseline again — silently, since the answer would still be a verdict.
 		probed.PixFmt = ptr("yuv420p10le")
 		probed.BitsPerRawSample = ptr(int64(10))
+		// Which stream all three of the fields above were read off (#207). Two
+		// rather than zero: it is the index of a picture track sitting behind an
+		// artwork track and a sound track, which is an ordinary file, and it is
+		// the one value a column that silently stored a constant could not
+		// produce. The extraction pass maps by this number, so a column that
+		// dropped it would leave the scan skipping every file it had rather than
+		// decoding the wrong one — a whole library without pictures, and no error
+		// anywhere.
+		probed.VideoStreamIndex = ptr(2)
 		probed.BitrateBps = ptr(int64(8_000_000))
 		probed.Faststart = ptr(true)
 		probed.Playable = true
@@ -520,6 +529,11 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("MediaFile.BitsPerRawSample = %v, want 10 — it is the only evidence of depth "+
 				"for a pixel format whose own name carries none", read.BitsPerRawSample)
 		}
+		if read.VideoStreamIndex == nil || *read.VideoStreamIndex != 2 {
+			t.Errorf("MediaFile.VideoStreamIndex = %v, want 2 — the thumbnail pass maps ffmpeg to "+
+				"this exact stream, which is what keeps the geometry two fields up and the frame "+
+				"that gets decoded describing the same track", read.VideoStreamIndex)
+		}
 		if read.BitrateBps == nil || *read.BitrateBps != 8_000_000 {
 			t.Errorf("MediaFile.BitrateBps = %v, want 8000000", read.BitrateBps)
 		}
@@ -562,6 +576,15 @@ func TestRepositories(t *testing.T) {
 		if readBack.PixFmt != nil || readBack.BitsPerRawSample != nil {
 			t.Errorf("MediaFile.PixFmt = %v and BitsPerRawSample = %v for a file nothing has "+
 				"probed, want both nil", readBack.PixFmt, readBack.BitsPerRawSample)
+		}
+		// And nothing to say about which stream to decode either, which the
+		// thumbnail pass reads as "do not fork" rather than as stream zero. A
+		// column that came back as a zero for an unprobed row would send ffmpeg
+		// at the first stream of every file nobody has examined — the exact guess
+		// #207 removed, reintroduced by a scan of a NULL.
+		if readBack.VideoStreamIndex != nil {
+			t.Errorf("MediaFile.VideoStreamIndex = %v for a file nothing has probed, want nil",
+				readBack.VideoStreamIndex)
 		}
 
 		// Listing is by path, because a scan compares it against what the walk saw

@@ -15,8 +15,8 @@ import (
 // and its callers from drifting apart as the table grows.
 const mediaFileColumns = `id, library_id, relative_path, size_bytes, mtime_unix_nano,
 	container, video_codec, audio_codec, duration_seconds, width, height, pix_fmt,
-	bits_per_raw_sample, bitrate_bps, faststart, playable, playability_reason, probed_at,
-	created_at, updated_at`
+	bits_per_raw_sample, video_stream_index, bitrate_bps, faststart, playable,
+	playability_reason, probed_at, created_at, updated_at`
 
 // MediaFileRepo reads and writes the indexed files.
 type MediaFileRepo struct {
@@ -67,7 +67,7 @@ func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (lib
 		// those survive a re-probe unchanged.
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO media_file (`+mediaFileColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				size_bytes = excluded.size_bytes,
 				mtime_unix_nano = excluded.mtime_unix_nano,
@@ -79,6 +79,7 @@ func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (lib
 				height = excluded.height,
 				pix_fmt = excluded.pix_fmt,
 				bits_per_raw_sample = excluded.bits_per_raw_sample,
+				video_stream_index = excluded.video_stream_index,
 				bitrate_bps = excluded.bitrate_bps,
 				faststart = excluded.faststart,
 				playable = excluded.playable,
@@ -89,7 +90,7 @@ func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (lib
 			stored.ModTime.UnixNano(),
 			nullString(stored.Container), nullString(stored.VideoCodec), nullString(stored.AudioCodec),
 			nullFloat64(stored.DurationSeconds), nullInt(stored.Width), nullInt(stored.Height),
-			nullString(stored.PixFmt), nullInt64(stored.BitsPerRawSample),
+			nullString(stored.PixFmt), nullInt64(stored.BitsPerRawSample), nullInt(stored.VideoStreamIndex),
 			nullInt64(stored.BitrateBps), nullBool(stored.Faststart), stored.Playable,
 			nullString(stored.PlayabilityReason), nullTime(stored.ProbedAt),
 			formatTime(stored.CreatedAt), formatTime(stored.UpdatedAt))
@@ -188,6 +189,7 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 		width, height    sql.NullInt64
 		pixFmt           sql.NullString
 		bitsPerRawSample sql.NullInt64
+		videoStreamIndex sql.NullInt64
 		bitrate          sql.NullInt64
 		faststart        sql.NullInt64
 		reason           sql.NullString
@@ -196,16 +198,16 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 		updatedAt        string
 	)
 	// A transposition inside either same-typed run below — the three
-	// sql.NullStrings (container, videoCodec, audioCodec) or the three
-	// sql.NullInt64s (bitsPerRawSample, bitrate, faststart) — scans cleanly
-	// with no error at all, and the wrong value simply reaches whichever
-	// field it landed on. This order has to match mediaFileColumns exactly,
+	// sql.NullStrings (container, videoCodec, audioCodec) or the four
+	// sql.NullInt64s (bitsPerRawSample, videoStreamIndex, bitrate, faststart) —
+	// scans cleanly with no error at all, and the wrong value simply reaches
+	// whichever field it landed on. This order has to match mediaFileColumns exactly,
 	// and nothing but this comment enforces that outside a test that reads a
 	// row back and checks specific field values.
 	err := row.Scan(
 		&file.ID, &file.LibraryID, &file.RelativePath, &file.SizeBytes, &mtimeUnixNano,
 		&container, &videoCodec, &audioCodec, &duration, &width, &height, &pixFmt,
-		&bitsPerRawSample, &bitrate, &faststart, &file.Playable, &reason, &probedAt,
+		&bitsPerRawSample, &videoStreamIndex, &bitrate, &faststart, &file.Playable, &reason, &probedAt,
 		&createdAt, &updatedAt)
 	if err != nil {
 		return library.MediaFile{}, err
@@ -220,6 +222,7 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 	file.Height = intPtr(height)
 	file.PixFmt = stringPtr(pixFmt)
 	file.BitsPerRawSample = int64Ptr(bitsPerRawSample)
+	file.VideoStreamIndex = intPtr(videoStreamIndex)
 	file.BitrateBps = int64Ptr(bitrate)
 	file.Faststart = boolPtr(faststart)
 	file.PlayabilityReason = stringPtr(reason)

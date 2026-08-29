@@ -111,6 +111,14 @@ const thumbnailDirMode = 0o750
 // is nothing an operator could do about a container that describes itself that
 // way.
 //
+// A file with no selected video stream — no video track at all, or every video
+// track the probe read as cover art — is skipped rather than handed to Extract
+// with nothing for its -map to target. Before #207 there was no such row to
+// distinguish: the extraction pass picked its own stream independently of the
+// probe, so a file like this still reached ffmpeg, at a process and a warning
+// every scan for an audio-only file, or a decode from a stream the probe had
+// already excluded for a file whose "video" was cover art.
+//
 // The extractions run concurrently and every write to the map happens under the
 // mutex. Nothing here touches the database — the identifiers are handed to the
 // title passes, which are what write them.
@@ -192,6 +200,28 @@ func (s *Scanner) thumbnailAll(
 		if !media.DecodableGeometry(file.Width, file.Height, file.PixFmt, file.BitsPerRawSample) {
 			continue
 		}
+		// A row with no selected video stream at all — no video track, or every
+		// video track read as cover art — has nothing for Extract's -map to
+		// target, on the same rule isCoverArt states: such a file reads as
+		// carrying no video stream, not as carrying one this pass declines to
+		// bound. Before #207 this fell through instead, with -map 0:V:0 left to
+		// pick a stream this package never vetted — an audio-only file forced a
+		// process and a warning every scan for nothing it could ever produce,
+		// and a file whose only "video" was cover art the probe missed as
+		// artwork could be decoded and cached from anyway.
+		//
+		// A row that predates 0004 is nil here too, on the same terms 0003's
+		// columns above were: nothing backfills it, so jpeg-v2 invalidates
+		// nothing for such a row until it is re-probed — no identifier is
+		// produced, carryImage keeps the jpeg-v1 one, and the sweep spares the
+		// frame it names. A full scan is what completes the bump.
+		if file.VideoStreamIndex == nil {
+			continue
+		}
+		// Read once, beside the check it depends on, rather than dereferenced
+		// again wherever Extract is called below — the same reason relPath and
+		// duration are already locals here rather than repeated field reads.
+		streamIndex := *file.VideoStreamIndex
 		id := thumbnailID(file)
 		path := s.thumbnailPath(id)
 
@@ -227,7 +257,7 @@ func (s *Scanner) thumbnailAll(
 			defer wg.Done()
 			defer func() { <-slots }()
 
-			image, err := s.thumbnailer.Extract(ctx, lib.Path, relPath, duration)
+			image, err := s.thumbnailer.Extract(ctx, lib.Path, relPath, duration, streamIndex)
 			if err != nil {
 				// Only Canceled is swallowed. It means Shutdown stopped the scan,
 				// so every worker in flight would report the same thing and a

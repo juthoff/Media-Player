@@ -53,6 +53,21 @@ type Info struct {
 	// stores it at. Where both are present the name wins, because the name is
 	// what gets allocated.
 	BitsPerRawSample *int64
+	// VideoStreamIndex is ffprobe's absolute index for the selected video
+	// stream — the same number thumbnailArgs now maps by, so that the stream
+	// DecodableGeometry bounds is always the stream ffmpeg decodes.
+	//
+	// Nil when selectStream found no eligible video stream at all, cover art
+	// included — a narrower condition than either VideoCodec or Width/Height
+	// being nil. VideoCodec goes nil on a selected stream whose codec ffprobe
+	// could not name, and Width/Height go nil on a selected stream whose
+	// header simply did not state a size; this field stays set in both cases,
+	// because there is still a stream to map to even though there is nothing
+	// to bound it against, or nothing to call it, yet. It is also nil, this
+	// time regardless of what else the stream reported, on the one document
+	// ffprobe could produce that names no index for it at all — probeStream.Index
+	// carries that absence forward rather than defaulting to a stream number.
+	VideoStreamIndex *int
 	// BitrateBps is the overall bitrate the container reports. Nil when it
 	// reports none: this is not synthesised from size and duration, because the
 	// contract makes the field nullable precisely so that a file with nothing to

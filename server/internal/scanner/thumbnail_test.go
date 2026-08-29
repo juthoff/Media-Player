@@ -118,6 +118,8 @@
 //     ffmpeg would decode — checks: MediaFile.Width and MediaFile.Height for a
 //     file whose second picture track is the default one, the base names ffmpeg
 //     was run for, both films' Movie.ImageID and the cache directory's entries
+//     (scenario 36 below is the same gate's other arm — the file with no such
+//     track at all)
 //  32. a file whose extraction failed is asked again on the next scan — checks:
 //     the base names ffmpeg was run for on each of two scans, Movie.ImageID
 //     before and after, and the cache directory's entries
@@ -135,11 +137,25 @@
 //     MediaFile.BitsPerRawSample for both files, the base names ffmpeg was run
 //     for, the cache directory's entries, both films' Movie.ImageID, the root's
 //     unmatched_file rows and Status.State
+//  36. a file with no video stream is never handed to ffmpeg at all — checks:
+//     MediaFile.VideoStreamIndex, MediaFile.VideoCodec, MediaFile.Container,
+//     MediaFile.DurationSeconds, MediaFile.Width and MediaFile.Height for an
+//     audio-only file and for one whose only picture track is cover art; the
+//     base names ffmpeg was run for across a scan and a rescan; the cache
+//     directory's entries; every film's Movie.ImageID; the root's
+//     unmatched_file rows; and Status.State
 //
 // Out of scope:
 //   - What the frame looks like, and the argv ffmpeg is given, both of which are
 //     internal/media's. This package's subject is which files are extracted from
 //     and where the result goes.
+//   - Which stream ffmpeg really decodes out of a file that carries several.
+//     What this package owns is that the index the probe recorded is the index
+//     handed to Extract, which scenarios 31 and 36 cover from the row's side;
+//     the fake ffmpeg here decodes nothing and would accept any -map at all, so
+//     proving the frame is made of that stream's pixels needs a real decoder.
+//     internal/media's TestIntegrationExtractTargetsSelectedStream is where it
+//     is asked (#207).
 //   - The precondition on the sweep as a rule of its own. sweepable is a
 //     conjunction of three clauses and one of them cannot be produced from
 //     outside the package; sweep_internal_test.go tables all eight combinations
@@ -2605,35 +2621,173 @@ func TestThumbnails(t *testing.T) {
 		}
 	})
 
+	t.Run("a file with no video stream is never handed to ffmpeg at all", func(t *testing.T) {
+		// Attributes checked: MediaFile.VideoStreamIndex, MediaFile.VideoCodec,
+		// MediaFile.Container and MediaFile.DurationSeconds for each of the two
+		// files with no picture; the base names ffmpeg was run for, across a first
+		// scan and a rescan; the cache directory's entries; every film's
+		// Movie.ImageID; the root's unmatched_file rows; and Status.State.
+		t.Parallel()
+
+		// The gate #207 added, and the one it is easiest to forget is a gate at
+		// all. Before it, thumbnailAll had nothing to say about a file with no
+		// video stream: the argv carried -map 0:V:0, which is a rule ffmpeg
+		// applies for itself, so an audio-only file was forked for, refused, and
+		// logged — once per file per scan, for ever, since a refusal caches
+		// nothing. Now the row itself says there is no stream to name, and the
+		// pass stops before the fork.
+		//
+		// Two files rather than one, because "no video stream" is reached from
+		// two directions and only one of them is obvious. Hörbuch.mp4 carries a
+		// sound track and nothing else; Bildplatte.mp4 carries a sound track and
+		// a picture track that is cover art, which internal/media reads as no
+		// video stream at all. The second is the one that used to be decoded
+		// from — ffmpeg's own rule excludes an attached picture too, but the
+		// probe's rule excludes more than ffmpeg's does, and every file in the
+		// gap was extracted from a track the index never described.
+		//
+		// The neighbour is half the scenario rather than a control, for the
+		// reason scenario 29 gives: a skip that applied to the whole library
+		// would satisfy every assertion about the two silent files and take
+		// every picture in the household away.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		probe.printsDocumentFor(t, "Hörbuch.mp4",
+			probeJSON(mp4Format(defaultDuration), soleAACStream))
+		probe.printsDocumentFor(t, "Bildplatte.mp4",
+			probeJSON(mp4Format(defaultDuration), soleAACStream, coverArtStream))
+		root := writeTree(t, "Hörbuch.mp4", "Bildplatte.mp4", "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan ended %q (%s), want %q — a file with no picture is still indexed "+
+				"and still reported, with a reason", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		// The preconditions, and they are what make this scenario about the
+		// video-stream gate rather than one of the three beside it: an ordinary
+		// runtime rules out runtimeOf's skip, an mp4 container rules out the
+		// format whitelist's, and no geometry at all means DecodableGeometry
+		// admits both files — it reads a missing size the permissive way. What is
+		// left is the nil stream index.
+		for _, file := range []struct {
+			name string
+			row  library.MediaFile
+		}{
+			{name: "Hörbuch.mp4", row: mediaFileAt(t, db, roots[0].ID, "Hörbuch.mp4")},
+			{name: "Bildplatte.mp4", row: mediaFileAt(t, db, roots[0].ID, "Bildplatte.mp4")},
+		} {
+			if file.row.Container == nil || *file.row.Container != "mp4" {
+				t.Fatalf("MediaFile{%s}.Container = %s, want \"mp4\"; the skip below would be the "+
+					"format whitelist's rather than the stream gate's", file.name, show(file.row.Container))
+			}
+			if !equal(file.row.DurationSeconds, ptr(defaultDuration)) {
+				t.Fatalf("MediaFile{%s}.DurationSeconds = %s, want %v; with no runtime the skip "+
+					"would be runtimeOf's", file.name, show(file.row.DurationSeconds), defaultDuration)
+			}
+			if file.row.Width != nil || file.row.Height != nil {
+				t.Fatalf("MediaFile{%s}.Width and Height are %s and %s, want both nil; a geometry "+
+					"here would let DecodableGeometry be what refused the file",
+					file.name, show(file.row.Width), show(file.row.Height))
+			}
+			// The row the gate actually reads, and the claim of the scenario.
+			// Nil here and nil VideoCodec beside it are the probe saying the file
+			// carries no picture it would vouch for — the cover-art row included,
+			// which is the whole reason the second file is in this table.
+			if file.row.VideoStreamIndex != nil {
+				t.Fatalf("MediaFile{%s}.VideoStreamIndex = %s, want nil — the file carries no video "+
+					"stream the probe selected, so there is no stream for an extraction's -map to "+
+					"name and nothing for the decode budget to have been evaluated against",
+					file.name, show(file.row.VideoStreamIndex))
+			}
+			if file.row.VideoCodec != nil {
+				t.Fatalf("MediaFile{%s}.VideoCodec = %s, want nil — a codec here means the probe "+
+					"did select a picture track and the fixture is not the file this scenario "+
+					"claims", file.name, show(file.row.VideoCodec))
+			}
+		}
+
+		// The claim. Not "ffmpeg refused them" and not "their frames were not
+		// cached" — ffmpeg was never started for them at all, which is the
+		// difference between a comparison and a process per file per scan.
+		if got := ffmpeg.extractedNames(t); !slices.Equal(got, []string{"Casablanca.mp4"}) {
+			t.Fatalf("ffmpeg was run for %v, want only Casablanca.mp4 — neither of the other two "+
+				"files carries a video stream the probe selected, so there is nothing to decode "+
+				"and no -map that could name one (#207)", got)
+		}
+
+		casablanca := derivedImageID(t, db, roots[0].ID, "Casablanca.mp4")
+		if got := cacheEntries(t, cacheDir); !slices.Equal(got, []string{casablanca + ".jpg"}) {
+			t.Errorf("the cache holds %v, want just %q — one frame for the file that has a picture "+
+				"and nothing for the two that do not", got, casablanca+".jpg")
+		}
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, db, roots[0].ID, "Casablanca").ImageID,
+			casablanca)
+		for _, title := range []string{"Hörbuch", "Bildplatte"} {
+			if got := movieNamed(t, db, roots[0].ID, title).ImageID; got != nil {
+				t.Errorf("Movie{%s}.ImageID = %s, want nil — nothing was extracted, so a row "+
+					"claiming a frame would point at a file that is not there", title, show(got))
+			}
+		}
+		// Indexed and placed. What these two have is no picture and — for the
+		// household — no video either, which is a reason the contract already
+		// serves through playability rather than something to report as
+		// unplaceable.
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 0 {
+			t.Errorf("the scan reported %v as unplaceable, want nothing — both files were placed, "+
+				"and having no picture track is not a placement failure", unmatched)
+		}
+
+		// The second act, and the reason this gate is worth having at all rather
+		// than leaving the refusal to ffmpeg: a refusal caches nothing, so a
+		// design that discovered "no video stream" by forking would discover it
+		// again on every scan for the life of the library.
+		firstExtractions := ffmpeg.extractions(t)
+		runScan(t, s, scanner.Request{})
+		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
+			t.Errorf("the rescan grabbed frames from %v, want none — a file that can never yield a "+
+				"frame must cost one comparison per scan rather than one process", gained)
+		}
+	})
+
 	t.Run("the geometry the gate reads is the track the probe chose, not the one ffmpeg would decode", func(t *testing.T) {
 		// Attributes checked: MediaFile.Width and MediaFile.Height for the file
 		// carrying two picture tracks, the base names ffmpeg was run for, the cache
 		// directory's entries, and both films' Movie.ImageID.
 		t.Parallel()
 
-		// Half of issue #207, demonstrated. The two layers that decide which track
-		// this server looks at do not agree, and nothing before this said so out
-		// loud. internal/media picks the track a player would use — the first of
-		// the wanted kind the muxer marked default — while the argv hands ffmpeg
-		// -map 0:V:0, which means the first video track that is not an attached
-		// picture and has no opinion about the default flag at all. For nearly
-		// every file in a household the two name the same track and the difference
-		// cannot be observed.
+		// The scanner's half of issue #207. Two layers decide which track this
+		// server looks at, and this is the one that reads a row: internal/media
+		// picks the track a player would use — the first of the wanted kind the
+		// muxer marked default — and the gate below is answered from the geometry
+		// that selection stored. For nearly every file in a household there is
+		// only one candidate and the choice cannot be observed at all.
 		//
-		// This is a file where they do not. The feature at index 0 is an ordinary
+		// This is a file where it can. The feature at index 0 is an ordinary
 		// 320x240 track with the flag cleared, and a second track at index 2 is
 		// marked default and declares 7680x4320. The probe therefore reports the
-		// second one's geometry, the gate refuses the file on it, and no process is
-		// started — while the frame ffmpeg would have built is the small one the
-		// gate never considered.
+		// second one's geometry, and the gate refuses the file on it.
 		//
-		// The direction is the mild one: it costs a picture, which is how you want
-		// to be wrong. The mirror image — a small default track shielding an
-		// enormous first one — spends the fork and is then caught by the
-		// -max_pixels in the argv, so it costs a process rather than the machine.
-		// What no fake can show is which track ffmpeg actually picks, because this
-		// one is a shell script that decodes nothing; proving that needs a real
-		// decoder and belongs with #207's fix rather than here.
+		// What that refusal means has changed with the fix, and the assertions
+		// here have not. Before it, the argv carried -map 0:V:0 — the first video
+		// track that is not an attached picture, which for this file is the small
+		// one — so the gate refused on a stream ffmpeg would never have decoded,
+		// and a file shaped the other way round was admitted on a small default
+		// track and then decoded from an enormous first one. Now the extraction
+		// maps media_file.video_stream_index, so the stream the gate reads and the
+		// stream ffmpeg decodes are the same by construction; the refusal below is
+		// the same refusal, made about the same track, and now made about the only
+		// track that could have been decoded.
+		//
+		// The direction is still the mild one: it costs a picture, which is how
+		// you want to be wrong. What no fake can show is which track ffmpeg really
+		// decodes, because this one is a shell script that decodes nothing — that
+		// needs a real decoder, and internal/media's integration_test.go
+		// (TestIntegrationExtractTargetsSelectedStream) is where it is asked.
 		db := openIndex(t)
 		probe := newFFprobe(t)
 		ffmpeg := newFFmpeg(t)

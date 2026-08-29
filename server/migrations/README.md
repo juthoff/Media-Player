@@ -3,12 +3,15 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: three migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
+**Status: four migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
 index is built on, `0002_device_pairing.sql` adds the two that device pairing needs — `device`
-and `pairing_attempt` — and `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
+and `pairing_attempt` — `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
 `media_file.bits_per_raw_sample`, the two probe-reported fields the extraction pass's byte-aware
-decode budget scales by. `0001` reserved the pairing tables by name and said why they were not
-written yet: their shape depended on how pairing worked, which the contract settled first.
+decode budget scales by, and `0004_video_stream_index.sql` adds `media_file.video_stream_index`,
+the probe-selected video stream's absolute ffprobe index, so the extraction pass maps to the exact
+stream the decode-byte budget was evaluated against instead of picking one by a rule of its own
+(#207). `0001` reserved the pairing tables by name and said why they were not written yet: their
+shape depended on how pairing worked, which the contract settled first.
 
 The thumbnail cache needs no table, and that is the decision `0001` was waiting on rather than an
 omission. An image is addressed by an identifier derived from the file it was taken from — the

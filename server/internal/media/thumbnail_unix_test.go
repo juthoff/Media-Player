@@ -98,7 +98,7 @@ func TestExtractEntryKind(t *testing.T) {
 			t.Parallel()
 
 			fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
-			_, err := fake.thumbnailer.Extract(t.Context(), root, tc.relPath, defaultRuntime)
+			_, err := fake.thumbnailer.Extract(t.Context(), root, tc.relPath, defaultRuntime, defaultStreamIndex)
 			if !errors.Is(err, media.ErrNotRegularFile) {
 				t.Fatalf("Extract() = %v, want it to unwrap to ErrNotRegularFile", err)
 			}
