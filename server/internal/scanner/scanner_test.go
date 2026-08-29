@@ -377,10 +377,19 @@ const (
 	// feature and marked default, declaring the same 7680x4320 frame
 	// oversizedH264Stream does.
 	//
-	// It is the shape internal/media's stream selection and ffmpeg's -map 0:V:0
-	// disagree about: the first prefers the track the muxer marked default, the
-	// second takes the first video track that is not an attached picture and has
-	// no opinion about the flag. Issue #207.
+	// It is the shape internal/media's stream selection and ffmpeg's old
+	// -map 0:V:0 disagreed about: the first prefers the track the muxer marked
+	// default, the second took the first video track that was not an attached
+	// picture and had no opinion about the flag. #207 closed that by mapping
+	// the probe's own stream index, so the two now name the same track by
+	// construction — this fixture still says which track the gate reads its
+	// geometry from, which is the half of the question a fake ffmpeg can
+	// answer.
+	//
+	// The index is 2 rather than 1 deliberately: it is the number that reaches
+	// media_file.video_stream_index and, from there, the extraction's -map, so
+	// a document whose picture tracks were numbered 0 and 1 could not tell an
+	// absolute specifier from a video-relative one.
 	defaultOversizedH264Stream = `{"index":2,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
 		`"width":7680,"height":4320,"duration":"1500.000000",` +
 		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
@@ -405,6 +414,27 @@ const (
 	// aacStream is an ordinary AAC audio track.
 	aacStream = `{"index":1,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
 		`"duration":"1500.000000","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// soleAACStream is the sound track of a file that carries no picture at all,
+	// at the index it would really occupy when nothing precedes it.
+	//
+	// An audio file behind an .mp4 name is what this is: a household's share
+	// holds them, the walk indexes them on their extension, and the probe
+	// records the file with "no video stream" as its reason rather than
+	// dropping it (ADR 0005). What it has no business doing is costing an
+	// ffmpeg — there is no video stream for the extraction's -map to name, and
+	// before #207 the argv picked its own and forked anyway, once per scan for
+	// the life of the library.
+	soleAACStream = `{"index":0,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
+		`"duration":"1500.000000","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// coverArtStream is a still picture the muxer flagged as attached art,
+	// which is what an audio file with a poster embedded in it carries.
+	//
+	// internal/media reads it as artwork rather than as a feature, so a file
+	// whose only picture track is this one has no video stream — the same
+	// answer soleAACStream produces, reached from the other direction, and the
+	// second row of the gate this file's audio-only scenario covers.
+	coverArtStream = `{"index":1,"codec_type":"video","codec_name":"mjpeg","codec_tag_string":"jpeg",` +
+		`"width":600,"height":600,"disposition":{"default":0,"attached_pic":1,"still_image":0}}`
 	// defaultDuration is the runtime the fake reports unless a scenario changes
 	// the document. It is what every indexed title's DurationSeconds is compared
 	// against.

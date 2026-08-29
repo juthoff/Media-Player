@@ -165,17 +165,26 @@ const (
 	//
 	// Which is narrower than "when the argv changes", and the difference is the
 	// whole reason to be careful. A flag that decides which files yield a frame
-	// at all — a whitelist, a stream selector, a resource bound — changes no
-	// pixel of any frame that decodes cleanly, so bumping for one would
-	// re-extract every title in every household to arrive at byte-identical
-	// images.
+	// at all — a whitelist, a resource bound — changes no pixel of any frame
+	// that decodes cleanly, so bumping for one would re-extract every title in
+	// every household to arrive at byte-identical images. A stream selector is
+	// not always in that category, because which stream -map targets decides
+	// which pixels the frame is made of: two files that both decode cleanly
+	// under the old rule and the new one can still end up with different
+	// pictures, if the two rules pick different streams for them.
 	//
 	// The precedent, so that this is not re-argued from scratch each time:
 	// -threads, -filter_threads, -max_pixels and -max_alloc were all added to a
-	// shipped jpeg-v1 without bumping it, for #195. The whitelists and
-	// -map 0:V:0 are not precedent for anything — they were part of jpeg-v1 as
-	// first written, when there was no cache to invalidate.
-	ThumbnailRecipe = "jpeg-v1"
+	// shipped jpeg-v1 without bumping it, for #195 — none of them touch which
+	// stream gets decoded. -map 0:V:0 is not precedent for skipping a bump
+	// either, and for the opposite reason: it was part of jpeg-v1 as first
+	// written, when there was no cache yet to invalidate. jpeg-v2 is the first
+	// change to -map's own rule with a cache already live, replacing "the
+	// first stream ffmpeg finds that is not an attached picture" with "the
+	// exact stream the probe already selected" (#207) — a file where the two
+	// disagreed had its cached thumbnail made from the wrong stream, silently,
+	// and only a bump replaces it.
+	ThumbnailRecipe = "jpeg-v2"
 )
 
 // ExtractMemoryLimit is the RLIMIT_AS ceiling a caller passes as
@@ -245,17 +254,17 @@ func ExtractableContainer(container *string) bool {
 // this is what keeps a file whose header is honest about being oversized from
 // costing a process at all.
 //
-// The two do not always read the same stream, which is what makes this an
-// optimisation rather than a guarantee. The geometry handed here is the one
-// selectStream picked, and thumbnailArgs maps -map 0:V:0; a file carrying a
-// small default stream beside a large one, or a large one the probe discarded as
-// artwork, is admitted here and met by -max_pixels instead.
-//
-// The reverse costs more, and is the only stream mismatch that can
-// take away a picture that would otherwise have been made: an 8K stream marked
-// default beside an ordinary one at index zero refuses here, while -map 0:V:0
-// would have decoded the ordinary one. That skip is silent, caches nothing and
-// repeats every scan. Both directions are #207.
+// The two read the same stream by construction, and a caller is what makes
+// that hold rather than anything checked here: width, height, pixFmt and
+// bitsPerRawSample have to come from Info's fields as selectStream set them,
+// and thumbnailArgs' own -map has to be built from the matching
+// Info.VideoStreamIndex — the same probe-selected stream all the way through,
+// never one this package or ffmpeg picks again on its own. Before #207 the
+// two disagreed instead: this answered for the stream selectStream preferred
+// while -map 0:V:0 asked ffmpeg to decode the first non-attached-picture
+// stream in file order, and a file could carry a small default stream beside
+// a large one, or a large one the probe discarded as artwork, admitted here
+// and decoded there.
 //
 // The two are asked in different terms, because the evidence differs. A
 // container names itself honestly or the file is not what it claims; a geometry
@@ -440,7 +449,9 @@ func (t *Thumbnailer) Binary() string { return t.binary }
 // the library root's absolute mount point, relPath the slash-relative path
 // beneath it, taken separately because this package opens the file beneath that
 // root. duration is the runtime the probe read, which fixes how far in the frame
-// is taken from.
+// is taken from. streamIndex is Info.VideoStreamIndex as the probe recorded it —
+// the caller has no video stream to hand this if that was nil, on the same rule
+// isCoverArt states, and should not call Extract at all in that case.
 //
 // Nothing is written to disk here. ffmpeg is given no output path and writes the
 // image to its standard output, so the one process in this system that parses
@@ -464,7 +475,8 @@ func (t *Thumbnailer) Binary() string { return t.binary }
 //   - context.DeadlineExceeded when the extraction outlived the timeout, or
 //     context.Canceled when the caller cancelled it
 //   - a plain error for a root that is not absolute, a stored path that leaves
-//     it, a duration that names no frame, or an ffmpeg that could not start
+//     it, a negative stream index, a duration that names no frame, or an
+//     ffmpeg that could not start
 //
 // One kind of substitution has no entry of its own there, exactly as it has none
 // in Probe's list and for the same reason: a directory along relPath that has
@@ -475,7 +487,7 @@ func (t *Thumbnailer) Binary() string { return t.binary }
 // No error it returns names the file, on the rule the package comment states.
 // ffmpeg glues the input path into every one of its own diagnostics, so those
 // are logged here and go no further.
-func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, duration time.Duration) ([]byte, error) {
+func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, duration time.Duration, streamIndex int) ([]byte, error) {
 	if !filepath.IsAbs(rootPath) {
 		return nil, errors.New("media: an absolute library root is required")
 	}
@@ -485,6 +497,13 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	name := filepath.FromSlash(relPath)
 	if !filepath.IsLocal(name) {
 		return nil, errors.New("media: a path inside the library root is required")
+	}
+	// streamIndex has been through the same database and the same rule applies:
+	// a negative one names no stream ffmpeg's -map could resolve, and refusing
+	// it here is what stops a corrupt row from being retried, once per scan,
+	// against an -map argument no file ever satisfies.
+	if streamIndex < 0 {
+		return nil, errors.New("media: a non-negative video stream index is required")
 	}
 	offset, err := thumbnailOffset(duration)
 	if err != nil {
@@ -508,7 +527,7 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	}
 	defer file.Close()
 
-	stdout, stderr, runErr := t.run(ctx, path, offset)
+	stdout, stderr, runErr := t.run(ctx, path, offset, streamIndex)
 
 	// The terminus for ffmpeg's diagnostics: it names the input file in all of
 	// them, and nothing downstream of this package may see a path. Only the first
@@ -590,9 +609,9 @@ func thumbnailOffset(duration time.Duration) (time.Duration, error) {
 // seek and reading a gigabyte across SMB for a single frame.
 //
 // -nostdin because this process has a standard input and ffmpeg would read it.
-// -map 0:V:0 to take the first video track that is not an attached picture —
-// capital V is what excludes cover art, which sits at pts 0 and would leave the
-// seek landing past it — and -frames:v 1 to stop after one.
+// -map targets streamIndex, the caller's selected video track — see the -map
+// line below for why an absolute stream number rather than ffmpeg's own
+// first-video-not-cover-art rule — and -frames:v 1 stops after one.
 //
 // -format_whitelist is the other half of the safety argument above. The protocol
 // whitelist decides what ffmpeg may open; this decides what it may demux, which
@@ -615,7 +634,7 @@ func thumbnailOffset(duration time.Duration) (time.Duration, error) {
 // already probed cleanly, and a probe is where a many-track file is refused
 // (#206, #212). The count this child can be handed is bounded by the ceiling
 // that gate already enforces, transitively rather than by a second flag.
-func thumbnailArgs(path string, offset time.Duration) []string {
+func thumbnailArgs(path string, offset time.Duration, streamIndex int) []string {
 	return []string{
 		// Changing anything below that alters how a frame looks — the scale, the
 		// quality, the offset, the pixel format — means bumping ThumbnailRecipe.
@@ -624,10 +643,12 @@ func thumbnailArgs(path string, offset time.Duration) []string {
 		// and no file is ever regenerated.
 		//
 		// A flag that only decides which files yield a frame does not: the
-		// whitelists, the stream selector and the resource bounds below all leave
-		// every frame that is still produced byte-identical, and bumping for one
-		// would re-extract a household's whole library to arrive back where it
-		// started.
+		// whitelists and the resource bounds below leave every frame that is
+		// still produced byte-identical, and bumping for one would re-extract a
+		// household's whole library to arrive back where it started. -map is the
+		// one exception below, on ThumbnailRecipe's own comment: which stream it
+		// names decides which pixels the frame is made of, not merely whether
+		// one is made at all.
 		//
 		// Not merely quiet: ffmpeg prints a build banner to stderr at the default
 		// level, and any stderr at all is treated as a warning worth logging. A
@@ -698,14 +719,16 @@ func thumbnailArgs(path string, offset time.Duration) []string {
 		// short files and fail on everything over about three hours.
 		"-ss", strconv.FormatFloat(offset.Seconds(), 'f', 3, 64),
 		"-i", path,
-		// Capital V, which selects the first video stream that is not an
-		// attached picture — lowercase v would include one. A file carrying
-		// cover art ahead of the feature would otherwise have the artwork
-		// chosen, and since a still sits at pts 0 the seek below would land
-		// past it and the run would produce no frame at all. internal/media
-		// already refuses cover art on the probe side, in isCoverArt, for the
-		// same reason muxers disagree about how to mark it.
-		"-map", "0:V:0",
+		// The absolute stream ffprobe assigned the caller's selected video
+		// track, not a type-relative specifier: "0:v:N" would mean the Nth
+		// video stream in file order, a different number whenever a track
+		// this package excludes as artwork sits ahead of the one probe.go
+		// picked, or an audio track sits between them. streamIndex already
+		// came from selectStream, which is what excludes cover art in the
+		// first place — mapping the same index here is what keeps this the
+		// stream DecodableGeometry's budget was evaluated against (#207),
+		// rather than a second, weaker selection ffmpeg makes on its own.
+		"-map", "0:" + strconv.Itoa(streamIndex),
 		"-frames:v", "1",
 		// -2 rather than -1: the height is rounded to an even number rather than
 		// taken exactly from the aspect ratio, because the yuvj420p pinned below
@@ -734,7 +757,7 @@ func thumbnailArgs(path string, offset time.Duration) []string {
 // ctx already carries the per-extraction deadline. cmd.WaitDelay is what makes a
 // deadline effective against a process that ignores it — killing one still
 // leaves Wait blocked on the output pipes until the delay expires.
-func (t *Thumbnailer) run(ctx context.Context, path string, offset time.Duration) (stdout, stderr *cappedBuffer, err error) {
+func (t *Thumbnailer) run(ctx context.Context, path string, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
 	stdout = &cappedBuffer{limit: maxImage}
 	stderr = &cappedBuffer{limit: maxStderr}
 
@@ -742,7 +765,7 @@ func (t *Thumbnailer) run(ctx context.Context, path string, offset time.Duration
 	// limit was configured. cmd/mediaserver's real Thumbnailer sets one
 	// (ExtractMemoryLimit); a Thumbnailer built with ThumbnailOptions.MemoryLimit
 	// left at zero — every fake-backed test in this package — never takes it.
-	binary, args := t.binary, thumbnailArgs(path, offset)
+	binary, args := t.binary, thumbnailArgs(path, offset, streamIndex)
 	if t.memoryLimit > 0 {
 		binary, args = t.self, memlimit.Args(t.memoryLimit, t.binary, args)
 	}

@@ -228,6 +228,20 @@ type probeFormat struct {
 
 // probeStream is one track.
 type probeStream struct {
+	// Index is ffprobe's own absolute stream number, stable across track types
+	// within one file — the same number -map addresses a stream by. It is not
+	// the same thing as a track's position within Streams, and the two must
+	// never be conflated even though they agree today: Streams is ffprobe's
+	// own order and nothing here filters it, so index and position coincide
+	// for every real ffprobe run this package has seen, but nothing enforces
+	// that they must, and only Index is the number -map actually resolves.
+	//
+	// A pointer, unlike Width and Height beside it, because zero is not a
+	// sentinel here — it is the ordinary index of a file's first stream, the
+	// commonest case there is. A document missing the field entirely decodes
+	// as nil rather than as stream zero, which is the difference between
+	// admitting no video stream to map and admitting the wrong one silently.
+	Index *int `json:"index"`
 	// CodecType is "video", "audio", "subtitle" or "data".
 	CodecType string `json:"codec_type"`
 	// CodecName is the codec, such as h264 or aac. ffprobe prints "none" for a

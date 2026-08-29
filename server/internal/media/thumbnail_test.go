@@ -24,8 +24,10 @@
 //     -max_pixels, -protocol_whitelist and -format_whitelist all precede it
 //     too — asserted by position rather than by index, so that a repaired argv
 //     comparison still fails — that -max_alloc is present at all, that it
-//     admits at least eight bytes for every pixel -max_pixels does, and that
-//     the offset is a tenth of the runtime
+//     admits at least eight bytes for every pixel -max_pixels does, that the
+//     offset is a tenth of the runtime, and that -map carries the absolute
+//     index the caller named rather than ffmpeg's own "0:V:0"
+//     (scenario 24 below is the rest of that -map's story)
 //  12. a frame comes back as the bytes ffmpeg printed — checks: the returned
 //     image against the fake's canned JPEG, and that the caller's copy is not
 //     the buffer the run filled
@@ -81,11 +83,21 @@
 //     about, for a format cheaper than the baseline — which must not raise the
 //     ceiling — and for the nil, zero and negative geometries reached with a
 //     format costly enough to have narrowed one
+//  24. the stream a caller names is the stream ffmpeg is asked to decode —
+//     checks: the value following -map for the first stream in a file, for one
+//     behind a single other stream, for one at the index where an absolute and
+//     a video-relative specifier diverge, and for one in double figures; and
+//     that exactly one -map is present
 //
 // The numbering continues probe_test.go's and probe_unix_test.go's, because the
 // package's scenarios are one list however many files they live in.
 //
 // Out of scope:
+//   - Which stream ffmpeg really decodes. The fake here is a shell script that
+//     decodes nothing and would accept any -map at all, so what can be asserted
+//     is that the caller's index reaches the argv unaltered; that the frame
+//     which comes back is made of that stream's pixels needs a real decoder,
+//     and integration_test.go's scenario 12 is where it is asked (#207).
 //   - Real ffmpeg, which integration_test.go covers when the binary is there.
 //   - A named pipe or a directory standing where the walk saw a file, which
 //     thumbnail_unix_test.go covers: staging one needs syscalls that do not
@@ -119,6 +131,26 @@ const defaultRuntime = 1500 * time.Second
 // defaultOffset is what thumbnailOffset makes of defaultRuntime, in the fixed
 // three-decimal form ffmpeg is given it in.
 const defaultOffset = "150.000"
+
+// defaultStreamIndex is the video stream every scenario names when it is not
+// about which stream gets decoded.
+//
+// Zero, because the fixtures here are files with one picture track and ffprobe
+// numbers the first stream in a file 0 — which is also what a caller holding
+// Info.VideoStreamIndex for such a file would pass. The fake ffmpeg decodes
+// nothing, so the value only ever reaches the recorded argv; scenarios that
+// care what it does there use their own.
+const defaultStreamIndex = 0
+
+// mappedStreamIndex is the stream TestExtractArguments asks for, chosen so
+// that the -map it pins cannot be satisfied by a hard-coded number.
+//
+// Two rather than zero, and not one either: "0:2" is a string no other
+// argument in the argv contains, and it is the index a file whose default
+// picture track sits behind an artwork track and a sound track really carries.
+// Passing 0 here would leave "-map 0:0" indistinguishable from an
+// implementation that ignored the parameter and printed the first stream.
+const mappedStreamIndex = 2
 
 // cannedJPEG is what the fake ffmpeg prints for a successful extraction: the
 // start-of-image marker, a payload, and the end-of-image marker.
@@ -178,7 +210,7 @@ func TestExtractArguments(t *testing.T) {
 
 	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
 	root, rel := mediaFile(t, "Der Schuh des Manitu.mp4", notMP4)
-	if _, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime); err != nil {
+	if _, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, mappedStreamIndex); err != nil {
 		t.Fatalf("Extract() = %v, want an extraction that ran to completion", err)
 	}
 
@@ -234,7 +266,15 @@ func TestExtractArguments(t *testing.T) {
 		// so that a reordering shows up as the thing it is rather than as a diff.
 		"-ss", defaultOffset,
 		"-i", filepath.Join(root, rel),
-		"-map", "0:V:0",
+		// The caller's own stream, as an absolute ffprobe index rather than as
+		// ffmpeg's "0:V:0" — the first video stream in file order that is not an
+		// attached picture, chosen by a rule this package never sees the result
+		// of. The number is what the probe already selected, so the stream
+		// DecodableGeometry answered for and the stream this decodes are the same
+		// one by construction (#207). "0:2" and not "0:v:2": the latter would
+		// mean the third *video* track, a different stream whenever an audio
+		// track or an artwork track sits among the first three.
+		"-map", "0:" + strconv.Itoa(mappedStreamIndex),
 		"-frames:v", "1",
 		"-vf", "scale=640:-2",
 		// There is no filename for ffmpeg to infer the muxer from, because the
@@ -345,6 +385,93 @@ func TestExtractArguments(t *testing.T) {
 	}
 }
 
+// TestExtractStreamSelector covers the one argument that decides which stream is
+// decoded. See scenario 24 in the file header.
+func TestExtractStreamSelector(t *testing.T) {
+	t.Parallel()
+
+	// The parameter #207 added, tested for the property the whole fix rests on:
+	// the number a caller passes is the number ffmpeg is asked to map, verbatim
+	// and in the absolute form. Nothing else in this package can be wrong in a
+	// way that produces a thumbnail of a stream the index never described.
+	//
+	// A table rather than one row because two distinct mistakes are possible and
+	// a single index cannot separate them. An implementation that ignored the
+	// parameter passes at whichever index it happened to hard-code, and one that
+	// rendered a type-relative specifier — "0:v:2", the third *video* track —
+	// passes at 0, where the two spellings coincide.
+	tests := []struct {
+		name        string
+		streamIndex int
+		want        string
+	}{
+		{
+			name:        "the first stream in the file, where every ordinary single-track file sits",
+			streamIndex: 0,
+			want:        "0:0",
+		},
+		{
+			// The row that catches a hard-coded selector. A file whose picture
+			// track is second — artwork or a sound track ahead of it — is
+			// ordinary, and 0:1 is what its row carries.
+			name:        "a picture track behind one other stream",
+			streamIndex: 1,
+			want:        "0:1",
+		},
+		{
+			// And the row that catches "0:v:N". At index 2 the absolute and the
+			// video-relative spellings name different streams for any file
+			// carrying a sound track, which every file in this library does.
+			name:        "a default picture track behind an artwork track and a sound track",
+			streamIndex: 2,
+			want:        "0:2",
+		},
+		{
+			// Two digits, because the index is rendered rather than indexed into
+			// a table: a UHD rip with a dozen dubs and subtitle tracks really
+			// does carry a second picture track this far along.
+			name:        "a track in double figures, which a disc rip with many dubs reaches",
+			streamIndex: 12,
+			want:        "0:12",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the argument following -map in the recorded
+			// argv, and that -map appears exactly once — a second one would make
+			// ffmpeg write two streams and the first assertion would still pass.
+			t.Parallel()
+
+			fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+			root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+			if _, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, tc.streamIndex); err != nil {
+				t.Fatalf("Extract() = %v, want an extraction that ran to completion", err)
+			}
+
+			got := fake.arguments(t)
+			at := slices.Index(got, "-map")
+			if at < 0 || at == len(got)-1 {
+				t.Fatalf("ffmpeg ran with %v, want a -map carrying a value — without one it "+
+					"decodes every stream in the file and the budget bounds none of them", got)
+			}
+			if got[at+1] != tc.want {
+				t.Errorf("-map is %q, want %q — the caller named stream %d, which is the stream "+
+					"the probe selected and DecodableGeometry was answered for; anything else is a "+
+					"second, weaker selection made where nothing bounds it (#207)",
+					got[at+1], tc.want, tc.streamIndex)
+			}
+			// A second -map would add an output stream rather than replace the
+			// first, so the assertion above would hold while ffmpeg decoded both
+			// tracks — including the oversized one the gate refused.
+			if again := slices.Index(got[at+1:], "-map"); again >= 0 {
+				t.Errorf("ffmpeg ran with more than one -map (%v), want exactly one: a second "+
+					"selector adds a stream rather than replacing one", got)
+			}
+		})
+	}
+}
+
 // bytesPerPackedPixel is the widest pixel format the extraction's own
 // -format_whitelist can put in front of the decoder, in bytes per pixel.
 //
@@ -391,7 +518,7 @@ func TestExtractFrame(t *testing.T) {
 	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
 	root, rel := mediaFile(t, "Der Schuh des Manitu.mp4", notMP4)
 
-	image, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime)
+	image, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
 	if err != nil {
 		t.Fatalf("Extract() = %v, want an extraction that ran to completion", err)
 	}
@@ -403,7 +530,7 @@ func TestExtractFrame(t *testing.T) {
 	// The returned slice is documented as a copy. A caller keeping one image while
 	// extracting the next is the ordinary case in a scan, so an alias into a
 	// shared buffer would be a thumbnail that quietly became another film's.
-	second, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime)
+	second, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
 	if err != nil {
 		t.Fatalf("the second Extract() = %v, want nil", err)
 	}
@@ -453,7 +580,7 @@ func TestExtractNoFrame(t *testing.T) {
 			fake := newFakeExtract(t, fakeOptions{stdout: tc.stdout})
 			root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
-			image, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime)
+			image, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
 			if !errors.Is(err, media.ErrNoFrame) {
 				t.Fatalf("Extract() = %v, want it to unwrap to ErrNoFrame — a clean exit is not "+
 					"proof of an image, and a cached one that is not a JPEG is never regenerated", err)
@@ -480,7 +607,7 @@ func TestExtractTooLarge(t *testing.T) {
 	fake := newFakeExtract(t, fakeOptions{bulkKiB: 3 * 1024})
 	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
-	if _, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime); !errors.Is(err, media.ErrExtractTooLarge) {
+	if _, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex); !errors.Is(err, media.ErrExtractTooLarge) {
 		t.Errorf("Extract() = %v, want it to unwrap to ErrExtractTooLarge", err)
 	}
 }
@@ -504,7 +631,7 @@ func TestExtractRejectedFile(t *testing.T) {
 		logger: logger,
 	})
 
-	_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime)
+	_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
 
 	var extractErr *media.ExtractError
 	if !errors.As(err, &extractErr) {
@@ -539,7 +666,7 @@ func TestExtractInterrupted(t *testing.T) {
 	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG, killWithSignal: true})
 	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
-	_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime)
+	_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
 	if !errors.Is(err, media.ErrExtractInterrupted) {
 		t.Errorf("Extract() = %v, want it to unwrap to ErrExtractInterrupted", err)
 	}
@@ -566,7 +693,7 @@ func TestExtractDeadline(t *testing.T) {
 		})
 		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
-		_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime)
+		_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("Extract() = %v, want it to unwrap to context.DeadlineExceeded — a wedged "+
 				"mount must cost a scan a minute per file rather than the whole night", err)
@@ -584,7 +711,7 @@ func TestExtractDeadline(t *testing.T) {
 		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
 		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
-		_, err := fake.thumbnailer.Extract(ctx, root, rel, defaultRuntime)
+		_, err := fake.thumbnailer.Extract(ctx, root, rel, defaultRuntime, defaultStreamIndex)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("Extract() = %v, want it to unwrap to context.Canceled", err)
 		}
@@ -606,7 +733,7 @@ func TestExtractDeadline(t *testing.T) {
 			cancel()
 		}()
 
-		_, err := fake.thumbnailer.Extract(ctx, root, rel, defaultRuntime)
+		_, err := fake.thumbnailer.Extract(ctx, root, rel, defaultRuntime, defaultStreamIndex)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("Extract() = %v, want it to unwrap to context.Canceled", err)
 		}
@@ -649,7 +776,7 @@ func TestExtractDuration(t *testing.T) {
 			fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
 			root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 
-			image, err := fake.thumbnailer.Extract(t.Context(), root, rel, tc.duration)
+			image, err := fake.thumbnailer.Extract(t.Context(), root, rel, tc.duration, defaultStreamIndex)
 			if err == nil {
 				t.Fatalf("Extract() with a duration of %s = nil, want an error", tc.duration)
 			}
@@ -792,7 +919,7 @@ func TestExtractPath(t *testing.T) {
 
 		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
 		_, err := fake.thumbnailer.Extract(t.Context(),
-			filepath.Join("library", "Filme"), "Manitu.mp4", defaultRuntime)
+			filepath.Join("library", "Filme"), "Manitu.mp4", defaultRuntime, defaultStreamIndex)
 		if err == nil {
 			t.Fatal("Extract() = nil, want an error for a relative library root")
 		}
@@ -834,7 +961,7 @@ func TestExtractPath(t *testing.T) {
 				t.Parallel()
 
 				fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
-				_, err := fake.thumbnailer.Extract(t.Context(), root, tc.relPath, defaultRuntime)
+				_, err := fake.thumbnailer.Extract(t.Context(), root, tc.relPath, defaultRuntime, defaultStreamIndex)
 				if err == nil {
 					t.Fatal("Extract() = nil, want an error for a path outside the library root")
 				}
@@ -855,7 +982,7 @@ func TestExtractPath(t *testing.T) {
 		fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
 		dir := t.TempDir()
 
-		_, err := fake.thumbnailer.Extract(t.Context(), dir, "gone/Manitu.mp4", defaultRuntime)
+		_, err := fake.thumbnailer.Extract(t.Context(), dir, "gone/Manitu.mp4", defaultRuntime, defaultStreamIndex)
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Extract() = %v, want it to unwrap to fs.ErrNotExist", err)
 		}
@@ -929,7 +1056,7 @@ func TestExtractErrorsNameNoFile(t *testing.T) {
 			opts.stderr = filepath.Join(root, rel) + ": Invalid data found when processing input\n"
 
 			fake := newFakeExtract(t, opts)
-			_, err := fake.thumbnailer.Extract(t.Context(), root, rel, tc.duration)
+			_, err := fake.thumbnailer.Extract(t.Context(), root, rel, tc.duration, defaultStreamIndex)
 			if err == nil {
 				t.Fatal("Extract() = nil, want an error for this scenario to be about anything")
 			}

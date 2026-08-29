@@ -181,7 +181,7 @@ func TestMemoryLimitFailedTrampolineYieldsErrExtractMemoryLimitFailed(t *testing
 	}
 
 	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
-	_, err = thumbnailer.Extract(t.Context(), root, rel, time.Second)
+	_, err = thumbnailer.Extract(t.Context(), root, rel, time.Second, defaultStreamIndex)
 	if !errors.Is(err, media.ErrExtractMemoryLimitFailed) {
 		t.Fatalf("Extract() = %v, want it to unwrap to media.ErrExtractMemoryLimitFailed: the "+
 			"trampoline never reached a real target, which must not read as the file's own refusal", err)
@@ -269,7 +269,7 @@ func TestIntegrationMemoryLimitAdmitsOrdinaryWork(t *testing.T) {
 	if _, err := prober.Probe(t.Context(), root, rel); err != nil {
 		t.Errorf("Probe() = %v, want a probe that ran to completion through the trampoline", err)
 	}
-	if _, err := thumbnailer.Extract(t.Context(), root, rel, time.Second); err != nil {
+	if _, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, defaultStreamIndex); err != nil {
 		t.Errorf("Extract() = %v, want a frame extracted through the trampoline", err)
 	}
 }

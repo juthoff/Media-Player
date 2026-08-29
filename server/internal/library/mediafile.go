@@ -58,6 +58,16 @@ type MediaFile struct {
 	// never populate it, so nil means "not reported" rather than eight-bit,
 	// and it can disagree with PixFmt without either being wrong.
 	BitsPerRawSample *int64
+	// VideoStreamIndex is ffprobe's absolute index for the last probe's
+	// selected video stream — the same number the thumbnail pass maps by, so
+	// that the stream the decode-byte budget bounds is always the stream
+	// ffmpeg decodes. Nil when the probe found no eligible video stream, cover
+	// art included — not the same condition as VideoCodec being nil, which
+	// also happens for a selected stream whose codec ffprobe could not name —
+	// and nil on the rare document that named no index for its selected stream
+	// at all, since there is then no number to map by even though a stream
+	// was chosen.
+	VideoStreamIndex *int
 	// BitrateBps is the overall bitrate, when the file reports one.
 	BitrateBps *int64
 	// Faststart records whether the moov atom precedes the media data, which

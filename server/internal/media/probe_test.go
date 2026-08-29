@@ -12,7 +12,7 @@
 // the helpers used below.
 //
 // Scenarios:
-//  1. a document becomes an Info — checks: all twelve Info fields, over a table
+//  1. a document becomes an Info — checks: all thirteen Info fields, over a table
 //     covering the playable case, HEVC, an .m4v extension, an absent bitrate,
 //     absent and half-present dimensions, a duration that only the video track
 //     reports, ffprobe's "N/A", a stream naming both its pixel format and its
@@ -24,11 +24,15 @@
 //     for an unsupported container, video codec and audio codec, for a missing
 //     video or audio track, for an encrypted track, for a codec ffprobe could
 //     not name, and for the precedence between two faults at once
-//  3. the track a verdict is rendered on is the one a player would use — checks:
-//     the selected codec and the dimensions when cover art precedes the feature,
-//     when cover art is detectable only by its codec, when a file carries
-//     nothing but cover art, when there are two video tracks, and when the
-//     playable audio track is second but marked default
+//  3. the track a verdict is rendered on is the one a player would use, and the
+//     index recorded for it is that same track's — checks: the selected codec,
+//     the dimensions and Info.VideoStreamIndex when cover art precedes the
+//     feature, when cover art is detectable only by its codec, when a file
+//     carries nothing but cover art, when there are two video tracks, when the
+//     default video track is not the first one in the file, when artwork is
+//     flagged with still_image alone — with and without a feature behind it —
+//     when the selected track's codec is one ffprobe could not name, and when
+//     the playable audio track is second but marked default
 //  4. a file ffprobe refuses becomes a ProbeError that names no path, and Info
 //     comes back as the zero value rather than half-read — checks: ExitCode,
 //     Code and Message, that Error() does not contain the directory the file
@@ -111,6 +115,51 @@ const (
 	// carries. It is not default, so it must lose to the feature.
 	secondVideoStream = `{"index":2,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
 		`"width":64,"height":64,"disposition":{"default":0,"attached_pic":0,"still_image":0}}`
+	// stillImageStream is artwork the muxer flagged with still_image and not
+	// with attached_pic, carrying a codec name that is not a still-image codec
+	// at all — the third of isCoverArt's three tests, and the only one nothing
+	// else in this file reaches. coverArtStream carries attached_pic and
+	// pngArtStream is caught by its codec name, so a build that dropped the
+	// still_image clause would leave both of those green.
+	//
+	// Not a hypothetical shape: a muxer writing a single-frame H.264 track for
+	// a poster is what produces it, and it is the one an -map rule keyed on
+	// "not an attached picture" reads as the feature while this package reads
+	// it as artwork. Issue #207's second failure shape.
+	stillImageStream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":600,"height":600,"disposition":{"default":0,"attached_pic":0,"still_image":1}}`
+	// undefaultedFirstVideoStream is an ordinary picture track at index 0 with
+	// the default flag cleared, for the one document that carries a second
+	// video track the muxer marked default instead.
+	undefaultedFirstVideoStream = `{"index":0,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"duration":"1.000000",` +
+		`"disposition":{"default":0,"attached_pic":0,"still_image":0}}`
+	// defaultLastVideoStream is a second picture track at index 2, marked
+	// default, declaring a frame nothing else in this file declares.
+	//
+	// It is the shape #207 is about: file order says the track at index 0, the
+	// default flag says this one, and the two rules that used to decide which
+	// stream got decoded read one each. The geometry is distinct so that a row
+	// naming the wrong stream is visible in Width and Height as well as in the
+	// index.
+	defaultLastVideoStream = `{"index":2,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":1920,"height":1080,"duration":"1.000000",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// featureAfterArtStream is an ordinary feature track listed after a picture
+	// track, at the absolute index ffprobe would really give it.
+	//
+	// It exists because h264Stream declares index 0 and so does every artwork
+	// fixture above it: a document assembled from those two says "the feature
+	// is at index 0" whichever track was selected, so no assertion on
+	// Info.VideoStreamIndex written against them could fail. This one makes the
+	// two answers different numbers.
+	featureAfterArtStream = `{"index":1,"codec_type":"video","codec_name":"h264","codec_tag_string":"avc1",` +
+		`"width":320,"height":240,"duration":"1.000000",` +
+		`"disposition":{"default":1,"attached_pic":0,"still_image":0}}`
+	// trailingAACStream is the sound track of a file whose picture tracks
+	// already occupy indices 0 and 1.
+	trailingAACStream = `{"index":2,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
+		`"duration":"1.000000","disposition":{"default":1,"attached_pic":0,"still_image":0}}`
 	// undefaultedAC3Stream is a second-language track that a viewer never selects.
 	undefaultedAC3Stream = `{"index":1,"codec_type":"audio","codec_name":"ac3","codec_tag_string":"ac-3",` +
 		`"disposition":{"default":0,"attached_pic":0,"still_image":0}}`
@@ -203,7 +252,8 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -213,7 +263,8 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("hevc"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(3840), Height: ptr(2160),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -223,7 +274,8 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("m4v"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -233,7 +285,7 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				Playable: true,
+				VideoStreamIndex: ptr(0), Playable: true,
 			},
 		},
 		{
@@ -243,7 +295,8 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -252,7 +305,7 @@ func TestProbeInfo(t *testing.T) {
 			document: probeJSON(unavailableFormat, dimensionlessVideoStream, aacStream),
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), Playable: true,
+				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0), Playable: true,
 			},
 		},
 		{
@@ -261,7 +314,8 @@ func TestProbeInfo(t *testing.T) {
 			document: probeJSON(mp4Format, dimensionlessVideoStream, aacStream),
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), BitrateBps: ptr(int64(222536)), Playable: true,
+				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0),
+				BitrateBps: ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -270,7 +324,8 @@ func TestProbeInfo(t *testing.T) {
 			document: probeJSON(mp4Format, halfDimensionedVideoStream, aacStream),
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
-				DurationSeconds: ptr(1.0), BitrateBps: ptr(int64(222536)), Playable: true,
+				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0),
+				BitrateBps: ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -285,7 +340,8 @@ func TestProbeInfo(t *testing.T) {
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(3840), Height: ptr(2160),
 				PixFmt: ptr("yuv420p10le"), BitsPerRawSample: ptr(int64(10)),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -299,7 +355,8 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				PixFmt: ptr("yuv420p"), BitrateBps: ptr(int64(222536)), Playable: true,
+				PixFmt: ptr("yuv420p"), VideoStreamIndex: ptr(0),
+				BitrateBps: ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -314,7 +371,8 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -327,7 +385,8 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				PixFmt: ptr("yuv420p"), BitrateBps: ptr(int64(222536)), Playable: true,
+				PixFmt: ptr("yuv420p"), VideoStreamIndex: ptr(0),
+				BitrateBps: ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -336,6 +395,12 @@ func TestProbeInfo(t *testing.T) {
 			// follows the geometry and the codec into nothing — recording the
 			// poster's yuvj420p would hand the decode gate a fact about a 600x600
 			// still and let it speak for a feature nobody probed.
+			//
+			// The stream index goes with them, left at nil by omission below and
+			// asserted as nil by checkInfo. It is the field a caller decides
+			// whether to extract at all from: recording the artwork's index here
+			// would put back exactly the decode #207 removed, this time with the
+			// probe's own blessing rather than ffmpeg's guess.
 			name:     "cover art's own pixel format is not the file's",
 			file:     "Manitu.mp4",
 			document: probeJSON(mp4Format, formattedCoverArtStream, aacStream),
@@ -479,7 +544,8 @@ func TestProbeStreamSelection(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -488,7 +554,8 @@ func TestProbeStreamSelection(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 		{
@@ -506,7 +573,108 @@ func TestProbeStreamSelection(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// The disagreement #207 closes, stated at the probe. File order
+			// names the track at index 0; the default flag names the one at
+			// index 2. Everything downstream — the geometry the decode budget is
+			// answered against, the pixel format it is scaled by, and the -map
+			// the extraction is built from — has to come from the same one of
+			// those two, and this row is where "the same one" is fixed as the
+			// default.
+			//
+			// The geometry is asserted beside the index deliberately. They are
+			// read off the same probeStream in the same block, so a build that
+			// took the index from one track and the size from another would fail
+			// here rather than three layers down, where the only symptom is a
+			// thumbnail of the wrong picture.
+			name:     "the default track wins over the first one, and its own absolute index is recorded",
+			document: probeJSON(mp4Format, undefaultedFirstVideoStream, aacStream, defaultLastVideoStream),
+			want: media.Info{
+				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(1920), Height: ptr(1080),
+				VideoStreamIndex: ptr(2),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// The still_image clause of isCoverArt, which nothing else reaches:
+			// coverArtStream announces itself with attached_pic and pngArtStream
+			// with a still-image codec name, so a build that dropped this clause
+			// keeps both of those green. Here the flag is the only evidence — the
+			// codec is h264 and attached_pic is clear — and the file is therefore
+			// one whose only picture track is artwork.
+			//
+			// This is #207's second failure shape stated as a probe result. An
+			// -map rule keyed on "the first video stream that is not an attached
+			// picture" reads this track as the feature; this package reads it as
+			// artwork and reports no video stream at all, which is what makes the
+			// two disagree about a file both of them can open.
+			name:     "a still-image track flagged only with still_image is artwork, not the feature",
+			document: probeJSON(mp4Format, stillImageStream, aacStream),
+			want: media.Info{
+				Container: ptr("mp4"), AudioCodec: ptr("aac"), DurationSeconds: ptr(1.0),
+				BitrateBps: ptr(int64(222536)),
+				Playable:   false, PlayabilityReason: ptr("no video stream"),
+			},
+		},
+		{
+			// The same artwork with a real feature behind it, which is the case
+			// that can be wrong quietly rather than loudly. The file plays, so
+			// nothing about the verdict says which track was chosen — only the
+			// geometry and the index do, and they have to name the same one.
+			//
+			// The indices are what make this scenario falsifiable: the still
+			// image is stream 0 and the feature is stream 1, so a selection that
+			// took the artwork would record 0 here and hand thumbnailArgs a -map
+			// pointing at a 600x600 poster.
+			name:     "a still image ahead of the feature loses, and the feature's own index is recorded",
+			document: probeJSON(mp4Format, stillImageStream, featureAfterArtStream, trailingAACStream),
+			want: media.Info{
+				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
+				VideoStreamIndex: ptr(1),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// Flagged artwork, at an index the feature does not share. The row
+			// above this table's own coverArtStream scenarios cannot say this:
+			// every fixture there declares index 0, so "the feature's index" and
+			// "the artwork's index" are the same number and no assertion on
+			// either could fail.
+			name:     "cover art at index 0 does not lend its index to the feature at index 1",
+			document: probeJSON(mp4Format, coverArtStream, featureAfterArtStream, trailingAACStream),
+			want: media.Info{
+				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
+				VideoStreamIndex: ptr(1),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
+			},
+		},
+		{
+			// A codec ffprobe could not name is still a stream, and this is the
+			// one row where VideoStreamIndex and VideoCodec disagree about
+			// whether there is one. reportedCodec turns "none" into nil; the
+			// selection did pick a track, so an index is recorded for it.
+			//
+			// Which is the useful answer rather than an accident: a caller with
+			// a nil codec and a nil index knows there is nothing to decode,
+			// while a nil codec beside an index knows there is a track ffprobe
+			// could not identify — and ffmpeg may well identify it. Info's own
+			// field comment says the two are nil together, and this row is the
+			// exception to that sentence.
+			name:     "a track whose codec ffprobe could not name still has an index",
+			document: probeJSON(mp4Format, unnamedVideoStream, aacStream),
+			want: media.Info{
+				Container: ptr("mp4"), AudioCodec: ptr("aac"),
+				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)),
+				Playable:         false, PlayabilityReason: ptr("unsupported video codec: unknown"),
 			},
 		},
 		{
@@ -515,7 +683,8 @@ func TestProbeStreamSelection(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
-				BitrateBps: ptr(int64(222536)), Playable: true,
+				VideoStreamIndex: ptr(0),
+				BitrateBps:       ptr(int64(222536)), Playable: true,
 			},
 		},
 	}

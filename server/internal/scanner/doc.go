@@ -353,14 +353,15 @@
 // the title, not merely the thumbnail this paragraph is about. See #206's
 // paragraphs in internal/media's doc.go.
 //
-// The skip reads the geometry of the stream the probe selected, and ffmpeg maps
-// the first video stream that is not an attached picture, which is not always
-// the same one: the probe prefers a stream the muxer marked default, and it
-// discards more as artwork than capital V does. So the first of those two is an
-// optimisation for honest files rather than a guarantee: the decoder's bound
-// catches anything this one admits by mistake, but not the reverse — an
-// oversized stream marked default beside an ordinary one refuses a file that
-// would have thumbnailed fine, silently and every scan (#207).
+// The skip reads the geometry of the stream the probe selected, and ffmpeg is
+// asked to map that exact stream by its ffprobe index rather than to pick one
+// of its own — media_file.video_stream_index is what carries the index across
+// the two passes. Before #207 the extraction pass chose independently instead,
+// mapping the first video stream that was not an attached picture, which was
+// not always the stream the probe preferred: a muxer's default flag and a
+// still-image flag ffmpeg does not honour here could each send the two
+// passes to different streams, so this skip bounded one stream's decode while
+// a different one, sometimes unbounded, was the one actually forked.
 //
 // A failure costs a thumbnail and never a title. It is logged and not recorded
 // against the file: the unmatched set describes files the scan could not place,

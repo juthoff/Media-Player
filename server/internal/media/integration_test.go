@@ -57,6 +57,16 @@
 //     65-stream file returns a *ProbeError with a populated Code and Message,
 //     neither ErrMalformedOutput nor ErrProbeInterrupted, naming neither the
 //     root nor the file, with Info the zero value
+//  12. the stream the geometry is read from is the stream ffmpeg decodes —
+//     checks, for a file whose two video tracks differ in aspect and whose
+//     *second* one is the muxer's default: the fixture's own stream list and
+//     default flags from a control ffprobe run, Info.VideoStreamIndex,
+//     Info.Width and Info.Height, the Width and Height image.DecodeConfig reads
+//     out of the JPEG Extract returned for that index, and the same for a
+//     second extraction naming the other track — the control that shows the
+//     index is what decides. This is issue #207's done-when, and the only
+//     scenario anywhere that can make it: the fake ffmpeg every other thumbnail
+//     test runs against decodes nothing and would accept any -map at all
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -223,6 +233,13 @@ func TestIntegrationPlayable(t *testing.T) {
 		// the field off the wrong stream or not at all.
 		PixFmt:           ptr("yuv420p"),
 		BitsPerRawSample: got.BitsPerRawSample,
+		// h264AAC maps the video source first and the audio second, so a real
+		// ffprobe numbers the picture track 0. Pinned rather than taken from
+		// got, unlike the two fields above it: the encoder decides a depth and a
+		// bitrate, while the stream order is this argv's own and a build that
+		// reported anything else here would be describing a different track than
+		// the geometry beside it came from.
+		VideoStreamIndex: ptr(0),
 		Faststart:        ptr(true), Playable: true,
 	})
 	// Duration and bitrate depend on the encoder's exact output, so they are
@@ -461,7 +478,12 @@ func TestIntegrationExtract(t *testing.T) {
 	// the resulting width cannot be the source's by coincidence.
 	root, rel := encode(t, "Der Schuh des Manitu.mp4", append(h264AAC(), "-movflags", "+faststart")...)
 
-	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second)
+	// Stream 0: h264AAC maps one video track and one audio track, in that
+	// order, so the picture is ffprobe's stream 0 — the number a caller would
+	// have taken from Info.VideoStreamIndex for this file.
+	// TestIntegrationExtractTargetsSelectedStream is where that correspondence
+	// is proven rather than asserted from the argv.
+	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, 0)
 	if err != nil {
 		t.Fatalf("Extract() = %v, want a frame: this ffmpeg encoded the file a moment ago", err)
 	}
@@ -490,6 +512,227 @@ func TestIntegrationExtract(t *testing.T) {
 	if config.Height != 480 {
 		t.Errorf("the extracted frame is %d pixels high, want 480 — the height follows the "+
 			"source's 4:3 aspect ratio rather than being pinned", config.Height)
+	}
+}
+
+// twoAngleSource returns the ffmpeg arguments for a file carrying two video
+// tracks of deliberately different shape, the second of which is the one the
+// muxer marks default.
+//
+// 320x240 and 640x160 rather than two arbitrary sizes: 4:3 and 4:1 scale to
+// 640x480 and 640x160 under thumbnailArgs' own scale=640:-2, so the height of
+// the extracted JPEG names which track was decoded on its own. A pair differing
+// only in area would come back at the same height and prove nothing.
+//
+// The dispositions are set explicitly in both directions. lavfi inputs carry no
+// disposition at all, so without the first of these ffmpeg's own "first stream
+// of each type is default" would leave the flag where file order already points
+// and the fixture would not be a disagreement.
+func twoAngleSource() []string {
+	return []string{
+		"-f", "lavfi", "-i", "color=c=red:s=320x240:r=15:d=1",
+		"-f", "lavfi", "-i", "color=c=blue:s=640x160:r=15:d=1",
+		"-map", "0:v", "-map", "1:v",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-disposition:v:0", "0", "-disposition:v:1", "default",
+	}
+}
+
+// controlStream is one track as a control ffprobe run describes it, narrowed to
+// what a stream-selection scenario has to distinguish tracks by.
+//
+// Deliberately its own type rather than internal/media's probeStream, which is
+// unexported and could not be reached from here in any case: a control has to
+// be able to disagree with the package under test, and sharing its decoder
+// would be the one way to guarantee it never does.
+type controlStream struct {
+	// Index is ffprobe's absolute stream number, which is what -map addresses.
+	Index int `json:"index"`
+	// CodecType is what separates the video tracks from everything else.
+	CodecType string `json:"codec_type"`
+	// Width and Height are the coded frame size, and are what name a track once
+	// two of them differ in shape.
+	Width, Height int
+	// Disposition carries the only flag these scenarios read.
+	Disposition struct {
+		// Default marks the track a player would pick.
+		Default int `json:"default"`
+	} `json:"disposition"`
+}
+
+// videoStreams runs ffprobe directly and returns the video tracks of one file,
+// in the order ffprobe lists them.
+//
+// A control run rather than a second use of Probe, for the reason scenario 8's
+// own control gives: this has to describe the fixture independently of the
+// package that is under test, or a selection bug would be checked against
+// itself.
+func videoStreams(t *testing.T, ffprobe, path string) []controlStream {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, ffprobe,
+		"-v", "error", "-print_format", "json", "-show_streams",
+		"-protocol_whitelist", "file", "--", path).Output()
+	if err != nil {
+		t.Fatalf("control ffprobe run on the fixture: %v", err)
+	}
+	var document struct {
+		Streams []controlStream `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &document); err != nil {
+		t.Fatalf("decoding the control run's output: %v", err)
+	}
+
+	var video []controlStream
+	for _, stream := range document.Streams {
+		if stream.CodecType == "video" {
+			video = append(video, stream)
+		}
+	}
+	return video
+}
+
+// TestIntegrationExtractTargetsSelectedStream is issue #207's done-when: the
+// stream the geometry is read from is the stream ffmpeg decodes, against a
+// fixture whose probe-selected stream and file-order-first stream are genuinely
+// different tracks. See scenario 12 in the file header.
+func TestIntegrationExtractTargetsSelectedStream(t *testing.T) {
+	// Attributes checked: the fixture's own two video streams and their default
+	// flags as a control ffprobe reports them; Info.VideoStreamIndex,
+	// Info.Width and Info.Height from the real Prober; and the Width and Height
+	// image.DecodeConfig reads out of the JPEG the real Thumbnailer returned,
+	// against the selected stream's aspect ratio rather than the other one's.
+	t.Parallel()
+
+	// No fake can make this claim, and thumbnail_test.go's own header says so:
+	// the fake ffmpeg is a shell script that decodes nothing, so it will accept
+	// any -map at all and print the same canned frame. Which stream was really
+	// decoded is a property of a decoder, and this is the only place in the
+	// repository where a real one is asked.
+	//
+	// It is also the test that separates the fix from what preceded it. The old
+	// argv asked for -map 0:V:0 — the first video stream in file order that is
+	// not an attached picture — while the probe picked the stream the muxer
+	// marked default. For the fixture below those are two different tracks of
+	// two different shapes, so the old code returns a 640x480 frame where the
+	// row said 640x160, and the decode-byte budget in DecodableGeometry was
+	// therefore evaluated against a stream nothing went on to decode.
+	prober := requireTools(t)
+	thumbnailer := requireThumbnailer(t)
+	requireEncoder(t, "libx264")
+
+	root, rel := encode(t, "Doppelspur.mp4", twoAngleSource()...)
+	path := filepath.Join(root, rel)
+
+	// The fixture is a precondition rather than the subject, so it is checked
+	// first and on its own terms. A build whose mov muxer dropped the
+	// disposition, or which refused the second -map, would otherwise leave every
+	// assertion below passing against a file with one usable track — the exact
+	// shape that cannot tell the two selection rules apart.
+	streams := videoStreams(t, prober.Binary(), path)
+	if len(streams) != 2 {
+		t.Skipf("skipping: this ffmpeg muxed %d video streams into the fixture, want 2 — "+
+			"the two selection rules cannot disagree about a file with one track, so there "+
+			"is nothing here to prove", len(streams))
+	}
+	if streams[0].Width != 320 || streams[0].Height != 240 ||
+		streams[1].Width != 640 || streams[1].Height != 160 {
+		t.Skipf("skipping: this ffmpeg wrote streams sized %dx%d and %dx%d, want 320x240 then "+
+			"640x160 — the frame's height is what names the decoded track, and it can only do "+
+			"that while the two differ in aspect",
+			streams[0].Width, streams[0].Height, streams[1].Width, streams[1].Height)
+	}
+	if streams[0].Disposition.Default != 0 || streams[1].Disposition.Default != 1 {
+		t.Skipf("skipping: this ffmpeg marked default=%d on the first video stream and default=%d "+
+			"on the second, want 0 then 1 — without that the probe's rule and file order name the "+
+			"same track and the fixture is not a disagreement",
+			streams[0].Disposition.Default, streams[1].Disposition.Default)
+	}
+
+	info, err := prober.Probe(t.Context(), root, rel)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion: this ffmpeg muxed the file "+
+			"a moment ago and a control ffprobe just described it", err)
+	}
+	// The probe's half of the claim. Everything the index has to say about this
+	// file's picture — the codec, the geometry, the pixel format the decode
+	// budget is scaled by — was read off the stream this number names.
+	if info.VideoStreamIndex == nil || *info.VideoStreamIndex != streams[1].Index {
+		t.Fatalf("Info.VideoStreamIndex = %s, want %d — the muxer marked the second video track "+
+			"default, so that is the track a player would use and the one selectStream picked "+
+			"every other field below off",
+			show(info.VideoStreamIndex), streams[1].Index)
+	}
+	if !equal(info.Width, ptr(640)) || !equal(info.Height, ptr(160)) {
+		t.Fatalf("Info.Width and Height are %s and %s, want 640 and 160 — the geometry has to come "+
+			"off the same track the index names, or the two halves of this scenario are about "+
+			"different streams", show(info.Width), show(info.Height))
+	}
+
+	// The extraction's half, through the exact number the row carries. A caller
+	// is what makes the two agree — see DecodableGeometry's own comment — and
+	// this is that caller doing it.
+	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, *info.VideoStreamIndex)
+	if err != nil {
+		t.Fatalf("Extract() = %v, want a frame from stream %d", err, *info.VideoStreamIndex)
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(frame))
+	if err != nil {
+		t.Fatalf("decoding the extracted frame: %v — Extract accepted it as an image", err)
+	}
+	if format != "jpeg" {
+		t.Errorf("the extracted frame decodes as %q, want jpeg", format)
+	}
+	if config.Width != 640 {
+		t.Errorf("the extracted frame is %d pixels wide, want 640 — thumbnailWidth is pinned "+
+			"regardless of which stream was decoded", config.Width)
+	}
+	// The whole scenario, in one number. 640x160 is the 4:1 default track scaled
+	// to the pinned width; 640x480 is the 4:3 track at index 0, which is what
+	// -map 0:V:0 decoded before this fix and what the budget was never
+	// evaluated against.
+	switch config.Height {
+	case 160:
+		// The frame came from the stream the index names.
+	case 480:
+		t.Errorf("the extracted frame is 640x%d, want 640x160 — that is the 4:3 track at index "+
+			"%d, so ffmpeg decoded the first video stream in file order rather than the stream "+
+			"%d the probe selected and DecodableGeometry was answered for (#207)",
+			config.Height, streams[0].Index, *info.VideoStreamIndex)
+	default:
+		t.Errorf("the extracted frame is 640x%d, want 640x160 — the height follows the decoded "+
+			"stream's aspect ratio, and neither of this file's two tracks has that one",
+			config.Height)
+	}
+
+	// The control, and what makes the assertion above falsifiable rather than
+	// merely satisfied. It extracts from the other track of the same file and
+	// requires a visibly different frame — so a build that ignored streamIndex
+	// entirely, or an ffmpeg that silently fell back to one track for both
+	// requests, fails here instead of passing everything above by returning the
+	// right picture for the wrong reason.
+	//
+	// It is also this file's only statement of what the old rule produced.
+	// -map 0:V:0 named exactly this stream, so 640x480 is the frame a household
+	// with such a file had cached against a row describing a 640x160 one.
+	other, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, streams[0].Index)
+	if err != nil {
+		t.Fatalf("Extract() from the non-default track at index %d = %v, want a frame: both "+
+			"tracks are ordinary H.264 and the control run described them equally",
+			streams[0].Index, err)
+	}
+	otherConfig, _, err := image.DecodeConfig(bytes.NewReader(other))
+	if err != nil {
+		t.Fatalf("decoding the frame extracted from index %d: %v", streams[0].Index, err)
+	}
+	if otherConfig.Height != 480 {
+		t.Errorf("the frame extracted from index %d is 640x%d, want 640x480 — that track is "+
+			"320x240, so a different height means the index this test varies is not what decides "+
+			"which stream is decoded, and the assertion above proved nothing",
+			streams[0].Index, otherConfig.Height)
 	}
 }
 
@@ -535,7 +778,8 @@ func TestIntegrationOversizedFrame(t *testing.T) {
 		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p")
 	root, rel := encode(t, "Riesenbild.mp4", args...)
 
-	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second)
+	// Stream 0: the encode above maps one video track and nothing else.
+	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, 0)
 
 	// Any non-zero exit satisfies this, including "Unrecognized option", so on its
 	// own it would pass just as well against an argv ffmpeg refused outright — a

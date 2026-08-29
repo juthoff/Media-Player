@@ -15,7 +15,7 @@ Some of these are still placeholders. The table describes what each path is
 *for*, not what it currently contains: the scaffold created the directories so
 that later milestones have somewhere to write. Real today are the build tooling,
 the contract, this documentation, and the whole metadata half of the server —
-`config/`, `library/`, `storage/`, both migrations, `naming/`, `scanner/`
+`config/`, `library/`, `storage/`, the migrations, `naming/`, `scanner/`
 and `api/`, which now reads the index rather than only reporting health.
 `streaming/` is real too: it signs expiring URLs and range-serves the files
 behind them. So is `auth/`: it runs the pairing flow, keeps each device's token
