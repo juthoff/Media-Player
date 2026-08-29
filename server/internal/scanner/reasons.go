@@ -59,6 +59,22 @@ const (
 	// report.
 	ReasonProbeOutputTooLarge = "the file's media details were too large to read"
 
+	// ReasonProbeRefusalUnexplained is a file ffprobe refused with a bare
+	// non-zero exit and an empty Message, which media.ProbeError.Error()
+	// itself already treats as having nothing to say beyond the exit status.
+	// This is the exact shape -max_pixels and -max_alloc's own refusal
+	// produces — the document ffprobe was printing is cut off before
+	// -show_error's object, leaving nothing to parse — verified against real
+	// ffprobe by internal/media's TestIntegrationHonestOversizedFile rather
+	// than assumed, and it is indistinguishable from a crafted file hitting
+	// the same ceiling on the evidence available here. Kept rather than
+	// dropped, for the same reason ReasonProbeOutputTooLarge is: the file may
+	// be an honestly oversized one — real 8K content — and a title the
+	// household can already watch must not be deleted on a guess. Only a
+	// refusal ffprobe actually explains, with a Message to give, is read as
+	// the file's own fault and dropped.
+	ReasonProbeRefusalUnexplained = "the file's media details could not be read for a reason ffprobe did not explain"
+
 	// ReasonWalkTruncated is not one file's own problem: this root holds more
 	// than one walk will take on — more entries than it will visit, counting
 	// directories and the names the walk drops in silence along with the

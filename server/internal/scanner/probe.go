@@ -50,11 +50,15 @@ type disposition int
 
 const (
 	// keepFile records the file in the report and leaves whatever the index
-	// already holds for it alone. The failure said nothing about the file's
-	// content, so it must not cost the household a title.
+	// already holds for it alone: either the failure said nothing about the
+	// file's content, or what it said cannot be told apart, on the evidence
+	// available here, from an honest file the household can still watch.
+	// Either way it must not cost a title.
 	keepFile disposition = iota
 	// dropFile records the file in the report and lets the removal pass take
-	// its index entry. ffprobe read the file and refused it: it is not a title.
+	// its index entry. ffprobe read the file and explained why it refused it:
+	// the explanation names the file rather than the machine, so it is not a
+	// title.
 	dropFile
 	// forgetFile drops the file with no report entry. It disappeared between
 	// the walk and the probe, which the removal pass already describes.
@@ -74,13 +78,16 @@ const (
 // what separates these cases is not obvious from any one of them and getting one
 // wrong is silent: the difference between dropFile and keepFile is the
 // difference between a scan that tidies up after a deleted file and a scan that
-// deletes a title because a mount was busy for a moment.
+// deletes a title because a mount was busy for a moment — or, since #213,
+// because ffprobe refused it without saying why.
 //
 // The reason it returns is API text, persisted and served, so the only dynamic
-// one is the message inside a *media.ProbeError — which internal/media composes
-// from ffprobe's -show_error object precisely so that it is safe this far out.
-// Every other reason is a constant, because every other error value in this
-// switch renders with a Go package prefix.
+// one is the message inside an explained *media.ProbeError — which internal/
+// media composes from ffprobe's -show_error object precisely so that it is
+// safe this far out. Every other reason is a constant: every other error
+// value in this switch renders with a Go package prefix, and a ProbeError
+// with nothing to pass through falls back to one of its own for the same
+// reason.
 func classifyProbeFailure(err error, path string) (disposition, string) {
 	var probeErr *media.ProbeError
 
@@ -94,6 +101,34 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		return abortRoot, ""
 
 	case errors.As(err, &probeErr):
+		if probeErr.Message == "" {
+			// Message alone, not Code too: Error() itself branches on
+			// Message alone (errors.go), so a Code without a Message would
+			// still render as the bare, unactionable "ffprobe exited with
+			// status N" — no better a reason to blame the file than the
+			// shape this guards against, so it would deserve the same
+			// treatment. Testing Message alone costs nothing here: internal/
+			// media sets Code and Message together from one -show_error
+			// object, or leaves both zero, and never one without the other
+			// (media.go's output).
+			//
+			// An empty Message is what -max_pixels and -max_alloc's own
+			// refusal produces: the document ffprobe was printing is cut off
+			// before -show_error's object, leaving nothing to parse (#206) —
+			// verified against real ffprobe by TestIntegrationHonestOversizedFile
+			// in internal/media/integration_test.go, not assumed. That shape
+			// cannot be told apart from a crafted file tripping the same
+			// ceiling, but it is also what an honestly oversized file — real
+			// 8K content, not a fictional case — produces. The choice only
+			// matters for a file the index already holds; for one it does
+			// not, keepFile and dropFile write the same report entry and no
+			// row either way (reconcile.go's applyProbes). Kept rather than
+			// dropped, on the same "safer to be wrong about" rule as
+			// ErrOutputTooLarge below: only a refusal ffprobe actually
+			// explains, with something to say about it, still costs the file
+			// its row.
+			return keepFile, ReasonProbeRefusalUnexplained
+		}
 		return dropFile, truncateReason(probeErr.Error())
 
 	case errors.Is(err, media.ErrOutputTooLarge):

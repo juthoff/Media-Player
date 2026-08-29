@@ -204,13 +204,16 @@
 // front. That costs little on the extraction side, because nothing acts on
 // why: a failed extraction only ever costs a picture. On the probe side it
 // costs more than it once did: #206's decode bound can cut ffprobe off
-// partway through the document it had begun printing, which leaves Code and Message
-// both zero and Error() falling back to the bare exit status — a probe
-// failure decides whether a file is a title at all, and for that one class of
-// refusal the household gets no better reason than a number. ExtractError's
-// simplicity means the rule above holds for it by construction rather than by
-// care: a bare exit status was never going to carry a path in the first
-// place.
+// partway through the document it had begun printing, which leaves Code and
+// Message both zero and Error() falling back to the bare exit status — a
+// probe failure decides whether a file is a title at all. Since #213 the
+// household no longer gets that bare number for it, though: scanner.
+// classifyProbeFailure reads an empty Message as reason to keep the file
+// rather than report the number, so the only class of refusal ExtractError's
+// asymmetry describes now reaches a client is the one ffprobe did explain.
+// ExtractError's simplicity means the rule above holds for it by construction
+// rather than by care: a bare exit status was never going to carry a path in
+// the first place.
 //
 // # Cost, and reading files nobody in the household wrote
 //
@@ -270,18 +273,22 @@
 // ceiling with a missing picture and an indexed title — maxDecodePixels' own
 // comment used to name that as the direction to be wrong in, before #206; see
 // its comment for why that is no longer the whole story. The probe side pays
-// with the title itself: reported as an unmatched file for one never indexed,
-// or, for one this library already held, removed by the same reconcile pass
-// that drops a file the walk no longer finds — the row goes, and whatever
-// movie or episode read from it goes with it. That reason also comes with
-// less than the "reason a human can act on" the -format_whitelist paragraph
-// above promises: #206's refusal can cut ffprobe off partway through the
-// document it had begun printing, in which case ProbeError carries no
-// message at all (see the Errors section above). Worse, and accepted anyway:
-// the unbounded decode this closes was never conditional on the file being
+// with the title itself: reported as an unmatched file for one never indexed;
+// for one this library already held, since #213 it is kept instead —
+// scanner.classifyProbeFailure recognises this refusal's own empty-Message
+// shape, distinct from an ordinary explained refusal, and leaves the row
+// alone rather than letting the reconcile pass remove it. That reason also
+// comes with less than the
+// "reason a human can act on" the -format_whitelist paragraph above promises:
+// #206's refusal can cut ffprobe off partway through the document it had
+// begun printing, in which case ProbeError carries no message at all (see the
+// Errors section above) — the same shape #213 now reads as a reason to keep
+// the row rather than as license to drop it. Worse, and accepted anyway: the
+// unbounded decode this closes was never conditional on the file being
 // crafted. Real 8K content is the case that would hit it, not a fictional
 // one, and leaving that path open would have left #206's exposure reachable
-// by an honest library rather than only by an attacker.
+// by an honest library rather than only by an attacker — #213 bounds that
+// exposure to a report rather than a deletion for anything already indexed.
 //
 // The output cap bounds what this process holds, not what ffprobe allocates
 // while demuxing. Part of that demux is itself a decode, and that part is no

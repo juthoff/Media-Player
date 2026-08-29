@@ -190,7 +190,10 @@
 // device node, a socket, a named pipe — the walk itself finds in a file's
 // place withdraw a row from an earlier scan before a probe is ever
 // attempted, the same way a vanished file's row is withdrawn; so does a
-// probe's own refusal once it runs. The identical non-regular substitution
+// probe's own refusal once it runs, but only when ffprobe explained it —
+// since #213 a refusal it did not explain leaves the row standing instead,
+// on the same evidence the Thumbnails section below describes. The identical
+// non-regular substitution
 // is gentler when the walk misses it and the probe catches it instead: the
 // row is kept, on the same rule as an unreadable file — a substitution says
 // nothing about the title that was there this morning, so a race landing in
@@ -349,9 +352,14 @@
 // "Costs nothing at all" is narrower than it reads, since #206: it describes
 // the extraction skip once a row exists to skip extraction for, not the file's
 // whole cost. internal/media's probe carries the identical ceiling now, so an
-// honestly oversized file may never reach a successful probe at all — costing
-// the title, not merely the thumbnail this paragraph is about. See #206's
-// paragraphs in internal/media's doc.go.
+// honestly oversized file may never reach a successful probe at all. Since
+// #213, though, that no longer costs an already-indexed title its row the way
+// it first did: classifyProbeFailure recognises -max_pixels/-max_alloc's own
+// refusal by its empty-Message shape — the document ffprobe was printing cut
+// off before -show_error's object, leaving nothing to parse — and keeps
+// rather than drops the file, reporting it instead. Only a refusal ffprobe
+// actually explains still costs a row. See #206's and #213's paragraphs in
+// internal/media's doc.go.
 //
 // The skip reads the geometry of the stream the probe selected, and ffmpeg is
 // asked to map that exact stream by its ffprobe index rather than to pick one

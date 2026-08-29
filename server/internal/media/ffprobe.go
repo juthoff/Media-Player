@@ -127,21 +127,28 @@ const ProbeMemoryLimit = 512 << 20
 // one — now fails to probe at all, where before it probed successfully at the
 // price of an unbounded decode. That is a harder consequence than the
 // equivalent bound costs on the extraction side, where the same ceiling costs
-// a picture and leaves the title indexed; here it costs the title — and worse
-// than that for a title the library already held: the failed probe reports
-// the file as no longer present, so the scanner's reconcile pass deletes its
-// media_file row and, with it, whatever movie or episode was reading from it.
-// The -format_whitelist paragraph above is the sharpest way to see how much
-// harder this is than an ordinary opaque exit status: a Matroska behind an
-// .mp4 name that also happens to be honestly oversized now gets exactly the
-// unactionable refusal that paragraph declines to produce by other means.
+// a picture and leaves the title indexed; here it costs the title — for a
+// file never indexed, reported as an unmatched file. #213 narrows what it
+// costs a title this library already held: -max_pixels and -max_alloc's own
+// refusal is verified to come back with an empty Message — the document
+// ffprobe was printing cut off before -show_error's object, leaving nothing
+// to parse — and scanner.classifyProbeFailure reads that exact shape as
+// reason to keep the file's row rather than let the reconcile pass remove
+// it, on the evidence that the refusal cannot be told apart from an honest
+// oversized file's. The -format_whitelist
+// paragraph above is the sharpest way to see what is still lost: a Matroska
+// behind an .mp4 name that also happens to be honestly oversized still gets
+// the unactionable refusal that paragraph declines to produce by other means
+// — only the row it costs is spared, not the reason a human could act on.
 // Accepted deliberately for #206 rather than overlooked: the unbounded decode
 // this closes was never conditional on the file being crafted, so leaving it
 // open for honest content would have left the exact resource exhaustion #206
 // exists to stop, just reachable by a real library instead of only an
-// attacker. #195 carried the pixel/alloc pair for the extraction side's
-// decode; #206 is where the probe side got the same two, at the same values,
-// so that a budget stated once is asked the same way everywhere it applies.
+// attacker — #213 is what keeps that acceptance from also costing an
+// already-indexed title its row. #195 carried the pixel/alloc pair for the
+// extraction side's decode; #206 is where the probe side got the same two, at
+// the same values, so that a budget stated once is asked the same way
+// everywhere it applies.
 //
 // maxProbeStreams bounds a dimension neither of the above touches: how many
 // streams one file can make that open happen for, in one probe. It narrows

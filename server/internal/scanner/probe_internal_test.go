@@ -1,5 +1,6 @@
-// Tests for classifyProbeFailure's abortRoot branch: the one place a single
-// probe failure stops a scan root instead of costing one file's row.
+// Tests for classifyProbeFailure: the branch where a single probe failure stops
+// a scan root instead of costing one file's row, and the branch that decides
+// whether a refusal ffprobe returned costs the file its row at all.
 //
 // Package scanner, not scanner_test, for the same reason runtime_internal_test.go
 // is: classifyProbeFailure and disposition are both unexported, and no public
@@ -17,11 +18,23 @@
 //     only the first two; this is the test that would have caught it landing on
 //     dropFile or keepFile instead, which is not obvious from reading the switch
 //     alone since every other case in it does exactly that.
+//  2. a *media.ProbeError is dropped only when ffprobe explained the refusal —
+//     checks: the disposition and the reason returned, for a bare non-zero exit
+//     carrying no -show_error object and for one carrying a Code and a Message.
+//     The two shapes are one switch case in probe.go and differ only in fields
+//     that are zero either way for the second reading, so nothing else in this
+//     package would notice the split collapsing back: #213 is the regression
+//     where every ProbeError was dropFile, and -max_pixels' own message-less
+//     refusal (#206) therefore deleted an already-indexed file's row on the
+//     next scan.
 //
 // Out of scope:
-//   - Every other classifyProbeFailure case (dropFile, keepFile, forgetFile) —
-//     pre-existing and untested before this file, and outside #212's scope to
-//     add here now.
+//   - classifyProbeFailure's remaining cases (forgetFile, and the keepFile
+//     branches for ErrOutputTooLarge, ErrNotRegularFile, fs.ErrPermission,
+//     context.DeadlineExceeded and the default) — pre-existing and untested
+//     before this file, and outside #212's and #213's scope to add here now.
+//     rescan_test.go covers several of them end to end through what a second
+//     scan leaves in the index.
 package scanner
 
 import (
@@ -51,5 +64,95 @@ func TestClassifyProbeFailureAbortsRootOnMachineFault(t *testing.T) {
 			t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want empty: abortRoot carries no "+
 				"report entry", err, reason)
 		}
+	}
+}
+
+func TestClassifyProbeFailureOnProbeError(t *testing.T) {
+	// Attributes checked: the disposition and the reason returned, for each of
+	// the two shapes a *media.ProbeError arrives in. A disposition value prints
+	// as a bare int, so the failures below name the constant explicitly rather
+	// than relying on %v to say what was expected.
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want disposition
+		// wantName is the disposition constant's own name, for a failure
+		// message a reader can act on without counting iota.
+		wantName   string
+		wantReason string
+	}{
+		{
+			name: "a refusal ffprobe did not explain keeps the file",
+			// The exact value internal/media builds when ffprobe exits
+			// non-zero having printed no -show_error object: probeArgs'
+			// -max_pixels and -max_alloc ceilings cut the document off
+			// before it is parseable, so Code and Message are left at
+			// their zero values (#206). An honestly oversized file — real
+			// 8K content — produces this, which is why #213 stopped
+			// reading it as the file's own fault.
+			err:        &media.ProbeError{ExitCode: 1},
+			want:       keepFile,
+			wantName:   "keepFile",
+			wantReason: ReasonProbeRefusalUnexplained,
+		},
+		{
+			name: "a refusal ffprobe explained still drops the file",
+			err: &media.ProbeError{
+				ExitCode: 1,
+				Code:     -1094995529,
+				Message:  "Invalid data found when processing input",
+			},
+			want:     dropFile,
+			wantName: "dropFile",
+			// ffprobe read the file and said what was wrong with it, so
+			// the reason is its own text rather than one of this
+			// package's constants. Unchanged by #213: narrowing what is
+			// dropped must not stop a file that really is not media from
+			// losing its row.
+			wantReason: "ffprobe rejected the file: Invalid data found when processing input",
+		},
+		{
+			name: "a Code with no Message keeps the file too",
+			// The rule keys on Message alone, not on Code: Error() itself
+			// would still fall back to the bare, unactionable exit status
+			// for this shape, so it earns the same treatment as one with no
+			// Code either — dropping it here would reopen #213 for a
+			// narrower case ffprobe could plausibly still produce.
+			err:        &media.ProbeError{ExitCode: 1, Code: -22},
+			want:       keepFile,
+			wantName:   "keepFile",
+			wantReason: ReasonProbeRefusalUnexplained,
+		},
+		{
+			name: "a Message with no Code still drops the file",
+			err: &media.ProbeError{
+				ExitCode: 1,
+				Message:  "Invalid data found when processing input",
+			},
+			want:       dropFile,
+			wantName:   "dropFile",
+			wantReason: "ffprobe rejected the file: Invalid data found when processing input",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the disposition and the reason.
+			t.Parallel()
+
+			disposition, reason := classifyProbeFailure(tc.err, "/library/Filme/Beispiel.mp4")
+			if disposition != tc.want {
+				t.Errorf("classifyProbeFailure(%#v, ...) disposition = %d, want %s (%d) — the "+
+					"difference is whether an already-indexed title survives the scan that "+
+					"could not probe it", tc.err, disposition, tc.wantName, tc.want)
+			}
+			if reason != tc.wantReason {
+				t.Errorf("classifyProbeFailure(%#v, ...) reason = %q, want %q — this string is "+
+					"persisted in unmatched_file.reason and served to clients",
+					tc.err, reason, tc.wantReason)
+			}
+		})
 	}
 }
