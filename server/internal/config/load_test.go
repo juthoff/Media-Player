@@ -14,16 +14,18 @@
 //
 // Scenarios:
 //  1. no file, no environment, no flags — checks: the resolved HTTP.Addr,
-//     Data.Dir, Log.Level, Log.Format, Scan.Extensions, Libraries and the two
-//     credentials, which have no defaults
+//     Data.Dir, Log.Level, Log.Format, Scan.Extensions, Runtime.MemoryLimitMiB,
+//     Libraries and the two credentials, which have no defaults
 //  2. a file supplies every setting — checks: each field the document set,
-//     including Admin.Token and the whole Libraries slice with Name, Type and
-//     Path
+//     including Admin.Token, Runtime.MemoryLimitMiB and the whole Libraries
+//     slice with Name, Type and Path
 //  3. the environment beats the file — checks: HTTP.Addr, Data.Dir, Log.Level,
-//     Log.Format, Streaming.SigningKey and Admin.Token after both sources set
-//     them
+//     Log.Format, Streaming.SigningKey, Admin.Token and Runtime.MemoryLimitMiB
+//     after both sources set them
 //  4. a flag beats the environment — checks: HTTP.Addr, Data.Dir, Log.Level and
-//     Log.Format after all three sources set them
+//     Log.Format after all three sources set them. Runtime.MemoryLimitMiB is
+//     deliberately absent from this one: it has no flag, the same way
+//     Streaming.SigningKey and Admin.Token do not
 //  5. MEDIAPLAYER_CONFIG locates the file when no --config is given — checks:
 //     HTTP.Addr taken from the document the variable named
 //  6. --config beats MEDIAPLAYER_CONFIG — checks: which of two documents was
@@ -46,6 +48,17 @@
 //     substrings identifying the file path, the environment variable or the flag
 //  15. an unusable command line is rejected — checks: the error, and that the
 //     usage text reached the usage writer rather than stderr
+//  16. a memory limit that is not a whole number of MiB is rejected — checks:
+//     the environment variable's name appears in the error and that Load
+//     returned no configuration
+//  17. a negative memory limit is refused whichever source supplied it —
+//     checks: the error names runtime.memoryLimitMiB whether the value came
+//     from the file or the environment, and that Load returned no
+//     configuration
+//  18. the environment can lift a memory limit the file set — checks:
+//     Runtime.MemoryLimitMiB is 0 after a file sets it and the environment
+//     overrides it with 0, distinguishing this from a loader that only
+//     applies a nonzero environment value
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -115,7 +128,8 @@ func TestLoad(t *testing.T) {
 
 	t.Run("no file, no environment and no flags resolves to the defaults", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
-		// Scan.Extensions, Libraries, Streaming.SigningKey and Admin.Token.
+		// Scan.Extensions, Libraries, Streaming.SigningKey, Admin.Token and
+		// Runtime.MemoryLimitMiB.
 		t.Parallel()
 
 		cfg, err := config.Load(nil, noEnv, io.Discard)
@@ -142,6 +156,9 @@ func TestLoad(t *testing.T) {
 		if len(cfg.Libraries) != 0 {
 			t.Errorf("Libraries = %v, want none", cfg.Libraries)
 		}
+		if got, want := cfg.Runtime.MemoryLimitMiB, want.Runtime.MemoryLimitMiB; got != want {
+			t.Errorf("Runtime.MemoryLimitMiB = %d, want %d", got, want)
+		}
 		// Neither credential has a default, and neither may acquire one. A signing
 		// key with a known value is not a signing key, and an admin token with one
 		// would let anybody approve their own device — both are left empty and the
@@ -157,8 +174,9 @@ func TestLoad(t *testing.T) {
 
 	t.Run("a configuration file supplies every setting, including the library list", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
-		// Scan.Extensions, Streaming.SigningKey, Admin.Token, and each library's
-		// Name, Type and Path in declaration order.
+		// Scan.Extensions, Streaming.SigningKey, Admin.Token,
+		// Runtime.MemoryLimitMiB, and each library's Name, Type and Path in
+		// declaration order.
 		t.Parallel()
 
 		path := writeConfigFile(t, `
@@ -176,6 +194,8 @@ streaming:
   signingKey: a-key-from-the-file
 admin:
   token: a-token-from-the-file
+runtime:
+  memoryLimitMiB: 512
 libraries:
   - name: Filme
     type: movie
@@ -216,6 +236,9 @@ libraries:
 		if got, want := cfg.Admin.Token.Reveal(), "a-token-from-the-file"; got != want {
 			t.Errorf("Admin.Token.Reveal() = %q, want %q", got, want)
 		}
+		if got, want := cfg.Runtime.MemoryLimitMiB, 512; got != want {
+			t.Errorf("Runtime.MemoryLimitMiB = %d, want %d", got, want)
+		}
 
 		// The library list is the one setting no environment variable or flag can
 		// supply, so the file is its only source and the whole slice matters:
@@ -236,7 +259,8 @@ libraries:
 
 	t.Run("the environment overrides the file", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
-		// Streaming.SigningKey and Admin.Token, each set by both sources.
+		// Streaming.SigningKey, Admin.Token and Runtime.MemoryLimitMiB, each
+		// set by both sources.
 		t.Parallel()
 
 		path := writeConfigFile(t, `
@@ -251,6 +275,8 @@ streaming:
   signingKey: from-the-file
 admin:
   token: from-the-file
+runtime:
+  memoryLimitMiB: 256
 libraries:
   - name: Filme
     type: movie
@@ -258,12 +284,13 @@ libraries:
 `)
 
 		cfg, err := config.Load([]string{"--config", path}, envOf(map[string]string{
-			config.EnvHTTPAddr:   ":2222",
-			config.EnvDataDir:    "/from/env",
-			config.EnvLogLevel:   "warn",
-			config.EnvLogFormat:  "json",
-			config.EnvSigningKey: "from-the-environment",
-			config.EnvAdminToken: "from-the-environment",
+			config.EnvHTTPAddr:              ":2222",
+			config.EnvDataDir:               "/from/env",
+			config.EnvLogLevel:              "warn",
+			config.EnvLogFormat:             "json",
+			config.EnvSigningKey:            "from-the-environment",
+			config.EnvAdminToken:            "from-the-environment",
+			config.EnvRuntimeMemoryLimitMiB: "768",
 		}), io.Discard)
 		if err != nil {
 			t.Fatalf("Load() = %v, want nil", err)
@@ -291,6 +318,9 @@ libraries:
 		// that still names the old one, or the rotation silently does nothing.
 		if got, want := cfg.Admin.Token.Reveal(), "from-the-environment"; got != want {
 			t.Errorf("Admin.Token.Reveal() = %q, want %q", got, want)
+		}
+		if got, want := cfg.Runtime.MemoryLimitMiB, 768; got != want {
+			t.Errorf("Runtime.MemoryLimitMiB = %d, want %d", got, want)
 		}
 		// The file remains the only source of library roots; overriding anything
 		// else must not disturb them.
@@ -665,6 +695,73 @@ libraries:
 		}
 		if !strings.Contains(err.Error(), "--log-level") {
 			t.Errorf("from the flag: Load() = %v, want it to name --log-level", err)
+		}
+	})
+
+	t.Run("a memory limit that is not a whole number of MiB is rejected", func(t *testing.T) {
+		// Attributes checked: that the environment variable's name and the
+		// rejected value both appear in the error, and that Load returned no
+		// configuration.
+		t.Parallel()
+
+		cfg, err := config.Load(nil,
+			envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: "not-a-number"}), io.Discard)
+		if err == nil {
+			t.Fatalf("Load() = %+v, nil; want the value rejected", cfg)
+		}
+		if !strings.Contains(err.Error(), config.EnvRuntimeMemoryLimitMiB) {
+			t.Errorf("Load() = %v, want it to name %s", err, config.EnvRuntimeMemoryLimitMiB)
+		}
+		if !strings.Contains(err.Error(), "not-a-number") {
+			t.Errorf("Load() = %v, want it to quote the value that was rejected", err)
+		}
+		if cfg.HTTP.Addr != "" {
+			t.Errorf("Load() returned %+v alongside the error; a rejected value must not yield a "+
+				"half-resolved configuration", cfg)
+		}
+	})
+
+	t.Run("a negative memory limit is refused whichever source supplied it", func(t *testing.T) {
+		// Attributes checked: that the error names runtime.memoryLimitMiB
+		// whether the value reached Validate through the file or the
+		// environment, and that Load returned no configuration.
+		t.Parallel()
+
+		fromFile := writeConfigFile(t, "runtime:\n  memoryLimitMiB: -1\n")
+		cfg, err := config.Load([]string{"--config", fromFile}, noEnv, io.Discard)
+		if err == nil {
+			t.Fatalf("from the file: Load() = %+v, nil; want the negative value rejected", cfg)
+		}
+		if !strings.Contains(err.Error(), "runtime.memoryLimitMiB") {
+			t.Errorf("from the file: Load() = %v, want it to mention runtime.memoryLimitMiB", err)
+		}
+
+		cfg, err = config.Load(nil,
+			envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: "-1"}), io.Discard)
+		if err == nil {
+			t.Fatalf("from the environment: Load() = %+v, nil; want the negative value rejected", cfg)
+		}
+		if !strings.Contains(err.Error(), "runtime.memoryLimitMiB") {
+			t.Errorf("from the environment: Load() = %v, want it to mention runtime.memoryLimitMiB", err)
+		}
+	})
+
+	t.Run("the environment can lift a memory limit the file set", func(t *testing.T) {
+		// Attributes checked: Runtime.MemoryLimitMiB after a file sets a
+		// nonzero ceiling and the environment overrides it with 0.
+		t.Parallel()
+
+		path := writeConfigFile(t, "runtime:\n  memoryLimitMiB: 512\n")
+		cfg, err := config.Load([]string{"--config", path},
+			envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: "0"}), io.Discard)
+		if err != nil {
+			t.Fatalf("Load() = %v, want nil", err)
+		}
+		// A loader that only applied a nonzero environment value would leave
+		// the file's 512 in place here; this is the case that catches that.
+		if got, want := cfg.Runtime.MemoryLimitMiB, 0; got != want {
+			t.Errorf("Runtime.MemoryLimitMiB = %d, want %d — the environment's 0 must override "+
+				"the file's ceiling", got, want)
 		}
 	})
 

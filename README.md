@@ -112,7 +112,7 @@ libraries:
 
 Because the root declares its type, the scanner never has to infer movie-versus-series from the shape of a path. Adding another location is a config line, not a code change. Each root maps to its own Home Assistant network-storage mount.
 
-The rest of the settings are scalars, and each can come from four places — defaults, then that YAML file, then the environment, then the command line, each overriding the one before it. Only what a source actually specifies is overridden, so an unset variable is not the same as an empty one:
+The rest of the settings are scalars. Each can come from a file or the environment, and most can also come from a flag — defaults, then that YAML file, then the environment, then the command line, each overriding the one before it. Only what a source actually specifies is overridden, so an unset variable is not the same as an empty one:
 
 | Setting | Flag | Environment | Default |
 |---|---|---|---|
@@ -123,8 +123,9 @@ The rest of the settings are scalars, and each can come from four places — def
 | Log format | `--log-format` | `MEDIAPLAYER_LOG_FORMAT` | `text` |
 | Stream-URL signing key | *(none)* | `MEDIAPLAYER_STREAMING_SIGNING_KEY` | none configured; one is generated per install |
 | Admin token | *(none)* | `MEDIAPLAYER_ADMIN_TOKEN` | none, and no default is possible |
+| Go runtime memory limit (MiB) | *(none)* | `MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB` | unset — the runtime is unbounded |
 
-The library roots are the one setting a flag or a variable cannot express, because they are a list of structured entries. The two credentials are the settings with no flag, because a command line is readable by every user on the machine. Generate the admin token with `openssl rand -base64 32`, which yields 44 characters; a shorter one is warned about at startup.
+The library roots are the one setting a flag or a variable cannot express, because they are a list of structured entries. Three settings above have no flag, for two different reasons: the two credentials, because a command line is readable by every user on the machine, and the memory limit, because it is a once-per-deployment hardware value, not something worth overriding per invocation. Generate the admin token with `openssl rand -base64 32`, which yields 44 characters; a shorter one is warned about at startup. The memory limit, left unset, changes nothing — the process behaves exactly as it always has; set, it caps this process's own Go runtime via `debug.SetMemoryLimit` and says nothing about the `ffprobe`/`ffmpeg` children forked alongside it, which carry their own separate limit.
 
 **Neither credential is shipped with a default value** — a signing key with a known value is not a signing key, and an admin token with a known value is not a credential — and neither is refused when unset. The add-on supervisor restarts a container that exits, so a missing variable must not become a restart loop.
 
