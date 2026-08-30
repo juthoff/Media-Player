@@ -526,15 +526,20 @@
 // would need the walk to remember more than one scan's own account of the
 // root.
 //
-// Peak memory still scales with the largest root — the walk's file list and
-// the index's rows for that root are both held at once, and a whole series
-// folder is handed to the parser in one go because the numbering rules need
-// it — but the two things this package accumulates itself are now bounded
-// rather than open-ended. A root that would visit more than maxWalkedFiles
-// entries, or spell more than maxWalkedBytes of path across them, stops with
-// one ReasonWalkTruncated finding; a series folder that would hand more than
-// maxSeriesFolderFiles paths to one naming.ParseSeries call is truncated to
-// that many, with one ReasonSeriesFolderTruncated finding naming the folder.
+// Peak memory still scales with the largest root — the walk's file list, the
+// index's rows for that root held in more than one live copy as the reconcile
+// pass proceeds, and a whole series folder handed to the parser in one go
+// because the numbering rules need it (maxWalkedFiles' own doc has the full
+// per-stage accounting) — but the two things this package accumulates itself
+// are now bounded rather than open-ended. A root that would visit more than
+// maxWalkedFiles entries, or spell more than maxWalkedBytes of path across
+// them, stops with one ReasonWalkTruncated finding; a series folder that
+// would hand more than maxSeriesFolderFiles paths to one naming.ParseSeries
+// call is truncated to that many, with one ReasonSeriesFolderTruncated
+// finding naming the folder. An operator who wants the Go runtime to apply a
+// soft ceiling of its own rather than rely on this reasoning can set one —
+// see config.Runtime.MemoryLimitMiB, which bounds this process and not the
+// ffprobe children beside it.
 //
 // These two walk bounds are one bound in two variables, and the second exists
 // because the first is an assumption rather than a guarantee. maxWalkedFiles

@@ -51,6 +51,10 @@
 //     finished "<identifier>.jpg" beside it once the listener was bound, the
 //     line recording the collection on the stderr stream and the count it
 //     carries, and run's return value
+//  11. a configured memory limit is applied to the runtime — checks: that
+//     debug.SetMemoryLimit reflects the configured ceiling once the server is
+//     up, and the line recording it on the stderr stream. Not parallel; see
+//     the subtest's own comment for why
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -81,10 +85,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -795,6 +801,117 @@ func TestRun(t *testing.T) {
 		cancel()
 		if err := <-server.done; err != nil {
 			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a configured memory limit is applied to the runtime", func(t *testing.T) {
+		// Attributes checked: that debug.SetMemoryLimit reflects the configured
+		// ceiling once the server is up, and the line recording it on stderr,
+		// including the configured value.
+		//
+		// Deliberately not parallel. debug.SetMemoryLimit is one process-global
+		// value: two subtests reading or setting it at once could observe or
+		// clobber each other's write. Every other subtest here calls
+		// t.Parallel(), which defers its actual execution until this whole
+		// function's body returns — this one runs to completion, restoring the
+		// limit before it does, without ever overlapping any of them.
+		// TestApplyMemoryLimit is the only other place in this package that
+		// touches it, and it stays clear for the same reason: a serial
+		// top-level test runs to completion before any parallel one resumes.
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(configPath, []byte("runtime:\n  memoryLimitMiB: 256\n"), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+		// A negative argument reads the current limit back rather than setting
+		// one — the only way runtime/debug offers to observe it. Restoring
+		// what was actually there, rather than math.MaxInt64's "no limit",
+		// leaves an operator-set GOMEMLIMIT in the test process untouched.
+		previous := debug.SetMemoryLimit(-1)
+		defer debug.SetMemoryLimit(previous)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		const wantBytes = 256 << 20
+		if got := debug.SetMemoryLimit(-1); got != wantBytes {
+			t.Errorf("debug.SetMemoryLimit(-1) = %d, want %d — the configured ceiling was not "+
+				"applied to the running process", got, wantBytes)
+		}
+		if got := server.stderr.String(); !strings.Contains(got, "applied a Go runtime memory limit") ||
+			!strings.Contains(got, "limitMiB=256") {
+			t.Errorf("the log does not record the applied limit: %s", got)
+		}
+
+		cancel()
+		select {
+		case err := <-server.done:
+			if err != nil {
+				t.Errorf("run() = %v after cancellation, want nil", err)
+			}
+		case <-time.After(shutdownTimeout + 10*time.Second):
+			t.Fatalf("run() did not return within the shutdown budget (stderr: %s)", server.stderr.String())
+		}
+	})
+}
+
+// TestApplyMemoryLimit checks applyMemoryLimit's two paths directly: the zero
+// case, which must call nothing, and a positive value, which must set the
+// runtime's memory limit and log what it did.
+//
+// Deliberately not parallel, and the only other place in this package that
+// touches debug.SetMemoryLimit besides TestRun's own dedicated subtest — see
+// that subtest's comment for why the two never race each other.
+func TestApplyMemoryLimit(t *testing.T) {
+	t.Run("zero calls nothing", func(t *testing.T) {
+		// Attributes checked: that the runtime's memory limit is left exactly
+		// as it was, and that nothing is logged.
+		before := debug.SetMemoryLimit(-1)
+		// A no-op restore if applyMemoryLimit behaves; if it does not, this
+		// keeps the failure from leaking a limit into every later test in the
+		// binary on top of the one this subtest already reports.
+		defer debug.SetMemoryLimit(before)
+
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, nil))
+
+		applyMemoryLimit(logger, 0)
+
+		if got := debug.SetMemoryLimit(-1); got != before {
+			t.Errorf("debug.SetMemoryLimit(-1) = %d, want %d unchanged — the default must leave "+
+				"the runtime exactly as it was", got, before)
+		}
+		if got := buf.String(); got != "" {
+			t.Errorf("applyMemoryLimit(logger, 0) logged %q, want nothing", got)
+		}
+	})
+
+	t.Run("a positive value sets the runtime limit and logs it", func(t *testing.T) {
+		// Attributes checked: that the runtime's memory limit reflects the
+		// value passed, and that the log records it.
+		//
+		// A negative argument reads the current limit back rather than setting
+		// one, and restoring it — rather than math.MaxInt64's "no limit" —
+		// leaves an operator-set GOMEMLIMIT in the test process untouched.
+		previous := debug.SetMemoryLimit(-1)
+		defer debug.SetMemoryLimit(previous)
+
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, nil))
+
+		applyMemoryLimit(logger, 256)
+
+		const wantBytes = 256 << 20
+		if got := debug.SetMemoryLimit(-1); got != wantBytes {
+			t.Errorf("debug.SetMemoryLimit(-1) = %d, want %d", got, wantBytes)
+		}
+		if got := buf.String(); !strings.Contains(got, "applied a Go runtime memory limit") ||
+			!strings.Contains(got, "limitMiB=256") {
+			t.Errorf("applyMemoryLimit(logger, 256) logged %q, want it to record limitMiB=256", got)
 		}
 	})
 }

@@ -133,28 +133,44 @@ type walkResult struct {
 //
 // A walkedFile is a string header plus an int64 and a time.Time, on the order
 // of 50 bytes of struct alone; a finding or a retained path is close to just
-// its own path bytes. At a generous 300 bytes per entry to cover a household's
-// real filenames, 200,000 entries is around 60 MB — a rounding error against
-// the roughly 1 GB this server has to work with on the Pi it targets, with
-// room left for the rest of the process: ffprobe children forked concurrently,
-// the HTTP server, SQLite. The number is chosen to be nowhere near a real
-// deployment's file count rather than measured against one — 200,000 files
-// under a single library root is not a plausible household library on this
-// hardware to begin with — the same "provisional, reasoned rather than
+// its own path bytes. Priced at the walk stage alone, 200,000 of them is a
+// rounding error, on the order of tens of MB. But the walk's own copy is not
+// what decides whether a saturated root fits on the Pi: every stage
+// downstream holds a full copy of its own, at once. reconcile.go's rootIndex
+// holds every row twice over — files and byPath, both keyed off the same
+// library.MediaFile — and applyProbes' current map is a third copy of the
+// same struct. A struct copy aliases its pointees rather than duplicating
+// them, though, so what those three copies actually cost is three ~240-byte
+// struct headers each — three string headers, three time.Time values, an
+// int64, a bool and thirteen pointer fields, on a 64-bit build — and their
+// map bucket overhead, not three deep copies of the probe-derived data every
+// row also carries: on the order of 1.3 KB for the three of them together,
+// not per copy. The sorted path list series grouping works from and the
+// report's concatenate, deduplicate and attribute chain add more on top of
+// that, lighter per entry but not free. Summed across every stage a
+// saturated root's entries are simultaneously live in, one entry costs the
+// process closer to 2 KB than the 300 bytes a walk-stage-only estimate would
+// suggest, and 200,000 of them cost it closer to 400 MB at peak — six to
+// seven times a walk-stage-only estimate. That still fits the roughly 1 GB
+// this server has to work with on the Pi it targets, but with meaningfully
+// less room than a walk-stage estimate implies: closer to 600 MB left for
+// the rest of the Go process — the HTTP server, SQLite — than the ~940 MB a
+// 60 MB walk-stage estimate would suggest. It says nothing about the
+// ffprobe and ffmpeg children forked concurrently, which live in a separate
+// address space bounded by their own RLIMIT_AS ceiling (internal/memlimit),
+// entirely outside this arithmetic. The number is chosen to be nowhere near a
+// real deployment's file count rather than measured against one — 200,000
+// files under a single library root is not a plausible household library on
+// this hardware to begin with — the same "provisional, reasoned rather than
 // measured" treatment ProbeMemoryLimit documents for the same reason.
 //
-// Two things qualify that arithmetic, in opposite directions. It is a ceiling
-// on what this cap itself accumulates, since the count below includes entries
-// the walk retains nothing at all for — a root deep in directories trips the
-// bound holding a fraction of it. But what it accumulates is all it covers: the
-// stages downstream copy the same entries again, into the snapshot rootIndex
-// holds of the index, the map applyProbes builds of what is currently there,
-// the sorted path list the series grouping works from, and the concatenate,
-// deduplicate and attribute pipeline a root's report passes through. A root
-// sitting at this bound plausibly costs the process several times 60 MB at its
-// peak. That still fits the budget above, but with less room than one line of
-// arithmetic suggests, so read this figure as the cost of the cap rather than
-// the cost of the scan.
+// One thing qualifies that arithmetic, and it makes the figure above a
+// ceiling rather than a prediction: the count below includes entries the
+// walk retains nothing at all for, and findings and retained paths are far
+// lighter than a probed library.MediaFile row, so a root deep in directories
+// or thin in matched media trips the bound while holding a fraction of what
+// the figure above assumes. Read 400 MB as the cost of the cap at full
+// saturation on real media, not the cost of an ordinary scan.
 //
 // It counts every entry the walk visits, not only the ones that reach
 // walkResult, and it counts them before the directory/file split and before the

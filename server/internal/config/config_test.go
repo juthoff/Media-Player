@@ -16,7 +16,8 @@
 // Scenarios:
 //  1. the defaults are a configuration the server can start on — checks:
 //     HTTP.Addr, Data.Dir, Log.Level, Log.Format, Scan.Extensions,
-//     Streaming.SigningKey, Libraries, and that Validate accepts the result
+//     Streaming.SigningKey, Runtime.MemoryLimitMiB, Libraries, and that
+//     Validate accepts the result
 //  2. IndexPath places the index inside the data directory — checks: the
 //     returned path for the default data directory and for a configured one
 //  3. SigningKeyPath places the key file inside the data directory — checks:
@@ -49,6 +50,7 @@ package config_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -102,7 +104,8 @@ func TestConfig(t *testing.T) {
 
 	t.Run("the defaults are a configuration the server can start on", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
-		// Scan.Extensions, Streaming.SigningKey, Libraries, and Validate's result.
+		// Scan.Extensions, Streaming.SigningKey, Runtime.MemoryLimitMiB,
+		// Libraries, and Validate's result.
 		t.Parallel()
 
 		cfg := config.Defaults()
@@ -130,6 +133,12 @@ func TestConfig(t *testing.T) {
 		}
 		if got := len(cfg.Libraries); got != 0 {
 			t.Errorf("len(Libraries) = %d, want 0", got)
+		}
+		// Zero means unset: cmd/mediaserver never calls debug.SetMemoryLimit
+		// unless an operator opts in.
+		if got := cfg.Runtime.MemoryLimitMiB; got != 0 {
+			t.Errorf("Runtime.MemoryLimitMiB = %d, want 0 — the runtime must be unbounded "+
+				"unless an operator asks for a ceiling", got)
 		}
 
 		// The whole point of the defaults: `make run` passes no arguments, so a
@@ -250,6 +259,9 @@ func TestConfig(t *testing.T) {
 			movieRoot("Films", "/media/films"),
 			{Name: "Shows", Type: library.TypeSeries, Path: "/media/shows"},
 		}
+		// A positive value is an operator opting in to a heap ceiling, not a
+		// malformed setting.
+		cfg.Runtime.MemoryLimitMiB = 512
 
 		if err := cfg.Validate(); err != nil {
 			t.Errorf("Validate() = %v, want nil", err)
@@ -312,6 +324,27 @@ func TestConfig(t *testing.T) {
 				mutate:       func(c *config.Config) { c.Scan.Extensions = []string{".MP4"} },
 				wantProblems: 1,
 				want:         []string{"scan.extensions[0]", "lowercase"},
+			},
+			{
+				name: "a negative memory limit, which debug.SetMemoryLimit would silently leave " +
+					"unchanged rather than reject",
+				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = -1 },
+				wantProblems: 1,
+				want:         []string{"runtime.memoryLimitMiB"},
+			},
+			{
+				name: "a memory limit past what converts to bytes without overflowing",
+				mutate: func(c *config.Config) {
+					c.Runtime.MemoryLimitMiB = math.MaxInt>>20 + 1
+				},
+				wantProblems: 1,
+				want:         []string{"runtime.memoryLimitMiB"},
+			},
+			{
+				name: "exactly the largest memory limit that converts to bytes without " +
+					"overflowing is accepted",
+				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = math.MaxInt >> 20 },
+				wantProblems: 0,
 			},
 			{
 				name: "a library root with no name",

@@ -18,19 +18,24 @@
 //
 // # Where each setting can come from
 //
-// The library roots are file-only. They are a list of structured entries, and
-// there is no encoding of a list of structs into an environment variable or a
-// repeated flag that survives contact with a human editing it. Every other
-// setting is a scalar and can come from any of the four sources:
+// The library roots and Scan.Extensions are file-only. The roots are a list
+// of structured entries, and there is no encoding of a list of structs into
+// an environment variable or a repeated flag that survives contact with a
+// human editing it; Extensions is "only" a list of strings, but a household
+// that wants to change it is choosing a fixed, small set once, not something
+// worth a second surface for. Every other setting is a scalar and can come
+// from a file or the environment; most of them can also come from a flag:
 //
-//	MEDIAPLAYER_CONFIG                 --config       path to the YAML file
-//	MEDIAPLAYER_HTTP_ADDR              --http-addr    listen address
-//	MEDIAPLAYER_DATA_DIR               --data-dir     where the index and the key go
-//	MEDIAPLAYER_LOG_LEVEL              --log-level    debug, info, warn, error
-//	MEDIAPLAYER_LOG_FORMAT             --log-format   text or json
-//	MEDIAPLAYER_STREAMING_SIGNING_KEY  (no flag)      HMAC key for stream URLs,
-//	                                                  generated when unset
-//	MEDIAPLAYER_ADMIN_TOKEN            (no flag)      credential for /api/v1/admin
+//	MEDIAPLAYER_CONFIG                    --config       path to the YAML file
+//	MEDIAPLAYER_HTTP_ADDR                 --http-addr    listen address
+//	MEDIAPLAYER_DATA_DIR                  --data-dir     where the index and the key go
+//	MEDIAPLAYER_LOG_LEVEL                 --log-level    debug, info, warn, error
+//	MEDIAPLAYER_LOG_FORMAT                --log-format   text or json
+//	MEDIAPLAYER_STREAMING_SIGNING_KEY     (no flag)      HMAC key for stream URLs,
+//	                                                     generated when unset
+//	MEDIAPLAYER_ADMIN_TOKEN               (no flag)      credential for /api/v1/admin
+//	MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB  (no flag)      debug.SetMemoryLimit ceiling,
+//	                                                     unset by default
 //
 // The variable names are derived mechanically from the YAML paths they mirror,
 // so translating one into the other needs no lookup table. That matters because
@@ -39,8 +44,12 @@
 // the more mechanical the correspondence, the less room there is for them to
 // drift. Adding a setting here means adding it there.
 //
-// Neither credential has a flag, on purpose. A flag is visible in the process
-// list to every user on the machine, and both of these are secrets.
+// Three settings have no flag, for two different reasons. Neither credential
+// has one because a flag is visible in the process list to every user on the
+// machine, and both of these are secrets. The runtime memory limit has no flag
+// for an unrelated reason: it is a once-per-deployment hardware value, not
+// something worth overriding for a single invocation the way a listen address
+// or a log level can be.
 //
 // # What is deliberately permissive, and why
 //

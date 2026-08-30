@@ -12,12 +12,15 @@
 // it is here for a different reason than the key is: a umask is an attribute of
 // the process rather than a decision about the library, and only the entry
 // point owns the process. The third is answering internal/memlimit's re-exec
-// trampoline, for the same reason as the umask — a bound on this process's own
-// memory is likewise a property of the process rather than of the library.
-// Dispatch is main's first statement, not the first thing that runs: every
-// package this binary imports has already had its own init() run by the time
-// main is entered, Go's own guarantee, unrelated to how the binary was
-// invoked.
+// trampoline, for the same reason as the umask — a bound on a forked child's
+// own memory is likewise a property of the process rather than of the
+// library. Dispatch is main's first statement, not the first thing that
+// runs: every package this binary imports has already had its own init() run
+// by the time main is entered, Go's own guarantee, unrelated to how the
+// binary was invoked. run applies a fourth, related but distinct bound —
+// applyMemoryLimit, on this process's own Go runtime rather than on a child
+// it forks — once configuration is loaded; see that function's doc for why
+// it cannot join the first three here.
 package main
 
 import (
@@ -26,10 +29,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -159,6 +165,45 @@ func applyUmask() int {
 	return syscall.Umask(processUmask)
 }
 
+// applyMemoryLimit sets a soft ceiling on this Go runtime's own accounted
+// memory from memoryLimitMiB, when one was configured, and logs what it did
+// and what it replaced. It says nothing about the ffprobe and ffmpeg
+// children forked elsewhere in this process tree — those carry their own,
+// separate RLIMIT_AS ceiling from internal/memlimit.
+//
+// Left at zero or less, this calls nothing: debug.SetMemoryLimit is never
+// invoked, so the process keeps its ordinary GOGC-driven behaviour exactly as
+// before this setting existed. The guard is <= 0 rather than == 0 because
+// config.Config.Validate already refuses a negative value before this ever
+// runs, and treating that refusal as the only thing standing between a
+// negative and debug.SetMemoryLimit — which would silently do nothing with
+// it, since a negative argument only reads the current limit back — would
+// leave this function's own behavior for that input undefined by anything
+// visible here. See config.Runtime.MemoryLimitMiB's own doc for why it
+// defaults off, and scanner's maxWalkedFiles doc for the arithmetic it
+// backstops.
+//
+// Unlike applyUmask, this cannot run in main before run is called: the value
+// comes from configuration, which run is what loads. The conversion to bytes
+// cannot overflow int64: config.Config.Validate caps memoryLimitMiB at
+// config's own maxMemoryLimitMiB before this ever runs.
+func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
+	if memoryLimitMiB <= 0 {
+		return
+	}
+	previous := debug.SetMemoryLimit(int64(memoryLimitMiB) << 20)
+	// math.MaxInt64 is debug.SetMemoryLimit's own sentinel for "nothing had
+	// set a limit" — the ordinary case on every boot that does not export
+	// GOMEMLIMIT. Rendered as a raw byte count it reads as a real, enormous
+	// ceiling rather than the absence of one.
+	previousLog := "unlimited"
+	if previous != math.MaxInt64 {
+		previousLog = strconv.FormatInt(previous, 10)
+	}
+	logger.Info("applied a Go runtime memory limit",
+		"limitMiB", memoryLimitMiB, "previousBytes", previousLog)
+}
+
 // main answers memlimit's trampoline, sets the umask, runs the server, and
 // exits 1 on failure.
 //
@@ -207,7 +252,11 @@ func main() {
 // it was given.
 //
 // It is main's body less one thing: the process umask, which main installs
-// before calling this and which cannot move in here for the reason main gives.
+// before calling this and which cannot move in here for the reason main
+// gives. It does install one piece of process-global state of its own —
+// applyMemoryLimit, right below — because that value comes from
+// configuration, which only run loads; see that function's doc for why it
+// cannot move to main either.
 func run(
 	ctx context.Context,
 	args []string,
@@ -230,6 +279,7 @@ func run(
 	// otherwise log outside this logger is net/http, and its ErrorLog is wired
 	// to this handler explicitly below.
 	logger := newLogger(cfg.Log, stderr)
+	applyMemoryLimit(logger, cfg.Runtime.MemoryLimitMiB)
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()

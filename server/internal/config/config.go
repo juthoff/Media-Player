@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,21 @@ import (
 // than that could not ask for all of them at once. Refusing the configuration
 // is better than accepting one the API cannot express.
 const maxLibraries = 64
+
+// maxMemoryLimitMiB is the largest Runtime.MemoryLimitMiB that main.go can
+// convert to bytes without overflowing an int64.
+//
+// applyMemoryLimit computes int64(memoryLimitMiB) << 20; a value past this
+// bound wraps rather than saturates, and a wrapped value can land negative,
+// which debug.SetMemoryLimit treats as a request to leave the limit
+// unchanged — so an operator's typo would silently apply nothing while the
+// process logged that it had. Refusing it here is cheaper than getting that
+// arithmetic right at every call site.
+//
+// math.MaxInt rather than math.MaxInt64: MemoryLimitMiB is a plain int, and
+// deriving the bound from int's own range keeps the comparison below correct
+// on a build where int is 32 bits, rather than failing to compile there.
+const maxMemoryLimitMiB = math.MaxInt >> 20
 
 // indexFileName is the SQLite database inside the data directory. The files
 // SQLite writes beside it — index.db-wal and index.db-shm in WAL mode, and
@@ -86,6 +102,10 @@ type Config struct {
 	Streaming Streaming
 	// Admin is the credential the administration routes take.
 	Admin Admin
+	// Runtime is process-wide behaviour that belongs to no single library or
+	// request — the same reason HTTP and Log are their own groups rather than
+	// folded into Scan.
+	Runtime Runtime
 	// Libraries are the configured roots of the collection, in the order they
 	// were declared. This is the only setting that cannot come from the
 	// environment or a flag.
@@ -176,6 +196,35 @@ type Admin struct {
 	// and therefore nothing can pair, while a household that has already paired
 	// keeps browsing and playing.
 	Token Secret
+}
+
+// Runtime is process-wide behaviour that belongs to no single library or
+// request.
+type Runtime struct {
+	// MemoryLimitMiB is the ceiling debug.SetMemoryLimit is given for this Go
+	// runtime's own accounted memory, in mebibytes. Zero, the default, means
+	// unset: cmd/mediaserver never calls debug.SetMemoryLimit, and the
+	// process runs exactly as it always has.
+	//
+	// It exists as an operator-set backstop for the roughly 1 GB Pi this
+	// server targets, not a value this project is confident enough in to
+	// enforce by default — see scanner's maxWalkedFiles doc for the
+	// arithmetic it backstops (a saturated root can cost the process on the
+	// order of 400 MB at peak). It covers this process alone: the ffprobe
+	// and ffmpeg children forked to inspect and extract frames carry their
+	// own, separate RLIMIT_AS ceiling from internal/memlimit, so this value
+	// is not the machine's whole footprint and setting it to the machine's
+	// RAM does not by itself rule out an OOM kill. Go has read the
+	// GOMEMLIMIT environment variable natively since 1.19; this field exists
+	// so the same ceiling can be set through this server's own configuration
+	// surface instead of a raw environment variable injected outside it, and
+	// a value set here always wins over one set that way, with no attempt to
+	// keep whichever is tighter.
+	//
+	// A limit set too low is not refused: debug.SetMemoryLimit treats it as
+	// a soft target, so the runtime degrades into near-continuous garbage
+	// collection rather than failing an allocation or exiting.
+	MemoryLimitMiB int
 }
 
 // Library is one configured root of the collection.
@@ -271,6 +320,14 @@ func (c Config) Validate() error {
 			problems = append(problems, fmt.Errorf(
 				"scan.extensions[%d]: %q must be lowercase and start with a dot", i, ext))
 		}
+	}
+	switch {
+	case c.Runtime.MemoryLimitMiB < 0:
+		problems = append(problems, errors.New("runtime.memoryLimitMiB: must not be negative"))
+	case c.Runtime.MemoryLimitMiB > maxMemoryLimitMiB:
+		problems = append(problems, fmt.Errorf(
+			"runtime.memoryLimitMiB: %d exceeds the largest value that converts to bytes without "+
+				"overflowing, %d", c.Runtime.MemoryLimitMiB, maxMemoryLimitMiB))
 	}
 
 	problems = append(problems, c.validateLibraries()...)

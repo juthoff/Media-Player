@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -33,6 +34,12 @@ const (
 	// EnvAdminToken overrides admin.token. It has no flag counterpart either,
 	// and for the same reason.
 	EnvAdminToken = "MEDIAPLAYER_ADMIN_TOKEN"
+	// EnvRuntimeMemoryLimitMiB overrides runtime.memoryLimitMiB. It has no flag
+	// counterpart: it is a once-per-deployment hardware tuning value, not a
+	// per-invocation override. Unlike every other setting here, its value is
+	// parsed rather than passed through — it has to be a whole number of MiB,
+	// and Load fails rather than ignoring a value that is not.
+	EnvRuntimeMemoryLimitMiB = "MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB"
 )
 
 // ErrVersionRequested is returned by Load when --version was passed. It is a
@@ -95,6 +102,11 @@ type file struct {
 		// belongs.
 		Token *string `yaml:"token"`
 	} `yaml:"admin"`
+	// Runtime is the runtime: block, nil when the document has none.
+	Runtime *struct {
+		// MemoryLimitMiB overrides Runtime.MemoryLimitMiB.
+		MemoryLimitMiB *int `yaml:"memoryLimitMiB"`
+	} `yaml:"runtime"`
 	// Libraries is the libraries: block. Nil means the document said nothing
 	// and the roots are left alone; an empty list means it said "none", which
 	// is a legal configuration with nothing to index.
@@ -283,6 +295,9 @@ func applyFile(cfg *Config, path string) error {
 	if doc.Admin != nil && doc.Admin.Token != nil {
 		cfg.Admin.Token = Secret(*doc.Admin.Token)
 	}
+	if doc.Runtime != nil && doc.Runtime.MemoryLimitMiB != nil {
+		cfg.Runtime.MemoryLimitMiB = *doc.Runtime.MemoryLimitMiB
+	}
 	if doc.Libraries != nil {
 		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
 		for _, entry := range *doc.Libraries {
@@ -321,6 +336,16 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	}
 	if v, ok := lookupEnv(EnvAdminToken); ok {
 		cfg.Admin.Token = Secret(v)
+	}
+	if v, ok := lookupEnv(EnvRuntimeMemoryLimitMiB); ok {
+		limit, err := strconv.Atoi(v)
+		if errors.Is(err, strconv.ErrRange) {
+			return fmt.Errorf("%s: %q is too large a number of MiB", EnvRuntimeMemoryLimitMiB, v)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %q is not a whole number of MiB", EnvRuntimeMemoryLimitMiB, v)
+		}
+		cfg.Runtime.MemoryLimitMiB = limit
 	}
 	return nil
 }
