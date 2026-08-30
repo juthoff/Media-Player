@@ -162,8 +162,9 @@ The exact commands that prove the change works end to end — `go test ./server/
   (The `Closes #<number>` in the commit will also auto-close it once merged; closing now reflects that the work is done.)
 
 ## 11. File follow-ups as new issues
+- **Fix it now if it's small — don't file it.** A stale line in `README.md` or `docs/architecture.md`, a comment that no longer matches the code, a trivial rename, a missing doc comment on something this change touches, or any other low-risk, low-effort tidy-up belongs in *this* change, not in a new issue. Fix it directly, fold it into this commit, and note it in the final summary. Reserve the `followup-tracker` agent below for follow-ups that are genuinely separate: a different subsystem or file this issue didn't touch, a meaningfully larger effort, or something you deliberately decided is out of scope for this issue.
 - **Use the `followup-tracker` agent** to record each genuinely-new follow-up as a GitHub issue (it owns the `gh` issue creation). Still apply the dedupe rules below before handing it anything.
-- Any follow-up, deferred work, or new problem you discover while working → open a GitHub issue for each, do not silently drop them. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
+- Any *remaining* follow-up, deferred work, or new problem you discover — the kind that didn't qualify for the fix-it-now rule above — still needs to be tracked, not silently dropped. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
 - **Compare before creating.** Pull the current open issues and check each candidate follow-up against them:
   ```bash
   .claude/bin/gh issue list --state open --json number,title,labels,body --limit 200
