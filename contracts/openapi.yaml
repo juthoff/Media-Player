@@ -2086,7 +2086,10 @@ components:
       properties:
         libraries:
           type: array
-          description: Per-library counts, one entry per root the scan covered.
+          description: |
+            Per-library counts, one entry per root the scan covered, ordered by
+            library name — the order `unmatched` below breaks its priority ties
+            on.
           items:
             $ref: '#/components/schemas/LibraryScanSummary'
         unmatched:
@@ -2094,21 +2097,28 @@ components:
           description: |
             The files that could not be classified, with their reasons — every
             one of them, unless the run found more than 500, in which case this
-            carries the first 500 and `truncated` is true. A pathological root —
-            an `Extras/` tree full of files this server does not play — can
-            produce thousands of these where a normal library produces none, and
-            this is the endpoint clients are told to poll repeatedly. A macOS
-            client's own `.DS_Store` and `._` resource forks are never counted
-            here at all: the scanner excludes any ordinary file or directory
-            whose name begins with a dot before it is ever classified.
-            `unmatchedCount` on `ScanStatus` is the true, uncapped total.
+            carries the highest-priority 500 and `truncated` is true. A
+            pathological root — an `Extras/` tree full of files this server does
+            not play — can produce thousands of these where a normal library
+            produces none, and this is the endpoint clients are told to poll
+            repeatedly. A macOS client's own `.DS_Store` and `._` resource forks
+            are never counted here at all: the scanner excludes any ordinary
+            file or directory whose name begins with a dot before it is ever
+            classified. `unmatchedCount` on `ScanStatus` is the true, uncapped
+            total.
 
-            Ordered by library name and then by path, and stable across runs
-            of the same roots that all succeed: two such scans of a library
-            nothing has changed list the same files in the same order, so a
-            capped list holds the same 500 rather than a different sample
-            each time. A root added, renamed ahead of another alphabetically,
-            or itself unreachable for the run can change which 500 survive.
+            Ordered by operator interest first — a reason that can be shaped by
+            whoever can write to the share, such as a symlink standing in for a
+            file, ranks ahead of an ordinary read failure, which ranks ahead of
+            the bulk of ordinary naming and extension misses a household's own
+            files produce — then by library name, then by path. This is what
+            keeps a flood of ordinary junk from pushing a rarer, more
+            security-relevant entry out of a capped list. Stable across runs of
+            the same roots that all succeed: two such scans of a library nothing
+            has changed list the same files in the same order, so a capped list
+            holds the same 500 rather than a different sample each time. A root
+            added, renamed ahead of another alphabetically, or itself
+            unreachable for the run can change which 500 survive.
           # Kept in step with maxReportUnmatched in server/internal/scanner/status.go.
           # This is documentation, not an enforced bound: the generated server
           # validates no response body, so nothing but that constant caps the
@@ -2123,9 +2133,10 @@ components:
 
             False means the list is the whole of what the run could not place,
             including for a run that filled it exactly — a complete list is never
-            flagged. True means entries were left out: `unmatched` holds the
-            first 500 found, and `unmatchedCount` on `ScanStatus` is the figure
-            to show for the total.
+            flagged. True means entries were left out: `unmatched` holds the 500
+            the ordering described there ranks highest, which is not necessarily
+            the 500 found first, and `unmatchedCount` on `ScanStatus` is the
+            figure to show for the total.
           example: false
 
     ScanStatus:
@@ -2181,11 +2192,12 @@ components:
           description: |
             How many files the run could not classify. Never capped, so when
             `report.truncated` is true this is the total and the report's own
-            list is the first 500 of it — a total counted from
-            `report.unmatched` would understate a pathological root by however
-            far it overshot. The list itself is in the report; this count is here
-            so a client can poll without pulling the whole report down. Omitted
-            while `state` is `idle`.
+            list holds only the 500 of it ranked highest by the ordering
+            `unmatched` describes — a total counted from `report.unmatched`
+            would understate a pathological root by however far it overshot.
+            The list itself is in the report; this count is here so a client
+            can poll without pulling the whole report down. Omitted while
+            `state` is `idle`.
           example: 2
         report:
           allOf:

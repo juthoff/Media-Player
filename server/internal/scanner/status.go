@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -159,18 +160,36 @@ type Status struct {
 }
 
 // Report is what a finished scan did.
+//
+// Its unmatched list is not a simple accumulation: Unmatched and ranks are
+// one list kept in two slices, index-aligned and both sorted by
+// unmatchedRank, mutated only together and only through addUnmatched. That
+// invariant holds only while a run's own goroutine is still building the
+// report — see addUnmatched's own concurrency note — and clone does not
+// carry it into the snapshot it returns, since nothing past that point ever
+// extends the list again.
 type Report struct {
 	// Libraries are the per-root counts, one entry per root the scan covered,
 	// ordered by library name. The order does not depend on how the request was
 	// written, so two scans of one library report alike.
 	Libraries []LibrarySummary
-	// Unmatched is what the run could not classify: one entry per path per root,
-	// each with its reason, in the order the roots were walked and by path within
-	// each root, so that two scans of an unchanged library produce the same
-	// report. It holds the first maxReportUnmatched of them rather than all of
-	// them, and Truncated says whether that bound was reached. Add to it with
-	// addUnmatched rather than appending directly, or the cap does nothing.
+	// Unmatched is what the run could not classify: one entry per path per
+	// root, each with its reason, ordered by unmatchedPriority's tier first,
+	// then by the order the roots were walked, then by path within a root, so
+	// that two scans of an unchanged library produce the same report. It
+	// holds the highest-priority maxReportUnmatched of them rather than a
+	// simple prefix, and Truncated says whether anything was left out. Add to
+	// it with addUnmatched rather than appending directly, or both the cap
+	// and the ordering do nothing.
 	Unmatched []library.UnmatchedFile
+	// ranks holds unmatchedRank(reason, root sequence) for each entry in
+	// Unmatched, at the same index, so addUnmatched can compare a new
+	// candidate against what Unmatched already holds without recomputing a
+	// reason's priority or losing track of which root an already-kept entry
+	// arrived from. Bookkeeping for the run that built the report, not for a
+	// caller: clone leaves it out of the copy it returns, since nothing reads
+	// a report's ranks once addUnmatched will never be called on it again.
+	ranks []unmatchedRank
 	// Truncated is whether Unmatched stopped short of the true total because it
 	// hit maxReportUnmatched.
 	//
@@ -200,48 +219,205 @@ type Report struct {
 // contract drifts from what the server actually does, silently.
 const maxReportUnmatched = 500
 
-// addUnmatched appends files to the report's unmatched list up to
-// maxReportUnmatched, and records whether anything had to be left out.
+// unmatchedRank is where one candidate belongs among a report's kept
+// entries: lower sorts first, and survives a full report over higher.
+//
+// priority groups reasons by operator interest (see unmatchedPriority);
+// root breaks ties between reasons of equal interest by the order roots were
+// walked, matching Libraries' own order; path breaks ties within one root the
+// same way dedupeFindings already orders a root's own findings. Comparing on
+// all three, in this order, is what makes a full report's survivors — and
+// their order — the same across two scans of an unchanged set of roots.
+type unmatchedRank struct {
+	// priority is the tier unmatchedPriority put the reason in — one of
+	// tierCrafted, tierOperational or tierOrdinary. Lower survives a full
+	// report over higher.
+	priority int
+	// root is which root in this run's walk order offered the entry — not a
+	// library identifier. A root that fails is never numbered (see
+	// currentRoot), so this means nothing compared across two different runs.
+	root int
+	// path is the entry's own relative path, unique within a root because
+	// dedupeFindings keeps at most one finding per path per root.
+	path string
+}
+
+// Priority tiers for unmatchedPriority, ordered so a lower value survives a
+// full report over a higher one — see unmatchedPriority for what belongs in
+// each and why.
+const (
+	tierCrafted = iota
+	tierOperational
+	tierOrdinary
+)
+
+// compare orders a against b in unmatchedRank's own sort order — the cmp
+// convention: negative when a ranks ahead of b, positive when b ranks ahead
+// of a, zero for equal rank. Used both to keep Report.ranks sorted and, via
+// less, to decide whether a candidate outranks the worst entry a full report
+// already keeps.
+func (a unmatchedRank) compare(b unmatchedRank) int {
+	if a.priority != b.priority {
+		return cmp.Compare(a.priority, b.priority)
+	}
+	if a.root != b.root {
+		return cmp.Compare(a.root, b.root)
+	}
+	return cmp.Compare(a.path, b.path)
+}
+
+// less reports whether a ranks ahead of b: whether a would be kept over b if
+// only one of the two could survive a full report.
+func (a unmatchedRank) less(b unmatchedRank) bool {
+	return a.compare(b) < 0
+}
+
+// unmatchedPriority ranks an unmatched reason by operator interest: a report
+// that must drop entries to stay within maxReportUnmatched drops the lowest
+// priority first.
+//
+// tierCrafted is reasons a household writing to the share can shape to look
+// like anything: ReasonNotRegularFile is the walk's and the probe's own sign
+// of a symlink or other non-regular entry attempting to stand in for a file
+// — not the only one a determined household could produce (see the open
+// question on naming.ReasonPathNotRelative below), but the one this cap
+// exists to protect — and ReasonProbeOutputTooLarge and
+// ReasonProbeRefusalUnexplained are both documented, where they are
+// declared, as indistinguishable from a crafted file built to hit ffprobe's
+// own ceilings. All three are the kind of entry #222 exists to stop a flood
+// of ordinary junk from pushing out of a capped report. One caveat this tier
+// inherits rather than introduces: ReasonProbeRefusalUnexplained is built
+// from ffprobe's own message text (truncateReason in probe.go), so its
+// safety here depends on media.ProbeError.Error() always prefixing that text
+// distinctly enough that it can never collide with a different reason
+// string — true today, not enforced by anything in this package.
+//
+// tierOperational is ordinary operational trouble — a permission the mount
+// would not grant, a wedged mount, a subtree or whole root too large or too
+// deep to finish — worth an operator's attention over bulk junk but not
+// shaped by whoever can write to the share. ReasonDirectoryRenamed sits here
+// rather than in tierCrafted even though a household can trigger it too: it
+// marks a directory this server itself protected by treating a dot-rename as
+// evidence rather than deletion, so it is a record of the scanner's own
+// defensive behavior, not of content shaped to defeat a check.
+//
+// Everything else, including ReasonUnplayableExtension and every reason
+// internal/naming records, falls to tierOrdinary by not matching either case
+// above rather than by an explicit list: those are, with one open exception
+// below, the files a household's own naming produced that simply did not
+// parse, which is what "ordinary junk" means for the purpose of this cap,
+// and it is also the correct tier for a reason this function has never
+// heard of. Classifying it this way, rather than importing internal/naming
+// to spell each of its reasons out, keeps this package's only knowledge of
+// naming's reasons here, in this comment — see the open question below for
+// the one reason that costs.
+//
+// Open question: naming.ReasonPathNotRelative — a path that climbed out of
+// the library root, or a series folder not a single directory below it —
+// falls to tierOrdinary under the fallthrough above, though by its own
+// description it is a second root-escape signal alongside
+// ReasonNotRegularFile. It is not known to be reachable from an ordinary
+// share write today (naming.go's own path cleaning and the walk's root
+// confinement both stand in front of it), and it carries no single file's
+// path (see naming/reasons.go), which makes it a weaker per-file signal even
+// where it does fire. Left in tierOrdinary rather than special-cased, since
+// resolving it either way means deciding whether this package should import
+// internal/naming after all — tracked as a follow-up to #222 rather than
+// folded into it.
+func unmatchedPriority(reason string) int {
+	switch reason {
+	case ReasonNotRegularFile, ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained:
+		return tierCrafted
+	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
+		ReasonSeriesFolderTruncated, ReasonSubtreeUnreadable, ReasonSubtreeTooDeep,
+		ReasonDirectoryRenamed:
+		return tierOperational
+	default:
+		return tierOrdinary
+	}
+}
+
+// addUnmatched offers files as candidates for the report's unmatched list,
+// keeping the highest-priority maxReportUnmatched of every candidate offered
+// so far and recording whether anything had to be left out.
+//
+// Unmatched and ranks stay sorted by unmatchedRank throughout: a candidate
+// that ranks ahead of the current worst kept entry evicts it, wherever in the
+// scan that entry was kept from, rather than only ever competing against the
+// rest of its own root's batch. That is what stops a flood of low-priority
+// junk — in the same root as a security-relevant entry, or in an
+// earlier-processed one — from filling the report before a rarer,
+// higher-priority entry is ever offered. Placed or dropped on arrival rather
+// than collected across every root and sorted once at the end, so the report
+// itself never grows past the cap while a run is still in progress, however
+// many roots offer junk before the one that matters arrives.
 //
 // Each root's files arrive already deduplicated and ordered by path
-// (dedupeFindings), and roots are visited in a fixed order, so capping here
-// as each root's contribution arrives still produces a fully deterministic
-// report: an unchanged library caps at the same entries in the same order
-// every time, with no separate sort-then-cap pass needed over the whole
-// report.
+// (dedupeFindings), and roots are visited in a fixed order, so root is
+// r.currentRoot() at the time of the call — the same root order Libraries
+// already records — rather than a value the caller passes in. That also
+// means the caller must append this root's LibrarySummary to r.Libraries
+// before calling addUnmatched for it, not after — scanAll's own loop does,
+// and relies on this.
 //
-// Truncated is set only where something was actually dropped. A run whose
-// findings fill the report exactly still reports a complete list, and a root
-// with nothing to offer never sets the flag — including when it arrives at a
-// report that is already full. Once the flag is set, later roots contribute
-// nothing.
+// Truncated is set whenever an offered file is not kept, whether it is the
+// candidate itself that is dropped or a lower-priority entry already kept
+// that the candidate evicts: an eviction still leaves the report short of
+// the true total, which is the condition Truncated's own doc promises to
+// report. Filling a spare slot is the only offer that leaves it alone, and
+// it is never cleared once set.
 //
 // Called only from the run goroutine, on a report no other goroutine can yet
 // reach — scanAll builds it locally and Scanner does not publish it (under
-// mu) until the run finishes. The read-modify-write on len(r.Unmatched) is
-// not otherwise synchronized, so a caller adding concurrency across roots
-// would need to serialize this too.
+// mu) until the run finishes. The reads and writes here are not otherwise
+// synchronized, so a caller adding concurrency across roots would need to
+// serialize this too.
 func (r *Report) addUnmatched(files []library.UnmatchedFile) {
-	// INVARIANT: Truncated is only ever set alongside a full list, so this reaches
-	// the same answer as the arithmetic below sooner and drops nothing extra —
-	// belt-and-braces against a future room calculation getting this wrong,
-	// not behavior anything here depends on today.
-	if r.Truncated {
-		return
-	}
-	room := maxReportUnmatched - len(r.Unmatched)
-	if room <= 0 {
-		if len(files) > 0 {
-			r.Truncated = true
+	root := r.currentRoot()
+	for _, f := range files {
+		rank := unmatchedRank{priority: unmatchedPriority(f.Reason), root: root, path: f.Path}
+
+		// INVARIANT: ranks[i] describes Unmatched[i] for every i. Both branches
+		// below insert into, or reslice, the two slices together at the same
+		// index and to the same length, or the report starts pairing a kept
+		// file with another entry's reason.
+		if len(r.ranks) < maxReportUnmatched {
+			i, _ := slices.BinarySearchFunc(r.ranks, rank, unmatchedRank.compare)
+			r.ranks = slices.Insert(r.ranks, i, rank)
+			r.Unmatched = slices.Insert(r.Unmatched, i, f)
+			continue
 		}
-		return
-	}
-	if len(files) > room {
-		r.Unmatched = append(r.Unmatched, files[:room]...)
+
+		// A full report drops something on every further offer, whether the
+		// candidate itself or an incumbent it displaces, so this holds either
+		// way rather than being one of two coincidentally identical branches.
+		worst := len(r.ranks) - 1
 		r.Truncated = true
-		return
+		if !rank.less(r.ranks[worst]) {
+			continue
+		}
+		// [:worst] is the eviction: dropping the worst-ranked entry makes the
+		// room, and Insert reuses that spare capacity rather than allocating, so
+		// both slices land back at exactly the cap.
+		i, _ := slices.BinarySearchFunc(r.ranks[:worst], rank, unmatchedRank.compare)
+		r.ranks = slices.Insert(r.ranks[:worst], i, rank)
+		r.Unmatched = slices.Insert(r.Unmatched[:worst], i, f)
 	}
-	r.Unmatched = append(r.Unmatched, files...)
+}
+
+// currentRoot is the root sequence number the next addUnmatched call belongs
+// to: the index scanAll's own loop is about to give, or has just given, the
+// root's LibrarySummary in Libraries. scanAll always appends that summary
+// before calling addUnmatched, so this is simply the last valid index.
+//
+// A root that fails is never appended and never offers any unmatched files
+// either, so the numbers stay contiguous over the roots a run actually
+// walked; they are not a count anything outside this run should read
+// meaning into. An empty Libraries answers -1, which addUnmatched treats as
+// an ordinary rank rather than a special case — it never indexes into
+// Libraries with it, only compares it against other roots' numbers.
+func (r *Report) currentRoot() int {
+	return len(r.Libraries) - 1
 }
 
 // LibrarySummary is what one root contributed to a scan.
@@ -294,6 +470,12 @@ func (c *Counts) add(summary LibrarySummary) {
 // never written to again — but it does mean a caller holding a cloned Report
 // could, in principle, write through one of those pointers; nothing in this
 // package does.
+//
+// ranks is deliberately left out of the copy: it is addUnmatched's own
+// bookkeeping for ranking further arrivals against what a report already
+// holds, and a clone is never passed back into addUnmatched, so nothing ever
+// reads it there. Copying an unexported field a caller cannot reach anyway
+// would only add an allocation to every getScanStatus poll.
 func (r *Report) clone() *Report {
 	if r == nil {
 		return nil

@@ -434,6 +434,8 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 			continue
 		}
 
+		// Order matters: addUnmatched ranks this batch by currentRoot(), which is
+		// len(Libraries)-1, so this root's summary has to land in Libraries first.
 		report.Libraries = append(report.Libraries, summary)
 		report.addUnmatched(unmatched)
 		// INVARIANT: the list caps, the count does not. finishRoot is given this
