@@ -55,7 +55,18 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 //
 // Every path handed in comes back exactly once, either as an episode or as an
 // unmatched file — counting a path handed in twice as two paths.
-func ParseSeries(folderName string, filePaths []string) (ParsedSeries, []Unmatched) {
+//
+// truncated tells this call that filePaths is not necessarily every file below
+// folderName — a caller bounding how much it hands over in one call may have
+// left some out. This package has no way to tell a season that is genuinely
+// absent from one that was merely never handed in, so when truncated is true
+// the anchor chain below is never advanced: every season resolves as though it
+// were the first, rather than risk chaining off a neighbour that may or may
+// not have existed. A season-relative reading is unaffected either way, since
+// it never consults the anchor; a season that would otherwise have resolved
+// absolute instead comes back ambiguous — the same "surface it, don't guess
+// it" trade this package already makes for a number it cannot place at all.
+func ParseSeries(folderName string, filePaths []string, truncated bool) (ParsedSeries, []Unmatched) {
 	folder, ok := cleanSegment(folderName)
 	if !ok {
 		return ParsedSeries{}, rejectAll(filePaths)
@@ -97,8 +108,9 @@ func ParseSeries(folderName string, filePaths []string) (ParsedSeries, []Unmatch
 		// accumulated, so a short season lowers it — which is what "the maximum
 		// of the previous season" means. Season 0 is skipped because specials
 		// are numbered independently of the run of episodes, so a bonus disc
-		// must not decide how season 1 reads.
-		if group.number > 0 {
+		// must not decide how season 1 reads. A truncated call never updates it
+		// at all, for the reason truncated's own doc gives.
+		if group.number > 0 && !truncated {
 			prevMax = group.highest
 		}
 	}
@@ -122,7 +134,8 @@ type seasonGroup struct {
 	// so that every tie is broken the same way on every run.
 	files []seasonFile
 	// highest is the largest number written on one of those files, and the
-	// anchor the next season is compared against. Zero when none of them
+	// anchor the next season is compared against — except on a truncated call,
+	// where no season anchors the next one at all. Zero when none of them
 	// yielded a number.
 	//
 	// It counts every file that yielded a number, including one later dropped

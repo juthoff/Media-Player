@@ -21,9 +21,13 @@
 // ReasonNoSeasonFolder while still naming it, and that is what makes "which
 // files reached the parser" observable from the outside: exactly one unmatched
 // entry per path handed over, carrying that path, and none at all for a path
-// that was dropped before the call. It also keeps every scenario free of
+// that was dropped before the call. It also keeps the cap scenarios free of
 // series, season and episode writes, so the index behind the Scanner is only
 // there for the prune reconcileSeries ends with.
+//
+// Scenario 4 is the exception, and has to be: what it is about is the numbers a
+// truncation leaves behind, so its files are named as episodes, backed by real
+// media_file rows, and read back off the season and episode rows the pass wrote.
 //
 // Scenarios:
 //  1. every folder shape in the table — checks: the paths that reached
@@ -35,11 +39,17 @@
 //     and reason of every finding of the second run against the first, in order
 //  3. the series cap is reachable below the walk cap — checks:
 //     maxSeriesFolderFiles against maxWalkedFiles
+//  4. a season either truncation dropped cannot renumber the seasons that
+//     survived — checks: the stored Season.Number and Season.NumberingMode of
+//     every season the pass wrote, and each Episode.EpisodeNumber and
+//     Episode.AbsoluteNumber below them
 //
 // Out of scope:
-//   - Whether the surviving files are then numbered correctly. That is
-//     internal/naming's subject, and reconcileSeries hands a truncated folder to
-//     the same call it hands an untruncated one.
+//   - How the numbering rules themselves resolve, which is internal/naming's
+//     subject and numbering_test.go's scenario 9. What scenario 4 adds is the
+//     wiring: that reconcileSeries tells the parser its file list is incomplete,
+//     for either of the two reasons it can be, and that the answer reaches the
+//     index.
 //   - The rows a capped scan writes and the state it finishes in, which
 //     status_test.go drives end to end against a real root.
 //   - The walk's own cap, maxWalkedFiles, and what a truncated walk then leaves
@@ -106,11 +116,10 @@ func seriesFolders(libraryID string, sizes map[string]int) map[string]library.Me
 // root already stored.
 //
 // SQLite is embedded, so this is the real driver against a real file, the same
-// choice scanner_test.go's openIndex makes and for the same reason. It is here
-// for one call: reconcileSeries ends with a prune, which deletes the season and
-// series rows nothing points at. None of the scenarios below write any, so the
-// index stays empty throughout — but a nil one would panic on the way out, and
-// stubbing the repository would prove the stub.
+// choice scanner_test.go's openIndex makes and for the same reason. Every cap
+// scenario needs it for one call regardless of what it writes: reconcileSeries
+// ends with a prune, which deletes the season and series rows nothing points
+// at, and a nil index would panic on the way out rather than stub the call.
 //
 // The Scanner is built as a struct literal rather than through New, because
 // reconcileSeries reads exactly two of its fields and New would additionally
@@ -141,13 +150,38 @@ func reconciler(t *testing.T) (*Scanner, library.Library) {
 	return &Scanner{db: db, logger: logger}, roots[0]
 }
 
-// reconcile runs one pass over a synthetic library and returns what it could
-// not place.
+// reconcile runs one pass over a synthetic library whose walk completed, and
+// returns what it could not place. This is every scenario about the cap: the
+// walk reaching the end of the root is what leaves the folder's own cap as the
+// only thing that can have cut anything.
 func reconcile(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) []finding {
 	t.Helper()
 
+	return reconcileWalk(t, s, lib, current, false)
+}
+
+// reconcileWalk runs one pass over a synthetic library, saying whether the walk
+// that produced it stopped short of the whole mount.
+//
+// Separate from reconcile because that flag is not one of the cap scenarios'
+// business — they are about a bound this package applies to a complete file
+// list — while scenario 4 needs both answers over one fixture, since either is
+// enough on its own to make a folder's file list an incomplete account of the
+// series.
+func reconcileWalk(
+	t *testing.T,
+	s *Scanner,
+	lib library.Library,
+	current map[string]library.MediaFile,
+	walkTruncated bool,
+) []finding {
+	t.Helper()
+
+	// An empty rootIndex makes this a first scan every time: nothing counts as
+	// already stored, so every season and episode this pass finds is written
+	// rather than compared away and dropped.
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, rootIndex{}, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, walkTruncated, rootIndex{}, nil, &summary)
 	if err != nil {
 		t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
 	}
@@ -375,5 +409,309 @@ func TestSeriesFolderCapIsReachable(t *testing.T) {
 		t.Errorf("maxSeriesFolderFiles = %d and maxWalkedFiles = %d — the walk stops first, so "+
 			"the series folder cap can never be reached and every scenario above tests a branch "+
 			"no real scan takes", maxSeriesFolderFiles, maxWalkedFiles)
+	}
+}
+
+// seasonEpisodes adds one season folder's files to a synthetic library, each
+// with a real media_file row behind it.
+//
+// The other fixtures in this file are content-free, because nothing that reaches
+// the parser in the cap scenarios is ever numbered. These files are. They become
+// episode rows, an episode row references a media_file the index actually holds,
+// and the identifier it holds has to be the one the index minted rather than one
+// this file made up.
+func seasonEpisodes(
+	t *testing.T,
+	s *Scanner,
+	lib library.Library,
+	current map[string]library.MediaFile,
+	folder string,
+	numbers ...int,
+) {
+	t.Helper()
+
+	for _, number := range numbers {
+		relPath := fmt.Sprintf("%s/%02d - Folge.mp4", folder, number)
+		stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:    lib.ID,
+			RelativePath: relPath,
+			Playable:     true,
+		})
+		if err != nil {
+			t.Fatalf("seeding %q: %v", relPath, err)
+		}
+		current[relPath] = stored
+	}
+}
+
+// storedSeasonWant is one season row a pass is expected to have left behind.
+type storedSeasonWant struct {
+	// number is the season number the row is expected to carry.
+	number int
+	// mode is the numbering mode stored against it, which is the whole of what
+	// the index records about how its episode numbers were read.
+	mode library.NumberingMode
+	// episodes are the episode rows below it, in stored order.
+	episodes []storedEpisodeWant
+}
+
+// storedEpisodeWant is one episode row below such a season.
+type storedEpisodeWant struct {
+	// number is the season-relative number the index stores and a client plays
+	// in order of.
+	number int
+	// absolute is the number the file was actually named with, kept only for a
+	// season read as an absolute count.
+	absolute *int
+}
+
+// checkStoredSeasons reads back the seasons and episodes one pass wrote and
+// compares them against a scenario's expectation.
+//
+// Read from the index rather than from what reconcileSeries returned, because
+// the return value is the report — the numbers are only observable as rows, and
+// a number resolved correctly and then written to the wrong row is the same
+// wrong library either way.
+func checkStoredSeasons(t *testing.T, s *Scanner, lib library.Library, want []storedSeasonWant) {
+	t.Helper()
+
+	series, err := s.db.Series().List(t.Context(), lib.ID)
+	if err != nil {
+		t.Fatalf("listing the series: %v", err)
+	}
+	if len(series) != 1 {
+		t.Fatalf("the pass wrote %d series rows, want 1 — every file in this scenario lies under "+
+			"one series folder", len(series))
+	}
+
+	seasons, err := s.db.Seasons().ListBySeries(t.Context(), series[0].ID)
+	if err != nil {
+		t.Fatalf("listing the seasons: %v", err)
+	}
+	if len(seasons) != len(want) {
+		numbers := make([]int, 0, len(seasons))
+		for _, season := range seasons {
+			numbers = append(numbers, season.Number)
+		}
+		t.Fatalf("the pass wrote seasons %v, want %d of them — a season whose files never reached "+
+			"the parser has no row, and one whose files did has to have one", numbers, len(want))
+	}
+
+	// Compared by position rather than by number: season_repo orders by
+	// Number and episode_repo by EpisodeNumber, so the stored order already is
+	// the expectation's order.
+	for i, wantSeason := range want {
+		gotSeason := seasons[i]
+
+		if gotSeason.Number != wantSeason.number {
+			t.Errorf("season row %d is number %d, want %d — the rows come back ascending, so a "+
+				"different number here is a different season entirely",
+				i, gotSeason.Number, wantSeason.number)
+			continue
+		}
+		if gotSeason.NumberingMode != wantSeason.mode {
+			t.Errorf("season %d NumberingMode = %q, want %q — this is the only thing the index "+
+				"records about how the numbers below it were read, and the only warning a "+
+				"household gets that they may be wrong",
+				wantSeason.number, gotSeason.NumberingMode, wantSeason.mode)
+		}
+
+		episodes, err := s.db.Episodes().ListBySeason(t.Context(), gotSeason.ID)
+		if err != nil {
+			t.Fatalf("listing season %d's episodes: %v", wantSeason.number, err)
+		}
+		if len(episodes) != len(wantSeason.episodes) {
+			t.Errorf("season %d has %d episode rows, want %d",
+				wantSeason.number, len(episodes), len(wantSeason.episodes))
+			continue
+		}
+
+		for j, wantEpisode := range wantSeason.episodes {
+			gotEpisode := episodes[j]
+
+			if gotEpisode.EpisodeNumber != wantEpisode.number {
+				t.Errorf("season %d episode row %d is numbered %d, want %d — this is the number "+
+					"the household sees and the slot the next episode is played from, and it is "+
+					"persisted, so nothing downstream can tell a wrong one from a library that "+
+					"was named that way", wantSeason.number, j, gotEpisode.EpisodeNumber,
+					wantEpisode.number)
+			}
+			if !samePtr(gotEpisode.AbsoluteNumber, wantEpisode.absolute) {
+				t.Errorf("season %d episode row %d has AbsoluteNumber %s, want %s — it is kept "+
+					"only for a season read as an absolute count, and it is the only record left "+
+					"of the number the file itself carried", wantSeason.number, j,
+					showNumber(gotEpisode.AbsoluteNumber), showNumber(wantEpisode.absolute))
+			}
+		}
+	}
+}
+
+// showNumber renders an optional number for a failure message, since a bare
+// pointer would print an address.
+func showNumber(n *int) string {
+	if n == nil {
+		return "nil"
+	}
+	return fmt.Sprint(*n)
+}
+
+// TestReconcileSeriesTruncatedAnchor covers what a truncation must not cost the
+// seasons it did not touch. See scenario 4 in the file header.
+//
+// The fixture is #230's own worked example. Under one series folder the paths
+// sort "Extras/…", "Season 1/…", "Season 10/…", "Season 2/…" — the cut is
+// lexical and the seasons are numeric, so season 2 is dropped in full while
+// season 10, which is numerically later and was never in any trouble, arrives
+// intact. Season 10's files are numbered 7 and 8, which continue season 2's
+// count. Chain the anchor forward without season 2 and they continue season 1's
+// instead, and the household is shown episodes 4 and 5 of a season it has all
+// of.
+func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
+	t.Parallel()
+
+	// Named limit rather than cap, which is a builtin the rows would otherwise
+	// shadow, and derived from the constant so that these rows stay about the
+	// arithmetic rather than about where the boundary sits.
+	const limit = maxSeriesFolderFiles
+
+	tests := []struct {
+		name string
+		// filler is how many files lie under "Dark/Extras". They sort before
+		// every season folder and the parser refuses them by name, so they are
+		// pure weight: they are what pushes the folder past the cap without
+		// contributing an episode to number.
+		filler int
+		// seasonTwo is whether the anchor season is in the handed-over map at
+		// all — the difference between a season a truncation cut away and one a
+		// walk that stopped short never reached.
+		seasonTwo bool
+		// walkTruncated is what scanRoot passes from its own walkResult.
+		walkTruncated bool
+		// wantTruncated is the folder named by each truncation finding.
+		wantTruncated []string
+		// want is the season and episode rows the pass is expected to leave.
+		want []storedSeasonWant
+	}{
+		{
+			// The control, and the reason the two rows below are about the flag
+			// rather than about anything else: this folder is handed over whole,
+			// with the same seasons 1 and 10 and nothing between them, and here
+			// they genuinely are one absolute count. The anchor chain is what
+			// arrives at that, and it is not to be lost.
+			name:          "a folder handed over whole still chains the anchor forward",
+			filler:        0,
+			seasonTwo:     false,
+			walkTruncated: false,
+			wantTruncated: nil,
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAbsolute,
+					episodes: []storedEpisodeWant{
+						{number: 4, absolute: ptrTo(7)},
+						{number: 5, absolute: ptrTo(8)},
+					},
+				},
+			},
+		},
+		{
+			// The filler fills the cap to five short of it, so the three files of
+			// season 1 and the two of season 10 fill it exactly and every file of
+			// season 2 falls past the cut. Season 2 having no row at all is the
+			// receipt for that: it is in the index and it did not reach the parser.
+			name:          "a season the folder's own cap cut away cannot renumber the season that survived",
+			filler:        limit - 5,
+			seasonTwo:     true,
+			walkTruncated: false,
+			wantTruncated: []string{"Dark"},
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []storedEpisodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
+		{
+			// The same fixture as the control, one flag apart. A walk that
+			// stopped short drops files from the map before this function's own
+			// cap logic ever runs, and non-deterministically, so a folder well
+			// under the cap is no evidence that the folder is all there.
+			name:          "a season a truncated walk never reached cannot renumber it either",
+			filler:        0,
+			seasonTwo:     false,
+			walkTruncated: true,
+			// Nothing to report at folder level: the walk's own truncation entry
+			// belongs to scanRoot, which reconcileWalk never exercises, so this
+			// pass stays silent about a cut it did not itself make.
+			wantTruncated: nil,
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []storedEpisodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the stored Season.Number and
+			// Season.NumberingMode of every season the pass wrote, each
+			// Episode.EpisodeNumber and Episode.AbsoluteNumber below them, and
+			// the path of every ReasonSeriesFolderTruncated finding.
+			t.Parallel()
+
+			s, lib := reconciler(t)
+
+			// Invented rows with no media_file behind them, unlike seasonEpisodes'
+			// below — safe only because "Extras" never parses as a season folder,
+			// so none of these paths ever reach an episode Upsert to violate the
+			// foreign key.
+			current := seriesFolders(lib.ID, map[string]int{"Dark/Extras": tc.filler})
+			// These five files are what tc.filler's limit-5 above is set against:
+			// add an episode to either season and it is season 10, not season 2,
+			// that falls past the cut.
+			seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+			if tc.seasonTwo {
+				seasonEpisodes(t, s, lib, current, "Dark/Season 2", 4, 5, 6)
+			}
+			seasonEpisodes(t, s, lib, current, "Dark/Season 10", 7, 8)
+
+			findings := reconcileWalk(t, s, lib, current, tc.walkTruncated)
+
+			if got := truncatedFolders(findings); !slices.Equal(got, tc.wantTruncated) {
+				t.Errorf("the folders reported as truncated are %v, want %v — which truncation "+
+					"fired is what the rows below are the consequence of", got, tc.wantTruncated)
+			}
+
+			checkStoredSeasons(t, s, lib, tc.want)
+		})
 	}
 }

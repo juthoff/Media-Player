@@ -44,6 +44,10 @@
 //  8. every path handed in comes back exactly once — checks: the episode and
 //     report counts against the input length, and the full report for a series
 //     hitting every reason at once
+//  9. a call told its file list is incomplete resolves each season on its own —
+//     checks: ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
+//     ParsedEpisode.AbsoluteNumber for one series parsed whole, parsed with a
+//     season missing, and parsed with that season missing and truncated set
 //
 // Out of scope:
 //   - The folder and filename shapes that feed these rules, in season_test.go.
@@ -438,7 +442,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, nil)
 				checkSeasons(t, series.Seasons, tc.want)
@@ -576,7 +580,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// Unmatched.Reason.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, tc.wantUnmatched)
 				checkSeasons(t, series.Seasons, tc.wantSeasons)
@@ -611,7 +615,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 			"Season 05/06 - Das Urteil.mp4",
 		}
 
-		series, unmatched := naming.ParseSeries("Tatort (1970)", files)
+		series, unmatched := naming.ParseSeries("Tatort (1970)", files, false)
 		checkSeriesInvariants(t, files, series, unmatched)
 		checkUnmatched(t, unmatched, nil)
 
@@ -696,7 +700,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 					fmt.Sprintf("Season 01/%02d - Die Nacht.mp4", tc.lowest+1),
 				}
 
-				series, unmatched := naming.ParseSeries("Serie", files)
+				series, unmatched := naming.ParseSeries("Serie", files, false)
 				checkSeriesInvariants(t, files, series, unmatched)
 				checkUnmatched(t, unmatched, nil)
 
@@ -821,7 +825,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// Unmatched.Reason.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, tc.wantUnmatched)
 				checkSeasons(t, series.Seasons, tc.wantSeasons)
@@ -968,7 +972,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// Unmatched.Path, Unmatched.Reason.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, tc.wantUnmatched)
 				checkSeasons(t, series.Seasons, tc.wantSeasons)
@@ -1038,7 +1042,7 @@ func TestParseSeriesDeterminism(t *testing.T) {
 		// plus ParsedEpisode.Path for each slot.
 		t.Parallel()
 
-		series, unmatched := naming.ParseSeries("Serie", files)
+		series, unmatched := naming.ParseSeries("Serie", files, false)
 		checkSeriesInvariants(t, files, series, unmatched)
 		checkSeasons(t, series.Seasons, wantSeasons)
 		checkUnmatched(t, unmatched, wantUnmatched)
@@ -1050,7 +1054,7 @@ func TestParseSeriesDeterminism(t *testing.T) {
 		// paths in a different order.
 		t.Parallel()
 
-		baseline, baselineUnmatched := naming.ParseSeries("Serie", files)
+		baseline, baselineUnmatched := naming.ParseSeries("Serie", files, false)
 
 		// Rotations and a reversal rather than a random shuffle: a seed would
 		// have to be pinned to keep a failure reproducible, and these already
@@ -1067,7 +1071,7 @@ func TestParseSeriesDeterminism(t *testing.T) {
 
 				handedIn := slices.Clone(permuted)
 
-				series, unmatched := naming.ParseSeries("Serie", permuted)
+				series, unmatched := naming.ParseSeries("Serie", permuted, false)
 				checkSeriesInvariants(t, permuted, series, unmatched)
 				checkParsedSeries(t, series, baseline)
 				checkUnmatched(t, unmatched, baselineUnmatched)
@@ -1106,7 +1110,7 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 				// and that the series itself still came back named.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 
 				if len(series.Seasons) != 0 || len(unmatched) != 0 {
@@ -1143,7 +1147,7 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 			"/mnt/nas/Serie/Season 01/02 - Die Nacht.mp4",
 		}
 
-		series, unmatched := naming.ParseSeries("Serie", files)
+		series, unmatched := naming.ParseSeries("Serie", files, false)
 		checkSeriesInvariants(t, files, series, unmatched)
 
 		checkSeasons(t, series.Seasons, []seasonWant{{
@@ -1172,4 +1176,240 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 			{Path: "Serie/Trailer.mp4", Reason: naming.ReasonNoSeasonFolder},
 		})
 	})
+}
+
+// TestParseSeriesTruncated checks what the truncated flag buys, and what it
+// costs. See scenario 9 in the file header.
+//
+// The anchor chain is the one rule here that reads a folder other than the one
+// it is numbering, and that makes it the one rule an incomplete file list can
+// corrupt: a season handed over whole, readable and complete in itself, resolved
+// against a neighbour that was silently left out. This package cannot tell a
+// season that is genuinely absent from one that was never handed in, so the flag
+// is how the caller says which it is.
+func TestParseSeriesTruncated(t *testing.T) {
+	t.Parallel()
+
+	// Season 2 is the one a caller drops. Under a single series folder
+	// "Season 10/..." sorts before "Season 2/...", so a bound on how many paths
+	// are handed over in one call cuts by a lexical order that is not the numeric
+	// one, and can take the whole of season 2 while season 10 arrives intact.
+	// Season 10 is then a season nothing was wrong with, numbered against a
+	// neighbour two seasons and one truncation away.
+	whole := []string{
+		"Season 1/01 - Der Wald.mp4",
+		"Season 1/02 - Die Nacht.mp4",
+		"Season 1/03 - Der Fluss.mp4",
+		"Season 2/04 - Das Dorf.mp4",
+		"Season 2/05 - Die Stadt.mp4",
+		"Season 2/06 - Der Berg.mp4",
+		"Season 10/07 - Die Insel.mp4",
+		"Season 10/08 - Der Hafen.mp4",
+	}
+
+	// The same series as the parser sees it once season 2 has gone: seasons 1 and
+	// 10 exactly as they are above, with nothing in between and nothing saying so.
+	withoutSeasonTwo := []string{
+		"Season 1/01 - Der Wald.mp4",
+		"Season 1/02 - Die Nacht.mp4",
+		"Season 1/03 - Der Fluss.mp4",
+		"Season 10/07 - Die Insel.mp4",
+		"Season 10/08 - Der Hafen.mp4",
+	}
+
+	// A series numbered from one in every season, to isolate the claim that the
+	// flag changes nothing for a season-relative reading.
+	restarting := []string{
+		"Season 1/01 - Der Wald.mp4",
+		"Season 1/02 - Die Nacht.mp4",
+		"Season 2/01 - Das Dorf.mp4",
+		"Season 2/02 - Die Stadt.mp4",
+	}
+
+	tests := []struct {
+		name      string
+		files     []string
+		truncated bool
+		want      []seasonWant
+	}{
+		{
+			// The baseline the other rows are read against: with every file in
+			// hand, season 10 does continue season 2's count, and chaining the
+			// anchor forward is the only way to arrive at that.
+			name:      "the whole series, where season 10 genuinely continues season 2's count",
+			files:     whole,
+			truncated: false,
+			want: []seasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 2,
+					mode:   library.NumberingAbsolute,
+					episodes: []episodeWant{
+						{number: 1, absolute: ptr(4)},
+						{number: 2, absolute: ptr(5)},
+						{number: 3, absolute: ptr(6)},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAbsolute,
+					episodes: []episodeWant{
+						{number: 1, absolute: ptr(7)},
+						{number: 2, absolute: ptr(8)},
+					},
+				},
+			},
+		},
+		{
+			// The damage, spelled out rather than avoided: told nothing is
+			// missing, the parser subtracts season 1's highest and numbers season
+			// 10 from four. Nothing about the answer says it was derived from a
+			// season the caller never handed over, which is why the caller has to
+			// be the one to say so.
+			name:      "season 2 left out of a call that was not told so, which numbers season 10 from four",
+			files:     withoutSeasonTwo,
+			truncated: false,
+			want: []seasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAbsolute,
+					episodes: []episodeWant{
+						{number: 4, absolute: ptr(7)},
+						{number: 5, absolute: ptr(8)},
+					},
+				},
+			},
+		},
+		{
+			// The same files, one flag apart. The anchor never leaves zero, so
+			// season 10 has nothing to continue from and comes back ambiguous with
+			// its numbers as written — the number the file carries, flagged as
+			// unplaced, rather than a confident wrong one.
+			name:      "season 2 left out of a truncated call, which resolves season 10 on its own",
+			files:     withoutSeasonTwo,
+			truncated: true,
+			want: []seasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []episodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
+		{
+			// What the flag costs when it turns out nothing was missing after all.
+			// A caller that bounded what it handed over cannot know it handed over
+			// everything, so a series which is entirely present resolves the two
+			// absolute seasons as ambiguous. That is the trade: every number here
+			// is the number on the file, and the mode is what says so.
+			name:      "the whole series through a truncated call, where nothing was missing after all",
+			files:     whole,
+			truncated: true,
+			want: []seasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 2,
+					mode:   library.NumberingAmbiguous,
+					episodes: []episodeWant{
+						{number: 4}, {number: 5}, {number: 6},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []episodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
+		{
+			name:      "a series restarting each season at one, parsed whole",
+			files:     restarting,
+			truncated: false,
+			want: []seasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2},
+					},
+				},
+				{
+					number: 2,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2},
+					},
+				},
+			},
+		},
+		{
+			// Identical to the row above, which is the point: a folder whose
+			// minimum is at or below the threshold is season-relative before the
+			// anchor is consulted at all, so a truncated call costs the ordinary
+			// household library — where every season starts at one — nothing.
+			name:      "a series restarting each season at one, through a truncated call",
+			files:     restarting,
+			truncated: true,
+			want: []seasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2},
+					},
+				},
+				{
+					number: 2,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1}, {number: 2},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ParsedSeason.Number,
+			// ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber,
+			// ParsedEpisode.AbsoluteNumber, and that nothing is reported.
+			t.Parallel()
+
+			series, unmatched := naming.ParseSeries("Serie", tc.files, tc.truncated)
+			checkSeriesInvariants(t, tc.files, series, unmatched)
+			checkUnmatched(t, unmatched, nil)
+			checkSeasons(t, series.Seasons, tc.want)
+		})
+	}
 }

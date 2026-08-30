@@ -167,6 +167,8 @@ Two constraints worth stating explicitly:
 
 `server/internal/naming` implements this, and pins down three things the rules above leave open. The `min ≈ 1` of rule 4 is `min ≤ 3`, so that a season missing its first episode or two still counts from its own start. A `Season 0` folder is indexed but never anchors rule 5 — specials are numbered independently of the run of episodes, so a bonus disc must not decide how season 1 reads. And rule 5 needs a previous season that actually produced a number: with no anchor there is nothing for an absolute reading to continue from, so a first season starting at `10` is ambiguous rather than absolute on the technicality that `10` exceeds nothing.
 
+A scanner bounding how much of one oversized series folder it hands over in a single call cannot tell a season it left out from one that never existed, so it says so explicitly: seasons resolved from a call marked this way are never chained to one another at all, each read as though it were the first. A season-relative reading is unaffected; a season that would otherwise have read absolute comes back ambiguous instead of silently wrong.
+
 The detected mode is stored per season and served with the season, counted — not named — in the scan report. Auto-detection will occasionally be wrong, and fixing it must never require a code change: the mode is meant to be overridable in config at both series and season level, but that override is not built yet ([#45](https://github.com/juthoff/Media-Player/issues/45)).
 
 Files that cannot be classified at all are recorded with a reason and reported. Nothing is silently dropped.

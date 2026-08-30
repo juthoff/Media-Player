@@ -39,6 +39,12 @@
 // directory that is not a season folder, and a file nested deeper are all the
 // same answer: there is no season folder above it, so it cannot be placed.
 //
+// A caller that could not hand over the whole series says so through
+// ParseSeries's truncated parameter, rather than silently passing a partial
+// list. This package has no way to tell a season left out from a season that
+// never existed, so a truncated call never carries the anchor between seasons
+// at all — see ParseSeries's own doc for what that costs.
+//
 // # Titles, and the years this package refuses to find
 //
 // A title is the name with its extension removed, tidied. Dots and underscores
@@ -132,6 +138,12 @@
 // Two seasons contribute no anchor: season 0, and any season whose files all
 // failed to yield a number. In both cases the next season compares against the
 // last season that did produce one.
+//
+// A truncated call withholds every anchor rather than one. Told that its file
+// list may be incomplete, this package chains nothing at all and reads each
+// season as though it were the first, because the season it would have chained
+// off may be one the caller left out rather than one the library lacks. That is
+// ParseSeries's truncated parameter, and its doc has the trade.
 //
 // # Reasons are API text
 //
