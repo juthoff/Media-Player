@@ -61,6 +61,14 @@ const maxSeriesFolderFiles = 5_000
 // the same answer as leaving it out of the index — it is already in the report,
 // with a reason.
 //
+// walkTruncated is whether the root's own walk stopped short of the whole
+// mount — the caller's walkResult.truncated. It is passed straight through to
+// every naming.ParseSeries call this run, alongside a folder's own
+// truncatedFolders membership: either one means a folder's file list may be
+// missing a season ParseSeries has no way to know was ever there, so neither
+// is allowed to anchor-chain this run. See ParseSeries's own doc for what that
+// costs.
+//
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
@@ -75,6 +83,7 @@ func (s *Scanner) reconcileSeries(
 	lib library.Library,
 	current map[string]library.MediaFile,
 	removed []library.MediaFile,
+	walkTruncated bool,
 	index rootIndex,
 	images map[string]string,
 	summary *LibrarySummary,
@@ -109,7 +118,11 @@ func (s *Scanner) reconcileSeries(
 	paths := slices.Sorted(maps.Keys(current))
 
 	folders := make(map[string][]string)
-	truncatedFolders := make(map[string]struct{})
+	// Named for what it feeds below, cappedHere, rather than reusing
+	// series_internal_test.go's own truncatedFolders — a same-named test helper
+	// this function never calls, but a shared name inside one package is one
+	// more thing a reader has to keep straight between the two files.
+	cappedFolders := make(map[string]struct{})
 	for _, relPath := range paths {
 		folder, below, nested := strings.Cut(relPath, "/")
 		if !nested {
@@ -120,20 +133,22 @@ func (s *Scanner) reconcileSeries(
 			findings = append(findings, finding{relPath, naming.ReasonNoSeasonFolder})
 			continue
 		}
-		// INVARIANT: the cut is lexical, not numeric — the season straddling it can
-		// lose the per-season minimum its mode keys on (README "Episode numbering").
+		// INVARIANT: the cut is lexical, not numeric — the season straddling it, or
+		// one that sorts after it, can be dropped entirely from what ParseSeries
+		// sees (README "Episode numbering"). cappedFolders below is what stops
+		// that from also corrupting a neighbouring season's anchor.
 		if len(folders[folder]) >= maxSeriesFolderFiles {
 			// Not appended, and not reported per file: reporting each one
 			// individually would be exactly the flood this cap exists to avoid.
 			// One entry per folder, below, says which folder and leaves it there.
-			truncatedFolders[folder] = struct{}{}
+			cappedFolders[folder] = struct{}{}
 			continue
 		}
 		// The folder segment is stripped here and internal/naming joins it back
 		// on, so every path it returns is root-relative — the key current holds.
 		folders[folder] = append(folders[folder], below)
 	}
-	for _, folder := range slices.Sorted(maps.Keys(truncatedFolders)) {
+	for _, folder := range slices.Sorted(maps.Keys(cappedFolders)) {
 		findings = append(findings, finding{folder, ReasonSeriesFolderTruncated})
 	}
 
@@ -143,7 +158,21 @@ func (s *Scanner) reconcileSeries(
 	// folder need no further sorting here — they arrived in path order from
 	// the loop above, and ParseSeries sorts what it returns regardless.
 	for _, folder := range slices.Sorted(maps.Keys(folders)) {
-		parsed, unmatched := naming.ParseSeries(folder, folders[folder])
+		// Either cause is enough to make this folder's file list unreliable as a
+		// complete account of the series: its own cap may have cut it, or the
+		// root's walk may have stopped before finishing this folder at all, in
+		// either case for a set of files a rescan of the same, unchanged tree
+		// could enumerate differently. See ParseSeries's own doc for what
+		// truncated changes.
+		//
+		// walkTruncated is root-wide, though, so one transient walk truncation
+		// demotes every absolute season in every series under the root, not only
+		// a folder actually cut — upsertSeason and episodeUnchanged then see a
+		// changed NumberingMode or EpisodeNumber and rewrite the row, and a later
+		// complete scan rewrites it back.
+		_, cappedHere := cappedFolders[folder]
+		truncated := walkTruncated || cappedHere
+		parsed, unmatched := naming.ParseSeries(folder, folders[folder], truncated)
 		for _, item := range unmatched {
 			findings = append(findings, finding{item.Path, item.Reason})
 		}
@@ -395,9 +424,11 @@ func pendingEpisodes(
 // scanRoot) — either way the file never enters this queue, so if some other
 // file's target slot is the one it holds, that link of the chain cannot free
 // and the shift reports ReasonDuplicateEpisode for a file that is not really a
-// duplicate of anything ParseSeries saw this run. Tracked
-// under #230, alongside the numbering-mode corruption the same truncation can
-// cause a season this cap never touched.
+// duplicate of anything ParseSeries saw this run. Tracked under #268, and made
+// more likely by #230's fix: a season this run reclassifies from absolute to
+// ambiguous has every one of its episodes renumbered from its resolved number
+// back to the number as written, which is exactly the kind of bulk shift this
+// stall can catch on.
 func (s *Scanner) writeEpisodes(ctx context.Context, queue []pendingEpisode) ([]finding, bool, error) {
 	changed := false
 

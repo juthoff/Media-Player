@@ -96,13 +96,18 @@ type rootIndex struct {
 //     reports no files seen without being empty, and refusing it would
 //     discard the very finding that skip exists to record. A walk that ran to
 //     the end but hit one of its own whole-root size bounds is a third case:
-//     everything below it still runs, with two exceptions. The removal pass
-//     is skipped, since a truncated walk has seen none of the files past its
-//     cut and would otherwise delete every one of them. And the empty-root
-//     refusal does not apply, because a root whose whole budget went to
-//     entries this server does not index reports no files seen while being
-//     nothing like empty — refusing it would fail a scan that can otherwise
-//     complete.
+//     everything below it still runs, with two exceptions and one thing it
+//     has to be told. The removal pass is skipped, since a truncated walk has
+//     seen none of the files past its cut and would otherwise delete every
+//     one of them. And the empty-root refusal does not apply, because a root
+//     whose whole budget went to entries this server does not index reports
+//     no files seen while being nothing like empty — refusing it would fail a
+//     scan that can otherwise complete. What it is told is the truncation
+//     itself: walked.truncated is passed to reconcileSeries and reaches every
+//     parse of a series folder below it, because the cut is lexical while a
+//     season is numeric — it can take a whole season out of what the parser
+//     sees, and a season the parser never saw is not one the seasons that did
+//     arrive may have their numbering chained off.
 //   - Before anything below is reconciled, an indexed directory the walk found
 //     no live evidence under is checked against the dot-prefixed siblings the
 //     walk saw: a match protects that directory's rows from the removal pass
@@ -496,7 +501,10 @@ func (s *Scanner) scanRoot(
 
 	var parseFindings []finding
 	if lib.Type == library.TypeSeries {
-		parseFindings, err = s.reconcileSeries(ctx, lib, current, removed, index, images, &summary)
+		// Only this branch takes the truncation flag: no movie rule reads
+		// another file, so a partial file list cannot change how one is
+		// numbered.
+		parseFindings, err = s.reconcileSeries(ctx, lib, current, removed, walked.truncated, index, images, &summary)
 	} else {
 		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images)
 	}

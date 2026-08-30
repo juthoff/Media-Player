@@ -218,11 +218,11 @@
 //     which is the same integration-harness territory the second bullet
 //     above already puts out of scope.
 //   - A season whose numbering mode is recomputed without the neighbouring
-//     season a skip hid from ParseSeries, and a file that keeps an episode slot
-//     another file's new number wants because the skip kept it out of the
-//     write queue. Both are real and neither is fixed here — see the note in
-//     scenario 15, which flags them as a third cause of #230 alongside the two
-//     that issue already names.
+//     season a skip hid from ParseSeries (#267), and a file that keeps an
+//     episode slot another file's new number wants because the skip kept it
+//     out of the write queue (#268). Neither is fixed here — see the note in
+//     scenario 15, which flags the skip as a third cause of what #230 fixed
+//     for its other two.
 package scanner_test
 
 import (
@@ -2077,23 +2077,22 @@ func TestStatus(t *testing.T) {
 				"this scenario is about what survives them", len(seasonsBefore), len(episodesBefore))
 		}
 
-		// FOLLOW-UP, for followup-tracker: a skipped subtree is a third cause
-		// of what #230 already records for two. writeEpisodes' own doc names
-		// maxSeriesFolderFiles and a truncated walk as the two ways a file can
-		// be present on the mount, keep its row, and still never reach
+		// A skipped subtree is a third cause of what #230 fixed for its other
+		// two, reconcileSeries and naming.ParseSeries's own docs name
+		// maxSeriesFolderFiles and a truncated walk as the causes that can leave
+		// a file present on the mount, keeping its row, and never reaching
 		// ParseSeries — and a subtree skipped by #57 or #235 is now a third,
-		// with the same shape. Two consequences follow, neither fixed here and
-		// neither reachable by this fixture: a file below the skip that holds
-		// an episode slot another file's new number wants cannot move, so the
-		// shift stalls and ReasonDuplicateEpisode is reported for a file that
-		// is not a duplicate of anything; and a season hidden behind the skip
-		// drops out of the series-wide numbering carry-forward, so a *visible*
-		// season's NumberingMode can be recomputed without the neighbour whose
-		// highest episode number it keys on — season-absolute numbering read as
-		// season-relative, and every episode below it renumbered. This fixture
-		// deliberately holds neither shape: both seasons are plainly
-		// season-relative and independent, so the assertions below are about
-		// survival alone and stay true whichever way #230 is eventually fixed.
+		// with the same shape, tracked as #267 rather than fixed here: a season
+		// hidden behind the skip still drops out of the series-wide numbering
+		// carry-forward, so a *visible* season's NumberingMode can be recomputed
+		// without the neighbour whose highest episode number it keys on. #268
+		// tracks the other consequence — a file below the skip that holds an
+		// episode slot another file's new number wants cannot move, so the
+		// shift stalls and ReasonDuplicateEpisode is reported for a file that is
+		// not a duplicate of anything. This fixture deliberately holds neither
+		// shape: both seasons are plainly season-relative and independent, so
+		// the assertions below are about survival alone and stay true whichever
+		// way #267 and #268 are eventually fixed.
 		closed := filepath.Join(root, "Dark", "Staffel 02")
 		makeUnreadableDir(t, closed)
 
