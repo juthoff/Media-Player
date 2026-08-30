@@ -100,12 +100,19 @@ type walkResult struct {
 	// cut names the cause and carries both counters, and is where an operator
 	// tells them apart.
 	//
-	// maxWalkDepth is not one of these two. Unlike the other bounds, one
-	// over-deep directory says nothing about the rest of the root, so tripping
-	// it prunes just that subtree — through skipped and a
-	// ReasonSubtreeTooDeep finding, the same way an unreadable interior
-	// directory is handled — rather than stopping the walk outright. See
-	// maxWalkDepth's own doc for why that asymmetry is the right call.
+	// Neither maxWalkDepth nor maxWalkedIrregular is one of these two, and for
+	// the same reason: both are cheap for whoever can already write to the
+	// share to trip — a few dozen mkdir calls, or a few thousand ln -s calls —
+	// which says something about that one pocket of the tree and nothing about
+	// the rest of it, so neither gets a whole-root response. maxWalkDepth prunes
+	// just the one over-deep subtree, through skipped and a ReasonSubtreeTooDeep
+	// finding, the same way an unreadable interior directory is handled.
+	// maxWalkedIrregular stops adding new ReasonNotRegularFile findings once it
+	// is spent, without stopping the walk itself — that bound itself never
+	// raises a whole-root response, though a large enough ln -s flood still
+	// can, through maxWalkedFiles, the same as an equally large ordinary
+	// flood would. See each constant's own doc for why that asymmetry is the
+	// right call.
 	//
 	// It is what stops a partial walk from being read as a complete account of
 	// the root, and scanRoot consults it twice rather than once: it skips the
@@ -151,7 +158,16 @@ type walkResult struct {
 //
 // It counts every entry the walk visits, not only the ones that reach
 // walkResult, and it counts them before the directory/file split and before the
-// leading-dot check. A directory costs nothing in files, findings or retained —
+// leading-dot check — with one exception: a symbolic link or other
+// non-regular entry is classified, and its own reporting decision made,
+// before this counter ever gates either — so ordinary volume already charged
+// here can never be the reason one goes unclassified. It still spends a slot
+// here afterward, the same as any other entry: exempting it from that too
+// would let an unbounded flood of irregular entries run the walk forever,
+// rather than merely stop this counter from being the reason one is
+// unclassified. See maxWalkedIrregular's own doc for what the ordering does
+// and does not buy against ordinary volume. A directory costs nothing in
+// files, findings or retained —
 // but costs an open handle and at least one batched read, and an unbounded tree
 // of subdirectories would otherwise run the walk forever without ever tripping
 // a cap that only looked at what got kept. The same goes for the dot-named
@@ -166,9 +182,14 @@ type walkResult struct {
 // budget one entry in place of everything below them.
 //
 // Exactly this many entries are processed. The next entry visited is the one
-// that trips the bound, and it is neither indexed nor reported as itself: the
-// single ReasonWalkTruncated finding stands in its place, and the walk returns
-// what it had accumulated rather than an error.
+// that trips the bound, and it is never indexed as itself: the single
+// ReasonWalkTruncated finding stands in its place, and the walk returns what
+// it had accumulated rather than an error. The one exception is a symbolic
+// link or other non-regular entry, which is classified — see
+// maxWalkedIrregular's own doc — before it ever reaches this charge, so the
+// entry that trips this bound can still carry its own ReasonNotRegularFile
+// finding alongside the ReasonWalkTruncated one that stands for everything
+// past it.
 //
 // It bounds the cost of any single directory's listing too, not only the
 // total across the whole walk: walkRoot reads one directory in
@@ -196,23 +217,121 @@ const maxWalkedFiles = 200_000
 // after two hundred thousand.
 //
 // Charged the way maxWalkedFiles is charged for a file — on being visited, not
-// on being kept. A directory the walk descends into has no relative path
-// computed for it at all, so it costs nothing here. One the walk prunes
-// rather than descends into is different: skipSubtree charges its single
-// relative path against this budget the same way a file's is charged,
-// because that path is retained in walkResult.skipped for the rest of the
-// run, standing in for everything below it that this walk will never
-// enumerate — a flood of long-named unreadable or over-deep directories can
-// spend just as much of this budget as a flood of long-named files can, and
-// leaving it uncharged would let that flood bypass the bound entirely without
-// ever computing a file's own path. A flood of dot-named files with long
-// names still costs real allocation and comparison work even though none of
-// them are retained, and a budget that only charged what got kept would miss
-// exactly the entries this exists to bound; an unbounded tree of directories
-// that descends rather than being pruned is the other two bounds' to catch
-// instead — a wide one maxWalkedFiles', since every directory does spend a
-// slot there, and a deep one maxWalkDepth's.
+// on being kept — with one exception unique to this bound: a symbolic link or
+// other non-regular entry is exempt from it entirely, unlike maxWalkedFiles,
+// which it still spends a slot of after its own classification is decided. A
+// flood of irregular entries should trip maxWalkedIrregular, not this bound —
+// its path bytes are not charged here or anywhere else; the entry is counted
+// against maxWalkedIrregular instead, and that count is sized against the
+// worst-case path length precisely so that it bounds those bytes transitively
+// without this budget ever seeing them. A
+// directory the walk descends into has no relative path computed for it at
+// all, so it costs nothing here. One the walk prunes rather than descends into
+// is different: skipSubtree charges its single relative path against this
+// budget the same way a file's is charged, because that path is retained in
+// walkResult.skipped for the rest of the run, standing in for everything below
+// it that this walk will never enumerate — a flood of long-named unreadable or
+// over-deep directories can spend just as much of this budget as a flood of
+// long-named files can, and leaving it uncharged would let that flood bypass
+// the bound entirely without ever computing a file's own path. A flood of
+// dot-named files with long names still costs real allocation and comparison
+// work even though none of them are retained, and a budget that only charged
+// what got kept would miss exactly the entries this exists to bound; an
+// unbounded tree of directories that descends rather than being pruned is the
+// other two bounds' to catch instead — a wide one maxWalkedFiles', since every
+// directory does spend a slot there, and a deep one maxWalkDepth's.
 const maxWalkedBytes = 64 << 20
+
+// maxWalkedIrregular bounds how many non-regular entries one root's walk will
+// individually report, out of however many it classifies — a symbolic link, a
+// device node, a socket or a named pipe, and equally anything else the walk
+// cannot confirm is an ordinary file or a directory. Classification itself is
+// never bounded by this, or by maxWalkedFiles or maxWalkedBytes: an irregular
+// entry the walk reaches is always classified, whatever any of the three
+// already held. Only whether that classification earns its own finding is.
+//
+// A symbolic link is the one entry a root escape has to be, and its
+// ReasonNotRegularFile finding is the only signal this package ever produces
+// that one was attempted — internal/streaming's own os.OpenRoot and
+// filepath.IsLocal checks are the actual containment, untouched by any of
+// this, but a finding nobody ever sees is a real loss to a household trying
+// to notice a device on their own share doing something it should not.
+// Charging that finding's entry against the same two bounds every ordinary
+// file spends from meant two different things could suppress it (issue #231).
+// On the byte axis, a flood of irregular entries alone could exhaust
+// maxWalkedBytes cheaply — a long name trips it far sooner than maxWalkedFiles
+// — with no ordinary volume needed at all. On either axis, the one entry
+// landing exactly where a bound's count or byte total ran out lost its own
+// classification to nothing more than that coincidence. Exempting a symbolic
+// link or other non-regular entry from maxWalkedBytes entirely closes the
+// byte axis on both counts: no flood of them can trip it, and no coincidence
+// of timing can either. maxWalkedFiles is closed only on the second count: an
+// irregular entry the walk reaches is always classified regardless of what
+// visited already held, but it still spends a slot of that budget afterward,
+// so a large enough flood of them still trips it eventually — the same
+// proportionate response an ordinary flood gets, and what keeps the walk's
+// own termination guarantee intact. See below for why the two axes get
+// different treatment.
+//
+// What this does not fix, and #231 is left open for: ordinary file and path-
+// byte volume ahead of an irregular entry, in whatever order the filesystem
+// hands entries back, can still exhaust maxWalkedFiles or maxWalkedBytes
+// before the walk ever reaches it — precisely as before this constant existed.
+// This bound only ever helps an irregular entry the walk gets to; it cannot
+// make the walk get to one sooner. See doc.go's "Known and accepted limits"
+// for the fuller accounting of what is and is not closed.
+//
+// The reporting decision still needs a bound of its own, or the flood those
+// two bounds exist to stop simply moves to this axis instead: an attacker who
+// can write to the share could otherwise plant an unbounded number of
+// long-named symbolic links or device nodes and grow result.findings without
+// limit — maxWalkedFiles alone would still end the walk eventually, but not
+// before result.findings, and everything downstream that copies it, had
+// grown past what maxWalkedFiles' own memory arithmetic assumes. Reasoned the
+// way maxWalkedBytes second-guesses maxWalkedFiles' own household-typical
+// assumption rather than against a typical count: an irregular entry's
+// relative path can, like any other, approach a filesystem's PATH_MAX before
+// this walk notices, so this bound is sized against that worst case directly.
+// At roughly 4 KB an entry — maxWalkedBytes' own documented worst case —
+// 4,096 of them cost at most 16 MiB retained in result.findings: a quarter of
+// maxWalkedBytes' own ceiling, and a rounding error against the roughly 1 GB
+// this server has to work with, on top of whatever the other two bounds may
+// already be holding at their own worst case. It is nowhere near a plausible
+// household's count of symbolic links, device nodes, sockets or named pipes
+// under one root — the same "provisional, reasoned rather than measured"
+// treatment the other three bounds get. A single count bound is enough here,
+// unlike maxWalkedFiles and maxWalkedBytes: because the count is already
+// sized against the worst-case byte cost rather than a typical one, it
+// transitively bounds the reported total's bytes too.
+//
+// Unlike maxWalkedFiles and maxWalkedBytes, tripping this bound does not stop
+// the walk: a flood of irregular entries is cheap for whoever can already
+// write to the share to produce — a few thousand ln -s calls, no real volume —
+// which says something about that one axis and nothing about the rest of the
+// root, the same reasoning maxWalkDepth's own doc gives for its identical
+// asymmetry. Past this many, the walk simply stops adding a ReasonNotRegularFile
+// finding for each further irregular entry it classifies — irregular is still
+// counted, but result.findings stops growing on this axis — and continues
+// walking everything else exactly as if the bound did not exist. One WARN line
+// at the end of a walk that ran past this bound records how many irregular
+// entries were found in total, the same aggregate treatment skipSubtree's own
+// counters get. It does not set walkResult.truncated: nothing about the rest
+// of the root is in doubt, so the removal pass and the empty-root refusal both
+// run normally.
+//
+// That scoped response is deliberately not the whole story, though: an
+// irregular entry still spends one maxWalkedFiles slot, charged right after
+// its own classification is decided rather than before it. Exempting
+// irregular entries from maxWalkedFiles too, on top of exempting them from
+// reporting past this bound, would leave nothing to stop an unbounded flood
+// of them from running the walk forever — memory would stay bounded (nothing
+// past this count is ever appended to result.findings), but wall-clock time
+// would not be, and a scan that never finishes wedges Scanner's single-flight
+// admission for every other root behind it. Charging maxWalkedFiles here is
+// what keeps that from being true: a sufficiently large flood still ends the
+// walk, exactly as a flood of ordinary files would, just through
+// maxWalkedFiles' own truncation rather than this bound's scoped one.
+const maxWalkedIrregular = 4_096
 
 // maxWalkDepth bounds how many directories deep the walk will hold open at
 // once — the root counts as depth 1, so a chain of maxWalkDepth-1 further
@@ -226,7 +345,7 @@ const maxWalkedBytes = 64 << 20
 // library never nests past library-root / series-folder / season-folder —
 // three levels of directory before the files themselves — so 64 is chosen
 // for headroom over any plausible household layout rather than against a
-// measured one, the same "provisional" treatment the other two bounds get.
+// measured one, the same "provisional" treatment the other three bounds get.
 // Deep enough to need this cap is deep enough that nothing this server would
 // index lives down there anyway.
 //
@@ -244,9 +363,12 @@ const maxWalkedBytes = 64 << 20
 // Unlike maxWalkedFiles and maxWalkedBytes, tripping this bound by itself does
 // not stop the walk. Those two need genuine volume to reach — a real
 // accumulation of files or path bytes, which is itself the signal that a root
-// has outgrown this server — so stopping outright is proportionate. A chain
-// of nested, otherwise-empty directories has no such property: reaching this
-// bound costs whoever can already write to the share a few dozen mkdir calls
+// has outgrown this server — so stopping outright is proportionate.
+// maxWalkedIrregular shares this bound's asymmetry rather than theirs, for the
+// same reason: it is cheap to trip and says nothing about the rest of the
+// root, so it gets the same scoped response — see its own doc.
+// A chain of nested, otherwise-empty directories has no such property: reaching
+// this bound costs whoever can already write to the share a few dozen mkdir calls
 // and nothing else, which says something about that one pocket of the tree
 // and nothing about the rest of it. So the response is scoped to match what
 // tripped it — the one over-deep directory is never opened, walkResult.skipped
@@ -267,7 +389,7 @@ const maxWalkDepth = 64
 
 // readDirBatchSize bounds how many entries walkRoot asks for in one
 // (*os.File).ReadDir call — the mechanism, not a household-facing budget like
-// the three above it, so it gets a shorter rationale.
+// the four above it, so it gets a shorter rationale.
 //
 // os.ReadDir(path), which filepath.WalkDir uses internally, reads and sorts a
 // directory's entire listing in one call — the gap #229 exists to close, since
@@ -331,23 +453,42 @@ const readDirBatchSize = 512
 // reconciliation for the entire library, which is disproportionate to what
 // actually went wrong. See ReasonSubtreeUnreadable's own doc.
 //
-// Two independent bounds can stop the whole walk short of the rest of the tree
-// instead of failing it outright: maxWalkedFiles on how many entries the walk
-// visits, and maxWalkedBytes on how many path bytes those entries spend.
+// Two independent bounds can stop the whole walk short of the rest of the
+// tree instead of failing it outright: maxWalkedFiles on how many entries the
+// walk visits, and maxWalkedBytes on how many path bytes those entries spend.
 // Whichever one trips, the consequence is identical — nothing past the cut is
 // walked, statted or reported, one ReasonWalkTruncated finding stands in for
 // everything past it, and the moment is logged naming which bound it was. See
 // each constant's own doc for its reasoning.
 //
-// A third bound, maxWalkDepth, stops the walk from holding too many
-// directories open at once — but its response is scoped like an unreadable
-// interior directory's rather than like the two bounds above: the one
-// over-deep directory is skipped, not the whole root. See maxWalkDepth's own
-// doc for why that asymmetry is the right call.
+// A third bound, maxWalkedIrregular, classifies a symbolic link or other
+// non-regular entry before either of those two counters ever gates that
+// classification — it is charged against maxWalkedBytes not at all, and
+// against maxWalkedFiles only afterward, once its own finding (or the absence
+// of one, past maxWalkedIrregular) is already decided — so that a flood of
+// irregular entries cannot exhaust either budget on its own, and so that an
+// irregular entry the walk does reach is always classified whatever either
+// budget already held at that moment; the charge against maxWalkedFiles
+// afterward is what keeps that same flood from running the walk forever
+// instead. That is narrower than it may sound: ordinary file and path-byte
+// volume ahead of an irregular entry can still exhaust maxWalkedFiles or
+// maxWalkedBytes before the walk ever reaches it, exactly as before this
+// bound existed — this only ever helps an entry the walk gets to, it cannot
+// make the walk get to one sooner. See maxWalkedIrregular's own doc, and
+// doc.go's "Known and accepted limits", for the fuller accounting.
+//
+// A fourth bound, maxWalkDepth, stops the walk from holding too many
+// directories open at once. It and maxWalkedIrregular — which stops the walk
+// from individually reporting more than so many irregular entries — are both
+// scoped rather than whole-root, unlike the two bounds above: maxWalkDepth
+// skips the one over-deep directory, the same treatment an unreadable
+// interior directory gets, and maxWalkedIrregular simply stops adding new
+// findings on that one axis. Neither one aborts the rest of the walk. See
+// each constant's own doc for why that asymmetry is the right call.
 //
 // The result says whether either of the two whole-root bounds tripped
-// (walkResult.truncated) — maxWalkDepth never sets it, because pruning one
-// subtree leaves the rest of the root a complete account of itself — and that
+// (walkResult.truncated) — maxWalkDepth and maxWalkedIrregular never set it,
+// because neither one leaves any doubt about the rest of the root — and that
 // flag is what keeps a partial walk from being mistaken for proof that
 // everything past the cut is gone: the caller skips its removal pass entirely
 // on a truncated root, the same protection errRootUnreadable already gives a
@@ -403,7 +544,7 @@ const readDirBatchSize = 512
 // *fs.PathError, whose message embeds the absolute path.
 func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult, error) {
 	var result walkResult
-	var visited, pathBytes, unreadableSkips, tooDeepSkips int
+	var visited, pathBytes, unreadableSkips, tooDeepSkips, irregular int
 
 	// Shared by both whole-root bounds above, so that tripping either one
 	// leaves the same single finding and the same warning shape, with "cause"
@@ -418,20 +559,26 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	truncate := func(cause string, limit int) {
 		// Logged before the truncation finding below is appended, so files
 		// and findings report what the walk actually accumulated rather than
-		// counting the one entry that announces the cut. visited and
+		// counting the one entry that announces the cut — except when that
+		// entry is itself irregular: its own ReasonNotRegularFile finding was
+		// already appended before this call, on the maxWalkedFiles path, so
+		// findings there includes it. visited and
 		// pathBytes are logged regardless of which one tripped, so an
 		// operator can tell a library that has genuinely outgrown the bound
 		// from a flood of entries the report never names — a large visited
 		// with a small files/findings count, or a small pathBytes with an
-		// enormous visited, points at the latter. unreadableSkips and
-		// tooDeepSkips ride along too: a truncating return skips the
-		// aggregate skip line at the end of this function entirely, so this
-		// is the only place a run that both skipped subtrees and then
-		// truncated gets to say how many, however it got there — including
-		// the case where the skips themselves are what tipped pathBytes over.
+		// enormous visited, points at the latter. irregular, unreadableSkips
+		// and tooDeepSkips ride along too, for the same reason: a truncating
+		// return here skips the aggregate lines each of them would otherwise
+		// get at the end of this function entirely (see maxWalkedIrregular's
+		// own doc for its own, non-terminating response, and skipSubtree for
+		// the other two), so this is the only place a run that both spent one
+		// of those and then truncated on ordinary volume gets to say how many
+		// — including the case where the skips themselves are what tipped
+		// pathBytes over.
 		s.logger.WarnContext(ctx, "a library root holds more than the walk will process in one scan",
 			"library", lib.Name, "cause", cause, "limit", limit,
-			"visited", visited, "pathBytes", pathBytes,
+			"visited", visited, "pathBytes", pathBytes, "irregular", irregular,
 			"files", len(result.files), "findings", len(result.findings),
 			"unreadable", unreadableSkips, "tooDeep", tooDeepSkips)
 		result.findings = append(result.findings, finding{reason: ReasonWalkTruncated})
@@ -529,9 +676,9 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	}
 
 	// Checked with Lstat, not the Open below, and before it: os.Open follows a
-	// symbolic link, and the interior symlink check three cases down (entry
-	// type read from the dirent, never followed) only ever runs for something
-	// this walk found inside the root — nothing stopped the configured root
+	// symbolic link, and the interior irregular-entry check in the main loop
+	// below (entry type read from the dirent, never followed) only ever runs
+	// for something this walk found inside the root — nothing stopped the configured root
 	// itself from being one. A library's root is operator-configured, not
 	// attacker-chosen, but the share it points at is writable by every device
 	// on it, and replacing the root's own directory with a link elsewhere —
@@ -674,6 +821,63 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		entry := top.pending[0]
 		top.pending = top.pending[1:]
 
+		// A symbolic link or other non-regular entry is classified here,
+		// ahead of the pathBytes/maxWalkedBytes charge below, ahead of its own
+		// maxWalkedFiles charge, and ahead of the reporting decision
+		// maxWalkedIrregular governs — "what an entry is outranks what it is
+		// called" (see walkRoot's own doc) starts its ordering here, not in
+		// the switch further down — so that neither a flood of irregular
+		// entries nor ordinary volume already charged against either
+		// whole-root bound can be the reason this one goes unclassified. See
+		// maxWalkedIrregular's own doc for what this does and does not
+		// guarantee. !entry.IsDir() is load-bearing in both directions here,
+		// not belt-and-braces: a real directory is non-regular by Type() too,
+		// so dropping this term would classify every directory as irregular
+		// and the walk would descend into nothing; a symlink pointing at a
+		// directory is IsDir() == false, the same dirent-type read the
+		// directory case below relies on, so it correctly still lands here
+		// rather than being descended into.
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			irregular++
+			// maxWalkedIrregular's own bound: past it, this walk stops adding
+			// a new ReasonNotRegularFile finding for each further irregular
+			// entry — a flood of them is cheap to produce and says nothing
+			// about the rest of the root, the same reasoning maxWalkDepth's
+			// doc gives for its own scoped response — but the classification
+			// decision itself, made above, is never gated behind this check.
+			// The aggregate WARN line at the end of this function records how
+			// many were found in total.
+			if irregular <= maxWalkedIrregular {
+				path := filepath.Join(top.path, entry.Name())
+				relPath, ok := relativeTo(lib.Path, path)
+				if !ok {
+					// Unreachable in practice — see the identical fallback
+					// for an ordinary file's path a few lines down.
+					result.findings = append(result.findings, finding{reason: naming.ReasonPathNotRelative})
+				} else {
+					result.findings = append(result.findings, finding{relPath, ReasonNotRegularFile})
+				}
+			}
+			// Charged against maxWalkedFiles after the decision above, not
+			// before it: an irregular entry's own classification can never
+			// depend on how much of this budget ordinary volume has already
+			// spent. It still costs a slot, though — exempting it here as
+			// well would leave irregular entries outside every terminating
+			// bound, unlike a flood of dot-named or unplayable ordinary
+			// files, and an unbounded flood of them would then run the walk
+			// forever rather than merely stop it reporting on this one axis.
+			// maxWalkedBytes is not charged here: maxWalkedIrregular's own
+			// doc already prices its worst-case bytes into that bound's
+			// size, and an entry past maxWalkedIrregular never computes a
+			// path to charge in the first place.
+			visited++
+			if visited > maxWalkedFiles {
+				truncate("entries", maxWalkedFiles)
+				return result, nil
+			}
+			continue
+		}
+
 		// Counted before the directory/file split, and before isHidden: every
 		// entry reaching this point already cost a slot in its parent
 		// directory's listing, whatever it turns out to be. A directory
@@ -690,10 +894,11 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			return result, nil
 		}
 
-		// IsDir reports the dirent's own type without following links, so a
-		// symlink pointing at a directory is false here and reaches the
-		// symlink case below rather than being descended into — a link back
-		// up the tree cannot make the walk loop.
+		// A symlink pointing at a directory never reaches here: the irregular-
+		// entry check above already claimed it, on the identical IsDir() read,
+		// and charged its own slot there — a link back up the tree cannot make
+		// the walk loop. Only an entry the walk found to genuinely be a
+		// directory arrives at this point.
 		if entry.IsDir() {
 			if isHidden(entry.Name()) {
 				// The root itself can never reach here — it was opened
@@ -777,48 +982,27 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		}
 
 		// Charged for every relative path this walk computes, not only the
-		// ones that end up kept: a symbolic link, a device node and a
-		// dot-named file all compute one before anything decides whether to
-		// retain it, and a flood of any of them under long enough names
-		// spends real allocation and comparison work whether or not the name
-		// is ever reported. See maxWalkedBytes — this is the axis
-		// maxWalkedFiles cannot bound, since a household's real filenames are
-		// the assumption behind its count, not a guarantee about what is
-		// actually on the mount.
+		// ones that end up kept: a dot-named file computes one before
+		// anything decides whether to retain it, and a flood of them under
+		// long enough names spends real allocation and comparison work
+		// whether or not the name is ever reported. See maxWalkedBytes — this
+		// is the axis maxWalkedFiles cannot bound, since a household's real
+		// filenames are the assumption behind its count, not a guarantee
+		// about what is actually on the mount. A symbolic link or other
+		// non-regular entry never reaches this charge at all — see the
+		// irregular-entry check above.
 		pathBytes += len(relPath)
 		if pathBytes > maxWalkedBytes {
 			truncate("bytes", maxWalkedBytes)
 			return result, nil
 		}
 
+		// This switch's case order carries none of "what an entry is
+		// outranks what it is called" (walkRoot's own doc): an irregular
+		// entry never reaches here, having been classified well above. What
+		// it does carry is the hidden-before-extension order the first case
+		// explains.
 		switch {
-		case entry.Type()&fs.ModeSymlink != 0:
-			// Checked before isHidden and the extension: a symbolic link is
-			// reported as what it is regardless of what its name looks like,
-			// because a link is the one thing here that could point outside
-			// the root. A dot-named link is rarer than an ordinary dotfile
-			// and worth the report; #50's flood is entirely ordinary regular
-			// files, so nothing this issue exists to fix is lost by checking
-			// here first.
-			result.findings = append(result.findings, finding{relPath, ReasonNotRegularFile})
-			continue
-
-		case !entry.Type().IsRegular():
-			// Checked ahead of isHidden for the same reason: a named pipe or
-			// a device node is worth reporting as what it is, dot-named or
-			// not.
-			//
-			// This also moved it ahead of the extension check below, which
-			// is a real change and not just a side effect to overlook: a
-			// pipe or device node named with an unindexed extension used to
-			// report ReasonUnplayableExtension, and now reports
-			// ReasonNotRegularFile regardless of its name. The new answer
-			// matches what that reason already claims to cover — "a
-			// symbolic link, a device node, a socket or a named pipe" — with
-			// no extension caveat.
-			result.findings = append(result.findings, finding{relPath, ReasonNotRegularFile})
-			continue
-
 		case isHidden(entry.Name()):
 			// Checked ahead of the extension check specifically, because
 			// "._Foo.mp4" carries the same extension as the real sibling it
@@ -862,6 +1046,17 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		s.logger.WarnContext(ctx, "one or more subtrees were skipped rather than walked in this scan",
 			"library", lib.Name, "skipped", len(result.skipped),
 			"unreadable", unreadableSkips, "tooDeep", tooDeepSkips)
+	}
+
+	// The maxWalkedIrregular counterpart of the line above. Reached only on
+	// this success return: truncate carries irregular on its own line instead
+	// (see its own comment), and a cancelled or aborted walk discards result
+	// wholesale. irregular counts every classified irregular entry, whether or
+	// not this walk still had budget left to report it individually, so this
+	// fires only when that count has actually run past what got reported.
+	if irregular > maxWalkedIrregular {
+		s.logger.WarnContext(ctx, "more irregular entries were found under one library root than this scan will report individually",
+			"library", lib.Name, "irregular", irregular, "limit", maxWalkedIrregular)
 	}
 
 	return result, nil
