@@ -6,6 +6,21 @@
 // maxWalkDepth, which entries cost nothing at all, and what the walk reports
 // when a whole-root bound runs out or an interior directory is skipped.
 //
+// A fourth bound, maxWalkedIrregular, is walk_unix_internal_test.go's, and so
+// is the exemption it pays for: a non-regular entry is classified, and counted
+// there, before either of the two bounds here ever sees it. Staging one needs
+// os.Symlink, so the claim cannot be made in an untagged file — but it is a
+// claim about exactly these two budgets, which is why that file states it at
+// each of their boundaries rather than against a tree of its own choosing.
+// Like maxWalkDepth and unlike the two here, it never truncates a walk, so
+// nothing below has to account for it: no fixture in this file holds an
+// irregular entry at all, and every count here is a count of ordinary files
+// and directories. That bound never truncating is not the same as a flood of
+// irregular entries never truncating, though — each one still spends a slot of
+// maxWalkedFiles after its own classification is decided, so a large enough
+// flood ends the walk through the first budget below, which is that file's
+// scenario 32 and a claim about this budget rather than about its own.
+//
 // Package scanner, not scanner_test, and for the reason status_internal_test.go
 // and series_internal_test.go give about theirs. walkRoot, walkResult.truncated,
 // walkResult.skipped, maxWalkedFiles and maxWalkDepth are all unexported, and
@@ -232,8 +247,18 @@
 //  25. a walk with no hidden directory leaves the map nil — checks:
 //     walkResult.hiddenDirs (nil, not merely empty)
 //
-// Scenario 15 is in walk_unix_internal_test.go, which needs os.Symlink and is
-// build-tagged for it.
+// Scenario 15 and scenarios 26-32 are in walk_unix_internal_test.go, which
+// needs os.Symlink and is build-tagged for it. Three of the seven later ones
+// are stated against copies of the two fixtures below rather than against trees
+// of their own, and deliberately: that a non-regular entry is never gated by
+// either budget is only worth anything said at the exact entry, and the exact
+// path byte, where spending one used to stop the walk. The last two build a
+// fourth fixture of their own, at the same scale as the entry-budget tree here
+// and flat rather than nested, because what they state is the other side of the
+// same arithmetic: an irregular entry is exempt from being *gated* by
+// maxWalkedFiles, never from spending it, so a root of nothing but irregular
+// entries still truncates on this file's first budget — which is the only place
+// that charge is observable at all.
 //
 // Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
 // that always blamed the entry count would pass 3 and fail 7, and it would
@@ -277,7 +302,9 @@
 //     order the walk's classification asks its questions in.
 //     substitution_unix_test.go owns those: they need syscall.Mkfifo and a full
 //     scan. A symbolic link standing where the root itself should be is a
-//     different claim and is scenario 15, in walk_unix_internal_test.go.
+//     different claim and is scenario 15, in walk_unix_internal_test.go; what
+//     the three whole-root bounds do and do not charge one is a third claim
+//     again, and is scenarios 26-32 in that same file.
 //   - The memory the depth bound saves. It is not observable from a Go test
 //     without instrumenting the allocator; scenario 8 asserts the behaviour it
 //     buys instead.
@@ -545,16 +572,33 @@ type budgetLogRecord struct {
 	Message string `json:"msg"`
 	// Library is the configured root name the walk attached to it.
 	Library string `json:"library"`
-	// Cause is which of the three bounds ran out: "entries", "bytes" or "depth".
+	// Cause is which of the two whole-root bounds ran out: "entries" or
+	// "bytes". Never "depth" and never "irregular" — maxWalkDepth prunes the
+	// one over-deep directory and maxWalkedIrregular stops reporting further
+	// irregular entries, and neither stops the walk, so neither ever writes a
+	// record of this shape at all.
 	Cause string `json:"cause"`
 	// Limit is the bound the walk said it had reached, in whichever unit Cause
-	// names.
+	// names — or, on the aggregate line maxWalkedIrregular writes, that bound
+	// itself, since a record with no Cause has only the one bound it can mean.
 	Limit int `json:"limit"`
 	// Visited is how many entries the walk had counted when it stopped, which is
 	// always one more than the entry budget allows and is otherwise the only
 	// number telling an operator whether a root that ran out of path bytes or
 	// depth was large as well as deep.
 	Visited int `json:"visited"`
+	// PathBytes is how many bytes of relative path the walk had charged when it
+	// stopped. Zero is a claim rather than an absence on a root built out of
+	// nothing but directories and symbolic links: neither shape is charged
+	// here, so anything above zero is a byte billed to a budget that was never
+	// supposed to see it.
+	PathBytes int `json:"pathBytes"`
+	// Irregular is how many non-regular entries the walk classified. It rides
+	// along on a truncation record as a diagnostic, the same way the two skip
+	// counters do, and it is the subject of the separate aggregate line a walk
+	// writes when maxWalkedIrregular itself is spent — which is not a
+	// truncation and carries no cause or limit of the kind above.
+	Irregular int `json:"irregular"`
 	// Skipped is how many subtrees the walk pruned rather than aborting the
 	// whole root for, carried on the one aggregate record a walk with any
 	// skips writes at its own end.

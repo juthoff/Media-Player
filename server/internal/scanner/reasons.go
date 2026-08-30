@@ -39,6 +39,12 @@ const (
 	// stopped being a file between the walk and the probe, a directory included.
 	// The second is the ordinary case on a share the household can write to, and
 	// it keeps whatever row the file already had rather than dropping it.
+	//
+	// The walk classifies every one of these it finds, but reports only the
+	// first maxWalkedIrregular per root — past that, the entry is still
+	// classified, just not individually named in the report. See that
+	// constant's own doc, and doc.go's "Nothing is dropped silently", for what
+	// this caps and why (#270).
 	ReasonNotRegularFile = "not a regular file"
 
 	// ReasonUnreadableFile is a file the walk or the probe could not open,

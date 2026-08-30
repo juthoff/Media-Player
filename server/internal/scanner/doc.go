@@ -89,15 +89,42 @@
 // root that spent its budget before reaching a file this server indexes has
 // seen nothing and is not thereby empty.
 //
-// A third bound, maxWalkDepth, stops the walk from holding more directories
-// open at once than it will — the axis neither of the other two can see, since
+// A third bound, maxWalkedIrregular, protects part of the one finding this
+// package exists to produce against a root escape attempt: a symbolic link or
+// other non-regular entry is classified, and its own reporting decision made,
+// before either bound above ever gates that classification — charged against
+// maxWalkedBytes not at all, and against maxWalkedFiles only afterward, once
+// the decision is already made — so a flood of irregular entries cannot
+// exhaust either budget cheaply (it still costs maxWalkedFiles the same
+// volume an ordinary flood would, once that charge catches up), and an
+// irregular entry the walk does reach is classified whatever either budget
+// already held at that moment. It stops short of guaranteeing the entry is
+// reached at all: ordinary file or
+// path-byte volume ahead of it can still exhaust maxWalkedFiles or
+// maxWalkedBytes first, exactly as if this bound did not exist, so this is
+// narrower protection than it may sound — see "Known and accepted limits"
+// below for the fuller accounting. It needs its own bound only so that an
+// attacker cannot flood the root with irregular entries instead and grow the
+// report without limit. Unlike the two bounds above, tripping it does not
+// stop the walk: past it, no new finding is added for each further irregular
+// entry, but everything else continues exactly as if the bound did not exist,
+// and the removal pass and empty-root refusal both still run normally for
+// that root. The charge against maxWalkedFiles afterward is what keeps a
+// large enough flood of irregular entries from running the walk forever
+// instead of merely running past this bound's own, scoped response.
+//
+// A fourth bound, maxWalkDepth, stops the walk from holding more directories
+// open at once than it will — the axis none of the other three can see, since
 // a chain of directories costs one entry and no path bytes per level while the
-// walk holds every level of it open at once. Its response is scoped like an
-// unreadable interior directory's rather than like the two bounds above: one
-// over-deep directory is skipped, its rows protected the same way, and the rest
-// of the root is walked and reconciled normally in the same scan — never a
-// whole-root truncation over what a few dozen nested, otherwise-empty
-// directories cost whoever can already write to the share to produce.
+// walk holds every level of it open at once. Its response is scoped the same
+// way maxWalkedIrregular's is, and for the same reason: both are cheap for
+// whoever can already write to the share to trip and say nothing about the
+// rest of the root, so neither gets a whole-root response. maxWalkDepth skips
+// the one over-deep directory, its rows protected the same way an unreadable
+// interior directory's are, and the rest of the root is walked and reconciled
+// normally in the same scan — never a whole-root truncation over what a few
+// dozen nested, otherwise-empty directories cost whoever can already write to
+// the share to produce.
 //
 // A root that walks cleanly but finds nothing where the index holds files is
 // refused for the same reason and is the likelier shape of it here: a Home
@@ -207,11 +234,11 @@
 // indexed and being reported never rule out, between them, is each other —
 // what they do rule out is a file that is neither: no row, no report entry,
 // gone in a way nothing downstream can detect. The
-// three exceptions below are the only place that
+// four exceptions below are the only place that
 // happens on purpose. A library that is quietly smaller than the disk it
 // came from gives the household no way to discover what is missing.
 //
-// There are three exceptions, and all of them are deliberate. An ordinary file or
+// There are four exceptions, and all of them are deliberate. An ordinary file or
 // directory whose name starts with "." is dropped where the walk finds it,
 // for the reason given above: it is an artefact of the client that wrote it
 // rather than something the household put there, and there is nothing to be
@@ -226,7 +253,18 @@
 // of one per file, since a bound that reported per file would produce the flood
 // it exists to prevent.
 //
-// The series folder's bound is not a fourth, and what it costs a file depends
+// The fourth is narrower than the first three, and newer: an irregular entry
+// past maxWalkedIrregular. The walk still classifies it — the count that bound
+// keeps is not fooled — but past that count it stops appending a finding for
+// each further one, so an entry withdrawn by a symbolic link landing past the
+// cut leaves no row and no report entry of its own, only one aggregate WARN
+// line in the scan's own log rather than in anything the household reads.
+// Unlike the third exception, no single report entry stands in for what this
+// one drops — see #270, tracked rather than closed, and maxWalkedIrregular's
+// own doc for why a bound protecting a security-relevant signal costs part of
+// that same signal once it is spent.
+//
+// The series folder's bound is not a fifth, and what it costs a file depends
 // on whether that file already had an episode number. One an earlier, smaller
 // scan already numbered keeps that number and stays playable; one that is new
 // this run is indexed all the same but never reaches the parser to be given a
@@ -235,7 +273,7 @@
 // part of it went unnumbered — it does not distinguish the two cases, because
 // doing so per file would be the flood the bound exists to avoid.
 //
-// A skipped subtree is not a fourth either, and for the opposite reason to the
+// A skipped subtree is not a fifth either, and for the opposite reason to the
 // series folder's: nothing below it is dropped, because nothing below it was
 // ever looked at. The directory itself is named by an entry saying which of
 // the two it was — unreadable, or nested too deep to descend into — and every
@@ -507,32 +545,104 @@
 // without the count ever being reached. maxWalkedBytes is what makes the
 // assumption unnecessary.
 //
-// maxWalkDepth bounds a third thing neither of those describes: not what the
-// walk keeps but what it holds open while it is still descending. A directory
-// the walk descends into spends one entry and no path bytes, while costing an
-// open handle and a batch of buffered entries at every level of it — so a
-// tree nested deeply enough exhausts the machine while both of the other two
-// still report a root that has barely started. Unlike them, tripping it does
-// not by itself truncate the walk. One over-deep directory says nothing about
-// the rest of the root — reaching it costs whoever can already write to the
-// share a few dozen mkdir calls, not the genuine accumulation the other two
-// need — so only that one subtree is skipped rather than the whole walk
-// stopped: walkResult.skipped records its path, and the walk continues with
-// everything else. An unreadable interior directory gets the identical
-// treatment for the same reason: what failed is local, and the response is
-// scoped to match. The skipped directory's own path is charged against
-// maxWalkedBytes the same as a file's, though, so enough over-deep or
+// Those two bounds leave a narrower gap of their own, only partly closed. A
+// symbolic link or other non-regular entry — the one thing this package can
+// find that a root escape attempt would look like, and the only signal it
+// ever produces of one — used to be charged against maxWalkedFiles and
+// maxWalkedBytes exactly like an ordinary file, so enough ordinary file or
+// path-byte volume ahead of it, in whatever order the filesystem happened to
+// hand entries back, could exhaust either bound before the walk ever reached
+// it. Nothing downstream could rescue a finding that was never produced
+// (#231, distinct from #222's report-level gap, where the finding at least
+// exists for addUnmatched to prioritize). maxWalkedIrregular closes part of
+// that: a symbolic link or other non-regular entry is classified, and its own
+// reporting decision made, before either of the other two ever gates that
+// classification — charged against maxWalkedBytes not at all, and against
+// maxWalkedFiles only afterward, once the decision is already made — so a
+// flood of irregular entries can no longer exhaust either budget cheaply (it
+// still costs the same volume an ordinary flood would, once maxWalkedFiles'
+// charge catches up), and an irregular entry the walk does reach is
+// classified whatever either budget already held at that moment. It needs a
+// bound of its own for the same reason maxWalkedBytes does: without one, an
+// attacker could flood the root with irregular entries instead and grow the
+// report — though not the walk's own runtime, since maxWalkedFiles still ends
+// it — without limit.
+//
+// What it does not close is the scenario #231 is actually about: ordinary
+// file or path-byte volume ahead of an irregular entry, in whatever order the
+// filesystem hands entries back, can still exhaust maxWalkedFiles or
+// maxWalkedBytes before the walk ever reaches that entry — exactly as before
+// maxWalkedIrregular existed. This bound only ever helps an entry the walk
+// gets to; it cannot make the walk get to one sooner, and a directory still
+// costs one maxWalkedFiles slot to open regardless of what turns out to be
+// inside it. Closing that fully would mean either letting an unbounded tree
+// of directories run the walk forever — the exact risk maxWalkedFiles exists
+// to close — or paying for a second, cheap enumeration pass over the whole
+// tree before or alongside the bounded one, doubling the directory-read cost
+// of every scan, including a clean rescan of an untouched library, which is
+// the one cost this package works hardest to keep near zero. Both are judged
+// too expensive for a detection-signal gap against a control
+// (internal/streaming's os.OpenRoot and filepath.IsLocal checks) that already
+// contains the actual escape regardless of whether it is ever noticed here.
+// #231 stays open on that basis: what shipped narrows the gap — an irregular
+// flood can no longer trip either budget cheaply, and the one coincidence of
+// an irregular entry landing exactly on a truncation cut is gone — without
+// claiming to close it.
+//
+// A second, narrower residual ships alongside that one, on the reporting axis
+// rather than the classification axis: past maxWalkedIrregular, the walk
+// stops adding a finding for each further irregular entry, so a flood large
+// enough to spend that bound — a few thousand entries, far short of what
+// maxWalkedFiles needs — can still make one specific irregular entry among
+// many go unreported, with only an aggregate WARN log to say how many were
+// left out. That log reaches an operator, not the household-facing report or
+// unmatched_file, so it is a real, if narrow, drop in what the API surfaces —
+// tracked as a follow-up rather than closed here, because doing better means
+// deciding how a scoped bound earns its own API-visible reason without
+// reading as a whole-root truncation it deliberately is not.
+// Traversal order is filesystem-defined rather than promised (see walkRoot's
+// own doc) either way, so which entries, if any, fall past whichever bound
+// trips is non-deterministic across scans of an unchanged tree, the same
+// trade the truncation-reproducibility discussion below already accepts for
+// every other bound in this section.
+//
+// maxWalkDepth bounds a fourth thing none of the first three describe: not
+// what the walk keeps but what it holds open while it is still descending. A
+// directory the walk descends into spends one entry and no path bytes, while
+// costing an open handle and a batch of buffered entries at every level of it
+// — so a tree nested deeply enough exhausts the machine while maxWalkedFiles
+// and maxWalkedBytes both still report a root that has barely started.
+// Neither it nor maxWalkedIrregular truncates the walk by itself, and for the
+// same reason: each is cheap for whoever can already write to the share to
+// trip — a few dozen mkdir calls, or a few thousand ln -s calls — which says
+// something about that one pocket of the tree, or that one axis, and nothing
+// about the rest of the root, unlike the genuine accumulation maxWalkedFiles
+// and maxWalkedBytes need. maxWalkDepth's over-deep directory is skipped
+// rather than the whole walk stopped: walkResult.skipped records its path,
+// and the walk continues with everything else. An unreadable interior
+// directory gets the identical treatment for the same reason: what failed is
+// local, and the response is scoped to match. maxWalkedIrregular's response is
+// scoped the same way, just on a different axis: past it, no new finding is
+// added for each further irregular entry, and everything else — the rest of
+// this root's walk, and every other root's — continues exactly as if the
+// bound did not exist. The skipped directory's own path is still charged
+// against maxWalkedBytes the same as a file's, though, so enough over-deep or
 // unreadable directories in one root can still exhaust that budget and stop
 // the walk outright — not because any one of them said anything about the
 // rest of the root, but because a flood of them is exactly the volume
 // maxWalkedBytes exists to catch.
 //
-// All five numbers are provisional — reasoned rather than measured on the Pi
+// All six numbers are provisional — reasoned rather than measured on the Pi
 // this server targets — but what they buy is not provisional: a root's report
 // reaches unmatched_repo.ReplaceForLibrary's write instead of the run dying
 // somewhere before it, at the same point on every retry, for ever.
 //
-// None of the four costs a row. A truncated walk skips the removal pass for
+// None of the other four costs a row — maxWalkedIrregular is the one
+// exception, and already has its own paragraph above and its own exception
+// in "Nothing is dropped silently": past it, an entry that had replaced an
+// already-indexed file can lose that file's row with nothing in the report
+// to say why, because the removal pass runs normally on a bound that never
+// sets walkResult.truncated. A truncated walk skips the removal pass for
 // that root entirely — what it never got far enough to see is not proof the
 // file has left the mount, the same reasoning the empty-root guard above
 // applies for a different cause — so nothing above the cut is deleted; it
