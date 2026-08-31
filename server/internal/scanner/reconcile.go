@@ -24,8 +24,9 @@ type finding struct {
 	// take, a subtree the walk skipped for being unreadable or nested too
 	// deep, or a directory scanRoot found dot-renamed and protected rather
 	// than reaped. It is empty for a finding no single path is responsible
-	// for: a path that was not below the root at all, and the walk's own
-	// truncation.
+	// for: a path that was not below the root at all, the walk's own
+	// truncation, and scanRoot skipping its removal pass over a root whose
+	// pruned-byte budget ran out.
 	path string
 	// reason is one of this package's or internal/naming's reason constants, or
 	// a message ffprobe composed about the file.
@@ -52,6 +53,14 @@ type presentPaths map[string]struct{}
 // season went missing under a series folder rather than whether a path sits
 // under a skipped one. See presentPaths for why this is its own type rather
 // than the same bare map both would otherwise share.
+//
+// It is a complete account of what the walk pruned only while
+// walkResult.prunedIncomplete is false. Past maxPrunedBytes the walk stops
+// recording what it prunes, and nothing in the set itself says which prefixes
+// are missing — which is why scanRoot answers that flag by withholding the
+// removal pass from the whole root rather than by consulting this set more
+// carefully. A consumer that reads it as complete on such a root is reading a
+// silently partial one.
 type skippedPrefixes map[string]struct{}
 
 // rootIndex is everything the index already holds for one root, read in one
@@ -117,6 +126,19 @@ type rootIndex struct {
 //     just as absent from what the parser sees as one a whole-root truncation
 //     never reached, and is scoped to the folder it sits under rather than to
 //     the whole root the way walked.truncated is.
+//   - A walk that ran to its own end but spent maxPrunedBytes on the way is a
+//     fourth case, and the only one in which nothing about the walk itself was
+//     cut short. Past that budget the walk stops recording the subtrees and
+//     hidden directories it prunes, so skippedSet can be silently missing
+//     prefixes that stand between the removal pass and rows still on the
+//     mount. There is no way to tell which from the set alone, so the removal
+//     pass is skipped for the whole root on walked.prunedIncomplete, with one
+//     pathless ReasonPruneBudgetExhausted entry to say so, and the dot-rename
+//     check in the next bullet is skipped with it. The empty-root refusal is
+//     not suspended here, unlike the truncated case: this walk reached its own
+//     end, so a root reporting no files seen is refused rather than emptied —
+//     the safe direction when the doubt is about what was pruned. See
+//     walkResult.prunedIncomplete.
 //   - Before anything below is reconciled, an indexed directory the walk found
 //     no live evidence under is checked against the dot-prefixed siblings the
 //     walk saw: a match protects that directory's rows from the removal pass
@@ -130,9 +152,10 @@ type rootIndex struct {
 //     ReasonDirectoryRenamed entry of its own in the root's report, naming
 //     the directory, plus one aggregate warning per root naming how many —
 //     the entry for the household, the log for the operator. Neither is
-//     written on a truncated walk, where this whole check is skipped: the
-//     removal pass above is skipped too, so the rows it would protect are
-//     already safe without it.
+//     written on a truncated walk or on one that spent its pruned-byte budget,
+//     the two cases this whole check is skipped for: the removal pass is
+//     skipped for both too, so the rows it would protect are already safe
+//     without it.
 //   - The removal pass runs before the titles are written. A file that has gone
 //     frees the episode slot it held, so removing first turns most of what
 //     would otherwise be a unique-index collision into an ordinary insert.
@@ -257,11 +280,19 @@ func (s *Scanner) scanRoot(
 	// renamed. Findings are written on a truncated walk even though
 	// removeVanished is not.
 	//
+	// A root whose pruned-byte budget ran out (walked.prunedIncomplete) is
+	// skipped for both of those reasons at once: hiddenDirs may itself be
+	// silently missing part of what the walk actually saw past that point,
+	// the same doubt a partial hiddenDirs carries on a truncated walk — and
+	// removeVanished does not run at all once this is set (see its own call
+	// site below), so the rows a ReasonDirectoryRenamed finding would
+	// protect here are already safe without it.
+	//
 	// renameFindings is declared here, outside the block, so it can still
 	// be concatenated into this run's report below even though everything
 	// that fills it is scoped to the block that needs walked.hiddenDirs.
 	var renameFindings []finding
-	if len(walked.hiddenDirs) > 0 && !walked.truncated {
+	if len(walked.hiddenDirs) > 0 && !walked.truncated && !walked.prunedIncomplete {
 		// activeDirs marks every directory the walk found some live
 		// evidence under — a file, a finding, a retained path, or a
 		// subtree it could not finish looking at — so that a rename check
@@ -418,6 +449,10 @@ func (s *Scanner) scanRoot(
 			// empty root would refuse a scan this package can otherwise
 			// complete.
 			//
+			// walked.prunedIncomplete is deliberately not a fourth gate here,
+			// unlike at the removal pass below: that walk still ran to its own
+			// end, so FilesSeen == 0 is a complete count rather than a cut one.
+			//
 			// Gated on emptyRootRisk rather than on walked.skipped being
 			// non-empty, deliberately: a root whose ENTIRE indexed content
 			// sits behind one skipped subtree should reach this branch with
@@ -441,8 +476,23 @@ func (s *Scanner) scanRoot(
 		// it was doing. A warning on a run that succeeds, because this is the
 		// one thing a later scan cannot put back: the rows go, the titles go
 		// with them, and the progress that pointed at those titles is stranded.
-		s.logger.WarnContext(ctx, "emptying a library root that walked to nothing, as the request allowed",
-			"library", lib.Name, "files", len(index.files))
+		//
+		// walked.prunedIncomplete does not join the guard above — this branch
+		// is about whether to refuse the scan, and a spent prune budget never
+		// makes FilesSeen untrustworthy (see the guard's own comment) — but it
+		// does change what this WARN would be claiming: the switch below skips
+		// removeVanished for exactly this reason, so nothing is actually
+		// emptied this run even though the request allowed it. Naming that
+		// here keeps the log honest about what happens next rather than
+		// requiring an operator to cross-reference ReasonPruneBudgetExhausted
+		// in the report to find out.
+		if walked.prunedIncomplete {
+			s.logger.WarnContext(ctx, "a library root that walked to nothing also spent its pruned-byte budget; the request's allowance to empty it will not take effect until a scan reconciles cleanly",
+				"library", lib.Name, "files", len(index.files))
+		} else {
+			s.logger.WarnContext(ctx, "emptying a library root that walked to nothing, as the request allowed",
+				"library", lib.Name, "files", len(index.files))
+		}
 	}
 
 	targets := make([]walkedFile, 0, len(walked.files))
@@ -486,8 +536,34 @@ func (s *Scanner) scanRoot(
 	// does not gate the removal pass the way the two whole-root bounds do —
 	// removeVanished still runs for the rest of an otherwise-untruncated root,
 	// it just leaves the skipped subtree's own rows alone within that pass.
+	//
+	// walked.prunedIncomplete is a third thing that skips this pass entirely,
+	// alongside walked.truncated, for a reason distinct from either: once
+	// maxPrunedBytes ran out mid-walk, skippedSet itself may be silently
+	// missing some of what the walk actually pruned past that point (see
+	// walkResult.prunedIncomplete's own doc), so a row that is genuinely
+	// still there under an unprotected prune would otherwise read as vanished
+	// and be deleted, stranding its title's row and the progress recorded
+	// against it exactly as a truncated walk's naive reconciliation would.
+	// There is no way to tell, from skippedSet alone, which rows are actually
+	// affected without keeping the very unbounded record maxPrunedBytes
+	// exists to avoid, so this pass is skipped for the whole root rather than
+	// risk it — the same coarse, whole-root response walked.truncated already
+	// gets, and one ReasonPruneBudgetExhausted finding records why, unless
+	// walked.truncated already recorded the identical consequence under
+	// ReasonWalkTruncated.
 	var removed []library.MediaFile
-	if !walked.truncated {
+	var pruneFindings []finding
+	switch {
+	case walked.truncated:
+		// ReasonWalkTruncated, appended above by the walk itself, already
+		// says nothing was removed this run.
+		// INVARIANT: this case stays first. The two flags are not exclusive —
+		// truncate sets both — and the order is what keeps pruneFindings empty
+		// whenever ReasonWalkTruncated was already written for the same run.
+	case walked.prunedIncomplete:
+		pruneFindings = append(pruneFindings, finding{reason: ReasonPruneBudgetExhausted})
+	default:
 		removed, err = s.removeVanished(ctx, index, present, skippedSet, &summary)
 		if err != nil {
 			return summary, nil, err
@@ -550,7 +626,16 @@ func (s *Scanner) scanRoot(
 	// evidence under it, before it is ever added to renamedDirs — the first
 	// rules out both subtree reasons, the second the series-folder one, since
 	// a folder that handed files to the parser this run is active.
-	findings := slices.Concat(walked.findings, probeFindings, parseFindings, renameFindings)
+	// pruneFindings is pathless, like walked.findings' own ReasonWalkTruncated —
+	// the two can never both be non-empty for the same run, since the switch
+	// above only ever populates pruneFindings when walked.truncated is false.
+	// dedupeFindings' path-keyed dedup is first-wins on an empty path, so a
+	// pathless ReasonPathNotRelative already queued ahead of it in
+	// walked.findings (walkRoot's own vanishingly-unreachable fallback; see
+	// skipSubtree's doc) would still win over it — accepted on the same
+	// "unreachable in practice" grounds that fallback is already accepted on,
+	// not because the two are known never to coincide.
+	findings := slices.Concat(walked.findings, probeFindings, parseFindings, renameFindings, pruneFindings)
 	unmatched := attribute(lib.ID, time.Now(), dedupeFindings(findings))
 
 	if err := s.db.UnmatchedFiles().ReplaceForLibrary(ctx, lib.ID, unmatched); err != nil {
@@ -625,9 +710,11 @@ func protectIndexed(produced map[string]struct{}, files []library.MediaFile) {
 // reasons about: it is under a skipped subtree, which removeVanished leaves
 // standing without confirming anything about it; the walk retained its path
 // without ever handing it to applyProbes, so it is present but still missing
-// from current; or the walk was truncated, in which case removeVanished never
-// even ran and every row current does not carry forward is, by the same
-// argument, one this pass concluded nothing about. All three are the same
+// from current; or scanRoot skipped the removal pass for the whole root — a
+// truncated walk, or one whose pruned-byte budget ran out — in which case
+// removeVanished never even ran and every row current does not carry forward
+// is, by the same argument, one this pass concluded nothing about. All three
+// are the same
 // shape from here: a row current does not name and removed does not account
 // for. removed is taken as an explicit parameter, rather than inferred, so a
 // row that genuinely vanished this run is never swept up by "not in current"
@@ -640,9 +727,10 @@ func protectIndexed(produced map[string]struct{}, files []library.MediaFile) {
 // scan of the same root then pays a full, serial ffmpeg extraction for it.
 //
 // Called for every root that gets as far as the removal pass, not only a
-// failed one — and unconditionally, including the truncated root where that
-// pass is skipped entirely, which is the case that needs it most: nothing
-// past the cut was deleted, so nothing past the cut was accounted for either.
+// failed one — and unconditionally, including the two roots where that pass
+// is skipped entirely, a truncated walk and an exhausted pruned-byte budget,
+// which are the cases that need it most: nothing was deleted there, so
+// nothing was accounted for there either.
 // protectIndexed alone only ever covers a root that failed before getting
 // this far, and a successful root still has files thumbnailAll never sees
 // this run.
@@ -858,6 +946,16 @@ func (s *Scanner) applyProbes(
 // dot-rename check: the opposite basis, positive evidence that the
 // directory is still there under a different, dot-prefixed name, rather
 // than the walk simply never having finished with it.
+//
+// It must not be called for a root whose walk was truncated or whose
+// pruned-byte budget ran out. Its whole judgement — absent from present, not
+// under a skipped prefix, therefore gone — holds only against a complete
+// account of what was never looked at, and both of those leave one that is
+// incomplete with nothing to say where. scanRoot discharges that by skipping
+// this pass for those roots rather than by passing a flag in, so the
+// obligation lives at the call site: calling it anyway deletes rows for files
+// that are still on the mount, and their titles' playback progress with them,
+// which is the one thing this package cannot put back.
 func (s *Scanner) removeVanished(
 	ctx context.Context,
 	index rootIndex,
@@ -977,9 +1075,10 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // ordered by path.
 //
 // Both halves are load-bearing rather than tidy. unmatched_file is unique on
-// (library_id, path), and two of the reasons are reported with an empty path —
-// a path that is not relative, and a walk that stopped at its own bound — so
-// two such entries under one root would collide inside ReplaceForLibrary's
+// (library_id, path), and three of the reasons are reported with an empty
+// path — a path that is not relative, a walk that stopped at its own bound,
+// and a root whose pruned-byte budget cost it its removal pass — so two such
+// entries under one root would collide inside ReplaceForLibrary's
 // single transaction and take the whole root's report down with them. And a
 // stable order is what makes two scans of an unchanged library produce the
 // same report, which is the only way a household can tell that nothing
@@ -989,10 +1088,14 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // precedence. Which settles the empty-path case above: the walk can only record
 // a non-relative path before it stops at its bound, never after, so on the
 // vanishingly rare root that produced both it is the truncation notice that is
-// dropped and the non-relative path that is reported. Only the report line goes
-// missing. The cut itself is carried by walkResult.truncated, which is what
-// scanRoot reads to skip the removal pass, so nothing about how the root is
-// reconciled turns on which of the two entries survived here.
+// dropped and the non-relative path that is reported. scanRoot appends its own
+// pruned-budget notice last of all, so that one loses to either of them; the
+// two truncation-shaped notices never meet each other, since scanRoot writes
+// the pruned-budget one only for a walk that was not truncated. Only the
+// report line ever goes missing. What the root's reconciliation turns on is
+// carried by walkResult.truncated and walkResult.prunedIncomplete — the flags
+// scanRoot reads to skip the removal pass — never by which of the pathless
+// entries survived here.
 func dedupeFindings(findings []finding) []finding {
 	seen := make(map[string]struct{}, len(findings))
 	unique := make([]finding, 0, len(findings))

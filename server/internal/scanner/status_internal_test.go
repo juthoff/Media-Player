@@ -1038,6 +1038,19 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     2,
 	},
 	{
+		// The removal-skip #283 added: a scan that spent maxPrunedBytes
+		// declines to reconcile the root at all rather than trust a skippedSet
+		// it knows may be incomplete. That is a record of the scanner's own
+		// defensive behaviour, the same thing ReasonWalkTruncated above is, so
+		// it ranks with it rather than falling to ordinary junk — a report
+		// under pressure must not drop the one entry saying why nothing was
+		// removed.
+		name:     "a pruned-byte sub-budget that ran out is operational trouble",
+		constant: "ReasonPruneBudgetExhausted",
+		reason:   ReasonPruneBudgetExhausted,
+		want:     2,
+	},
+	{
 		name:     "a truncated series folder is operational trouble",
 		constant: "ReasonSeriesFolderTruncated",
 		reason:   ReasonSeriesFolderTruncated,

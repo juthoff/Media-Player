@@ -14,12 +14,14 @@ import "unicode/utf8"
 // None of them contains a path, a folder name, an extension, or anything else
 // copied off the mount. UnmatchedFile.Path is where a name goes, and a name on a
 // shared drive is written by whoever can write to that drive. It is the file's
-// own path for all but five reasons, which describe a condition no single file
-// is responsible for: the two truncation reasons carry a folder's name or
-// nothing at all, and the two subtree reasons and ReasonDirectoryRenamed below
-// carry a directory's own relative path — the one the walk skipped, or found
-// dot-renamed, rather than any file inside it, since nothing inside was ever
-// enumerated to have a path of its own this run.
+// own path for all but six reasons, which describe a condition no single file
+// is responsible for: ReasonSeriesFolderTruncated carries the folder's own
+// name; ReasonWalkTruncated and ReasonPruneBudgetExhausted carry nothing at
+// all, each standing for a whole root rather than for anything inside it; and
+// the two subtree reasons and ReasonDirectoryRenamed below carry a directory's
+// own relative path — the one the walk skipped, or found dot-renamed, rather
+// than any file inside it, since nothing inside was ever enumerated to have a
+// path of its own this run.
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -104,6 +106,39 @@ const (
 	// uses for a finding no single file is responsible for.
 	ReasonWalkTruncated = "the scan stopped early because this library holds more files than one scan will process"
 
+	// ReasonPruneBudgetExhausted is not one file's or one subtree's own
+	// problem, the same way ReasonWalkTruncated is not: this root's walk
+	// pruned more subtrees or hidden directories than maxPrunedBytes will
+	// individually protect, so scanRoot skipped the removal pass for the
+	// rest of this root's scan entirely, rather than reconcile it against a
+	// skippedSet that may be silently missing some of what the walk actually
+	// pruned past that point. Unlike ReasonWalkTruncated, the walk itself
+	// still ran to its own end — every file below the point the budget ran
+	// out was still walked, probed and indexed normally; only removal was
+	// skipped. Written once per root by scanRoot, never by the walk itself,
+	// and only when ReasonWalkTruncated was not already written for the same
+	// run: a truncated walk already reports the identical "nothing was
+	// removed this run" consequence, and a second entry saying so again
+	// would tell the household nothing the first had not. Carries no path,
+	// the same convention ReasonWalkTruncated uses.
+	//
+	// It also stands in for the entries the walk withheld on the way here. A
+	// subtree pruned past maxPrunedBytes gets no ReasonSubtreeUnreadable or
+	// ReasonSubtreeTooDeep entry of its own, deliberately — a finding this
+	// scan cannot also protect the rows behind would be a false promise and
+	// an unbounded second copy of the same path — so this one entry is the
+	// household's whole account of them, the same one-for-many bargain
+	// ReasonWalkTruncated makes for everything past a cut.
+	//
+	// Being pathless costs it one thing worth knowing about. dedupeFindings
+	// keys on the path, so this and naming.ReasonPathNotRelative — the walk's
+	// own pathless reason — cannot both survive one root's report, and the
+	// walk's is accumulated first; on the vanishingly rare root that produced
+	// both, this is the notice that is dropped. Only the report line goes
+	// missing: whether the removal pass ran is decided by
+	// walkResult.prunedIncomplete, never by which entry survived the dedupe.
+	ReasonPruneBudgetExhausted = "the scan pruned more of this library than it could individually protect, so nothing was removed from it this run"
+
 	// ReasonSeriesFolderTruncated is a series folder with more files below it
 	// than one call into internal/naming will take at once: the whole-series
 	// numbering rules need every file below a folder together, which is what
@@ -119,9 +154,10 @@ const (
 	// ReasonEpisodeSlotHeld is a file whose newly-resolved episode number
 	// collided, in the index's own unique (season, episode number) slot, with
 	// a stale row belonging to a file this run never handed to
-	// naming.ParseSeries at all — maxSeriesFolderFiles' cap, a truncated
-	// walk, or a subtree the walk skipped (see writeEpisodes's own doc for
-	// all three, and slotHolders for how it is told apart from the next
+	// naming.ParseSeries at all — maxSeriesFolderFiles' cap, a removal pass
+	// scanRoot skipped outright (a truncated walk, or a root whose pruned-byte
+	// budget ran out), or a subtree the walk skipped (see writeEpisodes's own
+	// doc for each, and slotHolders for how it is told apart from the next
 	// paragraph).
 	//
 	// It is not a duplicate of anything this scan parsed together: that case
@@ -172,10 +208,11 @@ const (
 	// dot-rename itself is pruned in silence, the same as any hidden entry,
 	// and Status.Counts would say nothing happened — an operator has the
 	// scan's own aggregate WARN log line, but a household reading the API
-	// has only this. Never written for a truncated walk, the one case
-	// scanRoot skips this whole mechanism for: the removal pass is skipped
-	// too, so the rows this reason would protect are already safe without
-	// it.
+	// has only this. Never written for a truncated walk, nor for one whose
+	// prune-byte budget ran out (walkResult.prunedIncomplete) — the two
+	// cases scanRoot skips this whole mechanism for: the removal pass is
+	// skipped too, either way, so the rows this reason would protect are
+	// already safe without it.
 	ReasonDirectoryRenamed = "this part of the library appears to have been renamed to a hidden name and was left as it was"
 )
 

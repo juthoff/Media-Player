@@ -84,6 +84,16 @@ const maxSeriesFolderFiles = 5_000
 // that can tell a season the scan did not look at from one the library does
 // not have.
 //
+// It is a complete account of what was pruned only while the walk's
+// maxPrunedBytes budget held. Past that budget the walk stops recording what
+// it prunes, and unlike the removal pass — which scanRoot withholds from the
+// whole root the moment walkResult.prunedIncomplete is set — nothing here
+// stands in for the prefixes that went unrecorded: a season pruned past it is
+// invisible to all three of the signals above, so the folder over it can
+// still chain an anchor across the gap and number a season off one that is
+// not the season it actually followed. An accepted residual of that budget
+// rather than something this parameter can express.
+//
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
@@ -522,10 +532,12 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 // in — provided every file holding a slot this run wants is itself eligible to
 // move. Three of this package's own protections can break that, the same way:
 // maxSeriesFolderFiles leaves a file past a series folder's cap with its
-// existing row untouched (see reconcileSeries), a truncated walk leaves a
-// file past its cut present on the mount but skipped by removeVanished (see
-// scanRoot), and a file under a subtree the walk pruned is absent from
-// current the same way a season is (see reconcileSeries's skipped parameter)
+// existing row untouched (see reconcileSeries), a removal pass scanRoot
+// skipped outright — for a truncated walk, or for a root whose pruned-byte
+// budget ran out — leaves every row it would have deleted standing and still
+// holding whatever slot it held (see scanRoot), and a file under a subtree
+// the walk pruned is absent from current the same way a season is (see
+// reconcileSeries's skipped parameter)
 // — every case, the file never enters this queue, so if some other file's
 // target slot is the one it holds, that link of the chain cannot free. Made
 // more likely to fire by #230's and #267's own fixes: a season this run
@@ -657,7 +669,10 @@ func episodeUnchanged(have, want library.Episode) bool {
 // It runs for a truncated root too, and is correct there only because no
 // episode below the cut was deleted — a walk that removed some of what it never
 // reached and kept the rest is the one shape this could not survive. See
-// scanRoot, which is where that holds. A skipped subtree holds by the same
+// scanRoot, which is where that holds. A root whose pruned-byte budget ran out
+// holds for the same reason without a cut being involved at all: scanRoot
+// skips the removal pass there too, so nothing was deleted for a season to be
+// left short of. A skipped subtree holds by the same
 // argument through a different route: removeVanished leaves its rows
 // standing, so the seasons hanging off them are never emptied and never
 // collected here.

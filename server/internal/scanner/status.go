@@ -360,12 +360,15 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // at all, the safer of slotHolders' two answers to be wrong in — and only
 // steps aside for one a household's own naming collided with, which keeps
 // naming.ReasonDuplicateEpisode, the pre-#268 answer, and falls to
-// tierOrdinary below like any other naming reason. So what reaches this tier
-// is, the same as ReasonDirectoryRenamed, a record of the scanner's own
-// defensive behavior rather than of content shaped to defeat a check. Being
-// declared in this package rather than in internal/naming, naming it
-// explicitly here costs nothing the fallthrough principle below is
-// protecting.
+// tierOrdinary below like any other naming reason. ReasonPruneBudgetExhausted
+// belongs here for the same kind of reason again: it marks a scan that
+// skipped its own removal pass rather than trust a skippedSet it knows may be
+// silently incomplete, the same defensive trade ReasonWalkTruncated already
+// gets this tier for. So what reaches this tier is, the same as
+// ReasonDirectoryRenamed, a record of the scanner's own defensive behavior
+// rather than of content shaped to defeat a check. Being declared in this
+// package rather than in internal/naming, naming it explicitly here costs
+// nothing the fallthrough principle below is protecting.
 //
 // Everything else, including ReasonUnplayableExtension and every reason
 // internal/naming records, falls to tierOrdinary by not matching either case
@@ -398,8 +401,8 @@ func unmatchedPriority(reason string) int {
 	case ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained:
 		return tierProbeCeiling
 	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
-		ReasonSeriesFolderTruncated, ReasonSubtreeUnreadable, ReasonSubtreeTooDeep,
-		ReasonDirectoryRenamed, ReasonEpisodeSlotHeld:
+		ReasonPruneBudgetExhausted, ReasonSeriesFolderTruncated, ReasonSubtreeUnreadable,
+		ReasonSubtreeTooDeep, ReasonDirectoryRenamed, ReasonEpisodeSlotHeld:
 		return tierOperational
 	default:
 		return tierOrdinary
