@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -682,6 +683,16 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		file *os.File
 		// path is the directory's own absolute path, joined onto entry names.
 		path string
+		// rootRelPath is the same directory named relative to the library
+		// root, in the OS's own separator form — what openDirInRoot resolves
+		// through the single *os.Root this walk holds for its whole run. "."
+		// for the root's own frame. Carried on the frame rather than derived
+		// from path with relativeTo, because that function's output is a
+		// storage key rather than a lookup path: it is slash-separated
+		// whatever the platform, and false for the root itself. At most
+		// maxWalkDepth of these are live at once, so unlike a path the walk
+		// retains it costs maxWalkedBytes nothing.
+		rootRelPath string
 		// pending is what the last batch read and this frame has not processed
 		// yet, drained one entry at a time from the front.
 		pending []fs.DirEntry
@@ -710,14 +721,37 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		return walkResult{}, errRootUnreadable
 	}
 
-	root, err := os.Open(lib.Path)
+	// os.OpenRoot itself opens lib.Path exactly like os.Open would — the Lstat
+	// above is still what refuses a symlinked root, not this. What os.Root
+	// buys is everything resolved through it afterward: every directory this
+	// walk descends into is confined to lib.Path's subtree at open time, not
+	// merely checked against it beforehand. Held for the whole walk and
+	// closed once here, not renewed per directory: minting a nested *os.Root
+	// per level instead would still close the escape this way does, but
+	// Root.OpenRoot takes no flags of its own (O_NOFOLLOW|O_CLOEXEC only —
+	// os/root_unix.go, openRootInRoot), so it cannot carry O_NONBLOCK and
+	// would leave every level's own open blockable on a substituted FIFO,
+	// which is the other half of what openDirInRoot exists to close.
+	root, err := os.OpenRoot(lib.Path)
+	if err != nil {
+		s.logger.WarnContext(ctx, "a directory under a library root could not be read",
+			"library", lib.Name, "error", bareCause(err))
+		return walkResult{}, errRootUnreadable
+	}
+	defer root.Close()
+
+	// Opened again as ".": *os.Root exposes no ReadDir and no accessor for
+	// the descriptor it holds, and its one listing route, Root.FS(), reads a
+	// directory whole and sorts it — exactly what readDirBatchSize and #229
+	// exist to avoid.
+	rootDir, err := openDirInRoot(root, ".")
 	if err != nil {
 		s.logger.WarnContext(ctx, "a directory under a library root could not be read",
 			"library", lib.Name, "error", bareCause(err))
 		return walkResult{}, errRootUnreadable
 	}
 
-	stack := []dirFrame{{file: root, path: lib.Path}}
+	stack := []dirFrame{{file: rootDir, path: lib.Path, rootRelPath: "."}}
 	// Whatever is still on the stack when this function returns — by success,
 	// an aborted root or a truncation — is closed here. A directory finishing
 	// normally closes and pops itself as it goes, so by the time this runs on
@@ -970,19 +1004,24 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				}
 				continue
 			}
-			dir, openErr := os.Open(dirPath)
+			childRelPath := filepath.Join(top.rootRelPath, entry.Name())
+			dir, openErr := openDirInRoot(root, childRelPath)
 			if openErr != nil {
-				// Interior, always — the root's own Open happens once,
+				// Interior, always — the root's own open happens once,
 				// above this loop, and aborts on failure there instead.
 				// Skipped rather than aborting, the same as an interior
 				// ReadDir failure a few lines up, and logged the same
-				// aggregated way.
+				// aggregated way. openDirInRoot fails the same way whether
+				// the open itself failed or it opened something this
+				// dirent's own IsDir() no longer agrees with by the time the
+				// open resolved — either way there is nothing here to
+				// descend into, which is what this branch already handles.
 				if !skipSubtree(dirPath, ReasonSubtreeUnreadable) {
 					return result, nil
 				}
 				continue
 			}
-			stack = append(stack, dirFrame{file: dir, path: dirPath})
+			stack = append(stack, dirFrame{file: dir, path: dirPath, rootRelPath: childRelPath})
 			continue
 		}
 
@@ -1145,6 +1184,78 @@ func relativeTo(root, path string) (string, bool) {
 		return "", false
 	}
 	return rel, true
+}
+
+// openDirInRoot opens name — a path relative to root, in the OS's own
+// separator form — for batched directory reads, refusing to return anything
+// but an open directory beneath root.
+//
+// The caller owns the handle and must close it; nothing is left open on any
+// error path. walkRoot discharges that by pushing it onto its frame stack,
+// where popTop and the deferred sweep close it.
+//
+// root rather than a join-then-check: a name this walk read from a dirent
+// could have had any of its components replaced with a symlink pointing
+// outside root since that dirent was read, and root refuses an escape at
+// each component as it resolves name — a guarantee filepath.Join and a check
+// afterward cannot give, since the swap could land in the gap between the
+// check and a later open (#236). media.openInRoot and streaming's own
+// openInRoot close the equivalent gap for a regular file; what those two
+// state with an Lstat of their own, this walk has already stated from the
+// dirent it classified, so only their open-then-stat half is here.
+//
+// O_NONBLOCK bounds name's own, final open: open(2) on a named pipe
+// substituted for what the dirent classified as a directory would otherwise
+// wait for a writer that will never come, and no context can cancel a
+// syscall already parked in the kernel — the hazard issue #56 closed for a
+// probed file, applied here to a directory. Every intermediate component
+// root resolves on the way to name is opened with O_DIRECTORY instead
+// (os/root_unix.go, rootOpenDir), which the kernel refuses immediately
+// against anything but a directory during path resolution rather than
+// reaching a FIFO's own blocking-open behavior — only the final component
+// needs the explicit flag.
+//
+// Stat-ing the descriptor this returns, rather than an Lstat of name before
+// opening it, is what closes the window between the walk's dirent-based
+// classification and this open, not merely narrows it: the descriptor names
+// whatever the kernel actually resolved and opened, not whatever was there
+// at some earlier moment this function checked. That descriptor's own type
+// is therefore the whole of the policy, and it is a narrower policy than the
+// dirent check that sent the walk here: a name that became a symbolic link
+// to another directory still inside root in that window is followed and
+// descended into rather than refused, exactly as media.openInRoot admits a
+// link to a regular file substituted into its own window. Containment is
+// unaffected — root refuses the link that leaves it — and an in-root cycle
+// made that way costs at most maxWalkDepth levels before the walk prunes it.
+//
+// All three failures — the open, the Stat, and a descriptor that turns out
+// not to be a directory — come back as a plain error with nothing to tell
+// them apart, because neither call site has anything different to do with
+// them: the root's own open aborts the whole root, an interior one is
+// skipped as ReasonSubtreeUnreadable. The not-a-directory case is dressed as
+// an *fs.PathError so bareCause unwraps it to a bare cause the way it
+// unwraps a real one. The open and Stat failures are not dressed the same
+// way — root.OpenFile and a descriptor's own Stat already return one, naming
+// the file by root's own absolute name rather than by name relative to
+// root — so it is bareCause at each call site, not name being relative here,
+// that keeps the mount point out of a log line.
+func openDirInRoot(root *os.Root, name string) (*os.File, error) {
+	dir, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := dir.Stat()
+	if err != nil {
+		// Read-only, nothing buffered: there is no flush to fail and nothing
+		// here could act on a second error.
+		_ = dir.Close()
+		return nil, err
+	}
+	if !info.IsDir() {
+		_ = dir.Close()
+		return nil, &fs.PathError{Op: "open", Path: name, Err: errors.New("not a directory")}
+	}
+	return dir, nil
 }
 
 // bareCause strips the context a filesystem error carries so that it can be
