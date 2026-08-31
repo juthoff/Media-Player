@@ -460,7 +460,15 @@
 // still readable independently of what failed — gets the same protection a
 // different way: it never reaches extraction this run, so its own untitled
 // frames are added on its behalf from those rows instead of from anything
-// just produced.
+// just produced. A root that reconciled but left one file unconfirmed — under
+// a subtree the walk skipped, or present only because the walk retained its
+// path after failing to stat it — gets the same protection for that file alone,
+// the same way: it was never handed to extraction this run either, so its
+// frame is added on its behalf rather than left to look abandoned. A walk
+// that stopped at one of its own bounds is the widest form of that same case
+// rather than a different one: the removal pass does not run there at all, so
+// every row past the cut is one this run neither found present nor deleted,
+// and every one of them has its frame spared on that same reasoning.
 //
 // The set of live identifiers is otherwise read from those three columns and
 // never from what the run just extracted. A title whose file nobody touched,

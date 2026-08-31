@@ -144,6 +144,13 @@
 //     base names ffmpeg was run for across a scan and a rescan; the cache
 //     directory's entries; every film's Movie.ImageID; the root's
 //     unmatched_file rows; and Status.State
+//  37. a frame for an unplaceable file under a skipped subtree survives every
+//     scan — checks: the root's unmatched_file rows, the presence of that
+//     file's cached frame after the first scan and after each of two further
+//     scans with its own directory unreadable, Status.State on each of those
+//     two, and that its media_file row is still standing. It sits beside
+//     scenario 27 in the file, being that scenario's skipped-subtree half, and
+//     is numbered last only because other files cite these numbers by value
 //
 // Out of scope:
 //   - What the frame looks like, and the argv ffmpeg is given, both of which are
@@ -2409,6 +2416,98 @@ func TestThumbnails(t *testing.T) {
 		if after := cacheEntries(t, cacheDir); !slices.Equal(after, firstEntries) {
 			t.Errorf("the cache holds %v after two rescans, want the %v it held before",
 				after, firstEntries)
+		}
+	})
+
+	t.Run("a frame for an unplaceable file under a skipped subtree survives every scan", func(t *testing.T) {
+		// Attributes checked: the root's unmatched_file rows and the presence of
+		// the unplaceable file's cached frame after the first scan; Status.State
+		// and that same frame's presence after each of two scans with the file's
+		// own directory unreadable; and the file's media_file row.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		// The scenario above's stray file, moved one folder down and then shut
+		// behind a mode nothing can open. That takes away both of the things that
+		// keep a frame: no row ever names a file the scan could not place, and a
+		// file under a skipped subtree is not walked, not probed and so never
+		// reaches thumbnailAll, which is what puts an untouched file's frame in
+		// produced on an ordinary rescan.
+		//
+		// removeVanished already declines to delete such a file's row on the
+		// strength of the skip alone. Until #252 nothing extended that refusal to
+		// its frame, so the first scan with the folder shut swept it — on a run
+		// that completed, reconciled every root, and concluded nothing whatever
+		// about the file. Handing the folder back then cost a serial ffmpeg for a
+		// file nothing about which had changed, on demand, to anyone who can take
+		// a directory's read bit away and give it back.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		root := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Extras/lost.mp4",
+		)
+		roots := seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: root})
+		s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+		runScan(t, s, scanner.Request{})
+
+		// The precondition, in the shape scenario 27 states it: Extras is a
+		// series folder with no season folder under it, so the file inside is
+		// indexed, reported, and placed nowhere.
+		if unmatched := unmatchedFor(t, db, roots[0].ID); len(unmatched) != 1 {
+			t.Fatalf("the scan reported %d unmatched files (%v), want 1 — the file inside "+
+				"Extras is what this scenario is about", len(unmatched),
+				unmatchedPairs(unmatched))
+		}
+		stray := derivedImageID(t, db, roots[0].ID, "Extras/lost.mp4")
+		if !cachedFrameExists(t, cacheDir, stray) {
+			t.Fatalf("the cache holds %v after the first scan, want the unplaceable file's "+
+				"frame %q among them — there is nothing to protect otherwise",
+				cacheEntries(t, cacheDir), stray+".jpg")
+		}
+
+		// The file's own directory, not a sibling: the bug only shows when the
+		// skip is the sole reason the unplaceable file's row is still standing.
+		locked := filepath.Join(root, "Extras")
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatalf("making %q unreadable: %v", filepath.Base(locked), err)
+		}
+		// Restored so that t.TempDir()'s own cleanup can descend into it; without
+		// this the scenario fails at teardown rather than on any assertion in it.
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+		// Twice, because the frame has to survive the skip for as long as the
+		// skip lasts, not merely outlive the scan that caused it. The first shut
+		// scan is where the sweep used to take the frame; the second is the one
+		// that would have found nothing to take.
+		for scan := 2; scan <= 3; scan++ {
+			status := runScan(t, s, scanner.Request{})
+			if status.State != scanner.StateCompleted {
+				t.Fatalf("scan %d: Status.State = %q (%s), want %q — an unreadable interior "+
+					"directory is one subtree's problem, and a run that did not complete "+
+					"would not have reached the sweep this scenario is about", scan,
+					status.State, status.Error, scanner.StateCompleted)
+			}
+			if !cachedFrameExists(t, cacheDir, stray) {
+				t.Fatalf("scan %d collected %q, the frame of an indexed file it could not "+
+					"place and did not look at — the row survived the skip and its picture "+
+					"did not, so the next readable scan pays a full ffmpeg for a file "+
+					"nothing about which changed", scan, stray)
+			}
+		}
+
+		// The precondition the claim above rests on rather than the claim itself:
+		// a frame kept beside a row the skip had failed to protect would be
+		// protecting nothing. mediaFileAt fails the test when the index no longer
+		// holds the path, which is the whole of the check.
+		if row := mediaFileAt(t, db, roots[0].ID, "Extras/lost.mp4"); row.RelativePath != "Extras/lost.mp4" {
+			t.Errorf("the surviving row is for %q, want %q", row.RelativePath, "Extras/lost.mp4")
 		}
 	})
 

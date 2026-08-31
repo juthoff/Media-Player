@@ -404,9 +404,11 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 		}
 	}
 	// Every frame any root has in the cache: the ones extracted this run, the
-	// ones already there that thumbnailAll found, and the ones untouched added
-	// on a root's behalf when its failure left it out of blocking. The sweep
-	// spares all of them alongside the ones the rows name.
+	// ones already there that thumbnailAll found, the ones untouched added on
+	// a root's behalf when its failure left it out of blocking, and the ones
+	// protectSurvivors added on behalf of a row a reconciled or truncated root
+	// left unconfirmed. The sweep spares all of them alongside the ones the
+	// rows name.
 	produced := make(map[string]struct{})
 
 	for _, root := range roots {

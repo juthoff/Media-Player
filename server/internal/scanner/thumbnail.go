@@ -357,13 +357,13 @@ func runtimeOf(seconds *float64) (time.Duration, bool) {
 // "this file changed" have to move together: if change detection ever drops
 // mtime, an identifier still keyed on it would regenerate every scan.
 //
-// This is the one place that derivation runs. protectIndexed (reconcile.go)
-// calls this too, for a file whose row it holds but whose frame this run
-// never extracts — a second copy of the formula there would only need to
-// drift once for its protection to stop matching what the cache actually
-// holds, silently: the frame it exists to spare would still be swept, and the
-// next clean scan of that root would re-extract it with nothing in a log to
-// explain why.
+// This is the one place that derivation runs. protectIndexed and
+// protectSurvivors (both reconcile.go) call this too, for a file whose row
+// they hold but whose frame this run never extracts — a second copy of the
+// formula there would only need to drift once for its protection to stop
+// matching what the cache actually holds, silently: the frame it exists to
+// spare would still be swept, and the next clean scan of that root would
+// re-extract it with nothing in a log to explain why.
 func thumbnailID(file library.MediaFile) string {
 	return library.ImageID(media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
 		file.SizeBytes, file.ModTime.UnixNano())
