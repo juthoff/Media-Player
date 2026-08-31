@@ -287,7 +287,11 @@
 // row already indexed under it stays exactly as it was, playable and
 // untouched. What goes unsaid is whatever changed down there while the walk
 // could not see it, which no scan could report without reading the directory;
-// the first scan that can read it reports it then.
+// the first scan that can read it reports it then. What it does cost outside
+// itself is the numbering of the seasons that were enumerated: the series
+// folder above it is parsed as though it were truncated, so a season that
+// would have chained its anchor off the hidden one comes back ambiguous
+// instead — see "Known and accepted limits" below.
 //
 // A directory renamed to a dot-prefix gets a version of that same protection,
 // at any depth, but only when the walk can actually tell a rename from a
@@ -686,15 +690,18 @@
 // subtree within maxPrunedBytes gets the same protection without the same
 // cost to the rest of the root: removeVanished still runs for everything
 // outside it in the same scan, leaving only that one subtree's rows
-// untouched. A file past the series folder's bound keeps its
-// row and loses only its numbering — and because the cut is lexical while a
-// season is numeric, a season that survived the cut in full can lose its own
-// numbering too: reconcileSeries tells naming.ParseSeries when a folder's file
-// list may be incomplete, either for its own bound or the walk's, and a call
-// told that never chains a season's absolute reading off the one before it, so
-// the season comes back ambiguous rather than numbered against an anchor that
-// may not be the season it actually followed. Raising any of these numbers is
-// a one-line change; what it costs is the memory arithmetic above.
+// untouched. A file past the series folder's bound keeps its row and loses
+// only its numbering — and because the cut is lexical while a season is
+// numeric, a season that survived the cut in full can lose its own numbering
+// too: reconcileSeries tells naming.ParseSeries when a folder's file list may
+// be incomplete, for its own bound, the walk's, or a season beneath it the
+// walk pruned rather than enumerated — one it could not read, one nested too
+// deep, or one a dot-rename took out from under its own name — and a call
+// told that never chains a season's absolute reading off the one before it,
+// so the season comes back ambiguous rather than numbered against an anchor
+// that may not be the season it actually followed. Raising any of these
+// numbers is a one-line change; what it costs is the memory arithmetic
+// above.
 //
 // The cost of one directory listing used to escape all of this, and no longer
 // does. filepath.WalkDir reads a directory whole before the walk sees any entry

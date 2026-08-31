@@ -57,8 +57,9 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 // unmatched file — counting a path handed in twice as two paths.
 //
 // truncated tells this call that filePaths is not necessarily every file below
-// folderName — a caller bounding how much it hands over in one call may have
-// left some out. This package has no way to tell a season that is genuinely
+// folderName — a caller may have bounded how much it hands over in one call,
+// or simply have no way to enumerate part of what folderName holds. This
+// package has no way to tell a season that is genuinely
 // absent from one that was merely never handed in, so when truncated is true
 // the anchor chain below is never advanced: every season resolves as though it
 // were the first, rather than risk chaining off a neighbour that may or may

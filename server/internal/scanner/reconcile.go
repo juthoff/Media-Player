@@ -42,13 +42,16 @@ type presentPaths map[string]struct{}
 
 // skippedPrefixes is the set of relative paths a row's own presence should
 // not be judged against, built once in scanRoot and shared between the
-// empty-root risk check and removeVanished. Two different things populate
-// it: walkResult.skipped, the subtrees walkRoot itself pruned rather than
-// enumerated, and a directory's own path scanRoot adds after recognising it
-// as a dot-rename rather than a deletion, from walkResult.hiddenDirs.
-// underSkippedSubtree treats every entry the same regardless of which put it
-// there. See presentPaths for why this is its own type rather than the same
-// bare map both would otherwise share.
+// empty-root risk check, removeVanished and reconcileSeries. Two different
+// things populate it: walkResult.skipped, the subtrees walkRoot itself pruned
+// rather than enumerated, and a directory's own path scanRoot adds after
+// recognising it as a dot-rename rather than a deletion, from
+// walkResult.hiddenDirs. underSkippedSubtree treats every entry the same
+// regardless of which put it there, and reconcileSeries reduces the same set
+// to its entries' top-level segments for the opposite question — whether a
+// season went missing under a series folder rather than whether a path sits
+// under a skipped one. See presentPaths for why this is its own type rather
+// than the same bare map both would otherwise share.
 type skippedPrefixes map[string]struct{}
 
 // rootIndex is everything the index already holds for one root, read in one
@@ -107,7 +110,13 @@ type rootIndex struct {
 //     parse of a series folder below it, because the cut is lexical while a
 //     season is numeric — it can take a whole season out of what the parser
 //     sees, and a season the parser never saw is not one the seasons that did
-//     arrive may have their numbering chained off.
+//     arrive may have their numbering chained off. skippedSet, built below,
+//     is passed alongside it for the same reason: a season pruned by the
+//     interior-directory skip two paragraphs up — or protected as dot-renamed
+//     by the check in the next bullet, which folds into the same set — is
+//     just as absent from what the parser sees as one a whole-root truncation
+//     never reached, and is scoped to the folder it sits under rather than to
+//     the whole root the way walked.truncated is.
 //   - Before anything below is reconciled, an indexed directory the walk found
 //     no live evidence under is checked against the dot-prefixed siblings the
 //     walk saw: a match protects that directory's rows from the removal pass
@@ -210,11 +219,11 @@ func (s *Scanner) scanRoot(
 		return summary, nil, err
 	}
 
-	// Built once and shared with removeVanished below, rather than checked by
-	// walked.skipped being merely non-empty: an unrelated skip elsewhere in
-	// the root must never be read as covering for content the walk genuinely
-	// failed to find. See emptyRootRisk immediately below for why this
-	// distinction is load-bearing rather than cosmetic.
+	// Built once and shared with removeVanished and reconcileSeries below,
+	// rather than checked by walked.skipped being merely non-empty: an
+	// unrelated skip elsewhere in the root must never be read as covering for
+	// content the walk genuinely failed to find. See emptyRootRisk immediately
+	// below for why this distinction is load-bearing rather than cosmetic.
 	skippedSet := make(skippedPrefixes, len(walked.skipped))
 	for _, prefix := range walked.skipped {
 		skippedSet[prefix] = struct{}{}
@@ -239,12 +248,14 @@ func (s *Scanner) scanRoot(
 	// plenty of ordinary scans — but its value is what it buys on the scans
 	// where it is empty: the climb below, one per indexed row, has nothing
 	// to check against and is skipped entirely rather than run for nothing.
-	// A truncated walk is skipped for a different reason: neither of
-	// skippedSet's two consumers below decides anything on one, so building
-	// against a partial hiddenDirs would still buy nothing — and not only a
-	// saving, since a cut leaves activeDirs equally partial, so a live
-	// directory past it would reach the report as renamed. Findings are
-	// written on a truncated walk even though removeVanished is not.
+	// A truncated walk is skipped for a different reason: none of
+	// skippedSet's three consumers below decides anything on one —
+	// reconcileSeries, the third, already has walkTruncated, which subsumes
+	// the set — so building against a partial hiddenDirs would still buy
+	// nothing — and not only a saving, since a cut leaves activeDirs equally
+	// partial, so a live directory past it would reach the report as
+	// renamed. Findings are written on a truncated walk even though
+	// removeVanished is not.
 	//
 	// renameFindings is declared here, outside the block, so it can still
 	// be concatenated into this run's report below even though everything
@@ -514,10 +525,14 @@ func (s *Scanner) scanRoot(
 
 	var parseFindings []finding
 	if lib.Type == library.TypeSeries {
-		// Only this branch takes the truncation flag: no movie rule reads
-		// another file, so a partial file list cannot change how one is
-		// numbered.
-		parseFindings, err = s.reconcileSeries(ctx, lib, current, removed, walked.truncated, index, images, &summary)
+		// Only this branch takes the incompleteness signals — walked.truncated
+		// and skippedSet — since no movie rule reads another file, so a partial
+		// file list cannot change how one is numbered.
+		//
+		// INVARIANT: skippedSet is complete by here — the dot-rename loop above
+		// is its last writer, so a prefix added after this call would never
+		// reach the numbering it exists to protect.
+		parseFindings, err = s.reconcileSeries(ctx, lib, current, removed, walked.truncated, skippedSet, index, images, &summary)
 	} else {
 		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images)
 	}
@@ -732,10 +747,10 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex,
 // skipped is deliberately not in it, along with everything else that was never
 // enumerated. Absence from present is therefore not a claim that a file has
 // gone, and present is not the whole account of what is on the mount:
-// removeVanished is given walkResult.skipped separately and leaves those rows
-// standing. Any later reader of this set owes the same allowance, because
-// taking it as complete would delete every title behind one unreadable
-// directory.
+// removeVanished is given scanRoot's skippedSet separately and leaves those
+// rows standing. Any later reader of this set owes the same allowance,
+// because taking it as complete would delete every title behind one
+// unreadable directory.
 func (s *Scanner) applyProbes(
 	ctx context.Context,
 	lib library.Library,
@@ -870,8 +885,8 @@ func (s *Scanner) removeVanished(
 
 // underSkippedSubtree reports whether path falls under one of the walk's
 // skipped subtree prefixes, given as a set scanRoot builds once and shares
-// between the empty-root risk check and the removal pass, rather than a
-// fresh one per row or per caller.
+// across the passes that must not read a skipped path's absence as a
+// deletion, rather than a fresh one per row or per caller.
 //
 // A path segment match, not a bare string prefix: a skipped "Foo/Bar" must
 // not protect "Foo/Barn.mp4", which a bare strings.HasPrefix would let

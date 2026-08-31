@@ -227,12 +227,16 @@
 //     partial-batch case — needs a mount that fails mid-read to reproduce,
 //     which is the same integration-harness territory the second bullet
 //     above already puts out of scope.
-//   - A season whose numbering mode is recomputed without the neighbouring
-//     season a skip hid from ParseSeries (#267), and a file that keeps an
-//     episode slot another file's new number wants because the skip kept it
-//     out of the write queue (#268). Neither is fixed here — see the note in
-//     scenario 15, which flags the skip as a third cause of what #230 fixed
-//     for its other two.
+//   - A file that keeps an episode slot another file's new number wants
+//     because the skip kept it out of the write queue (#268). Not fixed
+//     here — see the note in scenario 15. A season whose numbering mode is
+//     recomputed without the neighbouring season a skip hid from ParseSeries
+//     was the same kind of gap (#267); that one is fixed — reconcileSeries is
+//     handed scanRoot's skippedSet and treats a folder with a skip under it
+//     as truncated — and the case that proves it lives in
+//     series_internal_test.go's TestReconcileSeriesTruncatedAnchor rather
+//     than here, since the fixtures in this file hold no season whose
+//     numbering depends on a neighbour.
 package scanner_test
 
 import (
@@ -2087,22 +2091,24 @@ func TestStatus(t *testing.T) {
 				"this scenario is about what survives them", len(seasonsBefore), len(episodesBefore))
 		}
 
-		// A skipped subtree is a third cause of what #230 fixed for its other
-		// two, reconcileSeries and naming.ParseSeries's own docs name
-		// maxSeriesFolderFiles and a truncated walk as the causes that can leave
-		// a file present on the mount, keeping its row, and never reaching
-		// ParseSeries — and a subtree skipped by #57 or #235 is now a third,
-		// with the same shape, tracked as #267 rather than fixed here: a season
-		// hidden behind the skip still drops out of the series-wide numbering
-		// carry-forward, so a *visible* season's NumberingMode can be recomputed
-		// without the neighbour whose highest episode number it keys on. #268
-		// tracks the other consequence — a file below the skip that holds an
-		// episode slot another file's new number wants cannot move, so the
-		// shift stalls and ReasonDuplicateEpisode is reported for a file that is
-		// not a duplicate of anything. This fixture deliberately holds neither
-		// shape: both seasons are plainly season-relative and independent, so
-		// the assertions below are about survival alone and stay true whichever
-		// way #267 and #268 are eventually fixed.
+		// A skipped subtree was a third cause of what #230 fixed for its other
+		// two. reconcileSeries's own doc names maxSeriesFolderFiles and a
+		// truncated walk as the causes that can leave a file present on the
+		// mount, keeping its row, and never reaching ParseSeries; a subtree
+		// skipped by #57 or #235 has the same shape — a season hidden behind
+		// the skip drops out of the series-wide numbering carry-forward, so a
+		// *visible* season's NumberingMode could be recomputed without the
+		// neighbour whose highest episode number it keys on. That gap is #267,
+		// closed by reconcileSeries taking scanRoot's skippedSet alongside
+		// walkTruncated; see TestReconcileSeriesTruncatedAnchor in
+		// series_internal_test.go for the case that proves it. #268 tracks a
+		// related but separate consequence, still open: a file below the skip
+		// that holds an episode slot another file's new number wants cannot
+		// move, so the shift stalls and ReasonDuplicateEpisode is reported for
+		// a file that is not a duplicate of anything. This fixture deliberately
+		// holds neither shape: both seasons are plainly season-relative and
+		// independent, so the assertions below are about survival alone and
+		// stay true regardless of either gap.
 		closed := filepath.Join(root, "Dark", "Staffel 02")
 		makeUnreadableDir(t, closed)
 

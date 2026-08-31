@@ -39,8 +39,8 @@
 //     and reason of every finding of the second run against the first, in order
 //  3. the series cap is reachable below the walk cap — checks:
 //     maxSeriesFolderFiles against maxWalkedFiles
-//  4. a season either truncation dropped cannot renumber the seasons that
-//     survived — checks: the stored Season.Number and Season.NumberingMode of
+//  4. a season any of the three truncations dropped cannot renumber the seasons
+//     that survived — checks: the stored Season.Number and Season.NumberingMode of
 //     every season the pass wrote, and each Episode.EpisodeNumber and
 //     Episode.AbsoluteNumber below them
 //
@@ -48,7 +48,8 @@
 //   - How the numbering rules themselves resolve, which is internal/naming's
 //     subject and numbering_test.go's scenario 9. What scenario 4 adds is the
 //     wiring: that reconcileSeries tells the parser its file list is incomplete,
-//     for either of the two reasons it can be, and that the answer reaches the
+//     for any of the three reasons it can be — its own folder cap, a truncated
+//     walk, or a subtree the walk pruned — and that the answer reaches the
 //     index.
 //   - The rows a capped scan writes and the state it finishes in, which
 //     status_test.go drives end to end against a real root.
@@ -150,30 +151,33 @@ func reconciler(t *testing.T) (*Scanner, library.Library) {
 	return &Scanner{db: db, logger: logger}, roots[0]
 }
 
-// reconcile runs one pass over a synthetic library whose walk completed, and
-// returns what it could not place. This is every scenario about the cap: the
-// walk reaching the end of the root is what leaves the folder's own cap as the
-// only thing that can have cut anything.
+// reconcile runs one pass over a synthetic library whose walk completed and
+// pruned nothing, and returns what it could not place. This is every scenario
+// about the cap: a walk that reached the end of the root and skipped no
+// subtree under it is what leaves the folder's own cap as the only thing that
+// can have cut anything.
 func reconcile(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) []finding {
 	t.Helper()
 
-	return reconcileWalk(t, s, lib, current, false)
+	return reconcileWalk(t, s, lib, current, false, nil)
 }
 
 // reconcileWalk runs one pass over a synthetic library, saying whether the walk
-// that produced it stopped short of the whole mount.
+// that produced it stopped short of the whole mount and which subtrees, if
+// any, it skipped rather than enumerated.
 //
-// Separate from reconcile because that flag is not one of the cap scenarios'
+// Separate from reconcile because neither is one of the cap scenarios' own
 // business — they are about a bound this package applies to a complete file
-// list — while scenario 4 needs both answers over one fixture, since either is
-// enough on its own to make a folder's file list an incomplete account of the
-// series.
+// list — while scenario 4 needs every answer over one fixture, since any of
+// the three is enough on its own to make a folder's file list an incomplete
+// account of the series.
 func reconcileWalk(
 	t *testing.T,
 	s *Scanner,
 	lib library.Library,
 	current map[string]library.MediaFile,
 	walkTruncated bool,
+	skipped skippedPrefixes,
 ) []finding {
 	t.Helper()
 
@@ -181,7 +185,7 @@ func reconcileWalk(
 	// already stored, so every season and episode this pass finds is written
 	// rather than compared away and dropped.
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, walkTruncated, rootIndex{}, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, walkTruncated, skipped, rootIndex{}, nil, &summary)
 	if err != nil {
 		t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
 	}
@@ -558,14 +562,14 @@ func showNumber(n *int) string {
 // TestReconcileSeriesTruncatedAnchor covers what a truncation must not cost the
 // seasons it did not touch. See scenario 4 in the file header.
 //
-// The fixture is #230's own worked example. Under one series folder the paths
-// sort "Extras/…", "Season 1/…", "Season 10/…", "Season 2/…" — the cut is
-// lexical and the seasons are numeric, so season 2 is dropped in full while
-// season 10, which is numerically later and was never in any trouble, arrives
-// intact. Season 10's files are numbered 7 and 8, which continue season 2's
-// count. Chain the anchor forward without season 2 and they continue season 1's
-// instead, and the household is shown episodes 4 and 5 of a season it has all
-// of.
+// The fixture is #230's own worked example, extended by #267 to cover its own
+// third cause. Under one series folder the paths sort "Extras/…", "Season
+// 1/…", "Season 10/…", "Season 2/…" — the cut is lexical and the seasons are
+// numeric, so season 2 is dropped in full while season 10, which is
+// numerically later and was never in any trouble, arrives intact. Season 10's
+// files are numbered 7 and 8, which continue season 2's count. Chain the
+// anchor forward without season 2 and they continue season 1's instead, and
+// the household is shown episodes 4 and 5 of a season it has all of.
 func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 	t.Parallel()
 
@@ -587,6 +591,12 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 		seasonTwo bool
 		// walkTruncated is what scanRoot passes from its own walkResult.
 		walkTruncated bool
+		// skipped is scanRoot's own skippedSet, the interior directories a walk
+		// pruned rather than enumerated — a third way for season two to be
+		// missing from current, distinct from both seasonTwo=false above and
+		// walkTruncated: the walk otherwise ran to completion, and it is a
+		// specific subtree named as skipped rather than the whole root.
+		skipped skippedPrefixes
 		// wantTruncated is the folder named by each truncation finding.
 		wantTruncated []string
 		// want is the season and episode rows the pass is expected to leave.
@@ -678,6 +688,102 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 				},
 			},
 		},
+		{
+			// #267: the walk ran to completion and season 2's own files never
+			// tripped the folder cap — it is simply absent from current because
+			// scanRoot pruned it as an interior directory it could not read.
+			// Nothing about that reaches cappedFolders or walkTruncated, so
+			// skippedFolders is the only thing standing between this fixture
+			// and the same wrong-anchor corruption the cap and the
+			// truncated-walk rows above are already proven safe from.
+			name:          "a season a skipped subtree hid cannot renumber it either",
+			filler:        0,
+			seasonTwo:     false,
+			walkTruncated: false,
+			skipped:       skippedPrefixes{"Dark/Season 2": {}},
+			// Nothing to report at folder level: skipSubtree's own finding
+			// belongs to the walk, which reconcileWalk never exercises, and a
+			// skip is not a ReasonSeriesFolderTruncated cause the way the cap is.
+			wantTruncated: nil,
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []storedEpisodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
+		{
+			// The exact-match shape skippedPrefixes' own doc names: a handle that
+			// goes bad partway through a batched read leaves "Dark" itself in
+			// skipped alongside the paths it had already produced — enumerated
+			// and skipped at once, rather than a season folder underneath it.
+			// Cut leaves an entry with no separator as its own single segment,
+			// so this exercises that skippedFolders is built from skipped's
+			// entries directly and not only from paths that happen to nest.
+			name:          "a series folder itself skipped mid-batch cannot renumber the seasons it did hand over",
+			filler:        0,
+			seasonTwo:     false,
+			walkTruncated: false,
+			skipped:       skippedPrefixes{"Dark": {}},
+			wantTruncated: nil,
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []storedEpisodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
+		{
+			// The segment-boundary case skippedFolders exists to get right: a
+			// skip in an unrelated folder must not cost this one its anchor.
+			// "Dark Matter" shares a byte prefix with "Dark" but is a distinct
+			// top-level segment, so cutting on "/" before comparing — rather
+			// than a bare strings.HasPrefix on the raw path — is what keeps
+			// this row identical to the control instead of falsely truncated.
+			name:          "a skip in an unrelated folder does not cost this one its anchor",
+			filler:        0,
+			seasonTwo:     false,
+			walkTruncated: false,
+			skipped:       skippedPrefixes{"Dark Matter/Season 1": {}},
+			wantTruncated: nil,
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAbsolute,
+					episodes: []storedEpisodeWant{
+						{number: 4, absolute: ptrTo(7)},
+						{number: 5, absolute: ptrTo(8)},
+					},
+				},
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -704,7 +810,7 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 			}
 			seasonEpisodes(t, s, lib, current, "Dark/Season 10", 7, 8)
 
-			findings := reconcileWalk(t, s, lib, current, tc.walkTruncated)
+			findings := reconcileWalk(t, s, lib, current, tc.walkTruncated, tc.skipped)
 
 			if got := truncatedFolders(findings); !slices.Equal(got, tc.wantTruncated) {
 				t.Errorf("the folders reported as truncated are %v, want %v — which truncation "+
