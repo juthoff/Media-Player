@@ -62,12 +62,27 @@ const maxSeriesFolderFiles = 5_000
 // with a reason.
 //
 // walkTruncated is whether the root's own walk stopped short of the whole
-// mount — the caller's walkResult.truncated. It is passed straight through to
-// every naming.ParseSeries call this run, alongside a folder's own
-// truncatedFolders membership: either one means a folder's file list may be
-// missing a season ParseSeries has no way to know was ever there, so neither
-// is allowed to anchor-chain this run. See ParseSeries's own doc for what that
-// costs.
+// mount — the caller's walkResult.truncated. It reaches every
+// naming.ParseSeries call this run, OR'd together with the folder's own
+// cappedFolders membership and with skipped's verdict for that folder into
+// the single truncated argument that call takes: any of the three means a
+// folder's file list may be missing a season ParseSeries has no way to know
+// was ever there, so none of them is allowed to anchor-chain this run. See
+// ParseSeries's own doc for what that costs. This one is the widest of the
+// three — it is a statement about the root, so it withholds the anchor from
+// every series under it, where the other two are scoped to the one folder
+// they describe.
+//
+// skipped is scanRoot's own skippedSet: the relative path of every subtree
+// the walk pruned rather than enumerated, plus every directory scanRoot
+// recognised as dot-renamed rather than deleted. Nothing below such a path
+// was enumerated, so a season that went missing that way is missing from
+// current — and the other two signals can both stay silent about it, since
+// the walk may otherwise have run to the end and the folder that lost a
+// season can be well under the cap. Reducing this to the top-level segment of
+// each entry and checking a series folder against that is the only thing left
+// that can tell a season the scan did not look at from one the library does
+// not have.
 //
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
@@ -84,6 +99,7 @@ func (s *Scanner) reconcileSeries(
 	current map[string]library.MediaFile,
 	removed []library.MediaFile,
 	walkTruncated bool,
+	skipped skippedPrefixes,
 	index rootIndex,
 	images map[string]string,
 	summary *LibrarySummary,
@@ -152,18 +168,34 @@ func (s *Scanner) reconcileSeries(
 		findings = append(findings, finding{folder, ReasonSeriesFolderTruncated})
 	}
 
+	// Reduced to skipped's top-level segments once here rather than searched
+	// per folder below: a series folder is always a top-level segment itself
+	// (paths is cut the same way folders is built, two loops up), so the two
+	// only ever need to agree at that level, and a skipped season path several
+	// levels deep collapses to the one segment that can actually match. This
+	// also folds in the case skippedPrefixes' own doc calls out — a series
+	// folder both enumerated and skipped, from a handle that failed partway
+	// through a batched read — since Cut leaves a path with no separator
+	// unchanged as its own single segment.
+	skippedFolders := make(map[string]struct{}, len(skipped))
+	for path := range skipped {
+		top, _, _ := strings.Cut(path, "/")
+		skippedFolders[top] = struct{}{}
+	}
+
 	// Sorted for the same reason paths was: a map's iteration order is
 	// randomised and the log lines and report entries below would otherwise
 	// vary between two scans of one unchanged library. The paths within a
 	// folder need no further sorting here — they arrived in path order from
 	// the loop above, and ParseSeries sorts what it returns regardless.
 	for _, folder := range slices.Sorted(maps.Keys(folders)) {
-		// Either cause is enough to make this folder's file list unreliable as a
-		// complete account of the series: its own cap may have cut it, or the
-		// root's walk may have stopped before finishing this folder at all, in
-		// either case for a set of files a rescan of the same, unchanged tree
-		// could enumerate differently. See ParseSeries's own doc for what
-		// truncated changes.
+		// Any of the three causes is enough to make this folder's file list
+		// unreliable as a complete account of the series: its own cap may have
+		// cut it, the root's walk may have stopped before finishing this folder
+		// at all, or a season inside it may have been pruned by a skipped
+		// subtree — in every case, a set of files a rescan of the same,
+		// unchanged tree could enumerate differently. See ParseSeries's own doc
+		// for what truncated changes.
 		//
 		// walkTruncated is root-wide, though, so one transient walk truncation
 		// demotes every absolute season in every series under the root, not only
@@ -171,7 +203,8 @@ func (s *Scanner) reconcileSeries(
 		// changed NumberingMode or EpisodeNumber and rewrite the row, and a later
 		// complete scan rewrites it back.
 		_, cappedHere := cappedFolders[folder]
-		truncated := walkTruncated || cappedHere
+		_, skippedHere := skippedFolders[folder]
+		truncated := walkTruncated || cappedHere || skippedHere
 		parsed, unmatched := naming.ParseSeries(folder, folders[folder], truncated)
 		for _, item := range unmatched {
 			findings = append(findings, finding{item.Path, item.Reason})
@@ -417,18 +450,20 @@ func pendingEpisodes(
 // returns. What the shift argument buys is that the files reported at that point
 // are genuinely unplaceable rather than victims of the order they were retried
 // in — provided every file holding a slot this run wants is itself eligible to
-// move. Two of this package's own truncations can break that, the same way:
+// move. Three of this package's own protections can break that, the same way:
 // maxSeriesFolderFiles leaves a file past a series folder's cap with its
-// existing row untouched (see reconcileSeries), and a truncated walk leaves a
+// existing row untouched (see reconcileSeries), a truncated walk leaves a
 // file past its cut present on the mount but skipped by removeVanished (see
-// scanRoot) — either way the file never enters this queue, so if some other
-// file's target slot is the one it holds, that link of the chain cannot free
-// and the shift reports ReasonDuplicateEpisode for a file that is not really a
+// scanRoot), and a file under a subtree the walk pruned is absent from
+// current the same way a season is (see reconcileSeries's skipped parameter)
+// — every case, the file never enters this queue, so if some other file's
+// target slot is the one it holds, that link of the chain cannot free and the
+// shift reports ReasonDuplicateEpisode for a file that is not really a
 // duplicate of anything ParseSeries saw this run. Tracked under #268, and made
-// more likely by #230's fix: a season this run reclassifies from absolute to
-// ambiguous has every one of its episodes renumbered from its resolved number
-// back to the number as written, which is exactly the kind of bulk shift this
-// stall can catch on.
+// more likely by #230's and #267's fixes: a season this run reclassifies from
+// absolute to ambiguous has every one of its episodes renumbered from its
+// resolved number back to the number as written, which is exactly the kind of
+// bulk shift this stall can catch on.
 func (s *Scanner) writeEpisodes(ctx context.Context, queue []pendingEpisode) ([]finding, bool, error) {
 	changed := false
 
@@ -507,7 +542,10 @@ func episodeUnchanged(have, want library.Episode) bool {
 // It runs for a truncated root too, and is correct there only because no
 // episode below the cut was deleted — a walk that removed some of what it never
 // reached and kept the rest is the one shape this could not survive. See
-// scanRoot, which is where that holds.
+// scanRoot, which is where that holds. A skipped subtree holds by the same
+// argument through a different route: removeVanished leaves its rows
+// standing, so the seasons hanging off them are never emptied and never
+// collected here.
 func (s *Scanner) prune(ctx context.Context, lib library.Library) error {
 	seasons, err := s.db.Seasons().DeleteEmptyForLibrary(ctx, lib.ID)
 	if err != nil {
