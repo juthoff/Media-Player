@@ -182,8 +182,10 @@ func removeLitter(dir string, entries []os.DirEntry) int {
 // behalf, and, for a root that reconciled without ever confirming anything
 // about one of its rows, whatever protectSurvivors added on that row's
 // behalf: a file under a subtree the walk skipped, one the walk retained
-// without stat-ing it, and, on a truncated walk, every row past the cut,
-// since the removal pass does not run there at all. The first is the whole of
+// without stat-ing it, and, wherever scanRoot skipped the removal pass
+// outright — a truncated walk, or a root whose pruned-byte budget ran out —
+// every row this run did not carry forward, since nothing there was confirmed
+// gone or deleted at all. The first is the whole of
 // the safety for a title; the second is what stops the sweep from eating the
 // frames of files the scan could not place, which are extracted for like any
 // other indexed file and end up in no row at all.

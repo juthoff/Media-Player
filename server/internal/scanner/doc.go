@@ -140,7 +140,12 @@
 // reaped — takes every title with it, and strands the viewing history that
 // pointed at them. It reaches neither exception: a household that wants a
 // protected directory's rows gone still has to make the walk see them as
-// gone first, by clearing whatever it is that is protecting them.
+// gone first, by clearing whatever it is that is protecting them. It reaches
+// nothing whatever on a root whose walk was truncated or whose pruned-byte
+// budget ran out, since the removal pass those deletions would happen in is
+// skipped for such a root before the flag is ever consulted: the flag says a
+// root is empty, and neither of those scans is one that could have found
+// that out.
 //
 // What the walk classified is never trusted by the time the file is probed. The
 // share is writable by the household and a scan takes minutes; between the two, a
@@ -292,6 +297,15 @@
 // folder above it is parsed as though it were truncated, so a season that
 // would have chained its anchor off the hidden one comes back ambiguous
 // instead — see "Known and accepted limits" below.
+//
+// A subtree pruned past maxPrunedBytes is not a fifth either, and since #283
+// not even the near miss it used to be. Past that budget the walk stops
+// recording what it prunes, so such a subtree gets no entry naming it — but
+// nothing under it is dropped from the index in exchange, because a record
+// that may be silently partial is not one this package will reconcile
+// against: the removal pass is skipped for the whole root, and one entry
+// saying the root went a scan without one stands for every subtree past the
+// budget, the same bargain the walk's own truncation makes.
 //
 // A directory renamed to a dot-prefix gets a version of that same protection,
 // at any depth, but only when the walk can actually tell a rename from a
@@ -479,7 +493,11 @@
 // that stopped at one of its own bounds is the widest form of that same case
 // rather than a different one: the removal pass does not run there at all, so
 // every row past the cut is one this run neither found present nor deleted,
-// and every one of them has its frame spared on that same reasoning.
+// and every one of them has its frame spared on that same reasoning. A root
+// whose pruned-byte budget ran out is that same widest form without the walk
+// ever being cut short — the removal pass is withheld from it too, for a
+// doubt about what was pruned rather than about what was reached, and every
+// row this run did not carry forward keeps its frame for the same reason.
 //
 // The set of live identifiers is otherwise read from those three columns and
 // never from what the run just extracted. A title whose file nobody touched,
@@ -655,14 +673,21 @@
 // maxPrunedBytes' own doc), so a flood of over-deep or unreadable directories
 // — or dot-prefixed ones, which spend the identical budget — can still
 // exhaust it, the same volume argument that applies to maxWalkedBytes. What
-// exhausting it costs is scoped rather than whole-root, though (#239, closing
-// a gap where this used to share maxWalkedBytes and could stop the walk
-// outright): further skips and hidden directories simply stop being added to
-// walkResult.skipped or hiddenDirs, falling back to the pre-#57/#238 handling
-// for just those additional subtrees — no per-subtree removeVanished
-// protection, and no dot-rename detection — while the walk keeps going and
-// removeVanished still runs normally for everything else in the same root,
-// including every subtree protected before the budget ran out.
+// exhausting it costs at the walk level is scoped rather than whole-root,
+// though (#239, closing a gap where this used to share maxWalkedBytes and
+// could stop the walk outright): further skips and hidden directories simply
+// stop being added to walkResult.skipped or hiddenDirs — no per-subtree
+// record, and so no finding naming them either — while the walk keeps going
+// and every subtree already recorded before the budget ran out keeps its
+// place. What that no longer costs those additional subtrees, since #283, is
+// the pre-#57/#238 handling: nothing is reconciled against a record that may
+// be silently partial. What it costs at the removal level is whole-root
+// after all, though, and deliberately so (#283, closing the gap that scoped
+// response left open): removeVanished cannot tell, from a skippedSet that
+// may itself be silently incomplete, which unprotected rows are genuinely
+// gone and which are not, so it does not run at all for the rest of that
+// root's scan once walkResult.prunedIncomplete is set — see its own doc, and
+// scanRoot's use of it alongside walkResult.truncated.
 //
 // All seven numbers are provisional — reasoned rather than measured on the Pi
 // this server targets, maxPrunedBytes among them only in the sense that it is
@@ -671,28 +696,35 @@
 // unmatched_repo.ReplaceForLibrary's write instead of the run dying somewhere
 // before it, at the same point on every retry, for ever.
 //
-// None of the other five costs a row on its own — maxWalkedIrregular is one
-// exception, and already has its own paragraph above and its own exception
-// in "Nothing is dropped silently": past it, an entry that had replaced an
-// already-indexed file can lose that file's row with nothing in the report
-// to say why, because the removal pass runs normally on a bound that never
-// sets walkResult.truncated. maxPrunedBytes is the other: a skipped subtree
-// or hidden directory chargePruned refuses to protect past that budget costs
-// its row exactly the same way and exactly as silently, since a finding is
-// only ever raised for a subtree this walk can also protect — see
-// chargePruned's own doc, and maxPrunedBytes' for why gating both on the one
-// verdict is what keeps the report bounded at all. A truncated walk skips
+// None of the other five costs a row on its own — maxWalkedIrregular is the
+// one exception, and already has its own paragraph above and its own
+// exception in "Nothing is dropped silently": past it, an entry that had
+// replaced an already-indexed file can lose that file's row with nothing in
+// the report to say why, because the removal pass runs normally on a bound
+// that never sets walkResult.truncated. maxPrunedBytes very nearly was a
+// second (#283): a skipped subtree or hidden directory chargePruned refuses
+// to protect past that budget used to cost its row exactly that way and
+// exactly as silently, since a finding is only ever raised for a subtree
+// this walk can also protect — see chargePruned's own doc. What stops that
+// now is walkResult.prunedIncomplete: once the budget runs out, removeVanished
+// does not run at all for the rest of that root's scan, the same whole-root
+// response a truncated walk already gets, and one ReasonPruneBudgetExhausted
+// finding says so — see maxPrunedBytes' own doc and its field's for why
+// gating the per-subtree finding on chargePruned's own verdict still keeps
+// the report bounded even though removal itself is no longer scoped to just
+// the one subtree once the budget is spent. A truncated walk skips
 // the removal pass for that root entirely — what it never got far enough to
 // see is not proof the file has left the mount, the same reasoning the
 // empty-root guard above applies for a different cause — so nothing above
 // the cut is deleted; it simply does not gain or lose an entry until the
 // root shrinks back under the bound or the bound is raised. A skipped
-// subtree within maxPrunedBytes gets the same protection without the same
-// cost to the rest of the root: removeVanished still runs for everything
-// outside it in the same scan, leaving only that one subtree's rows
-// untouched. A file past the series folder's bound keeps its row and loses
-// only its numbering — and because the cut is lexical while a season is
-// numeric, a season that survived the cut in full can lose its own numbering
+// subtree within maxPrunedBytes, while the budget still holds, gets the same
+// protection without the same cost to the rest of the root: removeVanished
+// still runs for everything outside it in the same scan, leaving only that
+// one subtree's rows untouched. A file past the series folder's bound keeps
+// its row and loses only its numbering — and because the cut is lexical
+// while a season is numeric, a season that survived the cut in full can lose
+// its own numbering
 // too: reconcileSeries tells naming.ParseSeries when a folder's file list may
 // be incomplete, for its own bound, the walk's, or a season beneath it the
 // walk pruned rather than enumerated — one it could not read, one nested too
