@@ -135,9 +135,11 @@ type rootIndex struct {
 //     rather than a half-erased one.
 //
 // produced collects the image identifier of every frame this root has in the
-// cache — the ones extracted this run and the ones already there that it found —
-// for the scan-wide sweep to spare. It is filled rather than returned because it is
-// scan-wide state that no single root owns, and because a root that fails part
+// cache — the ones extracted this run, the ones already there that it found,
+// and the ones protectSurvivors spares on behalf of a file this run left
+// unconfirmed rather than looked at — for the scan-wide sweep to spare. It is
+// filled rather than returned because it is scan-wide state that no single
+// root owns, and because a root that fails part
 // way through has still put real files on disk that the sweep must not treat as
 // orphans.
 //
@@ -481,6 +483,17 @@ func (s *Scanner) scanRoot(
 		}
 	}
 
+	// Spares the cached frame of every row this pass left standing without
+	// confirming anything about it — under a skipped subtree, only ever
+	// retained, or (on a truncated walk) simply past where the walk got to —
+	// the same rows removeVanished already declines to delete. Order against
+	// the thumbnailAll/produced update below does not matter: both only ever
+	// add to produced.
+	//
+	// index.files is deliberately the pre-removal snapshot removeVanished's own
+	// doc forbids reading as current — removed is what accounts for the difference.
+	protectSurvivors(produced, index.files, current, removed)
+
 	// After the removal so that a file which has gone is not extracted for, and
 	// before the titles because they are what write the identifiers it returns.
 	// It runs over every file still present rather than only the ones this scan
@@ -584,6 +597,57 @@ func untouched(produced map[string]struct{}, files []library.MediaFile, err erro
 // ever spares an id, never requires one to exist.
 func protectIndexed(produced map[string]struct{}, files []library.MediaFile) {
 	for _, file := range files {
+		produced[thumbnailID(file)] = struct{}{}
+	}
+}
+
+// protectSurvivors adds the cached-frame identifier of every row files holds
+// that this pass neither confirmed present in current nor deleted in removed,
+// to produced — the survivors removeVanished already declines to delete
+// without also declining to protect their frame.
+//
+// A row reaches here for exactly the reasons removeVanished itself already
+// reasons about: it is under a skipped subtree, which removeVanished leaves
+// standing without confirming anything about it; the walk retained its path
+// without ever handing it to applyProbes, so it is present but still missing
+// from current; or the walk was truncated, in which case removeVanished never
+// even ran and every row current does not carry forward is, by the same
+// argument, one this pass concluded nothing about. All three are the same
+// shape from here: a row current does not name and removed does not account
+// for. removed is taken as an explicit parameter, rather than inferred, so a
+// row that genuinely vanished this run is never swept up by "not in current"
+// alone — that row must still lose its frame.
+//
+// Without this, a file that is indexed but parsed into no title — the one
+// case referenced does not cover, since nothing ever names it in a row — has
+// its frame collected by the very next sweep the moment it survives a scan
+// only this way, even though nothing about the file changed. The next clean
+// scan of the same root then pays a full, serial ffmpeg extraction for it.
+//
+// Called for every root that gets as far as the removal pass, not only a
+// failed one — and unconditionally, including the truncated root where that
+// pass is skipped entirely, which is the case that needs it most: nothing
+// past the cut was deleted, so nothing past the cut was accounted for either.
+// protectIndexed alone only ever covers a root that failed before getting
+// this far, and a successful root still has files thumbnailAll never sees
+// this run.
+func protectSurvivors(
+	produced map[string]struct{},
+	files []library.MediaFile,
+	current map[string]library.MediaFile,
+	removed []library.MediaFile,
+) {
+	gone := make(map[string]struct{}, len(removed))
+	for _, file := range removed {
+		gone[file.RelativePath] = struct{}{}
+	}
+	for _, file := range files {
+		if _, kept := current[file.RelativePath]; kept {
+			continue
+		}
+		if _, deleted := gone[file.RelativePath]; deleted {
+			continue
+		}
 		produced[thumbnailID(file)] = struct{}{}
 	}
 }
@@ -747,7 +811,17 @@ func (s *Scanner) applyProbes(
 // two scans of the same change log the same sequence.
 //
 // It is also where rootIndex's snapshot stops being a description of the index:
-// nothing below this point may consult index.files expecting it to be current.
+// nothing below this point may consult index.files expecting it to be current,
+// with one deliberate exception. protectSurvivors reads it anyway, immediately
+// after this call, precisely to name what the snapshot no longer describes —
+// it is only correct because the rows deleted are returned here rather than
+// left for it to guess, so it can tell a survivor from a deletion. Any pass
+// added below that deletes a media_file row without appending it to what this
+// function returns silently breaks that: protectSurvivors reads that row as a
+// survivor and pins its frame against this run's sweep, with nothing in a log
+// to say why. The next scan loads a snapshot the row has left, so the frame is
+// collected then rather than never — a sweep deferred rather than a cache that
+// grows for ever, which is exactly why nobody would notice it.
 //
 // The rows come back because the caller cannot reconstruct them afterwards: the
 // series that lost an episode has to be stamped as changed, and by then the
