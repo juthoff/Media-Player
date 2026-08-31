@@ -155,6 +155,13 @@
 // not take a probe slot with it. Checking here as well would assert the same
 // policy in two places and close it in neither.
 //
+// A directory gets the identical treatment from the walk itself: every
+// directory open, root and interior alike, resolves through a single
+// os.Root scoped to the library root and refuses anything that is not a
+// directory on the descriptor it got, so a name the walk classified as a
+// directory but that became a link out of the root, or a pipe, in the gap
+// before the open is never descended into and never blocks the scan on it.
+//
 // # Change detection is size and modification time
 //
 // A file is handed to ffprobe when it is new, when its recorded size or
@@ -696,6 +703,44 @@
 // rows it has already indexed accumulate rather than being withdrawn — no row
 // deleted for a file that is still there, and no scan refused that could have
 // completed.
+//
+// One open still cannot be made non-blocking: os.OpenRoot itself, called once
+// per walk to establish the *os.Root every directory below the configured
+// root is then opened through. Every open that follows — the root's own
+// listing open and every interior directory descended into — carries
+// O_NONBLOCK and decides from the resulting descriptor, so none of them can
+// be parked in the kernel by a directory replaced with a named pipe between
+// the walk seeing it and opening it. os.OpenRoot itself takes no flags, and
+// an *os.Root can only be minted from a path — os.OpenRoot or Root.OpenRoot,
+// neither of which will take a descriptor the caller opened with flags of
+// its own — so the configured root path is the one place that guarantee does
+// not reach, and reaching it would mean giving up the confinement every open
+// below it now depends on. Unchanged, either way, from the walk's behavior
+// before it held an *os.Root at all. The same reasoning the root-Lstat guard
+// above rests on applies here too: a library's root is operator-configured,
+// not attacker-chosen, so this is a narrower and differently-shaped exposure
+// than the one #236 closed for every directory beneath it.
+//
+// os.OpenRoot also resolves the configured root by name exactly as the Lstat
+// guard above did, so between the two the root is still check-then-use the
+// same way a directory beneath it was before #236 — a root swapped for a
+// symlink elsewhere in the gap between them would be opened, not refused.
+// #236 scopes itself to every directory beneath the root, which this is not:
+// tracked separately rather than closed here.
+//
+// The *os.Root itself is held for the whole of one walk, not renewed per
+// directory and not cached across walks or requests. internal/streaming and
+// internal/media both mint a fresh one per request rather than caching one,
+// because a cached *os.Root is a descriptor to a directory and a directory
+// survives an SMB remount as a handle to the old filesystem — serving a
+// household stale bytes from an unmounted share is worse than paying for a
+// new Root each time. A walk accepts the same handle for longer, for the
+// length of one root's traversal rather than one file's, on the same
+// reasoning scanRoot already applies to a single scan: a run that started
+// against one mount and finished against a remounted one is a shape of
+// staleness this package already treats as a single run's problem to absorb,
+// not a reason to reopen partway through and risk resolving the second half
+// of a tree against a root the first half never saw.
 //
 // Numbering-mode overrides are issue #45.
 package scanner

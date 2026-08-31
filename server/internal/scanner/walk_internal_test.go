@@ -260,6 +260,16 @@
 // entries still truncates on this file's first budget — which is the only place
 // that charge is observable at all.
 //
+// Scenarios 33 and 34 are in walk_root_confinement_unix_test.go, build-tagged
+// for the same reason and separate from that file for a different one. Every
+// scenario above and every scenario there is about an entry that already was
+// what it is when its dirent was read; those two are about the interval after
+// that, where an entry the walk classified as a directory is something else by
+// the time the walk opens it. Nothing in this file has to account for them: they
+// stage a root of a film and a handful of empty directories, spend no budget
+// worth naming, and the outcome they most often produce is the interior-
+// directory skip scenarios 11, 16 and 17 already state deterministically.
+//
 // Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
 // that always blamed the entry count would pass 3 and fail 7, and it would
 // send an operator counting files under a root whose file count was never the
@@ -304,7 +314,9 @@
 //     scan. A symbolic link standing where the root itself should be is a
 //     different claim and is scenario 15, in walk_unix_internal_test.go; what
 //     the three whole-root bounds do and do not charge one is a third claim
-//     again, and is scenarios 26-32 in that same file.
+//     again, and is scenarios 26-32 in that same file; and an entry that became
+//     one only after its dirent was read is a fourth, and is scenarios 33 and
+//     34 in walk_root_confinement_unix_test.go.
 //   - The memory the depth bound saves. It is not observable from a Go test
 //     without instrumenting the allocator; scenario 8 asserts the behaviour it
 //     buys instead.

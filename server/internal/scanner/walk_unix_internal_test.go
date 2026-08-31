@@ -143,7 +143,10 @@
 //     on the identical dirent-type test a symbolic link does, so a fixture of
 //     them would restate the mechanism rather than test it, and staging one
 //     needs syscall.Mkfifo and a full scan — substitution_unix_test.go's, which
-//     owns them end to end.
+//     owns them end to end. A named pipe put where the walk had already read a
+//     directory is not that entry at all and never reaches this branch:
+//     scenario 34, in walk_root_confinement_unix_test.go, is the one that opens
+//     one.
 //   - A dot-named symbolic link, which the walk reports rather than drops
 //     because what an entry is outranks what it is called. That is an ordering
 //     claim about the classification itself and substitution_unix_test.go's to
