@@ -116,6 +116,25 @@ const (
 	// only their season and episode numbers are missing.
 	ReasonSeriesFolderTruncated = "this series folder holds more files than one scan will number at once"
 
+	// ReasonEpisodeSlotHeld is a file whose newly-resolved episode number
+	// collided, in the index's own unique (season, episode number) slot, with
+	// a stale row belonging to a file this run never handed to
+	// naming.ParseSeries at all — maxSeriesFolderFiles' cap, a truncated
+	// walk, or a subtree the walk skipped (see writeEpisodes's own doc for
+	// all three, and slotHolders for how it is told apart from the next
+	// paragraph).
+	//
+	// It is not a duplicate of anything this scan parsed together: that case
+	// is internal/naming's own per-parse check, naming.ReasonDuplicateEpisode,
+	// which rejects a second file resolving to an already-claimed slot before
+	// either ever reaches a write. A file that check rejected keeps its own
+	// stale row for the same reason an excluded one does, without being this
+	// condition — writeEpisodes tells the two apart by whether the slot's
+	// holder is a path this scan actually handed to the parser, and reports
+	// that case with naming.ReasonDuplicateEpisode instead, the pre-#268
+	// answer (#268).
+	ReasonEpisodeSlotHeld = "the file's resolved episode number is held by another file this scan left untouched"
+
 	// ReasonSubtreeUnreadable is a directory below the root the walk could not
 	// open or read — a permission the mount does not grant, ordinarily. Unlike
 	// the root itself failing the same way, this does not abort the scan: only
