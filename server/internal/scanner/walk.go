@@ -68,6 +68,13 @@ type walkResult struct {
 	// rather than trying to recover the same information from findings'
 	// reason strings. The other source is hiddenDirs, by way of a different
 	// mechanism entirely — see scanRoot's own use of both.
+	//
+	// Its own path is charged against maxPrunedBytes, the same rule
+	// hiddenDirs' own path is charged under — this set may hold only part of
+	// what the walk actually pruned once that budget is spent, and a subtree
+	// past it gets neither a finding nor a place here, falling back to the
+	// pre-#57 treatment for just that one subtree while removeVanished keeps
+	// running normally for everything else. See maxPrunedBytes' own doc.
 	skipped []string
 	// hiddenDirs are the relative paths of every dot-prefixed directory the
 	// walk pruned, at any depth — not for any of the reasons that populate
@@ -81,16 +88,17 @@ type walkResult struct {
 	// which is exactly the string scanRoot's lookup builds by walking an
 	// indexed row's own ancestor chain. See scanRoot's own use of this.
 	//
-	// Its own path is charged against maxWalkedBytes, on the same rule a
+	// Its own path is charged against maxPrunedBytes, on the same rule a
 	// skipped subtree's is: it is retained for the rest of the run, so a
 	// flood of long-named dot-prefixed directories can spend just as much of
-	// that budget as a flood of long-named files or skipped subtrees can. A
-	// walk that truncates may hold only part of this set — safe only because
-	// scanRoot skips the whole mechanism this feeds outright on a truncated
-	// walk, so no row's fate and no report entry ever turns on a dot-rename
-	// the cut happened to come before. Nil, not merely empty, on a walk that
-	// met no hidden directory at all — the ordinary rescan, which must not
-	// allocate for a feature it never uses.
+	// that budget as a flood of long-named skipped subtrees can. This set may
+	// hold only part of what the walk actually saw once that budget is
+	// spent — scanRoot's dot-rename pass simply finds no match for whatever
+	// this walk stopped recording, and reads it as an ordinary deletion
+	// instead of a rename, the same fallback a directory renamed before #238
+	// landed would have gotten. Nil, not merely empty, on a walk that met no
+	// hidden directory at all — the ordinary rescan, which must not allocate
+	// for a feature it never uses.
 	hiddenDirs map[string]struct{}
 	// truncated is whether either of the walk's two whole-root bounds cut it
 	// short — maxWalkedFiles on how many entries it visits, maxWalkedBytes on
@@ -101,18 +109,21 @@ type walkResult struct {
 	// cut names the cause and carries both counters, and is where an operator
 	// tells them apart.
 	//
-	// Neither maxWalkDepth nor maxWalkedIrregular is one of these two, and for
-	// the same reason: both are cheap for whoever can already write to the
-	// share to trip — a few dozen mkdir calls, or a few thousand ln -s calls —
-	// which says something about that one pocket of the tree and nothing about
-	// the rest of it, so neither gets a whole-root response. maxWalkDepth prunes
-	// just the one over-deep subtree, through skipped and a ReasonSubtreeTooDeep
-	// finding, the same way an unreadable interior directory is handled.
-	// maxWalkedIrregular stops adding new ReasonNotRegularFile findings once it
-	// is spent, without stopping the walk itself — that bound itself never
-	// raises a whole-root response, though a large enough ln -s flood still
-	// can, through maxWalkedFiles, the same as an equally large ordinary
-	// flood would. See each constant's own doc for why that asymmetry is the
+	// Neither maxWalkDepth, maxWalkedIrregular nor maxPrunedBytes is one of
+	// these two, and for the same reason: all three are cheap for whoever can
+	// already write to the share to trip — a few dozen mkdir calls, or a few
+	// thousand ln -s calls — which says something about that one pocket of the
+	// tree and nothing about the rest of it, so none of them gets a whole-root
+	// response. maxWalkDepth prunes just the one over-deep subtree, through
+	// skipped and a ReasonSubtreeTooDeep finding, the same way an unreadable
+	// interior directory is handled. maxWalkedIrregular stops adding new
+	// ReasonNotRegularFile findings once it is spent, without stopping the walk
+	// itself — that bound itself never raises a whole-root response, though a
+	// large enough ln -s flood still can, through maxWalkedFiles, the same as
+	// an equally large ordinary flood would. maxPrunedBytes stops granting
+	// further skipped or hidden subtrees their protection and their finding
+	// once it is spent, the same scoped response, on the same reasoning — see
+	// its own doc. See each constant's own doc for why that asymmetry is the
 	// right call.
 	//
 	// It is what stops a partial walk from being read as a complete account of
@@ -216,9 +227,11 @@ type walkResult struct {
 // constants that make that true.
 const maxWalkedFiles = 200_000
 
-// maxWalkedBytes bounds how many path bytes one root's walk will spend across
-// every relative path it computes, on top of maxWalkedFiles' bound on their
-// count.
+// maxWalkedBytes bounds how many path bytes one root's walk will spend on
+// ordinary file paths, on top of maxWalkedFiles' bound on their count. A path
+// the walk prunes rather than keeps — a skipped subtree's, a hidden
+// directory's, an irregular entry's — is never charged here; see
+// maxPrunedBytes and maxWalkedIrregular for what bounds each of those.
 //
 // maxWalkedFiles' own arithmetic assumes 300 bytes per entry, a generous
 // figure for a household's real filenames — but a relative path is built from
@@ -234,23 +247,22 @@ const maxWalkedFiles = 200_000
 // after two hundred thousand.
 //
 // Charged the way maxWalkedFiles is charged for a file — on being visited, not
-// on being kept — with one exception unique to this bound: a symbolic link or
-// other non-regular entry is exempt from it entirely, unlike maxWalkedFiles,
-// which it still spends a slot of after its own classification is decided. A
-// flood of irregular entries should trip maxWalkedIrregular, not this bound —
-// its path bytes are not charged here or anywhere else; the entry is counted
-// against maxWalkedIrregular instead, and that count is sized against the
-// worst-case path length precisely so that it bounds those bytes transitively
-// without this budget ever seeing them. A
+// on being kept — with two exempt classes: a symbolic link or other
+// non-regular entry, and any path the walk prunes rather than keeps. A
+// symbolic link or other non-regular entry is exempt entirely, unlike
+// maxWalkedFiles, which it still spends a slot of after its own
+// classification is decided. A flood of irregular entries should trip
+// maxWalkedIrregular, not this bound — its path bytes are not charged here or
+// anywhere else; the entry is counted against maxWalkedIrregular instead, and
+// that count is sized against the worst-case path length precisely so that it
+// bounds those bytes transitively without this budget ever seeing them. A
 // directory the walk descends into has no relative path computed for it at
-// all, so it costs nothing here. One the walk prunes rather than descends into
-// is different: skipSubtree charges its single relative path against this
-// budget the same way a file's is charged, because that path is retained in
-// walkResult.skipped for the rest of the run, standing in for everything below
-// it that this walk will never enumerate — a flood of long-named unreadable or
-// over-deep directories can spend just as much of this budget as a flood of
-// long-named files can, and leaving it uncharged would let that flood bypass
-// the bound entirely without ever computing a file's own path. A flood of
+// all, so it costs nothing here — nor does one the walk prunes rather than
+// descends into: an unreadable or over-deep interior directory, or a hidden
+// one, charges its own relative path against maxPrunedBytes instead, a
+// separate budget sized the same way but spent only by what this walk prunes
+// rather than enumerates for itself — see its own doc for why splitting it
+// out from this one matters. A flood of
 // dot-named files with long names still costs real allocation and comparison
 // work even though none of them are retained, and a budget that only charged
 // what got kept would miss exactly the entries this exists to bound; an
@@ -258,6 +270,42 @@ const maxWalkedFiles = 200_000
 // other two bounds' to catch instead — a wide one maxWalkedFiles', since every
 // directory does spend a slot there, and a deep one maxWalkDepth's.
 const maxWalkedBytes = 64 << 20
+
+// maxPrunedBytes bounds how many path bytes one root's walk will retain for
+// subtrees it pruned rather than finishing — an interior directory it could
+// not open or read, one it refused to descend into for nesting too deep, and
+// a hidden directory it never opened at all — separately from maxWalkedBytes'
+// identical bound on ordinary file paths.
+//
+// Both budgets are charged the same way — on being computed, whether or not
+// the path ends up kept, the tipping one included — but what they bound
+// differs: maxWalkedBytes prices every ordinary file path this walk
+// computes, kept or not; this one prices only what a pruned subtree's path
+// stands in for — everything below it that this walk will never enumerate
+// for itself, whether that subtree ends up individually protected or not.
+// What differs is what floods them — real file volume on the mount for
+// maxWalkedBytes, a bare flood of mkdir calls for this one, no file content
+// required at all — so keeping them separate is what stops the cheaper flood
+// from reaching the same consequence the more expensive one earns. Sized
+// identically to maxWalkedBytes, by definition rather than a second
+// independently-reasoned figure, because nothing about the cost per byte
+// differs between the two; the two move together if maxWalkedBytes is ever
+// retuned.
+//
+// Unlike maxWalkedBytes, spending this budget does not stop the walk: past
+// this many bytes, chargePruned simply stops granting further skipped or
+// hidden subtrees the protection result.skipped and result.hiddenDirs give —
+// see their own docs for what that costs — while the walk continues
+// everywhere else exactly as if the bound did not exist. skipSubtree also
+// withholds the subtree's finding once chargePruned refuses it, not only its
+// protection: a household is never told about a subtree this run cannot also
+// protect, the same choice maxWalkedIrregular makes once its own bound runs
+// out, and the one that keeps this budget bounding what the report retains
+// as well as what removeVanished consults. One WARN line at the point it is
+// spent records the moment, logged once by chargePruned itself. It never
+// sets walkResult.truncated: nothing about the rest of the root is in doubt,
+// so removeVanished keeps running for everything the bound didn't reach.
+const maxPrunedBytes = maxWalkedBytes
 
 // maxWalkedIrregular bounds how many non-regular entries one root's walk will
 // individually report, out of however many it classifies — a symbolic link, a
@@ -396,12 +444,15 @@ const maxWalkedIrregular = 4_096
 // standing rather than reading them as gone, since nothing under a skipped
 // path was ever visited to say otherwise.
 //
-// "By itself" carries real weight: skipSubtree charges the skipped
-// directory's own path against maxWalkedBytes the same way a file's path is
-// charged, so a flood of over-deep directories can still tip that budget and
-// stop the whole walk — not because depth demanded it, but because the flood
-// itself is the kind of volume maxWalkedBytes exists to catch. One over-deep
-// directory never does; enough of them, named long enough, still can.
+// "By itself" still means something, though: skipSubtree charges the skipped
+// directory's own path against maxPrunedBytes, the same separate budget a
+// hidden or unreadable directory's path is charged against, so a flood of
+// over-deep directories, named long enough, still spends that budget and can
+// exhaust it. What changes is the consequence: exhausting maxPrunedBytes
+// stops granting further skips their individual protection, it does not stop
+// the walk — see maxPrunedBytes' own doc. One over-deep directory never comes
+// close to spending it; enough of them, named long enough, still can, just
+// without taking the rest of the root down with them.
 const maxWalkDepth = 64
 
 // readDirBatchSize bounds how many entries walkRoot asks for in one
@@ -561,7 +612,8 @@ const readDirBatchSize = 512
 // *fs.PathError, whose message embeds the absolute path.
 func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult, error) {
 	var result walkResult
-	var visited, pathBytes, unreadableSkips, tooDeepSkips, irregular int
+	var visited, pathBytes, prunedBytes, unreadableSkips, tooDeepSkips, irregular int
+	var prunedBudgetSpent bool
 
 	// Shared by both whole-root bounds above, so that tripping either one
 	// leaves the same single finding and the same warning shape, with "cause"
@@ -590,9 +642,8 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		// get at the end of this function entirely (see maxWalkedIrregular's
 		// own doc for its own, non-terminating response, and skipSubtree for
 		// the other two), so this is the only place a run that both spent one
-		// of those and then truncated on ordinary volume gets to say how many
-		// — including the case where the skips themselves are what tipped
-		// pathBytes over.
+		// of those and then separately truncated on ordinary file volume gets
+		// to say how many.
 		s.logger.WarnContext(ctx, "a library root holds more than the walk will process in one scan",
 			"library", lib.Name, "cause", cause, "limit", limit,
 			"visited", visited, "pathBytes", pathBytes, "irregular", irregular,
@@ -602,30 +653,58 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		result.truncated = true
 	}
 
+	// chargePruned charges relPath's length against maxPrunedBytes, the
+	// budget shared by every skipped or hidden subtree's own path, and
+	// reports whether the caller may still retain it — append it to
+	// result.skipped or result.hiddenDirs. Unlike truncate, exhausting this
+	// budget never stops the walk: once spent, it stays spent for the rest of
+	// this run, and every further skip or hidden directory is still pruned,
+	// still gets its own finding where one applies, and still costs nothing
+	// to its own subtree — it just stops being individually protected from
+	// removeVanished, falling back to the pre-#57/#238 treatment for that one
+	// entry while everything else, including subtrees already protected
+	// before the budget ran out, keeps its existing protection. Logged
+	// exactly once, on the call that spends it, guarded by prunedBudgetSpent
+	// the same way truncate's own callers guard against calling it twice.
+	chargePruned := func(relPath string) bool {
+		if prunedBudgetSpent {
+			return false
+		}
+		prunedBytes += len(relPath)
+		if prunedBytes > maxPrunedBytes {
+			prunedBudgetSpent = true
+			s.logger.WarnContext(ctx, "a library root pruned more subtrees than this scan will individually protect",
+				"library", lib.Name, "limit", maxPrunedBytes, "prunedBytes", prunedBytes,
+				"skipped", len(result.skipped), "hiddenDirs", len(result.hiddenDirs),
+				"unreadable", unreadableSkips, "tooDeep", tooDeepSkips)
+			return false
+		}
+		return true
+	}
+
 	// skipSubtree records that one interior directory was pruned without being
-	// enumerated at all — too deep to open, or failed to open or read — rather
-	// than stopping the whole walk the way truncate does. dirPath is absolute;
-	// what gets recorded is the relative path relativeTo makes of it, which is
-	// what removeVanished later consults, by prefix, to leave that subtree's
-	// previously-indexed rows standing rather than reading them as gone, since
-	// nothing under a skipped path was ever visited to say otherwise. Falling
-	// back to a pathless finding on the vanishingly-unreachable case relativeTo
-	// fails matches naming.ReasonPathNotRelative's own fallback for a file in
-	// the same position — but a pathless finding here cannot protect anything
-	// by prefix, since there is no prefix to protect; that gap is accepted the
-	// same way the file case already is, on the same "unreachable in practice"
-	// grounds.
-	// skipSubtree's bool return is whether the walk should keep going: false
-	// means it already called truncate and the caller must return result, nil
-	// immediately, the same as every other truncate call site does.
-	skipSubtree := func(dirPath string, reason string) bool {
+	// enumerated at all — too deep to open, or failed to open or read. dirPath
+	// is absolute; what gets recorded is the relative path relativeTo makes of
+	// it, which is what removeVanished later consults, by prefix, to leave
+	// that subtree's previously-indexed rows standing rather than reading
+	// them as gone, since nothing under a skipped path was ever visited to
+	// say otherwise. Falling back to a pathless finding on the
+	// vanishingly-unreachable case relativeTo fails matches
+	// naming.ReasonPathNotRelative's own fallback for a file in the same
+	// position — but a pathless finding here cannot protect anything by
+	// prefix, since there is no prefix to protect; that gap is accepted the
+	// same way the file case already is, on the same "unreachable in
+	// practice" grounds.
+	// It never stops the walk: chargePruned's own budget can run out from
+	// underneath it, but exhausting that budget only withholds this one
+	// subtree's protection rather than aborting anything — see chargePruned's
+	// own doc.
+	skipSubtree := func(dirPath string, reason string) {
 		relPath, ok := relativeTo(lib.Path, dirPath)
 		if !ok {
 			result.findings = append(result.findings, finding{reason: naming.ReasonPathNotRelative})
-			return true
+			return
 		}
-		result.skipped = append(result.skipped, relPath)
-		result.findings = append(result.findings, finding{relPath, reason})
 		// Counted here rather than logged here: a directory of many small
 		// unreadable or over-deep subdirectories could otherwise write one
 		// WARN record per subtree — up to maxWalkedFiles of them — to logs
@@ -636,27 +715,33 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		// skip reason added later is neither silently attributed to
 		// "unreadable" nor left uncounted — it would fall through to
 		// neither counter and stand out against len(result.skipped) in the
-		// aggregate log instead of quietly inflating the wrong one.
+		// aggregate log instead of quietly inflating the wrong one. Counted
+		// regardless of chargePruned's own verdict below, unlike the finding
+		// and result.skipped themselves: an operator's aggregate view of how
+		// many subtrees this walk met should not go quiet just because the
+		// pruned-byte budget ran out partway through meeting them.
 		switch reason {
 		case ReasonSubtreeTooDeep:
 			tooDeepSkips++
 		case ReasonSubtreeUnreadable:
 			unreadableSkips++
 		}
-		// Charged the same way a file's path is charged, and for the same
-		// reason: a skipped directory's relative path is retained in
-		// result.skipped for the rest of this run, so a flood of long-named
-		// unreadable or over-deep directories can spend just as much memory
-		// as a flood of long-named files can — the exact axis maxWalkedBytes
-		// exists to bound. Leaving it uncharged here would let an attacker
-		// reach the same retained-byte total maxWalkedBytes was built to stop
-		// without ever computing a file's own relative path at all.
-		pathBytes += len(relPath)
-		if pathBytes > maxWalkedBytes {
-			truncate("bytes", maxWalkedBytes)
-			return false
+		// The finding is gated on chargePruned's own verdict, not recorded
+		// unconditionally: relPath is retained by finding{relPath, reason}
+		// exactly as it is by result.skipped, so a household-facing finding
+		// this walk cannot also protect is not just a false promise — its
+		// own reasons.go doc claims the previously-indexed rows are "left
+		// standing" whenever this reason is reported — it would also be an
+		// unbounded second copy of the same string, on the same "flood of
+		// long-named directories" axis maxPrunedBytes exists to bound.
+		// Gating both on the one call is what keeps a report entry and its
+		// protection from ever disagreeing, the same way maxWalkedIrregular
+		// stops adding new findings, not just new retained entries, once its
+		// own bound runs out.
+		if chargePruned(relPath) {
+			result.skipped = append(result.skipped, relPath)
+			result.findings = append(result.findings, finding{relPath, reason})
 		}
-		return true
 	}
 
 	// dirFrame is one directory the traversal is currently holding open: the
@@ -843,9 +928,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				// already processed, so unlike the other two skip sites
 				// this one protects rows the walk did enumerate, not only
 				// ones it never reached — see walkResult.skipped.
-				if !skipSubtree(top.path, ReasonSubtreeUnreadable) {
-					return result, nil
-				}
+				skipSubtree(top.path, ReasonSubtreeUnreadable)
 				popTop()
 				continue
 			}
@@ -958,7 +1041,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				// from the other bounds.
 				//
 				// Its own relative path is recorded before the continue, at
-				// the cost of a byte charge against maxWalkedBytes — see
+				// the cost of a byte charge against maxPrunedBytes — see
 				// hiddenDirs' own doc for why, and skipSubtree just above for
 				// the identical charge on a skipped directory's path.
 				// relativeTo's failure case is left unrecorded rather than
@@ -966,18 +1049,14 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				// other hidden entry: the one thing this walk drops without
 				// a finding to show for it.
 				//
-				// A cut here leaves hiddenDirs partial for the rest of this
-				// walk — safe only because scanRoot skips removeVanished
-				// entirely on a truncated root, so no row's fate ever turns
-				// on a dot-rename this budget cut the walk off before
-				// seeing.
+				// chargePruned running out from underneath this leaves
+				// hiddenDirs partial for the rest of the walk: a dot-rename
+				// past that point is read by scanRoot as an ordinary
+				// deletion instead of protected, the pre-#238 fallback for
+				// exactly that one directory, while the walk itself keeps
+				// going and removeVanished still runs for everything else.
 				hiddenPath := filepath.Join(top.path, entry.Name())
-				if relPath, ok := relativeTo(lib.Path, hiddenPath); ok {
-					pathBytes += len(relPath)
-					if pathBytes > maxWalkedBytes {
-						truncate("bytes", maxWalkedBytes)
-						return result, nil
-					}
+				if relPath, ok := relativeTo(lib.Path, hiddenPath); ok && chargePruned(relPath) {
 					if result.hiddenDirs == nil {
 						result.hiddenDirs = make(map[string]struct{})
 					}
@@ -992,16 +1071,13 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			// fd. Unlike the two whole-root bounds, tripping maxWalkDepth
 			// itself does not stop the walk: see maxWalkDepth's own doc for
 			// why one over-deep directory is skipped rather than aborting
-			// everything after it. skipSubtree can still stop the walk from
-			// underneath this, though, if the skip's own path tips
-			// maxWalkedBytes over — a flood of over-deep directories is
-			// exactly the flood that bound exists to catch.
+			// everything after it. A flood of over-deep directories can still
+			// spend chargePruned's own budget, but never the walk itself —
+			// see maxPrunedBytes' own doc.
 			if len(stack)+1 > maxWalkDepth {
 				// Logged once, in aggregate, at the end of the walk — see
 				// skipSubtree.
-				if !skipSubtree(dirPath, ReasonSubtreeTooDeep) {
-					return result, nil
-				}
+				skipSubtree(dirPath, ReasonSubtreeTooDeep)
 				continue
 			}
 			childRelPath := filepath.Join(top.rootRelPath, entry.Name())
@@ -1016,9 +1092,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 				// dirent's own IsDir() no longer agrees with by the time the
 				// open resolved — either way there is nothing here to
 				// descend into, which is what this branch already handles.
-				if !skipSubtree(dirPath, ReasonSubtreeUnreadable) {
-					return result, nil
-				}
+				skipSubtree(dirPath, ReasonSubtreeUnreadable)
 				continue
 			}
 			stack = append(stack, dirFrame{file: dir, path: dirPath, rootRelPath: childRelPath})
@@ -1094,10 +1168,17 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	}
 
 	// One line for the whole walk rather than one per skip — see skipSubtree.
-	// unreadableSkips and tooDeepSkips add up to len(result.skipped), less
-	// whatever fell into the pathless-fallback case skipSubtree accepts as
-	// unreachable in practice.
-	if len(result.skipped) > 0 {
+	// unreadableSkips and tooDeepSkips count every skip attempted, so once
+	// chargePruned's own budget has refused any of them they run ahead of
+	// len(result.skipped) by that many, on top of whatever fell into the
+	// pathless-fallback case skipSubtree accepts as unreachable in practice —
+	// the two no longer simply add up the way they did before #239.
+	//
+	// Keyed on the counters rather than on len(result.skipped): a root whose
+	// very first skip already found chargePruned's budget spent by an earlier
+	// flood of hidden directories would otherwise write no line here at all,
+	// even though unreadableSkips or tooDeepSkips is not zero.
+	if unreadableSkips > 0 || tooDeepSkips > 0 {
 		s.logger.WarnContext(ctx, "one or more subtrees were skipped rather than walked in this scan",
 			"library", lib.Name, "skipped", len(result.skipped),
 			"unreadable", unreadableSkips, "tooDeep", tooDeepSkips)
@@ -1147,10 +1228,11 @@ func (s *Scanner) indexes(name string) bool {
 // spends one entry of the walk's budget and its whole subtree spends none —
 // nothing below it is read, statted or reported. It spends a second thing too:
 // its own relative path is retained in walkResult.hiddenDirs and charged
-// against maxWalkedBytes the same as any other retained string, at any depth —
-// see hiddenDirs' own doc for why. A hidden file is only left unrecorded, which
-// is not the same as being retained: the name reaches neither list, so a row an
-// earlier build indexed for a resource fork is read as gone and removed.
+// against maxPrunedBytes the same as any other retained pruned-subtree path,
+// at any depth — see hiddenDirs' own doc for why. A hidden file is only left
+// unrecorded, which is not the same as being retained: the name reaches
+// neither list, so a row an earlier build indexed for a resource fork is
+// read as gone and removed.
 func isHidden(name string) bool {
 	return strings.HasPrefix(name, ".")
 }
