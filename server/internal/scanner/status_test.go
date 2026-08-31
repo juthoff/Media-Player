@@ -193,6 +193,16 @@
 //     WARN. Checks: Status.State, Counts.Unmatched, the one unmatched
 //     row's Path and Reason, that the skip WARN was logged and the rename
 //     WARN was not, and Counts.FilesRemoved
+//  24. a flood of skipped subtrees that spends only the walk's separate
+//     pruned-byte sub-budget still reconciles the rest of the root in the
+//     same scan — #239's own end-to-end claim: unlike a flood large enough
+//     to trip maxWalkedBytes itself, which used to disarm removeVanished
+//     for the whole root, spending the narrower sub-budget the walk gives
+//     skipped and hidden subtrees must never do that. Checks: Status.State,
+//     Counts.FilesSeen, FilesAdded, FilesUpdated, FilesRemoved and
+//     Unmatched, that a film genuinely deleted elsewhere in the same root
+//     is removed from the index, that one that survives is not, and that
+//     the pruned-budget WARN was logged
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -2879,6 +2889,89 @@ func TestStatus(t *testing.T) {
 				"own protections did not hold")
 		}
 	})
+
+	t.Run("a flood of skipped subtrees that spends only the pruned-byte sub-budget still reconciles the rest of the root", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Counts.FilesSeen,
+		// FilesAdded, FilesUpdated, FilesRemoved and Unmatched, that a film
+		// genuinely deleted elsewhere in the same root is removed from the
+		// index, that one that survives elsewhere in the root is not, and
+		// that the pruned-budget WARN was logged.
+		//
+		// #239's own end-to-end claim, and the reason walk_internal_test.go's
+		// own precise boundary tests are not the whole story: a flood of
+		// skipped subtrees large enough to spend the walk's separate
+		// pruned-byte sub-budget must not disarm removeVanished for the
+		// whole root the way spending maxWalkedBytes itself still does.
+		// Scenario 10 and 11 above already prove one skipped subtree leaves
+		// the rest of the root reconciling normally; this proves the same
+		// holds once that protection itself runs out, which is the gap #239
+		// was filed to close.
+		//
+		// Report.Truncated is deliberately not checked here: this fixture's
+		// tens of thousands of findings run straight past maxReportUnmatched
+		// on their own, which sets that flag for a reason that has nothing to
+		// do with this scenario — Counts.Unmatched, unaffected by that cap,
+		// is where the true total belongs, and it is checked below instead.
+		t.Parallel()
+
+		root := t.TempDir()
+		writeMedia(t, root, "Casablanca (1942).mp4", defaultFiller)
+		writeMedia(t, root, "Metropolis (1927).mp4", defaultFiller)
+		protectedChildren := skipFloodChain(t, root, "Tief")
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		// The row this scenario exists to pin as removed: genuinely gone
+		// from disk, and unrelated to the flood of skips elsewhere in the
+		// root.
+		vanished := seedIndexedRow(t, db, roots[0].ID, "Vanished (1999).mp4")
+		// And the row it exists to pin as still there: an ordinary film
+		// already indexed by an earlier scan, which this run must confirm
+		// present rather than remove.
+		survivor := seedIndexedRow(t, db, roots[0].ID, "Metropolis (1927).mp4")
+
+		s, recorder := recordingScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — a flood of skipped subtrees spends only "+
+				"its own sub-budget, never the whole-root one, so the run must complete rather "+
+				"than fail", status.State, status.Error, scanner.StateCompleted)
+		}
+
+		checkCounts(t, status.Counts, counts{
+			seen: 2, added: 1, updated: 1, removed: 1, unmatched: protectedChildren,
+		})
+
+		if _, err := db.MediaFiles().Get(t.Context(), vanished.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a film genuinely gone elsewhere in the "+
+				"root must still be reconciled during a scan whose flood of skips only spent the "+
+				"separate pruned-byte sub-budget", vanished.ID, err, storage.ErrNotFound)
+		}
+		if got, err := db.MediaFiles().Get(t.Context(), survivor.ID); err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the surviving film's row — normal "+
+				"reconciliation elsewhere in the root must not be caught up in the flood",
+				survivor.ID, err)
+		} else if got.RelativePath != survivor.RelativePath {
+			t.Errorf("the surviving row's RelativePath = %q, want %q",
+				got.RelativePath, survivor.RelativePath)
+		}
+
+		var sawPrunedBudget bool
+		for _, w := range recorder.warnings(t) {
+			if w.Message == "a library root pruned more subtrees than this scan will individually protect" {
+				sawPrunedBudget = true
+			}
+		}
+		if !sawPrunedBudget {
+			t.Error("no warning logged for the pruned-byte sub-budget — the fixture is supposed " +
+				"to spend it, so the rest of this scenario proves nothing about the whole root " +
+				"still reconciling once it does")
+		}
+	})
 }
 
 // deletedLibraryFolder is the media folder of the fixture below, deleted
@@ -2915,6 +3008,98 @@ func overDeepChain(t *testing.T, root, top string) string {
 		t.Fatalf("creating the over-deep chain below %q: %v", top, err)
 	}
 	return relPath
+}
+
+// maxPrunedBytesRestated restates scanner.maxPrunedBytes, which is
+// unexported. Written out here for the reason walkDepthCap is: this scenario
+// needs to spend it deliberately, and a test that read the constant back out
+// of the package could not notice the two drifting apart.
+const maxPrunedBytesRestated = 64 << 20
+
+// maxWalkedFilesRestated restates scanner.maxWalkedFiles, for the same
+// reason maxPrunedBytesRestated does — this fixture must stay comfortably
+// under it, or the entry-count bound would stop the walk before the
+// pruned-byte sub-budget ever ran out.
+const maxWalkedFilesRestated = 200_000
+
+// skipFloodPathMax is the longest absolute path skipFloodChain will risk
+// writing, held well inside the 1,024 bytes of the strictest platform the
+// server is built for — the same bound walk_internal_test.go's own skipFlood
+// fixture holds itself to, and for the same reason.
+const skipFloodPathMax = 1_000
+
+// skipFloodChain writes a chain of walkDepthCap-1 directories below top — the
+// deepest the walk will still open — and then floods it with enough children
+// one level too deep to open that their relative paths alone spend well past
+// scanner.maxPrunedBytes, without coming close to scanner.maxWalkedFiles. It
+// returns how many of those children fit inside the sub-budget — a finding is
+// only ever raised for a subtree the walk can also protect (see skipSubtree's
+// own doc), so that is exactly how many ReasonSubtreeTooDeep findings, not
+// the larger number of children actually created, the walk will report.
+//
+// Every segment of the chain and every child's own name is padded to the
+// same length, so that every child costs the same against the sub-budget —
+// walk_internal_test.go's own skipFlood fixture uses the identical
+// arrangement, and for the same reason: which child the walk happens to
+// charge last is the filesystem's business, not this scenario's, and a
+// fixture spent several times over rather than built to the exact boundary
+// does not need to know.
+func skipFloodChain(t *testing.T, root, top string) int {
+	t.Helper()
+
+	// A directory's depth is one for the library root plus one per segment of
+	// its relative path (overDeepChain's own comment), and the walk still
+	// opens a directory at depth walkDepthCap but refuses one at
+	// walkDepthCap+1. So the chain below stops one segment short of
+	// overDeepChain's own boundary — walkDepthCap-1 segments, depth
+	// walkDepthCap — which is the deepest directory the walk still opens;
+	// every child created inside it sits at depth walkDepthCap+1 and is what
+	// gets skipped.
+	nameLen := (skipFloodPathMax - len(root) - 1 - (walkDepthCap - 1)) / walkDepthCap
+	if nameLen < 4 {
+		t.Skipf("this scenario needs paths of %d segments inside %d bytes, and the temporary "+
+			"directory %q already spends %d of them — there is no room left to build the fixture in",
+			walkDepthCap, skipFloodPathMax, root, len(root))
+	}
+
+	segments := []string{top}
+	for len(segments) < walkDepthCap-1 {
+		segments = append(segments, fmt.Sprintf("%0*d", nameLen, len(segments)))
+	}
+	relChain := strings.Join(segments, "/")
+	deepest := filepath.Join(root, filepath.FromSlash(relChain))
+	if err := os.MkdirAll(deepest, 0o755); err != nil {
+		t.Fatalf("creating the skip-flood chain below %q: %v", top, err)
+	}
+
+	// Computed from the chain actually built rather than restated as
+	// walkDepthCap*nameLen, because top itself is not padded to nameLen —
+	// assuming it were used to undercount how many children the budget
+	// protects.
+	perChild := len(relChain) + 1 + nameLen
+	// A few thousand children past the boundary rather than built to it
+	// exactly: this scenario is about removeVanished still running
+	// elsewhere in the root once the sub-budget is spent, not about the
+	// boundary itself, which walk_internal_test.go already covers.
+	children := maxPrunedBytesRestated/perChild + 1_000
+	if entries := children + walkDepthCap; entries >= maxWalkedFilesRestated {
+		t.Fatalf("spending the %d-byte pruned sub-budget at %d bytes a flood child takes %d "+
+			"entries, which is past the %d-entry budget — the entry count would stop this walk "+
+			"before the byte one ever ran out",
+			maxPrunedBytesRestated, perChild, entries, maxWalkedFilesRestated)
+	}
+
+	for i := range children {
+		name := fmt.Sprintf("%0*d", nameLen, i)
+		if err := os.Mkdir(filepath.Join(deepest, name), 0o755); err != nil {
+			t.Fatalf("creating flood child %d of the skip-flood fixture: %v", i, err)
+		}
+	}
+	// Integer division floors, which is exactly right here: perChild*protected
+	// is the largest multiple that still fits inside maxPrunedBytesRestated,
+	// so the (protected+1)th child is the one whose charge crosses it — billed
+	// and then refused, same as walk_internal_test.go's own tree.overflowAt-1.
+	return maxPrunedBytesRestated / perChild
 }
 
 // makeUnreadableDir takes every permission off a directory and gives them back

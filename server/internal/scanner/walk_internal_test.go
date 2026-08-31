@@ -97,17 +97,25 @@
 // first.
 //
 // TestWalkChargesSkippedSubtreePaths holds the shape neither of those two can
-// reach: a root that spends the whole byte budget without the walk ever
-// computing a single file's relative path. A skipped subtree's path is retained
-// in walkResult.skipped for the rest of the run and handed to the removal pass
-// afterwards, so it costs exactly what a file's path costs — and a budget that
-// charged only files would let a tree of nothing but skipped directories retain
-// the same tens of megabytes maxWalkedBytes exists to bound while every one of
-// the walk's own counters reported room to spare. Its fixture is one chain as
-// deep as the walk will go with a flood of children at the bottom, each of them
-// one level too deep to open: one mkdir per skip, and a relative path made long
-// by the sixty-three segments above it rather than by any single name, which is
-// what keeps it to the fewest directories that can cross the bound at all.
+// reach: a root that spends maxPrunedBytes, the separate sub-budget skipped
+// and hidden subtrees share, without the walk ever computing a single file's
+// relative path. A skipped subtree's path is retained in walkResult.skipped
+// for the rest of the run and handed to the removal pass afterwards, so it
+// costs exactly what a file's path costs against its own budget — and a
+// budget that charged only files would let a tree of nothing but skipped
+// directories retain the same tens of megabytes without any of the walk's own
+// counters ever seeing it. Unlike maxWalkedBytes, spending this one does not
+// stop the walk (#239): past it, chargePruned simply stops granting further
+// skips or hidden directories their protection, and the walk continues
+// everywhere else exactly as if the bound did not exist. Its fixture is one
+// chain as deep as the walk will go with a flood of children at the bottom,
+// each of them one level too deep to open: one mkdir per skip, and a relative
+// path made long by the sixty-three segments above it rather than by any
+// single name, which is what keeps it to the fewest directories that can
+// cross the bound at all. The same chain, flooded with dot-prefixed children
+// instead, is what proves hidden directories spend the identical budget, and
+// a chain flooded with both proves they share one budget rather than getting
+// one each.
 //
 // TestWalkBoundsDirectoryDepth holds what neither of the other two can reach: a
 // chain of directories. maxWalkedFiles counts a directory once however deep it
@@ -134,10 +142,12 @@
 // same reason: an indexed file is a name with an extension and a few bytes
 // behind it, because the walk stats what it might index and opens nothing.
 //
-// Scenarios, four on the entry budget, six on the byte budget — three spending
-// it on file paths and three on the paths of skipped subtrees, which are
-// retained just as long and cost just as much — eight on the depth bound and
-// the interior-directory skip it shares its mechanism with, one on the batching
+// Scenarios, four on the entry budget, three on the byte budget spent on file
+// paths, three plus two more on maxPrunedBytes — the separate sub-budget
+// skipped and hidden subtrees share, added for #239, three of them on
+// skipped-subtree paths and the other two on hidden directories alone and on
+// the two sharing the one budget — eight on the depth bound and the
+// interior-directory skip it shares its mechanism with, one on the batching
 // underneath all of it, one table over the ways a walk can fail, and four on
 // what walkResult.hiddenDirs records — #238's own evidence, which of a
 // directory's dot-prefixed name, its depth, and its being a directory rather
@@ -219,22 +229,23 @@
 //     descriptors this process holds open before and after five completed walks
 //     over a root holding one unreadable subtree and one over-deep one, the
 //     error each walk returned, and len(walkResult.skipped) for each
-//  19. a flood of skipped subtrees just under the byte budget is walked to the
-//     end — checks: walkResult.truncated, the absence of any ReasonWalkTruncated
-//     finding, len(walkResult.skipped), len(walkResult.findings) and the reason
-//     each carries, the number of log records and the one record's Message,
-//     Skipped, Unreadable and TooDeep, and the tree's entry count against
-//     maxWalkedFiles
-//  20. a flood of skipped subtrees past the byte budget truncates the walk —
-//     checks: walkResult.truncated, the number of ReasonWalkTruncated findings
-//     and the path the one of them carries, len(walkResult.skipped),
-//     len(walkResult.findings), the number of log records, the one record's
-//     Level, library, Message, Cause, Limit, Unreadable and TooDeep, that no
-//     record renders the root's own path, and the tree's entry count against
-//     maxWalkedFiles
-//  21. truncating from inside a skip leaves no directory open — checks: the
-//     number of descriptors this process holds open before and after three
-//     walks that truncate at the deepest level the bound allows, and
+//  19. a flood of skipped subtrees just under the byte sub-budget is walked to
+//     the end — checks: walkResult.truncated, the absence of any
+//     ReasonWalkTruncated finding, len(walkResult.skipped),
+//     len(walkResult.findings) and the reason each carries, the number of log
+//     records and the one record's Message, Skipped, Unreadable and TooDeep,
+//     and the tree's entry count against maxWalkedFiles
+//  20. a flood of skipped subtrees past the byte sub-budget keeps walking but
+//     stops individually protecting further skips — checks: walkResult.truncated
+//     (false), the absence of any ReasonWalkTruncated finding,
+//     len(walkResult.skipped), len(walkResult.findings) and the reason each
+//     carries, the number of log records and the two records' Message, Skipped,
+//     HiddenDirs, Unreadable and TooDeep, that no record renders the root's own
+//     path, and the tree's entry count against maxWalkedFiles
+//  21. truncating deep in the tree still closes every directory it held open —
+//     checks: the number of descriptors this process holds open before and
+//     after three walks that truncate on an ordinary file's own maxWalkedBytes
+//     charge at the deepest level the depth bound allows, and
 //     walkResult.truncated for each
 //  22. a dot-prefixed directory is recorded under its exact relative path, at
 //     any depth — checks: walkResult.hiddenDirs against the exact set of two
@@ -246,6 +257,17 @@
 //     walkResult.hiddenDirs (empty) and len(walkResult.files)
 //  25. a walk with no hidden directory leaves the map nil — checks:
 //     walkResult.hiddenDirs (nil, not merely empty)
+//
+// Two further scenarios, added for #239 and deliberately left out of the
+// numbered sequence above rather than renumbering it and every cross-reference
+// into walk_unix_internal_test.go's own 26-32, sit between 20 and 21 in
+// TestWalkChargesSkippedSubtreePaths: a flood of hidden directories alone past
+// the byte sub-budget stops recording further ones the same way scenario 20's
+// flood of skips does, checked the same way with HiddenDirs standing in for
+// Skipped; and a flood mixing both kinds proves they share one sub-budget
+// rather than one each, checked by asserting the combined total of
+// walkResult.skipped and hiddenDirs against the sub-budget's boundary, and the
+// one record's Skipped and HiddenDirs summing to that same total.
 //
 // Scenario 15 and scenarios 26-32 are in walk_unix_internal_test.go, which
 // needs os.Symlink and is build-tagged for it. Three of the seven later ones
@@ -612,8 +634,11 @@ type budgetLogRecord struct {
 	// truncation and carries no cause or limit of the kind above.
 	Irregular int `json:"irregular"`
 	// Skipped is how many subtrees the walk pruned rather than aborting the
-	// whole root for, carried on the one aggregate record a walk with any
-	// skips writes at its own end.
+	// whole root for, carried on the aggregate record a walk with any skips
+	// writes at its own end, and on chargePruned's own record once
+	// maxPrunedBytes runs out — where it counts only the ones already
+	// protected before that moment, not the one whose charge spent the
+	// budget.
 	Skipped int `json:"skipped"`
 	// Unreadable is how many of those were an interior directory the walk
 	// could not open or read.
@@ -621,6 +646,14 @@ type budgetLogRecord struct {
 	// TooDeep is how many were a directory the walk refused to descend into
 	// for nesting past maxWalkDepth.
 	TooDeep int `json:"tooDeep"`
+	// PrunedBytes is how many bytes chargePruned had charged against
+	// maxPrunedBytes when it logged — the skipped and hidden-directory
+	// counterpart of PathBytes, carried only on chargePruned's own record.
+	PrunedBytes int `json:"prunedBytes"`
+	// HiddenDirs is how many dot-prefixed directories chargePruned had
+	// already granted protection when it logged, the hiddenDirs counterpart
+	// of Skipped.
+	HiddenDirs int `json:"hiddenDirs"`
 	// Raw is the line the fields above were decoded from.
 	Raw string `json:"-"`
 }
@@ -1197,7 +1230,7 @@ type skipFlood struct {
 	// budgetSkipPathMax so that the paths are as long as the platform allows
 	// and the fixture is therefore as small as it can be.
 	nameLen int
-	// perSkip is what one skipped child charges against maxWalkedBytes: the
+	// perSkip is what one skipped child charges against maxPrunedBytes: the
 	// length of its whole relative path below the root. Every child charges
 	// exactly this, which is what makes the counts below independent of the
 	// order the walk meets them in.
@@ -1234,21 +1267,27 @@ func buildSkipFlood(t *testing.T, root string) skipFlood {
 		nameLen: nameLen,
 		perSkip: maxWalkDepth*nameLen + maxWalkDepth - 1,
 	}
-	// The file that trips the bound is the one whose charge takes the total
-	// past it, so this many children is the smallest number that truncates and
-	// one fewer is the largest that does not — the same arithmetic
-	// TestWalkBudgetBoundsPathBytes does for its files.
-	tree.overflowAt = maxWalkedBytes/tree.perSkip + 1
+	// The child whose charge crosses maxPrunedBytes is the one this fixture is
+	// built to isolate: this many children is the smallest number whose last
+	// one is charged and then refused, and one fewer is the largest number
+	// entirely protected — the same arithmetic TestWalkBudgetBoundsPathBytes
+	// does for its files against maxWalkedBytes. maxPrunedBytes is defined
+	// equal to maxWalkedBytes (walk.go), which is why sizing against either
+	// name gives the same fixture today; naming the one this fixture actually
+	// spends is what keeps that true if the two are ever given different
+	// values.
+	tree.overflowAt = maxPrunedBytes/tree.perSkip + 1
 
-	// The claim that makes this fixture about the byte budget rather than the
-	// entry one. The chain, its children and the root itself are all entries
-	// the walk counts, and a retuning that let the entry bound fire first would
-	// leave every assertion below passing for the wrong reason.
+	// The claim that makes this fixture about the pruned-byte sub-budget
+	// rather than the entry one. The chain, its children and the root itself
+	// are all entries the walk counts, and a retuning that let the entry
+	// bound fire first would leave every assertion below passing for the
+	// wrong reason.
 	if entries := tree.overflowAt + maxWalkDepth; entries >= maxWalkedFiles {
-		t.Fatalf("crossing the %d-byte budget at %d bytes a skipped path takes %d entries, which "+
-			"is past the %d-entry budget — the entry count would stop this walk first and the "+
-			"byte bound would never be reached",
-			maxWalkedBytes, tree.perSkip, entries, maxWalkedFiles)
+		t.Fatalf("crossing the %d-byte sub-budget at %d bytes a skipped path takes %d entries, "+
+			"which is past the %d-entry budget — the entry count would stop this walk first and "+
+			"the pruned-byte one would never be reached",
+			maxPrunedBytes, tree.perSkip, entries, maxWalkedFiles)
 	}
 
 	for level := 1; level < maxWalkDepth; level++ {
@@ -1285,9 +1324,33 @@ func addSkipChildren(t *testing.T, tree skipFlood, from, to int) {
 	}
 }
 
-// TestWalkChargesSkippedSubtreePaths covers the half of maxWalkedBytes that
-// file paths cannot reach: the paths of the subtrees the walk skipped, which it
-// retains for the rest of the run. See the file header for the scenario list.
+// hiddenFloodName is the nth dot-prefixed sibling of skipFloodName, one byte
+// narrower before the dot so that a hidden child's whole relative path costs
+// exactly tree.perSkip — the same bytes a skipped child at the same depth
+// costs — which is what lets a scenario mix the two and still reason about
+// their combined total.
+func hiddenFloodName(width, n int) string {
+	return "." + skipFloodName(width-1, n)
+}
+
+// addHiddenFloodChildren creates the dot-prefixed children numbered [from,
+// to) at the bottom of the chain — never opened or descended into, but still
+// charged against maxPrunedBytes on the same rule a skipped child's path is.
+func addHiddenFloodChildren(t *testing.T, tree skipFlood, from, to int) {
+	t.Helper()
+
+	for i := from; i < to; i++ {
+		if err := os.Mkdir(filepath.Join(tree.deepest, hiddenFloodName(tree.nameLen, i)), 0o755); err != nil {
+			t.Fatalf("creating hidden child %d of the skipped-path fixture: %v", i, err)
+		}
+	}
+}
+
+// TestWalkChargesSkippedSubtreePaths covers maxPrunedBytes, the sub-budget
+// skipped and hidden subtrees share, separate from maxWalkedBytes and reached
+// by paths ordinary file-path volume cannot: the paths of the subtrees the
+// walk skipped, and of the hidden directories it pruned, both retained only
+// as long as that budget allows. See the file header for the scenario list.
 //
 // Not parallel, and neither are the scenarios: they share one fixture of tens
 // of thousands of directories and it is mutated between the first and the
@@ -1313,9 +1376,9 @@ func TestWalkChargesSkippedSubtreePaths(t *testing.T) {
 		// root whose skipped paths spend one byte less than the budget allows.
 		if result.truncated {
 			t.Fatalf("walkResult.truncated = true over a tree whose skipped paths spend %d bytes "+
-				"against a budget of %d — the bound is what the walk will accumulate, so the last "+
-				"path it can afford must still be recorded",
-				(tree.overflowAt-1)*tree.perSkip, maxWalkedBytes)
+				"against a sub-budget of %d — the bound is what the walk will accumulate, so the "+
+				"last path it can afford must still be recorded",
+				(tree.overflowAt-1)*tree.perSkip, maxPrunedBytes)
 		}
 		if got := truncationFindings(result); len(got) != 0 {
 			t.Errorf("the walk recorded %d truncation findings, want none — a root that fits is a "+
@@ -1364,117 +1427,238 @@ func TestWalkChargesSkippedSubtreePaths(t *testing.T) {
 	// budget fixtures above are: the pair is the assertion.
 	addSkipChildren(t, tree, tree.overflowAt-1, tree.overflowAt)
 
-	t.Run("a flood of skipped subtrees past the byte budget truncates the walk", func(t *testing.T) {
-		// Attributes checked: walkResult.truncated, the number of
-		// ReasonWalkTruncated findings and the path the one of them carries,
-		// len(walkResult.skipped), len(walkResult.findings), the number of log
-		// records, the one record's Level, library, Message, Cause, Limit,
+	t.Run("a flood of skipped subtrees past the byte sub-budget keeps walking but stops individually protecting further skips", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated (false), the absence of any
+		// ReasonWalkTruncated finding, len(walkResult.skipped),
+		// len(walkResult.findings) and the reason each carries, the number of
+		// log records and the two records' Message, Skipped, HiddenDirs,
 		// Unreadable and TooDeep, that no record renders the root's own path,
 		// and the entries this walk visited against maxWalkedFiles.
 		s, lib, written := walkFixture(t, root)
 		result := walk(t, s, lib)
 
-		// The claim this whole fixture exists for. Not one file's relative path
-		// is computed anywhere in this tree, so a budget that charged only
-		// files sees a walk spending nothing at all while it accumulates tens
-		// of megabytes of skipped paths — every one of them retained until the
-		// removal pass has finished with it. Reaching that state costs whoever
-		// can already write to the share one mkdir per skip.
-		if !result.truncated {
-			t.Fatalf("walkResult.truncated = false over a tree whose %d skipped paths carry %d "+
-				"bytes against a %d-byte budget — a skipped subtree's path is kept for the whole "+
-				"of the run, so leaving it uncharged is a way to spend the memory this bound "+
-				"exists to protect without the bound ever seeing it",
-				tree.overflowAt, tree.overflowAt*tree.perSkip, maxWalkedBytes)
+		// The claim this whole fixture exists for, restated for #239: a flood
+		// of skipped subtrees can spend the same tens of megabytes a flood of
+		// long-named files can, but it must never take the rest of the root's
+		// removeVanished protection down with it the way it used to.
+		if result.truncated {
+			t.Fatalf("walkResult.truncated = true over a tree whose %d skipped paths only spend "+
+				"maxPrunedBytes, never maxWalkedBytes itself — a flood of skipped subtrees must not "+
+				"be able to disarm removeVanished for the whole root any more",
+				tree.overflowAt)
+		}
+		if got := truncationFindings(result); len(got) != 0 {
+			t.Errorf("the walk recorded %d truncation findings, want none — spending the pruned-byte "+
+				"sub-budget is not a truncation", len(got))
 		}
 
-		truncations := truncationFindings(result)
-		if len(truncations) != 1 {
-			t.Fatalf("the walk recorded %d truncation findings, want exactly 1 — two of them carry "+
-				"the same empty path and would collide inside ReplaceForLibrary's transaction",
-				len(truncations))
+		// A finding is only ever raised for a subtree this walk can also
+		// protect: the tipping child's charge is billed and then refused, so
+		// neither it nor anything past it earns a finding, keeping the report
+		// bounded by the same budget that bounds result.skipped rather than
+		// growing without limit on a flood this cheap to produce.
+		if len(result.findings) != tree.overflowAt-1 {
+			t.Errorf("the walk recorded %d findings, want %d — one per protected child, and none "+
+				"for the one whose charge spent the sub-budget or anything past it",
+				len(result.findings), tree.overflowAt-1)
 		}
-		if truncations[0].path != "" {
-			t.Errorf("the truncation finding's path = %q, want empty — no single directory is "+
-				"responsible for a root that was simply too large", truncations[0].path)
-		}
-
-		// The skip that tipped the budget over is still recorded, and that is
-		// the right answer rather than an accident: its path was charged
-		// because it is retained, so charging it and then dropping it would
-		// bill the run for a string it did not keep — and the row below it
-		// would lose the protection the charge was paying for.
-		if len(result.skipped) != tree.overflowAt {
-			t.Errorf("walkResult.skipped holds %d paths, want %d — every child the walk refused, "+
-				"including the one whose path took the total past the bound",
-				len(result.skipped), tree.overflowAt)
-		}
-		if len(result.findings) != tree.overflowAt+1 {
-			t.Errorf("the walk recorded %d findings, want %d — one per skipped child, plus the "+
-				"one that names the truncation", len(result.findings), tree.overflowAt+1)
+		for _, item := range result.findings {
+			if item.reason != ReasonSubtreeTooDeep {
+				t.Fatalf("the finding for %q reads %q, want %q — every child of this fixture is "+
+					"refused for its depth", item.path, item.reason, ReasonSubtreeTooDeep)
+			}
 		}
 
-		// Exactly one record, which is two claims at once: the truncation is
-		// announced, and the aggregate skip line at the end of the walk is not
-		// also written — a truncating return leaves that function through
-		// another door, so this record is the only place a run that skipped
-		// eighty thousand subtrees and then truncated says how many.
+		// Only what fits inside the sub-budget is protected — the entry that
+		// tips it over is charged and then left out, the stricter boundary
+		// chargePruned draws against the old truncate-based accounting.
+		if len(result.skipped) != tree.overflowAt-1 {
+			t.Errorf("walkResult.skipped holds %d paths, want %d — only the children whose charge "+
+				"fit inside maxPrunedBytes", len(result.skipped), tree.overflowAt-1)
+		}
+
+		// Two records now, not one: chargePruned's own one-time line, and the
+		// aggregate skip line at the end of the walk — reached this time
+		// because the walk no longer exits through a truncating return.
 		records := budgetLog(t, written)
-		if len(records) != 1 {
-			t.Fatalf("the walk wrote %d log records, want exactly 1 — the truncation, and not the "+
-				"aggregate skip line as well", len(records))
+		if len(records) != 2 {
+			t.Fatalf("the walk wrote %d log records, want exactly 2 — chargePruned's own line and "+
+				"the aggregate skip line, since spending the sub-budget no longer truncates the walk",
+				len(records))
 		}
-		record := announcement(t, written, lib.Path)
-		if record.Library != lib.Name {
-			t.Errorf("the truncation names the library %q, want %q", record.Library, lib.Name)
+		var pruned, aggregate *budgetLogRecord
+		for i := range records {
+			if strings.Contains(records[i].Raw, lib.Path) {
+				t.Errorf("the log record %q renders the library root's own path — the configured "+
+					"name is what identifies a root", records[i].Raw)
+			}
+			switch records[i].Message {
+			case prunedBudgetMessage:
+				pruned = &records[i]
+			case skipMessage:
+				aggregate = &records[i]
+			}
 		}
-		if record.Cause != "bytes" {
-			t.Errorf("the truncation reports cause %q, want %q — this root holds a fraction of the "+
-				"%d entries the count budget allows and not one file, and was stopped by the "+
-				"length of the paths it was keeping", record.Cause, "bytes", maxWalkedFiles)
+		if pruned == nil {
+			t.Fatalf("no record carries the pruned-budget message %q", prunedBudgetMessage)
 		}
-		if record.Limit != maxWalkedBytes {
-			t.Errorf("the truncation reports a limit of %d, want %d — the limit is reported in "+
-				"whichever unit the cause names", record.Limit, maxWalkedBytes)
+		if aggregate == nil {
+			t.Fatalf("no record carries the aggregate skip message %q", skipMessage)
 		}
-		// The counters ride along on this record for exactly this shape of
-		// run. Without them an operator sees a root that ran out of path bytes
-		// and no indication that every one of those bytes belongs to a subtree
-		// nothing could read or descend into — which is the difference between
-		// looking for long filenames and looking for a directory layout.
-		if record.TooDeep != tree.overflowAt || record.Unreadable != 0 {
-			t.Errorf("the truncation reports unreadable=%d tooDeep=%d, want 0/%d — the aggregate "+
-				"skip line never runs on a truncating return, so this record is the only account "+
-				"of what was skipped", record.Unreadable, record.TooDeep, tree.overflowAt)
+
+		if pruned.Library != lib.Name {
+			t.Errorf("the pruned-budget record names the library %q, want %q", pruned.Library, lib.Name)
+		}
+		if pruned.Limit != maxPrunedBytes {
+			t.Errorf("the pruned-budget record reports a limit of %d, want %d", pruned.Limit, maxPrunedBytes)
+		}
+		if pruned.PrunedBytes != tree.overflowAt*tree.perSkip {
+			t.Errorf("the pruned-budget record reports prunedBytes=%d, want %d — every child's charge "+
+				"counts toward the moment the budget ran out, including the one that spent it",
+				pruned.PrunedBytes, tree.overflowAt*tree.perSkip)
+		}
+		// Skipped here is the count already protected before this charge —
+		// tree.overflowAt-1 — while TooDeep counts every attempt so far,
+		// including the one that just spent the budget. That gap between the
+		// two is the new distinction this scenario exists to prove.
+		if pruned.Skipped != tree.overflowAt-1 || pruned.HiddenDirs != 0 ||
+			pruned.TooDeep != tree.overflowAt || pruned.Unreadable != 0 {
+			t.Errorf("the pruned-budget record reports skipped=%d hiddenDirs=%d unreadable=%d "+
+				"tooDeep=%d, want %d/0/0/%d", pruned.Skipped, pruned.HiddenDirs, pruned.Unreadable,
+				pruned.TooDeep, tree.overflowAt-1, tree.overflowAt)
+		}
+
+		if aggregate.Skipped != tree.overflowAt-1 ||
+			aggregate.TooDeep != tree.overflowAt || aggregate.Unreadable != 0 {
+			t.Errorf("the aggregate record reports skipped=%d unreadable=%d tooDeep=%d, want "+
+				"%d/0/%d — protected count against total attempted, the same distinction the "+
+				"pruned-budget record makes", aggregate.Skipped, aggregate.Unreadable,
+				aggregate.TooDeep, tree.overflowAt-1, tree.overflowAt)
 		}
 
 		// Stated as its own assertion because it is what separates this
-		// scenario from the entry-budget one: had the walk stopped on count, it
-		// would have taken maxWalkedFiles entries to do it.
+		// scenario from the entry-budget one: had the walk stopped on count,
+		// it would have taken maxWalkedFiles entries to do it.
 		if visited := tree.overflowAt + maxWalkDepth; visited >= maxWalkedFiles {
 			t.Errorf("the walk visited at most %d entries, which is not fewer than the %d-entry "+
-				"budget — this root is supposed to be stopped by its path bytes while its entry "+
-				"count is never in question", visited, maxWalkedFiles)
+				"budget — this root is supposed to be stopped by nothing at all, its entry count "+
+				"never in question", visited, maxWalkedFiles)
 		}
 	})
 
-	t.Run("truncating from inside a skip leaves no directory open", func(t *testing.T) {
-		// Attributes checked: the number of descriptors this process holds
-		// open before and after three walks that truncate from inside a skip,
-		// and walkResult.truncated for each.
+	t.Run("a flood of hidden directories past the byte sub-budget stops recording further ones", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated (false), len(walkResult.findings)
+		// (zero — a hidden directory never earns one), len(walkResult.hiddenDirs),
+		// the number of log records and the one record's Message, HiddenDirs and
+		// Skipped.
+		hiddenRoot := t.TempDir()
+		hiddenTree := buildSkipFlood(t, hiddenRoot)
+		addHiddenFloodChildren(t, hiddenTree, 0, hiddenTree.overflowAt)
+
+		s, lib, written := walkFixture(t, hiddenRoot)
+		result := walk(t, s, lib)
+
+		if result.truncated {
+			t.Fatalf("walkResult.truncated = true over a tree whose %d hidden directories only "+
+				"spend maxPrunedBytes, never maxWalkedBytes itself", hiddenTree.overflowAt)
+		}
+		if len(result.findings) != 0 {
+			t.Errorf("the walk recorded %d findings, want 0 — a hidden directory is the one thing "+
+				"this walk drops without a finding to show for it, whatever the sub-budget holds",
+				len(result.findings))
+		}
+		if len(result.hiddenDirs) != hiddenTree.overflowAt-1 {
+			t.Errorf("walkResult.hiddenDirs holds %d paths, want %d — only the children whose "+
+				"charge fit inside maxPrunedBytes", len(result.hiddenDirs), hiddenTree.overflowAt-1)
+		}
+
+		records := budgetLog(t, written)
+		if len(records) != 1 {
+			t.Fatalf("the walk wrote %d log records, want exactly 1 — chargePruned's own line; "+
+				"hidden directories never feed the aggregate skip line", len(records))
+		}
+		if records[0].Message != prunedBudgetMessage {
+			t.Errorf("the walk logged %q, want %q", records[0].Message, prunedBudgetMessage)
+		}
+		if records[0].HiddenDirs != hiddenTree.overflowAt-1 || records[0].Skipped != 0 {
+			t.Errorf("the record reports hiddenDirs=%d skipped=%d, want %d/0 — this flood is hidden "+
+				"directories alone", records[0].HiddenDirs, records[0].Skipped, hiddenTree.overflowAt-1)
+		}
+	})
+
+	t.Run("skipped subtrees and hidden directories share one byte sub-budget", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated (false), the combined total
+		// of len(walkResult.skipped) and len(walkResult.hiddenDirs), and that
+		// the one log record's Skipped and HiddenDirs sum to that same total.
 		//
-		// This is the one exit from walkRoot that leaves the deepest stack
-		// behind it: the truncation happens while the walk is standing at the
-		// last level the depth bound allows, so all maxWalkDepth frames are
-		// open when it returns and every one of them has to be closed by the
-		// deferred sweep. Scenario 12 makes the same claim for a cancelled
-		// walk; this one makes it for the branch a skipped path's own byte
-		// charge opens, which no other scenario reaches at all.
+		// Interleaved rather than grouped, so it is the combined total across
+		// both sources — not either alone — that crosses the sub-budget. Which
+		// specific entries land on which side of the cut is the filesystem's
+		// business, the same caveat every other scenario here accepts, but the
+		// combined count is not: every child costs the fixture's own perSkip
+		// bytes regardless of which kind it is.
+		sharedRoot := t.TempDir()
+		sharedTree := buildSkipFlood(t, sharedRoot)
+		half := sharedTree.overflowAt / 2
+		addSkipChildren(t, sharedTree, 0, half)
+		addHiddenFloodChildren(t, sharedTree, 0, sharedTree.overflowAt-half)
+
+		s, lib, written := walkFixture(t, sharedRoot)
+		result := walk(t, s, lib)
+
+		if result.truncated {
+			t.Fatalf("walkResult.truncated = true over a flood that only spends the pruned-byte " +
+				"sub-budget, never maxWalkedBytes itself")
+		}
+
+		protected := len(result.skipped) + len(result.hiddenDirs)
+		if protected != sharedTree.overflowAt-1 {
+			t.Errorf("skipped+hiddenDirs together hold %d paths, want %d — the two sources share "+
+				"one budget, so its boundary bounds their combined total, not either source alone",
+				protected, sharedTree.overflowAt-1)
+		}
+
+		var pruned *budgetLogRecord
+		for _, record := range budgetLog(t, written) {
+			if record.Message == prunedBudgetMessage {
+				r := record
+				pruned = &r
+			}
+		}
+		if pruned == nil {
+			t.Fatalf("no record carries the pruned-budget message %q", prunedBudgetMessage)
+		}
+		if pruned.Skipped+pruned.HiddenDirs != protected {
+			t.Errorf("the pruned-budget record reports skipped=%d hiddenDirs=%d, want them to sum "+
+				"to the %d paths actually protected", pruned.Skipped, pruned.HiddenDirs, protected)
+		}
+	})
+
+	t.Run("truncating deep in the tree still closes every directory it held open", func(t *testing.T) {
+		// Attributes checked: the number of descriptors this process holds
+		// open before and after three walks that truncate on an ordinary
+		// file's own maxWalkedBytes charge while every level of a
+		// maxWalkDepth-deep chain is still open.
+		//
+		// Skip and hidden-dir byte charges used to be able to reach this same
+		// branch — see #239 — but chargePruned's own budget no longer stops
+		// the walk, so this is now the only remaining path to it from deep in
+		// the stack: an ordinary file's own maxWalkedBytes charge, at the
+		// bottom of a chain rather than a shallow tree, so every ancestor is
+		// still open when the truncating return fires.
+		descRoot := t.TempDir()
+		descTree := buildSkipFlood(t, descRoot)
+		for i := range descTree.overflowAt {
+			if err := os.WriteFile(filepath.Join(descTree.deepest, skipFloodName(descTree.nameLen, i)), nil, 0o644); err != nil {
+				t.Fatalf("writing file %d of the descriptor fixture: %v", i, err)
+			}
+		}
+
 		before := openDescriptors(t)
 
 		const walks = 3
 		for i := range walks {
-			s, lib, _ := walkFixture(t, root)
+			s, lib, _ := walkFixture(t, descRoot)
 			result := walk(t, s, lib)
 			// Stated per walk so that this scenario cannot pass by never
 			// truncating — a fixture that stopped crossing the bound would
@@ -2405,6 +2589,11 @@ func TestWalkBoundsDirectoryDepth(t *testing.T) {
 // skipMessage is the one line a walk writes when it pruned any subtree at all,
 // however many it pruned and whichever causes they were.
 const skipMessage = "one or more subtrees were skipped rather than walked in this scan"
+
+// prunedBudgetMessage is the one line chargePruned writes the moment
+// maxPrunedBytes runs out, whether a skipped subtree's path or a hidden
+// directory's spent the byte that tipped it.
+const prunedBudgetMessage = "a library root pruned more subtrees than this scan will individually protect"
 
 // writeWalkableFile writes one small file with an extension walkFixture's
 // Scanner indexes, so that a scenario can state which files a walk still
