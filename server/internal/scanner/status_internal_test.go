@@ -33,6 +33,25 @@
 // survives, that junk was evicted to make room for it, and that entries of equal
 // interest still fall in the order they always did.
 //
+// #262 is the same attack one tier up, and the rows that name it are the
+// regression for it. Ranking by tier only protects an entry from a flood of a
+// *lower* tier: within one tier unmatchedRank.compare falls back to (root,
+// path), the very ordering #222 removed between tiers. ReasonProbeOutputTooLarge
+// and ReasonProbeRefusalUnexplained used to share tier 0 with
+// ReasonNotRegularFile, and both are cheaply reproducible by whoever can write to
+// the share, so five hundred of them in an alphabetically-early root evicted a
+// genuine non-regular-file finding from a later one — a flood dressed as the
+// thing the cap exists to protect. Those rows offer exactly that flood and assert
+// the planted entry still lands at the head of the report, which it can only do
+// because the two reasons now sit in a tier of their own below it.
+//
+// DroppedByTier is what makes the rest of that visible rather than merely
+// asserted: Truncated is one bool for a whole run, so it says a report is short
+// without saying which tier paid. The rows for it check the count is charged to
+// the entry actually lost — the candidate when the candidate is turned away, the
+// incumbent when an eviction is what made room — and that #262's own flood leaves
+// the root-escape tier's count at zero.
+//
 // Scenarios:
 //  1. every contribution sequence in the table — checks: len(Report.Unmatched),
 //     Report.Truncated, and the Path of every entry kept, which must be the
@@ -42,15 +61,18 @@
 //     that writing through the copy does not reach the original
 //  3. every mixed-reason contribution sequence in the priority table — checks:
 //     the leading Paths of Report.Unmatched in order, which planted Paths
-//     survived, which junk Paths were evicted, len(Report.Unmatched),
-//     Report.Truncated, and that the tier-2 entries kept are still in path
-//     order relative to one another
+//     survived, which flood Paths were evicted, len(Report.Unmatched),
+//     Report.Truncated, and that the entries of the row's own flood reason are
+//     still in path order relative to one another
 //  4. every reason constant's tier — checks: unmatchedPriority's return for
 //     each of reasons.go's Reason* constants and for reasons it has never heard
 //     of
 //  5. the tier table names every reason the package declares — checks: the set
 //     of Reason* constant names in reasons.go, and each one's value, against
 //     the table scenario 4 runs
+//  6. which tier a truncated report's losses are charged to — checks: the whole
+//     of Report.DroppedByTier, tier by tier, and Report.Truncated, for an
+//     overflow dropped on arrival, for an eviction, and for #262's flood
 //
 // Out of scope:
 //   - What a scan does with the capped report, which is status_test.go's
@@ -90,6 +112,18 @@ import (
 // A zero-length batch comes back nil rather than empty, because that is what a
 // root with nothing to report hands over.
 func unmatchedBatch(next *int, n int) []library.UnmatchedFile {
+	return unmatchedBatchOf(next, n, ReasonUnplayableExtension)
+}
+
+// unmatchedBatchOf is unmatchedBatch with the flood's reason chosen by the
+// caller, for the rows where what the flood is made of is the point.
+//
+// #222's flood is ordinary junk, which is what unmatchedBatch defaults to and
+// what every row written before #262 wants. #262's flood is
+// ReasonProbeRefusalUnexplained or ReasonProbeOutputTooLarge instead: reasons
+// that once shared a tier with the entry they were burying, and so a flood the
+// tier comparison alone could not tell apart from what it was protecting.
+func unmatchedBatchOf(next *int, n int, reason string) []library.UnmatchedFile {
 	if n == 0 {
 		return nil
 	}
@@ -98,7 +132,7 @@ func unmatchedBatch(next *int, n int) []library.UnmatchedFile {
 	for range n {
 		files = append(files, library.UnmatchedFile{
 			Path:   fmt.Sprintf("Extras/%05d.txt", *next),
-			Reason: ReasonUnplayableExtension,
+			Reason: reason,
 		})
 		*next++
 	}
@@ -120,6 +154,55 @@ func unmatchedBatch(next *int, n int) []library.UnmatchedFile {
 func offerRoot(r *Report, name string, files []library.UnmatchedFile) {
 	r.Libraries = append(r.Libraries, LibrarySummary{Name: name, Type: library.TypeMovie})
 	r.addUnmatched(files)
+}
+
+// rootOffer is one root's findings: a flood of entries at Extras/%05d.txt paths
+// continuing from wherever the previous root's left off, and then at most one
+// planted entry, offered last and named so that it sorts last too.
+//
+// Shared by the priority table and the DroppedByTier one, because both describe
+// a run as the same thing — a sequence of roots, each offering bulk and at most
+// one finding worth reading — and differ only in what they then assert about the
+// report it produced.
+type rootOffer struct {
+	// junk is how many flood entries this root offers before its planted one.
+	junk int
+	// junkReason is the reason those flood entries carry. Empty means
+	// ReasonUnplayableExtension, the ordinary junk of a pathological Extras
+	// tree, which is what every row predating #262 wants; a row naming a
+	// tierProbeCeiling reason here is a flood that used to rank level with the
+	// entry it was burying.
+	junkReason string
+	// reason and path are the single planted entry offered after the junk. An
+	// empty reason means this root offers junk alone, or nothing at all.
+	reason string
+	path   string
+}
+
+// floodReason is the reason this root's junk entries carry, defaulted.
+func (o rootOffer) floodReason() string {
+	if o.junkReason == "" {
+		return ReasonUnplayableExtension
+	}
+	return o.junkReason
+}
+
+// offerRoots plays a whole sequence of rootOffers into a report the way scanAll
+// plays a run's roots into it: one root at a time, in order, each one's summary
+// appended before its findings are offered.
+//
+// The Extras/%05d.txt counter runs across the whole sequence rather than
+// restarting per root, so every entry in a run has a path no other entry shares
+// and a row can name the one that was evicted.
+func offerRoots(r *Report, roots []rootOffer) {
+	next := 0
+	for i, offer := range roots {
+		batch := unmatchedBatchOf(&next, offer.junk, offer.floodReason())
+		if offer.reason != "" {
+			batch = append(batch, library.UnmatchedFile{Path: offer.path, Reason: offer.reason})
+		}
+		offerRoot(r, fmt.Sprintf("Library %d", i), batch)
+	}
 }
 
 // TestReportAddUnmatched covers the cap on the report's unmatched list. See
@@ -341,6 +424,11 @@ const (
 	// plantedUnreadable is ordinary operational trouble: worth an operator's
 	// attention over bulk junk, not worth as much as plantedLink.
 	plantedUnreadable = "Extras/zz-planted-unreadable"
+	// plantedProbeCeiling is a file ffprobe refused in a way it would not
+	// explain — indistinguishable here from a file crafted to hit its ceilings,
+	// which is why #262 gives it a tier below plantedLink's rather than the
+	// shared one it used to have.
+	plantedProbeCeiling = "Extras/zz-planted-probe-ceiling.mkv"
 )
 
 // TestReportAddUnmatchedPriority covers what the cap keeps when the candidates
@@ -352,15 +440,6 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 	// it that way: these rows are about what happens at the boundary, not about
 	// where it sits.
 	const limit = maxReportUnmatched
-
-	// rootOffer is one root's findings: junk entries at Extras/%05d.txt paths
-	// continuing from wherever the previous root's left off, and then at most
-	// one planted entry, offered last and named so that it sorts last too.
-	type rootOffer struct {
-		junk   int
-		reason string
-		path   string
-	}
 
 	tests := []struct {
 		name string
@@ -415,9 +494,10 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 			wantTruncated: true,
 		},
 		{
-			// Tier 1 is not the tier #222 was opened about, but it outranks
-			// bulk junk on the same rule, and a report that only rescued tier 0
-			// would leave a wedged mount invisible behind an Extras tree.
+			// tierOperational is not the tier #222 was opened about, but it
+			// outranks bulk junk on the same rule, and a report that only
+			// rescued tierRootEscape would leave a wedged mount invisible
+			// behind an Extras tree.
 			name: "an unreadable subtree from a later root also evicts an earlier root's junk",
 			roots: []rootOffer{
 				{junk: limit},
@@ -493,10 +573,11 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 			wantTruncated: true,
 		},
 		{
-			// All three tiers in one report, filled to the cap by the first
-			// root: the symlink from the second root goes to the front, the
+			// Three tiers in one report, filled to the cap by the first root:
+			// the symlink from the second root goes to the front, the
 			// permission problem stays ahead of the junk it was already ahead
-			// of, and it is the junk that pays for the rescue.
+			// of, and it is the junk that pays for the rescue. The fourth tier
+			// joins them in the four-tier row further down.
 			name: "a non-regular file outranks an unreadable subtree, which outranks the junk",
 			roots: []rootOffer{
 				{junk: limit - 1, reason: ReasonSubtreeUnreadable, path: plantedUnreadable},
@@ -525,6 +606,98 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 			wantLen:       limit,
 			wantTruncated: true,
 		},
+		{
+			// #262 itself, in the shape the issue describes: the flood is not
+			// ordinary junk but five hundred refusals ffprobe would not
+			// explain, from a root walked first, and the entry it is burying
+			// is the symlink finding #222 exists to protect. Both reasons sat
+			// in one tier until #262, and a tie inside a tier is broken by
+			// (root, path) — so the incumbent flood won on having been walked
+			// first, and the planted entry was dropped on arrival without ever
+			// reaching the report. Against the split tiers it outranks the
+			// flood outright and evicts one of it, exactly as it does against
+			// junk two rows up.
+			name: "a probe-refusal flood from an earlier root cannot bury a later root's non-regular file",
+			roots: []rootOffer{
+				{junk: limit, junkReason: ReasonProbeRefusalUnexplained},
+				{reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantLeading:   []string{plantedLink, "Extras/00000.txt"},
+			wantKept:      []string{"Extras/00498.txt"},
+			wantDropped:   []string{"Extras/00499.txt"},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
+		{
+			// The other half of the tier #262 split off. Both reasons are
+			// reachable by writing one file to the share, so a fix that only
+			// moved one of them would leave the same eviction available
+			// through the other.
+			name: "an oversized-probe flood from an earlier root cannot bury a later root's non-regular file",
+			roots: []rootOffer{
+				{junk: limit, junkReason: ReasonProbeOutputTooLarge},
+				{reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantLeading:   []string{plantedLink, "Extras/00000.txt"},
+			wantKept:      []string{"Extras/00498.txt"},
+			wantDropped:   []string{"Extras/00499.txt"},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
+		{
+			// The split demoted these two; it did not demote them to junk.
+			// A file ffprobe refused unexplained is still worth an operator's
+			// attention over an Extras tree, and still reopens a full report
+			// that holds nothing but junk.
+			name: "a probe refusal from a later root still evicts an earlier root's junk",
+			roots: []rootOffer{
+				{junk: limit},
+				{reason: ReasonProbeRefusalUnexplained, path: plantedProbeCeiling},
+			},
+			wantLeading:   []string{plantedProbeCeiling, "Extras/00000.txt"},
+			wantKept:      []string{"Extras/00498.txt"},
+			wantDropped:   []string{"Extras/00499.txt"},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
+		{
+			// The counterpoint that keeps #262's fix as narrow as #222's:
+			// inside the new tier the two reasons still compete only against
+			// each other, on (root, path), the way ordinary junk always has.
+			// A later root's refusal does not reopen a report already full of
+			// refusals — otherwise the split would have bought the flood a
+			// second way in rather than shutting one down.
+			name: "a probe refusal does not evict an earlier root's probe refusals",
+			roots: []rootOffer{
+				{junk: limit, junkReason: ReasonProbeOutputTooLarge},
+				{reason: ReasonProbeRefusalUnexplained, path: plantedProbeCeiling},
+			},
+			wantLeading:   []string{"Extras/00000.txt", "Extras/00001.txt"},
+			wantKept:      []string{"Extras/00499.txt"},
+			wantDropped:   []string{plantedProbeCeiling},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
+		{
+			// All four tiers in one report, one per root after the first, each
+			// arriving at a report that is already full or fills with it. The
+			// order of the four leading entries is the whole of what
+			// unmatchedPriority decides, and it is junk — the only tier nobody
+			// needs to read — that pays for the last arrival.
+			name: "the four tiers lead the report in order",
+			roots: []rootOffer{
+				{junk: limit - 2, reason: ReasonProbeRefusalUnexplained, path: plantedProbeCeiling},
+				{reason: ReasonSubtreeUnreadable, path: plantedUnreadable},
+				{reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantLeading: []string{
+				plantedLink, plantedProbeCeiling, plantedUnreadable, "Extras/00000.txt",
+			},
+			wantKept:      []string{"Extras/00496.txt"},
+			wantDropped:   []string{"Extras/00497.txt"},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -532,21 +705,11 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 			// Attributes checked: the leading Paths of Report.Unmatched in
 			// order, the presence and absence of named Paths,
 			// len(Report.Unmatched), Report.Truncated, and the relative path
-			// order of the tier-2 entries kept.
+			// order of the entries carrying the row's own flood reason.
 			t.Parallel()
 
-			next := 0
 			var report Report
-			for i, offer := range tc.roots {
-				batch := unmatchedBatch(&next, offer.junk)
-				if offer.reason != "" {
-					batch = append(batch, library.UnmatchedFile{
-						Path:   offer.path,
-						Reason: offer.reason,
-					})
-				}
-				offerRoot(&report, fmt.Sprintf("Library %d", i), batch)
-			}
+			offerRoots(&report, tc.roots)
 
 			if got := len(report.Unmatched); got != tc.wantLen {
 				t.Fatalf("the report holds %d entries, want %d — the cap bounds the list "+
@@ -589,9 +752,24 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 			// entries of one reason sit relative to each other, or a household
 			// comparing two scans of an unchanged Extras tree sees the list
 			// shuffle for no reason.
+			//
+			// Asserted over the row's own flood, whatever reason it carries,
+			// rather than over ReasonUnplayableExtension alone — #262's rows
+			// flood with a probe-ceiling reason instead, and a check pinned to
+			// junk would pass over them without looking at anything. Only the
+			// flood: the planted entries are deliberately out of path order
+			// where two of them share a tier, since the root they arrived from
+			// is what breaks that tie.
+			flood := ReasonUnplayableExtension
+			for _, offer := range tc.roots {
+				if offer.junk > 0 {
+					flood = offer.floodReason()
+					break
+				}
+			}
 			previous := ""
 			for i, entry := range report.Unmatched {
-				if entry.Reason != ReasonUnplayableExtension {
+				if entry.Reason != flood {
 					continue
 				}
 				if previous != "" && entry.Path <= previous {
@@ -599,6 +777,190 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 						"are still ordered by path", i, entry.Path, previous)
 				}
 				previous = entry.Path
+			}
+		})
+	}
+}
+
+// tierNames labels each tier for a failure message, indexed the way
+// Report.DroppedByTier is, so a row that fails says which tier was charged
+// rather than printing four bare numbers whose positions the reader has to
+// count.
+var tierNames = [tierCount]string{
+	tierRootEscape:   "root escape",
+	tierProbeCeiling: "probe ceiling",
+	tierOperational:  "operational",
+	tierOrdinary:     "ordinary junk",
+}
+
+// showDropped renders a DroppedByTier array against tierNames.
+func showDropped(dropped [tierCount]int) string {
+	parts := make([]string, 0, tierCount)
+	for tier, count := range dropped {
+		parts = append(parts, fmt.Sprintf("%s %d", tierNames[tier], count))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// TestReportAddUnmatchedDroppedByTier covers which tier a truncated report's
+// losses are charged to. See scenario 6 in the file header.
+func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
+	t.Parallel()
+
+	// Stated as maxReportUnmatched for the reason the two tables above state it
+	// that way: these rows are about the arithmetic at the boundary rather than
+	// about where the boundary sits.
+	const limit = maxReportUnmatched
+
+	tests := []struct {
+		name string
+		// roots is what each root in turn offers, in the order scanAll offers
+		// it.
+		roots []rootOffer
+		// wantDropped is the whole of Report.DroppedByTier afterwards, written
+		// with indexed keys so that a row names the tier it charges and leaves
+		// every other one at zero explicitly.
+		wantDropped [tierCount]int
+		// wantTruncated is whether anything was left out along the way, which
+		// has to agree with wantDropped having anything in it at all.
+		wantTruncated bool
+	}{
+		{
+			// The whole report fits, so nothing was lost and no tier is
+			// charged. A count that climbed here would have an operator
+			// hunting for entries that are all present.
+			name: "a report that fits charges nothing",
+			roots: []rootOffer{
+				{junk: limit - 1, reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantTruncated: false,
+		},
+		{
+			// The plain overflow, the same shape as "a root one file past the
+			// cap keeps the first 500 and says so" one table up: the 501st junk
+			// entry sorts last, so it is the candidate that is turned away and
+			// the candidate's own tier that pays.
+			name:          "one junk file past the cap is charged to ordinary junk",
+			roots:         []rootOffer{{junk: limit + 1}},
+			wantDropped:   [tierCount]int{tierOrdinary: 1},
+			wantTruncated: true,
+		},
+		{
+			// Once per file, not once per full report. A single increment for a
+			// root that offered three hundred would make the count useless for
+			// the one thing it is for — saying how much was lost.
+			name:          "every junk file a full report turns away is counted",
+			roots:         []rootOffer{{junk: limit}, {junk: 3}},
+			wantDropped:   [tierCount]int{tierOrdinary: 3},
+			wantTruncated: true,
+		},
+		{
+			// The eviction case, and the direction it is charged in: the
+			// symlink finding arrived and was kept, so what was lost is the
+			// junk entry it displaced. Charging this to the candidate's tier
+			// would report a root escape as lost in the very run that rescued
+			// it.
+			name: "an eviction is charged to the entry evicted, not the one that arrived",
+			roots: []rootOffer{
+				{junk: limit},
+				{reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantDropped:   [tierCount]int{tierOrdinary: 1},
+			wantTruncated: true,
+		},
+		{
+			// The same, one tier up, so that the charge follows the incumbent
+			// wherever it sits rather than always landing on junk.
+			name: "an operational entry evicted by a root escape is charged to its own tier",
+			roots: []rootOffer{
+				{junk: limit, junkReason: ReasonSubtreeUnreadable},
+				{reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantDropped:   [tierCount]int{tierOperational: 1},
+			wantTruncated: true,
+		},
+		{
+			// #262's own attack, read through the counter. The flood pays for
+			// the rescue and the root-escape tier pays nothing — which is the
+			// most direct statement available that the symlink finding reached
+			// the report. Under the shared tier this row read the other way
+			// round: root escape 1, probe ceiling 0, and a Truncated bool with
+			// nothing to say about which of the two it meant.
+			name: "a probe-ceiling flood pays for the rescue and the root escape pays nothing",
+			roots: []rootOffer{
+				{junk: limit, junkReason: ReasonProbeRefusalUnexplained},
+				{reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantDropped:   [tierCount]int{tierProbeCeiling: 1},
+			wantTruncated: true,
+		},
+		{
+			// The loss the counter exists to make visible, since splitting the
+			// tier cannot prevent it: a flood of the top tier itself still
+			// crowds out a later root's entry of that same tier, on (root,
+			// path) as it always has. Truncated says only that the report is
+			// short; this says a root escape is what went missing, which is the
+			// difference between an operator ignoring the warning and reading
+			// the log.
+			name: "a root escape turned away by a full report of its own kind is counted as one",
+			roots: []rootOffer{
+				{junk: limit, junkReason: ReasonNotRegularFile},
+				{reason: ReasonNotRegularFile, path: plantedLink},
+			},
+			wantDropped:   [tierCount]int{tierRootEscape: 1},
+			wantTruncated: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: every element of Report.DroppedByTier,
+			// Report.Truncated, and len(Report.Unmatched) plus the dropped
+			// counts against the number of files offered.
+			t.Parallel()
+
+			offered := 0
+			for _, offer := range tc.roots {
+				offered += offer.junk
+				if offer.reason != "" {
+					offered++
+				}
+			}
+
+			var report Report
+			offerRoots(&report, tc.roots)
+
+			if report.DroppedByTier != tc.wantDropped {
+				t.Errorf("Report.DroppedByTier = [%s], want [%s] — the count says which tier "+
+					"paid for a full report, and a household reading a truncated one has "+
+					"nothing else to tell it whether anything worth reading was lost",
+					showDropped(report.DroppedByTier), showDropped(tc.wantDropped))
+			}
+			if report.Truncated != tc.wantTruncated {
+				t.Errorf("Report.Truncated = %t, want %t", report.Truncated, tc.wantTruncated)
+			}
+
+			// The two have to agree in both directions: a count with nothing in
+			// it beside a report flagged as partial, or the reverse, means one
+			// of the two branches in addUnmatched updated only half of what it
+			// owes.
+			dropped := 0
+			for _, count := range report.DroppedByTier {
+				dropped += count
+			}
+			if (dropped > 0) != report.Truncated {
+				t.Errorf("Report.DroppedByTier totals %d while Report.Truncated = %t — the flag "+
+					"and the counts describe the same event and are set together",
+					dropped, report.Truncated)
+			}
+
+			// Nothing is lost silently: every file offered is either in the
+			// list or counted in the tier that lost it. This is the arithmetic
+			// the whole of #262 turns on.
+			if kept := len(report.Unmatched); kept+dropped != offered {
+				t.Errorf("the report keeps %d entries and counts %d dropped, want them to sum "+
+					"to the %d offered — a file that is in neither place has gone from the "+
+					"report without appearing in any count", kept, dropped, offered)
 			}
 		})
 	}
@@ -628,7 +990,10 @@ type unmatchedPriorityCase struct {
 var unmatchedPriorityCases = []unmatchedPriorityCase{
 	{
 		// The reason #222 is about: the scanner's only visible sign of a
-		// symlink or other non-regular entry standing in for a file.
+		// symlink or other non-regular entry standing in for a file. Alone in
+		// its tier since #262 — it shared one with the two probe-ceiling
+		// reasons below, and sharing meant a flood of those could evict it on
+		// (root, path) alone.
 		name:     "a non-regular file is worth keeping over anything else",
 		constant: "ReasonNotRegularFile",
 		reason:   ReasonNotRegularFile,
@@ -636,59 +1001,65 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 	},
 	{
 		// Documented where it is declared as indistinguishable from a crafted
-		// file built to hit ffprobe's ceilings.
-		name:     "a probe output too large to read ranks with it",
+		// file built to hit ffprobe's ceilings, which keeps it above
+		// operational trouble — but in a tier of its own one below
+		// ReasonNotRegularFile, not level with it: it is cheap to produce in
+		// bulk, and #262 is what a bulk production of it used to buy.
+		name:     "a probe output too large to read ranks just below it",
 		constant: "ReasonProbeOutputTooLarge",
 		reason:   ReasonProbeOutputTooLarge,
-		want:     0,
+		want:     1,
 	},
 	{
-		name:     "a refusal ffprobe would not explain ranks with it",
+		// The other reason in that tier, and the one #262's own flood is made
+		// of. It ranks with ReasonProbeOutputTooLarge and below
+		// ReasonNotRegularFile.
+		name:     "a refusal ffprobe would not explain ranks in the same tier",
 		constant: "ReasonProbeRefusalUnexplained",
 		reason:   ReasonProbeRefusalUnexplained,
-		want:     0,
+		want:     1,
 	},
 	{
 		name:     "a file that could not be read is operational trouble",
 		constant: "ReasonUnreadableFile",
 		reason:   ReasonUnreadableFile,
-		want:     1,
+		want:     2,
 	},
 	{
 		name:     "a probe that timed out is operational trouble",
 		constant: "ReasonProbeTimedOut",
 		reason:   ReasonProbeTimedOut,
-		want:     1,
+		want:     2,
 	},
 	{
 		name:     "a truncated walk is operational trouble",
 		constant: "ReasonWalkTruncated",
 		reason:   ReasonWalkTruncated,
-		want:     1,
+		want:     2,
 	},
 	{
 		name:     "a truncated series folder is operational trouble",
 		constant: "ReasonSeriesFolderTruncated",
 		reason:   ReasonSeriesFolderTruncated,
-		want:     1,
+		want:     2,
 	},
 	{
 		name:     "an unreadable subtree is operational trouble",
 		constant: "ReasonSubtreeUnreadable",
 		reason:   ReasonSubtreeUnreadable,
-		want:     1,
+		want:     2,
 	},
 	{
 		name:     "a subtree too deep to walk is operational trouble",
 		constant: "ReasonSubtreeTooDeep",
 		reason:   ReasonSubtreeTooDeep,
-		want:     1,
+		want:     2,
 	},
 	{
 		name:     "a directory that looks renamed is operational trouble",
 		constant: "ReasonDirectoryRenamed",
 		reason:   ReasonDirectoryRenamed,
-		want:     1,
+		want:     2,
 	},
 	{
 		// The bulk of a pathological Extras tree, and so the entries the cap
@@ -696,7 +1067,7 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		name:     "an extension this server does not play is ordinary junk",
 		constant: "ReasonUnplayableExtension",
 		reason:   ReasonUnplayableExtension,
-		want:     2,
+		want:     3,
 	},
 	{
 		// internal/naming's ReasonNoEpisodeNumber, as a literal: the whole point
@@ -706,7 +1077,7 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		// the tier a reason from outside lands in, not about naming's wording.
 		name:   "a reason internal/naming records is ordinary junk",
 		reason: "no leading episode number",
-		want:   2,
+		want:   3,
 	},
 	{
 		// A reason from a build that classified something this one has never
@@ -715,12 +1086,12 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		// entries already known to be worth more.
 		name:   "a reason this build has never heard of is ordinary junk",
 		reason: "a reason from some later version of this scanner",
-		want:   2,
+		want:   3,
 	},
 	{
 		name:   "an empty reason is ordinary junk",
 		reason: "",
-		want:   2,
+		want:   3,
 	},
 }
 

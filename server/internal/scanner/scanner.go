@@ -343,6 +343,27 @@ func (s *Scanner) run(roots []library.Library, mode scanMode, done chan struct{}
 	// Scanner: doing that would close a nil channel and panic on every scan.
 	s.done = nil
 
+	// report.Truncated is the same signal Report.DroppedByTier's own doc
+	// promises to break out by tier — logged here, rather than left for a
+	// caller to notice ScanReport.truncated on a poll, so a same-tier flood
+	// (#262) shows up to whoever reads this server's logs even if no client
+	// ever asks for a report. Checked ahead of the failure branch below, and
+	// guarded on report itself rather than relying on that ordering, so a run
+	// that truncated on one root and then failed on another still logs what
+	// it dropped instead of losing the signal to the failure: scanAll's one
+	// nil report — the deployment with no ffprobe — always comes with a
+	// failure string, but nothing here should depend on that staying true.
+	if report != nil && report.Truncated {
+		// Nothing fails if a tier added in status.go is not named here — and
+		// this log is the only place the breakdown surfaces, since the
+		// contract carries none of it.
+		s.logger.WarnContext(s.ctx, "the scan report dropped unmatched entries past its cap",
+			"rootEscape", report.DroppedByTier[tierRootEscape],
+			"probeCeiling", report.DroppedByTier[tierProbeCeiling],
+			"operational", report.DroppedByTier[tierOperational],
+			"ordinary", report.DroppedByTier[tierOrdinary])
+	}
+
 	if failure != "" {
 		s.state = StateFailed
 		s.failure = failure

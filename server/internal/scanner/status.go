@@ -199,6 +199,21 @@ type Report struct {
 	// household to distrust it. Counts.Unmatched, unaffected by the cap, is where
 	// the true total lives.
 	Truncated bool
+	// DroppedByTier counts, indexed by tier (tierRootEscape through
+	// tierOrdinary, see tierCount), how many offered files of that tier did not
+	// make it into Unmatched: dropped on arrival because a full report already
+	// held nothing that ranks below it, or evicted later by a higher-priority
+	// arrival of any tier. Truncated alone says a full report exists; this says
+	// which tier paid for it, so a same-tier flood — #262, where three reasons
+	// once shared a tier — cannot hide behind the single bool.
+	//
+	// Nothing serves it. The contract's ScanReport carries libraries, unmatched
+	// and truncated and nothing else, so api's scanReport leaves this behind and
+	// no client ever sees a tier breakdown; its one reader is the warning run
+	// logs when a report comes back truncated. A household is told that entries
+	// were dropped, an operator reading the logs is told which kind — putting it
+	// on the wire would mean changing the contract first.
+	DroppedByTier [tierCount]int
 }
 
 // maxReportUnmatched bounds how many unmatched files a report carries.
@@ -230,8 +245,8 @@ const maxReportUnmatched = 500
 // their order — the same across two scans of an unchanged set of roots.
 type unmatchedRank struct {
 	// priority is the tier unmatchedPriority put the reason in — one of
-	// tierCrafted, tierOperational or tierOrdinary. Lower survives a full
-	// report over higher.
+	// tierRootEscape, tierProbeCeiling, tierOperational or tierOrdinary. Lower
+	// survives a full report over higher.
 	priority int
 	// root is which root in this run's walk order offered the entry — not a
 	// library identifier. A root that fails is never numbered (see
@@ -243,12 +258,38 @@ type unmatchedRank struct {
 }
 
 // Priority tiers for unmatchedPriority, ordered so a lower value survives a
-// full report over a higher one — see unmatchedPriority for what belongs in
-// each and why.
+// full report over a higher one. Each variant below says what falls in it;
+// unmatchedPriority is the one place a reason is mapped onto one, and where
+// the reasoning behind the split — and the open question still hanging off
+// it — lives.
 const (
-	tierCrafted = iota
+	// tierRootEscape is ReasonNotRegularFile and nothing else: the only signal
+	// this package produces of a root escape attempt, given a tier to itself by
+	// #262 so that nothing but another root escape can crowd it out of a full
+	// report.
+	tierRootEscape = iota
+	// tierProbeCeiling is ReasonProbeOutputTooLarge and
+	// ReasonProbeRefusalUnexplained — indistinguishable from a file crafted to
+	// hit ffprobe's own ceilings, and so cheap for whoever can write to the
+	// share to produce in bulk that #262 keeps them below tierRootEscape rather
+	// than level with it.
+	tierProbeCeiling
+	// tierOperational is trouble with the mount or the walk rather than with a
+	// file's contents: an unreadable file or subtree, one too deep to descend
+	// into, a probe that timed out, a walk or series-folder truncation, a
+	// directory found dot-renamed.
 	tierOperational
+	// tierOrdinary is everything else, reached by fallthrough rather than by a
+	// list: the files a household's own naming produced that simply did not
+	// parse, and any reason unmatchedPriority has never heard of.
 	tierOrdinary
+	// tierCount is not a tier. It is the sentinel that sizes
+	// Report.DroppedByTier, so a tier added above is counted there too, which
+	// is why it has to stay last. A new tier must be declared before it, and
+	// doing so renumbers every tier below the insertion point — including the
+	// literals in status_internal_test.go's unmatchedPriorityCases table, which
+	// asserts unmatchedPriority's return by number rather than by name.
+	tierCount
 )
 
 // compare orders a against b in unmatchedRank's own sort order — the cmp
@@ -276,30 +317,43 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // that must drop entries to stay within maxReportUnmatched drops the lowest
 // priority first.
 //
-// tierCrafted is reasons a household writing to the share can shape to look
-// like anything: ReasonNotRegularFile is the walk's and the probe's own sign
-// of a symlink or other non-regular entry attempting to stand in for a file
-// — not the only one a determined household could produce (see the open
-// question on naming.ReasonPathNotRelative below), but the one this cap
-// exists to protect — and ReasonProbeOutputTooLarge and
-// ReasonProbeRefusalUnexplained are both documented, where they are
-// declared, as indistinguishable from a crafted file built to hit ffprobe's
-// own ceilings. All three are the kind of entry #222 exists to stop a flood
-// of ordinary junk from pushing out of a capped report. One caveat this tier
-// inherits rather than introduces: ReasonProbeRefusalUnexplained is built
-// from ffprobe's own message text (truncateReason in probe.go), so its
-// safety here depends on media.ProbeError.Error() always prefixing that text
-// distinctly enough that it can never collide with a different reason
-// string — true today, not enforced by anything in this package.
+// tierRootEscape holds one reason and nothing else: ReasonNotRegularFile,
+// the walk's and the probe's own sign of a symlink or other non-regular
+// entry attempting to stand in for a file — not the only signal a
+// determined household could produce (see the open question on
+// naming.ReasonPathNotRelative below), but the one this cap exists to
+// protect, and so the only reason allowed to compete solely against its own
+// kind for a slot. It used to share a tier with the two reasons below —
+// #222 called that shared tier tierCrafted — until #262 found that ties
+// within one tier still fall back to (root, path), the same ordering #222
+// removed *between* tiers: a flood of ReasonProbeOutputTooLarge or
+// ReasonProbeRefusalUnexplained in an alphabetically-early root could evict
+// a genuine ReasonNotRegularFile entry from a later one. Giving it a tier of
+// its own closes that, since the two tiers can no longer be compared as
+// equals — unmatchedRank.compare still decides by tier first, unchanged.
+//
+// tierProbeCeiling is ReasonProbeOutputTooLarge and
+// ReasonProbeRefusalUnexplained, both documented, where they are declared,
+// as indistinguishable from a crafted file built to hit ffprobe's own
+// ceilings — cheaply reproducible by whoever can write to the share, which
+// is exactly why #262 keeps them below tierRootEscape rather than merged
+// back into it: within this tier they still only compete against each
+// other, the same way ordinary junk always has. One caveat this tier
+// carries: ReasonProbeRefusalUnexplained is built from ffprobe's own
+// message text (truncateReason in probe.go), so its safety here depends on
+// media.ProbeError.Error() always prefixing that text distinctly enough
+// that it can never collide with a different reason string — true today,
+// not enforced by anything in this package.
 //
 // tierOperational is ordinary operational trouble — a permission the mount
 // would not grant, a wedged mount, a subtree or whole root too large or too
 // deep to finish — worth an operator's attention over bulk junk but not
 // shaped by whoever can write to the share. ReasonDirectoryRenamed sits here
-// rather than in tierCrafted even though a household can trigger it too: it
-// marks a directory this server itself protected by treating a dot-rename as
-// evidence rather than deletion, so it is a record of the scanner's own
-// defensive behavior, not of content shaped to defeat a check.
+// rather than in tierRootEscape or tierProbeCeiling even though a household
+// can trigger it too: it marks a directory this server itself protected by
+// treating a dot-rename as evidence rather than deletion, so it is a record
+// of the scanner's own defensive behavior, not of content shaped to defeat
+// a check.
 //
 // Everything else, including ReasonUnplayableExtension and every reason
 // internal/naming records, falls to tierOrdinary by not matching either case
@@ -316,18 +370,21 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // the library root, or a series folder not a single directory below it —
 // falls to tierOrdinary under the fallthrough above, though by its own
 // description it is a second root-escape signal alongside
-// ReasonNotRegularFile. It is not known to be reachable from an ordinary
-// share write today (naming.go's own path cleaning and the walk's root
-// confinement both stand in front of it), and it carries no single file's
-// path (see naming/reasons.go), which makes it a weaker per-file signal even
-// where it does fire. Left in tierOrdinary rather than special-cased, since
-// resolving it either way means deciding whether this package should import
-// internal/naming after all — tracked as a follow-up to #222 rather than
-// folded into it.
+// ReasonNotRegularFile, which would put it in tierRootEscape rather than
+// merely somewhere above tierOrdinary. It is not known to be reachable from
+// an ordinary share write today (naming.go's own path cleaning and the
+// walk's root confinement both stand in front of it), and it carries no
+// single file's path (see naming/reasons.go), which makes it a weaker
+// per-file signal even where it does fire. Left in tierOrdinary rather than
+// special-cased, since resolving it either way means deciding whether this
+// package should import internal/naming after all — tracked as a follow-up
+// to #222 rather than folded into it.
 func unmatchedPriority(reason string) int {
 	switch reason {
-	case ReasonNotRegularFile, ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained:
-		return tierCrafted
+	case ReasonNotRegularFile:
+		return tierRootEscape
+	case ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained:
+		return tierProbeCeiling
 	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
 		ReasonSeriesFolderTruncated, ReasonSubtreeUnreadable, ReasonSubtreeTooDeep,
 		ReasonDirectoryRenamed:
@@ -367,6 +424,13 @@ func unmatchedPriority(reason string) int {
 // report. Filling a spare slot is the only offer that leaves it alone, and
 // it is never cleared once set.
 //
+// DroppedByTier is incremented alongside Truncated, once per file not kept,
+// indexed by the dropped entry's own tier — the candidate's when the
+// candidate itself is turned away, the incumbent's when an eviction is what
+// makes room instead. That distinction matters: charging an eviction to the
+// candidate's tier would hide a tierRootEscape entry being displaced by
+// nothing but a bigger tierRootEscape flood behind whatever tier evicted it.
+//
 // Called only from the run goroutine, on a report no other goroutine can yet
 // reach — scanAll builds it locally and Scanner does not publish it (under
 // mu) until the run finishes. The reads and writes here are not otherwise
@@ -394,11 +458,19 @@ func (r *Report) addUnmatched(files []library.UnmatchedFile) {
 		worst := len(r.ranks) - 1
 		r.Truncated = true
 		if !rank.less(r.ranks[worst]) {
+			// INVARIANT: unmatchedPriority only ever returns a tier below
+			// tierCount, which is what bounds this index — a tier declared past
+			// that sentinel panics here.
+			r.DroppedByTier[rank.priority]++
 			continue
 		}
 		// [:worst] is the eviction: dropping the worst-ranked entry makes the
 		// room, and Insert reuses that spare capacity rather than allocating, so
-		// both slices land back at exactly the cap.
+		// both slices land back at exactly the cap. The count is charged to the
+		// entry being evicted, not the arriving candidate — see addUnmatched's
+		// own doc on DroppedByTier — so it is read off r.ranks[worst] before
+		// that slot is overwritten below.
+		r.DroppedByTier[r.ranks[worst].priority]++
 		i, _ := slices.BinarySearchFunc(r.ranks[:worst], rank, unmatchedRank.compare)
 		r.ranks = slices.Insert(r.ranks[:worst], i, rank)
 		r.Unmatched = slices.Insert(r.Unmatched[:worst], i, f)
@@ -484,5 +556,8 @@ func (r *Report) clone() *Report {
 		Libraries: slices.Clone(r.Libraries),
 		Unmatched: slices.Clone(r.Unmatched),
 		Truncated: r.Truncated,
+		// An array, so this is a copy: a slice here would need cloning like the
+		// two above to keep Status's promise that a caller holds nothing shared.
+		DroppedByTier: r.DroppedByTier,
 	}
 }
