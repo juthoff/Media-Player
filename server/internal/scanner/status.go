@@ -277,7 +277,8 @@ const (
 	// tierOperational is trouble with the mount or the walk rather than with a
 	// file's contents: an unreadable file or subtree, one too deep to descend
 	// into, a probe that timed out, a walk or series-folder truncation, a
-	// directory found dot-renamed.
+	// directory found dot-renamed, or a file whose newly-resolved episode
+	// slot is still held by one this scan's own protections excluded.
 	tierOperational
 	// tierOrdinary is everything else, reached by fallthrough rather than by a
 	// list: the files a household's own naming produced that simply did not
@@ -353,7 +354,18 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // can trigger it too: it marks a directory this server itself protected by
 // treating a dot-rename as evidence rather than deletion, so it is a record
 // of the scanner's own defensive behavior, not of content shaped to defeat
-// a check.
+// a check. ReasonEpisodeSlotHeld belongs here for the same kind of reason:
+// writeEpisodes defaults to it for a slot held by a file this scan's own
+// protections excluded from the queue — or, rarer, one it cannot attribute
+// at all, the safer of slotHolders' two answers to be wrong in — and only
+// steps aside for one a household's own naming collided with, which keeps
+// naming.ReasonDuplicateEpisode, the pre-#268 answer, and falls to
+// tierOrdinary below like any other naming reason. So what reaches this tier
+// is, the same as ReasonDirectoryRenamed, a record of the scanner's own
+// defensive behavior rather than of content shaped to defeat a check. Being
+// declared in this package rather than in internal/naming, naming it
+// explicitly here costs nothing the fallthrough principle below is
+// protecting.
 //
 // Everything else, including ReasonUnplayableExtension and every reason
 // internal/naming records, falls to tierOrdinary by not matching either case
@@ -387,7 +399,7 @@ func unmatchedPriority(reason string) int {
 		return tierProbeCeiling
 	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
 		ReasonSeriesFolderTruncated, ReasonSubtreeUnreadable, ReasonSubtreeTooDeep,
-		ReasonDirectoryRenamed:
+		ReasonDirectoryRenamed, ReasonEpisodeSlotHeld:
 		return tierOperational
 	default:
 		return tierOrdinary

@@ -25,9 +25,13 @@
 // series, season and episode writes, so the index behind the Scanner is only
 // there for the prune reconcileSeries ends with.
 //
-// Scenario 4 is the exception, and has to be: what it is about is the numbers a
-// truncation leaves behind, so its files are named as episodes, backed by real
-// media_file rows, and read back off the season and episode rows the pass wrote.
+// Scenarios 4 through 8 are the exception, and have to be: what they are
+// about is the numbers a truncation leaves behind, so their episode files
+// are named as episodes, backed by real media_file rows, and read back off
+// the season and episode rows the pass wrote. Scenario 8's filler files are
+// the one exception to the exception, the same synthetic, DB-less rows
+// scenario 1 uses: "Extras" never parses as a season, so nothing about them
+// needs a real row to stand in for.
 //
 // Scenarios:
 //  1. every folder shape in the table — checks: the paths that reached
@@ -43,6 +47,25 @@
 //     that survived — checks: the stored Season.Number and Season.NumberingMode of
 //     every season the pass wrote, and each Episode.EpisodeNumber and
 //     Episode.AbsoluteNumber below them
+//  5. a file one of the three truncations excluded from the write queue does
+//     not turn a different file's legitimate renumbering into a false
+//     duplicate — checks: writeEpisodes' own reported finding is
+//     ReasonEpisodeSlotHeld, not naming.ReasonDuplicateEpisode, and the
+//     excluded file's row is untouched while the colliding file's is not (#268)
+//  6. a shift only the ascending pass can resolve is written in full and
+//     reported not at all — checks: that reconcileSeries returns no finding at
+//     all for the second scan, and the stored Season.NumberingMode,
+//     Episode.EpisodeNumber and Episode.AbsoluteNumber of every row the shift
+//     moved (#268)
+//  7. a slot's holder can also be a file this scan itself parsed and rejected
+//     as a same-scan duplicate, not one it excluded — checks: both the loser
+//     and the file its stale row then blocks report naming.ReasonDuplicateEpisode,
+//     never ReasonEpisodeSlotHeld, and the loser's row is untouched (#268)
+//  8. the third exclusion cause, a series folder's own cap, is told apart
+//     from a same-scan duplicate the same as the other two — checks: the
+//     blocked file reports ReasonEpisodeSlotHeld and never
+//     naming.ReasonDuplicateEpisode even though the excluded file stays in
+//     current, and the excluded file's row is untouched (#268)
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -820,4 +843,461 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 			checkStoredSeasons(t, s, lib, tc.want)
 		})
 	}
+}
+
+// TestWriteEpisodesReportsExcludedFileNotDuplicate covers #268: a file one of
+// the three truncations kept out of the write queue must not turn a
+// different, still-eligible file's legitimate renumbering into a false
+// duplicate. See scenario 5 in the file header.
+//
+// Unlike TestReconcileSeriesTruncatedAnchor, which runs every scenario against
+// an empty rootIndex and so never exercises writeEpisodes' own retry-and-block
+// path, this scenario needs a real second scan against the rows a real first
+// scan left — the excluded file's stale row is the whole point, and an empty
+// index has none.
+//
+// The fixture: season 2 resolves NumberingAbsolute on an untruncated first
+// scan, with prevMax 2 carried from season 1. A second scan drops the fourth
+// file, "08 - Folge.mp4", from current — as a folder cap, a truncated walk or
+// a skipped subtree all would, leaving its row standing — while truncating
+// season 2's own parse, which reclassifies it NumberingAmbiguous and renumbers
+// every surviving file back to the number as written. The third surviving
+// file's new number, 6, is the fourth file's still-held slot: nothing else in
+// this run can free it, so writeEpisodes reports the third file rather than
+// resolving the shift, and this is exactly the case #268 asks not to be
+// naming.ReasonDuplicateEpisode.
+func TestWriteEpisodesReportsExcludedFileNotDuplicate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		walkTruncated bool
+		skipped       skippedPrefixes
+	}{
+		{
+			name:          "a truncated walk excludes the fourth file",
+			walkTruncated: true,
+		},
+		{
+			// skippedFolders reduces to the series folder's own top-level
+			// segment, so naming the folder itself withholds the anchor from
+			// the whole call the same way walkTruncated does.
+			name:    "a skipped series folder excludes the fourth file",
+			skipped: skippedPrefixes{"Dark": {}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, lib := reconciler(t)
+
+			current := make(map[string]library.MediaFile)
+			seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+			seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6, 7, 8)
+
+			if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+				t.Fatalf("the first scan reports %v, want nothing — the second scan is what this "+
+					"case is about", findings)
+			}
+			checkStoredSeasons(t, s, lib, []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2},
+					},
+				},
+				{
+					number: 2,
+					mode:   library.NumberingAbsolute,
+					episodes: []storedEpisodeWant{
+						{number: 3, absolute: ptrTo(5)},
+						{number: 4, absolute: ptrTo(6)},
+						{number: 5, absolute: ptrTo(7)},
+						{number: 6, absolute: ptrTo(8)},
+					},
+				},
+			})
+
+			// The second scan's own view of the mount: the fourth file is gone
+			// from current the way a file under a skipped subtree or past a
+			// truncated walk's cut would be — still indexed, from the first
+			// scan above, but never handed to the parser this run. A file
+			// past maxSeriesFolderFiles' cut is different — it stays in
+			// current and only drops out of parsedPaths one loop later; see
+			// TestWriteEpisodesReportsFolderCapExclusionNotDuplicate for that
+			// shape.
+			delete(current, "Dark/Season 2/08 - Folge.mp4")
+
+			index, err := s.loadRoot(t.Context(), lib)
+			if err != nil {
+				t.Fatalf("loading the index between the two scans: %v", err)
+			}
+
+			var summary LibrarySummary
+			findings, err := s.reconcileSeries(
+				t.Context(), lib, current, nil, tc.walkTruncated, tc.skipped, index, nil, &summary)
+			if err != nil {
+				t.Fatalf("the second reconcileSeries: %v", err)
+			}
+
+			const blocked = "Dark/Season 2/06 - Folge.mp4"
+			want := []finding{{blocked, ReasonEpisodeSlotHeld}}
+			if !slices.Equal(findings, want) {
+				t.Errorf("the second scan reports %v, want %v — the file whose slot the excluded "+
+					"file still holds is blocked, not a duplicate of anything this scan saw",
+					findings, want)
+			}
+
+			checkStoredSeasons(t, s, lib, []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2},
+					},
+				},
+				{
+					// Reclassified from the first scan's NumberingAbsolute now
+					// that truncation withholds the anchor. The blocked file
+					// keeps its first scan's row exactly — number 4, absolute
+					// 6, both stale — since its Upsert never committed; the
+					// excluded fourth file's row, number 6, is untouched for
+					// the same reason it was never queued at all.
+					number: 2,
+					mode:   library.NumberingAmbiguous,
+					episodes: []storedEpisodeWant{
+						{number: 4, absolute: ptrTo(6)},
+						{number: 5},
+						{number: 6, absolute: ptrTo(8)},
+						{number: 7},
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestWriteEpisodesResolvesShiftWithoutReporting covers the other half of
+// #268's claim: ReasonEpisodeSlotHeld is what a shift that genuinely cannot
+// move is reported as, and a shift that can move is written in full and
+// reported not at all. See scenario 6 in the file header.
+//
+// This is the guard against the reason above being handed out too freely.
+// Every other scenario in this file runs against an empty rootIndex, where
+// there is no stored row for a queued one to collide with, so writeEpisodes'
+// retry loop never reaches a second pass at all; the two scenarios that do
+// reach the stall reach it through fixtures whose descending pass already
+// frees everything it is going to free. None of them would notice a
+// writeEpisodes that gave up while a later pass still had work left to do —
+// and the stall block asks only who holds the slot, never whether the shift
+// was still moving, so the "an ascending pass has to have run too" condition
+// guarding it is the only thing standing between a season legitimately
+// shifting its numbers and a household being told, by name, that its episodes
+// are blocked by files this scan never touched.
+//
+// The fixture is the scenario above run backwards. A truncated first scan has
+// no anchor to carry, so season 2 is NumberingAmbiguous and its files are
+// stored at the numbers they were written with — 5, 6, 7 and 8. The second
+// scan is not truncated, so season 1's highest number anchors season 2,
+// NumberingAbsolute resolves every file two slots down — 5→3, 6→4, 7→5, 8→6 —
+// and the two targets that overlap the sources, 5 and 6, are held at the start
+// of the run by the very files that are about to vacate them. That is a
+// downward shift, which is the direction the descending pass cannot finish: it
+// reaches the blocked files before the files holding them. The ascending pass
+// is what completes it, which is exactly what alternating the passes is for,
+// and the report stays empty.
+func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
+	// Attributes checked: the findings the second reconcileSeries returns, and
+	// the stored Season.Number, Season.NumberingMode, Episode.EpisodeNumber and
+	// Episode.AbsoluteNumber of every row below the shifted season.
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	current := make(map[string]library.MediaFile)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6, 7, 8)
+
+	// Truncated, so that season 1's highest number is withheld from season 2
+	// and the numbers this scan stores are the ones the files carry. Those
+	// stored numbers are the fixture: they are what the second scan's own
+	// resolution has to shift down past.
+	if findings := reconcileWalk(t, s, lib, current, true, nil); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case "+
+			"is about", findings)
+	}
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2},
+			},
+		},
+		{
+			number: 2,
+			mode:   library.NumberingAmbiguous,
+			episodes: []storedEpisodeWant{
+				{number: 5}, {number: 6}, {number: 7}, {number: 8},
+			},
+		},
+	})
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index between the two scans: %v", err)
+	}
+
+	// The same files, the same mount, one flag apart: nothing was excluded from
+	// this run, so every file holding a slot another one wants is itself in the
+	// queue and free to move.
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, nil, index, nil, &summary)
+	if err != nil {
+		t.Fatalf("the second reconcileSeries: %v", err)
+	}
+	if len(findings) != 0 {
+		t.Errorf("the second scan reports %v, want nothing — every file in this shift is free to "+
+			"move, so naming any of them as blocked would tell a household its library is broken "+
+			"in a run that placed every episode", findings)
+	}
+
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2},
+			},
+		},
+		{
+			// Every file two slots down from where the first scan left it, with
+			// the number it was written with kept alongside. A run that reported
+			// nothing and wrote nothing would pass the check above and leave the
+			// season exactly as ambiguous as it was, which is why the rows are
+			// read back rather than the report alone.
+			number: 2,
+			mode:   library.NumberingAbsolute,
+			episodes: []storedEpisodeWant{
+				{number: 3, absolute: ptrTo(5)},
+				{number: 4, absolute: ptrTo(6)},
+				{number: 5, absolute: ptrTo(7)},
+				{number: 6, absolute: ptrTo(8)},
+			},
+		},
+	})
+}
+
+// TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld covers the
+// half of #268's fix scenario 5 does not: a slot's holder is not always a
+// file this scan's own protections excluded. It can be a file this scan
+// itself parsed and rejected, this very run, as a same-scan duplicate — which
+// never enters the write queue either, but for a reason the household already
+// has an entry for. See scenario 7 in the file header.
+//
+// The fixture: a first scan indexes one file alone, "01 - Zweitkopie.mp4",
+// which takes episode 1. A second scan adds "01 - Anfang.mp4" beside it —
+// two files now claiming the same number. naming.ParseSeries's own per-parse
+// check awards the slot to whichever path sorts first, "Anfang", and rejects
+// "Zweitkopie" as naming.ReasonDuplicateEpisode; Zweitkopie's row from the
+// first scan is left standing, since it is still on the mount. Anfang is
+// then queued to write into that same slot and collides with exactly the row
+// its own sibling finding already explains — reporting Anfang with
+// ReasonEpisodeSlotHeld instead would tell the household a file this scan
+// "left untouched" is in its way, when the true answer is sitting in the very
+// same report.
+func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) {
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	current := make(map[string]library.MediaFile)
+	const loserPath = "Dark/Season 1/01 - Zweitkopie.mp4"
+	loser, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: loserPath,
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding %q: %v", loserPath, err)
+	}
+	current[loserPath] = loser
+
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case "+
+			"is about", findings)
+	}
+	wantSeason := []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1},
+			},
+		},
+	}
+	checkStoredSeasons(t, s, lib, wantSeason)
+
+	// The household adds a second file claiming the same episode number.
+	const winnerPath = "Dark/Season 1/01 - Anfang.mp4"
+	winner, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: winnerPath,
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding %q: %v", winnerPath, err)
+	}
+	current[winnerPath] = winner
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index between the two scans: %v", err)
+	}
+
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, nil, index, nil, &summary)
+	if err != nil {
+		t.Fatalf("the second reconcileSeries: %v", err)
+	}
+
+	want := []finding{
+		{loserPath, naming.ReasonDuplicateEpisode},
+		{winnerPath, naming.ReasonDuplicateEpisode},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the second scan reports %v, want %v — the file that lost the slot this scan is "+
+			"already a naming.ReasonDuplicateEpisode entry, and the file its stale row then blocks "+
+			"must carry the same reason rather than ReasonEpisodeSlotHeld's claim that a file this "+
+			"scan left untouched is in its way", findings, want)
+	}
+
+	// The loser was never queued, so its row is exactly as the first scan
+	// left it.
+	checkStoredSeasons(t, s, lib, wantSeason)
+}
+
+// TestWriteEpisodesReportsFolderCapExclusionNotDuplicate covers the third of
+// #268's three exclusion causes, and the one a current-based discriminator
+// gets wrong where the other two happen to get it right: a file past a
+// series folder's own maxSeriesFolderFiles cut is walked and probed like any
+// other file, so it stays in current — reconcileSeries only drops it out of
+// parsedPaths, one loop later, when folders is built. Scenario 5's two
+// subtests model exclusion by deleting from current, which is exactly right
+// for a truncated walk or a skipped subtree but would be the wrong fixture
+// for the cap. See scenario 8 in the file header.
+func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
+	t.Parallel()
+
+	// Named limit rather than cap, matching every other cap scenario in this
+	// file, so these rows stay about the arithmetic rather than about where
+	// the boundary sits.
+	const limit = maxSeriesFolderFiles
+
+	s, lib := reconciler(t)
+
+	current := make(map[string]library.MediaFile)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6, 7, 8)
+
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case "+
+			"is about", findings)
+	}
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2},
+			},
+		},
+		{
+			number: 2,
+			mode:   library.NumberingAbsolute,
+			episodes: []storedEpisodeWant{
+				{number: 3, absolute: ptrTo(5)},
+				{number: 4, absolute: ptrTo(6)},
+				{number: 5, absolute: ptrTo(7)},
+				{number: 6, absolute: ptrTo(8)},
+			},
+		},
+	})
+
+	// Filler fills the cap to five short of it, so season 1's two files and
+	// the first three of season 2's four fill it exactly and only the
+	// fourth, "08 - Folge.mp4", falls past the cut. Nothing is deleted from
+	// current this time, unlike scenario 5's two subtests: a capped file is
+	// walked and probed like any other and stays exactly where it was, which
+	// is the whole point of this test.
+	for path, file := range seriesFolders(lib.ID, map[string]int{"Dark/Extras": limit - 5}) {
+		current[path] = file
+	}
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index between the two scans: %v", err)
+	}
+
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, nil, index, nil, &summary)
+	if err != nil {
+		t.Fatalf("the second reconcileSeries: %v", err)
+	}
+
+	if got := truncatedFolders(findings); !slices.Equal(got, []string{"Dark"}) {
+		t.Errorf("the folders reported as truncated are %v, want [Dark] — the cap is what excludes "+
+			"the fourth file here, and it must still report itself", got)
+	}
+
+	// Filtered out of the ~5,000 filler entries' own ReasonNoSeasonFolder-style
+	// findings rather than compared against the whole slice.
+	const blocked = "Dark/Season 2/06 - Folge.mp4"
+	var slotHeld []finding
+	for _, f := range findings {
+		switch f.reason {
+		case ReasonEpisodeSlotHeld:
+			slotHeld = append(slotHeld, f)
+		case naming.ReasonDuplicateEpisode:
+			t.Errorf("the second scan reports %v as naming.ReasonDuplicateEpisode — a file the "+
+				"folder's own cap excluded from parsedPaths must never take the same-scan-duplicate "+
+				"branch, the same as a truncated walk or a skipped subtree would not", f)
+		}
+	}
+	want := []finding{{blocked, ReasonEpisodeSlotHeld}}
+	if !slices.Equal(slotHeld, want) {
+		t.Errorf("the ReasonEpisodeSlotHeld findings are %v, want %v — a file past the folder's own "+
+			"cap still holds its slot in current, and reporting the file it blocks as "+
+			"naming.ReasonDuplicateEpisode instead would be the pre-#268 answer for exactly the "+
+			"cause #268 names first", slotHeld, want)
+	}
+
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2},
+			},
+		},
+		{
+			// Reclassified from the first scan's NumberingAbsolute, the same
+			// as scenario 5: the cap withholds the anchor for this folder's
+			// call exactly as walkTruncated and a skip do. The blocked file
+			// keeps its first scan's row exactly, since its Upsert never
+			// committed; the excluded fourth file's row is untouched for the
+			// same reason it was never queued at all.
+			number: 2,
+			mode:   library.NumberingAmbiguous,
+			episodes: []storedEpisodeWant{
+				{number: 4, absolute: ptrTo(6)},
+				{number: 5},
+				{number: 6, absolute: ptrTo(8)},
+				{number: 7},
+			},
+		},
+	})
 }

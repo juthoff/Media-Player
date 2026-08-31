@@ -228,15 +228,19 @@
 //     which is the same integration-harness territory the second bullet
 //     above already puts out of scope.
 //   - A file that keeps an episode slot another file's new number wants
-//     because the skip kept it out of the write queue (#268). Not fixed
-//     here — see the note in scenario 15. A season whose numbering mode is
+//     because the skip kept it out of the write queue was the same kind of
+//     gap (#268); that one is fixed too — writeEpisodes reports
+//     ReasonEpisodeSlotHeld rather than naming.ReasonDuplicateEpisode for the
+//     file it blocks — and the case that proves it lives in
+//     series_internal_test.go's TestWriteEpisodesReportsExcludedFileNotDuplicate,
+//     not here, since the fixtures in this file hold no season whose
+//     numbering depends on a neighbour. A season whose numbering mode is
 //     recomputed without the neighbouring season a skip hid from ParseSeries
-//     was the same kind of gap (#267); that one is fixed — reconcileSeries is
-//     handed scanRoot's skippedSet and treats a folder with a skip under it
+//     was the same kind of gap too (#267); that one is fixed — reconcileSeries
+//     is handed scanRoot's skippedSet and treats a folder with a skip under it
 //     as truncated — and the case that proves it lives in
 //     series_internal_test.go's TestReconcileSeriesTruncatedAnchor rather
-//     than here, since the fixtures in this file hold no season whose
-//     numbering depends on a neighbour.
+//     than here, for the same reason.
 package scanner_test
 
 import (
@@ -2101,13 +2105,17 @@ func TestStatus(t *testing.T) {
 		// neighbour whose highest episode number it keys on. That gap is #267,
 		// closed by reconcileSeries taking scanRoot's skippedSet alongside
 		// walkTruncated; see TestReconcileSeriesTruncatedAnchor in
-		// series_internal_test.go for the case that proves it. #268 tracks a
-		// related but separate consequence, still open: a file below the skip
-		// that holds an episode slot another file's new number wants cannot
-		// move, so the shift stalls and ReasonDuplicateEpisode is reported for
-		// a file that is not a duplicate of anything. This fixture deliberately
-		// holds neither shape: both seasons are plainly season-relative and
-		// independent, so the assertions below are about survival alone and
+		// series_internal_test.go for the case that proves it. #268 tracked a
+		// related but separate consequence, now fixed too: a file below the
+		// skip that holds an episode slot another file's new number wants
+		// cannot move, so the shift stalls and writeEpisodes reports
+		// ReasonEpisodeSlotHeld — not naming.ReasonDuplicateEpisode — for the
+		// file it blocks; see
+		// TestWriteEpisodesReportsExcludedFileNotDuplicate, this file's
+		// sibling in series_internal_test.go, for the case that proves it.
+		// This fixture deliberately holds neither shape: both seasons are
+		// plainly season-relative and independent, so the assertions below
+		// are about survival alone and
 		// stay true regardless of either gap.
 		closed := filepath.Join(root, "Dark", "Staffel 02")
 		makeUnreadableDir(t, closed)

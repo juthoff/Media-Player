@@ -1044,6 +1044,12 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     2,
 	},
 	{
+		name:     "an episode slot held by an excluded file is operational trouble",
+		constant: "ReasonEpisodeSlotHeld",
+		reason:   ReasonEpisodeSlotHeld,
+		want:     2,
+	},
+	{
 		name:     "an unreadable subtree is operational trouble",
 		constant: "ReasonSubtreeUnreadable",
 		reason:   ReasonSubtreeUnreadable,
