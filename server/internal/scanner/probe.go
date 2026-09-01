@@ -132,12 +132,12 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		return dropFile, truncateReason(probeErr.Error())
 
 	case errors.Is(err, media.ErrOutputTooLarge):
-		// Attributable to the file — ffprobe read it and had that much to say —
-		// but the file is kept rather than dropped. internal/media's package
-		// documentation groups this with the machine-level failures while its
-		// errors.go calls it a file crafted to exhaust memory; between two
-		// readings, the one that does not delete a title the household may still
-		// be able to watch is the safer to be wrong about.
+		// Attributable to the file — ffprobe read it and had that much to say — but
+		// kept rather than dropped: internal/media cannot tell a file crafted to
+		// exhaust memory from one that honestly has that much to describe
+		// (errors.go), and deleting a title the household may still be able to
+		// watch is the worse thing to be wrong about. The empty-Message case above
+		// is kept on this same rule.
 		return keepFile, ReasonProbeOutputTooLarge
 
 	case errors.Is(err, media.ErrNotRegularFile):

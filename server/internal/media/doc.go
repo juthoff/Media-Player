@@ -167,15 +167,19 @@
 // The outcomes are not interchangeable, because the response to each differs. No
 // ffprobe on the machine is New's problem, reported once, wrapping
 // ErrProbeUnavailable. A file ffprobe refuses is a *ProbeError from Probe, and
-// belongs recorded against that file. Output that will not parse
-// (ErrMalformedOutput) or exceeds the cap (ErrOutputTooLarge), and an ffprobe
-// killed by a signal (ErrProbeInterrupted), say nothing about the file and
-// everything about the machine — they are reasons to stop a scan, not to blame a
-// title. ErrProbeMemoryLimitFailed belongs to that group and is the one member of
-// it that is not about ffprobe at all: internal/memlimit's trampoline could not
-// apply its ceiling, or could not start the binary, so no file was ever read and
-// the next file would fail identically (#212). And a file that probes cleanly but
-// will not direct-play is not an error at all: it is a verdict.
+// belongs recorded against that file. Output past the cap (ErrOutputTooLarge) is
+// attributable to the file the same way — ffprobe read it and had that much to
+// say — but the scanner keeps the file's existing row rather than treating that
+// as grounds to remove the title: deleting a title the household may still be
+// able to watch is the worse thing to be wrong about. Output that will not parse
+// (ErrMalformedOutput) and an ffprobe killed by a signal (ErrProbeInterrupted) are
+// a different case: they say nothing about the file and everything about the
+// machine — reasons to stop a scan, not to blame a title. ErrProbeMemoryLimitFailed
+// belongs to that group and is the one member of it that is not about ffprobe at
+// all: internal/memlimit's trampoline could not apply its ceiling, or could not
+// start the binary, so no file was ever read and the next file would fail
+// identically (#212). And a file that probes cleanly but will not direct-play is
+// not an error at all: it is a verdict.
 //
 // No error leaving this package names the file, including the filesystem ones —
 // an *fs.PathError renders the absolute path, so Probe unwraps it to the bare

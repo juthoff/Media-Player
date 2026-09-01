@@ -13,8 +13,10 @@ var (
 
 	// ErrOutputTooLarge reports that ffprobe printed more than this package is
 	// willing to hold. A well-formed probe of a film is a few kilobytes; a
-	// response large enough to hit the cap is a file crafted to exhaust memory,
-	// not a library the scanner should keep reading.
+	// response large enough to hit the cap is a fact about that file's content,
+	// the same way a *ProbeError is, not about the machine that ran ffprobe —
+	// though this package cannot tell a file crafted to exhaust memory from one
+	// that honestly has that much to describe, so it does not rule on which.
 	ErrOutputTooLarge = errors.New("media: the ffprobe output exceeded the size limit")
 
 	// ErrMalformedOutput reports that ffprobe exited cleanly and printed
