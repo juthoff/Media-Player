@@ -83,8 +83,10 @@
 //     substitution_unix_test.go drives through the fake ffprobe's afterProbing
 //     hook. The scenarios here change the tree between two scans instead, which
 //     is the household's own editing rather than a race.
-//   - Numbering-mode overrides (#45), which would let a household resolve the
-//     duplicate below by hand.
+//   - Numbering-mode overrides (#45), which are how a household resolves the
+//     duplicate below by hand. Their wiring is series_internal_test.go's
+//     subject and the rules they force are internal/naming's; nothing here
+//     configures one.
 package scanner_test
 
 import (

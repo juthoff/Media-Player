@@ -131,7 +131,9 @@ func resolveMode(lowest, prevMax int) library.NumberingMode {
 //
 // For an absolute season the result is at least 1 by construction, since the
 // mode is only reached when the folder's minimum exceeds prevMax and every
-// number is at least that minimum.
+// number is at least that minimum. resolveMode guarantees that on its own; a
+// caller-forced mode does not, which is why seasonGroup.resolve enforces the
+// same condition itself before ever passing NumberingAbsolute here.
 func resolveNumber(written, prevMax int, mode library.NumberingMode) (int, *int) {
 	if mode != library.NumberingAbsolute {
 		return written, nil

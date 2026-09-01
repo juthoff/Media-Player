@@ -19,50 +19,54 @@
 //  2. a file supplies every setting — checks: each field the document set,
 //     including Admin.Token, Runtime.MemoryLimitMiB and the whole Libraries
 //     slice with Name, Type and Path
-//  3. the environment beats the file — checks: HTTP.Addr, Data.Dir, Log.Level,
+//  3. a library's numberingOverrides block round-trips into
+//     config.SeriesNumberingOverride — checks: Series, Mode and Seasons for a
+//     series-wide default and for a season-specific entry, across two series
+//     in one library
+//  4. the environment beats the file — checks: HTTP.Addr, Data.Dir, Log.Level,
 //     Log.Format, Streaming.SigningKey, Admin.Token and Runtime.MemoryLimitMiB
 //     after both sources set them
-//  4. a flag beats the environment — checks: HTTP.Addr, Data.Dir, Log.Level and
+//  5. a flag beats the environment — checks: HTTP.Addr, Data.Dir, Log.Level and
 //     Log.Format after all three sources set them. Runtime.MemoryLimitMiB is
 //     deliberately absent from this one: it has no flag, the same way
 //     Streaming.SigningKey and Admin.Token do not
-//  5. MEDIAPLAYER_CONFIG locates the file when no --config is given — checks:
+//  6. MEDIAPLAYER_CONFIG locates the file when no --config is given — checks:
 //     HTTP.Addr taken from the document the variable named
-//  6. --config beats MEDIAPLAYER_CONFIG — checks: which of two documents was
+//  7. --config beats MEDIAPLAYER_CONFIG — checks: which of two documents was
 //     read, via HTTP.Addr
-//  7. naming no file at all reads none — checks: the whole resolved Config
+//  8. naming no file at all reads none — checks: the whole resolved Config
 //     against Defaults
-//  8. --config naming a file that is not there fails — checks: that the error
+//  9. --config naming a file that is not there fails — checks: that the error
 //     unwraps to fs.ErrNotExist rather than falling back to the defaults
-//  9. --config with an empty value fails — checks: the error mentions --config
-//  10. a malformed document is rejected, naming what is wrong — checks, per
+//  10. --config with an empty value fails — checks: the error mentions --config
+//  11. a malformed document is rejected, naming what is wrong — checks, per
 //     case: the substrings identifying the setting, and that Load returned no
 //     configuration
-//  11. library paths are cleaned before they are compared — checks: that a
+//  12. library paths are cleaned before they are compared — checks: that a
 //     trailing separator does not create a second root, and Data.Dir's cleaning
-//  12. --version returns ErrVersionRequested and nothing else — checks:
+//  13. --version returns ErrVersionRequested and nothing else — checks:
 //     errors.Is against the sentinel, and that the returned Config is zero
-//  13. log levels are read in the case a person would write them — checks:
+//  14. log levels are read in the case a person would write them — checks:
 //     Log.Level for each spelling, from the file, the environment and the flag
-//  14. a level nothing parses is rejected, naming its source — checks: the
+//  15. a level nothing parses is rejected, naming its source — checks: the
 //     substrings identifying the file path, the environment variable or the flag
-//  15. an unusable command line is rejected — checks: the error, and that the
+//  16. an unusable command line is rejected — checks: the error, and that the
 //     usage text reached the usage writer rather than stderr
-//  16. a memory limit that is not a whole number of MiB is rejected — checks:
+//  17. a memory limit that is not a whole number of MiB is rejected — checks:
 //     the environment variable's name appears in the error and that Load
 //     returned no configuration
-//  17. a negative memory limit is refused whichever source supplied it —
+//  18. a negative memory limit is refused whichever source supplied it —
 //     checks: the error names runtime.memoryLimitMiB whether the value came
 //     from the file or the environment, and that Load returned no
 //     configuration
-//  18. the environment can lift a memory limit the file set — checks:
+//  19. the environment can lift a memory limit the file set — checks:
 //     Runtime.MemoryLimitMiB is 0 after a file sets it and the environment
 //     overrides it with 0, distinguishing this from a loader that only
 //     applies a nonzero environment value
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
-//     Validate directly. Scenario 10 asserts only that Load surfaces them.
+//     Validate directly. Scenario 11 asserts only that Load surfaces them.
 //   - Reading the real os.Environ or os.Args, which is cmd/mediaserver's job
 //     and is exercised end to end in cmd/mediaserver/main_test.go.
 package config_test
@@ -251,8 +255,75 @@ libraries:
 			t.Fatalf("Libraries = %v, want %d roots", cfg.Libraries, len(want))
 		}
 		for i, w := range want {
-			if got := cfg.Libraries[i]; got != w {
+			got := cfg.Libraries[i]
+			if got.Name != w.Name || got.Type != w.Type || got.Path != w.Path || len(got.NumberingOverrides) != 0 {
 				t.Errorf("Libraries[%d] = %+v, want %+v", i, got, w)
+			}
+		}
+	})
+
+	t.Run("a library's numberingOverrides block round-trips into config.SeriesNumberingOverride", func(t *testing.T) {
+		// Attributes checked: SeriesNumberingOverride.Series, .Mode and .Seasons
+		// for a series-wide default and for a season-specific entry, across two
+		// series in one library.
+		t.Parallel()
+
+		path := writeConfigFile(t, `
+libraries:
+  - name: Serien
+    type: series
+    path: /media/serien
+    numberingOverrides:
+      - series: Some Show
+        mode: absolute
+        seasons:
+          - number: 3
+            mode: season-relative
+      - series: Another Show
+        seasons:
+          - number: 0
+            mode: absolute
+`)
+
+		cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+		if err != nil {
+			t.Fatalf("Load() = %v, want nil", err)
+		}
+
+		if len(cfg.Libraries) != 1 {
+			t.Fatalf("Libraries = %v, want 1 root", cfg.Libraries)
+		}
+		want := []config.SeriesNumberingOverride{
+			{
+				Series: "Some Show",
+				Mode:   library.NumberingAbsolute,
+				Seasons: []config.SeasonNumberingOverride{
+					{Number: 3, Mode: library.NumberingSeasonRelative},
+				},
+			},
+			{
+				Series: "Another Show",
+				Seasons: []config.SeasonNumberingOverride{
+					{Number: 0, Mode: library.NumberingAbsolute},
+				},
+			},
+		}
+		got := cfg.Libraries[0].NumberingOverrides
+		if len(got) != len(want) {
+			t.Fatalf("Libraries[0].NumberingOverrides = %+v, want %+v", got, want)
+		}
+		for i, w := range want {
+			if got[i].Series != w.Series || got[i].Mode != w.Mode {
+				t.Errorf("NumberingOverrides[%d] = %+v, want %+v", i, got[i], w)
+			}
+			if len(got[i].Seasons) != len(w.Seasons) {
+				t.Fatalf("NumberingOverrides[%d].Seasons = %+v, want %+v", i, got[i].Seasons, w.Seasons)
+			}
+			for j, wantSeason := range w.Seasons {
+				if got[i].Seasons[j] != wantSeason {
+					t.Errorf("NumberingOverrides[%d].Seasons[%d] = %+v, want %+v",
+						i, j, got[i].Seasons[j], wantSeason)
+				}
 			}
 		}
 	})
@@ -482,6 +553,23 @@ libraries:
 				name: "a key misspelled inside a group",
 				yaml: "log:\n  levl: debug\n",
 				want: []string{"levl"},
+			},
+			{
+				// The overrides block nests three structures deep, and it is
+				// where a household editing YAML by hand is most likely to
+				// mistype a key. Strict decoding has to reach all the way down:
+				// a "numer" that decoded to nothing would leave the season
+				// resolving by detection while the file says it was configured,
+				// which is precisely the silently-ignored setting KnownFields
+				// exists to prevent.
+				name: "a key misspelled inside a numbering override's season entry",
+				yaml: "libraries:\n" +
+					"  - name: Serien\n    type: series\n    path: /media/serien\n" +
+					"    numberingOverrides:\n" +
+					"      - series: Some Show\n" +
+					"        seasons:\n" +
+					"          - numer: 3\n            mode: absolute\n",
+				want: []string{"numer"},
 			},
 			{
 				name: "a document that is not YAML at all",

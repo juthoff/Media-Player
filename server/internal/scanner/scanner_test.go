@@ -55,8 +55,9 @@
 //     subject, and its scan_test.go is where they are covered.
 //   - The resource bounds of #51, which are series_internal_test.go's subject
 //     for the arithmetic and status_test.go's for what a real scan of a root
-//     past them does, and the numbering-mode overrides of #45, which are not
-//     built.
+//     past them does, and the numbering-mode overrides of #45, whose wiring is
+//     series_internal_test.go's subject too and whose rules are
+//     internal/naming's.
 //   - Real ffprobe, covered by internal/media's integration_test.go, and the
 //     numbering rules themselves, covered by internal/naming.
 package scanner_test

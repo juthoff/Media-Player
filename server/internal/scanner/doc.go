@@ -805,5 +805,25 @@
 // not a reason to reopen partway through and risk resolving the second half
 // of a tree against a root the first half never saw.
 //
-// Numbering-mode overrides are issue #45.
+// # Numbering-mode overrides
+//
+// A household can force a season's numbering mode rather than have it detected,
+// per series and per season, through Options.NumberingOverrides. Nothing about
+// that is decided here: cmd/mediaserver resolves the configured roots into a
+// map keyed by library name and then by series folder name, reconcileSeries
+// looks the folder up as it hands that folder to naming.ParseSeries, and
+// internal/naming applies the answer. A Scanner built with none behaves exactly
+// as one built before the option existed.
+//
+// The key is the library's configured name rather than a field on
+// library.Library, because that value round-trips through the index between
+// configuration and here and LibraryRepo.Sync persists only its name, type,
+// path and identifiers — an override carried on it would vanish before this
+// package saw it.
+//
+// An override changes what is stored for a season and nothing else. It does not
+// suppress a report entry, rescue a file the parser rejected, or exempt a
+// folder from the truncation rules above: a series folder handed over as
+// truncated still withholds every anchor, so a season forced to absolute there
+// resolves against no anchor and its numbers are stored as written.
 package scanner

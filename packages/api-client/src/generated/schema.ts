@@ -653,9 +653,11 @@ export interface components {
          *     carried per season by `getSeries`, is where a client reads which ones
          *     they were and what mode every other season resolved to.
          *
-         *     Auto-detection is occasionally wrong. Configuration is meant to be able
-         *     to override it, at both series and season level, but that override is
-         *     not built yet.
+         *     Auto-detection is occasionally wrong. A series root's server-side
+         *     configuration can force this value for a named series or season
+         *     instead of detecting it — there is no API for managing that
+         *     configuration; this value simply reflects whatever a scan resolved,
+         *     override or not.
          * @example season-relative
          * @enum {string}
          */
