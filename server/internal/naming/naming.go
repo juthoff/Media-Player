@@ -6,6 +6,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // ParseMovie derives a film from the path of one file below a movie root.
@@ -29,6 +31,35 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 	}
 
 	return ParsedMovie{Title: title, Year: year}, nil
+}
+
+// Override forces the numbering mode this package would otherwise detect for
+// one series' seasons, taking the place of resolveMode for whichever seasons
+// it names.
+//
+// It carries no dependency on internal/config: a caller reads whatever
+// configuration format it likes and hands this package the resolved values,
+// the same way filePaths itself arrives as an already-collected list rather
+// than a filesystem this package walks itself.
+//
+// Naming NumberingAbsolute is not a guarantee that a season resolves absolute:
+// see seasonGroup.resolve's own doc for the one case this package refuses
+// regardless of what Override asks for.
+type Override struct {
+	// Series is the mode every season in the series takes unless Seasons
+	// names it specifically. The zero value means no series-wide default —
+	// only the seasons Seasons names are overridden.
+	Series library.NumberingMode
+	// Seasons overrides one season by its folder-derived number, and wins
+	// over Series regardless of what Series says. A season number absent
+	// from this map falls back to Series, then to detection.
+	//
+	// An entry holding the zero value wins too, and means detection: it takes
+	// that one season out of Series' reach without forcing anything on it.
+	// internal/config never produces one — it requires a mode on every season
+	// it lists — so this is a shape only a direct caller of this package can
+	// build.
+	Seasons map[int]library.NumberingMode
 }
 
 // ParseSeries resolves one series folder in full: its title, each season
@@ -56,6 +87,14 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 // Every path handed in comes back exactly once, either as an episode or as an
 // unmatched file — counting a path handed in twice as two paths.
 //
+// override forces the numbering mode for whichever seasons it names, in place
+// of this function's own detection; its zero value overrides nothing. It
+// changes only how that season's own numbers are read: the anchor it leaves
+// for the next season is the highest number as written rather than the
+// resolved one, so forcing one season never renumbers the one after it. See
+// the package comment's "The anchor is the number as written" for why that
+// distinction exists at all.
+//
 // truncated tells this call that filePaths is not necessarily every file below
 // folderName — a caller may have bounded how much it hands over in one call,
 // or simply have no way to enumerate part of what folderName holds. This
@@ -67,7 +106,7 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 // it never consults the anchor; a season that would otherwise have resolved
 // absolute instead comes back ambiguous — the same "surface it, don't guess
 // it" trade this package already makes for a number it cannot place at all.
-func ParseSeries(folderName string, filePaths []string, truncated bool) (ParsedSeries, []Unmatched) {
+func ParseSeries(folderName string, filePaths []string, truncated bool, override Override) (ParsedSeries, []Unmatched) {
 	folder, ok := cleanSegment(folderName)
 	if !ok {
 		return ParsedSeries{}, rejectAll(filePaths)
@@ -94,7 +133,15 @@ func ParseSeries(folderName string, filePaths []string, truncated bool) (ParsedS
 
 	prevMax := 0
 	for _, group := range groups {
-		season, rejected := group.resolve(prevMax)
+		forced := override.Series
+		// Comma-ok rather than a non-empty test: a season present in Seasons
+		// wins over Series even carrying the zero value, which falls back to
+		// detection for that one season alone.
+		if mode, ok := override.Seasons[group.number]; ok {
+			forced = mode
+		}
+
+		season, rejected := group.resolve(prevMax, forced)
 		unmatched = append(unmatched, rejected...)
 
 		if season == nil {
@@ -316,7 +363,18 @@ func seasonSegments(cleaned string) (string, string, bool) {
 // with nothing in it is not a fact worth a row. Its files are still reported,
 // and its caller leaves the anchor untouched, so the next season compares
 // against the last season that did produce a number.
-func (g *seasonGroup) resolve(prevMax int) (*ParsedSeason, []Unmatched) {
+//
+// forced, when not the zero value, replaces whatever resolveMode would have
+// decided — the caller has already worked out whether an Override applies to
+// this season, so this function need only apply the answer. The one exception
+// is NumberingAbsolute: resolveNumber's result is only ever at least 1 because
+// resolveMode never returns NumberingAbsolute unless lowest exceeds prevMax,
+// and a caller-supplied mode has no such guarantee behind it. Honouring a
+// forced NumberingAbsolute that would break that invariant would store a
+// season-relative number at or below zero, so a forced NumberingAbsolute is
+// applied only when the same condition holds, and left unapplied — falling
+// back to whatever resolveMode itself decides — otherwise.
+func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*ParsedSeason, []Unmatched) {
 	if len(g.files) == 0 {
 		return nil, nil
 	}
@@ -331,6 +389,9 @@ func (g *seasonGroup) resolve(prevMax int) (*ParsedSeason, []Unmatched) {
 	}
 
 	mode := resolveMode(lowest, prevMax)
+	if forced != "" && (forced != library.NumberingAbsolute || lowest > prevMax) {
+		mode = forced
+	}
 
 	var (
 		unmatched []Unmatched

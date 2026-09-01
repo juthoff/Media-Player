@@ -121,6 +121,22 @@ type file struct {
 		// Path is the root's mount point, required to be absolute by
 		// Config.Validate.
 		Path string `yaml:"path"`
+		// NumberingOverrides forces the numbering mode for named series and
+		// seasons, converted to config.SeriesNumberingOverride by applyFile
+		// and validated by Config.Validate the same way Type is.
+		NumberingOverrides []struct {
+			// Series is the series' folder name.
+			Series string `yaml:"series"`
+			// Mode overrides every season the entry's Seasons does not name.
+			Mode string `yaml:"mode"`
+			// Seasons overrides one season specifically, by number.
+			Seasons []struct {
+				// Number is the season number.
+				Number int `yaml:"number"`
+				// Mode is the forced mode.
+				Mode string `yaml:"mode"`
+			} `yaml:"seasons"`
+		} `yaml:"numberingOverrides"`
 	} `yaml:"libraries"`
 }
 
@@ -301,11 +317,25 @@ func applyFile(cfg *Config, path string) error {
 	if doc.Libraries != nil {
 		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
 		for _, entry := range *doc.Libraries {
-			cfg.Libraries = append(cfg.Libraries, Library{
+			lib := Library{
 				Name: entry.Name,
 				Type: library.Type(entry.Type),
 				Path: entry.Path,
-			})
+			}
+			for _, series := range entry.NumberingOverrides {
+				override := SeriesNumberingOverride{
+					Series: series.Series,
+					Mode:   library.NumberingMode(series.Mode),
+				}
+				for _, season := range series.Seasons {
+					override.Seasons = append(override.Seasons, SeasonNumberingOverride{
+						Number: season.Number,
+						Mode:   library.NumberingMode(season.Mode),
+					})
+				}
+				lib.NumberingOverrides = append(lib.NumberingOverrides, override)
+			}
+			cfg.Libraries = append(cfg.Libraries, lib)
 		}
 	}
 	return nil

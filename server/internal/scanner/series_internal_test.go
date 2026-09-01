@@ -66,6 +66,14 @@
 //     blocked file reports ReasonEpisodeSlotHeld and never
 //     naming.ReasonDuplicateEpisode even though the excluded file stays in
 //     current, and the excluded file's row is untouched (#268)
+//  9. s.numberingOverrides reaches naming.ParseSeries keyed by library name
+//     and series folder name — checks: the stored Season.NumberingMode and
+//     Episode.EpisodeNumber/AbsoluteNumber for a season a configured override
+//     applies to, that an override configured under a different library name
+//     is left unapplied, that the inner key is the series folder rather than
+//     the title parsed out of it, and LibrarySummary.AmbiguousSeasons with
+//     and without the override that resolves the one season detection could
+//     not classify
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -73,7 +81,9 @@
 //     wiring: that reconcileSeries tells the parser its file list is incomplete,
 //     for any of the three reasons it can be — its own folder cap, a truncated
 //     walk, or a subtree the walk pruned — and that the answer reaches the
-//     index.
+//     index. What scenario 9 adds is the numbering override's own wiring, the
+//     same way: which mode wins, for a series and for a season, is
+//     numbering_test.go's scenario 10, not this file's.
 //   - The rows a capped scan writes and the state it finishes in, which
 //     status_test.go drives end to end against a real root.
 //   - The walk's own cap, maxWalkedFiles, and what a truncated walk then leaves
@@ -1299,5 +1309,216 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 				{number: 7},
 			},
 		},
+	})
+}
+
+// TestReconcileSeriesNumberingOverride covers the wiring issue #45 adds: that
+// s.numberingOverrides, keyed by library name and then by series folder name,
+// reaches naming.ParseSeries in place of its own detection. The override rules
+// themselves — a series-wide default, a season-specific entry winning over it —
+// are naming's own subject, covered exhaustively in numbering_test.go's
+// scenario 10; what this file adds is that the key reconcileSeries looks up
+// with is the one Options.NumberingOverrides is documented to expect.
+func TestReconcileSeriesNumberingOverride(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a season override reaches the parser and is stored", func(t *testing.T) {
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		s.numberingOverrides = map[string]map[string]naming.Override{
+			lib.Name: {
+				"Dark": {Seasons: map[int]library.NumberingMode{2: library.NumberingSeasonRelative}},
+			},
+		}
+
+		current := seriesFolders(lib.ID, nil)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+		// Without the override this resolves NumberingAbsolute: its minimum, 5,
+		// is past season 1's highest as written, 3.
+		seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6)
+
+		reconcile(t, s, lib, current)
+
+		checkStoredSeasons(t, s, lib, []storedSeasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []storedEpisodeWant{
+					{number: 1}, {number: 2}, {number: 3},
+				},
+			},
+			{
+				number: 2,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []storedEpisodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+		})
+	})
+
+	t.Run("an override configured under a different library name does not apply", func(t *testing.T) {
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		s.numberingOverrides = map[string]map[string]naming.Override{
+			"a different library": {
+				"Dark": {Seasons: map[int]library.NumberingMode{2: library.NumberingSeasonRelative}},
+			},
+		}
+
+		current := seriesFolders(lib.ID, nil)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6)
+
+		reconcile(t, s, lib, current)
+
+		checkStoredSeasons(t, s, lib, []storedSeasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []storedEpisodeWant{
+					{number: 1}, {number: 2}, {number: 3},
+				},
+			},
+			{
+				// Detection runs as though nothing were configured: the map
+				// holds an entry, but not under this library's own name.
+				number: 2,
+				mode:   library.NumberingAbsolute,
+				episodes: []storedEpisodeWant{
+					{number: 2, absolute: ptrTo(5)},
+					{number: 3, absolute: ptrTo(6)},
+				},
+			},
+		})
+	})
+
+	t.Run("the key is the series folder name, not the title parsed out of it", func(t *testing.T) {
+		// Attributes checked: the stored Season.NumberingMode for a folder
+		// carrying a year, under an override keyed by the folder and under one
+		// keyed by the title that folder parses to.
+		t.Parallel()
+
+		// A series folder is routinely "Dark (2017)" while the title the index
+		// stores is "Dark", and the two are only the same string for a folder
+		// with no year on it. The configuration documents the folder as the key
+		// — "the same key the scanner already uses" — so a fixture whose folder
+		// carries a year is the only one that can tell the two apart.
+		const folder = "Dark (2017)"
+
+		// The season numbers are what make the override observable: season 2's
+		// minimum, 5, is above the threshold and below season 1's highest as
+		// written, 10, so detection can place it in neither reading.
+		seed := func(t *testing.T, key string) (*Scanner, library.Library) {
+			t.Helper()
+
+			s, lib := reconciler(t)
+			s.numberingOverrides = map[string]map[string]naming.Override{
+				lib.Name: {
+					key: {Seasons: map[int]library.NumberingMode{2: library.NumberingSeasonRelative}},
+				},
+			}
+
+			current := seriesFolders(lib.ID, nil)
+			seasonEpisodes(t, s, lib, current, folder+"/Season 1", 1, 2, 10)
+			seasonEpisodes(t, s, lib, current, folder+"/Season 2", 5, 6)
+
+			reconcile(t, s, lib, current)
+			return s, lib
+		}
+
+		byFolder, folderLib := seed(t, folder)
+		checkStoredSeasons(t, byFolder, folderLib, []storedSeasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []storedEpisodeWant{
+					{number: 1}, {number: 2}, {number: 10},
+				},
+			},
+			{
+				number: 2,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []storedEpisodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+		})
+
+		byTitle, titleLib := seed(t, "Dark")
+		checkStoredSeasons(t, byTitle, titleLib, []storedSeasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []storedEpisodeWant{
+					{number: 1}, {number: 2}, {number: 10},
+				},
+			},
+			{
+				// Nothing matched, so the season is left as detection found it.
+				number: 2,
+				mode:   library.NumberingAmbiguous,
+				episodes: []storedEpisodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+		})
+	})
+
+	t.Run("a season an override resolves is no longer counted as ambiguous in the report", func(t *testing.T) {
+		// Attributes checked: LibrarySummary.AmbiguousSeasons, with and
+		// without the override that resolves the one ambiguous season.
+		t.Parallel()
+
+		// The count is the whole reason an operator reaches for an override:
+		// the contract's scan report counts ambiguous seasons per root and has
+		// nowhere to name them, so the count going to zero is how a household
+		// sees that what it configured took effect. reconcileSeries is called
+		// directly rather than through this file's reconcile helper, which
+		// discards the summary that is the subject here.
+		seed := func(t *testing.T, configured bool) int {
+			t.Helper()
+
+			s, lib := reconciler(t)
+			if configured {
+				s.numberingOverrides = map[string]map[string]naming.Override{
+					lib.Name: {
+						"Dark": {Seasons: map[int]library.NumberingMode{2: library.NumberingSeasonRelative}},
+					},
+				}
+			}
+
+			current := seriesFolders(lib.ID, nil)
+			seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 10)
+			// Minimum 5: above MaxSeasonRelativeStart and below season 1's
+			// highest as written, which is neither reading.
+			seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6)
+
+			var summary LibrarySummary
+			if _, err := s.reconcileSeries(
+				t.Context(), lib, current, nil, false, nil, rootIndex{}, nil, &summary,
+			); err != nil {
+				t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
+			}
+			if summary.AmbiguousSeasons == nil {
+				t.Fatal("LibrarySummary.AmbiguousSeasons = nil, want a count — the field is the " +
+					"report's only record that a season could not be classified, and a nil one " +
+					"is indistinguishable from a root that was never scanned")
+			}
+			return *summary.AmbiguousSeasons
+		}
+
+		if got := seed(t, false); got != 1 {
+			t.Fatalf("AmbiguousSeasons = %d with nothing configured, want 1 — this case is only "+
+				"interesting if the fixture has a season detection cannot classify", got)
+		}
+
+		if resolved := seed(t, true); resolved != 0 {
+			t.Errorf("AmbiguousSeasons = %d with season 2 overridden, want 0 — an override that "+
+				"leaves the season counted in the report tells the household its configuration "+
+				"did nothing", resolved)
+		}
 	})
 }

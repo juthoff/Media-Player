@@ -48,12 +48,25 @@
 //     checks: ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
 //     ParsedEpisode.AbsoluteNumber for one series parsed whole, parsed with a
 //     season missing, and parsed with that season missing and truncated set
+//  10. an Override forces the mode detection would otherwise reach — checks:
+//     ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
+//     ParsedEpisode.AbsoluteNumber, for a series-wide default that cascades
+//     to a season it does not name and resolves what would otherwise be
+//     ambiguous, a season-specific entry that wins over that default, a
+//     season-specific entry that forces season-relative over what detection
+//     would resolve absolute, a forced absolute season with no anchor to
+//     subtract, a forced absolute season whose numbers do not clear the
+//     anchor, a season entry carrying no mode at all, an entry naming a
+//     season the series does not have, and a forced season on a call whose
+//     file list is incomplete. The anchor a forced season leaves behind is
+//     checked alongside, since it is the one thing an override is documented
+//     not to move
 //
 // Out of scope:
 //   - The folder and filename shapes that feed these rules, in season_test.go.
-//   - The per-series and per-season override that will supply a mode instead of
-//     detecting it: it is issue #45, this package reads no configuration, and
-//     there is nothing to call yet.
+//   - Matching an Override's series name against a folder, and converting
+//     config.Library.NumberingOverrides into one: this package takes the
+//     value as given, and both belong to whatever calls it.
 package naming_test
 
 import (
@@ -442,7 +455,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false, naming.Override{})
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, nil)
 				checkSeasons(t, series.Seasons, tc.want)
@@ -580,7 +593,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// Unmatched.Reason.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false, naming.Override{})
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, tc.wantUnmatched)
 				checkSeasons(t, series.Seasons, tc.wantSeasons)
@@ -615,7 +628,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 			"Season 05/06 - Das Urteil.mp4",
 		}
 
-		series, unmatched := naming.ParseSeries("Tatort (1970)", files, false)
+		series, unmatched := naming.ParseSeries("Tatort (1970)", files, false, naming.Override{})
 		checkSeriesInvariants(t, files, series, unmatched)
 		checkUnmatched(t, unmatched, nil)
 
@@ -700,7 +713,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 					fmt.Sprintf("Season 01/%02d - Die Nacht.mp4", tc.lowest+1),
 				}
 
-				series, unmatched := naming.ParseSeries("Serie", files, false)
+				series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 				checkSeriesInvariants(t, files, series, unmatched)
 				checkUnmatched(t, unmatched, nil)
 
@@ -825,7 +838,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// Unmatched.Reason.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false, naming.Override{})
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, tc.wantUnmatched)
 				checkSeasons(t, series.Seasons, tc.wantSeasons)
@@ -972,7 +985,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// Unmatched.Path, Unmatched.Reason.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false, naming.Override{})
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 				checkUnmatched(t, unmatched, tc.wantUnmatched)
 				checkSeasons(t, series.Seasons, tc.wantSeasons)
@@ -1042,7 +1055,7 @@ func TestParseSeriesDeterminism(t *testing.T) {
 		// plus ParsedEpisode.Path for each slot.
 		t.Parallel()
 
-		series, unmatched := naming.ParseSeries("Serie", files, false)
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 		checkSeriesInvariants(t, files, series, unmatched)
 		checkSeasons(t, series.Seasons, wantSeasons)
 		checkUnmatched(t, unmatched, wantUnmatched)
@@ -1054,7 +1067,7 @@ func TestParseSeriesDeterminism(t *testing.T) {
 		// paths in a different order.
 		t.Parallel()
 
-		baseline, baselineUnmatched := naming.ParseSeries("Serie", files, false)
+		baseline, baselineUnmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 
 		// Rotations and a reversal rather than a random shuffle: a seed would
 		// have to be pinned to keep a failure reproducible, and these already
@@ -1071,7 +1084,7 @@ func TestParseSeriesDeterminism(t *testing.T) {
 
 				handedIn := slices.Clone(permuted)
 
-				series, unmatched := naming.ParseSeries("Serie", permuted, false)
+				series, unmatched := naming.ParseSeries("Serie", permuted, false, naming.Override{})
 				checkSeriesInvariants(t, permuted, series, unmatched)
 				checkParsedSeries(t, series, baseline)
 				checkUnmatched(t, unmatched, baselineUnmatched)
@@ -1110,7 +1123,7 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 				// and that the series itself still came back named.
 				t.Parallel()
 
-				series, unmatched := naming.ParseSeries("Serie", tc.files, false)
+				series, unmatched := naming.ParseSeries("Serie", tc.files, false, naming.Override{})
 				checkSeriesInvariants(t, tc.files, series, unmatched)
 
 				if len(series.Seasons) != 0 || len(unmatched) != 0 {
@@ -1147,7 +1160,7 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 			"/mnt/nas/Serie/Season 01/02 - Die Nacht.mp4",
 		}
 
-		series, unmatched := naming.ParseSeries("Serie", files, false)
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 		checkSeriesInvariants(t, files, series, unmatched)
 
 		checkSeasons(t, series.Seasons, []seasonWant{{
@@ -1406,10 +1419,412 @@ func TestParseSeriesTruncated(t *testing.T) {
 			// ParsedEpisode.AbsoluteNumber, and that nothing is reported.
 			t.Parallel()
 
-			series, unmatched := naming.ParseSeries("Serie", tc.files, tc.truncated)
+			series, unmatched := naming.ParseSeries("Serie", tc.files, tc.truncated, naming.Override{})
 			checkSeriesInvariants(t, tc.files, series, unmatched)
 			checkUnmatched(t, unmatched, nil)
 			checkSeasons(t, series.Seasons, tc.want)
 		})
 	}
+}
+
+// TestParseSeriesNumberingOverride checks that an Override forces the mode it
+// names in place of resolveMode's own detection. See the file header's
+// scenario 10.
+func TestParseSeriesNumberingOverride(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a series-wide default applies to a season it does not name, and can resolve what detection would leave ambiguous", func(t *testing.T) {
+		t.Parallel()
+
+		files := []string{
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/02 - Die Nacht.mp4",
+			"Season 01/03 - Der Fluss.mp4",
+			"Season 01/10 - Der Turm.mp4",
+			"Season 02/05 - Die Stadt.mp4",
+			"Season 02/06 - Der Berg.mp4",
+		}
+
+		// Without an override, season 2's minimum (5) is neither at or below the
+		// threshold nor past season 1's highest as written (10), so it resolves
+		// ambiguous. See resolveMode's own doc for the rule.
+		baseline, _ := naming.ParseSeries("Serie", files, false, naming.Override{})
+		if got := baseline.Seasons[1].NumberingMode; got != library.NumberingAmbiguous {
+			t.Fatalf("baseline season 2 NumberingMode = %q, want %q — this case is only "+
+				"interesting if the override is the reason it resolves cleanly",
+				got, library.NumberingAmbiguous)
+		}
+
+		series, unmatched := naming.ParseSeries("Serie", files, false,
+			naming.Override{Series: library.NumberingSeasonRelative})
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+		checkSeasons(t, series.Seasons, []seasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 1}, {number: 2}, {number: 3}, {number: 10},
+				},
+			},
+			{
+				number: 2,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+		})
+	})
+
+	t.Run("a season-specific entry wins over the series-wide default", func(t *testing.T) {
+		t.Parallel()
+
+		files := []string{
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/02 - Die Nacht.mp4",
+			"Season 01/03 - Der Fluss.mp4",
+			"Season 02/05 - Die Stadt.mp4",
+			"Season 02/06 - Der Berg.mp4",
+		}
+
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{
+			Series:  library.NumberingAbsolute,
+			Seasons: map[int]library.NumberingMode{2: library.NumberingSeasonRelative},
+		})
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+		checkSeasons(t, series.Seasons, []seasonWant{
+			{
+				// Season 1 is not named in Seasons, so it falls back to the
+				// series-wide default: absolute rather than the season-relative
+				// detection would have reached on its own.
+				number: 1,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 1, absolute: ptr(1)},
+					{number: 2, absolute: ptr(2)},
+					{number: 3, absolute: ptr(3)},
+				},
+			},
+			{
+				// Season 2 is named in Seasons, so that entry wins over Series.
+				number: 2,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+		})
+	})
+
+	t.Run("a season-specific entry forces season-relative over what detection would resolve absolute", func(t *testing.T) {
+		t.Parallel()
+
+		files := []string{
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/02 - Die Nacht.mp4",
+			"Season 01/03 - Der Fluss.mp4",
+			"Season 02/05 - Die Stadt.mp4",
+			"Season 02/06 - Der Berg.mp4",
+		}
+
+		// Without an override, season 2's minimum (5) is past season 1's
+		// highest as written (3), so it resolves absolute.
+		baseline, _ := naming.ParseSeries("Serie", files, false, naming.Override{})
+		if got := baseline.Seasons[1].NumberingMode; got != library.NumberingAbsolute {
+			t.Fatalf("baseline season 2 NumberingMode = %q, want %q — this case is only "+
+				"interesting if the override is what changes it",
+				got, library.NumberingAbsolute)
+		}
+
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{
+			Seasons: map[int]library.NumberingMode{2: library.NumberingSeasonRelative},
+		})
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+		checkSeasons(t, series.Seasons, []seasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 1}, {number: 2}, {number: 3},
+				},
+			},
+			{
+				number: 2,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+		})
+	})
+
+	t.Run("a forced absolute season with no anchor keeps its numbers as written, and still anchors the next", func(t *testing.T) {
+		// Attributes checked: ParsedSeason.NumberingMode,
+		// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber, for the
+		// forced season and for the unforced one that follows it.
+		t.Parallel()
+
+		files := []string{
+			"Season 01/10 - Der Wald.mp4",
+			"Season 01/11 - Die Nacht.mp4",
+			"Season 02/12 - Die Stadt.mp4",
+			"Season 02/13 - Der Berg.mp4",
+		}
+
+		// Season 1 has nothing in front of it, so an absolute reading forced
+		// here subtracts a prevMax of zero and changes no number at all — the
+		// one shape where "absolute" is visible in AbsoluteNumber and nowhere
+		// else. Detection calls it ambiguous, which is what makes the override
+		// the reason for the answer below.
+		baseline, _ := naming.ParseSeries("Serie", files, false, naming.Override{})
+		if got := baseline.Seasons[0].NumberingMode; got != library.NumberingAmbiguous {
+			t.Fatalf("baseline season 1 NumberingMode = %q, want %q — this case is only "+
+				"interesting if the override is the reason it resolves cleanly",
+				got, library.NumberingAmbiguous)
+		}
+
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{
+			Seasons: map[int]library.NumberingMode{1: library.NumberingAbsolute},
+		})
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+		checkSeasons(t, series.Seasons, []seasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 10, absolute: ptr(10)},
+					{number: 11, absolute: ptr(11)},
+				},
+			},
+			{
+				// Season 2 is not named by the override, and it resolves off
+				// season 1's highest number all the same: a forced season is
+				// still a link in the anchor chain. Were it skipped, season 2
+				// would have no anchor either and come back ambiguous at 12 and
+				// 13 rather than absolute at 1 and 2.
+				number: 2,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 1, absolute: ptr(12)},
+					{number: 2, absolute: ptr(13)},
+				},
+			},
+		})
+	})
+
+	t.Run("forcing absolute below the anchor falls back to detection instead of resolving at or below zero", func(t *testing.T) {
+		// Attributes checked: ParsedSeason.NumberingMode,
+		// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber, across
+		// three seasons.
+		t.Parallel()
+
+		// resolveNumber's own doc says an absolute season's resolved number is
+		// "at least 1 by construction, since the mode is only reached when the
+		// folder's minimum exceeds prevMax". A forced NumberingAbsolute is the
+		// one way to reach that mode without resolveMode's own guarantee behind
+		// it, so resolve enforces the same condition itself: a series-wide
+		// `mode: absolute` on a series that restarts each season at 1 leaves
+		// season 2 unforced rather than resolving it to -2 and -1.
+		files := []string{
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/02 - Die Nacht.mp4",
+			"Season 01/03 - Der Fluss.mp4",
+			"Season 02/01 - Die Stadt.mp4",
+			"Season 02/02 - Der Berg.mp4",
+			"Season 03/04 - Das Tal.mp4",
+			"Season 03/05 - Der See.mp4",
+		}
+
+		series, unmatched := naming.ParseSeries("Serie", files, false,
+			naming.Override{Series: library.NumberingAbsolute})
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+		checkSeasons(t, series.Seasons, []seasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 1, absolute: ptr(1)},
+					{number: 2, absolute: ptr(2)},
+					{number: 3, absolute: ptr(3)},
+				},
+			},
+			{
+				// The anchor is 3 and season 2's own minimum is 1, so honouring
+				// the series-wide default here would resolve to -2 and -1.
+				// Left unhonoured instead: with a minimum at or below the
+				// threshold, detection reads this as season-relative, the same
+				// answer it would reach with no override at all.
+				number: 2,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 1}, {number: 2},
+				},
+			},
+			{
+				// Season 3 is still anchored off season 2's highest number as
+				// written, 2 — unaffected by season 2's forced mode going
+				// unhonoured, since the anchor never depended on which mode
+				// won. It replaced season 1's 3 rather than accumulating past
+				// it, which would put season 3 at 1 and 2.
+				number: 3,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 2, absolute: ptr(4)},
+					{number: 3, absolute: ptr(5)},
+				},
+			},
+		})
+	})
+
+	t.Run("a season entry carrying no mode at all leaves detection in charge rather than the series-wide default", func(t *testing.T) {
+		// Attributes checked: ParsedSeason.NumberingMode,
+		// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber, for the
+		// season the default reaches and the season the empty entry covers.
+		t.Parallel()
+
+		// Config validation refuses a season entry with no mode, so this shape
+		// cannot come from a configuration file. It can come from any other
+		// caller of this package, and the Seasons field is documented to win
+		// over Series "regardless of what Series says" — so what an entry
+		// holding the zero mode means has to be an answer rather than an
+		// accident. It means detection, not the series-wide default.
+		files := []string{
+			"Season 01/05 - Der Wald.mp4",
+			"Season 01/06 - Die Nacht.mp4",
+			"Season 02/07 - Die Stadt.mp4",
+			"Season 02/08 - Der Berg.mp4",
+		}
+
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{
+			Series:  library.NumberingSeasonRelative,
+			Seasons: map[int]library.NumberingMode{2: ""},
+		})
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkUnmatched(t, unmatched, nil)
+		checkSeasons(t, series.Seasons, []seasonWant{
+			{
+				// Named by nothing, so the series-wide default applies:
+				// detection would have called this one ambiguous.
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 5}, {number: 6},
+				},
+			},
+			{
+				// Named with nothing to force. Had the empty entry fallen
+				// through to Series, this would be season-relative at 7 and 8.
+				number: 2,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 1, absolute: ptr(7)},
+					{number: 2, absolute: ptr(8)},
+				},
+			},
+		})
+	})
+
+	t.Run("an override naming a season the series does not have changes nothing", func(t *testing.T) {
+		// Attributes checked: every field of ParsedSeries, ParsedSeason and
+		// ParsedEpisode against the answer for the same paths with no override
+		// at all, plus the report.
+		t.Parallel()
+
+		// An override is checked only against itself, never against a mount, so
+		// a season number that matches no folder — a season not ripped yet, a
+		// typo, a season that has been deleted — has to be inert rather than an
+		// error or a season row of its own.
+		files := []string{
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/02 - Die Nacht.mp4",
+			"Season 01/03 - Der Fluss.mp4",
+			"Season 02/05 - Die Stadt.mp4",
+			"Season 02/06 - Der Berg.mp4",
+		}
+
+		baseline, baselineUnmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
+
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{
+			Seasons: map[int]library.NumberingMode{9: library.NumberingSeasonRelative},
+		})
+		checkSeriesInvariants(t, files, series, unmatched)
+		checkParsedSeries(t, series, baseline)
+		checkUnmatched(t, unmatched, baselineUnmatched)
+	})
+
+	t.Run("a call told its file list is incomplete withholds the anchor from a forced season too", func(t *testing.T) {
+		// Attributes checked: ParsedSeason.NumberingMode,
+		// ParsedEpisode.EpisodeNumber and ParsedEpisode.AbsoluteNumber for the
+		// same fixture and override parsed whole and parsed truncated.
+		t.Parallel()
+
+		// The scanner sets both of these at once — a series folder past its own
+		// cap, under a truncated walk or holding a pruned subtree, is still
+		// looked up in the override map — so what the two do together is a
+		// shape a real scan produces rather than a combination only a test can
+		// build. Forcing "absolute" does not conjure back an anchor the
+		// truncation withheld: the mode is the operator's, the anchor is not.
+		files := []string{
+			"Season 01/01 - Der Wald.mp4",
+			"Season 01/02 - Die Nacht.mp4",
+			"Season 01/03 - Der Fluss.mp4",
+			"Season 02/05 - Die Stadt.mp4",
+			"Season 02/06 - Der Berg.mp4",
+		}
+		override := naming.Override{
+			Seasons: map[int]library.NumberingMode{2: library.NumberingAbsolute},
+		}
+
+		whole, wholeUnmatched := naming.ParseSeries("Serie", files, false, override)
+		checkSeriesInvariants(t, files, whole, wholeUnmatched)
+		checkUnmatched(t, wholeUnmatched, nil)
+		checkSeasons(t, whole.Seasons, []seasonWant{
+			{
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 1}, {number: 2}, {number: 3},
+				},
+			},
+			{
+				number: 2,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 2, absolute: ptr(5)},
+					{number: 3, absolute: ptr(6)},
+				},
+			},
+		})
+
+		truncated, truncatedUnmatched := naming.ParseSeries("Serie", files, true, override)
+		checkSeriesInvariants(t, files, truncated, truncatedUnmatched)
+		checkUnmatched(t, truncatedUnmatched, nil)
+		checkSeasons(t, truncated.Seasons, []seasonWant{
+			{
+				// Unaffected either way: a season-relative reading never
+				// consults the anchor.
+				number: 1,
+				mode:   library.NumberingSeasonRelative,
+				episodes: []episodeWant{
+					{number: 1}, {number: 2}, {number: 3},
+				},
+			},
+			{
+				// Still absolute, because that is what the override says, but
+				// resolved against a prevMax of zero — so the numbers come back
+				// as written where the untruncated call had them two lower.
+				number: 2,
+				mode:   library.NumberingAbsolute,
+				episodes: []episodeWant{
+					{number: 5, absolute: ptr(5)},
+					{number: 6, absolute: ptr(6)},
+				},
+			},
+		})
+	})
 }

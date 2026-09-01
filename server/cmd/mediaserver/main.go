@@ -45,6 +45,7 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
@@ -330,12 +331,13 @@ func run(
 	}
 
 	scan, err := scanner.New(scanner.Options{
-		DB:           db,
-		Prober:       prober,
-		Thumbnailer:  thumbnailer,
-		ThumbnailDir: cfg.ThumbnailDir(),
-		Extensions:   cfg.Scan.Extensions,
-		Logger:       logger,
+		DB:                 db,
+		Prober:             prober,
+		Thumbnailer:        thumbnailer,
+		ThumbnailDir:       cfg.ThumbnailDir(),
+		Extensions:         cfg.Scan.Extensions,
+		Logger:             logger,
+		NumberingOverrides: numberingOverrides(cfg),
 	})
 	if err != nil {
 		return err
@@ -565,6 +567,40 @@ func configuredLibraries(cfg config.Config) []library.Library {
 		})
 	}
 	return libraries
+}
+
+// numberingOverrides converts cfg's per-library numbering-mode override
+// configuration into the shape internal/scanner consumes: keyed by library
+// name, then by series folder name.
+//
+// Keyed by name rather than carried on the library.Library configuredLibraries
+// builds above, because that value round-trips through the index between here
+// and where the scanner reads it back — LibraryRepo.Sync persists only its
+// name, type, path and identifiers, so an override field placed there would
+// silently vanish before the scanner ever saw it. Name is safe as the key:
+// Config.Validate rejects a duplicate library name, and library reconciliation
+// keeps a root's stored name equal to the current config's on every restart.
+func numberingOverrides(cfg config.Config) map[string]map[string]naming.Override {
+	overrides := make(map[string]map[string]naming.Override, len(cfg.Libraries))
+	for _, lib := range cfg.Libraries {
+		if len(lib.NumberingOverrides) == 0 {
+			continue
+		}
+		// Two ordered lists collapse into maps here, which is lossless only
+		// because Config.Validate already rejected a duplicate series name and
+		// a duplicate season number within one series — otherwise the last
+		// entry would silently win with no error and no log.
+		perSeries := make(map[string]naming.Override, len(lib.NumberingOverrides))
+		for _, series := range lib.NumberingOverrides {
+			seasons := make(map[int]library.NumberingMode, len(series.Seasons))
+			for _, season := range series.Seasons {
+				seasons[season.Number] = season.Mode
+			}
+			perSeries[series.Series] = naming.Override{Series: series.Mode, Seasons: seasons}
+		}
+		overrides[lib.Name] = perSeries
+	}
+	return overrides
 }
 
 // warnAboutConfiguration reports the settings that are legal but probably not

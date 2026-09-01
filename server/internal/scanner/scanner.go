@@ -11,6 +11,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
@@ -47,6 +48,19 @@ type Options struct {
 	// ThumbnailConcurrency is how many frames may be extracted at once. Zero or
 	// negative selects defaultThumbnailConcurrency.
 	ThumbnailConcurrency int
+	// NumberingOverrides forces the numbering mode internal/naming would
+	// otherwise detect, for named series and seasons, as
+	// config.Library.NumberingOverrides supplies it — keyed by library name,
+	// then by series folder name. Nil is legal and means no overrides
+	// anywhere: every lookup on it is safe on a nil map, so a Scanner built
+	// without this field behaves exactly as one built before it existed.
+	//
+	// Keyed by library name rather than carried on library.Library because
+	// that type round-trips through the index between config and here —
+	// LibraryRepo.Sync persists only its name, type, path and identifiers —
+	// so a field added there would silently vanish before reconcileSeries
+	// ever saw it.
+	NumberingOverrides map[string]map[string]naming.Override
 }
 
 // Scanner reconciles the files on the mount against the index.
@@ -72,6 +86,10 @@ type Scanner struct {
 	thumbnailDir string
 	// thumbnailConcurrency bounds how many ffmpegs run at once.
 	thumbnailConcurrency int
+	// numberingOverrides is Options.NumberingOverrides, unchanged. Reads
+	// against a nil map are safe, so reconcileSeries needs no separate check
+	// for a Scanner with none configured.
+	numberingOverrides map[string]map[string]naming.Override
 
 	// ctx is the lifetime of every scan this Scanner runs. It is stored rather
 	// than passed in because a scan belongs to the process and not to the
@@ -159,6 +177,7 @@ func New(opts Options) (*Scanner, error) {
 		thumbnailer:          opts.Thumbnailer,
 		thumbnailDir:         opts.ThumbnailDir,
 		thumbnailConcurrency: thumbnailConcurrency,
+		numberingOverrides:   opts.NumberingOverrides,
 
 		ctx:    ctx,
 		cancel: cancel,

@@ -94,6 +94,16 @@ const maxSeriesFolderFiles = 5_000
 // not the season it actually followed. An accepted residual of that budget
 // rather than something this parameter can express.
 //
+// The numbering-mode override each folder is parsed under comes from
+// s.numberingOverrides, looked up by this root's configured name and then by
+// the folder's own name. A folder nothing names is parsed under the zero
+// Override, which forces nothing, so a Scanner configured with none behaves as
+// it did before the option existed. The lookup is by name in both positions,
+// and neither is checked against anything: an override for a series this root
+// does not hold, or for a season that folder does not have, matches nothing and
+// is not a finding — see config.Library.NumberingOverrides for why that is the
+// contract rather than an omission.
+//
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
@@ -227,7 +237,8 @@ func (s *Scanner) reconcileSeries(
 		_, cappedHere := cappedFolders[folder]
 		_, skippedHere := skippedFolders[folder]
 		truncated := walkTruncated || cappedHere || skippedHere
-		parsed, unmatched := naming.ParseSeries(folder, folders[folder], truncated)
+		override := s.numberingOverrides[lib.Name][folder]
+		parsed, unmatched := naming.ParseSeries(folder, folders[folder], truncated, override)
 		for _, item := range unmatched {
 			findings = append(findings, finding{item.Path, item.Reason})
 		}

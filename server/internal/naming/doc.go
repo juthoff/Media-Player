@@ -7,9 +7,12 @@
 // nothing downstream can tell the difference.
 //
 // Nothing here touches a filesystem. The functions take path strings and return
-// values — no os, no io/fs, no context, no clock, no configuration. The scanner
-// walks the mount and hands over what it found; this package decides what it
-// means. That is what makes every rule below exercisable without a disk.
+// values — no os, no io/fs, no context, no clock, and no configuration this
+// package reads for itself: a numbering-mode override reaches ParseSeries as an
+// already-resolved Override value, the same way filePaths reach it as an
+// already-collected list. The scanner walks the mount and hands over what it
+// found; this package decides what it means. That is what makes every rule
+// below exercisable without a disk.
 //
 // # There are no errors, only answers
 //
@@ -160,19 +163,32 @@
 // to it, and a string that is persisted and then served is the wrong place to
 // find out that this was not considered.
 //
-// # Where a configuration override would apply
+// # Forcing the mode instead of detecting it
 //
 // Detection is expected to be wrong occasionally, and the specification says
-// fixing it must never need a code change. That override — per series and per
-// season — is issue #45 and is deliberately not built here: this package reads
-// no configuration at all.
+// fixing it must never need a code change. ParseSeries therefore takes an
+// Override: a mode for the series, a mode per season number, or both, with the
+// per-season entry winning. Whatever it names replaces what the rules above
+// would have decided for that season folder.
 //
-// The seam is resolveMode. Mode resolution is a pure step over a minimum and
-// the previous maximum, so an override is an entry point that supplies the mode
-// instead of detecting it, and the rest of the resolution is unchanged. No
-// result field is needed for it either, because the number as written is always
-// recoverable from what is returned: EpisodeNumber carries it for a
-// season-relative or ambiguous season, AbsoluteNumber for an absolute one.
+// The seam is deliberately that narrow. An override stands in for resolveMode's
+// answer and nothing else — it does not change which files are placed, which
+// folder owns a season number, or what the next season is compared against,
+// since the anchor is the highest number as written rather than the resolved
+// one. A season forced to absolute with no anchor behind it therefore has
+// nothing to subtract: the mode changes and the numbers do not, and they are
+// returned exactly as the filenames wrote them.
+//
+// No result field records that an override applied, and none is needed: the
+// number as written is always recoverable from what is returned — EpisodeNumber
+// carries it for a season-relative or ambiguous season, AbsoluteNumber for an
+// absolute one.
+//
+// What arrives here is a resolved answer rather than configuration, and this
+// package checks none of it. Which series and seasons an operator may name, and
+// the refusal of ambiguous as something worth forcing, are internal/config's
+// rules; an Override that carries ambiguous anyway is applied as given, and one
+// naming a season this series does not have simply matches nothing.
 //
 // # The results are this package's own types
 //
@@ -214,9 +230,12 @@
 //
 // An episode number of zero is not an episode. 00 - Recap is reported rather
 // than indexed as an episode, which keeps 1 as the floor everywhere instead of
-// having one floor for detection and another for storage. A genuine episode 0
-// therefore needs the override in #45; it shows up in the scan report until
-// then. Leading zeros themselves are only padding — 0001 is episode 1.
+// having one floor for detection and another for storage. The numbering-mode
+// override above does not reach it, and is not the fix for it: an Override
+// forces how a season's numbers are read, never what counts as a number at all,
+// so a genuine episode 0 is in the scan report and nowhere else however the
+// season is configured. Leading zeros themselves are only padding — 0001 is
+// episode 1.
 //
 // A digit run longer than four significant digits is not an episode either,
 // which is what a date-named file produces — 20240115 - News is reported rather

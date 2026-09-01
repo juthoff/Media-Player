@@ -65,6 +65,13 @@ func movieRoot(name, path string) config.Library {
 	return config.Library{Name: name, Type: library.TypeMovie, Path: path}
 }
 
+// seriesRoot builds a library root that satisfies every rule, the series
+// counterpart to movieRoot — NumberingOverrides is only meaningful on this
+// type, so its own test cases need a root of it rather than movieRoot's.
+func seriesRoot(name, path string) config.Library {
+	return config.Library{Name: name, Type: library.TypeSeries, Path: path}
+}
+
 // problemCount reports how many problems a joined error carries.
 //
 // errors.Join returns an error whose Unwrap returns a slice, which is the only
@@ -416,6 +423,186 @@ func TestConfig(t *testing.T) {
 				// a second problem here would mean a rule misfiring at scale.
 				wantProblems: 1,
 				want:         []string{"libraries", "65", "64"},
+			},
+			{
+				name: "a numbering override on a movie root, which has no series to name one for",
+				mutate: func(c *config.Config) {
+					root := movieRoot("Films", "/media/films")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{
+						{Series: "Some Show", Mode: library.NumberingAbsolute},
+					}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].numberingOverrides", "movie"},
+			},
+			{
+				name: "a numbering override with no series name",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{
+						{Series: "", Mode: library.NumberingAbsolute},
+					}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].numberingOverrides[0].series"},
+			},
+			{
+				name: "two numbering overrides naming the same series",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{
+						{Series: "Some Show", Mode: library.NumberingAbsolute},
+						{Series: "Some Show", Mode: library.NumberingSeasonRelative},
+					}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want: []string{
+					"libraries[0].numberingOverrides[1].series", "Some Show",
+					"libraries[0].numberingOverrides[0]",
+				},
+			},
+			{
+				name: "a numbering override with neither a mode nor a season, so it forces nothing",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{{Series: "Some Show"}}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].numberingOverrides[0]", "Some Show"},
+			},
+			{
+				name: "a numbering override whose series-level mode is not a resolved reading",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{
+						{Series: "Some Show", Mode: library.NumberingAmbiguous},
+					}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want: []string{
+					"libraries[0].numberingOverrides[0].mode", "ambiguous",
+					"season-relative, absolute",
+				},
+			},
+			{
+				name: "a negative season number, which no season folder can carry",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{{
+						Series:  "Some Show",
+						Seasons: []config.SeasonNumberingOverride{{Number: -1, Mode: library.NumberingAbsolute}},
+					}}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].numberingOverrides[0].seasons[0].number"},
+			},
+			{
+				name: "two season overrides naming the same season number",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{{
+						Series: "Some Show",
+						Seasons: []config.SeasonNumberingOverride{
+							{Number: 2, Mode: library.NumberingAbsolute},
+							{Number: 2, Mode: library.NumberingSeasonRelative},
+						},
+					}}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want: []string{
+					"libraries[0].numberingOverrides[0].seasons[1].number", "2",
+					"libraries[0].numberingOverrides[0].seasons[0]",
+				},
+			},
+			{
+				name: "a season override with no mode, which has nothing to force",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{{
+						Series:  "Some Show",
+						Seasons: []config.SeasonNumberingOverride{{Number: 2}},
+					}}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].numberingOverrides[0].seasons[0].mode"},
+			},
+			{
+				name: "a season override forcing ambiguous, which is a detection result and not a reading",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{{
+						Series: "Some Show",
+						Seasons: []config.SeasonNumberingOverride{
+							{Number: 2, Mode: library.NumberingAmbiguous},
+						},
+					}}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want: []string{
+					"libraries[0].numberingOverrides[0].seasons[0].mode", "ambiguous",
+					"season-relative, absolute",
+				},
+			},
+			{
+				name: "one series name overridden in two roots, and one season number in two series " +
+					"of one root — neither is a duplicate",
+				mutate: func(c *config.Config) {
+					// A season number is unique within a series and a series
+					// folder within a root, and no further than that: two
+					// households' worth of shows can each have a "Season 2", and
+					// two roots can each hold a folder called "Some Show". Both
+					// duplicate checks are therefore scoped — one map per root,
+					// one per series entry — and hoisting either out of its loop
+					// would reject a configuration that is fine, which no
+					// rejection case above would notice.
+					first := seriesRoot("Shows", "/media/shows")
+					first.NumberingOverrides = []config.SeriesNumberingOverride{
+						{
+							Series: "Some Show",
+							Seasons: []config.SeasonNumberingOverride{
+								{Number: 2, Mode: library.NumberingAbsolute},
+							},
+						},
+						{
+							Series: "Another Show",
+							Seasons: []config.SeasonNumberingOverride{
+								{Number: 2, Mode: library.NumberingSeasonRelative},
+							},
+						},
+					}
+					second := seriesRoot("More Shows", "/media/more-shows")
+					second.NumberingOverrides = []config.SeriesNumberingOverride{
+						{Series: "Some Show", Mode: library.NumberingSeasonRelative},
+					}
+					c.Libraries = []config.Library{first, second}
+				},
+				wantProblems: 0,
+			},
+			{
+				name: "a well-formed series-wide default, a well-formed season override, and season " +
+					"zero for specials — all accepted at once",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{{
+						Series: "Some Show",
+						Mode:   library.NumberingAbsolute,
+						Seasons: []config.SeasonNumberingOverride{
+							{Number: 0, Mode: library.NumberingSeasonRelative},
+							{Number: 3, Mode: library.NumberingSeasonRelative},
+						},
+					}}
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 0,
 			},
 		}
 

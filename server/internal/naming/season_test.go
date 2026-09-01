@@ -150,7 +150,7 @@ func TestParseSeriesTitle(t *testing.T) {
 			// no seasons and no report entries.
 			t.Parallel()
 
-			series, unmatched := naming.ParseSeries(tc.folder, nil, false)
+			series, unmatched := naming.ParseSeries(tc.folder, nil, false, naming.Override{})
 			checkSeriesInvariants(t, nil, series, unmatched)
 
 			if series.FolderName != tc.wantFolder {
@@ -222,7 +222,7 @@ func TestParseSeriesFolderName(t *testing.T) {
 				"Season 01/02 - Die Nacht.mp4",
 			}
 
-			series, unmatched := naming.ParseSeries(tc.folder, files, false)
+			series, unmatched := naming.ParseSeries(tc.folder, files, false, naming.Override{})
 			checkSeriesInvariants(t, files, series, unmatched)
 
 			if series.FolderName != "" || series.Title != "" || len(series.Seasons) != 0 {
@@ -412,7 +412,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 
 			files := []string{tc.folder + "/01 - Titel.mp4"}
 
-			series, unmatched := naming.ParseSeries("Serie", files, false)
+			series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 			checkSeriesInvariants(t, files, series, unmatched)
 
 			if !tc.wantSeason {
@@ -503,7 +503,7 @@ func TestParseSeriesPaths(t *testing.T) {
 
 				files := []string{tc.file}
 
-				series, unmatched := naming.ParseSeries("Serie", files, false)
+				series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 				checkSeriesInvariants(t, files, series, unmatched)
 
 				if len(series.Seasons) != 0 {
@@ -552,7 +552,7 @@ func TestParseSeriesPaths(t *testing.T) {
 
 				files := []string{tc.file}
 
-				series, unmatched := naming.ParseSeries("Serie", files, false)
+				series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 				checkSeriesInvariants(t, files, series, unmatched)
 
 				if len(series.Seasons) != 0 {
@@ -578,7 +578,7 @@ func TestParseSeriesPaths(t *testing.T) {
 
 		files := []string{"Extras/../Season 01/./01 - Der Wald.mp4"}
 
-		series, unmatched := naming.ParseSeries("Serie", files, false)
+		series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 		checkSeriesInvariants(t, files, series, unmatched)
 		checkUnmatched(t, unmatched, nil)
 
@@ -694,7 +694,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 
 				files := []string{"Season 01/" + tc.file}
 
-				series, unmatched := naming.ParseSeries("Serie", files, false)
+				series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 				checkSeriesInvariants(t, files, series, unmatched)
 
 				if tc.wantReason != "" {
@@ -802,7 +802,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 
 				files := []string{"Season 01/" + tc.file}
 
-				series, unmatched := naming.ParseSeries("Serie", files, false)
+				series, unmatched := naming.ParseSeries("Serie", files, false, naming.Override{})
 				checkSeriesInvariants(t, files, series, unmatched)
 				checkUnmatched(t, unmatched, nil)
 
@@ -836,7 +836,7 @@ func TestParseSeriesTree(t *testing.T) {
 		"Extras/Trailer.mp4",
 	}
 
-	series, unmatched := naming.ParseSeries("Kommissar Beck (1997)", files, false)
+	series, unmatched := naming.ParseSeries("Kommissar Beck (1997)", files, false, naming.Override{})
 	checkSeriesInvariants(t, files, series, unmatched)
 
 	checkParsedSeries(t, series, naming.ParsedSeries{

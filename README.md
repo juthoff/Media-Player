@@ -110,7 +110,7 @@ libraries:
   - { name: "Series (2)", type: series, path: /media/series-b }
 ```
 
-Because the root declares its type, the scanner never has to infer movie-versus-series from the shape of a path. Adding another location is a config line, not a code change. Each root maps to its own Home Assistant network-storage mount.
+Because the root declares its type, the scanner never has to infer movie-versus-series from the shape of a path. Adding another location is a config line, not a code change. Each root maps to its own Home Assistant network-storage mount. A `series` root may carry one more key, `numberingOverrides`, which is the subject of [Episode numbering](#episode-numbering) below; on a `movie` root it is refused rather than ignored.
 
 The rest of the settings are scalars. Each can come from a file or the environment, and most can also come from a flag — defaults, then that YAML file, then the environment, then the command line, each overriding the one before it. Only what a source actually specifies is overridden, so an unset variable is not the same as an empty one:
 
@@ -170,7 +170,24 @@ Two constraints worth stating explicitly:
 
 A scanner bounding how much of one oversized series folder it hands over in a single call cannot tell a season it left out from one that never existed, so it says so explicitly: seasons resolved from a call marked this way are never chained to one another at all, each read as though it were the first. A season-relative reading is unaffected; a season that would otherwise have read absolute comes back ambiguous instead of silently wrong.
 
-The detected mode is stored per season and served with the season, counted — not named — in the scan report. Auto-detection will occasionally be wrong, and fixing it must never require a code change: the mode is meant to be overridable in config at both series and season level, but that override is not built yet ([#45](https://github.com/juthoff/Media-Player/issues/45)).
+The detected mode is stored per season and served with the season, counted — not named — in the scan report. Auto-detection will occasionally be wrong, and fixing it must never require a code change, so a series root's config can force the mode instead of detecting it:
+
+```yaml
+libraries:
+  - name: "Series (1)"
+    type: series
+    path: /media/series-a
+    numberingOverrides:
+      - series: "Some Show"
+        mode: absolute
+        seasons:
+          - number: 3
+            mode: season-relative
+```
+
+`series` names the series by its folder — the same key the scanner already uses. `mode`, at that level, forces every season in the series that `seasons` does not name specifically; a `seasons` entry then wins over it for that one season. Neither level accepts `ambiguous` — that is a detection result, not a reading to configure. An override naming a series or season the scanner has not (yet) found is not an error: it is checked only against itself, and simply matches nothing until a scan turns one up by that name.
+
+An entry that would override nothing is refused rather than ignored, since it is always a line somebody meant to finish: every `seasons` entry needs a `mode` of its own, and a `series` entry needs a `mode`, a `seasons` list, or both. Naming one series twice under a root, or one season number twice within a series, is refused on the same principle — which of the two won would otherwise be a rule nobody wrote down. What an override never changes is anything but the mode: a file the parser could not place is still reported, and a season inside a series folder the scan could only read part of still resolves without an anchor, so forcing it to `absolute` stores its numbers exactly as written.
 
 Files that cannot be classified at all are recorded with a reason and reported. Nothing is silently dropped.
 

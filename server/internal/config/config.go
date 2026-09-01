@@ -239,6 +239,56 @@ type Library struct {
 	Type library.Type
 	// Path is the absolute mount point of the root.
 	Path string
+	// NumberingOverrides forces the numbering mode internal/naming would
+	// otherwise detect, for named series and seasons within this root.
+	// Empty is the ordinary case. Only meaningful for a Type of
+	// library.TypeSeries; Validate rejects a non-empty list on any other
+	// type.
+	//
+	// A series or season named here that the scanner never finds — because it
+	// does not exist, has not been scanned yet, or the name is misspelled —
+	// is not an error: nothing here is checked against a mount, only against
+	// itself, so an override simply matches nothing until a scan turns up a
+	// series or season by that name.
+	NumberingOverrides []SeriesNumberingOverride
+}
+
+// SeriesNumberingOverride forces the numbering mode for one series, named by
+// its folder — naming.ParsedSeries.FolderName is "the series' natural key —
+// a series is its folder", and this is the same key.
+//
+// It has to force something: Validate rejects an entry that sets neither Mode
+// nor Seasons, because a series named but overridden in no way is a line
+// somebody meant to finish rather than a deliberate no-op.
+type SeriesNumberingOverride struct {
+	// Series is the series' folder name, matched exactly. Naming one series
+	// twice within a root is rejected rather than resolved, since which of the
+	// two entries wins would otherwise be a rule nobody wrote down.
+	Series string
+	// Mode is the mode every season in the series takes unless Seasons names
+	// it specifically. Empty means no series-wide default — only the seasons
+	// Seasons lists are overridden. When set, it must be
+	// library.NumberingSeasonRelative or library.NumberingAbsolute:
+	// library.NumberingAmbiguous is a detection result, never something
+	// meaningful to force.
+	Mode library.NumberingMode
+	// Seasons overrides one season specifically, by its folder-derived
+	// number, and wins over Mode regardless of what Mode says.
+	Seasons []SeasonNumberingOverride
+}
+
+// SeasonNumberingOverride forces the numbering mode for one season, named by
+// its number — naming.ParsedSeason.Number, read from the season folder's
+// name.
+type SeasonNumberingOverride struct {
+	// Number is the season number. Zero is legal: specials are season 0.
+	// Negative is not, and listing one number twice within a series is
+	// rejected for the same reason a duplicate Series is.
+	Number int
+	// Mode is the forced mode: library.NumberingSeasonRelative or
+	// library.NumberingAbsolute. Required — a season listed with nothing to
+	// force is a mistake, not a no-op.
+	Mode library.NumberingMode
 }
 
 // Defaults returns the configuration the server runs with when nothing else is
@@ -386,9 +436,89 @@ func (c Config) validateLibraries() []error {
 				seenPaths[lib.Path] = i
 			}
 		}
+
+		problems = append(problems, validateNumberingOverrides(i, lib)...)
 	}
 
 	return problems
+}
+
+// validateNumberingOverrides checks one library's NumberingOverrides, purely
+// against itself — nothing here is checked against a scanned mount, since a
+// library is scanned independently of and later than config validation. See
+// Library.NumberingOverrides' own doc for what that means for an override
+// that never matches anything.
+func validateNumberingOverrides(i int, lib Library) []error {
+	var problems []error
+
+	if len(lib.NumberingOverrides) > 0 && lib.Type != library.TypeSeries {
+		problems = append(problems, fmt.Errorf(
+			"libraries[%d].numberingOverrides: only meaningful for a series library, this one is %q",
+			i, lib.Type))
+	}
+
+	seenSeries := make(map[string]int, len(lib.NumberingOverrides))
+	for j, series := range lib.NumberingOverrides {
+		switch {
+		case series.Series == "":
+			problems = append(problems, fmt.Errorf(
+				"libraries[%d].numberingOverrides[%d].series: must not be empty", i, j))
+		default:
+			if first, dup := seenSeries[series.Series]; dup {
+				problems = append(problems, fmt.Errorf(
+					"libraries[%d].numberingOverrides[%d].series: %q is already used by "+
+						"libraries[%d].numberingOverrides[%d]", i, j, series.Series, i, first))
+			} else {
+				seenSeries[series.Series] = j
+			}
+		}
+
+		// Guarded on empty, unlike the season Mode check below: a series-wide
+		// mode is optional, and an entry that forces nothing at all is caught
+		// next. A season entry has no such optional reading — see there.
+		if series.Mode != "" && !overridableMode(series.Mode) {
+			problems = append(problems, fmt.Errorf(
+				"libraries[%d].numberingOverrides[%d].mode: %q is not one of season-relative, absolute",
+				i, j, series.Mode))
+		}
+
+		if series.Mode == "" && len(series.Seasons) == 0 {
+			problems = append(problems, fmt.Errorf(
+				"libraries[%d].numberingOverrides[%d]: names %q but overrides nothing "+
+					"— set mode, list seasons, or remove it", i, j, series.Series))
+		}
+
+		seenSeasons := make(map[int]int, len(series.Seasons))
+		for k, season := range series.Seasons {
+			if season.Number < 0 {
+				problems = append(problems, fmt.Errorf(
+					"libraries[%d].numberingOverrides[%d].seasons[%d].number: must not be negative",
+					i, j, k))
+			} else if first, dup := seenSeasons[season.Number]; dup {
+				problems = append(problems, fmt.Errorf(
+					"libraries[%d].numberingOverrides[%d].seasons[%d].number: %d is already used by "+
+						"libraries[%d].numberingOverrides[%d].seasons[%d]",
+					i, j, k, season.Number, i, j, first))
+			} else {
+				seenSeasons[season.Number] = k
+			}
+
+			if !overridableMode(season.Mode) {
+				problems = append(problems, fmt.Errorf(
+					"libraries[%d].numberingOverrides[%d].seasons[%d].mode: %q is not one of "+
+						"season-relative, absolute", i, j, k, season.Mode))
+			}
+		}
+	}
+
+	return problems
+}
+
+// overridableMode reports whether m is a mode an operator may force. It
+// excludes library.NumberingAmbiguous, which is a detection result rather
+// than something meaningful to configure.
+func overridableMode(m library.NumberingMode) bool {
+	return m == library.NumberingSeasonRelative || m == library.NumberingAbsolute
 }
 
 // normalize cleans the values that later code would otherwise have to keep
