@@ -29,6 +29,12 @@ const numberSeparators = " \t-–—_."
 // the folder says 0 and 0 is a number — but never anchors the numbering chain,
 // which ParseSeries is where to see.
 //
+// The title is whatever the name carried past the digits, trimmed of separators
+// and scrubbed of control and bidi-formatting characters. It is nil when
+// nothing survives that, and the difference is load-bearing beyond display:
+// beatsClaim reads a folder with no title of its own as the plain form of the
+// season, so it is the one that keeps the number when two folders claim it.
+//
 // ok is false for any name that is not one of the season words followed by
 // digits, which is the whole of what this package recognises as a season
 // folder.
@@ -53,7 +59,16 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 		return 0, nil, false
 	}
 
-	title := strings.Trim(rest[len(digits):], titleSeparators)
+	// Stripped before the trim, not after, for the same reason leadingNumber
+	// does: a control or bidi character sitting right at either end would
+	// otherwise block Trim from reaching a real separator past it. Only what
+	// follows the number, though — the season word and its digits still have to
+	// meet unscrubbed, so anything wedged between them declines the folder
+	// rather than making it parse as a season it may not be. Collapsed through
+	// strings.Fields the same as every other title in this package, which this
+	// one skipped before: without it a line or paragraph separator survives
+	// into the title unchanged, unlike a plain space or tab.
+	title := strings.Trim(strings.Join(strings.Fields(stripControlAndBidi(rest[len(digits):])), " "), titleSeparators)
 	if title == "" {
 		return number, nil, true
 	}

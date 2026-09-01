@@ -35,6 +35,12 @@ const maxEpisodeDigits = 4
 // knowing which convention wrote the file, and guessing it renumbers a series
 // silently.
 //
+// The title is what follows those digits, put through the same tidy-up a film
+// title gets: control and bidi-formatting characters removed, the punctuation
+// that joined it to the number trimmed off, separators normalised. No year is
+// lifted out of it, because an episode has nowhere to put one. It is empty for
+// a file named nothing but its number, and nothing is invented to fill it.
+//
 // When ok is false the returned reason says why, and is one of this package's
 // Reason constants.
 func leadingNumber(name string) (number int, title string, reason string, ok bool) {
@@ -44,8 +50,13 @@ func leadingNumber(name string) (number int, title string, reason string, ok boo
 	}
 
 	// Through the same tidy-up a film title gets, so that "01.Der.Tote.mp4" and
-	// "Der.Tote.mp4" do not come back spelled differently.
-	title = normalizeSeparators(strings.Trim(name[len(digits):], titleSeparators))
+	// "Der.Tote.mp4" do not come back spelled differently. Stripped before the
+	// trim, not after: a control or bidi character sitting right at either end
+	// would otherwise block Trim from reaching a real separator past it. Only
+	// what follows the digits, though — scrubbing the whole name would let one
+	// sitting in front of them yield a number, where the rule is that a name
+	// not beginning with digits is reported rather than quietly numbered.
+	title = normalizeSeparators(strings.Trim(stripControlAndBidi(name[len(digits):]), titleSeparators))
 
 	number, ok = boundedNumber(digits, maxEpisodeDigits)
 	if !ok {

@@ -3,6 +3,8 @@ package naming
 import (
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -39,14 +41,26 @@ var separatorReplacer = strings.NewReplacer(".", " ", "_", " ")
 // parseTitleAndYear splits a display title and an optional release year out of
 // a name a household typed, with any extension already removed.
 //
-// The title is tidied but never rewritten: separators are normalised, a
-// bracketed year is lifted out, and dangling punctuation is trimmed. Nothing is
-// removed as a release tag and no word is recased, because both mutilate real
-// titles and the library is curated by the people who named it.
+// The title is tidied but never rewritten: control and bidi-formatting
+// characters are stripped, separators are normalised, a bracketed year is
+// lifted out, and dangling punctuation is trimmed. Nothing is removed as a
+// release tag and no word is recased, because both mutilate real titles and the
+// library is curated by the people who named it.
 //
 // The year is nil unless the name carried one in brackets. See extractYear for
 // why a bare trailing number is not enough.
+//
+// The title comes back empty for a name that had nothing else in it — nothing
+// but separators, or nothing but the characters stripControlAndBidi removes.
+// What that means is the caller's to decide: ParseMovie reports the file as
+// unmatched, ParseSeries falls back to the folder name.
 func parseTitleAndYear(name string) (string, *int) {
+	// Stripped before anything else runs, not after: extractYear's bracketed-
+	// year probe is a fixed-width scan from the bracket, and a bidi character
+	// sitting inside "(1982)" would still be there to throw off which byte it
+	// lands on if this waited until after extraction.
+	name = stripControlAndBidi(name)
+
 	// Order is load-bearing. extractYear splices a space in where the year was,
 	// and a name that already contains a space is exactly what
 	// normalizeSeparators declines to rewrite — so normalising second would
@@ -74,6 +88,76 @@ func normalizeSeparators(name string) string {
 	}
 
 	return strings.Join(strings.Fields(name), " ")
+}
+
+// stripControlAndBidi removes C0/C1 control characters and Unicode
+// bidi-formatting characters from s, except a control character that is also
+// whitespace — a tab or a newline — which is left as it is.
+//
+// A title comes from a filename a household typed, but the household is not
+// the only party with write access to a shared drive: a directional-override
+// character reorders how the rest of the string renders wherever it is shown,
+// and a control character has a smaller version of the same nuisance. Neither
+// carries any of the title itself, so both are removed rather than escaped —
+// unlike a release tag or a recased word, doing so mutilates nothing a
+// household meant to type.
+//
+// A tab or newline is left alone rather than dropped or rewritten, for two
+// reasons at once. Dropping it would weld the two words either side of it
+// together, since normalizeSeparators and strings.Fields already treat it as
+// the separator it is — there is nothing left for them to collapse once it is
+// gone. And rewriting it to a literal space here, before normalizeSeparators
+// runs, would hand normalizeSeparators's own "does this name already have a
+// space in it" guard a space that was not in the name a household actually
+// wrote, changing whether a dotted name like "01.mp4" past it gets its dots
+// read as separators. Leaving it untouched keeps both decisions exactly where
+// they already were: whitespace collapses the same way it always did, and
+// nothing about a dotted name's separators changes because a control
+// character elsewhere in it happened to also be whitespace.
+//
+// Nothing else is touched. A zero-width joiner or non-joiner is ordinary
+// content in the scripts that use them, and this is a defence against a title
+// that renders as something other than what it says rather than a general
+// Unicode sanitiser: nothing is case-folded, normalised, or mapped away as a
+// confusable.
+//
+// The result is empty for a name that was nothing but the characters removed,
+// which every caller already has an answer for — a name of nothing but
+// separators leaves the same thing behind.
+func stripControlAndBidi(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && unicode.IsSpace(r) {
+			return r
+		}
+		// Any negative result is strings.Map's "drop this rune"; returning 0
+		// instead would splice a NUL — a control character — back in.
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+
+		return r
+	}, s)
+}
+
+// markControlAndBidi replaces every C0/C1 control character and Unicode
+// bidi-formatting character in s with U+FFFD, rather than removing it.
+//
+// stripControlAndBidi is what every title is built from, and dropping is
+// right there: something else in the name always survives to be the title.
+// This exists for the one place that is not true — a series folder named in
+// nothing else — where the result may not come back empty, so there is
+// nothing to drop these into. U+FFFD is not this package inventing text: it
+// is the same "this could not be represented" marker Go's own UTF-8 decoding
+// already substitutes, and it carries no direction of its own, so nothing
+// wrapped around it can be reordered by what used to be there.
+func markControlAndBidi(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return utf8.RuneError
+		}
+
+		return r
+	}, s)
 }
 
 // extractYear removes a bracketed release year from a name and returns the name

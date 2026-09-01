@@ -17,14 +17,18 @@
 // improved.
 //
 // Scenarios:
-//  1. a series takes its title and year from its own folder name — checks:
-//     ParsedSeries.FolderName, ParsedSeries.Title, ParsedSeries.Year
+//  1. a series takes its title and year from its own folder name, scrubbed of
+//     the control and bidi-formatting characters a folder name can carry —
+//     checks: ParsedSeries.FolderName, ParsedSeries.Title, ParsedSeries.Year,
+//     including for the two fallbacks a folder that parses to nothing takes
 //  2. a series folder that is not a single directory below the root is refused
 //     outright — checks: ParsedSeries.FolderName, ParsedSeries.Seasons,
 //     Unmatched.Reason and Unmatched.Path for every path handed in
 //  3. the folder names read as a season, and the ones declined — checks:
 //     ParsedSeason.Number, ParsedSeason.FolderName, ParsedSeason.Title, and
-//     Unmatched.Reason for the declined ones
+//     Unmatched.Reason for the declined ones, including a season title carrying
+//     a control or bidi-formatting character at the boundary the title is
+//     trimmed from
 //  4. a file that is not exactly one season folder below the series — checks:
 //     Unmatched.Reason, Unmatched.Path relative to the library root
 //  5. a path that is not below the library root — checks: Unmatched.Reason,
@@ -32,8 +36,9 @@
 //  6. a path is read from its cleaned form — checks: ParsedEpisode.Path
 //  7. the leading digits that are an episode number and the ones that are not —
 //     checks: ParsedEpisode.EpisodeNumber, Unmatched.Reason
-//  8. an episode title is what follows the digits, tidied the way a film's is —
-//     checks: ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
+//  8. an episode title is what follows the digits, tidied the way a film's is
+//     and scrubbed the same way — checks: ParsedEpisode.Title,
+//     ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
 //
@@ -129,6 +134,60 @@ func TestParseSeriesTitle(t *testing.T) {
 			folder:     "---",
 			wantFolder: "---",
 			want:       "---",
+			year:       nil,
+		},
+		{
+			// A series folder is named by whoever can write to the shared
+			// drive, and a directional override in the name reorders the
+			// title wherever it is rendered. It comes out of the title the
+			// index stores — and stays in FolderName, which is the directory
+			// as it is on disk and what a person has to find to rename it.
+			name:       "a folder whose title carries a directional override",
+			folder:     "Dark" + bidiOverride + " (2017)",
+			wantFolder: "Dark" + bidiOverride + " (2017)",
+			want:       "Dark",
+			year:       ptr(2017),
+		},
+		{
+			name:       "a folder whose title carries a C0 control character",
+			folder:     "Tatort" + controlStartOfHeading + " (1970)",
+			wantFolder: "Tatort" + controlStartOfHeading + " (1970)",
+			want:       "Tatort",
+			year:       ptr(1970),
+		},
+		{
+			// The fallback is scrubbed too. This name tidies away to nothing
+			// the way "---" does, and falling back to it verbatim would put
+			// the override straight into the title — through the one path
+			// that exists precisely so a series is never indexed under a
+			// blank.
+			name:       "a folder of separators around a directional override",
+			folder:     "--" + bidiOverride + "--",
+			wantFolder: "--" + bidiOverride + "--",
+			want:       "----",
+			year:       nil,
+		},
+		{
+			// The end of that fallback chain: nothing is left to scrub, but the
+			// override itself is still marked rather than kept, because an
+			// unterminated one reorders whatever renders after the title, not
+			// just the title's own now-empty text.
+			name:       "a folder named in directional overrides alone",
+			folder:     bidiOverride + bidiOverride,
+			wantFolder: bidiOverride + bidiOverride,
+			want:       replacementChar + replacementChar,
+			year:       nil,
+		},
+		{
+			// A tab is left alone by the scrub itself — dropping it would weld
+			// two words together — but a folder of nothing else still has to
+			// collapse to nothing through strings.Fields the way any run of
+			// whitespace does, which routes it to the same marked fallback as
+			// the case above rather than an indexed title of raw tabs.
+			name:       "a folder named in whitespace control characters alone",
+			folder:     controlTab + controlTab,
+			wantFolder: controlTab + controlTab,
+			want:       replacementChar + replacementChar,
 			year:       nil,
 		},
 		{
@@ -352,6 +411,43 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantSeason: true,
 			wantNumber: 10,
 			wantTitle:  ptr("Extra"),
+		},
+		{
+			// Scrubbed before the title is trimmed rather than after. An
+			// override sitting between the number and the separator that
+			// follows it is not a separator itself, so a trim reaching it
+			// first would stop dead and hand back a season title led by an
+			// invisible character and the dash that was meant to go.
+			name:       "a folder whose title is cut off from its number by a directional override",
+			folder:     "Season 04" + bidiOverride + " - The Final Cases",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("The Final Cases"),
+		},
+		{
+			name:       "a German folder with a C0 control character at that same boundary",
+			folder:     "Staffel 02" + controlStartOfHeading + " – Die zweite Staffel",
+			wantSeason: true,
+			wantNumber: 2,
+			wantTitle:  ptr("Die zweite Staffel"),
+		},
+		{
+			// Nothing renders, so nothing is a title: this folder is the
+			// plain form of season 5 rather than one carrying a name, which
+			// is also what decides a contest between two folders for one
+			// season number.
+			name:       "a folder whose title is nothing but a directional override",
+			folder:     "Season 05 - " + bidiOverride,
+			wantSeason: true,
+			wantNumber: 5,
+		},
+		{
+			// Only the title is scrubbed, and deliberately so: the word and
+			// its number still have to meet. An override between them is not
+			// one of the separators skipped, so the folder is declined and
+			// reported rather than read as a season it might not be.
+			name:   "a directional override between the season word and its number",
+			folder: "Season" + bidiOverride + " 01",
 		},
 		{
 			// Every shape a parser accepts is a folder it can then misread, so
@@ -655,6 +751,16 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				wantReason: naming.ReasonNoEpisodeNumber,
 			},
 			{
+				// Only the title beyond the digits is scrubbed, so a formatting
+				// character in front of them means the name does not begin with
+				// them. The file is reported rather than dropped, which is the
+				// only way a household finds out there is something in the name
+				// they cannot see.
+				name:       "a directional override in front of the leading digits",
+				file:       bidiOverride + "01 - Der Wald.mp4",
+				wantReason: naming.ReasonNoEpisodeNumber,
+			},
+			{
 				// Episodes are counted from one everywhere, so a genuine episode
 				// zero needs the per-season override rather than a second floor.
 				name:       "a padded zero, which is what a recap is named",
@@ -792,6 +898,38 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				name:      "a title that begins with a number of its own",
 				file:      "12 Monkeys.mp4",
 				wantTitle: "Monkeys",
+			},
+			{
+				// Scrubbed before the title is trimmed rather than after. The
+				// override is not one of the separators trimmed away, so a trim
+				// reaching it first would stop dead and leave both it and the
+				// dash it was hiding at the front of the stored title.
+				name:      "a directional override between the number and the separator",
+				file:      "01" + bidiOverride + " - Der Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// The same at the other end, which is the other end Trim works
+				// from.
+				name:      "a directional override at the far end of the title",
+				file:      "01 - Der Wald" + bidiOverride + ".mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// A control character at that boundary blocks the trim the same
+				// way, and blocks the dot rule behind it: what is left is spaced
+				// out into a title with an invisible first word.
+				name:      "a C0 control character at that boundary of a dotted name",
+				file:      "01" + controlStartOfHeading + ".Der.Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// Nothing renders, so nothing is a title — the same answer as a
+				// file named nothing but its number, rather than a title made of
+				// characters no client can show.
+				name:      "a title that is nothing but a directional override",
+				file:      "07" + bidiOverride + ".mp4",
+				wantTitle: "",
 			},
 		}
 

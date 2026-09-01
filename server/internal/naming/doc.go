@@ -74,6 +74,28 @@
 // entry mutilates a real title; this library is curated by the household that
 // owns it, so the fix for an ugly title is to rename the file.
 //
+// Control characters and bidi-formatting characters are the one exception, and
+// they come out of every title this package emits — a film's, a series', a
+// season's and an episode's alike. That is not the same judgement as a release
+// tag. The household is not the only party with write access to a shared drive,
+// and a directional override in a filename describes nothing about the title:
+// it reorders how the rest of it renders wherever it is shown, which is display
+// spoofing rather than a name somebody typed. A control character is a quieter
+// version of the same. There is nothing of a household's naming in either to
+// mutilate, so removing them costs what the tag list would have cost and buys
+// what it would not. A tab or a newline is the exception to the exception: it
+// is left as it is, because it is also how two words end up separated, and the
+// same whitespace collapse that already tidies up a plain space handles it too.
+//
+// A name left with nothing at all is a name that parsed to nothing, and takes
+// the answer that already exists for one — a film is reported rather than
+// indexed under a blank, a series falls back to its folder name with the same
+// characters stripped from that too. A series folder that is nothing but those
+// characters is the one name this package cannot leave with a real title, so it
+// marks them instead of stripping or keeping them: an unterminated directional
+// override reorders whatever renders after it, not only the text it sat in, so
+// this is the one place in the package that never carries one through intact.
+//
 // # Season folders
 //
 // A season folder is the word "season" or the word "staffel", in any case,
