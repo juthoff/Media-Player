@@ -913,6 +913,12 @@ func (s *Scanner) applyProbes(
 // reconciliation pass to get wrong. The rows are walked in path order so that
 // two scans of the same change log the same sequence.
 //
+// The whole root's vanished rows go in a single DeleteMany, so the removal is
+// all-or-nothing: either every one of them is gone by the time this returns,
+// or none is and the error comes back with no rows at all. Nothing downstream
+// has to reason about a root emptied partway, and the returned slice never
+// accounts for fewer deletions than actually happened.
+//
 // It is also where rootIndex's snapshot stops being a description of the index:
 // nothing below this point may consult index.files expecting it to be current,
 // with one deliberate exception. protectSurvivors reads it anyway, immediately
@@ -972,12 +978,20 @@ func (s *Scanner) removeVanished(
 		if underSkippedSubtree(stored.RelativePath, skipped) {
 			continue
 		}
-		if err := s.db.MediaFiles().Delete(ctx, stored.ID); err != nil {
-			return nil, err
-		}
 		removed = append(removed, stored)
-		summary.FilesRemoved++
 	}
+
+	ids := make([]string, len(removed))
+	for i, stored := range removed {
+		ids[i] = stored.ID
+	}
+	if err := s.db.MediaFiles().DeleteMany(ctx, ids); err != nil {
+		return nil, err
+	}
+	// Counted and returned only once the batch commits: a caller reading
+	// removed treats every entry as gone, and protectSurvivors in particular
+	// stops pinning a row's cached frame on the strength of it appearing here.
+	summary.FilesRemoved += len(removed)
 	return removed, nil
 }
 

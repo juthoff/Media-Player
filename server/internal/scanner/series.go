@@ -533,9 +533,12 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 // without modelling the whole permutation — so the passes alternate. Descending
 // resolves an upward shift in one pass, ascending resolves a downward one, and
 // alternating bounds a pure shift of any size at two passes instead of one per
-// episode. That matters on the hardware this runs on: each write is its own
-// transaction against a single writer connection, so a season of several
-// thousand files retried one at a time is hours of a saturated SD card.
+// episode. That matters on the hardware this runs on: a pass is one UpsertMany
+// against the single writer connection, and every row still blocked is
+// re-attempted in the next one, so a season of several thousand files that
+// freed a single slot per pass would pay a transaction per episode and rewrite
+// what is left of the queue inside each of them — hours of a saturated SD
+// card, where two passes is two transactions whatever the season's size.
 //
 // The loop terminates whatever the numbers look like — a pass that frees no slot
 // returns. What the shift argument buys is that the files reported at that point
@@ -582,6 +585,11 @@ func (s *Scanner) writeEpisodes(
 ) ([]finding, bool, error) {
 	changed := false
 
+	// episodes' backing array is sized once, at the widest a pass ever needs —
+	// the queue only shrinks pass over pass — and resliced below rather than
+	// reallocated every retry.
+	episodes := make([]library.Episode, len(queue))
+
 	for pass := 0; len(queue) > 0; pass++ {
 		descending := pass%2 == 0
 		slices.SortFunc(queue, func(a, b pendingEpisode) int {
@@ -595,20 +603,38 @@ func (s *Scanner) writeEpisodes(
 			return order
 		})
 
+		// INVARIANT the rest of this pass leans on: episodes[i] is queue[i]'s
+		// episode, and UpsertMany returns one result per input in the same
+		// order. Break either half and a conflict gets attributed to the wrong
+		// file below — queue[i] would name a different pendingEpisode than the
+		// one that actually collided.
+		episodes = episodes[:len(queue)]
+		for i, item := range queue {
+			episodes[i] = item.episode
+		}
+		results, err := s.db.Episodes().UpsertMany(ctx, episodes)
+		if err != nil {
+			return nil, changed, err
+		}
+
 		var blocked []pendingEpisode
-		for _, item := range queue {
-			if _, err := s.db.Episodes().Upsert(ctx, item.episode); err != nil {
+		for i, result := range results {
+			if result.Err != nil {
 				// storage collapses every SQLite constraint into ErrConflict, so
 				// reading it as "another file holds this slot" is only sound
 				// because the series, season and media_file rows this episode
 				// references were all written earlier in this scan. That leaves
 				// the unique index on (season_id, episode_number) as the only
-				// constraint a well-formed row can still violate.
-				if errors.Is(err, storage.ErrConflict) {
-					blocked = append(blocked, item)
-					continue
+				// constraint a well-formed row can still violate. Checked rather
+				// than trusted: UpsertMany's contract says this is the only error
+				// it reports per row, but treating any other row error as a slot
+				// conflict would report a genuine write failure as a plausible
+				// find-and-retry outcome instead of failing the scan.
+				if !errors.Is(result.Err, storage.ErrConflict) {
+					return nil, changed, result.Err
 				}
-				return nil, changed, err
+				blocked = append(blocked, queue[i])
+				continue
 			}
 			changed = true
 		}
@@ -616,8 +642,8 @@ func (s *Scanner) writeEpisodes(
 		// Checked only after an ascending pass. A fully blocked pass wrote
 		// nothing, so the DB is exactly as it was at the pass's start and the
 		// retry re-attempts unchanged state — deliberate insurance, at the
-		// cost of one more failing Upsert per queued episode, not a
-		// correctness requirement.
+		// cost of one more UpsertMany call per pass, not a correctness
+		// requirement.
 		if len(blocked) == len(queue) && !descending {
 			// Neither direction freed anything, so no later pass will either.
 			// holders still describes the index correctly here even though

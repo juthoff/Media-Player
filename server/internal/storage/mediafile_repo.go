@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -173,6 +174,79 @@ func (r *MediaFileRepo) Delete(ctx context.Context, id string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("removing an indexed file: %w", err)
+	}
+	return nil
+}
+
+// deleteManyChunkSize bounds how many ids DeleteMany binds into one DELETE
+// statement. SQLite caps the bound parameters a single statement may carry —
+// modernc.org/sqlite builds with a limit of 32766 — and a root's removal pass
+// can legitimately hand DeleteMany every row maxWalkedFiles allows, which is
+// well past that ceiling. Chunking well under it keeps one statement always
+// valid, however large the batch, at the cost of more than one DELETE for a
+// removal pass big enough to need it — which is still far fewer than the one
+// per row this method exists to avoid.
+const deleteManyChunkSize = 500
+
+// deleteManyPlaceholders is the "?,?,...,?" placeholder list for a full
+// deleteManyChunkSize chunk, built once rather than by every full chunk a
+// large removal pass issues. DeleteMany only recomputes it for a batch's
+// final, possibly shorter chunk.
+var deleteManyPlaceholders = strings.Repeat("?,", deleteManyChunkSize-1) + "?"
+
+// DeleteMany removes a set of files and, by cascade, the movies or episodes
+// that played from them — the batch counterpart to Delete, for a removal pass
+// that has a whole root's vanished rows in hand at once. The whole set goes in
+// one transaction rather than one per id, so the call is all-or-nothing: a
+// failure leaves every row standing rather than a root emptied partway
+// through, however many statements the transaction took to issue.
+//
+// An id that is not there is not an error, for Delete's reason: a scan
+// removing a file it has already removed has nothing to report. An empty or
+// nil ids opens no transaction at all — not only a saving on the rescan where
+// nothing vanished, which is the common case rather than the edge one, but a
+// necessity, since a DELETE with an empty IN list does not parse.
+//
+// ids is split into deleteManyChunkSize-sized groups, each its own DELETE with
+// an IN list, all inside the one transaction — so no single statement's bound
+// parameters can cross SQLite's own limit on those, no matter how large ids
+// is, while the whole call still commits or rolls back as one unit.
+func (r *MediaFileRepo) DeleteMany(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// remaining is a cursor local to this call, deliberately not ids itself:
+		// writeTx runs this closure once today, but a closure that consumed its
+		// own captured parameter would issue no DELETEs and report success on a
+		// hypothetical second run, rather than repeating the whole batch.
+		remaining := ids
+		// args' backing array is reused across chunks — sized once to the chunk
+		// cap and resliced, rather than a fresh allocation per chunk.
+		args := make([]any, min(len(ids), deleteManyChunkSize))
+		for len(remaining) > 0 {
+			chunk := remaining
+			if len(chunk) > deleteManyChunkSize {
+				chunk = chunk[:deleteManyChunkSize]
+			}
+			remaining = remaining[len(chunk):]
+
+			for i, id := range chunk {
+				args[i] = id
+			}
+			placeholders := deleteManyPlaceholders
+			if len(chunk) != deleteManyChunkSize {
+				placeholders = strings.Repeat("?,", len(chunk)-1) + "?"
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM media_file WHERE id IN (`+placeholders+`)`, args[:len(chunk)]...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("removing indexed files: %w", err)
 	}
 	return nil
 }

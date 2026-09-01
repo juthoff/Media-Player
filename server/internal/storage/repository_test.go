@@ -35,6 +35,18 @@
 //  5. removing a file removes the title that played from it — checks: that
 //     Movies().Get returns ErrNotFound afterwards, and that removing a file
 //     twice is not an error
+//  44. a batch of files is removed in one call — checks: ErrNotFound from
+//     MediaFiles().Get for every identifier in the batch, ErrNotFound from
+//     Movies().Get and Episodes().Get for the titles that played from them,
+//     that a file left out of the batch and its movie are untouched, and the
+//     error from a second call naming the same identifiers and one the index
+//     never held
+//  45. removing an empty set of files does nothing — checks: the error a nil and
+//     an empty slice each return, and that the seeded file and its movie are
+//     still readable afterwards
+//  48. a removal batch spanning more than one chunk still commits as one call
+//     — checks: that a batch past deleteManyChunkSize succeeds and removes
+//     every named file, and that a file left out of the batch is untouched
 //  6. a movie is keyed on the file it plays from — checks: the returned ID and
 //     AddedAt across two writes, the updated Title, the nullable fields, and
 //     the order and filtering of List
@@ -45,6 +57,15 @@
 //     returned ID, FolderName, Title and NumberingMode
 //  9. two files claiming the same episode slot collide — checks: that the
 //     second write returns ErrConflict rather than overwriting the first
+//  46. a batch of episodes commits around the one that collides — checks: the
+//     length of the returned results and their alignment with the batch, the
+//     ID, EpisodeNumber, MediaFileID and Title of each accepted row read back
+//     through Get, that the colliding row's Err is ErrConflict and its Episode
+//     the zero value, and what ListBySeason reports afterwards — the slot's
+//     original occupant kept, and no episode playing from the file that lost
+//  47. writing an empty batch of episodes does nothing — checks: the results and
+//     the error a nil and an empty slice each return, and that the season is
+//     still empty afterwards
 //  10. the household profile is there from the first migration — checks:
 //     User.ID, User.Name, and ErrNotFound for any other profile
 //  11. playback progress is idempotent — checks: the row count after two
@@ -653,6 +674,136 @@ func TestRepositories(t *testing.T) {
 		}
 	})
 
+	t.Run("a batch of files is removed in one call", func(t *testing.T) {
+		// Attributes checked: ErrNotFound from MediaFiles().Get for every
+		// identifier in the batch, ErrNotFound from Movies().Get and
+		// Episodes().Get for the titles that played from them, the file left out
+		// of the batch and its movie still reading back, and the error from a
+		// second call.
+		t.Parallel()
+
+		db := openIndex(t)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		// Both title kinds hang off the batch, because the cascade this leans on
+		// is declared once per table: a DELETE that reached the movies and left
+		// the episodes would still look right from the film side alone.
+		manitu := seedFile(t, db, films.ID, "Manitu.mp4")
+		manituFilm := seedMovie(t, db, films.ID, manitu.ID, "Der Schuh des Manitu")
+		casablanca := seedFile(t, db, films.ID, "Casablanca.mp4")
+		casablancaFilm := seedMovie(t, db, films.ID, casablanca.ID, "Casablanca")
+
+		dark := seedSeries(t, db, shows.ID, "Dark")
+		season := seedSeason(t, db, dark.ID, 1)
+		episode := seedEpisode(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse")
+
+		// Named but never batched: a statement whose IN list came out wrong would
+		// otherwise be indistinguishable from one that emptied the table.
+		kept := seedFile(t, db, films.ID, "Bleibt.mp4")
+		keptFilm := seedMovie(t, db, films.ID, kept.ID, "Bleibt liegen")
+
+		// One call rather than one per row is the point: a scan that removed a
+		// folder's worth of files opens a transaction per file otherwise.
+		removed := []string{manitu.ID, casablanca.ID, episode.MediaFileID}
+		if err := db.MediaFiles().DeleteMany(t.Context(), removed); err != nil {
+			t.Fatalf("DeleteMany() = %v, want nil", err)
+		}
+
+		for _, id := range removed {
+			if err := errOf(db.MediaFiles().Get(t.Context(), id)); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("MediaFiles().Get(%q) after DeleteMany() = %v, want ErrNotFound", id, err)
+			}
+		}
+		for _, id := range []string{manituFilm.ID, casablancaFilm.ID} {
+			if err := errOf(db.Movies().Get(t.Context(), id)); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("Movies().Get(%q) after its file was batched away = %v, want ErrNotFound", id, err)
+			}
+		}
+		if err := errOf(db.Episodes().Get(t.Context(), episode.ID)); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Episodes().Get() after its file was batched away = %v, want ErrNotFound", err)
+		}
+
+		if err := errOf(db.MediaFiles().Get(t.Context(), kept.ID)); err != nil {
+			t.Errorf("MediaFiles().Get() for the file nobody named = %v, want it untouched — the "+
+				"batch deletes the identifiers it was given and no others", err)
+		}
+		if err := errOf(db.Movies().Get(t.Context(), keptFilm.ID)); err != nil {
+			t.Errorf("Movies().Get() for the film nobody named = %v, want it untouched", err)
+		}
+
+		// Same absence-tolerance as Delete, for the same reason: a scan removing
+		// files it has already removed has nothing to report, and neither has one
+		// whose batch carries an identifier another pass took out first.
+		if err := db.MediaFiles().DeleteMany(t.Context(), append(removed, "mf_never_indexed")); err != nil {
+			t.Errorf("the second DeleteMany() = %v, want nil", err)
+		}
+	})
+
+	t.Run("removing an empty set of files does nothing", func(t *testing.T) {
+		// Attributes checked: the error a nil and an empty slice each return, and
+		// that the seeded file and its movie are still readable afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, root.ID, "Manitu.mp4")
+		movie := seedMovie(t, db, root.ID, file.ID, "Der Schuh des Manitu")
+
+		// A scan where nothing vanished reaches this with an empty set, which is
+		// the common case rather than the edge one — and a DELETE built from an
+		// empty IN list is a syntax error, so the guard has to come before the SQL.
+		for _, tc := range []struct {
+			name string
+			ids  []string
+		}{
+			{name: "a nil slice", ids: nil},
+			{name: "an empty slice", ids: []string{}},
+		} {
+			if err := db.MediaFiles().DeleteMany(t.Context(), tc.ids); err != nil {
+				t.Errorf("DeleteMany() with %s = %v, want nil", tc.name, err)
+			}
+		}
+
+		if err := errOf(db.MediaFiles().Get(t.Context(), file.ID)); err != nil {
+			t.Errorf("MediaFiles().Get() after an empty DeleteMany() = %v, want the file still "+
+				"indexed", err)
+		}
+		if err := errOf(db.Movies().Get(t.Context(), movie.ID)); err != nil {
+			t.Errorf("Movies().Get() after an empty DeleteMany() = %v, want the film still there", err)
+		}
+	})
+
+	t.Run("a removal batch spanning more than one chunk still commits as one call", func(t *testing.T) {
+		// Attributes checked: a batch past deleteManyChunkSize (500, unexported —
+		// this seeds two chunks plus one row) succeeds in one call and removes
+		// every named file, and a file left out of the batch is untouched.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+
+		const batchSize = 1001 // > 2 * deleteManyChunkSize, so DeleteMany issues 3 DELETEs
+		ids := make([]string, batchSize)
+		for i := range ids {
+			ids[i] = seedFile(t, db, root.ID, "Film-"+strconv.Itoa(i)+".mp4").ID
+		}
+		kept := seedFile(t, db, root.ID, "Bleibt.mp4")
+
+		if err := db.MediaFiles().DeleteMany(t.Context(), ids); err != nil {
+			t.Fatalf("DeleteMany() with a %d-id batch = %v, want nil", batchSize, err)
+		}
+
+		for _, id := range ids {
+			if err := errOf(db.MediaFiles().Get(t.Context(), id)); !errors.Is(err, storage.ErrNotFound) {
+				t.Fatalf("MediaFiles().Get(%q) after the chunked DeleteMany() = %v, want ErrNotFound", id, err)
+			}
+		}
+		if err := errOf(db.MediaFiles().Get(t.Context(), kept.ID)); err != nil {
+			t.Errorf("MediaFiles().Get() for the file left out of the batch = %v, want it untouched", err)
+		}
+	})
+
 	t.Run("a movie is keyed on the file it plays from", func(t *testing.T) {
 		// Attributes checked: Movie.ID and AddedAt across two writes, Title, Year,
 		// DurationSeconds, ImageID, and the order and filtering of List.
@@ -1009,6 +1160,159 @@ func TestRepositories(t *testing.T) {
 		}
 		if len(listed) != 1 {
 			t.Errorf("the season holds %d episodes, want the one that was accepted", len(listed))
+		}
+	})
+
+	t.Run("a batch of episodes commits around the one that collides", func(t *testing.T) {
+		// Attributes checked: the number of results and their alignment with the
+		// batch, the ID, EpisodeNumber, MediaFileID and Title of each accepted
+		// row read back through Get, the colliding result's Err and Episode, and
+		// the episodes ListBySeason reports afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		dark := seedSeries(t, db, root.ID, "Dark")
+		season := seedSeason(t, db, dark.ID, 1)
+
+		// The occupant of S01E01 is written before the batch rather than inside
+		// it, so which of the two claims to the slot wins is settled by the index
+		// already holding one and not by the order two rows of one transaction
+		// happen to be looped over.
+		kept := seedEpisode(t, db, root.ID, dark.ID, season.ID, 1, 1, "101 Geheimnisse")
+
+		episode := func(relativePath, title string, number int) library.Episode {
+			file := seedFile(t, db, root.ID, relativePath)
+			return library.Episode{
+				SeriesID: dark.ID, SeasonID: season.ID, MediaFileID: file.ID,
+				SeasonNumber: 1, EpisodeNumber: number, Title: title,
+			}
+		}
+
+		// The collision sits in the middle: a batch that gave up at the first
+		// conflict would still write the row before it, and only the row after it
+		// can tell that apart from one that carried on.
+		batch := []library.Episode{
+			episode("102 Lügen.mp4", "Lügen", 2),
+			episode("101 Geheimnisse (Kopie).mp4", "Geheimnisse (Kopie)", 1),
+			episode("103 Gestern und heute.mp4", "Gestern und heute", 3),
+		}
+
+		results, err := db.Episodes().UpsertMany(t.Context(), batch)
+		if err != nil {
+			t.Fatalf("UpsertMany() = %v, want nil — a taken slot is one row's outcome, not the "+
+				"call's, and the scanner resolves it in a later pass", err)
+		}
+		if len(results) != len(batch) {
+			t.Fatalf("UpsertMany() returned %d results for %d episodes, want one per row: the "+
+				"caller reads its outcome by index", len(results), len(batch))
+		}
+
+		for _, i := range []int{0, 2} {
+			result := results[i]
+			if result.Err != nil {
+				t.Fatalf("EpisodeUpsertResult[%d].Err = %v, want nil — %q claims a free slot",
+					i, result.Err, batch[i].Title)
+			}
+			if want := library.PrefixEpisode + "_"; len(result.Episode.ID) < len(want) ||
+				result.Episode.ID[:len(want)] != want {
+				t.Errorf("EpisodeUpsertResult[%d].Episode.ID = %q, want the %q prefix",
+					i, result.Episode.ID, want)
+			}
+			if got, want := result.Episode.EpisodeNumber, batch[i].EpisodeNumber; got != want {
+				t.Errorf("EpisodeUpsertResult[%d].Episode.EpisodeNumber = %d, want %d — the "+
+					"results are aligned with the episodes they were given", i, got, want)
+			}
+			if got, want := result.Episode.MediaFileID, batch[i].MediaFileID; got != want {
+				t.Errorf("EpisodeUpsertResult[%d].Episode.MediaFileID = %q, want %q", i, got, want)
+			}
+
+			// Read back rather than trusted: the returned value is what the loop
+			// built, and the claim is that the row survived the commit the failing
+			// statement happened inside.
+			read, err := db.Episodes().Get(t.Context(), result.Episode.ID)
+			if err != nil {
+				t.Fatalf("Episodes().Get(%q) = %v, want the episode written beside the collision — "+
+					"a conflict undoes the statement that hit it, not the batch around it",
+					result.Episode.ID, err)
+			}
+			if read.Title != batch[i].Title {
+				t.Errorf("Episode.Title = %q, want %q", read.Title, batch[i].Title)
+			}
+			if read.SeasonID != season.ID {
+				t.Errorf("Episode.SeasonID = %q, want %q", read.SeasonID, season.ID)
+			}
+		}
+
+		collided := results[1]
+		if !errors.Is(collided.Err, storage.ErrConflict) {
+			t.Errorf("EpisodeUpsertResult[1].Err = %v, want ErrConflict — the copy resolves to "+
+				"S01E01, which the index already holds", collided.Err)
+		}
+		if collided.Episode.ID != "" {
+			t.Errorf("EpisodeUpsertResult[1].Episode = %+v, want the zero value: the row that lost "+
+				"the slot was not written, so there is no stored episode to report", collided.Episode)
+		}
+
+		// The state afterwards is the proof, not the results slice: three episodes
+		// in the season, the slot still held by the file that got there first, and
+		// nothing at all for the file that lost.
+		listed, err := db.Episodes().ListBySeason(t.Context(), season.ID)
+		if err != nil {
+			t.Fatalf("ListBySeason() = %v, want nil", err)
+		}
+		if len(listed) != 3 {
+			t.Fatalf("the season holds %d episodes, want 3 — the two rows that claimed free slots "+
+				"beside the one that did not: %v", len(listed), listed)
+		}
+		if listed[0].ID != kept.ID {
+			t.Errorf("S01E01 is held by %q, want %q — the episode that got there first is not "+
+				"overwritten by the copy", listed[0].ID, kept.ID)
+		}
+		if listed[1].ID != results[0].Episode.ID || listed[2].ID != results[2].Episode.ID {
+			t.Errorf("ListBySeason() returned %q then %q for S01E02 and S01E03, want %q and %q",
+				listed[1].ID, listed[2].ID, results[0].Episode.ID, results[2].Episode.ID)
+		}
+		for _, stored := range listed {
+			if stored.MediaFileID == batch[1].MediaFileID {
+				t.Errorf("the episode %q plays from the file that lost the slot; a conflicting row "+
+					"must not be written at all", stored.ID)
+			}
+		}
+	})
+
+	t.Run("writing an empty batch of episodes does nothing", func(t *testing.T) {
+		// Attributes checked: the results and the error a nil and an empty slice
+		// each return, and the episodes ListBySeason reports afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		dark := seedSeries(t, db, root.ID, "Dark")
+		season := seedSeason(t, db, dark.ID, 1)
+
+		// A rescan where no episode changed reaches this with nothing to write,
+		// and opening a write transaction to loop over no rows would take the
+		// single writer connection for the length of the scan's every batch.
+		for _, tc := range []struct {
+			name     string
+			episodes []library.Episode
+		}{
+			{name: "a nil slice", episodes: nil},
+			{name: "an empty slice", episodes: []library.Episode{}},
+		} {
+			results, err := db.Episodes().UpsertMany(t.Context(), tc.episodes)
+			if err != nil {
+				t.Errorf("UpsertMany() with %s = %v, want nil", tc.name, err)
+			}
+			if results != nil {
+				t.Errorf("UpsertMany() with %s returned %v, want no results at all", tc.name, results)
+			}
+		}
+
+		if listed, err := db.Episodes().ListBySeason(t.Context(), season.ID); err != nil ||
+			len(listed) != 0 {
+			t.Errorf("ListBySeason() = %v, %v; want the season still empty", listed, err)
 		}
 	})
 
