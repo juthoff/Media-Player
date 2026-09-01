@@ -49,6 +49,7 @@ make run                # go run -C server ./cmd/mediaserver
 make build-server       # -trimpath, into bin/mediaserver
 make build-linux-arm64  # GOOS=linux GOARCH=arm64, into bin/mediaserver-linux-arm64
 make test-server        # go test -C server -count=1 ./...
+make test-race          # the same suite under -race — host-only, the one target that needs cgo
 make vet fmt fmt-check  # go vet, gofmt -w, gofmt -l
 make tidy               # go mod tidy — not part of `make test`; it reaches the network and edits go.mod
 ```
@@ -86,11 +87,13 @@ there is no CI.
 
 ## Design
 
-**`CGO_ENABLED=0`, forced by the Makefile for every `go` invocation.** The add-on ships a static
-`linux/arm64` binary, which is why SQLite goes through `modernc.org/sqlite` rather than the cgo
-driver ([ADR 0003](../docs/decisions/0003-write-the-server-in-go.md)). Forcing the variable
+**`CGO_ENABLED=0`, forced by the Makefile for every `go` invocation but one.** The add-on ships a
+static `linux/arm64` binary, which is why SQLite goes through `modernc.org/sqlite` rather than the
+cgo driver ([ADR 0003](../docs/decisions/0003-write-the-server-in-go.md)). Forcing the variable
 everywhere means an accidental cgo dependency fails on a developer's machine rather than at
-cross-compile time.
+cross-compile time. The one exception is `make test-race`, which sets `CGO_ENABLED=1` on that
+single recipe line because the race detector needs cgo. It is host-only and deliberately outside
+the `make test` gate, so nothing that builds the shipped binary ever sees cgo enabled.
 
 **The server never transcodes** ([ADR 0005](../docs/decisions/0005-direct-play-only.md)). It probes
 each file once with `ffprobe`, stores the result, and thereafter reads bytes off the mount and serves

@@ -33,9 +33,10 @@ and both regenerated trees together.
 `make` with no arguments lists every target. Two toolchains, one entrypoint — no recipe ever changes
 directory, so Go runs as `go -C server` and npm from the root with `--workspaces`.
 
-`CGO_ENABLED=0` is forced for every Go invocation: the add-on ships a static `linux/arm64` binary,
-so SQLite goes through `modernc.org/sqlite` and a cgo dependency must fail here rather than at
-cross-compile time.
+`CGO_ENABLED=0` is forced for every Go invocation but one: the add-on ships a static `linux/arm64`
+binary, so SQLite goes through `modernc.org/sqlite` and a cgo dependency must fail here rather than
+at cross-compile time. `make test-race` is the sole exception, opting cgo back in on a host-only
+basis so `go test -race` can run at all.
 
 `make generate` needs `npm ci` to have run first — the TypeScript generator is a workspace
 devDependency, not something the script installs.

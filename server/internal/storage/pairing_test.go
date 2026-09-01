@@ -16,9 +16,12 @@
 // where hashing is asserted.
 //
 // One scenario claims one attempt from two goroutines at once. It is the reason
-// this package is worth running as `go test -race ./internal/storage/`: the
-// property it pins is that exactly one caller can ever come away with a device,
-// and a data race in the test itself would make that reading unreliable.
+// this package is worth running under `make test-race`: the property it pins is
+// that exactly one caller can ever come away with a device, and a data race in
+// the test itself would make that reading unreliable. That target rather than a
+// bare `go test -race` — the detector needs cgo, and the raw command takes
+// whatever CGO_ENABLED the calling shell happens to carry rather than the
+// Makefile's own.
 //
 // Scenarios:
 //  1. the migration adds both tables with the columns and indexes the flow
