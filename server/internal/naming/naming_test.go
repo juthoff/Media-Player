@@ -27,11 +27,19 @@
 //     checks: ParsedMovie.Title, ParsedMovie.Year
 //  4. a bracketed year lifted out of the middle of a name leaves no gap behind —
 //     checks: ParsedMovie.Title, ParsedMovie.Year
-//  5. a name that leaves no title behind — checks: Unmatched.Reason,
-//     Unmatched.Path, ParsedMovie.Title
+//  5. a name that leaves no title behind, including one made of nothing but
+//     bidi-formatting characters — checks: Unmatched.Reason, Unmatched.Path,
+//     ParsedMovie.Title
 //  6. a path that is not below the library root — checks: Unmatched.Reason,
 //     Unmatched.Path being empty rather than a piece of a mount point,
 //     ParsedMovie.Title
+//  7. control and bidi-formatting characters are removed from a title — checks:
+//     ParsedMovie.Title, ParsedMovie.Year, over a directional override, a bidi
+//     character sitting inside the bracketed year, and the C0, DEL and C1 ends
+//     of the control range
+//  8. a control character standing between two words still separates them,
+//     and does not fool normalizeSeparators into thinking a dotted name
+//     already has a space in it — checks: ParsedMovie.Title
 //
 // Out of scope:
 //   - ParseSeries, which season_test.go drives for the folder shapes and the
@@ -48,6 +56,55 @@ import (
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/naming"
+)
+
+// The characters the title scrubbing exists for, named rather than written into
+// a case directly. Every one of them renders as nothing at all, so a case that
+// pasted one into a string literal would be a case nobody could review and one
+// an editor could silently move or drop; each is written here as its code point
+// once, with the name Unicode gives it, and referred to by name everywhere else.
+//
+// Two classes, because the package removes two. The bidi ones reorder how the
+// text around them renders, which is the nuisance worth a fix: a title carrying
+// an override is shown backwards in every client. The control ones are the
+// smaller version of the same problem.
+const (
+	// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE, which renders everything
+	// after it in reverse until something ends it.
+	bidiOverride = string(rune(0x202E))
+	// bidiIsolateStart is U+2066 LEFT-TO-RIGHT ISOLATE.
+	bidiIsolateStart = string(rune(0x2066))
+	// bidiIsolateEnd is U+2069 POP DIRECTIONAL ISOLATE, which closes it.
+	bidiIsolateEnd = string(rune(0x2069))
+	// bidiRightToLeftMark is U+200F RIGHT-TO-LEFT MARK: bidi formatting that
+	// sets a direction without overriding one.
+	bidiRightToLeftMark = string(rune(0x200F))
+	// bidiArabicLetterMark is U+061C, the one bidi control that sits outside
+	// the U+200x and U+206x runs the rest of them are grouped into.
+	bidiArabicLetterMark = string(rune(0x061C))
+	// controlStartOfHeading is U+0001, one past the start of the C0 range.
+	controlStartOfHeading = string(rune(0x0001))
+	// controlDelete is U+007F DELETE, which sits between the two control
+	// ranges rather than inside either.
+	controlDelete = string(rune(0x007F))
+	// controlSequenceIntroducer is U+009B, inside the C1 range.
+	controlSequenceIntroducer = string(rune(0x009B))
+	// controlTab is U+0009 CHARACTER TABULATION. It is a control character and
+	// a space at the same time, which is what makes it the one case this
+	// package leaves alone rather than removing: dropping it would weld the
+	// words either side of it together, so it is left for the same
+	// strings.Fields collapse that already tidies up an ordinary space.
+	controlTab = string(rune(0x0009))
+	// controlLineFeed is U+000A LINE FEED — a control character and a space
+	// like controlTab, but one normalizeSeparators' own "does this name
+	// already have a space in it" guard does not check for literally, unlike
+	// a tab. It exists to prove that guard sees the name as a household wrote
+	// it rather than one already rewritten by this package's own scrubbing.
+	controlLineFeed = string(rune(0x000A))
+	// replacementChar is U+FFFD, what ParseSeries' last-resort title fallback
+	// marks a control or bidi character as, in the one case where a folder
+	// carrying nothing else has to become a non-empty title anyway.
+	replacementChar = string(rune(0xFFFD))
 )
 
 // ptr returns a pointer to v. A release year and an absolute episode number are
@@ -625,6 +682,15 @@ func TestParseMovie(t *testing.T) {
 				path:     "._.mkv",
 				wantPath: "._.mkv",
 			},
+			{
+				// Not a household typo but a name chosen by whoever has write
+				// access to the shared drive. Nothing survives the overrides
+				// being removed, and a film indexed under characters that
+				// render as nothing is one no client can show a row for.
+				name:     "a name that is nothing but directional overrides",
+				path:     bidiOverride + bidiOverride + ".mp4",
+				wantPath: bidiOverride + bidiOverride + ".mp4",
+			},
 		}
 
 		for _, tc := range tests {
@@ -716,6 +782,181 @@ func TestParseMovie(t *testing.T) {
 				}
 				if movie.Title != "" {
 					t.Errorf("ParsedMovie.Title = %q, want the zero value", movie.Title)
+				}
+			})
+		}
+	})
+
+	t.Run("control and bidi-formatting characters are removed from a title", func(t *testing.T) {
+		t.Parallel()
+
+		// The one thing taken out of a title rather than kept. Everywhere else
+		// this package refuses to rewrite what a household wrote — no release
+		// tag stripped, no word recased — but a filename is chosen by whoever
+		// can write to the shared drive, not only by the household, and a
+		// directional override reorders how the rest of the title renders in
+		// every client that shows it. None of these characters carries any of
+		// the title, so removing them mutilates nothing anybody meant to type.
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				name: "a directional override in the middle of a title",
+				path: "Blade " + bidiOverride + "Runner (1982).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				name: "a directional override in front of the whole name",
+				path: bidiOverride + "Blade Runner (1982).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The ordering case. The bracketed-year probe is a fixed-width
+				// scan from the opening bracket, so an override sitting between
+				// the digits pushes the closing bracket three bytes out of
+				// reach: scrubbing after extraction rather than before would
+				// lose the year silently and leave the override in the title
+				// as well.
+				name: "a directional override inside the bracketed year",
+				path: "Blade Runner (19" + bidiOverride + "82).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				name: "an isolate pair wrapped around the title",
+				path: bidiIsolateStart + "Tatort" + bidiIsolateEnd + " (1970).mp4",
+				want: "Tatort",
+				year: ptr(1970),
+			},
+			{
+				name: "a right-to-left mark, which is bidi formatting without an override",
+				path: "Der Untergang" + bidiRightToLeftMark + " (2004).mkv",
+				want: "Der Untergang",
+				year: ptr(2004),
+			},
+			{
+				name: "an Arabic letter mark, which sits outside the block the others are in",
+				path: "Film" + bidiArabicLetterMark + " (1982).mkv",
+				want: "Film",
+				year: ptr(1982),
+			},
+			{
+				name: "a C0 control character between two words",
+				path: "Der" + controlStartOfHeading + " Untergang (2004).mkv",
+				want: "Der Untergang",
+				year: ptr(2004),
+			},
+			{
+				// Removed before the dotted name is repaired as well as before
+				// the year is lifted, so the separator rule sees the name the
+				// household typed rather than one with a hole in it.
+				name: "a C0 control character inside a dotted name",
+				path: "Blade.Runner." + controlStartOfHeading + "(1982).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				name: "the delete character, which sits between the two control ranges",
+				path: "Metropolis" + controlDelete + " (1927).mp4",
+				want: "Metropolis",
+				year: ptr(1927),
+			},
+			{
+				name: "a C1 control character",
+				path: "Nosferatu" + controlSequenceIntroducer + " (1922).mp4",
+				want: "Nosferatu",
+				year: ptr(1922),
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film — a name carrying a character "+
+						"nothing renders is still a film, and refusing it would hide the file rather "+
+						"than clean it", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q — the title is served as it is stored "+
+						"and rendered as it is served, so a directional override left in it reorders "+
+						"the title in every client that shows it", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s — the scrubbing runs before the year is "+
+						"lifted out, so a character hidden between the digits must not be able to "+
+						"cost the film its year", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("a control character standing between two words still separates them", func(t *testing.T) {
+		t.Parallel()
+
+		// A tab, a newline and a carriage return are control characters and
+		// separators at once, which no other character this package removes is.
+		// Every other one carries nothing, so dropping it is free; dropping one
+		// of these welds the words it stood between into a single one, and the
+		// title a household typed comes back spelled differently.
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				name: "a tab between two words of a title",
+				path: "Der" + controlTab + "Untergang (2004).mkv",
+				want: "Der Untergang",
+				year: ptr(2004),
+			},
+			{
+				name: "a tab where a run of spaces already collapses to one",
+				path: "Doppelte" + controlTab + controlTab + "Leerzeichen.mkv",
+				want: "Doppelte Leerzeichen",
+				year: nil,
+			},
+			{
+				// normalizeSeparators only converts a dotted name's dots to
+				// spaces when the name has no space in it at all — otherwise a
+				// dot is punctuation the household meant, the way "Mr. Robot"
+				// keeps its own. A newline elsewhere in the name must not look
+				// like that space: if it did, this dotted name would keep its
+				// dots instead of having them read as separators, the same
+				// wrong answer a real space earlier in the name would produce.
+				name: "a newline elsewhere in a dotted name does not stop its dots being read as separators",
+				path: "Blade" + controlLineFeed + "Runner.Extended.mkv",
+				want: "Blade Runner Extended",
+				year: nil,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q — a whitespace control character is the "+
+						"one this package removes that the household did mean to type, and removing "+
+						"it rather than collapsing it to a space runs the two words either side of it "+
+						"together into a title nobody wrote", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
 				}
 			})
 		}

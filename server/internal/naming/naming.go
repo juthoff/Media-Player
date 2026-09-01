@@ -115,10 +115,30 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	title, year := parseTitleAndYear(folder)
 	if title == "" {
 		// A folder named only in separators — "..." or "---" — normalises away
-		// to nothing. A series always has a folder to show, so it is shown
-		// verbatim rather than indexed under a blank, which would sort first in
-		// the title index and render as an unclickable tile.
-		title = folder
+		// to nothing, and one named only in control or bidi-formatting
+		// characters does too. A series always has a folder to show, so it
+		// falls back to the folder name scrubbed of those same characters
+		// rather than indexed under a blank, which would sort first in the
+		// title index and render as an unclickable tile. Collapsed through
+		// strings.Fields the same as every other title in this package: a
+		// folder of nothing but whitespace-control characters leaves nothing
+		// behind once those are recognised as the separators they are, which
+		// is exactly the blank tile this fallback exists to avoid.
+		title = strings.Join(strings.Fields(stripControlAndBidi(folder)), " ")
+	}
+	if title == "" {
+		// Nothing survived even that: the folder is nothing but control or
+		// bidi-formatting characters, or characters that are only whitespace
+		// once collapsed. There is no title left to scrub, so this is the one
+		// case that falls back to the folder name with those characters
+		// marked rather than removed — every caller elsewhere in this package
+		// can afford to drop them because something else in the name survives
+		// to be the title, and here nothing does. Marked rather than kept
+		// verbatim: an unterminated directional override reorders whatever
+		// renders after it, not just the characters inside the string it came
+		// from, so a folder that is a bidi override alone would still spoof
+		// its own surroundings if it reached a client unmarked.
+		title = markControlAndBidi(folder)
 	}
 
 	parsed := ParsedSeries{FolderName: folder, Title: title, Year: year}
