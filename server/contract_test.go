@@ -597,9 +597,10 @@ func TestContract(t *testing.T) {
 	// That safety is an invariant on the helpers, not a property of the tree:
 	// every one of them reads Kind, Value, Content and Line and nothing else.
 	// Memoising anything onto a yaml.Node — a resolved ref, a description index —
-	// turns this sharing into a data race across the parallel scenarios, and it
-	// would go unnoticed: the Makefile forces CGO_ENABLED=0 for every go
-	// invocation, and -race needs cgo.
+	// turns this sharing into a data race across the parallel scenarios, and
+	// `make test` would not catch it: the Makefile forces CGO_ENABLED=0, so the
+	// default suite runs without the detector. `make test-race` is the one target
+	// that opts cgo back in.
 	root := loadContract(t)
 
 	t.Run("every endpoint of the v1 surface is defined", func(t *testing.T) {

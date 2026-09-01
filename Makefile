@@ -50,8 +50,8 @@ BINARY     := $(BIN_DIR)/mediaserver
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate build build-server build-web build-linux-arm64 \
-        test test-server test-web typecheck-web check-binaries fmt fmt-check \
-        vet tidy run clean
+        test test-server test-race test-web typecheck-web check-binaries fmt \
+        fmt-check vet tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
 # Adding a target without such a comment hides it from this list.
@@ -152,6 +152,22 @@ test: fmt-check vet test-server typecheck-web test-web check-binaries
 ## test-server: run the Go test suite
 test-server:
 	$(GO) test -C $(SERVER_DIR) -count=1 ./...
+
+# Host-only: -race needs cgo, which the top-of-file override forces off for
+# every other target. That override wins over a command-line reassignment
+# (`make CGO_ENABLED=1 test-race` would still get 0), but a plain shell-level
+# prefix on this one recipe line overrides the inherited exported value for
+# just that command, so this stays the one place cgo is opted back in.
+# Deliberately kept out of the `test` gate and the default CGO_ENABLED=0 above
+# it: the Pi target never runs -race, and `test` must keep passing on a
+# cgo-less cross-compiler.
+## test-race: run the Go test suite with the race detector (host-only, needs cgo)
+test-race:
+# cgo also means a host C toolchain (Xcode CLT on macOS); unlike the npm-guarded
+# targets this fails loudly rather than skipping.
+# -count=1 is load-bearing here for test-server's reason and for one of its own:
+# the detector only reports races it observes, so a cached green run proves nothing.
+	CGO_ENABLED=1 $(GO) test -C $(SERVER_DIR) -race -count=1 ./...
 
 # The gate for the generated TypeScript. `make generate` can rewrite
 # packages/api-client/src/generated/schema.ts into something that does not

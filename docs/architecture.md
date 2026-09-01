@@ -136,11 +136,14 @@ and UI.
 
 Two constraints hold across the whole pipeline:
 
-- **`CGO_ENABLED=0`, always.** The add-on binary is a static `linux/arm64`
-  executable, which is why SQLite goes through `modernc.org/sqlite`. The
-  `Makefile` exports this for every `go` invocation so a cgo dependency fails on
-  a developer machine rather than at cross-compile time — see
-  [0003](decisions/0003-write-the-server-in-go.md).
+- **`CGO_ENABLED=0`, with one host-only exception.** The add-on binary is a
+  static `linux/arm64` executable, which is why SQLite goes through
+  `modernc.org/sqlite`. The `Makefile` exports this for every `go` invocation so
+  a cgo dependency fails on a developer machine rather than at cross-compile
+  time — see [0003](decisions/0003-write-the-server-in-go.md). Only
+  `make test-race` opts cgo back in, on its own recipe line, because the race
+  detector requires it; it is outside the `make test` gate and never touches the
+  shipped binary.
 - **npm workspaces, never pnpm or yarn.** `web/` and `packages/*` are workspaces
   of the root `package.json`; a second package manager would produce a second
   lockfile and resolve them differently — see

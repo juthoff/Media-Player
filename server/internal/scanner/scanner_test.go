@@ -125,8 +125,9 @@ func discardLogger() *slog.Logger {
 // test's, so the writer has to be safe for concurrent use: slog serialises its
 // own handler but is only as safe as the writer underneath it. The lock is not
 // belt and braces either, since the default suite cannot catch its absence —
-// the Makefile forces CGO_ENABLED=0 and the race detector needs cgo, so an
-// unguarded buffer here would corrupt quietly rather than fail.
+// make test inherits the Makefile's CGO_ENABLED=0 and the race detector needs
+// cgo, so an unguarded buffer here would corrupt quietly rather than fail. Only
+// make test-race, which opts cgo back in for that one recipe, would report it.
 type logRecorder struct {
 	// mu guards buf.
 	mu sync.Mutex
