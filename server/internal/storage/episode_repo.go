@@ -214,8 +214,31 @@ func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]libr
 		seriesID)
 }
 
-// list runs an episode query and collects the rows. Both listings differ only
-// in their WHERE and ORDER BY clauses, so the loop is written once.
+// ListByLibrary returns every episode under a root, grouped by series and
+// ordered by season and then by resolved episode number within each — the
+// whole-root counterpart to ListBySeries, for a caller that would otherwise
+// ask once per series.
+//
+// The series come back in identifier order, and an identifier is minted rather
+// than derived, so nothing may be read into which series comes first: the
+// ordering exists to keep one series' episodes together, not to rank them.
+// Within a series it is ListBySeries' own order, and the whole of it is
+// episode_series_order's own column order.
+//
+// An episode carries series_id directly, so a root's episodes need no join
+// through season — only the series-scoped subquery SeasonRepo.ListByLibrary
+// and SeasonRepo.DeleteEmptyForLibrary already use, since neither table
+// carries a library_id of its own.
+func (r *EpisodeRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.Episode, error) {
+	return r.list(ctx,
+		`SELECT `+episodeColumns+` FROM episode
+		  WHERE series_id IN (SELECT id FROM series WHERE library_id = ?)
+		  ORDER BY series_id, season_number, episode_number`,
+		libraryID)
+}
+
+// list runs an episode query and collects the rows. The listings above differ
+// only in their WHERE and ORDER BY clauses, so the loop is written once.
 func (r *EpisodeRepo) list(ctx context.Context, query string, args ...any) ([]library.Episode, error) {
 	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {

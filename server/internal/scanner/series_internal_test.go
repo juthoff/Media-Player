@@ -25,6 +25,16 @@
 // series, season and episode writes, so the index behind the Scanner is only
 // there for the prune reconcileSeries ends with.
 //
+// Scenarios 10 and 11 are about loadRoot rather than the cap, and are here
+// because loadRoot is what every scenario above calls between its two scans:
+// it is unexported, it is the only thing that turns the index back into the
+// rootIndex a second pass compares against, and #61 replaced its per-series
+// season and episode queries with one by-library listing each, regrouped in
+// Go. That regrouping is keyed on Season.SeriesID and Episode.MediaFileID, and
+// a wrong key does not fail — it quietly hands one series another's seasons or
+// drops every series but the last, which the scenarios above would not notice
+// because each of them holds exactly one series folder.
+//
 // Scenarios 4 through 8 are the exception, and have to be: what they are
 // about is the numbers a truncation leaves behind, so their episode files
 // are named as episodes, backed by real media_file rows, and read back off
@@ -74,6 +84,16 @@
 //     the title parsed out of it, and LibrarySummary.AmbiguousSeasons with
 //     and without the override that resolves the one season detection could
 //     not classify
+//  10. a root holding several series is loaded whole — checks: the folder names
+//     index.series is keyed by and the Series.FolderName behind each, that
+//     index.seasons holds one bucket per series carrying that series' own
+//     season numbers and nothing else, the Season.SeriesID on every one of
+//     them, and the Episode.SeriesID, SeasonID, SeasonNumber and EpisodeNumber
+//     index.episodes holds against every file of every series, keyed by
+//     MediaFileID (#61)
+//  11. a root nothing has scanned yet loads as an empty index — checks:
+//     loadRoot's error and the length of index.files, index.series,
+//     index.seasons and index.episodes
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -1521,4 +1541,211 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 				"did nothing", resolved)
 		}
 	})
+}
+
+// TestLoadRootGroupsEverySeriesInTheRoot covers the regrouping #61 moved into
+// Go: the seasons and the episodes of a whole root arrive as one flat slice
+// each, and loadRoot has to file them back under the series they belong to.
+// See scenario 10 in the file header.
+//
+// Three series rather than one, which is the whole of what makes this
+// falsifiable. Every other scenario in this file holds a single series folder,
+// so a regrouping keyed on anything at all — the last series iterated, a shared
+// bucket, a loop variable — would still produce exactly the right index for
+// them. Here it cannot: the three carry a different number of seasons each,
+// one of them a season number the others do not have, and every episode is
+// looked up by the file it plays from, so a series whose rows were overwritten
+// by the next one's shows up as a missing key rather than as a count that
+// happens to add up.
+func TestLoadRootGroupsEverySeriesInTheRoot(t *testing.T) {
+	// Attributes checked: the folder names index.series is keyed by and each
+	// Series.FolderName, len(index.seasons) and each bucket's season numbers and
+	// Season.SeriesID, and the Episode.MediaFileID, SeriesID, SeasonID,
+	// SeasonNumber and EpisodeNumber index.episodes holds per file.
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	type seasonFixture struct {
+		// number is the season folder's number, which is also the season number
+		// every episode below it resolves against.
+		number int
+		// episodes are the numbers the files under it are named with. Each set
+		// starts at 1, so every season here resolves season-relative and the
+		// stored numbers are the ones written below — this scenario is about
+		// which series a row lands under, not about how it was numbered.
+		episodes []int
+	}
+	type seriesFixture struct {
+		// folder is the series folder, and the key index.series is built on.
+		folder string
+		// seasons are the season folders under it.
+		seasons []seasonFixture
+	}
+
+	fixtures := []seriesFixture{
+		{folder: "Babylon Berlin", seasons: []seasonFixture{
+			{number: 1, episodes: []int{1, 2}},
+			{number: 2, episodes: []int{1, 2, 3}},
+		}},
+		{folder: "Dark", seasons: []seasonFixture{
+			{number: 1, episodes: []int{1, 2, 3}},
+			{number: 2, episodes: []int{1, 2}},
+			// A season number no other series in this root has, so a bucket
+			// handed to the wrong series is a wrong season number and not
+			// merely a wrong count.
+			{number: 3, episodes: []int{1}},
+		}},
+		{folder: "Der Tatortreiniger", seasons: []seasonFixture{
+			{number: 1, episodes: []int{1}},
+		}},
+	}
+
+	current := make(map[string]library.MediaFile)
+	total := 0
+	for _, series := range fixtures {
+		for _, season := range series.seasons {
+			seasonEpisodes(t, s, lib, current,
+				fmt.Sprintf("%s/Season %d", series.folder, season.number), season.episodes...)
+			total += len(season.episodes)
+		}
+	}
+
+	// A real pass writes the rows, so what loadRoot reads back is the index a
+	// scan would actually have left rather than rows this test wrote straight
+	// into the tables.
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the scan reports %v, want nothing — every file here is an ordinary numbered "+
+			"episode under a season folder, and the index it leaves behind is the subject", findings)
+	}
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loadRoot() = %v, want the root's index", err)
+	}
+
+	if len(index.series) != len(fixtures) {
+		t.Fatalf("index.series holds %d series, want %d — a rescan compares each folder against "+
+			"this map, and a series missing from it is one written again from scratch",
+			len(index.series), len(fixtures))
+	}
+	if len(index.seasons) != len(fixtures) {
+		t.Errorf("index.seasons holds %d series' worth of seasons, want %d — one bucket per "+
+			"series, and a grouping keyed on anything but the season's own SeriesID collapses "+
+			"them into fewer", len(index.seasons), len(fixtures))
+	}
+	if len(index.episodes) != total {
+		t.Errorf("index.episodes holds %d episodes, want %d — the map spans the whole root and is "+
+			"keyed by MediaFileID, so a short one is a series whose rows never arrived",
+			len(index.episodes), total)
+	}
+	if len(index.files) != total {
+		t.Errorf("index.files holds %d files, want %d", len(index.files), total)
+	}
+
+	for _, fixture := range fixtures {
+		series, ok := index.series[fixture.folder]
+		if !ok {
+			t.Errorf("index.series has no entry for %q; it is keyed by folder name", fixture.folder)
+			continue
+		}
+		if series.FolderName != fixture.folder {
+			t.Errorf("index.series[%q].FolderName = %q, want the key it was filed under",
+				fixture.folder, series.FolderName)
+		}
+
+		byNumber := index.seasons[series.ID]
+		if len(byNumber) != len(fixture.seasons) {
+			t.Errorf("index.seasons[%q] holds %d seasons, want %d — %q's own, and no other "+
+				"series'", fixture.folder, len(byNumber), len(fixture.seasons), fixture.folder)
+		}
+
+		for _, wantSeason := range fixture.seasons {
+			season, ok := byNumber[wantSeason.number]
+			if !ok {
+				t.Errorf("index.seasons[%q] has no season %d; a season missing from the bucket is "+
+					"one the next scan writes again and renumbers from nothing",
+					fixture.folder, wantSeason.number)
+				continue
+			}
+			if season.Number != wantSeason.number {
+				t.Errorf("index.seasons[%q][%d] is season %d — the inner map is keyed by the "+
+					"season's own number", fixture.folder, wantSeason.number, season.Number)
+			}
+			if season.SeriesID != series.ID {
+				t.Errorf("index.seasons[%q][%d] belongs to series %q, want %q — a season filed "+
+					"under the wrong series is one a scan then compares a different series' "+
+					"folders against", fixture.folder, wantSeason.number, season.SeriesID, series.ID)
+			}
+
+			for _, number := range wantSeason.episodes {
+				path := fmt.Sprintf("%s/Season %d/%02d - Folge.mp4",
+					fixture.folder, wantSeason.number, number)
+				file, seeded := current[path]
+				if !seeded {
+					t.Fatalf("the fixture holds no file at %q; the paths here and in "+
+						"seasonEpisodes have to agree or nothing below is checking anything", path)
+				}
+				if stored, ok := index.byPath[path]; !ok || stored.ID != file.ID {
+					t.Errorf("index.byPath[%q] = %q, want the seeded %q", path, stored.ID, file.ID)
+				}
+
+				episode, ok := index.episodes[file.ID]
+				if !ok {
+					t.Errorf("index.episodes has no entry for %q — the map is keyed by the file an "+
+						"episode plays from, and a missing key reads as a new episode, so the next "+
+						"scan rewrites the row and moves its timestamps", path)
+					continue
+				}
+				if episode.MediaFileID != file.ID {
+					t.Errorf("index.episodes[%q].MediaFileID = %q; the key and the row have to name "+
+						"the same file", file.ID, episode.MediaFileID)
+				}
+				if episode.SeriesID != series.ID {
+					t.Errorf("%q is filed under series %q, want %q", path, episode.SeriesID, series.ID)
+				}
+				if episode.SeasonID != season.ID {
+					t.Errorf("%q is filed under season %q, want %q", path, episode.SeasonID, season.ID)
+				}
+				if episode.SeasonNumber != wantSeason.number || episode.EpisodeNumber != number {
+					t.Errorf("%q is S%02dE%02d in the index, want S%02dE%02d", path,
+						episode.SeasonNumber, episode.EpisodeNumber, wantSeason.number, number)
+				}
+			}
+		}
+	}
+}
+
+// TestLoadRootOnAnUnscannedRoot covers the state every root is in on its first
+// scan. See scenario 11 in the file header.
+func TestLoadRootOnAnUnscannedRoot(t *testing.T) {
+	// Attributes checked: loadRoot's error, and the length of index.files,
+	// index.series, index.seasons and index.episodes.
+	t.Parallel()
+
+	// Both by-library listings come back empty here and the grouping loops over
+	// nothing. That still has to leave an index every later pass can read from:
+	// a first scan reaches this before a single row has been written, and an
+	// error here would abandon the root on the one run that has the most to do.
+	s, lib := reconciler(t)
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loadRoot() over a root nothing has scanned = %v, want an empty index — this is "+
+			"every root's first scan", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		got  int
+	}{
+		{name: "index.files", got: len(index.files)},
+		{name: "index.series", got: len(index.series)},
+		{name: "index.seasons", got: len(index.seasons)},
+		{name: "index.episodes", got: len(index.episodes)},
+	} {
+		if tc.got != 0 {
+			t.Errorf("%s holds %d entries, want none", tc.name, tc.got)
+		}
+	}
 }

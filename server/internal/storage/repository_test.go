@@ -66,6 +66,20 @@
 //  47. writing an empty batch of episodes does nothing — checks: the results and
 //     the error a nil and an empty slice each return, and that the season is
 //     still empty afterwards
+//  49. every season under a root comes back grouped by its series — checks: the
+//     (Season.SeriesID, Season.Number) pairs ListByLibrary returns and their
+//     order, the Season.EpisodeCount on each row, that a series holding no
+//     seasons contributes nothing, and that no season under a second root
+//     appears while that root still lists its own
+//  50. every episode under a root comes back grouped by its series — checks: the
+//     (Episode.SeriesID, SeasonNumber, EpisodeNumber) triples ListByLibrary
+//     returns and their order, the Title, SeasonID and MediaFileID on each row,
+//     that a season holding no episodes contributes nothing, and that no
+//     episode under a second root appears while that root still lists its own
+//  51. a root holding no series at all lists nothing — checks: the rows and the
+//     error both ListByLibrary calls return for such a root and for an
+//     identifier no root ever had, against a second root whose rows are
+//     readable throughout
 //  10. the household profile is there from the first migration — checks:
 //     User.ID, User.Name, and ErrNotFound for any other profile
 //  11. playback progress is idempotent — checks: the row count after two
@@ -113,7 +127,9 @@
 package storage_test
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -1313,6 +1329,261 @@ func TestRepositories(t *testing.T) {
 		if listed, err := db.Episodes().ListBySeason(t.Context(), season.ID); err != nil ||
 			len(listed) != 0 {
 			t.Errorf("ListBySeason() = %v, %v; want the season still empty", listed, err)
+		}
+	})
+
+	t.Run("every season under a root comes back grouped by its series", func(t *testing.T) {
+		// Attributes checked: the (Season.SeriesID, Season.Number) pairs
+		// ListByLibrary returns and their order, Season.EpisodeCount per row, the
+		// absence of a series holding no seasons, the absence of every season
+		// under a second root, and that root's own listing.
+		t.Parallel()
+
+		// One query per root rather than one per series is what the scanner's
+		// loadRoot leans on (#61), and it regroups the flat answer in Go by
+		// SeriesID — so the pairs below, and not merely how many rows come back,
+		// are what that regrouping is entitled to assume.
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		other := seedRoot(t, db, "Kinderserien", "/media/kinder", library.TypeSeries)
+
+		dark := seedSeries(t, db, root.ID, "Dark")
+		babylon := seedSeries(t, db, root.ID, "Babylon Berlin")
+		// A series folder whose seasons have all been pruned. It has to
+		// contribute nothing at all rather than an empty group the caller then
+		// has to know to skip.
+		seedSeries(t, db, root.ID, "Nur ein Ordner")
+
+		// Written neither in season order nor grouped by series, so the order
+		// asserted below is the query's doing rather than the insertion order
+		// showing through.
+		seedSeason(t, db, dark.ID, 3)
+		seedSeason(t, db, babylon.ID, 2)
+		darkOne := seedSeason(t, db, dark.ID, 1)
+		seedSeason(t, db, babylon.ID, 1)
+		seedSeason(t, db, dark.ID, 2)
+
+		// One episode under one of the five, because the count is a correlated
+		// subquery in the shared column list rather than a stored column: a
+		// listing that dropped it would report every season empty, and the
+		// series page a scan feeds would render as a library with no episodes.
+		seedEpisode(t, db, root.ID, dark.ID, darkOne.ID, 1, 1, "Geheimnisse")
+
+		// A second root with a season of its own, because "returns the right
+		// rows" and "returns every row in the index" are the same assertion
+		// against a database holding one root.
+		sandmann := seedSeries(t, db, other.ID, "Unser Sandmännchen")
+		elsewhere := seedSeason(t, db, sandmann.ID, 1)
+
+		listed, err := db.Seasons().ListByLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibrary() = %v, want nil", err)
+		}
+
+		// The rows are ordered by series identifier, which is minted rather than
+		// chosen, so the expectation sorts the two identifiers the same way
+		// SQLite does instead of writing an order out that a fresh run would
+		// invalidate.
+		type slot struct {
+			seriesID string
+			number   int
+		}
+		bySeries := map[string][]int{dark.ID: {1, 2, 3}, babylon.ID: {1, 2}}
+		seriesIDs := []string{dark.ID, babylon.ID}
+		slices.Sort(seriesIDs)
+		want := make([]slot, 0, 5)
+		for _, id := range seriesIDs {
+			for _, number := range bySeries[id] {
+				want = append(want, slot{id, number})
+			}
+		}
+
+		got := make([]slot, 0, len(listed))
+		for _, season := range listed {
+			got = append(got, slot{season.SeriesID, season.Number})
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("ListByLibrary() returned %v, want %v — one series' seasons have to arrive "+
+				"together and ascending, since the caller groups them by SeriesID in one pass "+
+				"and never sorts them again", got, want)
+		}
+
+		for _, season := range listed {
+			wantCount := 0
+			if season.ID == darkOne.ID {
+				wantCount = 1
+			}
+			if season.EpisodeCount != wantCount {
+				t.Errorf("season %d of series %q reports EpisodeCount %d, want %d",
+					season.Number, season.SeriesID, season.EpisodeCount, wantCount)
+			}
+			if season.SeriesID == sandmann.ID || season.ID == elsewhere.ID {
+				t.Errorf("ListByLibrary(%q) returned season %q from the other root — season carries "+
+					"no library_id of its own, so a subquery that lost its condition would hand a "+
+					"scan of one root the whole index", root.ID, season.ID)
+			}
+		}
+
+		// And the other root still lists its own, so the exclusion above is
+		// scoping rather than a query that returns too little.
+		if seasons, err := db.Seasons().ListByLibrary(t.Context(), other.ID); err != nil ||
+			len(seasons) != 1 || seasons[0].ID != elsewhere.ID {
+			t.Errorf("the other root lists %v, %v; want the one season seeded under it", seasons, err)
+		}
+	})
+
+	t.Run("every episode under a root comes back grouped by its series", func(t *testing.T) {
+		// Attributes checked: the (Episode.SeriesID, SeasonNumber, EpisodeNumber)
+		// triples ListByLibrary returns and their order, the Title, SeasonID and
+		// MediaFileID on each row, the absence of a season holding no episodes,
+		// the absence of every episode under a second root, and that root's own
+		// listing.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		other := seedRoot(t, db, "Kinderserien", "/media/kinder", library.TypeSeries)
+
+		dark := seedSeries(t, db, root.ID, "Dark")
+		babylon := seedSeries(t, db, root.ID, "Babylon Berlin")
+
+		darkOne := seedSeason(t, db, dark.ID, 1)
+		darkTwo := seedSeason(t, db, dark.ID, 2)
+		babylonOne := seedSeason(t, db, babylon.ID, 1)
+		// A season nothing plays from: it contributes no episode rather than a
+		// zero-valued row the caller would key on an empty MediaFileID.
+		seedSeason(t, db, babylon.ID, 2)
+
+		type placement struct {
+			seriesID string
+			seasonID string
+			season   int
+			episode  int
+			title    string
+		}
+		// Written across both series and out of number order within each, so
+		// that the ordering asserted below cannot be the insertion order.
+		seeded := []placement{
+			{dark.ID, darkTwo.ID, 2, 2, "Ein Ende"},
+			{babylon.ID, babylonOne.ID, 1, 2, "Alles Lüge"},
+			{dark.ID, darkOne.ID, 1, 3, "Gestern und heute"},
+			{dark.ID, darkOne.ID, 1, 1, "Geheimnisse"},
+			{babylon.ID, babylonOne.ID, 1, 1, "Die Tote"},
+			{dark.ID, darkTwo.ID, 2, 1, "Anfänge"},
+		}
+		for _, e := range seeded {
+			seedEpisode(t, db, root.ID, e.seriesID, e.seasonID, e.season, e.episode, e.title)
+		}
+
+		sandmann := seedSeries(t, db, other.ID, "Unser Sandmännchen")
+		sandmannSeason := seedSeason(t, db, sandmann.ID, 1)
+		elsewhere := seedEpisode(t, db, other.ID, sandmann.ID, sandmannSeason.ID, 1, 1, "Abendgruß")
+
+		listed, err := db.Episodes().ListByLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibrary() = %v, want nil", err)
+		}
+
+		// Sorted the way the query claims to order rather than written out, for
+		// the same reason as the seasons above: the series identifier leading the
+		// order is minted per run.
+		want := slices.Clone(seeded)
+		slices.SortFunc(want, func(a, b placement) int {
+			return cmp.Or(
+				cmp.Compare(a.seriesID, b.seriesID),
+				cmp.Compare(a.season, b.season),
+				cmp.Compare(a.episode, b.episode),
+			)
+		})
+		if len(listed) != len(want) {
+			t.Fatalf("ListByLibrary() returned %d episodes, want %d — every episode under the root "+
+				"and nothing else: %+v", len(listed), len(want), listed)
+		}
+
+		for i, wantEpisode := range want {
+			got := listed[i]
+			if got.SeriesID != wantEpisode.seriesID || got.SeasonNumber != wantEpisode.season ||
+				got.EpisodeNumber != wantEpisode.episode {
+				t.Errorf("ListByLibrary()[%d] is S%02dE%02d of series %q, want S%02dE%02d of %q — "+
+					"one series' episodes arrive together and ascending, which is what lets a "+
+					"caller group the flat answer without sorting it", i, got.SeasonNumber,
+					got.EpisodeNumber, got.SeriesID, wantEpisode.season, wantEpisode.episode,
+					wantEpisode.seriesID)
+				continue
+			}
+			if got.Title != wantEpisode.title {
+				t.Errorf("ListByLibrary()[%d].Title = %q, want %q", i, got.Title, wantEpisode.title)
+			}
+			if got.SeasonID != wantEpisode.seasonID {
+				t.Errorf("ListByLibrary()[%d].SeasonID = %q, want %q — the season a row hangs from "+
+					"is what a rescan compares its folders against", i, got.SeasonID, wantEpisode.seasonID)
+			}
+			if got.MediaFileID == "" {
+				t.Errorf("ListByLibrary()[%d] plays from no file; the scanner keys this whole "+
+					"listing on MediaFileID, and an empty one collapses every row onto itself", i)
+			}
+		}
+
+		for _, episode := range listed {
+			if episode.SeriesID == sandmann.ID || episode.ID == elsewhere.ID {
+				t.Errorf("ListByLibrary(%q) returned episode %q from the other root — episode "+
+					"carries no library_id either, so the subquery is the whole of the scoping",
+					root.ID, episode.ID)
+			}
+		}
+		if episodes, err := db.Episodes().ListByLibrary(t.Context(), other.ID); err != nil ||
+			len(episodes) != 1 || episodes[0].ID != elsewhere.ID {
+			t.Errorf("the other root lists %v, %v; want the one episode seeded under it", episodes, err)
+		}
+	})
+
+	t.Run("a root holding no series at all lists nothing", func(t *testing.T) {
+		// Attributes checked: the rows and the error both ListByLibrary calls
+		// return for an empty root and for an identifier no root ever had, and
+		// the rows a populated second root still lists.
+		t.Parallel()
+
+		// The first scan of a configured root reaches both of these before
+		// anything has been written, so an empty answer is the ordinary case
+		// rather than the edge one — and it has to be no rows and no error, not
+		// an error the scan would abandon the root over.
+		db := openIndex(t)
+		empty := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		other := seedRoot(t, db, "Kinderserien", "/media/kinder", library.TypeSeries)
+
+		sandmann := seedSeries(t, db, other.ID, "Unser Sandmännchen")
+		season := seedSeason(t, db, sandmann.ID, 1)
+		seedEpisode(t, db, other.ID, sandmann.ID, season.ID, 1, 1, "Abendgruß")
+
+		for _, tc := range []struct {
+			name      string
+			libraryID string
+		}{
+			{name: "a root nothing has scanned yet", libraryID: empty.ID},
+			{name: "an identifier no root ever had", libraryID: "lb_never_configured"},
+		} {
+			if seasons, err := db.Seasons().ListByLibrary(t.Context(), tc.libraryID); err != nil ||
+				len(seasons) != 0 {
+				t.Errorf("Seasons().ListByLibrary() for %s = %v, %v; want no rows and no error",
+					tc.name, seasons, err)
+			}
+			if episodes, err := db.Episodes().ListByLibrary(t.Context(), tc.libraryID); err != nil ||
+				len(episodes) != 0 {
+				t.Errorf("Episodes().ListByLibrary() for %s = %v, %v; want no rows and no error",
+					tc.name, episodes, err)
+			}
+		}
+
+		// The index does hold seasons and episodes, so the four empty answers
+		// above are the scoping and not a pair of queries that return nothing.
+		if seasons, err := db.Seasons().ListByLibrary(t.Context(), other.ID); err != nil ||
+			len(seasons) != 1 {
+			t.Errorf("the populated root lists %v, %v; want its one season — otherwise the empty "+
+				"answers above prove nothing", seasons, err)
+		}
+		if episodes, err := db.Episodes().ListByLibrary(t.Context(), other.ID); err != nil ||
+			len(episodes) != 1 {
+			t.Errorf("the populated root lists %v, %v; want its one episode", episodes, err)
 		}
 	})
 

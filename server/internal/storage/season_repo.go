@@ -120,6 +120,41 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 	return seasons, nil
 }
 
+// ListByLibrary returns every season under a root, grouped by series and
+// ordered by season number within each — the whole-root counterpart to
+// ListBySeries, for a caller that would otherwise ask once per series.
+//
+// The series come back in identifier order, and an identifier is minted rather
+// than derived, so nothing may be read into which series comes first: the
+// ordering exists to keep one series' seasons together, not to rank them.
+//
+// A season carries no library_id of its own — its series does — so the root is
+// reached through the same series-scoped subquery DeleteEmptyForLibrary
+// already uses.
+func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.Season, error) {
+	rows, err := r.db.reader.QueryContext(ctx,
+		`SELECT `+seasonColumns+` FROM season s
+		  WHERE s.series_id IN (SELECT id FROM series WHERE library_id = ?)
+		  ORDER BY s.series_id, s.number`, libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing seasons: %w", err)
+	}
+	defer rows.Close()
+
+	var seasons []library.Season
+	for rows.Next() {
+		season, err := scanSeason(rows)
+		if err != nil {
+			return nil, fmt.Errorf("listing seasons: %w", err)
+		}
+		seasons = append(seasons, season)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing seasons: %w", err)
+	}
+	return seasons, nil
+}
+
 // DeleteEmptyForLibrary removes every season under a root that holds no
 // episodes, and reports how many rows went.
 //

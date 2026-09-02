@@ -85,7 +85,9 @@ type rootIndex struct {
 	// their natural key.
 	series map[string]library.Series
 	// seasons are the seasons of a series root, keyed by series identifier and
-	// then by season number.
+	// then by season number. A series with no seasons has no entry at all,
+	// not an empty inner map, so an outer-key presence check reads as "has a
+	// season", not as "series is known".
 	seasons map[string]map[int]library.Season
 	// episodes are the episodes of a series root, keyed by the file they play
 	// from.
@@ -758,11 +760,11 @@ func protectSurvivors(
 // loadRoot reads what the index already holds for a root, before anything is
 // written to it.
 //
-// The files come back in one query however large the root is, which is what
-// stops change detection from becoming a lookup per file. The series tables cost
-// two queries per series on top of that, which is a tens-of-rows problem rather
-// than a thousands-of-files one — but it is a query count that grows, and is the
-// first thing to batch if a household's library ever makes it matter.
+// Every table it reads comes back in one query however large the root is,
+// which is what stops change detection from becoming a lookup per file or per
+// series: a series root costs four queries — files, series, seasons and
+// episodes, each listed by library and grouped in Go — and a movie root two,
+// however many titles or files either of them holds.
 func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex, error) {
 	files, err := s.db.MediaFiles().ListByLibrary(ctx, lib.ID)
 	if err != nil {
@@ -794,29 +796,33 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex,
 		return rootIndex{}, err
 	}
 	index.series = make(map[string]library.Series, len(all))
-	index.seasons = make(map[string]map[int]library.Season, len(all))
-	index.episodes = make(map[string]library.Episode)
-
 	for _, series := range all {
 		index.series[series.FolderName] = series
+	}
 
-		seasons, err := s.db.Seasons().ListBySeries(ctx, series.ID)
-		if err != nil {
-			return rootIndex{}, err
+	seasons, err := s.db.Seasons().ListByLibrary(ctx, lib.ID)
+	if err != nil {
+		return rootIndex{}, err
+	}
+	// INVARIANT: a missing outer key means "no seasons", never "no such series"
+	// — upsertSeason's chained lookup tolerates it, an outer check would not.
+	index.seasons = make(map[string]map[int]library.Season, len(all))
+	for _, season := range seasons {
+		byNumber, ok := index.seasons[season.SeriesID]
+		if !ok {
+			byNumber = make(map[int]library.Season)
+			index.seasons[season.SeriesID] = byNumber
 		}
-		byNumber := make(map[int]library.Season, len(seasons))
-		for _, season := range seasons {
-			byNumber[season.Number] = season
-		}
-		index.seasons[series.ID] = byNumber
+		byNumber[season.Number] = season
+	}
 
-		episodes, err := s.db.Episodes().ListBySeries(ctx, series.ID)
-		if err != nil {
-			return rootIndex{}, err
-		}
-		for _, episode := range episodes {
-			index.episodes[episode.MediaFileID] = episode
-		}
+	episodes, err := s.db.Episodes().ListByLibrary(ctx, lib.ID)
+	if err != nil {
+		return rootIndex{}, err
+	}
+	index.episodes = make(map[string]library.Episode, len(episodes))
+	for _, episode := range episodes {
+		index.episodes[episode.MediaFileID] = episode
 	}
 	return index, nil
 }
