@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -127,13 +129,27 @@ type Scanner struct {
 
 // New builds a Scanner over an open index.
 //
-// It refuses four things, all of them programming faults rather than deployment
-// ones: a nil index, a nil logger, an empty extension list — a scanner that
-// indexes nothing would report a whole library as unmatched — and a Thumbnailer
-// with no ThumbnailDir to put its output in. The last is a pairing rather than a
-// requirement of either alone: a nil Thumbnailer is legal and means this
-// deployment generates no thumbnails, but one that exists with nowhere to write
-// would fail per file, at scan time, having already forked ffmpeg.
+// It refuses five things, all of them programming faults rather than
+// deployment ones: a nil index, a nil logger, an empty extension list — a
+// scanner that indexes nothing would report a whole library as unmatched —
+// a Thumbnailer with no ThumbnailDir to put its output in, and a
+// NumberingOverrides entry naming a mode outside the two this package's own
+// numbering logic resolves to. The Thumbnailer/ThumbnailDir pair is a
+// pairing rather than a requirement of either alone: a nil Thumbnailer is
+// legal and means this deployment generates no thumbnails, but one that
+// exists with nowhere to write would fail per file, at scan time, having
+// already forked ffmpeg.
+//
+// The NumberingOverrides check exists because config.Validate's own
+// allowlist (config.overridableMode) is one layer away from here: a
+// config.Config assembled without going through config.Load — the add-on's
+// options schema is one such path — could reach New with an override mode
+// that never went through Validate at all. Left unchecked, that string would
+// flow through naming.ParseSeries into a season row and trip the
+// numbering_mode CHECK constraint in migrations/0001_initial_schema.sql,
+// aborting the scan with a bare constraint error instead of this one. See
+// overridableMode's own doc for why the rule is duplicated here rather than
+// imported.
 //
 // A missing ffprobe or ffmpeg is deliberately not among them. Both are facts
 // about the machine, and cmd/mediaserver warns about each at startup rather than
@@ -148,6 +164,10 @@ func New(opts Options) (*Scanner, error) {
 		return nil, errors.New("scanner: at least one file extension is required")
 	case opts.Thumbnailer != nil && opts.ThumbnailDir == "":
 		return nil, errors.New("scanner: a thumbnail cache directory is required alongside a thumbnailer")
+	}
+
+	if err := validateNumberingOverrides(opts.NumberingOverrides); err != nil {
+		return nil, err
 	}
 
 	extensions := make(map[string]struct{}, len(opts.Extensions))
@@ -183,6 +203,61 @@ func New(opts Options) (*Scanner, error) {
 		cancel: cancel,
 		state:  StateIdle,
 	}, nil
+}
+
+// validateNumberingOverrides checks every mode named in overrides against
+// overridableMode, independent of whether config.Validate already enforced
+// the identical rule for whatever built overrides in the first place (#307).
+//
+// overrides is keyed by library name and then by series folder name, the
+// shape Options.NumberingOverrides itself documents. A zero-value Series or
+// Seasons entry is left alone rather than rejected: naming.Override's own doc
+// says the zero value means "no override" for Series and "detection" for a
+// Seasons entry, and neither is a mode this function has any business
+// refusing.
+//
+// It returns the first invalid mode found, after sorting both map levels, so
+// that which one is reported does not depend on Go's randomised map
+// iteration order.
+func validateNumberingOverrides(overrides map[string]map[string]naming.Override) error {
+	for _, libName := range slices.Sorted(maps.Keys(overrides)) {
+		for _, series := range slices.Sorted(maps.Keys(overrides[libName])) {
+			override := overrides[libName][series]
+
+			if override.Series != "" && !overridableMode(override.Series) {
+				return fmt.Errorf(
+					"scanner: numbering override for library %q series %q: mode %q is not one of season-relative, absolute",
+					libName, series, override.Series)
+			}
+
+			for _, season := range slices.Sorted(maps.Keys(override.Seasons)) {
+				mode := override.Seasons[season]
+				if mode != "" && !overridableMode(mode) {
+					return fmt.Errorf(
+						"scanner: numbering override for library %q series %q season %d: mode %q is not one of season-relative, absolute",
+						libName, series, season, mode)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// overridableMode reports whether m is a mode Options.NumberingOverrides may
+// force. It excludes library.NumberingAmbiguous, which is a detection result
+// rather than something meaningful to configure, and the empty string, which
+// callers check for separately since its meaning differs between a series-wide
+// default (no override) and a per-season entry (force detection) — see
+// validateNumberingOverrides.
+//
+// This mirrors config.overridableMode's identical allowlist rather than
+// importing internal/config to reuse it: Options carries no dependency on
+// that package, the same way naming.Override's own doc says naming.ParseSeries
+// does not, so a caller of either can build valid input without ever linking
+// against config. The two allowlists have to be kept in sync by hand as a
+// result — there is no compiler check that they agree.
+func overridableMode(m library.NumberingMode) bool {
+	return m == library.NumberingSeasonRelative || m == library.NumberingAbsolute
 }
 
 // Start admits a scan and returns the status describing it.
@@ -287,6 +362,12 @@ func (s *Scanner) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		// Untested: reached only when the caller's deadline fires before the
+		// run's own teardown closes done. Forcing that ordering means racing
+		// a context deadline against however long the run's own goroutines
+		// take to unwind after cancel(), which a test can bias with a short
+		// deadline but not guarantee — a run that happens to finish first
+		// makes the same test flaky rather than reliably exercising this arm.
 		return ctx.Err()
 	}
 }

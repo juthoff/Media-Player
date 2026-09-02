@@ -1,10 +1,71 @@
 package media
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"syscall"
 )
+
+// osErrPathEscapes is the text os.Root's own unexported errPathEscapes renders
+// as (os/file.go: errors.New("path escapes from parent")). It is the only way
+// to recognise that sentinel from outside the os package: export_test.go is
+// the sole place it is exported, as of go1.26, and only for os's own tests.
+//
+// Which makes this the one comparison in this package a Go release can break
+// without breaking a build. A reworded message stops matching, escapesRoot
+// answers false, and the escape falls back through pathFree to an error
+// carrying no sentinel the scanner recognises — where classifyProbeFailure's
+// default arm records it as ReasonUnreadableFile, which is issue #96 exactly
+// as it was first reported. Nothing about that regression is loud: no build
+// fails, nothing panics, and the only trace is a household told that a
+// substituted directory could not be read.
+//
+// What stands in the way is two tests that plant a real symbolic link and
+// resolve it through a real os.Root rather than a fake: probe_test.go's "a
+// directory replaced by a symlink out of the root" case, and
+// thumbnail_unix_test.go's table entry for the same shape. A Go upgrade that
+// moves this wording turns them red before it reaches a household.
+const osErrPathEscapes = "path escapes from parent"
+
+// escapesRoot reports whether err is os.Root refusing an intermediate path
+// component that has become a symbolic link out of the root — as opposed to a
+// directory or file that plainly does not exist, is not permitted, or could
+// not otherwise be reached.
+//
+// Matched on the wrapped error's message rather than treated as a fallback for
+// "everything that is not fs.ErrNotExist or fs.ErrPermission": the latter
+// would file a failing disk under the same reason as a substituted symlink,
+// which is the worse of the two errors to be wrong about. String-matching one
+// exact, narrow phrase that only this one failure inside os.Root produces
+// carries none of that risk, and is the only avenue open while the sentinel
+// stays unexported (issue #96).
+//
+// It answers false for a nil error, for anything that is not an *fs.PathError,
+// and for a genuine fs.ErrNotExist or fs.ErrPermission — which is the
+// direction to fail in. An escape this does not recognise keeps the reporting
+// it would have had anyway, where a disk failure wrongly recognised as an
+// escape would accuse whoever can write to the share of something the hardware
+// did.
+//
+// Reading it as "a symbolic link out of the root" is narrower than the
+// sentinel itself, and depends on a precondition callers hold rather than on
+// anything checked here: os returns errPathEscapes for a name beginning with a
+// separator and for ".." components climbing above the root as well. Probe and
+// Extract both gate on filepath.IsLocal before they ever reach openInRoot, so
+// neither of those names arrives — they are refused earlier, as the plain
+// error Probe's own documentation describes for a stored path that leaves its
+// root. A future caller that drops that gate would silently reclassify them as
+// ErrNotRegularFile and change Probe's contract without touching it.
+func escapesRoot(err error) bool {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) {
+		return false
+	}
+	// pathErr.Err rather than pathErr: PathError.Error() prefixes the op and
+	// the path, so the outer never matches. A Go reword fails #96's own tests.
+	return pathErr.Err != nil && pathErr.Err.Error() == osErrPathEscapes
+}
 
 // openInRoot opens name beneath rootPath and returns it with the stat of the
 // descriptor it actually got. name is already in the operating system's own form
@@ -31,14 +92,25 @@ import (
 //
 // Returns ErrNotRegularFile when the name resolves to anything but a regular
 // file, which is the one outcome the scanner has to tell apart from a file it
-// merely could not read. Every other failure is the filesystem's, wrapped
-// through pathFree with what was being attempted and stripped of the path it
-// named, so errors.Is against fs.ErrNotExist and fs.ErrPermission still holds.
+// merely could not read. That now includes a component above the last that has
+// become a symbolic link out of the root: os.Root refuses the escape as it
+// resolves, escapesRoot recognises the refusal, and it is folded into the same
+// sentinel as the final-component case rather than left to read as a plain I/O
+// failure (issue #96). Every other failure is the filesystem's, wrapped through
+// pathFree with what was being attempted and stripped of the path it named, so
+// errors.Is against fs.ErrNotExist and fs.ErrPermission still holds.
 //
-// One case falls outside that split: a component above the last that has become
-// a link out of the root is refused by os.Root as it resolves, carrying neither
-// the sentinel nor an fs error, so nothing downstream can tell it from a file
-// that would not open. Issue #96, and Probe's own documentation.
+// Either of the two syscalls below can be the one that refuses that escape, so
+// both ask. Which gets there first depends on where the escaped component sits
+// and on whether the name still resolves to anything at all; neither is the
+// designated place for the check. A refactor that folds the two error paths
+// together has to keep both asking, or it restores #96 for whichever half it
+// drops, as silently as the original.
+//
+// The sentinel says nothing about which component escaped, and does not
+// separate an escape from a substitution. That is deliberate rather than
+// discarded: the scanner has one reason for both, so a caller told them apart
+// would have nowhere to put the difference.
 func openInRoot(rootPath, name string) (*os.File, fs.FileInfo, error) {
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
@@ -58,6 +130,11 @@ func openInRoot(rootPath, name string) (*os.File, fs.FileInfo, error) {
 	// retries against the link's target (os/root_unix.go, rootOpenFileNolog).
 	info, err := root.Lstat(name)
 	if err != nil {
+		// Ahead of pathFree: an escape carries no fs sentinel, so wrapped it
+		// reaches classifyProbeFailure as ReasonUnreadableFile — #96's symptom.
+		if escapesRoot(err) {
+			return nil, nil, ErrNotRegularFile
+		}
 		return nil, nil, pathFree("looking at the file", err)
 	}
 	if !info.Mode().IsRegular() {
@@ -73,6 +150,11 @@ func openInRoot(rootPath, name string) (*os.File, fs.FileInfo, error) {
 	// O_NOFOLLOW it ORs in — see the Lstat above.
 	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		// The Lstat already refuses an escape; this catches one substituted in
+		// the window between the two, as the fstat below does for the last.
+		if escapesRoot(err) {
+			return nil, nil, ErrNotRegularFile
+		}
 		return nil, nil, pathFree("opening the file", err)
 	}
 

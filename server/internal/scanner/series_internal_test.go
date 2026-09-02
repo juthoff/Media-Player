@@ -25,15 +25,19 @@
 // series, season and episode writes, so the index behind the Scanner is only
 // there for the prune reconcileSeries ends with.
 //
-// Scenarios 10 and 11 are about loadRoot rather than the cap, and are here
-// because loadRoot is what every scenario above calls between its two scans:
-// it is unexported, it is the only thing that turns the index back into the
-// rootIndex a second pass compares against, and #61 replaced its per-series
-// season and episode queries with one by-library listing each, regrouped in
-// Go. That regrouping is keyed on Season.SeriesID and Episode.MediaFileID, and
-// a wrong key does not fail — it quietly hands one series another's seasons or
-// drops every series but the last, which the scenarios above would not notice
-// because each of them holds exactly one series folder.
+// Scenarios 10 through 12 are about loadRoot rather than the cap, and are
+// here because loadRoot is what every scenario above calls between its two
+// scans: it is unexported, it is the only thing that turns the index back
+// into the rootIndex a second pass compares against, and #61 replaced its
+// per-series season and episode queries with one by-library listing each,
+// regrouped in Go. That regrouping is keyed on Season.SeriesID and
+// Episode.MediaFileID, and a wrong key does not fail — it quietly hands one
+// series another's seasons or drops every series but the last, which the
+// scenarios above would not notice because each of them holds exactly one
+// series folder. Scenario 12 is #233's own bound on loadRoot's read itself,
+// rather than on anything reconcileSeries does with what it returns — it
+// belongs beside 10 and 11 for the same reason they are here, not because it
+// is about grouping.
 //
 // Scenarios 4 through 8 are the exception, and have to be: what they are
 // about is the numbers a truncation leaves behind, so their episode files
@@ -94,6 +98,41 @@
 //  11. a root nothing has scanned yet loads as an empty index — checks:
 //     loadRoot's error and the length of index.files, index.series,
 //     index.seasons and index.episodes
+//  12. an index already holding maxIndexedFiles rows still loads whole, and
+//     one row past that is refused rather than partially read, and stays
+//     refused on a second call — checks: loadRoot's error and index.files at
+//     the boundary, the zero rootIndex returned past it, and errors.Is
+//     against errRootIndexTooLarge on both the first and a repeated call (#233)
+//  13. a series folder that blocks more files on a held episode slot than
+//     maxEpisodeSlotHeldFindings will report individually folds them into
+//     one folder-named finding instead of one per file — checks: at the cap,
+//     every blocked file still reports its own ReasonEpisodeSlotHeld finding
+//     and no ReasonEpisodeSlotHeldTruncated finding appears; one file past
+//     it, every individual ReasonEpisodeSlotHeld finding is gone and exactly
+//     one ReasonEpisodeSlotHeldTruncated finding, naming the folder, stands
+//     in their place; and the total finding count matches either shape
+//     exactly, with nothing else mixed in (#298)
+//  14. a slot's holder can also be a file naming.ParseSeries itself rejected
+//     for losing a naming.ReasonDuplicateSeasonFolder claim, not only for
+//     losing naming.ReasonDuplicateEpisode's own per-parse check — checks:
+//     the losing folder's file reports naming.ReasonDuplicateSeasonFolder,
+//     and the file its stale row then blocks reports naming.ReasonDuplicateEpisode,
+//     never ReasonEpisodeSlotHeld (#299)
+//  15. one writeEpisodes stall batch can carry two blocked files that resolve
+//     to different reasons, exercising the discriminator's per-item nature
+//     rather than a per-batch shortcut — checks: in one reconcileSeries call
+//     over one series folder, a file a truncation excluded reports
+//     ReasonEpisodeSlotHeld and a file a same-scan duplicate's loser blocks
+//     reports naming.ReasonDuplicateEpisode, both out of the very same final
+//     stall (#299)
+//  16. a configured numbering override that never matched a folder or a
+//     season during a scan is logged once per entry, and one that did match
+//     logs nothing — checks: a series-level override naming a folder this
+//     scan never found logs "matched no series folder" naming that series
+//     and no "matched no season" line; a season-level override naming a
+//     season its own series does not have logs "matched no season" naming
+//     that series and season and no "matched no series folder" line; and an
+//     override that matches both logs neither (#306)
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -115,6 +154,7 @@
 package scanner
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -212,17 +252,18 @@ func reconciler(t *testing.T) (*Scanner, library.Library) {
 func reconcile(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) []finding {
 	t.Helper()
 
-	return reconcileWalk(t, s, lib, current, false, nil)
+	return reconcileWalk(t, s, lib, current, false, false, nil)
 }
 
 // reconcileWalk runs one pass over a synthetic library, saying whether the walk
-// that produced it stopped short of the whole mount and which subtrees, if
-// any, it skipped rather than enumerated.
+// that produced it stopped short of the whole mount, whether it instead ran to
+// that end but spent its pruned-byte budget along the way, and which subtrees,
+// if any, it skipped rather than enumerated.
 //
 // Separate from reconcile because neither is one of the cap scenarios' own
 // business — they are about a bound this package applies to a complete file
 // list — while scenario 4 needs every answer over one fixture, since any of
-// the three is enough on its own to make a folder's file list an incomplete
+// the four is enough on its own to make a folder's file list an incomplete
 // account of the series.
 func reconcileWalk(
 	t *testing.T,
@@ -230,6 +271,7 @@ func reconcileWalk(
 	lib library.Library,
 	current map[string]library.MediaFile,
 	walkTruncated bool,
+	prunedIncomplete bool,
 	skipped skippedPrefixes,
 ) []finding {
 	t.Helper()
@@ -238,7 +280,8 @@ func reconcileWalk(
 	// already stored, so every season and episode this pass finds is written
 	// rather than compared away and dropped.
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, walkTruncated, skipped, rootIndex{}, nil, &summary)
+	findings, err := s.reconcileSeries(
+		t.Context(), lib, current, nil, walkTruncated, prunedIncomplete, skipped, rootIndex{}, nil, &summary)
 	if err != nil {
 		t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
 	}
@@ -616,13 +659,14 @@ func showNumber(n *int) string {
 // seasons it did not touch. See scenario 4 in the file header.
 //
 // The fixture is #230's own worked example, extended by #267 to cover its own
-// third cause. Under one series folder the paths sort "Extras/…", "Season
-// 1/…", "Season 10/…", "Season 2/…" — the cut is lexical and the seasons are
-// numeric, so season 2 is dropped in full while season 10, which is
-// numerically later and was never in any trouble, arrives intact. Season 10's
-// files are numbered 7 and 8, which continue season 2's count. Chain the
-// anchor forward without season 2 and they continue season 1's instead, and
-// the household is shown episodes 4 and 5 of a season it has all of.
+// third cause and by #295 to cover its fourth. Under one series folder the
+// paths sort "Extras/…", "Season 1/…", "Season 10/…", "Season 2/…" — the cut
+// is lexical and the seasons are numeric, so season 2 is dropped in full
+// while season 10, which is numerically later and was never in any trouble,
+// arrives intact. Season 10's files are numbered 7 and 8, which continue
+// season 2's count. Chain the anchor forward without season 2 and they
+// continue season 1's instead, and the household is shown episodes 4 and 5
+// of a season it has all of.
 func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 	t.Parallel()
 
@@ -644,6 +688,14 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 		seasonTwo bool
 		// walkTruncated is what scanRoot passes from its own walkResult.
 		walkTruncated bool
+		// prunedIncomplete is what scanRoot passes from its own
+		// walkResult.prunedIncomplete — a fourth way for season two to be
+		// missing from current, distinct from the other three: the walk ran to
+		// its own end and never even recorded season two as skipped, because
+		// its own maxPrunedBytes budget was already spent by the time it got
+		// there. #295's gap is exactly this case with skipped left empty: a
+		// season invisible to both current and skipped at once.
+		prunedIncomplete bool
 		// skipped is scanRoot's own skippedSet, the interior directories a walk
 		// pruned rather than enumerated — a third way for season two to be
 		// missing from current, distinct from both seasonTwo=false above and
@@ -776,6 +828,42 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 			},
 		},
 		{
+			// #295: the walk ran to completion and never even recorded season
+			// 2 as skipped, because chargePruned's own maxPrunedBytes budget
+			// was already spent — by an unrelated flood elsewhere in the root,
+			// enumerated before season 2 ever came up — by the time the walk
+			// tried to prune it. skipped is deliberately left nil here, unlike
+			// the case above: that is the gap itself, not a simplification of
+			// it. Without reconcileSeries taking prunedIncomplete directly,
+			// nothing distinguishes this fixture from the control at the top
+			// of this table, and season 10 would wrongly chain off season 1's
+			// anchor and resolve absolute — the exact corruption this whole
+			// test proves every other cause safe from.
+			name:             "a season pruned after the budget ran out cannot renumber it either, even absent from skipped",
+			filler:           0,
+			seasonTwo:        false,
+			walkTruncated:    false,
+			prunedIncomplete: true,
+			skipped:          nil,
+			wantTruncated:    nil,
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []storedEpisodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
+		{
 			// The exact-match shape skippedPrefixes' own doc names: a handle that
 			// goes bad partway through a batched read leaves "Dark" itself in
 			// skipped alongside the paths it had already produced — enumerated
@@ -863,7 +951,7 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 			}
 			seasonEpisodes(t, s, lib, current, "Dark/Season 10", 7, 8)
 
-			findings := reconcileWalk(t, s, lib, current, tc.walkTruncated, tc.skipped)
+			findings := reconcileWalk(t, s, lib, current, tc.walkTruncated, tc.prunedIncomplete, tc.skipped)
 
 			if got := truncatedFolders(findings); !slices.Equal(got, tc.wantTruncated) {
 				t.Errorf("the folders reported as truncated are %v, want %v — which truncation "+
@@ -968,7 +1056,7 @@ func TestWriteEpisodesReportsExcludedFileNotDuplicate(t *testing.T) {
 
 			var summary LibrarySummary
 			findings, err := s.reconcileSeries(
-				t.Context(), lib, current, nil, tc.walkTruncated, tc.skipped, index, nil, &summary)
+				t.Context(), lib, current, nil, tc.walkTruncated, false, tc.skipped, index, nil, &summary)
 			if err != nil {
 				t.Fatalf("the second reconcileSeries: %v", err)
 			}
@@ -1055,7 +1143,7 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 	// and the numbers this scan stores are the ones the files carry. Those
 	// stored numbers are the fixture: they are what the second scan's own
 	// resolution has to shift down past.
-	if findings := reconcileWalk(t, s, lib, current, true, nil); len(findings) != 0 {
+	if findings := reconcileWalk(t, s, lib, current, true, false, nil); len(findings) != 0 {
 		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case "+
 			"is about", findings)
 	}
@@ -1085,7 +1173,7 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 	// this run, so every file holding a slot another one wants is itself in the
 	// queue and free to move.
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -1189,7 +1277,7 @@ func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) 
 	}
 
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -1273,7 +1361,7 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 	}
 
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -1327,6 +1415,400 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 				{number: 5},
 				{number: 6, absolute: ptrTo(8)},
 				{number: 7},
+			},
+		},
+	})
+}
+
+// TestWriteEpisodesAggregatesSlotHeldFloodPerFolder covers the cap #298 adds:
+// how many ReasonEpisodeSlotHeld findings one writeEpisodes call — one series
+// folder, one run — reports individually before folding the rest into a
+// single, folder-named ReasonEpisodeSlotHeldTruncated finding instead. See
+// scenario 13 in the file header.
+//
+// The fixture is the household-shaped version of the attack #298 describes: a
+// season this scan's own protections kept entirely off limits — simulated the
+// same way scenario 5 does, by excluding it from current between the two
+// loadRoot calls rather than by exercising reconcile.go's actual dot-rename
+// detection, which is that package's own subject — followed by a
+// same-numbered replacement season under the identical folder and season
+// number, so every one of its episodes collides with a stale row this scan
+// never touched. A genuine dot-rename plus a same-numbered replacement folder
+// is exactly this shape, at whatever size the household's own season happens
+// to be; this fixture only picks a size that straddles
+// maxEpisodeSlotHeldFindings.
+func TestWriteEpisodesAggregatesSlotHeldFloodPerFolder(t *testing.T) {
+	t.Parallel()
+
+	// Named limit rather than cap, matching every other cap scenario in this
+	// file, so these rows stay about the arithmetic rather than about where
+	// the boundary sits.
+	const limit = maxEpisodeSlotHeldFindings
+
+	tests := []struct {
+		name          string
+		episodes      int
+		wantAggregate bool
+	}{
+		{
+			name:     "a folder at the cap reports every blocked file individually",
+			episodes: limit,
+		},
+		{
+			name:          "one file past the cap folds every blocked file into one folder entry",
+			episodes:      limit + 1,
+			wantAggregate: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, lib := reconciler(t)
+
+			numbers := make([]int, tc.episodes)
+			for i := range numbers {
+				numbers[i] = i + 1
+			}
+
+			current := make(map[string]library.MediaFile)
+			seasonEpisodes(t, s, lib, current, "Dark/Season 1", numbers...)
+
+			if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+				t.Fatalf("the first scan reports %v, want nothing — the second scan is what this "+
+					"case is about", findings)
+			}
+
+			// The second scan's own view of the mount: every one of the first
+			// scan's files is gone, the way a dot-renamed season's would be, and
+			// a same-numbered replacement stands in its place under the
+			// identical folder and season number — a different file, and so a
+			// different media_file row, claiming the exact same season-relative
+			// numbers the excluded rows still hold. Nothing in this fixture ever
+			// deletes those rows, the same as scenario 5's two subtests: they are
+			// simply never handed to naming.ParseSeries again.
+			current = make(map[string]library.MediaFile)
+			for _, n := range numbers {
+				relPath := fmt.Sprintf("Dark/Season 1/%02d - Replacement.mp4", n)
+				stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+					LibraryID:    lib.ID,
+					RelativePath: relPath,
+					Playable:     true,
+				})
+				if err != nil {
+					t.Fatalf("seeding %q: %v", relPath, err)
+				}
+				current[relPath] = stored
+			}
+
+			index, err := s.loadRoot(t.Context(), lib)
+			if err != nil {
+				t.Fatalf("loading the index between the two scans: %v", err)
+			}
+
+			var summary LibrarySummary
+			findings, err := s.reconcileSeries(
+				t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+			if err != nil {
+				t.Fatalf("the second reconcileSeries: %v", err)
+			}
+
+			var slotHeld, aggregate []finding
+			for _, f := range findings {
+				switch f.reason {
+				case ReasonEpisodeSlotHeld:
+					slotHeld = append(slotHeld, f)
+				case ReasonEpisodeSlotHeldTruncated:
+					aggregate = append(aggregate, f)
+				case naming.ReasonDuplicateEpisode:
+					t.Errorf("the second scan reports %v as naming.ReasonDuplicateEpisode — every "+
+						"blocked file's slot is held by a path this run never handed to "+
+						"naming.ParseSeries at all, the same as an excluded file in scenario 5", f)
+				}
+			}
+
+			if tc.wantAggregate {
+				if len(slotHeld) != 0 {
+					t.Errorf("%d individual ReasonEpisodeSlotHeld findings survived past the cap, "+
+						"want none — the aggregate entry must replace every one of them, not sit "+
+						"alongside them", len(slotHeld))
+				}
+				want := []finding{{"Dark", ReasonEpisodeSlotHeldTruncated}}
+				if !slices.Equal(aggregate, want) {
+					t.Errorf("the aggregate findings are %v, want %v — added exactly once, naming "+
+						"the series folder rather than any one file", aggregate, want)
+				}
+			} else {
+				if len(aggregate) != 0 {
+					t.Errorf("%d ReasonEpisodeSlotHeldTruncated findings reported at exactly the "+
+						"cap, want none — the cap must not trip until it is actually exceeded",
+						len(aggregate))
+				}
+				if len(slotHeld) != tc.episodes {
+					t.Errorf("%d ReasonEpisodeSlotHeld findings, want %d — at exactly the cap "+
+						"every blocked file must still be named individually",
+						len(slotHeld), tc.episodes)
+				}
+			}
+
+			if got := len(findings); got != len(slotHeld)+len(aggregate) {
+				t.Errorf("the second scan reports %d findings total, want %d — nothing beyond the "+
+					"slot-held findings and the aggregate that may replace them should appear for "+
+					"this fixture", got, len(slotHeld)+len(aggregate))
+			}
+		})
+	}
+}
+
+// TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld covers a
+// second way a slot's holder can be present in parsedPaths, beyond losing
+// naming.ReasonDuplicateEpisode's own per-parse check: losing a
+// naming.ReasonDuplicateSeasonFolder claim to a second folder contending for
+// the same season number (#268 flagged this as the case where reusing
+// naming.ReasonDuplicateEpisode is least obviously right, since the blocked
+// file's own sibling finding says nothing about episode duplicates).
+// writeEpisodes' discriminator does not read which of naming's two rejection
+// reasons the holder carries — only whether parsedPaths contains its path at
+// all — so this already takes the naming.ReasonDuplicateEpisode branch, but
+// nothing exercised it before now. See scenario 14 in the file header (#299).
+//
+// The fixture: a first scan indexes "Dark/Staffel 01/01 - Folge.mp4" alone,
+// taking season 1's only claim and its one episode. The second scan adds a
+// second season folder for the same number, "Dark/Season 1/01 - Neu.mp4",
+// without removing the first — both are still on the mount. beatsClaim
+// prefers the earlier name between two plain folders, and "Season 1" sorts
+// before "Staffel 01" (naming/numbering_test.go's own scenario 10 fixture,
+// "an English and a German spelling of one season number", picks the same
+// winner), so the new folder takes the claim: naming.ParseSeries reports
+// Staffel 01's file as naming.ReasonDuplicateSeasonFolder and hands only
+// Season 1's file to the season group, which then queues to write into
+// exactly the slot Staffel 01's stale row still holds. Staffel 01's file was
+// itself handed to naming.ParseSeries this run — it is in parsedPaths — so
+// the blocked write must report naming.ReasonDuplicateEpisode, not
+// ReasonEpisodeSlotHeld.
+func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.T) {
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	current := make(map[string]library.MediaFile)
+	const loserPath = "Dark/Staffel 01/01 - Folge.mp4"
+	loser, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: loserPath,
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding %q: %v", loserPath, err)
+	}
+	current[loserPath] = loser
+
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case "+
+			"is about", findings)
+	}
+	wantSeason := []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1},
+			},
+		},
+	}
+	checkStoredSeasons(t, s, lib, wantSeason)
+
+	// The household adds a second season folder claiming the same season
+	// number, without removing the first.
+	const winnerPath = "Dark/Season 1/01 - Neu.mp4"
+	winner, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: winnerPath,
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding %q: %v", winnerPath, err)
+	}
+	current[winnerPath] = winner
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index between the two scans: %v", err)
+	}
+
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+	if err != nil {
+		t.Fatalf("the second reconcileSeries: %v", err)
+	}
+
+	want := []finding{
+		{loserPath, naming.ReasonDuplicateSeasonFolder},
+		{winnerPath, naming.ReasonDuplicateEpisode},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the second scan reports %v, want %v — Staffel 01's file lost the season's own "+
+			"claim, not a same-scan episode duplicate, but it was still handed to naming.ParseSeries "+
+			"this run, so the file its stale row then blocks must report naming.ReasonDuplicateEpisode "+
+			"rather than ReasonEpisodeSlotHeld's claim that a file this scan left untouched is in "+
+			"its way", findings, want)
+	}
+
+	// The loser was never queued, so its row is exactly as the first scan
+	// left it.
+	checkStoredSeasons(t, s, lib, wantSeason)
+}
+
+// TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch covers the
+// per-item, not per-batch, nature of writeEpisodes' final-stall
+// classification: every regression test above reaches the stall with exactly
+// one blocked item, so a discriminator that quietly classified the whole
+// batch by its first entry, or its last, would still pass every one of them.
+// See scenario 15 in the file header (#299).
+//
+// The fixture folds two of the scenarios above into one series folder and one
+// reconcileSeries call, so their files share a single writeEpisodes queue and
+// reach its final stall together: season 2 reproduces
+// TestWriteEpisodesReportsExcludedFileNotDuplicate's truncated-walk exclusion
+// — a file the second scan's own view of the mount drops entirely, leaving
+// "06 - Folge.mp4" to collide with a slot only the excluded file's stale row
+// holds — and season 9 reproduces
+// TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld's same-scan
+// duplicate — a second file, "01 - Anfang.mp4", added beside an already
+// indexed "01 - Zweitkopie.mp4", which naming.ParseSeries itself rejects as
+// naming.ReasonDuplicateEpisode and which then blocks Anfang from the very
+// slot Zweitkopie's row still holds. Season 9 is numbered past every other
+// season here — and its one written episode number, 1, stays season-relative
+// regardless of what anchor a previous season leaves behind (naming's own
+// MaxSeasonRelativeStart) — purely so the fixture reads as two independent
+// scenarios rather than one interacting with the other's numbering.
+//
+// Both blocked files reach writeEpisodes' final stall in the same pass: season
+// 9's write is attempted first in the pass that stalls, since the retry loop
+// sorts by season number, and both fail for reasons that have nothing to do
+// with each other — one blocked by a file this run never reached, the other
+// by a file this run reached and rejected itself.
+func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) {
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	current := make(map[string]library.MediaFile)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6, 7, 8)
+
+	const loserPath = "Dark/Season 9/01 - Zweitkopie.mp4"
+	loser, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: loserPath,
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding %q: %v", loserPath, err)
+	}
+	current[loserPath] = loser
+
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case "+
+			"is about", findings)
+	}
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2},
+			},
+		},
+		{
+			number: 2,
+			mode:   library.NumberingAbsolute,
+			episodes: []storedEpisodeWant{
+				{number: 3, absolute: ptrTo(5)},
+				{number: 4, absolute: ptrTo(6)},
+				{number: 5, absolute: ptrTo(7)},
+				{number: 6, absolute: ptrTo(8)},
+			},
+		},
+		{
+			number: 9,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1},
+			},
+		},
+	})
+
+	// The second scan's own view of the mount: season 2's fourth file is gone,
+	// the way a truncated walk would leave it (scenario 5), and season 9 gains
+	// a second file contending for its one taken episode number (scenario 7).
+	delete(current, "Dark/Season 2/08 - Folge.mp4")
+
+	const winnerPath = "Dark/Season 9/01 - Anfang.mp4"
+	winner, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: winnerPath,
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding %q: %v", winnerPath, err)
+	}
+	current[winnerPath] = winner
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index between the two scans: %v", err)
+	}
+
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, true, false, nil, index, nil, &summary)
+	if err != nil {
+		t.Fatalf("the second reconcileSeries: %v", err)
+	}
+
+	const excludedBlocked = "Dark/Season 2/06 - Folge.mp4"
+	want := []finding{
+		{loserPath, naming.ReasonDuplicateEpisode},
+		{excludedBlocked, ReasonEpisodeSlotHeld},
+		{winnerPath, naming.ReasonDuplicateEpisode},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the second scan reports %v, want %v — one stall batch blocked two files for "+
+			"unrelated reasons, and each must be told apart on its own rather than the batch being "+
+			"classified as though every blocked file shared one cause", findings, want)
+	}
+
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2},
+			},
+		},
+		{
+			// Reclassified from the first scan's NumberingAbsolute now that
+			// truncation withholds the anchor, the same as scenario 5. The
+			// blocked file keeps its first scan's row exactly; the excluded
+			// fourth file's row is untouched for the same reason it was never
+			// queued at all.
+			number: 2,
+			mode:   library.NumberingAmbiguous,
+			episodes: []storedEpisodeWant{
+				{number: 4, absolute: ptrTo(6)},
+				{number: 5},
+				{number: 6, absolute: ptrTo(8)},
+				{number: 7},
+			},
+		},
+		{
+			// The loser was never queued, so its row is exactly as the first
+			// scan left it, the same as scenario 7.
+			number: 9,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1},
 			},
 		},
 	})
@@ -1518,7 +2000,7 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 
 			var summary LibrarySummary
 			if _, err := s.reconcileSeries(
-				t.Context(), lib, current, nil, false, nil, rootIndex{}, nil, &summary,
+				t.Context(), lib, current, nil, false, false, nil, rootIndex{}, nil, &summary,
 			); err != nil {
 				t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
 			}
@@ -1539,6 +2021,97 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 			t.Errorf("AmbiguousSeasons = %d with season 2 overridden, want 0 — an override that "+
 				"leaves the season counted in the report tells the household its configuration "+
 				"did nothing", resolved)
+		}
+	})
+
+	// The three subtests below cover #306: a configured override that never
+	// matched a folder or a season during a scan is logged, once per entry,
+	// rather than left silent — and an override that did match logs nothing,
+	// which is what tells the two cases apart from the log alone.
+	t.Run("an override naming a series this scan never found logs once, not as an error", func(t *testing.T) {
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		var log strings.Builder
+		s.logger = slog.New(slog.NewJSONHandler(&log, nil))
+		s.numberingOverrides = map[string]map[string]naming.Override{
+			lib.Name: {
+				"Ghost Series": {Series: library.NumberingSeasonRelative},
+			},
+		}
+
+		current := seriesFolders(lib.ID, nil)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+
+		// reconcile itself fails the test on any error returned, which is what
+		// stands in for "not a scan error" here: an unmatched override that
+		// tripped one would never reach the assertions below.
+		reconcile(t, s, lib, current)
+
+		written := log.String()
+		if !strings.Contains(written, `"msg":"a configured numbering override matched no series folder"`) {
+			t.Errorf("log = %s, want a line naming the unmatched series override", written)
+		}
+		if !strings.Contains(written, `"series":"Ghost Series"`) {
+			t.Errorf("log = %s, want the unmatched line to name the configured series %q", written, "Ghost Series")
+		}
+		if strings.Contains(written, "matched no season") {
+			t.Errorf("log = %s, want no unmatched-season line — the series itself never matched, "+
+				"so there is no matched folder for a season to be missing from", written)
+		}
+	})
+
+	t.Run("an override naming a season its series does not have logs once, not as an error", func(t *testing.T) {
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		var log strings.Builder
+		s.logger = slog.New(slog.NewJSONHandler(&log, nil))
+		s.numberingOverrides = map[string]map[string]naming.Override{
+			lib.Name: {
+				"Dark": {Seasons: map[int]library.NumberingMode{5: library.NumberingSeasonRelative}},
+			},
+		}
+
+		current := seriesFolders(lib.ID, nil)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+
+		reconcile(t, s, lib, current)
+
+		written := log.String()
+		if !strings.Contains(written, `"msg":"a configured numbering override matched no season"`) {
+			t.Errorf("log = %s, want a line naming the unmatched season override", written)
+		}
+		if !strings.Contains(written, `"series":"Dark"`) || !strings.Contains(written, `"season":5`) {
+			t.Errorf("log = %s, want the unmatched line to name series %q and season 5", written, "Dark")
+		}
+		if strings.Contains(written, "matched no series folder") {
+			t.Errorf("log = %s, want no unmatched-series line — %q itself matched this scan's own "+
+				"folder, only its season 5 entry did not", written, "Dark")
+		}
+	})
+
+	t.Run("an override that matches both its series and its season logs nothing", func(t *testing.T) {
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		var log strings.Builder
+		s.logger = slog.New(slog.NewJSONHandler(&log, nil))
+		s.numberingOverrides = map[string]map[string]naming.Override{
+			lib.Name: {
+				"Dark": {Seasons: map[int]library.NumberingMode{2: library.NumberingSeasonRelative}},
+			},
+		}
+
+		current := seriesFolders(lib.ID, nil)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6)
+
+		reconcile(t, s, lib, current)
+
+		if written := log.String(); strings.Contains(written, "matched no") {
+			t.Errorf("log = %s, want nothing about an unmatched override — this scan's own folder "+
+				"and season are exactly what the configured override names", written)
 		}
 	})
 }
@@ -1747,5 +2320,77 @@ func TestLoadRootOnAnUnscannedRoot(t *testing.T) {
 		if tc.got != 0 {
 			t.Errorf("%s holds %d entries, want none", tc.name, tc.got)
 		}
+	}
+}
+
+// TestLoadRootRefusesAnIndexOverTheCap covers maxIndexedFiles (#233): the
+// boundary at which loadRoot still reads a root whole, and what it does the
+// row past it. See scenario 12 in the file header.
+func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
+	// Attributes checked: loadRoot's error and index.files at exactly
+	// maxIndexedFiles rows already indexed, then again one row past it, and
+	// that a second call over the cap answers the same way rather than
+	// self-healing.
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	// Seeded straight through Upsert rather than through a real scan of a
+	// walked root: this bound is about the row count loadRoot finds already
+	// indexed, not about how those rows got there or what a truncated walk
+	// left behind — status_test.go's own scenario 9 is where a real,
+	// two-hundred-thousand-entry walk belongs. Paying that same cost again
+	// here, for a claim the walk has nothing to do with, would only double
+	// this package's slowest fixture for no further coverage.
+	for i := range maxIndexedFiles {
+		if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:    lib.ID,
+			RelativePath: fmt.Sprintf("Film-%06d.mp4", i),
+			Playable:     true,
+		}); err != nil {
+			t.Fatalf("seeding file %d of %d: %v", i, maxIndexedFiles, err)
+		}
+	}
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loadRoot() at exactly maxIndexedFiles rows = %v, want nil — the bound is a "+
+			"ceiling on what loadRoot will read, not on what an index is allowed to hold, and "+
+			"an off-by-one here would refuse a household's own honestly large library", err)
+	}
+	if len(index.files) != maxIndexedFiles {
+		t.Fatalf("loadRoot() at exactly maxIndexedFiles rows returned %d files, want %d",
+			len(index.files), maxIndexedFiles)
+	}
+
+	if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: "Film-one-too-many.mp4",
+		Playable:     true,
+	}); err != nil {
+		t.Fatalf("seeding the row that crosses the cap: %v", err)
+	}
+
+	index, err = s.loadRoot(t.Context(), lib)
+	if !errors.Is(err, errRootIndexTooLarge) {
+		t.Fatalf("loadRoot() one row past maxIndexedFiles = %v, want errRootIndexTooLarge — this "+
+			"is #233's own bound: an index a repeatedly-truncated root grew past what one scan "+
+			"will read has to refuse loudly rather than materialize it", err)
+	}
+	if len(index.files) != 0 || index.byPath != nil {
+		t.Errorf("loadRoot() over the cap returned %+v, want the zero rootIndex — anything else "+
+			"in it would mean the oversized read ran before the bound was checked, which is "+
+			"exactly the unbounded materialization #233 is about", index)
+	}
+
+	// The refusal does not self-heal. Nothing below loadRoot in scanRoot ever
+	// runs for a root that trips it — scanRoot returns on this error before
+	// probeAll or removeVanished are reached — so nothing this package writes
+	// can ever bring the count back under the cap on its own, and a second
+	// call gets the identical answer rather than succeeding because the
+	// first one already paid the cost of finding out.
+	if _, err := s.loadRoot(t.Context(), lib); !errors.Is(err, errRootIndexTooLarge) {
+		t.Errorf("loadRoot() called again over the cap = %v, want errRootIndexTooLarge again — "+
+			"an ordinary rescan does not get a root past this bound on its own", err)
 	}
 }

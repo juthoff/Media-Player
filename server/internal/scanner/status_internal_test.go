@@ -1,6 +1,7 @@
 // Tests for Report.addUnmatched and Report.clone: the cap that stops a
-// pathological root from handing a polling client an unbounded list, and the
-// copy that carries its verdict out to that client.
+// pathological root from handing a polling client an unbounded list, the
+// per-entry bound that stops one of that list's own paths from doing the same
+// thing by itself, and the copy that carries the verdict out to a client.
 //
 // Package scanner, not scanner_test, and for the same reason
 // probe_internal_test.go and sweep_internal_test.go are. Both addUnmatched and
@@ -67,26 +68,39 @@
 //  4. every reason constant's tier — checks: unmatchedPriority's return for
 //     each of reasons.go's Reason* constants and for reasons it has never heard
 //     of
-//  5. the tier table names every reason the package declares — checks: the set
-//     of Reason* constant names in reasons.go, and each one's value, against
-//     the table scenario 4 runs
+//  5. the tier table names every reason the package declares, and every reason
+//     internal/naming declares too — checks: the set of Reason* constant names
+//     in reasons.go and in internal/naming's own reasons.go, and each one's
+//     value, against the table scenario 4 runs
 //  6. which tier a truncated report's losses are charged to — checks: the whole
 //     of Report.DroppedByTier, tier by tier, and Report.Truncated, for an
 //     overflow dropped on arrival, for an eviction, and for #262's flood
+//  7. truncateUnmatchedPath on its own, at and around the boundary, including a
+//     multi-byte rune straddling it — checks: the function's return, its rune
+//     count against maxUnmatchedPathRunes, and that the result is valid UTF-8
+//  8. a share of maximal-length, worst-case-escaping paths, offered past the
+//     500-entry cap — checks: len(Report.Unmatched), every kept entry's Path
+//     against maxUnmatchedPathRunes, and the whole list's marshaled JSON size
+//     against a ceiling derived from maxReportUnmatched and
+//     maxUnmatchedPathRunes (#224)
 //
 // Out of scope:
 //   - What a scan does with the capped report, which is status_test.go's
 //     end-to-end scenario: the wire count against the wire list.
 //   - Carrying Truncated onto the contract's ScanReport, which is
 //     internal/api's convert.go and its handlers_test.go.
-//   - internal/naming's own reasons as constants: this package classifies them
-//     by falling through to tier 2 rather than by naming them, and importing
-//     them here to prove that would be the coupling unmatchedPriority's comment
-//     exists to avoid. Scenario 4 offers one of their values as a literal
-//     instead.
+//   - Whether internal/naming's ordinary reasons — every one but
+//     ReasonPathNotRelative, tiered explicitly since #263 — deserve a tier of
+//     their own: this package classifies them by falling through to
+//     tierOrdinary rather than by naming them individually, and scenario 4
+//     covers each one at that tier for exactly that reason. Scenario 5 only
+//     checks that every one of them is *named* in the table, not that
+//     tierOrdinary is the right tier for it — a judgment call scenario 4's
+//     table still makes by hand, one reason at a time.
 package scanner
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -96,8 +110,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // unmatchedBatch builds n report entries with paths no other batch shares, so
@@ -969,35 +985,55 @@ func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
 // unmatchedPriorityCase is one reason and the tier unmatchedPriority has to put
 // it in.
 //
-// constant is the identifier the reason is declared under, empty for a reason
-// this package does not declare, so that TestUnmatchedPriorityNamesEveryReason
-// can hold this table against what reasons.go actually says.
+// constant is the identifier the reason is declared under in this package's own
+// reasons.go, empty for a reason declared elsewhere or nowhere. namingConstant
+// is the same for internal/naming's reasons.go. At most one of the two is ever
+// set — a reason belongs to one package's Reason* set or the other's, never
+// both — and TestUnmatchedPriorityNamesEveryReason holds each against what its
+// own source actually declares.
 type unmatchedPriorityCase struct {
-	name     string
-	constant string
-	reason   string
-	want     int
+	name           string
+	constant       string
+	namingConstant string
+	reason         string
+	want           int
 }
 
-// unmatchedPriorityCases is every reason reasons.go declares, plus reasons from
-// outside it, each with the tier a full report is required to rank it by.
+// unmatchedPriorityCases is every reason reasons.go declares, every reason
+// internal/naming's reasons.go declares, plus reasons from outside both, each
+// with the tier a full report is required to rank it by.
 //
 // A package-level variable rather than a table inside the test because two
 // tests read it: one asserts the tiers, the other asserts that this list still
-// names every constant the package has. Adding a Reason without adding it here
-// fails the second one, which is the whole mechanism by which a new reason gets
-// classified deliberately rather than by default.
+// names every constant either package has. Adding a Reason to either
+// reasons.go without adding it here fails the second one, which is the whole
+// mechanism by which a new reason gets classified deliberately rather than by
+// default.
 var unmatchedPriorityCases = []unmatchedPriorityCase{
 	{
 		// The reason #222 is about: the scanner's only visible sign of a
-		// symlink or other non-regular entry standing in for a file. Alone in
-		// its tier since #262 — it shared one with the two probe-ceiling
-		// reasons below, and sharing meant a flood of those could evict it on
-		// (root, path) alone.
+		// symlink or other non-regular entry standing in for a file. Shared
+		// its tier with the two probe-ceiling reasons below until #262, which
+		// found that sharing meant a flood of those could evict it on (root,
+		// path) alone; shares it now with naming.ReasonPathNotRelative below,
+		// the other root-escape-shaped signal, since #263.
 		name:     "a non-regular file is worth keeping over anything else",
 		constant: "ReasonNotRegularFile",
 		reason:   ReasonNotRegularFile,
 		want:     0,
+	},
+	{
+		// #263: internal/naming's own root-escape-shaped signal — a path that
+		// is empty, absolute, or climbs out of the library root. Not known to
+		// be reachable from an ordinary share write today (naming.go's own
+		// path cleaning and the walk's root confinement both stand in front of
+		// it), but classified alongside ReasonNotRegularFile rather than left
+		// to fall through to tierOrdinary with the rest of internal/naming's
+		// reasons, since a latent root-escape signal is still one.
+		name:           "internal/naming's own root-escape signal ranks with the scanner's",
+		namingConstant: "ReasonPathNotRelative",
+		reason:         naming.ReasonPathNotRelative,
+		want:           0,
 	},
 	{
 		// Documented where it is declared as indistinguishable from a crafted
@@ -1051,6 +1087,20 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     2,
 	},
 	{
+		// #270: the aggregate stand-in for every ReasonNotRegularFile finding
+		// the walk could not afford to keep making past maxWalkedIrregular. It
+		// ranks with ReasonWalkTruncated and ReasonPruneBudgetExhausted rather
+		// than with the individual ReasonNotRegularFile findings that already
+		// hold tierRootEscape above — it is a record of the walk's own
+		// reporting cap having been spent, not itself a crafted-looking entry,
+		// so it must not buy a root's flood a second slot in a full report at
+		// tierRootEscape's price.
+		name:     "an irregular-entry reporting cap that ran out is operational trouble",
+		constant: "ReasonIrregularEntriesTruncated",
+		reason:   ReasonIrregularEntriesTruncated,
+		want:     2,
+	},
+	{
 		name:     "a truncated series folder is operational trouble",
 		constant: "ReasonSeriesFolderTruncated",
 		reason:   ReasonSeriesFolderTruncated,
@@ -1060,6 +1110,19 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		name:     "an episode slot held by an excluded file is operational trouble",
 		constant: "ReasonEpisodeSlotHeld",
 		reason:   ReasonEpisodeSlotHeld,
+		want:     2,
+	},
+	{
+		// #298: the aggregate stand-in for every ReasonEpisodeSlotHeld finding
+		// one series folder's writeEpisodes call could not afford to keep
+		// making past maxEpisodeSlotHeldFindings. It ranks with
+		// ReasonEpisodeSlotHeld itself rather than at a different tier,
+		// since it is only a report-shape cap on the same already-operational
+		// condition, so it must not buy a folder's dot-rename-armed flood a
+		// second tier's slot at another one's price.
+		name:     "a per-folder episode-slot-held reporting cap that ran out is operational trouble",
+		constant: "ReasonEpisodeSlotHeldTruncated",
+		reason:   ReasonEpisodeSlotHeldTruncated,
 		want:     2,
 	},
 	{
@@ -1089,14 +1152,54 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     3,
 	},
 	{
-		// internal/naming's ReasonNoEpisodeNumber, as a literal: the whole point
-		// of classifying by fallthrough is that this package does not import
-		// naming to know about it, so the test does not either. If that string
-		// ever changes, this row keeps passing and should — the claim is about
-		// the tier a reason from outside lands in, not about naming's wording.
-		name:   "a reason internal/naming records is ordinary junk",
-		reason: "no leading episode number",
-		want:   3,
+		// The rest of internal/naming's reasons, ReasonPathNotRelative above
+		// excepted, all land here by the same fallthrough — the files a
+		// household's own naming produced that simply did not parse. Each gets
+		// its own row rather than one stand-in, because
+		// TestUnmatchedPriorityNamesEveryReason now requires every constant
+		// naming's reasons.go declares to be named here, so a future addition
+		// on that side has to be tiered by hand rather than inherit this tier
+		// silently.
+		name:           "a filename with nothing left once its extension and punctuation are stripped is ordinary junk",
+		namingConstant: "ReasonNoTitle",
+		reason:         naming.ReasonNoTitle,
+		want:           3,
+	},
+	{
+		name:           "a file not exactly one season folder below its series is ordinary junk",
+		namingConstant: "ReasonNoSeasonFolder",
+		reason:         naming.ReasonNoSeasonFolder,
+		want:           3,
+	},
+	{
+		name:           "a filename with no leading episode number is ordinary junk",
+		namingConstant: "ReasonNoEpisodeNumber",
+		reason:         naming.ReasonNoEpisodeNumber,
+		want:           3,
+	},
+	{
+		name:           "a leading episode number of zero is ordinary junk",
+		namingConstant: "ReasonEpisodeNumberZero",
+		reason:         naming.ReasonEpisodeNumberZero,
+		want:           3,
+	},
+	{
+		name:           "a leading number too large to be an episode number is ordinary junk",
+		namingConstant: "ReasonEpisodeNumberTooLarge",
+		reason:         naming.ReasonEpisodeNumberTooLarge,
+		want:           3,
+	},
+	{
+		name:           "a second file claiming an episode slot another already took is ordinary junk",
+		namingConstant: "ReasonDuplicateEpisode",
+		reason:         naming.ReasonDuplicateEpisode,
+		want:           3,
+	},
+	{
+		name:           "a second folder claiming a season number another already took is ordinary junk",
+		namingConstant: "ReasonDuplicateSeasonFolder",
+		reason:         naming.ReasonDuplicateSeasonFolder,
+		want:           3,
 	},
 	{
 		// A reason from a build that classified something this one has never
@@ -1133,62 +1236,84 @@ func TestUnmatchedPriority(t *testing.T) {
 }
 
 // TestUnmatchedPriorityNamesEveryReason checks the tier table against the
-// constants the package actually declares. See scenario 5 in the file header.
+// constants each package actually declares — this one's own reasons.go, and,
+// since #263, internal/naming's. See scenario 5 in the file header.
 func TestUnmatchedPriorityNamesEveryReason(t *testing.T) {
 	// Attributes checked: the set of Reason* constant names declared in
-	// reasons.go and each one's value, against unmatchedPriorityCases.
+	// reasons.go and in internal/naming's own reasons.go, and each one's value,
+	// against unmatchedPriorityCases.
 	t.Parallel()
 
-	// Read out of the source rather than listed here, so that this is a
-	// question about the package rather than a second list to keep in step with
-	// the first. unmatchedPriority classifies by fallthrough: a constant added
-	// and never thought about is silently ordinary junk, which for the next
-	// reason as security-relevant as ReasonNotRegularFile would reopen #222
+	// Read out of the two sources rather than listed here, so that this is a
+	// question about the two packages rather than a second list to keep in step
+	// with the first. unmatchedPriority classifies everything but
+	// ReasonNotRegularFile and naming.ReasonPathNotRelative by fallthrough: a
+	// constant added and never thought about is silently ordinary junk, which
+	// for the next reason as security-relevant as either of those would reopen
+	// #222 (naming.ReasonPathNotRelative was exactly that gap, closed by #263)
 	// without changing a line of status.go. This is the failure that stops
 	// that, and updating this table is how a maintainer says which tier the new
-	// reason belongs in.
-	declared := declaredReasons(t)
-
-	tabled := make(map[string]string, len(unmatchedPriorityCases))
+	// reason belongs in — explicitly, even when the answer is "the same
+	// fallthrough tier as its siblings".
+	scannerTabled := make(map[string]string, len(unmatchedPriorityCases))
+	namingTabled := make(map[string]string, len(unmatchedPriorityCases))
 	for _, tc := range unmatchedPriorityCases {
-		if tc.constant == "" {
-			continue
+		switch {
+		case tc.constant != "":
+			scannerTabled[tc.constant] = tc.reason
+		case tc.namingConstant != "":
+			namingTabled[tc.namingConstant] = tc.reason
 		}
-		tabled[tc.constant] = tc.reason
 	}
+
+	checkReasonsTabled(t, "reasons.go", declaredReasons(t, "reasons.go"), scannerTabled)
+	checkReasonsTabled(t, "internal/naming's reasons.go",
+		declaredReasons(t, "../naming/reasons.go"), namingTabled)
+}
+
+// checkReasonsTabled fails the test for every name declared holds that tabled
+// does not classify, for every name tabled classifies with a value that has
+// drifted from what declared says for it, and for every name tabled
+// classifies that declared does not hold at all — the three ways an
+// unmatchedPriorityCases subset and the source it is meant to mirror can fall
+// out of step. label names that source, for the failure messages only.
+func checkReasonsTabled(t *testing.T, label string, declared, tabled map[string]string) {
+	t.Helper()
 
 	for _, name := range slices.Sorted(maps.Keys(declared)) {
 		value, ok := tabled[name]
 		if !ok {
-			t.Errorf("reasons.go declares %s and unmatchedPriorityCases does not rank it — a "+
+			t.Errorf("%s declares %s and unmatchedPriorityCases does not rank it — a "+
 				"reason nobody classified is ordinary junk by default, which a report under "+
-				"pressure drops first", name)
+				"pressure drops first", label, name)
 			continue
 		}
 		if value != declared[name] {
-			t.Errorf("unmatchedPriorityCases ranks %s as %q, but reasons.go declares it as %q "+
+			t.Errorf("unmatchedPriorityCases ranks %s as %q, but %s declares it as %q "+
 				"— the row is ranking a different reason than it names",
-				name, value, declared[name])
+				name, value, label, declared[name])
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(tabled)) {
 		if _, ok := declared[name]; !ok {
-			t.Errorf("unmatchedPriorityCases names %s as a declared reason, but reasons.go "+
-				"declares no such constant", name)
+			t.Errorf("unmatchedPriorityCases names %s as a reason declared by %s, but it "+
+				"declares no such constant", name, label)
 		}
 	}
 }
 
-// declaredReasons is every Reason* constant reasons.go declares, by identifier,
-// with its string value.
+// declaredReasons is every Reason* constant source declares, by identifier,
+// with its string value. source is a path to a reasons.go, this package's own
+// or internal/naming's, relative to this package's directory — where go test
+// sets the working directory, which is what lets "../naming/reasons.go" reach
+// the other package's file without a module-aware loader.
 //
 // Parsed rather than reflected over because a Go constant leaves nothing behind
 // to reflect on: the names are gone by the time the test runs, and the names are
 // exactly what is being checked.
-func declaredReasons(t *testing.T) map[string]string {
+func declaredReasons(t *testing.T, source string) map[string]string {
 	t.Helper()
 
-	const source = "reasons.go"
 	file, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
 	if err != nil {
 		t.Fatalf("%s could not be parsed: %v", source, err)
@@ -1228,4 +1353,137 @@ func declaredReasons(t *testing.T) map[string]string {
 			"nothing and every check below would pass vacuously", source)
 	}
 	return reasons
+}
+
+// TestTruncateUnmatchedPath covers the boundary maxUnmatchedPathRunes enforces
+// on its own, independent of addUnmatched's cap on entry count. See scenario 7
+// in the file header.
+func TestTruncateUnmatchedPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{
+			name: "an empty path is returned unchanged",
+			path: "",
+			want: "",
+		},
+		{
+			name: "an ordinary path well under the bound is returned unchanged",
+			path: "Inspector Morse/Extras/behind-the-scenes.mp4",
+			want: "Inspector Morse/Extras/behind-the-scenes.mp4",
+		},
+		{
+			name: "a path exactly at the bound is returned unchanged",
+			path: strings.Repeat("a", maxUnmatchedPathRunes),
+			want: strings.Repeat("a", maxUnmatchedPathRunes),
+		},
+		{
+			name: "a path one rune past the bound loses exactly that rune",
+			path: strings.Repeat("a", maxUnmatchedPathRunes+1),
+			want: strings.Repeat("a", maxUnmatchedPathRunes),
+		},
+		{
+			// A nested share deep and long enough to spell many times the bound in
+			// one path — the shape #224 is about — is still cut to exactly the
+			// bound, not merely reduced.
+			name: "a path far past the bound is cut to exactly the bound",
+			path: strings.Repeat("a", 10*maxUnmatchedPathRunes),
+			want: strings.Repeat("a", maxUnmatchedPathRunes),
+		},
+		{
+			// "€" is three bytes in UTF-8. Cutting mid-rune would split it into
+			// invalid UTF-8, the same failure truncateReason's own doc guards
+			// against for Reason.
+			name: "a multi-byte rune straddling the bound is kept whole or dropped whole",
+			path: strings.Repeat("€", maxUnmatchedPathRunes+5),
+			want: strings.Repeat("€", maxUnmatchedPathRunes),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: truncateUnmatchedPath's return, its rune count
+			// against maxUnmatchedPathRunes, and that the result is valid UTF-8.
+			t.Parallel()
+
+			got := truncateUnmatchedPath(tc.path)
+			if got != tc.want {
+				t.Errorf("truncateUnmatchedPath(%d runes) returned %d runes, want %d",
+					utf8.RuneCountInString(tc.path), utf8.RuneCountInString(got),
+					utf8.RuneCountInString(tc.want))
+			}
+			if n := utf8.RuneCountInString(got); n > maxUnmatchedPathRunes {
+				t.Errorf("truncateUnmatchedPath returned %d runes, want at most %d — the bound "+
+					"this function exists to enforce", n, maxUnmatchedPathRunes)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("truncateUnmatchedPath returned invalid UTF-8: %q", got)
+			}
+		})
+	}
+}
+
+// TestReportAddUnmatchedBoundsResponseSize proves that maxUnmatchedPathRunes
+// keeps a pathological share's report inside a defined ceiling even at
+// maxReportUnmatched's own 500-entry cap — the scenario #224 was opened for,
+// flagged during review of #27. See scenario 8 in the file header, and
+// maxUnmatchedPathRunes' own doc for the arithmetic this asserts.
+func TestReportAddUnmatchedBoundsResponseSize(t *testing.T) {
+	t.Parallel()
+
+	// A crafted path built entirely from a control character: every rune
+	// encoding/json must escape as \u00XX, six bytes each, rather than pass
+	// through as one byte the way an ordinary filename would — the worst case
+	// #224 itself names ("JSON-escaped control characters"), and a legal
+	// filename on this server's target filesystems, which forbid only "/" and
+	// NUL. Four times the bound, so the offer is genuinely long before
+	// truncateUnmatchedPath ever sees it, not merely equal to what it must cut
+	// to.
+	craftedPath := strings.Repeat("\x01", 4*maxUnmatchedPathRunes)
+
+	var report Report
+	report.Libraries = append(report.Libraries, LibrarySummary{Name: "Crafted Share", Type: library.TypeMovie})
+
+	// Past the entry cap too, so this asserts the worst case a real scan could
+	// offer: every one of the 500 kept entries is one of the maximal-length
+	// candidates, not diluted by shorter ones.
+	files := make([]library.UnmatchedFile, maxReportUnmatched+50)
+	for i := range files {
+		files[i] = library.UnmatchedFile{Path: craftedPath, Reason: ReasonUnplayableExtension}
+	}
+	report.addUnmatched(files)
+
+	if got := len(report.Unmatched); got != maxReportUnmatched {
+		t.Fatalf("the report holds %d entries, want %d — the entry cap is what the byte ceiling "+
+			"below assumes", got, maxReportUnmatched)
+	}
+
+	for i, f := range report.Unmatched {
+		if n := utf8.RuneCountInString(f.Path); n > maxUnmatchedPathRunes {
+			t.Errorf("report.Unmatched[%d].Path is %d runes, want at most %d — every kept entry "+
+				"has to respect the bound, not merely the list as a whole", i, n, maxUnmatchedPathRunes)
+		}
+	}
+
+	body, err := json.Marshal(report.Unmatched)
+	if err != nil {
+		t.Fatalf("json.Marshal(report.Unmatched): %v", err)
+	}
+
+	// Six bytes is \uXXXX's own worst case per rune, and 256 bytes is a
+	// generous allowance per entry for the JSON structure and Reason around
+	// each Path — far more than ReasonUnplayableExtension's actual length —
+	// so the ceiling is a statement about Path's bound rather than an
+	// assumption about Reason's.
+	const perEntryOverheadBytes = 256
+	ceiling := maxReportUnmatched * (maxUnmatchedPathRunes*6 + perEntryOverheadBytes)
+	if len(body) > ceiling {
+		t.Errorf("a pathological report's unmatched list marshals to %d bytes, want at most %d — "+
+			"maxUnmatchedPathRunes is supposed to keep a getScanStatus response bounded even at "+
+			"the 500-entry cap (#224)", len(body), ceiling)
+	}
 }

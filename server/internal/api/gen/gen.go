@@ -1142,6 +1142,19 @@ type ScanRequest struct {
 	// afterwards: continue-watching for that library is empty from then on,
 	// permanently.
 	//
+	// Those exceptions are permanent, not a gap this flag will one day
+	// close: it cannot reach a subtree the walk could not finish looking
+	// at, a directory it found renamed to a hidden name, or anything at
+	// all in a root whose pruned-byte budget ran out mid-walk, because
+	// each is a case the scan itself could not tell "gone" from "still
+	// there, just unseen" — and no request field will make this flag
+	// override that uncertainty. Clear whatever is doing the protecting
+	// first (put the directory's real name back, or delete the
+	// unreadable, over-deep or hidden directory from the share) and scan
+	// again; the walk will then either find the root genuinely empty, in
+	// which case this flag reaches it as usual, or find the directory's
+	// own content and reconcile that instead.
+	//
 	// Send it only for a root confirmed by hand to be genuinely empty. It is
 	// independent of `full`, and neither implies the other.
 	//

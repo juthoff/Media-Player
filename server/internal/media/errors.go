@@ -33,13 +33,16 @@ var (
 	// directory, a device node, a socket, a named pipe, or a symbolic link
 	// standing where the walk saw a file.
 	//
-	// It is a fact about a descriptor rather than the verdict of a check on a
-	// name: Probe decides on an fstat of the file it opened beneath the library
-	// root, so nothing outside that root was read to reach here and the entry
-	// cannot have changed back in between. It covers the last component of the
-	// path only — a directory above it that has become a link out of the root is
-	// refused by os.Root before this can be reached, and comes back as a plain
-	// error instead (issue #96).
+	// It is never the verdict of a check on a path this process composed.
+	// Either Probe fstats the file it opened beneath the library root — so
+	// nothing outside that root was read to reach here, and the entry cannot
+	// have changed back in between — or os.Root declined to resolve the name at
+	// all, which is what a directory above the last component that has become a
+	// link out of the root produces: openInRoot's escapesRoot recognises that
+	// refusal and reports it here rather than letting it read as an ordinary
+	// I/O failure (issue #96). Nothing was opened on that second path, and
+	// either way no child process was ever started for the name — both are
+	// settled before ffprobe or ffmpeg is forked.
 	//
 	// A sentinel rather than the plain error it replaces, because the scanner has
 	// to tell it apart to record ReasonNotRegularFile against the file while
@@ -74,6 +77,20 @@ var (
 	// trampoline and never sees it.
 	ErrProbeMemoryLimitFailed = errors.New("media: the memory-limit trampoline could not run ffprobe")
 
+	// ErrProbeArgvRejected reports that the ffprobe New resolved refused one
+	// of the flags probeArgs builds — not a file, since New discovers this
+	// once at construction, against a synthetic self-test frame, before any
+	// file is ever handed to it.
+	//
+	// #206 added three flags young enough that an older or differently-built
+	// ffprobe may reject them outright: -max_pixels and -max_alloc, from
+	// libavcodec 3.4, and -max_streams. Without this check, a rejected argv
+	// would fail every probe in a scan identically, which classifyProbeFailure
+	// reads as dropFile, and a full rescan (removeVanished) would then delete
+	// every media_file row that vanished — which, since every probe fails the
+	// same way, is the whole library (issue #208).
+	ErrProbeArgvRejected = errors.New("media: ffprobe rejected an argument this package requires")
+
 	// ErrExtractUnavailable reports that the ffmpeg binary could not be found.
 	// NewThumbnailer returns it wrapped, the counterpart to ErrProbeUnavailable
 	// and told apart from it for the same reason: it is a fact about the
@@ -99,6 +116,41 @@ var (
 	// the machine, and it costs that file its thumbnail and nothing more.
 	ErrNoFrame = errors.New("media: ffmpeg produced no frame")
 
+	// ErrExtractAllocCeiling reports that ffmpeg exited cleanly having written
+	// no frame, and that the same run's stderr carries the shape a
+	// thumbnailArgs -max_alloc refusal leaves behind rather than an ordinary
+	// past-EOF seek.
+	//
+	// av_malloc returns NULL on a cap violation and has no way to say why —
+	// libavutil reports it exactly the way it would report real ENOMEM under
+	// memory pressure, "Cannot allocate memory", glued into an otherwise
+	// ordinary demuxing or decoding error line — so ffmpeg exits 0 having
+	// decoded nothing, the identical outcome a seek landing past the end of a
+	// container that overstates its own duration produces. Extract could not
+	// tell the two apart until this existed: both read as ErrNoFrame, so an
+	// operator watching maxDecodeAlloc refuse a legitimate 10-bit 4:4:4 frame
+	// saw the same log line a shorter-than-advertised file produces, and had
+	// no way to know which of "raise the ceiling" and "nothing to do here" was
+	// the right response (#210, follow-up from #195).
+	//
+	// Always returned wrapping ErrNoFrame, never instead of it: errors.Is
+	// against ErrNoFrame still matches, so any caller written before this
+	// value existed keeps seeing exactly what it always saw. This is the
+	// finer answer for a caller that has since been taught the difference.
+	// isAllocCeilingRefusal is the heuristic that decides, and its own comment
+	// states the limit it cannot resolve on wording alone: the identical
+	// string also names genuine memory pressure, which this cannot rule out.
+	//
+	// Nothing in this package keys a cache on this value — #194, the issue
+	// that would have wanted one, was closed not-planned, deliberately, so
+	// that a permanently-failing file keeps being retried until a future
+	// ffmpeg or bound change reaches it rather than being memoised as broken.
+	// This sentinel exists so that whichever retry policy is eventually built
+	// can tell "the ceiling refused this" from "this file lies about its
+	// length" apart, and key on the one that a raised ceiling actually
+	// invalidates.
+	ErrExtractAllocCeiling = errors.New("media: ffmpeg exited with no frame after an allocation-ceiling refusal")
+
 	// ErrExtractInterrupted reports that ffmpeg was killed by a signal rather
 	// than exiting on its own.
 	//
@@ -115,6 +167,20 @@ var (
 	// picture and nothing more, where its probe-side counterpart stops the
 	// scan root: an extraction that never happened leaves the title indexed.
 	ErrExtractMemoryLimitFailed = errors.New("media: the memory-limit trampoline could not run ffmpeg")
+
+	// ErrExtractArgvRejected is ErrProbeArgvRejected's counterpart for
+	// NewThumbnailer and thumbnailArgs: the resolved ffmpeg refused one of
+	// #195's four additions — -threads, -filter_threads, -max_pixels or
+	// -max_alloc — against a synthetic self-test frame, before any file is
+	// ever handed to it.
+	//
+	// Milder than its probe-side counterpart once it does happen — a
+	// rejected thumbnailArgs argv costs every title its thumbnail rather than
+	// its row — but no less silent without this check: media.Extract turns
+	// the rejection into an *ExtractError the scanner logs as a warning and
+	// otherwise ignores, one line per file per scan, forever (#194's failure
+	// class, and issue #208).
+	ErrExtractArgvRejected = errors.New("media: ffmpeg rejected an argument this package requires")
 )
 
 // ProbeError reports that ffprobe ran and refused the file — it is not media,
@@ -125,12 +191,15 @@ var (
 // there was nothing to render a verdict about.
 //
 // Code and Message come from ffprobe's own -show_error object rather than from
-// its stderr, and that is load-bearing. ffprobe prefixes every stderr
-// diagnostic with the absolute path it was given ("/mnt/media/Film.mp4: Invalid
-// data found when processing input"), the scanner turns this error into an
-// unmatched_file row, and the contract serves that row's reason to clients. The
-// -show_error object names the fault without naming the file, so it is safe the
-// whole way out. Stderr is logged inside this package and goes no further.
+// its stderr, and that is load-bearing. The scanner turns this error into an
+// unmatched_file row and the contract serves that row's reason to clients, so
+// what travels out has to be a bounded statement of the fault rather than a
+// line of ffmpeg's own prose — which arrives with the input argument glued to
+// the front ("/dev/fd/3: Invalid data found when processing input", since
+// probeDescriptorPath is what the argv names these days rather than the file's
+// own path) and in wording the build chooses. The -show_error object names the
+// fault and nothing else, so it is safe the whole way out. Stderr is logged
+// inside this package and goes no further.
 type ProbeError struct {
 	// ExitCode is the status ffprobe exited with, always positive. A process
 	// killed by a signal never reaches this type — that is ErrProbeInterrupted,
@@ -160,9 +229,12 @@ func (e *ProbeError) Error() string {
 // in it to grab, or none this build of ffmpeg can decode.
 //
 // It carries only the exit status, where ProbeError also carries a message.
-// ffprobe has -show_error, which names a fault on stdout without naming the
-// file; ffmpeg has no equivalent, and writes its diagnostics to stderr with the
-// input path glued into them. Those are logged inside this package and go no
+// ffprobe has -show_error, which states a fault as data on stdout; ffmpeg has
+// no equivalent and writes prose to stderr with its input argument glued into
+// it — probeDescriptorPath rather than the file's own path these days, so what
+// stops those lines travelling further is not that they would disclose the
+// mount but that nothing here will serve a client a sentence the ffmpeg build
+// chooses the wording of. They are logged inside this package and go no
 // further, so what is left to report out here is the status.
 //
 // That costs nothing this server acts on: unlike a probe failure, which decides

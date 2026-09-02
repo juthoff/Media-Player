@@ -212,6 +212,34 @@
 //     still on disk — the number of unmatched rows reading
 //     ReasonPruneBudgetExhausted and the Path the one of them carries, and
 //     that the pruned-budget WARN was logged
+//  25. a dot-rename and a genuine deletion both survive a spent pruned-byte
+//     budget without either being misattributed by the other's evidence —
+//     #284(a) and (b), and what scenario 24 does not itself say: it proves
+//     the removal pass does not run, not that the dot-rename pass — the other
+//     thing walkResult.prunedIncomplete gates — stays correctly silent too.
+//     One directory here really was renamed to its own dot-prefix, evidence
+//     the walk saw and then lost to the same budget scenario 24's flood
+//     spends; another really was deleted, with an unrelated dot-prefixed
+//     directory sitting elsewhere in the same root, naming neither of them,
+//     for the coincidence #284(b) is about. Checks: Status.State and
+//     Status.Error, Counts.FilesSeen and Unmatched, that both rows survive
+//     untouched, that neither of them nor anything else earns a
+//     ReasonDirectoryRenamed entry, the number of unmatched rows reading
+//     ReasonPruneBudgetExhausted, and that the pruned-budget WARN fired while
+//     the dot-rename WARN did not
+//  26. a skip-flood that only spends the pruned-byte sub-budget still reaches
+//     errRootEmptied — #284(c). Before #239 split the walk's one budget in
+//     two, a flood large enough to spend it always set walkResult.truncated,
+//     and this guard's own !walked.truncated term kept it from ever reaching
+//     the emptyRootRisk check below it. A flood that spends only the new
+//     sub-budget does not set walked.truncated, so this same guard is
+//     reachable through it for the first time — an undocumented
+//     StateCompleted -> StateFailed change scenario 14 and scenario 16 do not
+//     themselves cover, since neither one's fixture ever spends this
+//     sub-budget. Checks: Status.State and Status.Error, that it names the
+//     library and allowEmptyRoot while carrying no mount point, Counts (all
+//     zero), the ID and RelativePath of the one row the refused run must not
+//     have touched, and that the pruned-budget WARN was logged
 //
 // Out of scope:
 //   - The HTTP layer that will map these onto 202, 409 and 404. The operations
@@ -1241,10 +1269,15 @@ func TestStatus(t *testing.T) {
 			roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
 
 			probedAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
+			// The size the fork on disk really has, so the seeded row describes
+			// it exactly rather than approximately. Built from the same helper
+			// that wrote it a moment ago, because the file carries its own name
+			// now and a literal here would drift the first time that changes.
+			forkSize := int64(len(minimalMP4(t, "._Ghost.mp4", defaultFiller)))
 			stale, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
 				LibraryID:       roots[0].ID,
 				RelativePath:    "._Ghost.mp4",
-				SizeBytes:       int64(len(minimalMP4(defaultFiller))),
+				SizeBytes:       forkSize,
 				ModTime:         probedAt,
 				Container:       ptr("mp4"),
 				VideoCodec:      ptr("h264"),
@@ -3056,6 +3089,230 @@ func TestStatus(t *testing.T) {
 			t.Error("no warning logged for the pruned-byte sub-budget — the fixture is supposed " +
 				"to spend it, and a run that never did would leave every row above standing for " +
 				"the ordinary reason, proving nothing about what happens once it does")
+		}
+	})
+
+	t.Run("a dot-rename and a genuine deletion both survive a spent pruned-byte budget without either being misattributed by the other's evidence", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Counts.FilesSeen
+		// and Unmatched, that the renamed directory's row and the genuinely
+		// deleted directory's row both survive untouched, that neither of
+		// them — nor anything else — earns a ReasonDirectoryRenamed entry,
+		// the number of unmatched rows reading ReasonPruneBudgetExhausted,
+		// and that the pruned-budget WARN fired while the dot-rename WARN
+		// did not.
+		//
+		// #284(a) and (b). scanRoot's dot-rename pass and its removeVanished
+		// call are gated on the identical !walked.prunedIncomplete condition
+		// (reconcile.go), so once chargePruned's budget is spent the two are
+		// skipped together, wholesale, never per directory. This fixture
+		// holds one directory that really was renamed to its own
+		// dot-prefix — the walk saw the evidence, only to lose it to the
+		// same flood scenario 24 already spends the budget with — and one
+		// that really was deleted, with an unrelated dot-prefixed directory
+		// sitting elsewhere in the root, naming neither the renamed
+		// directory nor the deleted one. A build that consulted
+		// walkResult.hiddenDirs per directory instead of gating the whole
+		// pass on the flag could get either wrong: crediting the rename
+		// because its own evidence happened to survive the flood, or
+		// crediting the deletion because reconcile.go's climb in the rename
+		// loop matched it against the unrelated dot-sibling by mistake —
+		// reopening #238 through the pruned budget rather than through the
+		// original unconditional-deletion bug it was filed for. What
+		// actually happens is coarser and safer than either: both rows are
+		// left standing by the whole-root skip, and the report says only
+		// that the removal pass did not run — never that either directory
+		// was recognised as a rename.
+		t.Parallel()
+
+		root := t.TempDir()
+		writeMedia(t, root, "Alien (1979)/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Vanished Title/Movie.mp4", defaultFiller)
+		writeMedia(t, root, "Other Title/Movie.mp4", defaultFiller)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		s, recorder := recordingScanner(t, db, fake)
+
+		if first := runScan(t, s, scanner.Request{}); first.State != scanner.StateCompleted {
+			t.Fatalf("the first Status.State = %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		alien := mediaFileAt(t, db, roots[0].ID, "Alien (1979)/Movie.mp4")
+		vanished := mediaFileAt(t, db, roots[0].ID, "Vanished Title/Movie.mp4")
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 3 {
+			t.Fatalf("the first scan indexed %d films, want 3", len(films))
+		}
+
+		// Real evidence for a real rename.
+		renameUnder(t, root, "Alien (1979)", ".Alien (1979)")
+		// A real deletion, with no dot-sibling of its own anywhere in the root.
+		removeDirUnder(t, root, "Vanished Title")
+		// The coincidence #284(b) is about: a dot-prefixed directory sitting in
+		// the same root as both, naming neither of them — the same kind of
+		// artefact a macOS client leaves behind on an ordinary share.
+		if err := os.MkdirAll(filepath.Join(root, ".Spotlight-V100"), 0o755); err != nil {
+			t.Fatalf("creating the unrelated dot-sibling: %v", err)
+		}
+
+		// Spends the walk's pruned-byte sub-budget, which is what puts every
+		// directory above beyond the dot-rename pass's own reach.
+		flood := skipFloodChain(t, root, "Tief")
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q — a walk that still sees Other Title's film "+
+				"and only overspends the pruned-byte sub-budget must complete, not fail",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, unmatched: flood.protected + 1})
+
+		var pruneRows, renameRows int
+		for _, row := range unmatchedFor(t, db, roots[0].ID) {
+			switch row.Reason {
+			case scanner.ReasonPruneBudgetExhausted:
+				pruneRows++
+			case scanner.ReasonDirectoryRenamed:
+				renameRows++
+			}
+		}
+		if pruneRows != 1 {
+			t.Fatalf("the index holds %d rows reading %q, want exactly 1", pruneRows,
+				scanner.ReasonPruneBudgetExhausted)
+		}
+		if renameRows != 0 {
+			t.Errorf("the index holds %d rows reading %q, want none — the dot-rename pass is "+
+				"skipped wholesale once the pruned-byte budget is spent, not run selectively per "+
+				"directory, so not even the directory that really was renamed earns this reason "+
+				"this run", renameRows, scanner.ReasonDirectoryRenamed)
+		}
+
+		for _, kept := range []struct {
+			what string
+			row  library.MediaFile
+		}{
+			{"the directory that was really renamed to its own dot-prefix", alien},
+			{"the directory that was really deleted, beside an unrelated dot-sibling elsewhere", vanished},
+		} {
+			got, err := db.MediaFiles().Get(t.Context(), kept.row.ID)
+			if err != nil {
+				t.Errorf("MediaFiles().Get(%q) = %v, want the row for %s to survive — a scan whose "+
+					"pruned-byte budget ran out removes nothing from this root at all",
+					kept.row.ID, err, kept.what)
+				continue
+			}
+			if got.RelativePath != kept.row.RelativePath {
+				t.Errorf("the surviving row for %s has RelativePath %q, want %q",
+					kept.what, got.RelativePath, kept.row.RelativePath)
+			}
+		}
+
+		var sawPrunedBudget, sawRename bool
+		for _, w := range recorder.warnings(t) {
+			switch w.Message {
+			case "a library root pruned more subtrees than this scan will individually protect":
+				sawPrunedBudget = true
+			case "one or more directories were protected as dot-renamed rather than reconciled as removed":
+				sawRename = true
+			}
+		}
+		if !sawPrunedBudget {
+			t.Error("no warning logged for the pruned-byte sub-budget — the fixture is supposed " +
+				"to spend it, and the rest of this scenario proves nothing about the dot-rename " +
+				"pass being skipped along with it otherwise")
+		}
+		if sawRename {
+			t.Error("a dot-rename warning was logged even though the pruned-byte budget was " +
+				"spent — reconcile.go's own !walked.prunedIncomplete gate did not hold")
+		}
+	})
+
+	t.Run("a skip-flood that only spends the pruned-byte sub-budget still reaches errRootEmptied", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, that it names the
+		// library and allowEmptyRoot while carrying no mount point, Counts (all
+		// zero), the ID and RelativePath of the one row the refused run must
+		// not have touched, and that the pruned-budget WARN was logged.
+		//
+		// #284(c). Before #239 split the walk's one whole-root budget into
+		// maxWalkedBytes and the separate maxPrunedBytes sub-budget, a flood
+		// large enough to spend either of them set walkResult.truncated — and
+		// scanRoot's empty-root guard is gated on !walked.truncated, so a
+		// truncated walk never reached the emptyRootRisk check this scenario is
+		// about. A flood that spends only the new sub-budget leaves
+		// walked.truncated false (see reconcile.go's own comment on why
+		// walked.prunedIncomplete is deliberately not a fourth gate on this
+		// same guard), so it reaches that check for the first time: an
+		// undocumented StateCompleted -> StateFailed change neither scenario 14
+		// nor scenario 16 covers, since neither one's fixture ever spends this
+		// sub-budget rather than the whole-root one.
+		t.Parallel()
+
+		root := t.TempDir()
+		// Nowhere near the flood, deliberately: which of the flood's own
+		// children the sub-budget actually protects is whatever order the
+		// filesystem hands them back in, not the order they were created
+		// (skipFloodTree.childPath's own doc), so a row seeded under one of
+		// them would only demonstrate this guard, never prove it reaches this
+		// check on every run. A bare top-level path the walk will never find
+		// on disk at all is what scenario 16's own deletedLibraryFolder rests
+		// on for the identical reason, and what this scenario needs here:
+		// no skipped prefix the flood produces is ever a top-level filename,
+		// so underSkippedSubtree can never protect it regardless of order.
+		skipFloodChain(t, root, "Tief")
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+		// Seeded directly rather than by an earlier scan: the point is a row
+		// the walk will not confirm one way or the other, which a real scan
+		// of this root — nothing on it plays — could never produce itself.
+		vanished := seedIndexedRow(t, db, roots[0].ID, "Verschollen (1963).mp4")
+
+		s, recorder := recordingScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateFailed {
+			t.Fatalf("Status.State = %q (%s), want %q — a walk that saw no indexed file at all, "+
+				"while the flood it also saw only spent the pruned-byte sub-budget rather than "+
+				"truncating, must be refused the same as any other root the walk cannot vouch for "+
+				"as truly empty",
+				status.State, status.Error, scanner.StateFailed)
+		}
+		if !strings.Contains(status.Error, "Filme") {
+			t.Errorf("Status.Error = %q, want it to name the library %q", status.Error, "Filme")
+		}
+		if !strings.Contains(status.Error, "allowEmptyRoot") {
+			t.Errorf("Status.Error = %q, want it to name allowEmptyRoot — the refusal is only "+
+				"tolerable because it says how to override it for a root that really is empty",
+				status.Error)
+		}
+		if strings.Contains(status.Error, root) || strings.Contains(status.Error, "/") {
+			t.Errorf("Status.Error = %q, want no mount point in it: the contract serves this "+
+				"string to clients", status.Error)
+		}
+
+		checkCounts(t, status.Counts, counts{})
+
+		got, err := db.MediaFiles().Get(t.Context(), vanished.ID)
+		if err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the row for %q — a refused root is left "+
+				"exactly as it was", vanished.ID, err, vanished.RelativePath)
+		} else if got.RelativePath != vanished.RelativePath {
+			t.Errorf("the row's RelativePath = %q, want %q", got.RelativePath, vanished.RelativePath)
+		}
+
+		var sawPrunedBudget bool
+		for _, w := range recorder.warnings(t) {
+			if w.Message == "a library root pruned more subtrees than this scan will individually protect" {
+				sawPrunedBudget = true
+			}
+		}
+		if !sawPrunedBudget {
+			t.Error("no warning logged for the pruned-byte sub-budget — the fixture is supposed " +
+				"to spend it, and a refusal reached without spending it would prove only that the " +
+				"guard still fires for an ordinary empty root")
 		}
 	})
 }

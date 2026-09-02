@@ -51,17 +51,24 @@
 //  9. a symbolic link is reported rather than followed — checks: the report
 //     entries and their Reason for a link to a file and a link to a directory,
 //     Counts.FilesSeen, and that nothing below the linked directory was indexed
-//  10. a probe that outlives its deadline costs one file rather than the title —
+//  10. an indexed file replaced by a symbolic link has its row withdrawn at walk
+//     time — checks: the report entry's Path and Reason, Counts.FilesSeen and
+//     FilesRemoved, ErrNotFound from MediaFiles().GetByLocation, and that the
+//     film built from the file is gone too. The probe-time half of this same
+//     asymmetry — the walk still sees a regular file, and only the probe's own
+//     open meets the link — needs the deterministic afterProbing hook rather
+//     than a real race, so it lives in substitution_unix_test.go instead (#250).
+//  11. a probe that outlives its deadline costs one file rather than the title —
 //     checks: the report entry's Reason, that the file keeps its media_file row
 //     and its previously probed fields, and that nothing was removed
-//  11. an already-indexed file that starts refusing opaquely keeps its row —
+//  12. an already-indexed file that starts refusing opaquely keeps its row —
 //     checks: Status.State, the five counters, the report entry's Path and
 //     Reason, and that the file's MediaFile.ID, its DurationSeconds, and the
 //     Movie built from it are the ones the first scan wrote
-//  12. a series is stamped as changed when it gains or loses an episode —
+//  13. a series is stamped as changed when it gains or loses an episode —
 //     checks: Series.UpdatedAt after an addition, after a removal, and after a
 //     rescan that changed nothing
-//  13. a root that walks to nothing is refused rather than emptied, and only
+//  14. a root that walks to nothing is refused rather than emptied, and only
 //     allowEmptyRoot lets it through — checks: Status.State and Status.Error,
 //     that every media_file, movie and unmatched_file row survives both an
 //     incremental and a full rescan, Counts.FilesRemoved for each, that a
@@ -69,10 +76,10 @@
 //     allowEmptyRoot completes the removal for the root it names and leaves the
 //     root it does not alone, and the warning that removal writes — its level,
 //     its library, its count of doomed rows, and that it names no mount point
-//  14. allowEmptyRoot changes nothing about a root that still has its files —
+//  15. allowEmptyRoot changes nothing about a root that still has its files —
 //     checks: the five counters, the paths ffprobe was asked about after the
 //     first run, and every MediaFile.ID and Movie.ID
-//  15. allowEmptyRoot naming no library is refused by the scanner itself —
+//  16. allowEmptyRoot naming no library is refused by the scanner itself —
 //     checks: the error Start returns, Status.State afterwards, and that the
 //     movie rows of a root that walked to nothing survive it
 //
@@ -722,6 +729,70 @@ func TestRescan(t *testing.T) {
 		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].Title != "Casablanca" {
 			t.Errorf("the root holds %v, want the one real film — a link indexed alongside its "+
 				"target is the same film twice", films)
+		}
+	})
+
+	t.Run("an indexed file replaced by a symbolic link has its row withdrawn at walk time", func(t *testing.T) {
+		// Attributes checked: the report entry's Path and Reason, Counts.FilesSeen
+		// and FilesRemoved, ErrNotFound from MediaFiles().GetByLocation, and that
+		// the film built from the file is gone too.
+		t.Parallel()
+
+		// doc.go's "Nothing is dropped silently" section draws the line this
+		// scenario pins: a non-regular entry the walk itself finds in a file's
+		// place withdraws the row before a probe is ever attempted, the same way
+		// a vanished file's row is withdrawn. The scenario above already covers a
+		// link present from the start of a scan; this one replaces an
+		// already-indexed file between two scans instead, so the row it withdraws
+		// is a real one rather than a row that was never written (#250). The
+		// probe-time counterpart — the walk still sees a regular file, and only
+		// the probe's own open meets the link — is TestFileReplacedBySymlinkMidProbe
+		// in substitution_unix_test.go, since staging that narrower window
+		// deterministically needs the afterProbing hook rather than this file's
+		// two-scan pattern.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		// A second, untouched file so the root does not walk to nothing once
+		// Casablanca becomes a link: FilesSeen == 0 against an index that already
+		// holds files is the empty-root guard's own trigger (reconcile.go), and
+		// this scenario means to reach removeVanished rather than that refusal.
+		films := writeTree(t, "Casablanca.mp4", "Metropolis.mp4")
+		elsewhere := writeTree(t, "Versteckt.mp4")
+
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		first := runScan(t, newScanner(t, db, fake), scanner.Request{})
+		checkCounts(t, first.Counts, counts{seen: 2, added: 2})
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Casablanca.mp4"); err != nil {
+			t.Fatalf("reading the file the first scan indexed: %v", err)
+		}
+
+		// Between the two scans, not during either one: the household's own
+		// editing rather than a race. The file is removed and a symbolic link to
+		// something outside the library put in its exact place, the same
+		// substitution the scenario above stages, but this time over a path the
+		// index already has a row for.
+		removeUnder(t, films, "Casablanca.mp4")
+		if err := os.Symlink(elsewhere, filepath.Join(films, "Casablanca.mp4")); err != nil {
+			t.Fatalf("staging the replacement link: %v", err)
+		}
+
+		second := runScan(t, newScanner(t, db, fake), scanner.Request{})
+		checkCounts(t, second.Counts, counts{seen: 1, removed: 1, unmatched: 1})
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Casablanca.mp4" || report[0].Reason != scanner.ReasonNotRegularFile {
+			t.Fatalf("the report reads %v, want one entry for %q because %q", report, "Casablanca.mp4",
+				scanner.ReasonNotRegularFile)
+		}
+
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Casablanca.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound — the walk classified "+
+				"the replacement before any probe ran, which withdraws the row on the same rule a "+
+				"vanished file's row is withdrawn", "Casablanca.mp4", err)
+		}
+		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].Title != "Metropolis" {
+			t.Errorf("the root holds %v, want the one untouched film — the title that played from "+
+				"the replaced file must not survive its row", films)
 		}
 	})
 

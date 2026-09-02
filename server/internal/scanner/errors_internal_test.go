@@ -24,6 +24,8 @@
 //  6. rootFailure's default arm answers for an error that is neither
 //     sentinel, bare or wrapped, and leaks neither a path nor the
 //     underlying error's own text
+//  7. rootFailure renders the index-too-large sentence through the wrapper,
+//     naming what an operator has to do rather than inviting a plain rescan
 package scanner
 
 import (
@@ -69,7 +71,7 @@ func TestRootUntouchedErrorMessage(t *testing.T) {
 func TestRootUntouchedErrorIs(t *testing.T) {
 	t.Parallel()
 
-	sentinels := []error{errRootUnreadable, errRootEmptied, context.Canceled}
+	sentinels := []error{errRootUnreadable, errRootEmptied, errRootIndexTooLarge, context.Canceled}
 	tests := []struct {
 		name string
 		err  error
@@ -77,6 +79,7 @@ func TestRootUntouchedErrorIs(t *testing.T) {
 	}{
 		{"an unreadable root", errRootUnreadable, errRootUnreadable},
 		{"an emptied root", errRootEmptied, errRootEmptied},
+		{"a root whose index outgrew the cap", errRootIndexTooLarge, errRootIndexTooLarge},
 		{"a cancelled probe pass", context.Canceled, context.Canceled},
 		{"a wrapped sentinel wrapped again", fmt.Errorf("%w", errRootUnreadable), errRootUnreadable},
 		{"a plain storage error", errBoom, errBoom},
@@ -155,6 +158,9 @@ func TestRootFailure(t *testing.T) {
 			"library root unreachable: Filme", ""},
 		{"an emptied root, bare", errRootEmptied, "", "allowEmptyRoot"},
 		{"an emptied root, wrapped", &rootUntouchedError{errRootEmptied}, "", "allowEmptyRoot"},
+		{"a root whose index outgrew the cap, bare", errRootIndexTooLarge, "", "prune its excess rows"},
+		{"a root whose index outgrew the cap, wrapped", &rootUntouchedError{errRootIndexTooLarge},
+			"", "prune its excess rows"},
 		{"a plain storage error, bare", errBoom, "the scan of Filme could not be completed", ""},
 		{"a plain storage error, wrapped", &rootUntouchedError{errBoom},
 			"the scan of Filme could not be completed", ""},

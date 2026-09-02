@@ -1,0 +1,141 @@
+// Test for maxReportUnmatched (status.go) against contracts/openapi.yaml's
+// ScanReport.unmatched.maxItems: the same cap, declared independently in two
+// places and kept in sync by convention only until now.
+//
+// Package scanner, not scanner_test, for the same reason probe_internal_test.go
+// and status_internal_test.go are: maxReportUnmatched is unexported, and this
+// test's whole point is to compare it directly against the contract rather than
+// against a number restated by hand, which would only move the drift this test
+// exists to catch one level out.
+//
+// Mirrors server/contract_test.go's approach to reading the contract — the
+// document parsed into a generic yaml.Node tree rather than a typed struct, so
+// a maxItems moved or renamed is a missing node this test reports rather than a
+// struct field that silently decodes to its zero value — but that file's
+// helpers are not imported: they live in package server_test, a different
+// package in a different module-relative directory, and a _test.go file is not
+// importable across packages regardless. The handful of them this scenario
+// needs (locating the contract, walking a mapping by key, reading a scalar) are
+// restated here at the scope this file actually uses.
+//
+// Scenarios:
+//  1. contracts/openapi.yaml's components.schemas.ScanReport.properties.
+//     unmatched.maxItems equals maxReportUnmatched — checks: the integer value
+//     of that node against the constant, and that the node exists at all.
+package scanner
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// contractPath locates the checked-in contract by walking up from the test's
+// working directory until it finds contracts/openapi.yaml. `go test
+// ./server/...` runs each package from its own directory, so this package sees
+// server/internal/scanner rather than the repository root that
+// server/contract_test.go's equivalent walk starts from. A module checked out
+// or vendored without the surrounding repository has nothing to compare
+// against, so the caller skips rather than fails.
+func contractPath(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
+	}
+	for {
+		path := filepath.Join(dir, "contracts", "openapi.yaml")
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Skip("skipping: contracts/openapi.yaml not found above this package — " +
+				"the server module appears to be checked out without the surrounding repository")
+		}
+		dir = parent
+	}
+}
+
+// loadContract parses the contract into a generic node tree and returns its
+// root mapping. A missing or unparseable contract is a hard failure rather than
+// a skip: contractPath has already established that the file exists, so at
+// this point it is expected to parse.
+func loadContract(t *testing.T) *yaml.Node {
+	t.Helper()
+
+	path := contractPath(t)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
+		t.Fatalf("%s: expected a single YAML document, got %d", path, len(doc.Content))
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		t.Fatalf("%s: expected the document root to be a mapping", path)
+	}
+	return root
+}
+
+// field returns the value stored under one key of a mapping, or nil if the
+// node is not a mapping or has no such key. Returning nil rather than a zero
+// node keeps the caller's "is it there at all?" check readable.
+func field(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// TestMaxReportUnmatchedMatchesContract asserts that maxReportUnmatched and the
+// contract's ScanReport.unmatched.maxItems express the same cap.
+//
+// Flagged during review of #27: both numbers already carry a comment pointing
+// at the other (status.go's on maxReportUnmatched, the contract's own `# Kept
+// in step with maxReportUnmatched...` beside maxItems), but a comment is not
+// enforced by anything — a future edit to either without the matching edit to
+// the other would drift silently, caught by neither `make generate` (the
+// generated server validates no response body against maxItems) nor any other
+// test. This is the check that makes the drift a build failure instead.
+func TestMaxReportUnmatchedMatchesContract(t *testing.T) {
+	root := loadContract(t)
+
+	const path = "components.schemas.ScanReport.properties.unmatched.maxItems"
+
+	schemas := field(field(root, "components"), "schemas")
+	scanReport := field(schemas, "ScanReport")
+	unmatched := field(field(scanReport, "properties"), "unmatched")
+	maxItems := field(unmatched, "maxItems")
+	if maxItems == nil {
+		t.Fatalf("contracts/openapi.yaml: %s not found — either the schema was renamed or the "+
+			"cap was dropped, and this test can no longer compare it against maxReportUnmatched", path)
+	}
+
+	got, err := strconv.Atoi(maxItems.Value)
+	if err != nil {
+		t.Fatalf("contracts/openapi.yaml:%d: %s is %q, not an integer: %v",
+			maxItems.Line, path, maxItems.Value, err)
+	}
+
+	if got != maxReportUnmatched {
+		t.Errorf("contracts/openapi.yaml:%d: %s is %d, but maxReportUnmatched (status.go) is %d — "+
+			"the two express the same cap on ScanReport.unmatched and must be changed together",
+			maxItems.Line, path, got, maxReportUnmatched)
+	}
+}

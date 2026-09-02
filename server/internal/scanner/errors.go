@@ -39,9 +39,11 @@ var (
 
 // errRootUnreadable is what a walk returns when the root itself could not be
 // read: its own stat failing, the configured path turning out not to be a
-// directory, its open failing, or one of its own batched reads failing partway
-// through. Every one of those gives the whole root up, and the caller leaves
-// every row under it exactly as the index already had it.
+// directory, its open failing, one of its own batched reads failing partway
+// through, or the directory os.OpenRoot and openDirInRoot resolved turning
+// out not to be the one the earlier stat approved (#279). Every one of those
+// gives the whole root up, and the caller leaves every row under it exactly
+// as the index already had it.
 //
 // A directory below the root failing the same way is specifically not this.
 // That case is scoped rather than fatal — the walk prunes just that subtree,
@@ -75,6 +77,36 @@ var errRootUnreadable = errors.New("scanner: a library root could not be read")
 // until #65, so an operator asking to re-probe after a parser change was also,
 // silently, asking for this.
 var errRootEmptied = errors.New("scanner: a library root that held files walked to nothing")
+
+// errRootIndexTooLarge is what loadRoot returns when the index already holds
+// more media_file rows for one root than maxIndexedFiles allows, checked
+// before a single one of them is read.
+//
+// The index does not shrink on its own. Only removeVanished deletes a row,
+// and scanRoot skips that pass for any root whose walk was truncated or
+// whose pruned-byte budget ran out (walkResult.truncated,
+// walkResult.prunedIncomplete — see reconcile.go's "Nothing is dropped
+// silently" reasoning for why). A root a household, or whoever can write to
+// its share, keeps over either bound scan after scan therefore never has its
+// stale rows pruned back, and can accumulate them without limit across
+// repeated scans even though no single scan ever indexes more than
+// maxWalkedFiles files — the gap #233 closed. This sentinel is the backstop:
+// once the index already holds more rows than maxIndexedFiles allows,
+// loadRoot refuses to read the table at all, rather than materialize an
+// ever-larger slice and map into memory on every scan that follows, and
+// scanRoot's own probe-and-write pass never runs to grow it further either.
+//
+// Unlike a truncated walk, an ordinary rescan does not get a root past this
+// on its own: nothing below loadRoot ever runs again for a root that trips
+// it, so nothing removeVanished would prune is ever pruned. Getting the root
+// scanning again means clearing whatever kept its walk truncated or its
+// pruned-byte budget spent, or pruning its excess rows directly — the same
+// trade errRootEmptied already makes for a different failure, where only an
+// explicit action gets a root unstuck rather than time alone.
+//
+// It carries no cause, the same as errRootUnreadable: the count that tripped
+// it is not the household's business, only that the root did.
+var errRootIndexTooLarge = errors.New("scanner: a library root's index holds more files than one scan will read")
 
 // rootUntouchedError marks a scanRoot failure that happened before that
 // root's scan attempted a single database write: the empty-root guard, a

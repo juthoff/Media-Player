@@ -124,7 +124,7 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// folder of nothing but whitespace-control characters leaves nothing
 		// behind once those are recognised as the separators they are, which
 		// is exactly the blank tile this fallback exists to avoid.
-		title = strings.Join(strings.Fields(stripControlAndBidi(folder)), " ")
+		title = strings.Join(strings.Fields(StripControlAndBidi(folder)), " ")
 	}
 	if title == "" {
 		// Nothing survived even that: the folder is nothing but control or
@@ -492,6 +492,33 @@ func cleanSegment(name string) (string, bool) {
 	}
 
 	return cleaned, true
+}
+
+// ValidFolderName reports whether name has the shape a real series folder can
+// have — the same single-segment shape cleanSegment enforces on a folder this
+// package is handed, plus one rule cleanSegment does not need: no leading or
+// trailing whitespace.
+//
+// The extra rule is for this function's caller rather than for ParseSeries.
+// The scanner's folder key is the literal, uncleaned segment strings.Cut
+// takes off a relative path (internal/scanner's series.go), so an override
+// naming a folder is matched character-for-character against whatever the
+// filesystem returned — cleanSegment's path.Clean never touches whitespace,
+// so " Foo" and "Foo" already compare unequal there. A config entry padded
+// with whitespace is therefore not invalid the way "/" is — it can, in
+// principle, name a folder that really is padded — but nobody types a config
+// value that way on purpose, and this package would rather internal/config
+// name the mistake than let a pure typo pass validation and then silently
+// match nothing at scan time (see internal/config's numbering-override
+// validation, and #306 for the scan-time half of that same gap).
+//
+// This is a name-shape check only. It says nothing about whether name is a
+// mode this package or internal/config would let an operator force — see
+// this package's own doc, "Forcing the mode instead of detecting it", for why
+// ParseSeries and this function both leave that to the caller.
+func ValidFolderName(name string) bool {
+	cleaned, ok := cleanSegment(name)
+	return ok && strings.TrimSpace(cleaned) == cleaned
 }
 
 // cleanRelative normalises a slash-separated path and reports whether it stays

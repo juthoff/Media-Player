@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
@@ -145,7 +147,9 @@ const (
 	// it guards against and a harder one to place: ffmpeg reports the refusal as a
 	// demuxing error and exits zero, so Extract reads no start-of-image marker and
 	// returns ErrNoFrame — the same answer a seek past the end of the stream
-	// gives, which is a different problem with a different fix (#210).
+	// gives, which is a different problem with a different fix. isAllocCeilingRefusal
+	// tells the two apart from the shape of ffmpeg's stderr and Extract wraps
+	// ErrExtractAllocCeiling around ErrNoFrame when it recognizes this one (#210).
 	//
 	// What it is really there for is the allocation sites a pixel count does not
 	// reach. It is a bound on absurdity rather than a tight budget; -max_pixels
@@ -350,6 +354,36 @@ func DecodableGeometry(width, height *int, pixFmt *string, bitsPerRawSample *int
 // decoded none — see Extract.
 var jpegMagic = []byte{0xFF, 0xD8, 0xFF}
 
+// isAllocCeilingRefusal reports whether stderr carries the shape a
+// thumbnailArgs -max_alloc refusal leaves behind, as opposed to an ordinary
+// seek landing past the end of the stream.
+//
+// libavutil's allocator has no channel for "I refused this on purpose" — a
+// cap violation makes av_malloc return NULL exactly the way real ENOMEM
+// under memory pressure does, and the caller that logs it writes the same
+// strerror text, "Cannot allocate memory", glued into an otherwise ordinary
+// demuxing or decoding error line: observed verbatim at a 64 MiB ceiling
+// against a 4096x2160 b64a .mov as
+// "[in#0/mov,mp4,m4a,3gp,3g2,mj2] Error during demuxing: Cannot allocate memory".
+// ffmpeg then exits 0 having written no frame, the identical outcome a
+// container that overstates its own duration produces — so requiring both
+// substrings, rather than "Cannot allocate memory" alone, is what keeps this
+// from firing on stderr that says nothing about an allocation at all.
+//
+// It is a heuristic on wording, not proof of the cap, and says so rather
+// than claiming more: the #206 probe-side analogue notes that this exact
+// string is also what a genuine out-of-memory condition produces, which this
+// function cannot rule out from the text alone. Getting that distinction
+// right would need ffmpeg to report why av_malloc returned NULL, which it
+// does not. What this buys is narrower and still worth having — telling
+// "something here looks like an allocation was refused" apart from "there
+// was nothing wrong with the allocator, the stream just ended" (#210).
+func isAllocCeilingRefusal(stderr []byte) bool {
+	s := string(stderr)
+	return strings.Contains(s, "Cannot allocate memory") &&
+		(strings.Contains(s, "demuxing") || strings.Contains(s, "decoding"))
+}
+
 // ThumbnailOptions configures NewThumbnailer.
 type ThumbnailOptions struct {
 	// Binary is the ffmpeg executable. Empty means "ffmpeg", found on PATH. A
@@ -359,7 +393,9 @@ type ThumbnailOptions struct {
 	// defaultExtractTimeout.
 	Timeout time.Duration
 	// Logger receives what an extraction could not do but did not fail over —
-	// ffmpeg's diagnostics, which name the file and so go no further. Required.
+	// ffmpeg's diagnostics, which name probeDescriptorPath rather than the file
+	// and stop here anyway, because nothing will serve a client a sentence whose
+	// wording the ffmpeg build chooses. Required.
 	Logger *slog.Logger
 	// MemoryLimit bounds the total virtual memory one ffmpeg run may use, on
 	// the same terms as media.Options.MemoryLimit: zero disables the
@@ -370,6 +406,12 @@ type ThumbnailOptions struct {
 	// the caller answering memlimit.Dispatch, and enforcement being
 	// linux-only.
 	MemoryLimit uint64
+	// SkipArgvSelfCheck is ThumbnailOptions' counterpart to
+	// media.Options.SkipArgvSelfCheck — see that field's own comment for what
+	// it disables, why, and which two fake-binary test harnesses in this
+	// repository set it. False, which every real deployment wants, runs
+	// NewThumbnailer's own self-check; cmd/mediaserver never sets this.
+	SkipArgvSelfCheck bool
 }
 
 // Thumbnailer grabs a single frame out of a media file by running ffmpeg.
@@ -406,6 +448,20 @@ type Thumbnailer struct {
 // normally and generates no thumbnails, where a server with no ffprobe cannot
 // index at all. A nil Options.Logger is a programming error and comes back as a
 // plain error.
+//
+// Once a binary is resolved, NewThumbnailer runs it once more, against a
+// synthetic self-test frame rather than any file from the library, proving it
+// accepts thumbnailArgs' own resource bounds — -threads, -filter_threads,
+// -max_pixels and -max_alloc, the four flags #195 added — before a scan is
+// ever started. A rejection returns an error wrapping ErrExtractArgvRejected
+// instead of a Thumbnailer that looks usable and is not: an ffmpeg old enough,
+// or built without a filter one of those flags touches, would otherwise reject
+// every extraction it is ever given identically, which the scanner logs as a
+// warning and otherwise ignores — every title in the library silently losing
+// its thumbnail, one warning line per file per scan, forever (issue #208). See
+// verifyExtractArgv for what the check runs and why it is narrower than
+// thumbnailArgs itself, and ThumbnailOptions.SkipArgvSelfCheck for the only
+// callers that should ever disable it.
 func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("media: a logger is required")
@@ -421,6 +477,11 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		// add-on needs to tell a missing package from one installed without an
 		// execute bit.
 		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrExtractUnavailable, err)
+	}
+	if !opts.SkipArgvSelfCheck {
+		if err := verifyExtractArgv(context.Background(), binary); err != nil {
+			return nil, err
+		}
 	}
 
 	timeout := opts.Timeout
@@ -462,9 +523,14 @@ func (t *Thumbnailer) Binary() string { return t.binary }
 // image and nothing else. It is one of:
 //
 //   - *ExtractError, matched with errors.As, when ffmpeg ran and refused the file
-//   - ErrNoFrame, when ffmpeg exited cleanly having written nothing
+//   - ErrNoFrame, when ffmpeg exited cleanly having written nothing — wrapping
+//     ErrExtractAllocCeiling too, still matched by errors.Is(err, ErrNoFrame),
+//     when stderr carries the shape isAllocCeilingRefusal recognizes as a
+//     -max_alloc refusal rather than an ordinary past-EOF seek (#210)
 //   - ErrNotRegularFile, when something other than a regular file stands where
-//     the walk saw one
+//     the walk saw one — the last component of relPath, or a component above it
+//     that has become a symbolic link out of the library root; see Probe's own
+//     documentation for how the two are folded into one sentinel (issue #96)
 //   - ErrExtractTooLarge, when ffmpeg wrote more than the cap allows
 //   - ErrExtractInterrupted, when a signal killed it before it could exit
 //   - ErrExtractMemoryLimitFailed, when ThumbnailOptions.MemoryLimit is set and
@@ -478,15 +544,10 @@ func (t *Thumbnailer) Binary() string { return t.binary }
 //     it, a negative stream index, a duration that names no frame, or an
 //     ffmpeg that could not start
 //
-// One kind of substitution has no entry of its own there, exactly as it has none
-// in Probe's list and for the same reason: a directory along relPath that has
-// become a link out of the root is refused by os.Root as it resolves, so nothing
-// outside the library is read, but the refusal carries neither ErrNotRegularFile
-// nor an fs sentinel and arrives as a plain error. Issue #96.
-//
 // No error it returns names the file, on the rule the package comment states.
-// ffmpeg glues the input path into every one of its own diagnostics, so those
-// are logged here and go no further.
+// ffmpeg glues its input argument into every one of its own diagnostics —
+// probeDescriptorPath these days, never the file's own path — and those are
+// logged here regardless and go no further.
 func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, duration time.Duration, streamIndex int) ([]byte, error) {
 	if !filepath.IsAbs(rootPath) {
 		return nil, errors.New("media: an absolute library root is required")
@@ -509,30 +570,33 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	if err != nil {
 		return nil, err
 	}
-	// An absolute root joined with a local name is absolute, which is what makes
-	// the argv in thumbnailArgs safe without a -- terminator. See there.
+	// Never reaches ffmpeg's argv any more — thumbnailArgs hands it
+	// probeDescriptorPath instead — so this is kept only for what a caller
+	// cannot get from the descriptor alone: a name to attach to the
+	// diagnostic logged below.
 	path := filepath.Join(rootPath, name)
 
 	ctx, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
 
 	// Opened here and held for the run, exactly as Probe does. The open is what
-	// states the policy — a regular file, inside the root, that cannot park this
-	// call on a named pipe — and ffmpeg re-opening the same path afterwards is
-	// the hole issue #95 tracks for ffprobe, unchanged in kind by being a second
-	// binary.
+	// states the policy — a regular file, inside the root, that cannot park
+	// this call on a named pipe — and the descriptor it returns is what run
+	// hands ffmpeg directly, so there is no path left for a substitution to
+	// win a window against.
 	file, _, err := openInRoot(rootPath, name)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 
-	stdout, stderr, runErr := t.run(ctx, path, offset, streamIndex)
+	stdout, stderr, runErr := t.run(ctx, file, offset, streamIndex)
 
-	// The terminus for ffmpeg's diagnostics: it names the input file in all of
-	// them, and nothing downstream of this package may see a path. Only the first
-	// line, because a library of broken files would otherwise fill the add-on's
-	// journal.
+	// The terminus for ffmpeg's diagnostics: it names its input argument —
+	// probeDescriptorPath, not the file's own path — in all of them, and
+	// nothing downstream of this package may see a path in any case. Only the
+	// first line, because a library of broken files would otherwise fill the
+	// add-on's journal.
 	if diagnostics := firstLine(string(stderr.Bytes())); diagnostics != "" {
 		t.logger.Warn("ffmpeg reported a problem", "path", path, "output", diagnostics)
 	}
@@ -570,6 +634,20 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	// ever regenerates it.
 	image := stdout.Bytes()
 	if len(image) < len(jpegMagic) || !bytes.HasPrefix(image, jpegMagic) {
+		// A clean exit with no frame has two causes this package can tell
+		// apart from stderr's shape, and only one of them: the seek landed
+		// past the end of the stream, or thumbnailArgs' own -max_alloc
+		// ceiling refused an allocation the decode tried to make (#210). The
+		// distinction is logged at a level above the generic diagnostic
+		// above so an operator scanning the journal for "why does this title
+		// have no picture" is not left reading the identical ErrNoFrame line
+		// for two different problems that want opposite responses — raising
+		// maxDecodeAlloc fixes one and does nothing for the other.
+		if isAllocCeilingRefusal(stderr.Bytes()) {
+			t.logger.Warn("ffmpeg produced no frame because of an allocation-ceiling refusal",
+				"path", path, "maxDecodeAlloc", maxDecodeAlloc)
+			return nil, fmt.Errorf("%w: %w", ErrNoFrame, ErrExtractAllocCeiling)
+		}
 		return nil, ErrNoFrame
 	}
 	// Copied out of the buffer, which the caller has no reason to know is shared
@@ -590,30 +668,38 @@ func thumbnailOffset(duration time.Duration) (time.Duration, error) {
 	return time.Duration(float64(duration) * thumbnailOffsetFraction), nil
 }
 
-// thumbnailArgs builds the command line for one extraction.
+// thumbnailArgs builds the argv every extraction runs, and like probeArgs it
+// names no file: -i takes probeDescriptorPath, the fixed /dev/fd/3 media.go
+// documents, so nothing a library's layout could influence reaches this
+// command line. The safety argument this comment used to make for a joined
+// absolute path — that ffmpeg consumes the -i operand positionally, so it can
+// never be read as an option however it begins, and that an absolute path
+// cannot be read as a protocol specification — therefore defends nothing
+// untrusted any longer. It is recorded for the reason probeArgs keeps its own
+// now-vestigial --: it is what would have to hold again the day this takes a
+// real path.
 //
-// The safety argument differs from probeArgs' and is worth stating, because the
-// conclusion is the same but the reason is not. ffprobe takes its input as a
-// trailing operand, so a -- terminator is what keeps a path from being read as a
-// flag. ffmpeg has no such terminator — it would be parsed as a filename — and
-// needs none: the path is the operand of -i and is consumed by that flag
-// positionally, so it can never be read as an option however it begins. What
-// remains is a path that could be taken for a protocol specification, and that
-// is closed by -protocol_whitelist file together with the path being absolute:
-// an absolute root joined with a local name begins with a separator, which no
-// protocol prefix does.
+// -protocol_whitelist file did not go vestigial with it, and it is read the
+// other way round now: probeDescriptorPath carries no scheme, so the input is
+// opened through the file protocol like any other path and dropping "file"
+// would refuse every extraction outright. What the flag rules out is a
+// demuxer reaching the network on a URI named inside the file's own bytes —
+// see -format_whitelist below.
 //
 // -ss precedes -i deliberately. Before the input it is an input option and the
 // demuxer seeks to the keyframe at that point; after it, ffmpeg decodes the
 // whole file up to the offset and throws it away — the difference between one
-// seek and reading a gigabyte across SMB for a single frame.
+// seek and reading a gigabyte across SMB for a single frame. Reading through a
+// descriptor path costs nothing there: what stands behind /dev/fd/3 is the
+// regular file openInRoot fstat'd, so the input is as seekable as the name
+// would have been.
 //
 // -nostdin because this process has a standard input and ffmpeg would read it.
 // -map targets streamIndex, the caller's selected video track — see the -map
 // line below for why an absolute stream number rather than ffmpeg's own
 // first-video-not-cover-art rule — and -frames:v 1 stops after one.
 //
-// -format_whitelist is the other half of the safety argument above. The protocol
+// -format_whitelist is -protocol_whitelist's other half. The protocol
 // whitelist decides what ffmpeg may open; this decides what it may demux, which
 // matters because the demuxer is chosen by content rather than by extension: a
 // file the household wrote can be an ffconcat script or an HLS playlist whatever
@@ -634,7 +720,7 @@ func thumbnailOffset(duration time.Duration) (time.Duration, error) {
 // already probed cleanly, and a probe is where a many-track file is refused
 // (#206, #212). The count this child can be handed is bounded by the ceiling
 // that gate already enforces, transitively rather than by a second flag.
-func thumbnailArgs(path string, offset time.Duration, streamIndex int) []string {
+func thumbnailArgs(offset time.Duration, streamIndex int) []string {
 	return []string{
 		// Changing anything below that alters how a frame looks — the scale, the
 		// quality, the offset, the pixel format — means bumping ThumbnailRecipe.
@@ -718,7 +804,7 @@ func thumbnailArgs(path string, offset time.Duration, streamIndex int) []string 
 		// notation, which 'g' produces past four digits — so 'g' would work on
 		// short files and fail on everything over about three hours.
 		"-ss", strconv.FormatFloat(offset.Seconds(), 'f', 3, 64),
-		"-i", path,
+		"-i", probeDescriptorPath,
 		// The absolute stream ffprobe assigned the caller's selected video
 		// track, not a type-relative specifier: "0:v:N" would mean the Nth
 		// video stream in file order, a different number whenever a track
@@ -749,7 +835,8 @@ func thumbnailArgs(path string, offset time.Duration, streamIndex int) []string 
 	}
 }
 
-// run executes ffmpeg against one file and returns its captured output.
+// run executes ffmpeg against the already-open, already-verified file and
+// returns its captured output.
 //
 // A non-zero exit is returned in err rather than being interpreted here, for the
 // reason Prober.run gives: the caller decides what the status means.
@@ -757,7 +844,14 @@ func thumbnailArgs(path string, offset time.Duration, streamIndex int) []string 
 // ctx already carries the per-extraction deadline. cmd.WaitDelay is what makes a
 // deadline effective against a process that ignores it — killing one still
 // leaves Wait blocked on the output pipes until the delay expires.
-func (t *Thumbnailer) run(ctx context.Context, path string, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
+//
+// file is placed at cmd.ExtraFiles[0], on the same terms Prober.run's own
+// comment states — file descriptor 3 regardless of what Cmd.Stdout and
+// Cmd.Stderr are set to, and carried across the memory-limit trampoline's own
+// exec because os/exec leaves FD_CLOEXEC clear on it and Dispatch replaces its
+// process image in place rather than forking a new one. It stays the caller's:
+// nothing here closes it or reads from it.
+func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
 	stdout = &cappedBuffer{limit: maxImage}
 	stderr = &cappedBuffer{limit: maxStderr}
 
@@ -765,7 +859,7 @@ func (t *Thumbnailer) run(ctx context.Context, path string, offset time.Duration
 	// limit was configured. cmd/mediaserver's real Thumbnailer sets one
 	// (ExtractMemoryLimit); a Thumbnailer built with ThumbnailOptions.MemoryLimit
 	// left at zero — every fake-backed test in this package — never takes it.
-	binary, args := t.binary, thumbnailArgs(path, offset, streamIndex)
+	binary, args := t.binary, thumbnailArgs(offset, streamIndex)
 	if t.memoryLimit > 0 {
 		binary, args = t.self, memlimit.Args(t.memoryLimit, t.binary, args)
 	}
@@ -773,6 +867,7 @@ func (t *Thumbnailer) run(ctx context.Context, path string, offset time.Duration
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
+	cmd.ExtraFiles = []*os.File{file}
 	// An empty environment, for the reason Prober.run gives at length: the
 	// stream-signing key arrives through the environment precisely because a
 	// command line is world-readable, and handing it to a process that parses

@@ -43,6 +43,12 @@
 //  3. a failure at the first write is not marked untouched, and one at the walk
 //     is — checks: errors.As against *rootUntouchedError for each of the two
 //     failures, and that neither call is mistaken for the other
+//  4. a walk failure whose own fallback index read also fails (#253) — checks:
+//     errors.As against *rootUntouchedError on scanRoot's own return, and that
+//     produced gained nothing
+//  5. a standalone loadRoot failure on its ordinary, non-fallback path (#253) —
+//     the same two checks as scenario 4, forced instead with a walk that
+//     succeeds
 //
 // Out of scope:
 //   - Which frames protectIndexed spares, and the produced set generally.
@@ -212,7 +218,14 @@ func newBlockingFixture(t *testing.T) blockingFixture {
 		}
 	})
 
-	prober, err := media.New(media.Options{Binary: probeScript(t), Logger: logger})
+	prober, err := media.New(media.Options{
+		Binary: probeScript(t), Logger: logger,
+		// probeScript always exits 0, so the self-check would pass here
+		// regardless — skipped anyway, for consistency with every other
+		// fake-ffprobe construction in this package. See
+		// media.Options.SkipArgvSelfCheck's own comment.
+		SkipArgvSelfCheck: true,
+	})
 	if err != nil {
 		t.Fatalf("media.New() with the fake ffprobe = %v, want a Prober", err)
 	}
@@ -432,6 +445,100 @@ func TestScanAllSweepBlocking(t *testing.T) {
 				"that root wrote nothing, and blocking the sweep for it means a household with "+
 				"one drive unplugged reclaims no cache byte on any other root until it comes "+
 				"back (#201)", walkErr)
+		}
+	})
+
+	t.Run("a walk failure whose own fallback index read also fails is left bare, and produced is untouched", func(t *testing.T) {
+		// Attributes checked: errors.As against *rootUntouchedError for the
+		// error scanRoot returns, and that produced gained nothing.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		// scanRoot's first bare exit (#253): the walk fails, and the plain
+		// ListByLibrary read it falls back on — reaching for nothing more
+		// than a cached-but-untitled frame to spare, since loadRoot's own
+		// full read is not needed for that — fails too. Forced here by
+		// making the walk fail the ordinary way, an unreadable root, the
+		// same trick the discriminator scenario above uses, and then
+		// closing the index so the fallback read that follows has nothing
+		// to answer with. With both reads gone, there is nothing left to
+		// protect a frame by, so the error must come back bare rather than
+		// wrapped in rootUntouchedError, and produced must gain nothing.
+		fixture := newBlockingFixture(t)
+		healthy := healthyRoot(t, fixture.db)
+
+		if err := os.Chmod(healthy.Path, 0o000); err != nil {
+			t.Fatalf("making the movie root unreadable: %v", err)
+		}
+		t.Cleanup(func() {
+			// Restored so the temporary directory can be cleaned up
+			// whatever the scenario did inside it.
+			_ = os.Chmod(healthy.Path, 0o700)
+		})
+		if err := fixture.db.Close(); err != nil {
+			t.Fatalf("closing the index ahead of the fallback read: %v", err)
+		}
+
+		var untouched *rootUntouchedError
+		produced := map[string]struct{}{}
+		_, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
+		if err == nil {
+			t.Fatal("scanRoot() over an unreadable root with a closed index returned no " +
+				"error; there is nothing to classify")
+		}
+		if errors.As(err, &untouched) {
+			t.Errorf("scanRoot() marked a walk failure whose fallback index read also "+
+				"failed as untouched: %v — that read is exactly what would have told this "+
+				"function what to protect, so wrapping it here promises a sweep can run "+
+				"safely around this root when nothing here backs that promise", err)
+		}
+		if len(produced) != 0 {
+			t.Errorf("scanRoot() added %d entries to produced though nothing was ever read "+
+				"to protect by; want it left empty", len(produced))
+		}
+	})
+
+	t.Run("a standalone loadRoot failure on its ordinary path is left bare, and produced is untouched", func(t *testing.T) {
+		// Attributes checked: errors.As against *rootUntouchedError for the
+		// error scanRoot returns, and that produced gained nothing.
+		t.Parallel()
+
+		// scanRoot's second bare exit (#253): the walk succeeds, but
+		// loadRoot's own read — the one thing every wrap site downstream
+		// needs in hand to protect a frame by — fails on its own path
+		// rather than the walk's fallback one. Forced by closing the
+		// index once the root is registered but before scanRoot runs, so
+		// the walk (filesystem only, no index access) still completes
+		// cleanly and loadRoot's own first query, CountByLibrary, is what
+		// fails. With loadRoot's own read gone, there is nothing left to
+		// protect a frame by, so the error must come back bare rather
+		// than wrapped in rootUntouchedError, and produced must gain
+		// nothing.
+		fixture := newBlockingFixture(t)
+		healthy := healthyRoot(t, fixture.db)
+
+		if err := fixture.db.Close(); err != nil {
+			t.Fatalf("closing the index ahead of loadRoot: %v", err)
+		}
+
+		var untouched *rootUntouchedError
+		produced := map[string]struct{}{}
+		_, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
+		if err == nil {
+			t.Fatal("scanRoot() over a healthy root with a closed index returned no error; " +
+				"there is nothing to classify")
+		}
+		if errors.As(err, &untouched) {
+			t.Errorf("scanRoot() marked a standalone loadRoot failure as untouched: %v — "+
+				"loadRoot's own read is the one thing every wrap site needs in hand, so its "+
+				"own failure must leave nothing to protect by", err)
+		}
+		if len(produced) != 0 {
+			t.Errorf("scanRoot() added %d entries to produced though loadRoot never got far "+
+				"enough to read anything to protect by; want it left empty", len(produced))
 		}
 	})
 }

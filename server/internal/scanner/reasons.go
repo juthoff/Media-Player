@@ -14,14 +14,15 @@ import "unicode/utf8"
 // None of them contains a path, a folder name, an extension, or anything else
 // copied off the mount. UnmatchedFile.Path is where a name goes, and a name on a
 // shared drive is written by whoever can write to that drive. It is the file's
-// own path for all but six reasons, which describe a condition no single file
-// is responsible for: ReasonSeriesFolderTruncated carries the folder's own
-// name; ReasonWalkTruncated and ReasonPruneBudgetExhausted carry nothing at
-// all, each standing for a whole root rather than for anything inside it; and
-// the two subtree reasons and ReasonDirectoryRenamed below carry a directory's
-// own relative path — the one the walk skipped, or found dot-renamed, rather
-// than any file inside it, since nothing inside was ever enumerated to have a
-// path of its own this run.
+// own path for all but eight reasons, which describe a condition no single file
+// is responsible for: ReasonSeriesFolderTruncated and
+// ReasonEpisodeSlotHeldTruncated both carry the folder's own name;
+// ReasonWalkTruncated, ReasonPruneBudgetExhausted and
+// ReasonIrregularEntriesTruncated carry nothing at all, each standing for a
+// whole root rather than for anything inside it; and the two subtree reasons
+// and ReasonDirectoryRenamed below carry a directory's own relative path — the
+// one the walk skipped, or found dot-renamed, rather than any file inside it,
+// since nothing inside was ever enumerated to have a path of its own this run.
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -38,15 +39,33 @@ const (
 	//
 	// Two passes write it. The walk records it for an entry that was already one
 	// of those when it was classified; the probe pass records it for a file that
-	// stopped being a file between the walk and the probe, a directory included.
-	// The second is the ordinary case on a share the household can write to, and
-	// it keeps whatever row the file already had rather than dropping it.
+	// stopped being a file between the walk and the probe, a directory included —
+	// and also for one whose relative path now runs through a directory that has
+	// become a link out of the library root, which internal/media's os.Root
+	// refuses as it resolves and reports through the same sentinel as an
+	// ordinary substitution (#96). The second is the ordinary case on a share the
+	// household can write to, and it keeps whatever row the file already had
+	// rather than dropping it.
+	//
+	// That last case reports differently from how it reads. What the entry names
+	// is the file the probe was for, never the directory that escaped, so one
+	// substituted directory writes one entry per file the walk had already
+	// enumerated beneath it — each naming a file nothing happened to. It arises
+	// only when the substitution lands between the walk and the probe: a
+	// directory already replaced when the walk reaches it is an irregular entry
+	// like any other, reported once, under its own path, and not descended into.
+	// Those entries compete for tierRootEscape's slots in a full report like any
+	// other, so one such directory can crowd genuine findings out of a root this
+	// run's walk order reaches later (see unmatchedPriority in status.go).
 	//
 	// The walk classifies every one of these it finds, but reports only the
 	// first maxWalkedIrregular per root — past that, the entry is still
-	// classified, just not individually named in the report. See that
-	// constant's own doc, and doc.go's "Nothing is dropped silently", for what
-	// this caps and why (#270).
+	// classified, just not individually named in the report. One aggregate
+	// ReasonIrregularEntriesTruncated entry stands in for everything past that
+	// cap instead, the same one-for-many bargain ReasonWalkTruncated makes for
+	// everything past the walk's own bound. See that constant's own doc, and
+	// doc.go's "Nothing is dropped silently", for what this caps and why
+	// (#270).
 	ReasonNotRegularFile = "not a regular file"
 
 	// ReasonUnreadableFile is a file the walk or the probe could not open,
@@ -139,6 +158,40 @@ const (
 	// walkResult.prunedIncomplete, never by which entry survived the dedupe.
 	ReasonPruneBudgetExhausted = "the scan pruned more of this library than it could individually protect, so nothing was removed from it this run"
 
+	// ReasonIrregularEntriesTruncated is not one entry's own problem, the same
+	// way ReasonWalkTruncated is not: this root's walk classified more
+	// symbolic links, device nodes, sockets and named pipes than
+	// maxWalkedIrregular will report individually, so past that count the walk
+	// stopped appending a ReasonNotRegularFile finding for each further one —
+	// while still classifying every one of them, and still walking the rest of
+	// the root exactly as if the bound did not exist. Written once per root, by
+	// the walk itself, at the same point it already logs the aggregate WARN
+	// line recording how many it found in total (#270, closing the gap #231's
+	// own review flagged: past the cap, an irregular entry was classified but
+	// reported nowhere the household could read, with only that log line, in
+	// an operator's own logs, to say so).
+	//
+	// It does not say which entry among however many landed past the cap was
+	// the one worth a household's attention — that is exactly what a household
+	// member or compromised device planting a large-enough flood of decoy
+	// symbolic links could otherwise hide a genuine root-escape attempt
+	// behind, the scenario #270 is about. What this reason buys back is not
+	// that entry's own finding, which the cap still withholds, but the fact
+	// that something was withheld at all: a household reading a full report
+	// with this entry in it knows to treat every ReasonNotRegularFile finding
+	// in the same root as an undercount, the same way ReasonWalkTruncated
+	// already tells them the rest of a root's report is incomplete.
+	//
+	// Never written for a walk that truncated on maxWalkedFiles or
+	// maxWalkedBytes instead: truncate's own WARN line already carries the
+	// irregular count for that run, and a truncating return leaves walkRoot
+	// through a different path than the one this entry is appended on — see
+	// walkRoot's own use of it. Carries no path, the same convention
+	// ReasonWalkTruncated and ReasonPruneBudgetExhausted use, for the same
+	// reason: no single entry past the cap is more responsible for tripping it
+	// than any other.
+	ReasonIrregularEntriesTruncated = "this library holds more symbolic links, device nodes, sockets or named pipes than one scan will report individually"
+
 	// ReasonSeriesFolderTruncated is a series folder with more files below it
 	// than one call into internal/naming will take at once: the whole-series
 	// numbering rules need every file below a folder together, which is what
@@ -170,6 +223,40 @@ const (
 	// that case with naming.ReasonDuplicateEpisode instead, the pre-#268
 	// answer (#268).
 	ReasonEpisodeSlotHeld = "the file's resolved episode number is held by another file this scan left untouched"
+
+	// ReasonEpisodeSlotHeldTruncated is not one file's own problem, the same
+	// way ReasonSeriesFolderTruncated is not: one series folder's writeEpisodes
+	// call blocked more files on a held episode slot than
+	// maxEpisodeSlotHeldFindings will report individually, so every individual
+	// ReasonEpisodeSlotHeld finding it would otherwise have produced is
+	// withdrawn and replaced by this single, folder-named finding instead
+	// (#298, closing the gap security-review flagged during #268's own
+	// review). A household member who dot-renames an indexed season folder and
+	// drops a same-numbered replacement in its place can make writeEpisodes
+	// block every surviving episode of that folder at once, up to
+	// maxSeriesFolderFiles of them — cheap to reproduce, and before this fix
+	// each one earned its own ReasonEpisodeSlotHeld finding, a flood large
+	// enough to evict genuinely different tierOperational findings from a full
+	// report through unmatchedRank.compare's own (root, path) tiebreak,
+	// including the one ReasonDirectoryRenamed finding that is the only
+	// report-visible trace of the dot-rename that armed it.
+	//
+	// Carries the folder's own name, the same convention
+	// ReasonSeriesFolderTruncated uses and for the same reason: no single
+	// blocked file is more responsible for tripping the count than any other,
+	// and the folder is what a household reading the report would act on
+	// regardless of which file happened to be counted last.
+	//
+	// Written only once writeEpisodes' retry loop gives up on a folder's
+	// queue — see that function's own doc — and only in place of the
+	// individual ReasonEpisodeSlotHeld findings the giving-up would otherwise
+	// have produced; a naming.ReasonDuplicateEpisode finding from the same
+	// blocked batch is unaffected: it names a same-scan collision the parser
+	// itself already rejected, not this cap's own overflow, and is not
+	// amplified by the dot-rename mechanism this reason exists against. See
+	// maxEpisodeSlotHeldFindings' own doc for why the threshold sits where it
+	// does.
+	ReasonEpisodeSlotHeldTruncated = "this series folder blocked more files on another file's held episode slot than one scan will report individually"
 
 	// ReasonSubtreeUnreadable is a directory below the root the walk could not
 	// open or read — a permission the mount does not grant, ordinarily. Unlike
@@ -213,6 +300,14 @@ const (
 	// cases scanRoot skips this whole mechanism for: the removal pass is
 	// skipped too, either way, so the rows this reason would protect are
 	// already safe without it.
+	//
+	// The text hedges with "appears to have been renamed" rather than
+	// asserting it, because the evidence behind it — a dot-prefixed sibling
+	// with the exact missing name in the exact missing place — cannot tell
+	// an actual rename from a share that has always coincidentally carried a
+	// dot-named directory sharing a genuinely-deleted sibling's name. That
+	// gap is confirmed permanent, not a promise this reason will one day
+	// resolve on its own (#242; doc.go's "Known and accepted limits").
 	ReasonDirectoryRenamed = "this part of the library appears to have been renamed to a hidden name and was left as it was"
 )
 

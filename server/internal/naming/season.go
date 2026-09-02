@@ -68,7 +68,7 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 	// strings.Fields the same as every other title in this package, which this
 	// one skipped before: without it a line or paragraph separator survives
 	// into the title unchanged, unlike a plain space or tab.
-	title := strings.Trim(strings.Join(strings.Fields(stripControlAndBidi(rest[len(digits):])), " "), titleSeparators)
+	title := strings.Trim(strings.Join(strings.Fields(StripControlAndBidi(rest[len(digits):])), " "), titleSeparators)
 	if title == "" {
 		return number, nil, true
 	}

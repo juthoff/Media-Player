@@ -333,6 +333,14 @@ func TestConfig(t *testing.T) {
 				want:         []string{"scan.extensions[0]", "lowercase"},
 			},
 			{
+				name: "an extension outside the thumbnail allowlist, which ffprobe would accept " +
+					"but would never get a thumbnail (#199)",
+				mutate:       func(c *config.Config) { c.Scan.Extensions = []string{".mp4", ".mov"} },
+				wantProblems: 1,
+				want:         []string{"scan.extensions[1]", ".mov", "thumbnails"},
+				unwanted:     []string{"scan.extensions[0]"},
+			},
+			{
 				name: "a negative memory limit, which debug.SetMemoryLimit would silently leave " +
 					"unchanged rather than reject",
 				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = -1 },
@@ -447,6 +455,37 @@ func TestConfig(t *testing.T) {
 				},
 				wantProblems: 1,
 				want:         []string{"libraries[0].numberingOverrides[0].series"},
+			},
+			{
+				name: "a numbering override whose series name contains a path separator",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{
+						{Series: "Some Show/Specials", Mode: library.NumberingAbsolute},
+					}
+					c.Libraries = []config.Library{root}
+				},
+				// The scanner's lookup key is a single path segment (strings.Cut on
+				// "/"), so a series name containing one can never match a real
+				// folder — the same silent-no-match #308 exists to catch here
+				// rather than at scan time.
+				wantProblems: 1,
+				want:         []string{"libraries[0].numberingOverrides[0].series", "Some Show/Specials"},
+			},
+			{
+				name: "a numbering override whose series name has leading or trailing whitespace",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.NumberingOverrides = []config.SeriesNumberingOverride{
+						{Series: " Some Show ", Mode: library.NumberingAbsolute},
+					}
+					c.Libraries = []config.Library{root}
+				},
+				// The scanner compares the configured name literally against the
+				// raw, uncleaned folder segment it walked, so padding this entry
+				// can never match a folder typed without the same padding.
+				wantProblems: 1,
+				want:         []string{"libraries[0].numberingOverrides[0].series", "Some Show"},
 			},
 			{
 				name: "two numbering overrides naming the same series",

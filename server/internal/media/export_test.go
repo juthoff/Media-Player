@@ -1,0 +1,63 @@
+// export_test.go exposes two constructors this package's own tests use
+// throughout: NewForTest and NewThumbnailerForTest build a Prober or
+// Thumbnailer exactly as New and NewThumbnailer do, except with
+// Options.SkipArgvSelfCheck / ThumbnailOptions.SkipArgvSelfCheck already set
+// — a convenience over spelling that field out at every one of this
+// package's own fake-binary call sites, not a second mechanism: the field
+// itself is public API (see its own doc comment), because internal/scanner's
+// fake-ffprobe harness needs the identical exemption from outside this
+// package, where a _test.go file cannot reach it.
+//
+// The _test.go suffix here keeps NewForTest and NewThumbnailerForTest
+// themselves out of every non-test build, so only this package's own test
+// binary carries the shorter names.
+package media
+
+// NewForTest is New with Options.SkipArgvSelfCheck forced true.
+//
+// This package's own fake-ffprobe harness (media_test.go's newFake, and
+// every scenario built on it) is a #!/bin/sh script whose canned exit
+// status, stdout and stderr exist to test Probe's own handling of a real
+// process's failures — a non-zero exit, a signal, output past a cap — not to
+// answer a self-check plausibly. Running the real check against it would
+// break two things at once: a scenario that stages a non-zero exit on
+// purpose to test Probe's handling of a rejected file would instead fail at
+// construction, before Probe is ever called; and the self-check's own
+// invocation would overwrite the fixed file recordedArguments reads back,
+// corrupting every scenario that asserts on the recorded argv —
+// TestExtractArguments most visibly, but also every "ffmpeg/ffprobe was
+// never started" assertion a scenario makes by checking that file does not
+// exist yet. Every scenario in this package that builds a Prober against the
+// fake harness therefore goes through this rather than through New.
+//
+// A binary standing in for a real one and known to answer any argv the same
+// way regardless of content — such as a literal "#!/bin/sh\nexit 0\n", used
+// once in media_test.go to check Binary()'s own resolution — has no such
+// conflict and may still be built through New directly.
+func NewForTest(opts Options) (*Prober, error) {
+	opts.SkipArgvSelfCheck = true
+	return New(opts)
+}
+
+// NewThumbnailerForTest is NewThumbnailer with
+// ThumbnailOptions.SkipArgvSelfCheck forced true. See NewForTest's own
+// comment: the same fake-ffmpeg harness (thumbnail_test.go's newFakeExtract)
+// needs the same exemption, for the same two reasons.
+func NewThumbnailerForTest(opts ThumbnailOptions) (*Thumbnailer, error) {
+	opts.SkipArgvSelfCheck = true
+	return NewThumbnailer(opts)
+}
+
+// ProbeArgsForTest returns the argv probeArgs builds, unmodified.
+//
+// integration_test.go's TestIntegrationProbeDecodeBound is package
+// media_test and so cannot call the unexported probeArgs directly; this is
+// what lets it derive its control run's argv from what Probe actually runs
+// rather than carry a hand-copied list of the same flags. A hand-copied list
+// only stays "probeArgs minus the three bounding flags" for as long as
+// nobody edits probeArgs without also editing the copy, and nothing checked
+// that — this exists so the control follows probeArgs' real shape instead
+// (#214).
+func ProbeArgsForTest() []string {
+	return probeArgs()
+}

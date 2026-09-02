@@ -7,8 +7,10 @@
 // stops, a process that outlives its deadline. A fake injected through an
 // interface would replace exactly the part being relied on, so instead a
 // #!/bin/sh script written into t.TempDir() stands in for ffprobe: it records
-// its argv, prints canned output read from a sibling file, prints canned
-// diagnostics on stderr, and exits with a chosen status. Keeping the output in
+// its argv, prints canned output read from a sibling file — or, when a scenario
+// asks for it, whatever its own input operand names, which is how
+// descriptor_test.go asks what /dev/fd/3 resolves to inside the child — prints
+// canned diagnostics on stderr, and exits with a chosen status. Keeping the output in
 // its own file rather than inside the script means no amount of quoting can
 // corrupt it — which is what also lets the same script stand in for ffmpeg and
 // print bytes that are not text at all. Production code gains no test-only seam.
@@ -34,6 +36,12 @@
 //  4. the binary a probe will run is resolved once — checks: Binary() for an
 //     explicit absolute path, and that a bare name found on PATH resolves to an
 //     absolute path
+//  5. New runs an argv self-check against the binary it just resolved —
+//     checks: that a binary rejecting the self-check's synthetic run fails
+//     New with an error wrapping ErrProbeArgvRejected and naming the
+//     binary's own diagnostic, that a binary accepting it succeeds, and that
+//     the self-check's own recorded argv carries probeArgs' three resource
+//     bounds (#206) at their real values — issue #208
 //
 // Out of scope:
 //   - Probe itself, which probe_test.go drives against canned ffprobe documents
@@ -41,6 +49,8 @@
 //   - NewThumbnailer and Extract, which thumbnail_test.go drives against the
 //     same fake standing in for ffmpeg, and thumbnail_unix_test.go for the
 //     entries that are not regular files.
+//   - What the descriptor both of them hand their child actually resolves to,
+//     which descriptor_test.go covers against the same fake.
 //   - Real ffprobe, which integration_test.go covers when the binary is there.
 //   - Concurrent use of one Prober. It holds no mutable state after New, so a
 //     test would be asserting that three fields are never written to. What backs
@@ -150,6 +160,17 @@ type fakeOptions struct {
 	// instead of stdout. It is generated in the script rather than staged on
 	// disk, so that the megabytes exist only in the pipe.
 	bulkKiB int
+	// echoInput makes the fake print whatever its own input operand names —
+	// the argument after -i, or the last argument when there is none — instead
+	// of the canned stdout, so that a scenario can ask what that operand
+	// actually resolves to inside the child process rather than only what it
+	// spelled in the argv. See descriptor_test.go, which is the only caller:
+	// with the operand being /dev/fd/3 (#95), the bytes that come back are the
+	// file this package opened, and they come back through no other route.
+	//
+	// Ignored when bulkKiB is set, which prints filler instead of reading
+	// anything at all.
+	echoInput bool
 	// killWithSignal makes the fake kill itself rather than exit, standing in
 	// for the OOM killer taking ffprobe on a Pi.
 	killWithSignal bool
@@ -157,6 +178,18 @@ type fakeOptions struct {
 	timeout time.Duration
 	// logger is Options.Logger. Nil selects a logger that records nothing.
 	logger *slog.Logger
+	// recordUlimitV makes the fake also capture "ulimit -v" from inside its
+	// own shell, into a sibling file a scenario can read back through
+	// fakeProbe.ulimitV. It exists for memorylimit_test.go's
+	// TestMemoryLimitTrampolineAppliesRealUlimit: the fake's recorded argv
+	// alone cannot distinguish a trampolined invocation from a direct one,
+	// because memlimit.Dispatch reproduces the wrapped argv byte-for-byte
+	// after stripping its own sentinel prefix — a regression that silently
+	// trampolined every probe would still leave argv looking exactly as
+	// expected. Reading the child's own observed RLIMIT_AS back from inside
+	// it is the one signal that can only be produced by Dispatch's Setrlimit
+	// actually having run before this shell was exec'd into.
+	recordUlimitV bool
 }
 
 // fakeProbe is a Prober wired to a shell script standing in for ffprobe,
@@ -167,28 +200,43 @@ type fakeProbe struct {
 	// argvPath is where the fake writes one argument per line. It does not exist
 	// until the fake has run, which is how a scenario proves it never did.
 	argvPath string
+	// envPath is where the fake writes its own environment, one "NAME=value"
+	// line per variable it was started with. See stageFakeBinary.
+	envPath string
+	// ulimitPath is where the fake writes back "ulimit -v", when the
+	// fakeOptions that built it set recordUlimitV. Empty otherwise, in which
+	// case ulimitV must not be called.
+	ulimitPath string
 }
 
 // newFake stands ffprobe up as a shell script and returns a Prober that runs it.
+//
+// Built through media.NewForTest rather than media.New: the fake's canned
+// exit status and recorded argv exist to test Probe's own handling of a real
+// process's failures, not to answer New's argv self-check plausibly, and
+// running that check here would both fail construction for every scenario
+// that stages a non-zero exit on purpose and corrupt the recorded argv every
+// scenario built on this helper asserts against. See NewForTest's own
+// comment.
 func newFake(t *testing.T, opts fakeOptions) *fakeProbe {
 	t.Helper()
 
-	binaryPath, argvPath := stageFakeBinary(t, "ffprobe", opts)
+	binaryPath, argvPath, envPath, ulimitPath := stageFakeBinary(t, "ffprobe", opts)
 
 	logger := opts.logger
 	if logger == nil {
 		logger = discardLogger()
 	}
-	prober, err := media.New(media.Options{Binary: binaryPath, Timeout: opts.timeout, Logger: logger})
+	prober, err := media.NewForTest(media.Options{Binary: binaryPath, Timeout: opts.timeout, Logger: logger})
 	if err != nil {
-		t.Fatalf("New() with the fake ffprobe = %v, want nil", err)
+		t.Fatalf("NewForTest() with the fake ffprobe = %v, want nil", err)
 	}
-	return &fakeProbe{prober: prober, argvPath: argvPath}
+	return &fakeProbe{prober: prober, argvPath: argvPath, envPath: envPath, ulimitPath: ulimitPath}
 }
 
 // stageFakeBinary writes the shell script that stands in for one of the two
 // binaries this package runs, and returns the script's path together with the
-// file it records its argv into.
+// files it records its argv and its environment into.
 //
 // The script, its canned stdout and its canned stderr all live in the test's own
 // temporary directory, so two fakes in one test cannot see each other's files.
@@ -197,7 +245,7 @@ func newFake(t *testing.T, opts fakeOptions) *fakeProbe {
 // the process failures worth covering — a non-zero status, a signal, output past
 // a cap, a run that outlives its deadline — are the same failures whichever
 // binary is behind them, and only the Options they are handed to differ.
-func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, argvPath string) {
+func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, argvPath, envPath, ulimitPath string) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -206,6 +254,7 @@ func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, a
 	stdoutPath := filepath.Join(dir, "stdout")
 	stderrPath := filepath.Join(dir, "stderr.txt")
 	argvPath = filepath.Join(dir, "argv.txt")
+	envPath = filepath.Join(dir, "env.txt")
 	binaryPath = filepath.Join(dir, name)
 
 	writeFile(t, stdoutPath, []byte(opts.stdout))
@@ -214,6 +263,24 @@ func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, a
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&script, "for arg in \"$@\"; do printf '%%s\\n' \"$arg\"; done > '%s'\n", argvPath)
+	// The whole point of #197's coverage: cmd.Run's own environment reaches the
+	// child through the same POSIX mechanism a shell's own "env" builtin reads,
+	// so recording it here is what lets a scenario prove Prober.run and
+	// Thumbnailer.run really do hand ffprobe/ffmpeg an empty one rather than
+	// this process's own — which would otherwise leak
+	// MEDIAPLAYER_STREAMING_SIGNING_KEY to a process parsing untrusted bytes.
+	fmt.Fprintf(&script, "env > '%s'\n", envPath)
+	if opts.recordUlimitV {
+		// Read as early as possible, before anything else the script does —
+		// there is nothing between exec'ing into this script and here that
+		// could change it, and staying first keeps this observation tied to
+		// exactly what memlimit.Dispatch's Setrlimit left behind rather than
+		// to some later shell state. ulimit is a POSIX shell builtin, not an
+		// external command, so this needs nothing on PATH beyond the shell
+		// itself.
+		ulimitPath = filepath.Join(dir, "ulimit.txt")
+		fmt.Fprintf(&script, "ulimit -v > '%s'\n", ulimitPath)
+	}
 	if opts.sleepSeconds > 0 {
 		fmt.Fprintf(&script, "sleep %d\n", opts.sleepSeconds)
 	}
@@ -224,6 +291,21 @@ func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, a
 		script.WriteString("chunk=$(printf '%01024d' 0)\n")
 		script.WriteString("i=0\n")
 		fmt.Fprintf(&script, "while [ \"$i\" -lt %d ]; do printf '%%s' \"$chunk\"; i=$((i+1)); done\n", opts.bulkKiB)
+	} else if opts.echoInput {
+		// The operand is found rather than assumed, so that the fake makes no
+		// claim of its own about what the package passes: ffmpeg takes its
+		// input as the argument after -i, and ffprobe takes it as the last
+		// argument on the line. Reading whatever is there is what turns "the
+		// argv said /dev/fd/3" into "the child could open what the argv said
+		// and it held the file's bytes".
+		script.WriteString("input='' prev='' last=''\n")
+		script.WriteString("for arg in \"$@\"; do\n")
+		script.WriteString("\tif [ \"$prev\" = '-i' ]; then input=$arg; fi\n")
+		script.WriteString("\tlast=$arg\n")
+		script.WriteString("\tprev=$arg\n")
+		script.WriteString("done\n")
+		script.WriteString("[ -n \"$input\" ] || input=$last\n")
+		script.WriteString("cat \"$input\"\n")
 	} else {
 		fmt.Fprintf(&script, "cat '%s'\n", stdoutPath)
 	}
@@ -238,7 +320,7 @@ func stageFakeBinary(t *testing.T, name string, opts fakeOptions) (binaryPath, a
 	if err := os.WriteFile(binaryPath, []byte(script.String()), 0o755); err != nil {
 		t.Fatalf("staging the fake %s: %v", name, err)
 	}
-	return binaryPath, argvPath
+	return binaryPath, argvPath, envPath, ulimitPath
 }
 
 // arguments returns the argv the fake recorded, and nil when the fake never ran.
@@ -246,6 +328,78 @@ func (f *fakeProbe) arguments(t *testing.T) []string {
 	t.Helper()
 
 	return recordedArguments(t, f.argvPath)
+}
+
+// environment returns what the fake's own "env" printed, once the variables a
+// POSIX shell sets on its own are filtered out, failing the test if the fake
+// never ran. See filterShellEnv for what those are and why they do not count.
+func (f *fakeProbe) environment(t *testing.T) []string {
+	t.Helper()
+
+	return filterShellEnv(readEnvFile(t, f.envPath))
+}
+
+// ulimitV returns what the fake's own "ulimit -v" printed, trimmed of its
+// trailing newline — either the literal text "unlimited", or a decimal count
+// of 1 KiB blocks, ulimit -v's own reporting unit. Only valid to call when the
+// fakeOptions that built f set recordUlimitV; fails the test otherwise, or if
+// the fake never ran, the same way arguments does for an unstaged argvPath.
+func (f *fakeProbe) ulimitV(t *testing.T) string {
+	t.Helper()
+
+	if f.ulimitPath == "" {
+		t.Fatal("ulimitV() called on a fake built without fakeOptions.recordUlimitV")
+	}
+	raw, err := os.ReadFile(f.ulimitPath)
+	if err != nil {
+		t.Fatalf("reading the fake's recorded ulimit -v output: %v", err)
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// readEnvFile reads back one "env" dump a fake wrote, one "NAME=value" line
+// per variable, failing the test if the fake never ran — there is no "ran but
+// wrote nothing" case here the way there is for recordedArguments, because
+// filterShellEnv's callers need to tell a run that truly saw no lines apart
+// from the shell's own from one that never happened at all.
+func readEnvFile(t *testing.T, envPath string) []string {
+	t.Helper()
+
+	raw, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatalf("reading the fake's recorded environment: %v", err)
+	}
+	trimmed := strings.TrimSuffix(string(raw), "\n")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+// filterShellEnv drops the handful of variables a POSIX shell sets for itself
+// even when it is started with no environment at all, so that what is left is
+// only what cmd.Env actually handed the process.
+//
+// PWD and SHLVL are set by the shell as it starts, not inherited from
+// anything; OLDPWD would be too, the moment a script ran cd, though nothing
+// staged here does. "_" is dash and bash's own record of the last command's
+// resolved path — here, /usr/bin/env or wherever env is found — which the
+// script's own first meaningful command (writing argvPath) sets before this
+// package's cmd.Env is even in the picture. None of the three came from this
+// test binary's own environment, so their presence proves nothing either way
+// about the property under test: that MEDIAPLAYER_STREAMING_SIGNING_KEY, and
+// everything else this process was started with, stayed out of the child.
+func filterShellEnv(vars []string) []string {
+	shellOwned := map[string]bool{"PWD": true, "SHLVL": true, "OLDPWD": true, "_": true}
+
+	var significant []string
+	for _, kv := range vars {
+		name, _, _ := strings.Cut(kv, "=")
+		if !shellOwned[name] {
+			significant = append(significant, kv)
+		}
+	}
+	return significant
 }
 
 // recordedArguments reads back the argv a fake wrote, one argument per line, and
@@ -561,9 +715,13 @@ func TestNew(t *testing.T) {
 			t.Fatalf("staging an executable: %v", err)
 		}
 
-		prober, err := media.New(media.Options{Binary: explicit, Logger: discardLogger()})
+		// media.NewForTest, not New: "sh" a few lines below understands none of
+		// the flags New's own argv self-check would run against it, and the
+		// literal "exit 0" script above answers any argv identically only by
+		// accident. Binary() is what this subtest is about, not the self-check.
+		prober, err := media.NewForTest(media.Options{Binary: explicit, Logger: discardLogger()})
 		if err != nil {
-			t.Fatalf("New() with an explicit path = %v, want nil", err)
+			t.Fatalf("NewForTest() with an explicit path = %v, want nil", err)
 		}
 		if got := prober.Binary(); got != explicit {
 			t.Errorf("Binary() = %q, want the path it was configured with, %q", got, explicit)
@@ -576,13 +734,113 @@ func TestNew(t *testing.T) {
 		if _, err := exec.LookPath("sh"); err != nil {
 			t.Skip("skipping: no sh on PATH to stand in for a bare binary name")
 		}
-		onPath, err := media.New(media.Options{Binary: "sh", Logger: discardLogger()})
+		onPath, err := media.NewForTest(media.Options{Binary: "sh", Logger: discardLogger()})
 		if err != nil {
-			t.Fatalf("New() with a bare name = %v, want nil", err)
+			t.Fatalf("NewForTest() with a bare name = %v, want nil", err)
 		}
 		if got := onPath.Binary(); !filepath.IsAbs(got) {
 			t.Errorf("Binary() = %q, want an absolute path: a relative one would depend on "+
 				"whatever directory the scan happened to run in", got)
+		}
+	})
+}
+
+// TestNewArgvSelfCheck covers New's own argv self-check, run once against the
+// binary New just resolved and before any Prober is handed back. See
+// scenario 5 in the file header.
+//
+// Built with media.New directly, deliberately not through newFake: this test
+// is about the self-check itself, which newFake's helper (media.NewForTest)
+// exists specifically to skip.
+func TestNewArgvSelfCheck(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a binary that rejects the self-check's synthetic run fails New", func(t *testing.T) {
+		// Attributes checked: that New returns an error wrapping
+		// ErrProbeArgvRejected rather than a Prober, and that the message
+		// carries the binary's own diagnostic — this is what "naming the
+		// rejected flag" means in practice, since neither ffprobe nor ffmpeg
+		// exposes anything more structured than a stderr line for an
+		// unrecognised option.
+		t.Parallel()
+
+		dir := t.TempDir()
+		binary := filepath.Join(dir, "ffprobe")
+		// Standing in for an ffprobe old enough, or built without a filter
+		// -max_streams touches, to reject #206's own addition — the wording
+		// is ffprobe's real one for an unrecognised option, staged here
+		// rather than run against a real old build this repository has no
+		// way to pin.
+		script := "#!/bin/sh\necho \"Unrecognized option 'max_streams'.\" >&2\nexit 1\n"
+		if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+			t.Fatalf("staging the rejecting fake: %v", err)
+		}
+
+		prober, err := media.New(media.Options{Binary: binary, Logger: discardLogger()})
+		if prober != nil {
+			t.Error("New() returned a Prober alongside the error")
+		}
+		if !errors.Is(err, media.ErrProbeArgvRejected) {
+			t.Errorf("New() = %v, want it to unwrap to ErrProbeArgvRejected: a binary that rejects "+
+				"the self-check's synthetic run would otherwise reject every real probe identically, "+
+				"which a full rescan reads as the whole library having vanished (issue #208)", err)
+		}
+		if !strings.Contains(err.Error(), "Unrecognized option 'max_streams'") {
+			t.Errorf("New() = %v, want the message to carry the binary's own diagnostic naming "+
+				"what it rejected", err)
+		}
+	})
+
+	t.Run("a binary that accepts the self-check's synthetic run succeeds", func(t *testing.T) {
+		// Attributes checked: that New returns no error for a binary that
+		// exits cleanly regardless of its argv — the accept half of the same
+		// gate, and what proves the self-check does not fail construction on
+		// its own against an otherwise-working binary.
+		t.Parallel()
+
+		dir := t.TempDir()
+		binary := filepath.Join(dir, "ffprobe")
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("staging the accepting fake: %v", err)
+		}
+
+		if _, err := media.New(media.Options{Binary: binary, Logger: discardLogger()}); err != nil {
+			t.Errorf("New() = %v, want nil: a binary that exits cleanly for any argv passes the "+
+				"self-check", err)
+		}
+	})
+
+	t.Run("the self-check runs the resource bounds probeArgs itself carries", func(t *testing.T) {
+		// Attributes checked: that the argv the self-check ran with includes
+		// -max_pixels, -max_alloc and -max_streams at the same values
+		// probeArgs itself uses — pinned so that a self-check quietly
+		// checking the wrong numbers, or dropping one of the three flags
+		// #206 actually put at risk, passes every other scenario in this
+		// file while checking nothing that matters.
+		t.Parallel()
+
+		binary, argvPath, _, _ := stageFakeBinary(t, "ffprobe", fakeOptions{})
+		if _, err := media.New(media.Options{Binary: binary, Logger: discardLogger()}); err != nil {
+			t.Fatalf("New() = %v, want nil: the fake exits 0 for any argv", err)
+		}
+
+		got := recordedArguments(t, argvPath)
+		// The same two literals TestExtractArguments pins for thumbnailArgs'
+		// identical pair (#195 and #206 share both values, on doc.go's own
+		// account of why): 4096x2160 pixels, and a single allocation wide
+		// enough for a 4K frame in the deepest packed format the whitelist
+		// admits.
+		if got := decodeBound(t, got, "-max_pixels"); got != 8847360 {
+			t.Errorf("the self-check ran with -max_pixels %d, want 8847360", got)
+		}
+		if got := decodeBound(t, got, "-max_alloc"); got != 100663296 {
+			t.Errorf("the self-check ran with -max_alloc %d, want 100663296", got)
+		}
+		// maxProbeStreams' own value, unexported and so pinned as a literal
+		// here on the same convention: sixty-four, chosen against real
+		// content rather than derived (see ffprobe.go's own comment).
+		if got := decodeBound(t, got, "-max_streams"); got != 64 {
+			t.Errorf("the self-check ran with -max_streams %d, want 64", got)
 		}
 	})
 }

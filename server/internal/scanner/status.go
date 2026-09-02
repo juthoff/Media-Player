@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // Request is what a caller asks a scan to cover.
@@ -181,6 +183,13 @@ type Report struct {
 	// simple prefix, and Truncated says whether anything was left out. Add to
 	// it with addUnmatched rather than appending directly, or both the cap
 	// and the ordering do nothing.
+	//
+	// Each entry's Path is also bounded, at maxUnmatchedPathRunes, by
+	// addUnmatched itself — the one field of library.UnmatchedFile every other
+	// bound in this package leaves alone (see maxUnmatchedPathRunes's own
+	// doc). What unmatched_file.path actually holds, and what ordering and
+	// eviction are decided against, can still run longer; only the copy a
+	// report hands to a client is cut short.
 	Unmatched []library.UnmatchedFile
 	// ranks holds unmatchedRank(reason, root sequence) for each entry in
 	// Unmatched, at the same index, so addUnmatched can compare a new
@@ -234,6 +243,55 @@ type Report struct {
 // contract drifts from what the server actually does, silently.
 const maxReportUnmatched = 500
 
+// maxUnmatchedPathRunes bounds a report entry's Path, applied by addUnmatched
+// as it copies a candidate in — the one field maxReportUnmatched's own doc
+// leaves unguarded. Every Reason this package writes is either a constant or
+// already bounded before it reaches a finding (see maxReasonRunes in
+// reasons.go), but a Path comes straight off a mount whoever can write to the
+// share controls, and nothing upstream says how long one component — or a
+// chain of up to maxWalkDepth of them — may run. Left alone, a crafted share
+// of deeply-nested directories or maximal-length names can still inflate a
+// single getScanStatus response by an order of magnitude over an ordinary
+// one, even at the 500-entry cap (#224, flagged during review of #27).
+//
+// One thousand and twenty-four runes is generous next to maxReasonRunes'
+// two hundred — a household's real paths run to a title, a season and a
+// filename, comfortably under it — while still bounding the worst case to a
+// small multiple of maxReportUnmatched's own 500, rather than to whatever the
+// mount was willing to spell.
+//
+// It is deliberately not enforced any earlier than addUnmatched. The
+// (library_id, path) index unmatched_file relies on, and the ranking
+// addUnmatched itself does, both depend on dedupeFindings' guarantee that no
+// two findings from one root share a path; truncating before that guarantee
+// is spent could fold two crafted paths sharing a long-enough prefix into one
+// string and either collide the unique index or let one silently stand in for
+// the other's rank. Bounding only the copy that leaves addUnmatched for
+// Report.Unmatched keeps what is stored, deduplicated and ranked exactly as
+// long as the mount actually made it.
+const maxUnmatchedPathRunes = 1024
+
+// truncateUnmatchedPath bounds path to maxUnmatchedPathRunes, cutting on a
+// rune boundary so that a multi-byte character is never split into invalid
+// UTF-8 on its way into a client's JSON — the same rule truncateReason
+// applies to Reason, and for the same reason: a filename off a shared drive
+// is attacker-influenced, and cutting mid-rune would hand a caller a string
+// even Go's own encoding/json cannot round-trip cleanly.
+func truncateUnmatchedPath(path string) string {
+	if utf8.RuneCountInString(path) <= maxUnmatchedPathRunes {
+		return path
+	}
+
+	runes := 0
+	for offset := range path {
+		if runes == maxUnmatchedPathRunes {
+			return path[:offset]
+		}
+		runes++
+	}
+	return path
+}
+
 // unmatchedRank is where one candidate belongs among a report's kept
 // entries: lower sorts first, and survives a full report over higher.
 //
@@ -260,13 +318,13 @@ type unmatchedRank struct {
 // Priority tiers for unmatchedPriority, ordered so a lower value survives a
 // full report over a higher one. Each variant below says what falls in it;
 // unmatchedPriority is the one place a reason is mapped onto one, and where
-// the reasoning behind the split — and the open question still hanging off
-// it — lives.
+// the reasoning behind the split lives.
 const (
-	// tierRootEscape is ReasonNotRegularFile and nothing else: the only signal
-	// this package produces of a root escape attempt, given a tier to itself by
-	// #262 so that nothing but another root escape can crowd it out of a full
-	// report.
+	// tierRootEscape is ReasonNotRegularFile and naming.ReasonPathNotRelative:
+	// the two root-escape-shaped signals this package and internal/naming
+	// between them produce, given a tier of their own — ReasonNotRegularFile by
+	// #262, naming.ReasonPathNotRelative by #263 — so that nothing but another
+	// root-escape signal can crowd either out of a full report.
 	tierRootEscape = iota
 	// tierProbeCeiling is ReasonProbeOutputTooLarge and
 	// ReasonProbeRefusalUnexplained — indistinguishable from a file crafted to
@@ -276,8 +334,9 @@ const (
 	tierProbeCeiling
 	// tierOperational is trouble with the mount or the walk rather than with a
 	// file's contents: an unreadable file or subtree, one too deep to descend
-	// into, a probe that timed out, a walk or series-folder truncation, a
-	// directory found dot-renamed, or a file whose newly-resolved episode
+	// into, a probe that timed out, a walk or series-folder truncation, a root
+	// that classified more irregular entries than it will report individually,
+	// a directory found dot-renamed, or a file whose newly-resolved episode
 	// slot is still held by one this scan's own protections excluded.
 	tierOperational
 	// tierOrdinary is everything else, reached by fallthrough rather than by a
@@ -318,20 +377,26 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // that must drop entries to stay within maxReportUnmatched drops the lowest
 // priority first.
 //
-// tierRootEscape holds one reason and nothing else: ReasonNotRegularFile,
+// tierRootEscape holds two reasons, and only these: ReasonNotRegularFile,
 // the walk's and the probe's own sign of a symlink or other non-regular
-// entry attempting to stand in for a file — not the only signal a
-// determined household could produce (see the open question on
-// naming.ReasonPathNotRelative below), but the one this cap exists to
-// protect, and so the only reason allowed to compete solely against its own
-// kind for a slot. It used to share a tier with the two reasons below —
-// #222 called that shared tier tierCrafted — until #262 found that ties
-// within one tier still fall back to (root, path), the same ordering #222
-// removed *between* tiers: a flood of ReasonProbeOutputTooLarge or
-// ReasonProbeRefusalUnexplained in an alphabetically-early root could evict
-// a genuine ReasonNotRegularFile entry from a later one. Giving it a tier of
-// its own closes that, since the two tiers can no longer be compared as
-// equals — unmatchedRank.compare still decides by tier first, unchanged.
+// entry attempting to stand in for a file, and naming.ReasonPathNotRelative,
+// internal/naming's sign of a path that is empty, absolute, or climbs out of
+// the library root — a second root-escape-shaped signal, this one not known
+// to be reachable from an ordinary share write today (naming.go's own path
+// cleaning and the walk's root confinement both stand in front of it, and it
+// carries no single file's path — see naming/reasons.go), but classified
+// here rather than left to fall through, since a latent root-escape signal is
+// still a root-escape signal (#263, a follow-up to #222). Together they are
+// the only reasons allowed to compete solely against their own kind for a
+// slot. ReasonNotRegularFile alone used to share a tier with the two reasons
+// below it — #222 called that shared tier tierCrafted — until #262 found
+// that ties within one tier still fall back to (root, path), the same
+// ordering #222 removed *between* tiers: a flood of
+// ReasonProbeOutputTooLarge or ReasonProbeRefusalUnexplained in an
+// alphabetically-early root could evict a genuine ReasonNotRegularFile entry
+// from a later one. Giving it a tier of its own closes that, since the two
+// tiers can no longer be compared as equals — unmatchedRank.compare still
+// decides by tier first, unchanged.
 //
 // tierProbeCeiling is ReasonProbeOutputTooLarge and
 // ReasonProbeRefusalUnexplained, both documented, where they are declared,
@@ -360,49 +425,66 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // at all, the safer of slotHolders' two answers to be wrong in — and only
 // steps aside for one a household's own naming collided with, which keeps
 // naming.ReasonDuplicateEpisode, the pre-#268 answer, and falls to
-// tierOrdinary below like any other naming reason. ReasonPruneBudgetExhausted
+// tierOrdinary below like any other naming reason.
+// ReasonEpisodeSlotHeldTruncated sits beside it for a related but distinct
+// reason again (#298): it is the aggregate stand-in for individual
+// ReasonEpisodeSlotHeld findings writeEpisodes could not afford to keep
+// making past maxEpisodeSlotHeldFindings, so ranking it anywhere but here
+// would let one series folder's dot-rename-armed flood buy its aggregate
+// entry a second, different tier's slot rather than merely spending more of
+// the one its individual findings already compete in — the same reasoning
+// ReasonIrregularEntriesTruncated's own paragraph below gives for staying
+// beside ReasonWalkTruncated rather than joining ReasonNotRegularFile at
+// tierRootEscape. ReasonPruneBudgetExhausted
 // belongs here for the same kind of reason again: it marks a scan that
 // skipped its own removal pass rather than trust a skippedSet it knows may be
 // silently incomplete, the same defensive trade ReasonWalkTruncated already
-// gets this tier for. So what reaches this tier is, the same as
-// ReasonDirectoryRenamed, a record of the scanner's own defensive behavior
-// rather than of content shaped to defeat a check. Being declared in this
-// package rather than in internal/naming, naming it explicitly here costs
-// nothing the fallthrough principle below is protecting.
+// gets this tier for. ReasonIrregularEntriesTruncated belongs here for a
+// related but distinct reason (#270): unlike the reasons above, it is not
+// itself a record of the scanner declining to trust something — it is the
+// aggregate stand-in for individual ReasonNotRegularFile findings the walk
+// could not afford to keep making, which already compete for tierRootEscape's
+// own slots above. Ranking the aggregate entry alongside them would let one
+// root's flood buy two slots in a full report for the price it already pays
+// for one; tierOperational is where every other "something was cut off here"
+// signal already sits, and this is exactly that shape, so it sits there too.
+// So what reaches this tier is, the same as ReasonDirectoryRenamed, a record
+// of the scanner's own defensive behavior rather than of content shaped to
+// defeat a check. Being declared in this package rather than in
+// internal/naming, naming it explicitly here costs nothing the fallthrough
+// principle below is protecting.
 //
-// Everything else, including ReasonUnplayableExtension and every reason
-// internal/naming records, falls to tierOrdinary by not matching either case
-// above rather than by an explicit list: those are, with one open exception
-// below, the files a household's own naming produced that simply did not
-// parse, which is what "ordinary junk" means for the purpose of this cap,
-// and it is also the correct tier for a reason this function has never
-// heard of. Classifying it this way, rather than importing internal/naming
-// to spell each of its reasons out, keeps this package's only knowledge of
-// naming's reasons here, in this comment — see the open question below for
-// the one reason that costs.
+// Everything else, including ReasonUnplayableExtension and every other
+// reason internal/naming records, falls to tierOrdinary by not matching any
+// case above rather than by an explicit list: those are the files a
+// household's own naming produced that simply did not parse, which is what
+// "ordinary junk" means for the purpose of this cap, and it is also the
+// correct tier for a reason this function has never heard of. Classifying
+// them this way, rather than importing internal/naming to spell each one
+// out, keeps this package's knowledge of naming's ordinary reasons — as
+// opposed to naming.ReasonPathNotRelative above, the one reason worth that
+// cost — in this comment rather than in a case label.
 //
-// Open question: naming.ReasonPathNotRelative — a path that climbed out of
-// the library root, or a series folder not a single directory below it —
-// falls to tierOrdinary under the fallthrough above, though by its own
-// description it is a second root-escape signal alongside
-// ReasonNotRegularFile, which would put it in tierRootEscape rather than
-// merely somewhere above tierOrdinary. It is not known to be reachable from
-// an ordinary share write today (naming.go's own path cleaning and the
-// walk's root confinement both stand in front of it), and it carries no
-// single file's path (see naming/reasons.go), which makes it a weaker
-// per-file signal even where it does fire. Left in tierOrdinary rather than
-// special-cased, since resolving it either way means deciding whether this
-// package should import internal/naming after all — tracked as a follow-up
-// to #222 rather than folded into it.
+// That fallthrough is deliberate for naming's ordinary reasons, but it is
+// exactly how a future security-relevant one would go unnoticed too (#263,
+// a follow-up to #222, is what ReasonPathNotRelative above closed). So
+// status_internal_test.go's TestUnmatchedPriorityNamesEveryReason does not
+// stop at this package's own Reason* constants: it also requires every
+// constant internal/naming's reasons.go declares to appear in
+// unmatchedPriorityCases by name, so a future addition on that side still has
+// to be tiered by hand — explicitly into tierOrdinary alongside its
+// siblings, or, like ReasonPathNotRelative, out of it — rather than
+// inheriting tierOrdinary with no test to say so.
 func unmatchedPriority(reason string) int {
 	switch reason {
-	case ReasonNotRegularFile:
+	case ReasonNotRegularFile, naming.ReasonPathNotRelative:
 		return tierRootEscape
 	case ReasonProbeOutputTooLarge, ReasonProbeRefusalUnexplained:
 		return tierProbeCeiling
 	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
-		ReasonPruneBudgetExhausted, ReasonSeriesFolderTruncated, ReasonSubtreeUnreadable,
-		ReasonSubtreeTooDeep, ReasonDirectoryRenamed, ReasonEpisodeSlotHeld:
+		ReasonPruneBudgetExhausted, ReasonIrregularEntriesTruncated, ReasonSeriesFolderTruncated,
+		ReasonSubtreeUnreadable, ReasonSubtreeTooDeep, ReasonDirectoryRenamed, ReasonEpisodeSlotHeld,
+		ReasonEpisodeSlotHeldTruncated:
 		return tierOperational
 	default:
 		return tierOrdinary
@@ -451,10 +533,18 @@ func unmatchedPriority(reason string) int {
 // mu) until the run finishes. The reads and writes here are not otherwise
 // synchronized, so a caller adding concurrency across roots would need to
 // serialize this too.
+//
+// f.Path is bounded to maxUnmatchedPathRunes right here, after rank is built
+// from the candidate's full path and before the (possibly shorter) copy ever
+// reaches Unmatched — so ranking, eviction and DroppedByTier all still see
+// the same (root, path) dedupeFindings already guaranteed unique, and only
+// what a client is handed is cut short. See maxUnmatchedPathRunes's own doc
+// for why the bound has to land this late rather than any earlier.
 func (r *Report) addUnmatched(files []library.UnmatchedFile) {
 	root := r.currentRoot()
 	for _, f := range files {
 		rank := unmatchedRank{priority: unmatchedPriority(f.Reason), root: root, path: f.Path}
+		f.Path = truncateUnmatchedPath(f.Path)
 
 		// INVARIANT: ranks[i] describes Unmatched[i] for every i. Both branches
 		// below insert into, or reslice, the two slices together at the same

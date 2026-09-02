@@ -20,6 +20,13 @@ const unknownCodec = "unknown"
 // values Info.Container may take for a file the server will serve. ffprobe
 // cannot distinguish them, so the extension supplies the answer — which makes
 // this the allowlist that keeps a filename fragment out of a served field.
+//
+// internal/config keeps its own copy of this same pair, checked against
+// scan.extensions at startup so an operator who widens that setting past mp4
+// and m4v is refused loudly rather than left with files that scan, probe and
+// stream but never get a thumbnail (#199). The two move together by
+// convention, not by import — see config.indexedContainers' doc comment for
+// why config does not just import this one.
 var indexedContainers = []string{"mp4", "m4v"}
 
 // supportedVideoCodecs are the two the library is encoded in. HEVC is here even

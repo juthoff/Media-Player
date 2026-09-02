@@ -116,21 +116,24 @@
 //  29. a root of exactly maxWalkedIrregular links reports every one of them —
 //     checks: walkResult.truncated, the absence of any ReasonWalkTruncated
 //     finding, len(walkResult.findings), the reason each of them carries, the
-//     number of distinct paths among them, len(walkResult.files) with the
-//     relPath of the one of them, and the number of log records
+//     absence of any ReasonIrregularEntriesTruncated finding, the number of
+//     distinct paths among them, len(walkResult.files) with the relPath of the
+//     one of them, and the number of log records
 //  30. one irregular entry more goes unreported without stopping the walk —
 //     checks: walkResult.truncated (false), the absence of any
 //     ReasonWalkTruncated finding, len(walkResult.findings), the reason each of
-//     them carries, the number of distinct paths among them,
+//     them carries, the one ReasonIrregularEntriesTruncated finding and that it
+//     carries no path, the number of distinct paths among them,
 //     len(walkResult.files), the number of log records, and the one record's
 //     Level, Message, library, irregular and limit
 //  31. a root of nothing but irregular entries is walked to its end at exactly
 //     the entry budget — checks: walkResult.truncated (false), the absence of
 //     any ReasonWalkTruncated finding, len(walkResult.findings) against the
 //     findings cap rather than the entry budget, the reason each of them
-//     carries, the number of distinct paths among them, len(walkResult.files),
-//     the number of log records, and the one record's Message, irregular, limit
-//     and cause
+//     carries, the one ReasonIrregularEntriesTruncated finding and that it
+//     carries no path, the number of distinct paths among them,
+//     len(walkResult.files), the number of log records, and the one record's
+//     Message, irregular, limit and cause
 //  32. a flood of irregular entries alone eventually truncates the walk —
 //     checks: walkResult.truncated (true), the number of ReasonWalkTruncated
 //     findings and the path the one of them carries, len(walkResult.findings)
@@ -751,9 +754,12 @@ func buildIrregularFlood(t *testing.T, root, target string, from, to int) {
 //
 // The pair below is what makes it falsifiable in both directions, and the second
 // half is the one worth reading carefully: at the bound every link is reported,
-// and one link later the walk reports no more of them *and carries on anyway*.
-// That second claim is three claims at once — that findings stop growing on this
-// axis, that walkResult.truncated stays false, and that the ordinary file in the
+// and one link later the walk reports no more of them individually *and carries
+// on anyway* — replacing them with exactly one aggregate
+// ReasonIrregularEntriesTruncated finding rather than falling silent (#270).
+// That second claim is four claims at once — that per-entry findings stop
+// growing on this axis, that the one aggregate finding appears and carries no
+// path, that walkResult.truncated stays false, and that the ordinary file in the
 // same directory is still indexed — because the tempting implementation is the
 // one the other two budgets use, and a walk that truncated here would take the
 // removal pass and the empty-root refusal down with it over a few thousand ln -s
@@ -771,13 +777,17 @@ func TestWalkBoundsIrregularEntries(t *testing.T) {
 
 	// checkFloodReported states everything both scenarios share: the walk was
 	// not cut short, it reported exactly the links it had budget for and nothing
-	// else, and the one real film beside them came back indexed either way.
+	// else but, past the bound, the one aggregate finding standing in for
+	// whatever it could no longer name individually — and the one real film
+	// beside them came back indexed either way.
 	//
 	// Shared rather than written twice because the pair's whole point is that
-	// only one thing differs between them — whether the last link is reported —
-	// and a reader comparing two near-identical blocks would have to find that
-	// difference by eye.
-	checkFloodReported := func(t *testing.T, result walkResult, wantLinks int) {
+	// only one thing differs between them — whether the last link is reported,
+	// and so whether the aggregate finding exists at all — and a reader
+	// comparing two near-identical blocks would have to find that difference by
+	// eye. wantAggregate is that difference: false at the boundary, where
+	// nothing was left out; true one link past it (#270).
+	checkFloodReported := func(t *testing.T, result walkResult, wantLinks int, wantAggregate bool) {
 		t.Helper()
 
 		if result.truncated {
@@ -792,23 +802,57 @@ func TestWalkBoundsIrregularEntries(t *testing.T) {
 				"never raises that reason at all", len(got))
 		}
 
-		if len(result.findings) != wantLinks {
-			t.Fatalf("the walk recorded %d findings, want %d — one per link it had budget to "+
-				"report, and this root holds nothing else that earns a finding",
-				len(result.findings), wantLinks)
+		wantFindings := wantLinks
+		if wantAggregate {
+			wantFindings++
 		}
+		if len(result.findings) != wantFindings {
+			t.Fatalf("the walk recorded %d findings, want %d — one per link it had budget to "+
+				"report, plus the one aggregate finding once the bound is exceeded, and this root "+
+				"holds nothing else that earns a finding",
+				len(result.findings), wantFindings)
+		}
+
+		var aggregate []finding
 		for _, item := range result.findings {
-			if item.reason != ReasonNotRegularFile {
-				t.Fatalf("the finding for %q reads %q, want %q — every entry of this root except "+
-					"the one film is a symbolic link", item.path, item.reason, ReasonNotRegularFile)
+			switch item.reason {
+			case ReasonNotRegularFile:
+			case ReasonIrregularEntriesTruncated:
+				aggregate = append(aggregate, item)
+			default:
+				t.Fatalf("the finding for %q reads %q, want %q or %q — every entry of this root "+
+					"except the one film is a symbolic link, and the only other finding this bound "+
+					"ever raises is its own aggregate one",
+					item.path, item.reason, ReasonNotRegularFile, ReasonIrregularEntriesTruncated)
 			}
 		}
+		wantAggregateCount := 0
+		if wantAggregate {
+			wantAggregateCount = 1
+		}
+		if len(aggregate) != wantAggregateCount {
+			t.Fatalf("the walk recorded %d %s findings, want %d — added exactly once, at the "+
+				"point the bound is confirmed exceeded, never once per entry past it",
+				len(aggregate), ReasonIrregularEntriesTruncated, wantAggregateCount)
+		}
+		if wantAggregate && aggregate[0].path != "" {
+			t.Errorf("the aggregate finding carries path %q, want none — no single entry among "+
+				"however many landed past the cap is more responsible for tripping it than any "+
+				"other", aggregate[0].path)
+		}
+
 		// The length alone would still look right if one link were reported twice
 		// and another dropped; together with it, this says each reported link was
-		// reported exactly once.
-		if got := distinctPaths(result.findings); got != len(result.findings) {
+		// reported exactly once. notRegularFindings excludes the aggregate
+		// finding, whose own empty path would otherwise collide with every other
+		// pathless entry and undercount this by one.
+		links := notRegularFindings(result)
+		if len(links) != wantLinks {
+			t.Fatalf("the walk recorded %d %s findings, want %d", len(links), ReasonNotRegularFile, wantLinks)
+		}
+		if got := distinctPaths(links); got != len(links) {
 			t.Errorf("the walk recorded %d findings naming only %d different paths — a link "+
-				"reported twice means an entry was classified twice", len(result.findings), got)
+				"reported twice means an entry was classified twice", len(links), got)
 		}
 
 		// The film, and what it proves in each scenario: below the bound, that
@@ -829,13 +873,13 @@ func TestWalkBoundsIrregularEntries(t *testing.T) {
 	t.Run("a root of exactly the irregular budget reports every one of them", func(t *testing.T) {
 		// Attributes checked: walkResult.truncated, the number of
 		// ReasonWalkTruncated findings, len(walkResult.findings), the reason each
-		// of them carries, the number of distinct paths among them,
-		// len(walkResult.files) with the relPath of the one of them, and the
-		// number of log records.
+		// of them carries, the absence of any ReasonIrregularEntriesTruncated
+		// finding, the number of distinct paths among them, len(walkResult.files)
+		// with the relPath of the one of them, and the number of log records.
 		s, lib, written := walkFixture(t, root)
 		result := walk(t, s, lib)
 
-		checkFloodReported(t, result, maxWalkedIrregular)
+		checkFloodReported(t, result, maxWalkedIrregular, false)
 
 		// The other half of the boundary, and the one that keeps the bound from
 		// being over-eager: at exactly maxWalkedIrregular the walk has spent its
@@ -857,7 +901,8 @@ func TestWalkBoundsIrregularEntries(t *testing.T) {
 	t.Run("one irregular entry more goes unreported without stopping the walk", func(t *testing.T) {
 		// Attributes checked: walkResult.truncated (false), the number of
 		// ReasonWalkTruncated findings, len(walkResult.findings), the reason each
-		// of them carries, the number of distinct paths among them,
+		// of them carries, the one ReasonIrregularEntriesTruncated finding and
+		// that it carries no path, the number of distinct paths among them,
 		// len(walkResult.files), the number of log records, and the one record's
 		// Level, Message, library, irregular and limit.
 		s, lib, written := walkFixture(t, root)
@@ -874,8 +919,12 @@ func TestWalkBoundsIrregularEntries(t *testing.T) {
 		// Exact, and it stays exact under any visiting order: every link of this
 		// fixture is the same shape, so the walk stops reporting on the
 		// (maxWalkedIrregular + 1)th whichever one that turns out to be. Which
-		// one went unreported is not asserted anywhere, and cannot be.
-		checkFloodReported(t, result, maxWalkedIrregular)
+		// one went unreported is not asserted anywhere, and cannot be — but that
+		// it went unreported at all is: wantAggregate=true is what pins the one
+		// ReasonIrregularEntriesTruncated finding this scenario adds over
+		// scenario 29's, the report-level signal #270 gives a household reading
+		// this root that something was left out on this axis.
+		checkFloodReported(t, result, maxWalkedIrregular, true)
 
 		// The line that replaces the per-entry findings the walk stopped
 		// producing, and the only account the household gets of them. Exactly
@@ -1011,9 +1060,10 @@ func TestWalkChargesIrregularEntriesAgainstTheEntryBudget(t *testing.T) {
 	t.Run("a root of nothing but irregular entries is walked to its end at exactly the entry budget", func(t *testing.T) {
 		// Attributes checked: walkResult.truncated, the number of
 		// ReasonWalkTruncated findings, len(walkResult.findings), the reason each
-		// of them carries, the number of distinct paths among them,
-		// len(walkResult.files), the number of log records, and the one record's
-		// Message, Irregular, Limit and Cause.
+		// of them carries, the one ReasonIrregularEntriesTruncated finding and
+		// that it carries no path, the number of distinct paths among the
+		// ReasonNotRegularFile findings, len(walkResult.files), the number of log
+		// records, and the one record's Message, Irregular, Limit and Cause.
 		s, lib, written := walkFixture(t, root)
 		result := walk(t, s, lib)
 
@@ -1036,26 +1086,52 @@ func TestWalkChargesIrregularEntriesAgainstTheEntryBudget(t *testing.T) {
 
 		// The two caps are different numbers and this is where they are told
 		// apart. The walk classified every link of this root and charged a slot
-		// for each, but it only ever reports maxWalkedIrregular of them: a
-		// count that tracked the entry budget instead would put two hundred
-		// thousand findings in a report sized for four thousand.
-		if len(result.findings) != maxWalkedIrregular {
-			t.Fatalf("the walk recorded %d findings over %d links, want %d — what bounds the report "+
-				"on this axis is maxWalkedIrregular and not the entry budget the same links spend a "+
-				"slot of each", len(result.findings), irregularBudgetLinks, maxWalkedIrregular)
+		// for each, but it only ever reports maxWalkedIrregular of them
+		// individually, plus the one aggregate finding standing in for the rest
+		// (#270): a count that tracked the entry budget instead would put two
+		// hundred thousand findings in a report sized for four thousand.
+		if len(result.findings) != maxWalkedIrregular+1 {
+			t.Fatalf("the walk recorded %d findings over %d links, want %d — what bounds the "+
+				"report on this axis is maxWalkedIrregular and not the entry budget the same links "+
+				"spend a slot of each, plus the one aggregate finding once that bound is exceeded",
+				len(result.findings), irregularBudgetLinks, maxWalkedIrregular+1)
 		}
+
+		var aggregate []finding
 		for _, item := range result.findings {
-			if item.reason != ReasonNotRegularFile {
-				t.Fatalf("the finding for %q reads %q, want %q — every entry of this root is a "+
-					"symbolic link", item.path, item.reason, ReasonNotRegularFile)
+			switch item.reason {
+			case ReasonNotRegularFile:
+			case ReasonIrregularEntriesTruncated:
+				aggregate = append(aggregate, item)
+			default:
+				t.Fatalf("the finding for %q reads %q, want %q or %q — every entry of this root is "+
+					"a symbolic link, and the only other finding this bound ever raises is its own "+
+					"aggregate one", item.path, item.reason, ReasonNotRegularFile, ReasonIrregularEntriesTruncated)
 			}
 		}
+		if len(aggregate) != 1 {
+			t.Fatalf("the walk recorded %d %s findings, want exactly 1 — added once the bound is "+
+				"confirmed exceeded, never once per entry past it",
+				len(aggregate), ReasonIrregularEntriesTruncated)
+		}
+		if aggregate[0].path != "" {
+			t.Errorf("the aggregate finding carries path %q, want none — no single link among "+
+				"however many landed past the cap is more responsible for tripping it than any "+
+				"other", aggregate[0].path)
+		}
+
 		// The length alone would still look right if one link were reported
 		// twice and another dropped; together with it, this says each reported
-		// link was reported exactly once.
-		if got := distinctPaths(result.findings); got != len(result.findings) {
+		// link was reported exactly once. notRegularFindings excludes the
+		// aggregate finding, whose own empty path would otherwise collide with
+		// every other pathless entry and undercount this by one.
+		links := notRegularFindings(result)
+		if len(links) != maxWalkedIrregular {
+			t.Fatalf("the walk recorded %d %s findings, want %d", len(links), ReasonNotRegularFile, maxWalkedIrregular)
+		}
+		if got := distinctPaths(links); got != len(links) {
 			t.Errorf("the walk recorded %d findings naming only %d different paths — a link "+
-				"reported twice means an entry was classified twice", len(result.findings), got)
+				"reported twice means an entry was classified twice", len(links), got)
 		}
 
 		// Nothing on the other end of any of them was followed. One file lies

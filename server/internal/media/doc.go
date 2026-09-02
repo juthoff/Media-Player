@@ -96,6 +96,16 @@
 // reconstruct. internal/streaming opens the same files the same way, for the same
 // reasons, on the read side.
 //
+// That refusal arrives without a sentinel anything here can match on. It is an
+// *fs.PathError, so it looks like an ordinary filesystem failure, but its cause
+// is os's own unexported errPathEscapes — neither fs.ErrNotExist nor
+// fs.ErrPermission, and no exported value to compare against. So it is
+// recognised explicitly, by the one phrase it renders as, and reported as
+// ErrNotRegularFile: an intermediate directory that has become a link out of
+// the root stands on the same footing as a substituted final component, rather
+// than leaving the household told that a substitution merely could not be read
+// (issue #96).
+//
 // Three steps, doing three different jobs:
 //
 // The lstat states the policy. Only a regular file is probed, which refuses a
@@ -115,6 +125,14 @@
 // descriptor, not the name. That is what closes the window rather than narrowing
 // it: whatever was substituted in between, what gets probed is a regular file
 // inside the root, or the probe fails with ErrNotRegularFile.
+//
+// And that descriptor is what ffprobe or ffmpeg actually reads. It reaches the
+// child over cmd.ExtraFiles, and the argv names it as probeDescriptorPath —
+// /dev/fd/3, which the kernel resolves back to that open file rather than
+// walking a name for itself. Nothing downstream of the fstat above re-opens
+// anything by name, so the file this package decided on is the file the child
+// describes or takes a frame from — not whatever the stored name happens to
+// resolve to by the time the child gets to it.
 //
 // # One frame, and what fixes which
 //
@@ -181,31 +199,63 @@
 // identically (#212). And a file that probes cleanly but will not direct-play is
 // not an error at all: it is a verdict.
 //
+// ErrProbeArgvRejected is not one of Probe's own outcomes at all: New returns
+// it, once, if the resolved ffprobe refuses probeArgs' own resource bounds
+// against a synthetic self-test frame — see New's own doc comment and
+// selfcheck.go. It exists so that an ffprobe too old, or too differently
+// built, to run this package's argv fails a deployment at startup rather
+// than at the first scan's first file, and — because a rejected probeArgs
+// argv fails identically for every file — rather than at a full rescan's
+// mass deletion of a library whose every probe just started failing (#208).
+//
+// ErrNotRegularFile belongs to the file's side of that split, and is the one
+// outcome no child process is ever started for: whatever stands in the file's
+// place is refused before ffprobe is forked, whether that is the last component
+// or a directory above it that now leaves the root. What reaches the household
+// names the file the probe was for and never the component that escaped. This
+// package has no vocabulary for that difference and the scanner has one reason
+// for both, so the two are answered identically on purpose rather than for want
+// of the information.
+//
 // No error leaving this package names the file, including the filesystem ones —
 // an *fs.PathError renders the absolute path, so Probe unwraps it to the bare
 // cause, which keeps errors.Is against fs.ErrNotExist working while dropping the
 // mount layout.
 //
 // ProbeError carries ffprobe's own -show_error object rather than its stderr,
-// and that choice is load-bearing. ffprobe prefixes every stderr line with the
-// absolute path it was handed; the scanner turns a ProbeError into an
-// unmatched_file row; and the contract serves that row's reason to clients.
-// Passing stderr through would publish the mount layout. The -show_error object
-// names the fault and nothing else, so it is safe the whole way out. Stderr is
-// logged here and goes no further.
+// and that choice is load-bearing. The scanner turns a ProbeError into an
+// unmatched_file row, and the contract serves that row's reason to clients, so
+// what may travel is a bounded statement of the fault rather than a line of
+// prose the ffmpeg build writes as it likes. Publishing the mount layout used
+// to be the sharpest version of that argument and is no longer available:
+// ffprobe prefixes its stderr with the input argument it was handed, which is
+// probeDescriptorPath. The rest of the argument is untouched, and the rule it
+// produced — the -show_error object goes out, stderr is logged here and goes no
+// further — is deliberately stated about this package rather than about what
+// one argv happens to expose.
 //
 // The extraction side has the same shape and one asymmetry. No ffmpeg on the
 // machine is NewThumbnailer's problem, wrapping ErrExtractUnavailable; a file
 // ffmpeg refuses is an *ExtractError; output past the cap is ErrExtractTooLarge,
 // an ffmpeg killed by a signal is ErrExtractInterrupted, a trampoline that could
 // not run ffmpeg at all is ErrExtractMemoryLimitFailed, and a clean exit that
-// produced no frame is ErrNoFrame.
+// produced no frame is ErrNoFrame — wrapping ErrExtractAllocCeiling too, on top
+// of it rather than instead of it, when stderr carries the shape of a
+// thumbnailArgs -max_alloc refusal rather than an ordinary seek past the end of
+// the stream (#210). ErrExtractArgvRejected is
+// ErrProbeArgvRejected's own counterpart: NewThumbnailer returns it, once, if
+// the resolved ffmpeg refuses thumbnailArgs' own resource bounds against the
+// same kind of synthetic self-test frame. Milder in what it costs when it
+// happens — a rejected thumbnailArgs argv costs every title its thumbnail
+// rather than its row — but no less silent without the check: every warning
+// line the scanner would otherwise log, forever, is instead one failed
+// construction an operator sees once (#208).
 //
 // The asymmetry is that ExtractError carries an exit status and nothing else,
 // where ProbeError carries a description when ffprobe got far enough to print
-// one. ffmpeg has no -show_error, so there is no path-free account of the
-// fault to be had — every line it writes has the input path glued to the
-// front. That costs little on the extraction side, because nothing acts on
+// one. ffmpeg has no -show_error, so there is no account of the fault to be
+// had as data — every line it writes is prose, with its input argument glued
+// to the front. That costs little on the extraction side, because nothing acts on
 // why: a failed extraction only ever costs a picture. On the probe side it
 // costs more than it once did: #206's decode bound can cut ffprobe off
 // partway through the document it had begun printing, which leaves Code and
@@ -368,7 +418,7 @@
 // fixed-size headers are read, nothing is ever allocated from a length the file
 // supplied, and anything that stops looking like MP4 ends the walk with nil.
 //
-// Four limits are known and accepted. A frame inside the pixel budget can still
+// Three limits are known and accepted. A frame inside the pixel budget can still
 // be expensive to decode, for two reasons that compound. Both -max_pixels flags
 // count pixels and can count nothing else, so wherever a bound is stated to a
 // child rather than decided before forking one, bit depth and chroma are still
@@ -377,46 +427,37 @@
 // honest about its geometry, and only on the extraction side, since it reads
 // fields a probe has to have produced first (#205). And -max_pixels bounds one
 // picture while -max_alloc bounds one block, so neither bounds the reference
-// list behind them. A 4K stream with a deep buffer costs hundreds of megabytes in many
-// separate allocations on a machine that has a gigabyte — the total nothing
-// per-flag bound counts, as above. internal/memlimit's RLIMIT_AS ceiling is
-// what catches the sum instead, on both children, but its own exact value is
-// itself the residual now: it is provisional rather than measured against the
-// deployment's actual ffmpeg build, which does not exist yet, so a household
-// running a build meaningfully different from the one this was checked
-// against is not fully covered by a number chosen for a different one. The
-// deadline bounds only how long any of this is held. A file rotated by
-// a display matrix reports its coded orientation, because nothing here reads the
-// matrix. A read against a wedged SMB mount can block past any deadline — the
-// timeout bounds ffprobe, and O_NONBLOCK bounds the open, but no context cancels
-// a syscall already stuck in the kernel.
+// list behind them. A 4K stream with a deep buffer costs hundreds of megabytes
+// in many separate allocations on a machine that has a gigabyte — the total
+// nothing per-flag bound counts, as above. internal/memlimit's RLIMIT_AS
+// ceiling is what catches the sum instead, on both children, but its own exact
+// value is itself the residual now: it is provisional rather than measured
+// against the deployment's actual ffmpeg build, which does not exist yet, so a
+// household running a build meaningfully different from the one this was
+// checked against is not fully covered by a number chosen for a different one.
+// The deadline bounds only how long any of this is held.
 //
-// And ffprobe re-opens by path. This package opens the file beneath its library
-// root and decides on the descriptor it got, then hands ffprobe the same path as
-// an argument — but the child resolves that path itself, following a symbolic
-// link at every component, with none of the root scoping applied here. A
-// substitution winning the window between this package's fstat and the child's
-// open therefore has ffprobe describe a different inode, possibly one outside the
-// root, and its codecs, duration, frame size and bitrate would be recorded
-// against a file that is still in the library. What cannot be affected is the
-// size, the box layout behind Faststart and the container name: those come from
-// the verified descriptor and from the stored name. Closing the rest means
-// handing the descriptor to the child as /dev/fd/N, which changes the argv this
-// package documents and needs proving against the ffmpeg build the add-on ships;
-// issue #95 is where that goes.
+// A file rotated by a display matrix reports its coded orientation, because
+// nothing here reads the matrix.
 //
-// Extract has the same hole and a worse consequence. It opens under the root the
-// same way and hands ffmpeg the same path, so a substitution winning the same
-// window has a frame decoded out of a different inode — and unlike a probe's
-// codec fields, that frame is written into the cache and is what the household
-// is shown as the title's picture. The identifier it is cached under is derived
-// from the file the index names, so nothing later notices the disagreement.
-// Handing the child a descriptor closes both at once, which is why issue #95 is
-// one issue rather than two.
+// A read against a wedged SMB mount can block past any deadline — the timeout
+// bounds ffprobe, and O_NONBLOCK bounds the open, but no context cancels a
+// syscall already stuck in the kernel.
 //
-// One reporting gap goes with it. ErrNotRegularFile covers the final path
-// component; an intermediate directory that has become a link out of the root
-// fails further down, in a way the scanner cannot currently tell from an
-// unreadable file, so the household is told the wrong one of two true things.
-// Issue #96 is where that is settled.
+// Neither probe nor extraction re-opens by path any longer — issue #95, which
+// this section listed as a fourth limit until it was closed by handing the
+// child probeDescriptorPath instead of a path it would resolve for itself, on
+// the descriptor the fstat above already verified. What that closed was the
+// same hole in both: a substitution winning the window between this package's
+// fstat and a re-resolved open would have had ffprobe describe, or ffmpeg
+// decode, a different inode than the one this package had just checked —
+// possibly one outside the root — and for Extract the worse of the two
+// consequences, since the frame taken from it is written into the cache under
+// an identifier nothing later checks against what was actually read. Proven
+// against a real ffprobe and a real ffmpeg rather than only argued from how
+// /dev/fd resolves: TestIntegrationProbeSurvivesPathSubstitution and
+// TestIntegrationExtractSurvivesPathSubstitution each swap the file for one of
+// a different, distinguishing geometry once this package has already opened
+// it — timed on the child process actually starting rather than on a sleep —
+// and require the original's geometry to be what came back anyway.
 package media

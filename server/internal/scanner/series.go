@@ -35,6 +35,36 @@ import (
 // real scan ever takes — raising one number is a reason to check the other.
 const maxSeriesFolderFiles = 5_000
 
+// maxEpisodeSlotHeldFindings bounds how many ReasonEpisodeSlotHeld findings one
+// writeEpisodes call — one series folder's queue, this run — reports
+// individually before folding the rest into a single, folder-named
+// ReasonEpisodeSlotHeldTruncated finding instead.
+//
+// Unlike maxSeriesFolderFiles, this is not a resource bound — writeEpisodes'
+// retry loop costs the same whether it reports what it found individually or
+// in aggregate. It exists because #268 correctly made ReasonEpisodeSlotHeld a
+// per-file finding, and per-file, uncapped, is exactly the shape #270 already
+// closed for ReasonNotRegularFile and this package's own doc warns against
+// throughout: a household member who dot-renames an indexed season folder and
+// drops a same-numbered replacement in its place can make every surviving
+// episode in that folder collide with a stale row this run never touched, up
+// to maxSeriesFolderFiles of them, each earning its own tierOperational report
+// slot and together cheap enough to evict genuinely different tierOperational
+// findings from a full report — including the one ReasonDirectoryRenamed entry
+// that is the only report-visible trace of the dot-rename that armed the
+// flood (#298).
+//
+// The number itself is chosen the way maxWalkedIrregular's headroom is: large
+// enough that no legitimate renumbering shift this package's own retry passes
+// cannot resolve is likely to reach it — a genuine unresolvable collision is
+// expected to be rare and small, not measured in dozens — and small enough
+// that one folder's flood can buy at most this many tierOperational slots
+// before the aggregate entry takes over, out of the 500 a full report holds in
+// total (maxReportUnmatched). Provisional in the same sense every bound in
+// this package is: chosen for headroom against a plausible attack rather than
+// measured against a real deployment.
+const maxEpisodeSlotHeldFindings = 50
+
 // reconcileSeries turns the indexed files under a series root into series,
 // seasons and episodes.
 //
@@ -62,16 +92,22 @@ const maxSeriesFolderFiles = 5_000
 // with a reason.
 //
 // walkTruncated is whether the root's own walk stopped short of the whole
-// mount — the caller's walkResult.truncated. It reaches every
+// mount — the caller's walkResult.truncated — and prunedIncomplete is
+// whether the walk instead ran to that end but spent maxPrunedBytes along the
+// way — the caller's walkResult.prunedIncomplete. Both reach every
 // naming.ParseSeries call this run, OR'd together with the folder's own
 // cappedFolders membership and with skipped's verdict for that folder into
-// the single truncated argument that call takes: any of the three means a
+// the single truncated argument that call takes: any of the four means a
 // folder's file list may be missing a season ParseSeries has no way to know
 // was ever there, so none of them is allowed to anchor-chain this run. See
-// ParseSeries's own doc for what that costs. This one is the widest of the
-// three — it is a statement about the root, so it withholds the anchor from
-// every series under it, where the other two are scoped to the one folder
-// they describe.
+// ParseSeries's own doc for what that costs. The first two are the widest —
+// each is a statement about the root, so it withholds the anchor from every
+// series under it — where cappedFolders and skipped are scoped to the one
+// folder they describe.
+//
+// prunedIncomplete joining walkTruncated here, rather than being read off
+// skipped alone, is what #295 closes: see skipped's own doc immediately below
+// for the gap and why a folder-scoped answer cannot cover it.
 //
 // skipped is scanRoot's own skippedSet: the relative path of every subtree
 // the walk pruned rather than enumerated, plus every directory scanRoot
@@ -86,13 +122,17 @@ const maxSeriesFolderFiles = 5_000
 //
 // It is a complete account of what was pruned only while the walk's
 // maxPrunedBytes budget held. Past that budget the walk stops recording what
-// it prunes, and unlike the removal pass — which scanRoot withholds from the
-// whole root the moment walkResult.prunedIncomplete is set — nothing here
-// stands in for the prefixes that went unrecorded: a season pruned past it is
-// invisible to all three of the signals above, so the folder over it can
-// still chain an anchor across the gap and number a season off one that is
-// not the season it actually followed. An accepted residual of that budget
-// rather than something this parameter can express.
+// it prunes, so a season pruned past it can be invisible to skipped the same
+// way it is invisible to current: present in neither, and so indistinguishable
+// from a folder that genuinely holds no more seasons than the ones that
+// arrived. Before #295, that meant the folder over it could still chain an
+// anchor across the gap and number a season off one that was not the season
+// it actually followed, with skippedFolders — reduced from this very
+// parameter — having nothing to say about it. prunedIncomplete above is what
+// closes that: rather than trying to tell, from this set alone, which folder
+// a missing prefix belonged to, the caller falls back to the same root-wide
+// answer walkTruncated already gives once the account behind this parameter
+// can no longer be trusted at all.
 //
 // The numbering-mode override each folder is parsed under comes from
 // s.numberingOverrides, looked up by this root's configured name and then by
@@ -102,7 +142,10 @@ const maxSeriesFolderFiles = 5_000
 // and neither is checked against anything: an override for a series this root
 // does not hold, or for a season that folder does not have, matches nothing and
 // is not a finding — see config.Library.NumberingOverrides for why that is the
-// contract rather than an omission.
+// contract rather than an omission. It is not silent, though: once the folder
+// loop below is done, logUnmatchedOverrides logs once per configured entry
+// under this library's name that this scan never matched to a folder or
+// season, which is the operator-facing side of that same contract (#306).
 //
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
@@ -119,6 +162,7 @@ func (s *Scanner) reconcileSeries(
 	current map[string]library.MediaFile,
 	removed []library.MediaFile,
 	walkTruncated bool,
+	prunedIncomplete bool,
 	skipped skippedPrefixes,
 	index rootIndex,
 	images map[string]string,
@@ -215,29 +259,50 @@ func (s *Scanner) reconcileSeries(
 		skippedFolders[top] = struct{}{}
 	}
 
+	// overridesForLib is this library's configured numbering overrides, keyed
+	// by series folder name — s.numberingOverrides[lib.Name], read once here
+	// rather than on every folder below, since the loop also needs it to
+	// build matchedSeries and matchedSeasons for logUnmatchedOverrides once
+	// the loop is done.
+	overridesForLib := s.numberingOverrides[lib.Name]
+	// matchedSeries and matchedSeasons record which of overridesForLib's
+	// entries this scan actually consulted: a series folder name the loop
+	// below found among folders, and, within it, a season number
+	// naming.ParseSeries actually returned for that folder. Built alongside
+	// the loop rather than after it, since only the loop knows which folders
+	// exist this scan and what they resolved to. logUnmatchedOverrides reads
+	// both once the loop ends to report the difference against
+	// overridesForLib (#306).
+	matchedSeries := make(map[string]struct{}, len(overridesForLib))
+	matchedSeasons := make(map[string]map[int]struct{}, len(overridesForLib))
+
 	// Sorted for the same reason paths was: a map's iteration order is
 	// randomised and the log lines and report entries below would otherwise
 	// vary between two scans of one unchanged library. The paths within a
 	// folder need no further sorting here — they arrived in path order from
 	// the loop above, and ParseSeries sorts what it returns regardless.
 	for _, folder := range slices.Sorted(maps.Keys(folders)) {
-		// Any of the three causes is enough to make this folder's file list
+		// Any of the four causes is enough to make this folder's file list
 		// unreliable as a complete account of the series: its own cap may have
 		// cut it, the root's walk may have stopped before finishing this folder
-		// at all, or a season inside it may have been pruned by a skipped
+		// at all, the walk may have run to its own end but spent maxPrunedBytes
+		// along the way, or a season inside it may have been pruned by a skipped
 		// subtree — in every case, a set of files a rescan of the same,
 		// unchanged tree could enumerate differently. See ParseSeries's own doc
 		// for what truncated changes.
 		//
-		// walkTruncated is root-wide, though, so one transient walk truncation
-		// demotes every absolute season in every series under the root, not only
-		// a folder actually cut — upsertSeason and episodeUnchanged then see a
-		// changed NumberingMode or EpisodeNumber and rewrite the row, and a later
-		// complete scan rewrites it back.
+		// walkTruncated and prunedIncomplete are both root-wide, though, so
+		// either one demotes every absolute season in every series under the
+		// root, not only a folder actually cut — upsertSeason and
+		// episodeUnchanged then see a changed NumberingMode or EpisodeNumber and
+		// rewrite the row, and a later complete scan rewrites it back.
 		_, cappedHere := cappedFolders[folder]
 		_, skippedHere := skippedFolders[folder]
-		truncated := walkTruncated || cappedHere || skippedHere
-		override := s.numberingOverrides[lib.Name][folder]
+		truncated := walkTruncated || prunedIncomplete || cappedHere || skippedHere
+		override, hasOverride := overridesForLib[folder]
+		if hasOverride {
+			matchedSeries[folder] = struct{}{}
+		}
 		parsed, unmatched := naming.ParseSeries(folder, folders[folder], truncated, override)
 		for _, item := range unmatched {
 			findings = append(findings, finding{item.Path, item.Reason})
@@ -267,6 +332,14 @@ func (s *Scanner) reconcileSeries(
 		var queue []pendingEpisode
 
 		for _, season := range parsed.Seasons {
+			if hasOverride {
+				if _, wantsOverride := override.Seasons[season.Number]; wantsOverride {
+					if matchedSeasons[folder] == nil {
+						matchedSeasons[folder] = make(map[int]struct{}, len(override.Seasons))
+					}
+					matchedSeasons[folder][season.Number] = struct{}{}
+				}
+			}
 			if season.NumberingMode == library.NumberingAmbiguous {
 				ambiguous++
 				// Logged rather than reported: the contract's scan report counts
@@ -289,7 +362,7 @@ func (s *Scanner) reconcileSeries(
 			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, current, index, images)...)
 		}
 
-		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, queue, holders, parsedPaths)
+		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, folder, queue, holders, parsedPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -298,6 +371,8 @@ func (s *Scanner) reconcileSeries(
 			touched[seriesID] = struct{}{}
 		}
 	}
+
+	s.logUnmatchedOverrides(ctx, lib, overridesForLib, matchedSeries, matchedSeasons)
 
 	now := time.Now()
 	for _, seriesID := range slices.Sorted(maps.Keys(touched)) {
@@ -312,6 +387,51 @@ func (s *Scanner) reconcileSeries(
 
 	summary.AmbiguousSeasons = &ambiguous
 	return findings, nil
+}
+
+// logUnmatchedOverrides logs, once per configured entry, every numbering
+// override under lib.Name that reconcileSeries' own folder loop never
+// consulted this scan — a series overridesForLib names that no folder this
+// scan found matched, or, within an otherwise-matched series, a season
+// number its override names that no season naming.ParseSeries returned for
+// that folder matched.
+//
+// config.Library.NumberingOverrides' own doc, and README's "Episode
+// numbering" section, both call this "not an error": an override can
+// legitimately name a series not yet scanned, a series/season name a typo
+// misspells, or a name a Unicode normalization mismatch between the YAML
+// config and what an SMB mount reports never lets match. So this logs at
+// info level — the same level the adjacent NumberingAmbiguous case in
+// reconcileSeries' folder loop already uses for a comparable "worth knowing,
+// not a fault" condition — and never becomes a finding or a scan error. An
+// operator troubleshooting "my override doesn't seem to work" is the entire
+// audience this exists for (#306).
+//
+// overrides is s.numberingOverrides[lib.Name] — reconcileSeries' own
+// overridesForLib, passed in rather than looked up again. matchedSeries and
+// matchedSeasons are what reconcileSeries' folder loop built while it ran;
+// see their doc there. Nil overrides, from a library with none configured,
+// makes this a no-op: ranging over a nil map yields nothing to log.
+func (s *Scanner) logUnmatchedOverrides(
+	ctx context.Context,
+	lib library.Library,
+	overrides map[string]naming.Override,
+	matchedSeries map[string]struct{},
+	matchedSeasons map[string]map[int]struct{},
+) {
+	for _, series := range slices.Sorted(maps.Keys(overrides)) {
+		if _, matched := matchedSeries[series]; !matched {
+			s.logger.InfoContext(ctx, "a configured numbering override matched no series folder",
+				"library", lib.Name, "series", series)
+			continue
+		}
+		for _, number := range slices.Sorted(maps.Keys(overrides[series].Seasons)) {
+			if _, matched := matchedSeasons[series][number]; !matched {
+				s.logger.InfoContext(ctx, "a configured numbering override matched no season",
+					"library", lib.Name, "series", series, "season", number)
+			}
+		}
+	}
 }
 
 // upsertSeries writes a series row when it is new, when its parsed detail moved,
@@ -577,8 +697,21 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 // holders' values and parsedPaths' keys are both root-relative paths for
 // exactly this join. See ReasonEpisodeSlotHeld's and slotHolders' own docs
 // (#268).
+//
+// More than maxEpisodeSlotHeldFindings blocked files reporting
+// ReasonEpisodeSlotHeld folds every one of them into a single
+// ReasonEpisodeSlotHeldTruncated finding naming the folder instead — never a
+// mix of some individual and some aggregated, the same all-or-nothing shape
+// ReasonSeriesFolderTruncated already gives reconcileSeries' own cap. A
+// naming.ReasonDuplicateEpisode finding in the same blocked batch is
+// unaffected either way: it names a same-scan collision naming.ParseSeries
+// itself already rejected, not an exclusion this cap exists to bound, and is
+// not amplified by the dot-rename mechanism #298 closes this cap against. See
+// maxEpisodeSlotHeldFindings' and ReasonEpisodeSlotHeldTruncated's own docs
+// for why (#298).
 func (s *Scanner) writeEpisodes(
 	ctx context.Context,
+	folder string,
 	queue []pendingEpisode,
 	holders map[episodeSlot]string,
 	parsedPaths map[string]struct{},
@@ -661,6 +794,7 @@ func (s *Scanner) writeEpisodes(
 			// answer — keeps one condition to one explanation rather than
 			// adding a second, misleading one.
 			findings := make([]finding, 0, len(blocked))
+			slotHeld := 0
 			for _, item := range blocked {
 				reason := ReasonEpisodeSlotHeld
 				slot := episodeSlot{item.episode.SeasonID, item.episode.EpisodeNumber}
@@ -669,7 +803,30 @@ func (s *Scanner) writeEpisodes(
 						reason = naming.ReasonDuplicateEpisode
 					}
 				}
+				if reason == ReasonEpisodeSlotHeld {
+					slotHeld++
+				}
 				findings = append(findings, finding{item.path, reason})
+			}
+			// #298: more than maxEpisodeSlotHeldFindings blocked files reporting
+			// ReasonEpisodeSlotHeld would be the flood a dot-rename plus a
+			// same-numbered replacement folder can cheaply produce, up to
+			// maxSeriesFolderFiles of them — the same shape
+			// ReasonSeriesFolderTruncated already avoids for reconcileSeries'
+			// own cap. Every individual ReasonEpisodeSlotHeld finding is
+			// withdrawn past that count and replaced by one folder-named
+			// ReasonEpisodeSlotHeldTruncated finding instead; a
+			// naming.ReasonDuplicateEpisode finding in the same blocked batch
+			// is left standing either way, since it is not what this cap
+			// bounds.
+			if slotHeld > maxEpisodeSlotHeldFindings {
+				aggregated := make([]finding, 0, len(findings)-slotHeld+1)
+				for _, item := range findings {
+					if item.reason != ReasonEpisodeSlotHeld {
+						aggregated = append(aggregated, item)
+					}
+				}
+				findings = append(aggregated, finding{folder, ReasonEpisodeSlotHeldTruncated})
 			}
 			slices.SortFunc(findings, func(a, b finding) int { return cmp.Compare(a.path, b.path) })
 			return findings, changed, nil

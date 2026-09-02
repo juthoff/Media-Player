@@ -67,6 +67,37 @@
 //     index is what decides. This is issue #207's done-when, and the only
 //     scenario anywhere that can make it: the fake ffmpeg every other thumbnail
 //     test runs against decodes nothing and would accept any -map at all
+//  13. a file substituted at the same name after Probe has already opened and
+//     verified it is not what ffprobe describes — checks: Info.Width and
+//     Info.Height still name the original 320x240 fixture, against a real
+//     ffprobe reading through a wrapper that signals this test the moment
+//     the child process has started, deterministically after openInRoot's
+//     own open — timed against a 640x480 fixture swapped into place at that
+//     point, so a build that regressed to re-opening by name would report
+//     the substitute's geometry instead. This is issue #95's done-when.
+//  14. the same substitution against Extract — checks: the extracted frame's
+//     height still names the original fixture's aspect ratio rather than the
+//     substitute's, on the same synchronization scenario 13 uses. Issue #95
+//     names this the worse of the two consequences, since the wrong frame
+//     would be cached under the original file's identifier.
+//  15. -format_whitelist actually rejects a real Matroska file, not only a
+//     name the spelling of the flag happens to admit — checks: that Extract
+//     returns an *ExtractError for a Matroska muxed behind an .mp4 name, the
+//     same fixture TestIntegrationUnplayable's own Matroska case builds, and
+//     that an ordinary MP4 encoded the same way except for -f does not (#197,
+//     flagged in review of #8: thumbnail_test.go's canned fake accepts any
+//     -format_whitelist spelling at all, so only a real ffmpeg can prove the
+//     flag actually does something)
+//  16. New's and NewThumbnailer's own argv self-checks (issue #208) against
+//     real binaries rather than a fake that would accept any argv at all —
+//     checks: that New and NewThumbnailer both succeed against this
+//     machine's real ffprobe/ffmpeg, proving the check does not itself
+//     become the failure it exists to prevent; and that each fails with an
+//     error wrapping ErrProbeArgvRejected/ErrExtractArgvRejected, naming the
+//     rejected flag, against a wrapper that makes the real binary reject one
+//     of the flags probeArgs/thumbnailArgs actually carry — standing in for
+//     the old-or-differently-built ffmpeg the self-check exists to catch,
+//     which this repository has no way to install and run for real
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -81,6 +112,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	"os"
@@ -515,6 +547,55 @@ func TestIntegrationExtract(t *testing.T) {
 	}
 }
 
+// TestIntegrationExtractRejectsNonMovContainer covers -format_whitelist against
+// a real ffmpeg. See scenario 15 in the file header.
+func TestIntegrationExtractRejectsNonMovContainer(t *testing.T) {
+	// Attributes checked: that a Matroska file behind an .mp4 name yields an
+	// *ExtractError and no bytes, and that an ordinary MP4 encoded the same
+	// way except for -f does not.
+	t.Parallel()
+
+	// thumbnailArgs' own -format_whitelist mov,mp4,m4a,3gp,3g2,mj2 is pinned
+	// as a literal in thumbnail_test.go's TestExtractArguments, and its
+	// refusal is exercised there too — but only against the fake ffmpeg,
+	// which is a shell script that decodes nothing and would print the same
+	// canned frame for any format whitelist spelling at all, valid or
+	// misspelled. Only a real ffmpeg can prove the flag actually rejects
+	// what it names.
+	thumbnailer := requireThumbnailer(t)
+	requireEncoder(t, "libx264")
+
+	// The same fixture TestIntegrationUnplayable's own "Matroska behind an
+	// mp4 name" case builds: an ordinary h264/aac encode, muxed as Matroska
+	// by -f rather than by the file's own name.
+	root, rel := encode(t, "Manitu.mp4", append(h264AAC(), "-f", "matroska")...)
+
+	// Stream 0, on TestIntegrationExtract's own reasoning: h264AAC maps one
+	// video track before one audio track, so the picture is stream 0
+	// whichever muxer wrote it.
+	_, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, 0)
+
+	var extractErr *media.ExtractError
+	if !errors.As(err, &extractErr) {
+		t.Fatalf("Extract() = %v, want a *media.ExtractError — a Matroska file is exactly what "+
+			"-format_whitelist exists to keep this package from demuxing at all", err)
+	}
+	if extractErr.ExitCode == 0 {
+		t.Error("ExtractError.ExitCode = 0, want a non-zero status: ffmpeg refused to open the input")
+	}
+
+	// The control, on the same rule the other tables in this file use one
+	// for: without it, a build that broke -format_whitelist entirely — an
+	// empty string, a typo that matches nothing — would still refuse this
+	// file, for the wrong reason, and pass the assertion above regardless.
+	controlRoot, controlRel := encode(t, "Manitu.mp4", h264AAC()...)
+	if _, err := thumbnailer.Extract(t.Context(), controlRoot, controlRel, time.Second, 0); err != nil {
+		t.Errorf("Extract() on the ordinary MP4 = %v, want a frame: this file differs from the "+
+			"Matroska one only in which muxer wrote it, so a refusal here means the assertion "+
+			"above was never about the container at all", err)
+	}
+}
+
 // twoAngleSource returns the ffmpeg arguments for a file carrying two video
 // tracks of deliberately different shape, the second of which is the one the
 // muxer marks default.
@@ -800,6 +881,61 @@ func TestIntegrationOversizedFrame(t *testing.T) {
 	}
 }
 
+// controlArgvFromProbeArgs derives TestIntegrationProbeDecodeBound's control
+// argv from media.ProbeArgsForTest's actual output, rather than a
+// hand-copied list of the same flags: it strips the three #206 bounding-flag
+// pairs (-max_pixels, -max_alloc and -max_streams, each with its value) and
+// substitutes path for the fixed "/dev/fd/3" probeArgs points ffprobe at,
+// since the control has to read the fixture straight off disk rather than
+// through the descriptor Probe passes.
+//
+// This is what "probeArgs' own flags, minus the three bounding flags" means
+// in code rather than only in a comment (#214): a future edit to probeArgs
+// that adds, removes or renames a flag changes what this control strips or
+// leaves in, so a drift that would have silently weakened the hand-written
+// list instead changes the control run's own behaviour — and the two
+// t.Fatalf calls below turn the two ways that could happen unnoticed (a
+// bounding flag renamed out from under the strip list, or the descriptor
+// placeholder renamed out from under the substitution) into a named failure
+// rather than a control that quietly stopped being one.
+func controlArgvFromProbeArgs(t *testing.T, path string) []string {
+	t.Helper()
+
+	const probeDescriptorPath = "/dev/fd/3"
+	bounding := map[string]bool{"-max_pixels": true, "-max_alloc": true, "-max_streams": true}
+
+	full := media.ProbeArgsForTest()
+	argv := make([]string, 0, len(full))
+	stripped := map[string]bool{}
+	substituted := false
+	for i := 0; i < len(full); i++ {
+		if bounding[full[i]] {
+			stripped[full[i]] = true
+			i++ // also drop the value this flag takes
+			continue
+		}
+		arg := full[i]
+		if arg == probeDescriptorPath {
+			arg = path
+			substituted = true
+		}
+		argv = append(argv, arg)
+	}
+
+	if len(stripped) != len(bounding) {
+		t.Fatalf("probeArgs() = %v, want all of %v present — this control is only \"probeArgs "+
+			"minus the bounding flags\" if every one of them was actually found and stripped; "+
+			"probeArgs no longer names one of them under the name this derivation looks for",
+			full, bounding)
+	}
+	if !substituted {
+		t.Fatalf("probeArgs() = %v, want it to still name %q as its input — the control run has "+
+			"to point at the fixture's real path instead, and this is the one substitution this "+
+			"derivation makes on purpose", full, probeDescriptorPath)
+	}
+	return argv
+}
+
 // TestIntegrationProbeDecodeBound covers the probe-side decode bound added by
 // #206, against a real ffprobe. See scenario 8 in the file header.
 func TestIntegrationProbeDecodeBound(t *testing.T) {
@@ -842,19 +978,17 @@ func TestIntegrationProbeDecodeBound(t *testing.T) {
 	// this scenario needs a raw ffprobe invocation — every other one in this
 	// file goes through the package under test, because only here is the
 	// point to compare against what the package deliberately no longer
-	// allows. Keep this in step with probeArgs by hand: it is a control only
-	// while it differs from the real argv by exactly the bounding flags, and
-	// nothing checks that it still does.
+	// allows. controlArgvFromProbeArgs derives this from probeArgs' actual
+	// output rather than a hand-copied list, so it stays "the real argv minus
+	// the bounding flags" even as probeArgs changes (#214) — nothing here has
+	// to be kept in step by hand any more.
 	//
 	// prober.Binary() rather than a second "ffprobe" lookup through PATH, so
 	// "the identical binary" a few lines below is true by construction rather
 	// than by two lookups happening to agree.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	controlArgv := []string{
-		"-v", "error", "-print_format", "json", "-show_error", "-show_format", "-show_streams",
-		"-protocol_whitelist", "file", "--", path,
-	}
+	controlArgv := controlArgvFromProbeArgs(t, path)
 	controlCmd := exec.CommandContext(ctx, prober.Binary(), controlArgv...)
 	var controlStderr bytes.Buffer
 	controlCmd.Stderr = &controlStderr
@@ -1118,4 +1252,365 @@ func TestIntegrationProbeStreamCountBound(t *testing.T) {
 			"name", err.Error(), refuseRoot)
 	}
 	checkInfo(t, refuseInfo, media.Info{})
+}
+
+// sizedH264AAC returns the arguments for an ordinary playable encode at a
+// chosen frame size, so two fixtures can be told apart by their geometry
+// alone — the property TestIntegrationProbeSurvivesPathSubstitution and
+// TestIntegrationExtractSurvivesPathSubstitution each check to tell which of
+// two files was actually read.
+func sizedH264AAC(width, height int) []string {
+	source := []string{"-f", "lavfi", "-i", fmt.Sprintf("testsrc=size=%dx%d:rate=15:duration=1", width, height)}
+	args := append(append([]string{}, source...), audioSource...)
+	return append(args,
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-shortest")
+}
+
+// wrapWithSentinel writes a shell script that creates sentinelPath and then
+// execs realBinary with whatever arguments it was itself given, and returns
+// the wrapper's own path.
+//
+// The touch is what turns "the real binary has started" into an event a test
+// can synchronize on exactly, rather than guessing how long Probe or
+// Extract's own internal open takes relative to a fixed sleep. Both this
+// package's exec.CommandContext and the wrapper's own exec preserve an
+// inherited file descriptor across the hop — neither sets FD_CLOEXEC on it —
+// so cmd.ExtraFiles reaches the real binary through this wrapper exactly as
+// it would reach it directly.
+func wrapWithSentinel(t *testing.T, realBinary string) (wrapperPath, sentinelPath string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	sentinelPath = filepath.Join(dir, "started")
+	wrapperPath = filepath.Join(dir, filepath.Base(realBinary))
+
+	script := fmt.Sprintf("#!/bin/sh\ntouch '%s'\nexec '%s' \"$@\"\n", sentinelPath, realBinary)
+	if err := os.WriteFile(wrapperPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("staging the sentinel wrapper for %s: %v", realBinary, err)
+	}
+	return wrapperPath, sentinelPath
+}
+
+// waitForSentinel blocks until path exists, and reports whether it did.
+//
+// Polled rather than watched: the real ffprobe or ffmpeg this wraps starts in
+// anywhere from a few hundred microseconds to several milliseconds depending
+// on the host, and a filesystem watch would be more machinery than the
+// property being waited on justifies.
+//
+// Reports failure through t.Errorf and a bool return rather than t.Fatalf:
+// both call sites run this from a goroutine other than the one running the
+// test, and testing.T documents FailNow (which Fatalf calls) as safe only
+// from that one goroutine — called elsewhere it Goexits the calling goroutine
+// without stopping the test, which here would skip the rename these callers
+// exist to perform and fail the test on the wrong assertion instead.
+func waitForSentinel(t *testing.T, path string) bool {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Errorf("the wrapped process never started: %s was never created", path)
+	return false
+}
+
+// TestIntegrationProbeSurvivesPathSubstitution is issue #95's done-when for
+// Probe: once this package has opened and fstat'd a file, nothing that
+// happens to its name afterwards can change what ffprobe describes. See
+// scenario 13 in the file header, and doc.go's "Opening a file" section for
+// what closing this means architecturally.
+func TestIntegrationProbeSurvivesPathSubstitution(t *testing.T) {
+	// Attributes checked: Info.Width and Info.Height, against a real ffprobe
+	// reading a file substituted at the same name after this package's own
+	// open — timed deterministically via wrapWithSentinel rather than by a
+	// race that might or might not land in the interesting window.
+	t.Parallel()
+
+	requireTools(t)
+	requireEncoder(t, "libx264")
+
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Fatalf("requireTools just confirmed ffprobe is on PATH: %v", err)
+	}
+
+	// Two fixtures whose geometry cannot be confused for one another.
+	originalRoot, originalRel := encode(t, "A.mp4", sizedH264AAC(320, 240)...)
+	original, err := os.ReadFile(filepath.Join(originalRoot, originalRel))
+	if err != nil {
+		t.Fatalf("reading the fixture ffmpeg just encoded: %v", err)
+	}
+	substituteRoot, substituteRel := encode(t, "B.mp4", sizedH264AAC(640, 480)...)
+	substitute, err := os.ReadFile(filepath.Join(substituteRoot, substituteRel))
+	if err != nil {
+		t.Fatalf("reading the fixture ffmpeg just encoded: %v", err)
+	}
+
+	// The original starts out at the name Probe is asked for; the substitute
+	// is staged beside it, on the same filesystem, so the swap below is one
+	// atomic rename rather than a copy a partial write could be observed
+	// mid-way through.
+	root, rel := mediaFile(t, "Manitu.mp4", original)
+	staged := filepath.Join(root, ".substitute.mp4")
+	writeFile(t, staged, substitute)
+
+	wrapper, sentinel := wrapWithSentinel(t, ffprobe)
+	// media.NewForTest, not New: New's own argv self-check would touch the
+	// sentinel itself, during construction and well before the goroutine
+	// below starts polling for it — which would make waitForSentinel return
+	// immediately, on the self-check's own touch, and race the rename against
+	// Probe's openInRoot instead of synchronizing with it. The self-check
+	// itself is proven separately, in TestIntegrationSelfCheckAcceptsRealBinaries.
+	prober, err := media.NewForTest(media.Options{Binary: wrapper, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("NewForTest() with the sentinel wrapper = %v, want nil: it is ffprobe under another name", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// By the time the wrapper's touch lands, Probe's own openInRoot has
+		// already opened and fstat'd the original file — that call happens
+		// strictly before Probe ever execs anything. So this rename can only
+		// ever race what the child does with a descriptor already captured,
+		// never the open itself.
+		if !waitForSentinel(t, sentinel) {
+			return
+		}
+		if err := os.Rename(staged, filepath.Join(root, rel)); err != nil {
+			t.Errorf("substituting the file mid-probe: %v", err)
+		}
+	}()
+
+	got, err := prober.Probe(t.Context(), root, rel)
+	<-done
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+
+	// The file at this name is 640x480 by the time Probe returns — the
+	// rename above is what makes that true — so 320x240 here can only have
+	// come from the descriptor openInRoot verified, not from ffprobe
+	// re-resolving the name it was given.
+	if got.Width == nil || *got.Width != 320 || got.Height == nil || *got.Height != 240 {
+		t.Fatalf("Probe() reported %sx%s, want 320x240 — the file substituted at the same "+
+			"name mid-probe is 640x480, so anything else here means ffprobe read the name "+
+			"instead of the descriptor this package already verified",
+			show(got.Width), show(got.Height))
+	}
+}
+
+// TestIntegrationExtractSurvivesPathSubstitution is issue #95's done-when for
+// Extract, which doc.go names as the worse of the two consequences: the
+// wrong frame would be cached under the original file's own identifier. See
+// scenario 14 in the file header.
+func TestIntegrationExtractSurvivesPathSubstitution(t *testing.T) {
+	// Attributes checked: the extracted frame's height, against a real ffmpeg
+	// reading a file substituted at the same name after this package's own
+	// open, on the same synchronization TestIntegrationProbeSurvivesPathSubstitution
+	// uses.
+	t.Parallel()
+
+	requireTools(t)
+	requireEncoder(t, "libx264")
+
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatalf("requireTools just confirmed ffmpeg is on PATH: %v", err)
+	}
+
+	// 4:3 and 4:1, the same pair twoAngleSource uses for the same reason:
+	// they scale to different heights under thumbnailArgs' own
+	// scale=640:-2, so the extracted frame's height alone says which file
+	// was actually decoded.
+	originalRoot, originalRel := encode(t, "A.mp4", sizedH264AAC(320, 240)...)
+	original, err := os.ReadFile(filepath.Join(originalRoot, originalRel))
+	if err != nil {
+		t.Fatalf("reading the fixture ffmpeg just encoded: %v", err)
+	}
+	substituteRoot, substituteRel := encode(t, "B.mp4", sizedH264AAC(640, 160)...)
+	substitute, err := os.ReadFile(filepath.Join(substituteRoot, substituteRel))
+	if err != nil {
+		t.Fatalf("reading the fixture ffmpeg just encoded: %v", err)
+	}
+
+	root, rel := mediaFile(t, "Manitu.mp4", original)
+	staged := filepath.Join(root, ".substitute.mp4")
+	writeFile(t, staged, substitute)
+
+	wrapper, sentinel := wrapWithSentinel(t, ffmpeg)
+	// media.NewThumbnailerForTest, not NewThumbnailer, for the reason
+	// TestIntegrationProbeSurvivesPathSubstitution's identical substitution
+	// gives: the real self-check would touch the sentinel itself during
+	// construction, before the goroutine below ever starts polling for it.
+	thumbnailer, err := media.NewThumbnailerForTest(media.ThumbnailOptions{Binary: wrapper, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("NewThumbnailerForTest() with the sentinel wrapper = %v, want nil: it is ffmpeg "+
+			"under another name", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// See TestIntegrationProbeSurvivesPathSubstitution: the touch cannot
+		// land before Extract's own openInRoot already succeeded.
+		if !waitForSentinel(t, sentinel) {
+			return
+		}
+		if err := os.Rename(staged, filepath.Join(root, rel)); err != nil {
+			t.Errorf("substituting the file mid-extraction: %v", err)
+		}
+	}()
+
+	// Stream 0: sizedH264AAC maps one video track and one audio track, in
+	// that order.
+	frame, err := thumbnailer.Extract(t.Context(), root, rel, time.Second, 0)
+	<-done
+	if err != nil {
+		t.Fatalf("Extract() = %v, want a frame: this ffmpeg encoded the fixture a moment ago", err)
+	}
+
+	config, format, err := image.DecodeConfig(bytes.NewReader(frame))
+	if err != nil {
+		t.Fatalf("decoding the extracted frame: %v — Extract accepted it as an image", err)
+	}
+	if format != "jpeg" {
+		t.Errorf("the extracted frame decodes as %q, want jpeg", format)
+	}
+	// The file at this name is the 4:1 fixture by the time Extract returns,
+	// which scales to 640x160 unchanged (it is already at the pinned
+	// width). Reporting 480 — the 4:3 original's own height — is what
+	// proves the descriptor, not the substituted name, is what ffmpeg
+	// decoded.
+	if config.Height != 480 {
+		t.Errorf("the extracted frame is 640x%d, want 640x480 — the file substituted at the "+
+			"same name mid-extraction scales to 640x160, so anything else here means ffmpeg "+
+			"read the name instead of the descriptor this package already verified",
+			config.Height)
+	}
+}
+
+// wrapAlwaysRejectingOneFlag writes a shell script that execs realBinary with
+// one additional, deliberately unrecognised flag appended after whatever
+// arguments it was itself given, and returns the wrapper's own path.
+//
+// Standing in for the trigger issue #208 exists to catch: an ffmpeg or
+// ffprobe old enough, or built without a filter one of probeArgs' or
+// thumbnailArgs' own flags touches, to reject an ordinary argument outright.
+// This repository has no such build to install and run for real, so a
+// wrapper around today's real binary — which then genuinely refuses to
+// start, on its own real argument parser rather than a fake's canned exit
+// status — is what proves New's and NewThumbnailer's self-checks reach a
+// real subprocess's actual exit status and diagnostic. thumbnail_test.go's
+// own header makes the same point for -format_whitelist: a shell script
+// standing in for ffmpeg would accept any flag at all, valid or misspelled,
+// so only a real binary can prove a rejection is really happening.
+//
+// Appended rather than prepended: ffprobe/ffmpeg parse their argv in order,
+// and the self-check's own "-v error" has to be consumed before this flag is
+// reached — placed first, the flag's own unexpected-argument handling
+// swallows the following token (here, "-v") as its value instead of failing
+// on its name alone, and errors out only after the loglevel was never
+// applied, leaving the full startup banner in front of the one line this
+// wrapper exists to trigger.
+func wrapAlwaysRejectingOneFlag(t *testing.T, realBinary string) (wrapperPath string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	wrapperPath = filepath.Join(dir, filepath.Base(realBinary))
+	script := fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\" '-this-flag-does-not-exist-9c1f'\n", realBinary)
+	if err := os.WriteFile(wrapperPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("staging the rejecting wrapper for %s: %v", realBinary, err)
+	}
+	return wrapperPath
+}
+
+// TestIntegrationSelfCheckAcceptsRealBinaries covers New's and
+// NewThumbnailer's own argv self-checks (issue #208) against this machine's
+// real ffprobe and ffmpeg. See scenario 16 in the file header.
+func TestIntegrationSelfCheckAcceptsRealBinaries(t *testing.T) {
+	// Attributes checked: that New and NewThumbnailer both succeed. Every
+	// other integration test in this package already depends on this
+	// implicitly, through requireTools and requireThumbnailer — this is the
+	// one scenario that states it as the property under test rather than as
+	// a precondition for something else, and the one that would go red first
+	// if the self-check itself ever became the failure #208 exists to
+	// prevent.
+	t.Parallel()
+
+	requireTools(t)
+
+	if _, err := media.New(media.Options{Logger: discardLogger()}); err != nil {
+		t.Errorf("New() = %v, want nil: this machine's real ffprobe should accept probeArgs' own "+
+			"resource bounds — a real ffprobe rejecting its own self-check would mean the check "+
+			"is unusable rather than protective", err)
+	}
+	if _, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: discardLogger()}); err != nil {
+		t.Errorf("NewThumbnailer() = %v, want nil: this machine's real ffmpeg should accept "+
+			"thumbnailArgs' own resource bounds, for the same reason", err)
+	}
+}
+
+// TestIntegrationSelfCheckRejectsABrokenBinary covers the reject half of the
+// same self-checks, against a real ffprobe/ffmpeg made to refuse one flag
+// rather than a fake standing in for one. See scenario 16 in the file
+// header.
+func TestIntegrationSelfCheckRejectsABrokenBinary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("New", func(t *testing.T) {
+		// Attributes checked: that New returns no Prober, that the error
+		// wraps ErrProbeArgvRejected, and that its message names the flag
+		// the wrapper made ffprobe reject — proving the diagnostic a real
+		// build prints, not only a staged fake's, reaches the caller.
+		t.Parallel()
+
+		requireTools(t)
+		ffprobe, err := exec.LookPath("ffprobe")
+		if err != nil {
+			t.Fatalf("requireTools just confirmed ffprobe is on PATH: %v", err)
+		}
+		wrapper := wrapAlwaysRejectingOneFlag(t, ffprobe)
+
+		prober, err := media.New(media.Options{Binary: wrapper, Logger: discardLogger()})
+		if prober != nil {
+			t.Error("New() returned a Prober alongside the error")
+		}
+		if !errors.Is(err, media.ErrProbeArgvRejected) {
+			t.Errorf("New() = %v, want it to unwrap to ErrProbeArgvRejected", err)
+		}
+		if !strings.Contains(err.Error(), "this-flag-does-not-exist-9c1f") {
+			t.Errorf("New() = %v, want the message to name the flag a real ffprobe rejected", err)
+		}
+	})
+
+	t.Run("NewThumbnailer", func(t *testing.T) {
+		// Attributes checked: NewThumbnailer's counterpart to the New
+		// subtest above.
+		t.Parallel()
+
+		requireTools(t)
+		ffmpeg, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			t.Fatalf("requireTools just confirmed ffmpeg is on PATH: %v", err)
+		}
+		wrapper := wrapAlwaysRejectingOneFlag(t, ffmpeg)
+
+		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: wrapper, Logger: discardLogger()})
+		if thumbnailer != nil {
+			t.Error("NewThumbnailer() returned a Thumbnailer alongside the error")
+		}
+		if !errors.Is(err, media.ErrExtractArgvRejected) {
+			t.Errorf("NewThumbnailer() = %v, want it to unwrap to ErrExtractArgvRejected", err)
+		}
+		if !strings.Contains(err.Error(), "this-flag-does-not-exist-9c1f") {
+			t.Errorf("NewThumbnailer() = %v, want the message to name the flag a real ffmpeg "+
+				"rejected", err)
+		}
+	})
 }

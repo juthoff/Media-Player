@@ -3,12 +3,16 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -47,7 +51,10 @@ const thumbnailFileMode = 0o640
 
 // thumbnailDirMode is the permission on the cache directory, and matches the
 // floor internal/storage holds the data directory to. It is masked by the
-// process umask like any other, which cmd/mediaserver sets.
+// process umask like any other, which cmd/mediaserver sets, and it is only
+// what os.MkdirAll is asked for — asking is not enough on a directory that
+// already exists, which MkdirAll leaves exactly as it found. tightenThumbnailDir
+// is what enforces the floor on that path too.
 const thumbnailDirMode = 0o750
 
 // thumbnailAll makes sure every file in current has a cached thumbnail, and
@@ -103,6 +110,15 @@ const thumbnailDirMode = 0o750
 // recognise, is admitted at the pixel ceiling exactly as it was before those
 // columns existed.
 //
+// Unlike the container skip above, this one is not silent, but it is not
+// logged per file either: a mis-encode declaring an implausible frame, or a
+// crafted file planted on the share, is worth a household's attention, and a
+// per-file line or an unmatched_file row — the file is indexed, placed and
+// playable, it simply has no cached frame — would both be the wrong grain for
+// it. What each skip does instead is add to a running count this method logs
+// once, in a single aggregated line for the whole root, after every file has
+// been considered (#209).
+//
 // A file whose runtime cannot place a frame is skipped for the same reason it is
 // not guessed at in internal/media: the runtime is what fixes the offset, and
 // without a usable one there is nowhere honest to seek to. That covers a file
@@ -147,11 +163,23 @@ func (s *Scanner) thumbnailAll(
 			"error", err)
 		return images
 	}
+	// MkdirAll is a no-op on a directory that already exists, so a cache restored
+	// from a snapshot, or created by an earlier build under a looser umask, keeps
+	// whatever mode it carries — tightenThumbnailDir is what checks for that
+	// rather than trusting the mode just asked for.
+	tightenThumbnailDir(ctx, s.logger, s.thumbnailDir)
 
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
 		slots = make(chan struct{}, s.thumbnailConcurrency)
+		// oversizedGeometry counts files skipped by the DecodableGeometry check
+		// below, for the one aggregated line logged after the loop rather than
+		// a line per file (#209). Read only after the loop below has finished —
+		// every increment happens on this method's own goroutine, before any
+		// extraction worker is started, so no lock guards it the way images and
+		// mu do.
+		oversizedGeometry = 0
 	)
 
 	// Sorted so that two scans of one unchanged library extract and log in the
@@ -197,7 +225,15 @@ func (s *Scanner) thumbnailAll(
 		// the bound is applied to a file being indexed for the first time, and
 		// the frame it declines to vouch for is swept by the next scan
 		// sweepable admits rather than adopted.
+		//
+		// oversizedGeometry is counted rather than logged here: a library with
+		// many such files would turn scan logs into noise at file grain, and an
+		// unmatched_file row would be actively wrong for a file that is indexed,
+		// placed and playable — it only lacks a cached frame. The single
+		// aggregated line the count feeds, after this loop, is what a household
+		// is meant to notice instead (#209).
 		if !media.DecodableGeometry(file.Width, file.Height, file.PixFmt, file.BitsPerRawSample) {
+			oversizedGeometry++
 			continue
 		}
 		// A row with no selected video stream at all — no video track, or every
@@ -291,7 +327,101 @@ func (s *Scanner) thumbnailAll(
 	}
 
 	wg.Wait()
+
+	// One line for the whole root rather than one per file, on the same
+	// reasoning the cache-directory failure above is logged once: a declared
+	// frame this large is either a mis-encode worth a household member's
+	// attention or evidence of a crafted file, and worth surfacing, but a
+	// library with many of them would turn per-file detail nobody acts on
+	// per-file into log noise (#209). Guarded on the count so a root with
+	// nothing to report — the ordinary case — logs nothing at all.
+	if oversizedGeometry > 0 {
+		s.logger.WarnContext(ctx, "files declare a frame larger than this server will decode",
+			"library", lib.Name, "count", oversizedGeometry)
+	}
+
 	return images
+}
+
+// thumbnailDirTightenMask is the set of bits tightenThumbnailDir reports and
+// clears: group-write, plus everything belonging to anyone else. It is
+// thumbnailDirMode read backwards, matching internal/storage's
+// dataDirTightenMask for the same reason thumbnailDirMode itself matches
+// dataDirMode — the two directories are held to the same floor.
+//
+// Not exported from internal/storage and not the same value by construction:
+// this is thumbnailDirMode's complement, that package's is dataDirMode's, and
+// the two only agree today because both modes are 0750. A change to either
+// floor moves this mask on its own.
+const thumbnailDirTightenMask fs.FileMode = 0o027
+
+// tightenThumbnailDir reports a thumbnail cache directory the rest of the
+// machine can get into, and then narrows it.
+//
+// os.MkdirAll cannot do this job: the mode it is given is masked by the
+// process umask and ignored outright on a directory that already exists,
+// which is the ordinary case for a data directory restored from a snapshot or
+// carried over from an earlier build with a looser umask. Such a directory
+// would otherwise keep a wide-open mode for the life of the install while
+// thumbnailDirMode's comment claimed the opposite.
+//
+// This mirrors internal/storage's tightenDataDir — same floor, same mask, same
+// warn-then-chmod shape — but does not refuse the scan the way that function
+// can refuse a boot. A data directory anyone can write to lets a planted
+// symlink or pipe stand in for the index or the signing key before this
+// server ever opens them; a thumbnail cache anyone can write to only lets a
+// household member with share access overwrite a frame under its own
+// derivable name (see #202), which is content a later request would render
+// rather than a path this process is about to follow. Warning and narrowing
+// what it can is the whole of the response a scan owes that risk; stopping
+// the library from being indexed over it is not.
+//
+// Bits are cleared rather than the mode being forced to thumbnailDirMode, for
+// the same reason tightenDataDir clears rather than forces: a directory an
+// operator deliberately left narrower than 0750 is not a finding.
+//
+// Nothing here is reported back to the caller. A directory this process
+// cannot open or cannot chmod is logged and left as it is — thumbnailAll
+// already treats a cache it cannot use as a scan that produces no images
+// rather than one that fails outright, and a permissions problem here is no
+// different.
+func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) {
+	// O_DIRECTORY and not O_NOFOLLOW, matching tightenDataDir: a thumbnail
+	// directory that is itself a symlink to another volume is an ordinary
+	// deployment and the MkdirAll above has already followed it, so refusing
+	// the link here would leave the real directory loose forever to defend a
+	// path this process trusts anyway.
+	file, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		logger.WarnContext(ctx, "the thumbnail cache directory could not be opened to check its "+
+			"permissions; its mode has been left as it is", "path", dir, "error", err)
+		return
+	}
+	defer file.Close()
+
+	found, err := file.Stat()
+	if err != nil {
+		// Silent, as tightenDataDir is on the same branch: a stat that fails on a
+		// descriptor already opened says nothing actionable.
+		return
+	}
+	perm := found.Mode().Perm()
+	if perm&thumbnailDirTightenMask == 0 {
+		return
+	}
+	logger.WarnContext(ctx, "the thumbnail cache directory is open to the rest of this machine; "+
+		"tightening it now, but treat what is in it as exposed — a writer with access to it could "+
+		"have replaced a cached frame under its derivable name",
+		"path", dir, "mode", fmt.Sprintf("%#o", perm))
+	// The setuid, setgid and sticky bits are carried across rather than dropped,
+	// matching tightenDataDir: Perm() masks them off, so narrowing the
+	// permission bits alone would silently un-setgid a directory an operator
+	// set up for group inheritance.
+	keep := found.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	if err := file.Chmod(keep | (perm &^ thumbnailDirTightenMask)); err != nil {
+		logger.WarnContext(ctx, "tightening the thumbnail cache directory failed", "path", dir,
+			"error", err)
+	}
 }
 
 // runtimeOf converts a probed runtime in seconds into a Duration, and reports

@@ -29,7 +29,8 @@
 //     returned ID before and after, CreatedAt, and every probe-derived field
 //     read back through GetByLocation, including the nil ones and the two
 //     decode-cost columns 0003_decode_byte_budget.sql added — and that both of
-//     those read back nil for a file only the walk has seen
+//     those read back nil for a file only the walk has seen — and, in passing,
+//     that CountByLibrary agrees with ListByLibrary's own length for the root
 //  4. a file under a root that does not exist is refused — checks: that the
 //     write returns ErrConflict, which is the foreign key being enforced
 //  5. removing a file removes the title that played from it — checks: that
@@ -47,6 +48,9 @@
 //  48. a removal batch spanning more than one chunk still commits as one call
 //     — checks: that a batch past deleteManyChunkSize succeeds and removes
 //     every named file, and that a file left out of the batch is untouched
+//  52. a root's size is counted without listing its rows — checks:
+//     CountByLibrary against an unscanned root, a populated one, a second
+//     root's own count, and an identifier no root ever had
 //  6. a movie is keyed on the file it plays from — checks: the returned ID and
 //     AddedAt across two writes, the updated Title, the nullable fields, and
 //     the order and filtering of List
@@ -634,6 +638,14 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("ListByLibrary() returned %d files, out of path order", len(files))
 		}
 
+		// CountByLibrary is what scanner.loadRoot checks before it ever calls
+		// ListByLibrary, so the two have to agree on how many rows a root holds.
+		if count, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || count != len(files) {
+			t.Errorf("CountByLibrary() = %d, %v, want %d, nil — a count that disagreed with "+
+				"ListByLibrary would let loadRoot's own bound check pass or fail on the wrong "+
+				"root size", count, err, len(files))
+		}
+
 		if _, err := db.MediaFiles().GetByLocation(t.Context(), root.ID, "Nichts.mp4"); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("GetByLocation() for a path that is not indexed = %v, want ErrNotFound", err)
 		}
@@ -817,6 +829,175 @@ func TestRepositories(t *testing.T) {
 		}
 		if err := errOf(db.MediaFiles().Get(t.Context(), kept.ID)); err != nil {
 			t.Errorf("MediaFiles().Get() for the file left out of the batch = %v, want it untouched", err)
+		}
+	})
+
+	t.Run("a batch of files is written in one call", func(t *testing.T) {
+		// Attributes checked: a known file's identifier and CreatedAt staying
+		// stable across the batch, a new file minting a fresh identifier, the
+		// two rows sharing UpdatedAt, and both reading back with the batch's
+		// own values afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		existing := seedFile(t, db, root.ID, "Manitu.mp4")
+
+		reprobed := existing
+		reprobed.SizeBytes = 8192
+		reprobed.Container = ptr("mp4")
+
+		fresh := library.MediaFile{
+			LibraryID:    root.ID,
+			RelativePath: "Casablanca.mp4",
+			SizeBytes:    4096,
+			ModTime:      time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC),
+		}
+
+		// One call rather than one per row is the point: a scan that
+		// re-probed a root's worth of files opens a transaction per file
+		// otherwise.
+		stored, err := db.MediaFiles().UpsertMany(t.Context(), []library.MediaFile{reprobed, fresh})
+		if err != nil {
+			t.Fatalf("UpsertMany() = %v, want nil", err)
+		}
+		if len(stored) != 2 {
+			t.Fatalf("UpsertMany() returned %d rows for 2 files, want one per row: the caller "+
+				"reads a row's outcome by index", len(stored))
+		}
+
+		if stored[0].ID != existing.ID {
+			t.Errorf("UpsertMany()[0].ID = %q, want %q — re-probing an existing file must not "+
+				"mint a new identifier and orphan its progress", stored[0].ID, existing.ID)
+		}
+		if !stored[0].CreatedAt.Equal(existing.CreatedAt) {
+			t.Errorf("UpsertMany()[0].CreatedAt = %v, want %v unchanged", stored[0].CreatedAt, existing.CreatedAt)
+		}
+		if want := library.PrefixMediaFile + "_"; len(stored[1].ID) < len(want) || stored[1].ID[:len(want)] != want {
+			t.Errorf("UpsertMany()[1].ID = %q, want the %q prefix", stored[1].ID, want)
+		}
+		if stored[1].ID == stored[0].ID {
+			t.Errorf("both rows of the batch were written with identifier %q", stored[0].ID)
+		}
+		if !stored[0].UpdatedAt.Equal(stored[1].UpdatedAt) {
+			t.Errorf("UpsertMany() UpdatedAt = %v and %v, want the same instant — a batch's rows "+
+				"share one clock read", stored[0].UpdatedAt, stored[1].UpdatedAt)
+		}
+
+		read, err := db.MediaFiles().Get(t.Context(), existing.ID)
+		if err != nil {
+			t.Fatalf("Get() for the re-probed file = %v, want nil", err)
+		}
+		if read.SizeBytes != 8192 || read.Container == nil || *read.Container != "mp4" {
+			t.Errorf("the re-probed file read back as %+v, want the batch's own values", read)
+		}
+
+		if _, err := db.MediaFiles().Get(t.Context(), stored[1].ID); err != nil {
+			t.Errorf("Get() for the new file = %v, want nil", err)
+		}
+	})
+
+	t.Run("writing an empty batch of files does nothing", func(t *testing.T) {
+		// Attributes checked: the results and the error a nil and an empty
+		// slice each return, and that the seeded file is still readable
+		// afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		file := seedFile(t, db, root.ID, "Manitu.mp4")
+
+		// A rescan where nothing was re-probed reaches this with nothing to
+		// write, which is the common case rather than the edge one.
+		for _, tc := range []struct {
+			name  string
+			files []library.MediaFile
+		}{
+			{name: "a nil slice", files: nil},
+			{name: "an empty slice", files: []library.MediaFile{}},
+		} {
+			stored, err := db.MediaFiles().UpsertMany(t.Context(), tc.files)
+			if err != nil || stored != nil {
+				t.Errorf("UpsertMany() with %s = %v, %v, want nil, nil", tc.name, stored, err)
+			}
+		}
+
+		if err := errOf(db.MediaFiles().Get(t.Context(), file.ID)); err != nil {
+			t.Errorf("MediaFiles().Get() after an empty UpsertMany() = %v, want the file still "+
+				"indexed", err)
+		}
+	})
+
+	t.Run("a batch of files fails together when one belongs to no root", func(t *testing.T) {
+		// Attributes checked: the error UpsertMany returns, and that the row
+		// ahead of the failing one in the batch was not left committed.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+
+		ok := library.MediaFile{
+			LibraryID: root.ID, RelativePath: "Manitu.mp4",
+			SizeBytes: 4096, ModTime: time.Now(),
+		}
+		// Same foreign-key gap "a file under a root that does not exist is
+		// refused" checks for the one-row form, here inside a batch.
+		bad := library.MediaFile{
+			LibraryID: "lb_never_configured", RelativePath: "Irgendwas.mp4",
+			SizeBytes: 1, ModTime: time.Now(),
+		}
+
+		_, err := db.MediaFiles().UpsertMany(t.Context(), []library.MediaFile{ok, bad})
+		if !errors.Is(err, storage.ErrConflict) {
+			t.Fatalf("UpsertMany() with an unknown root in the batch = %v, want ErrConflict", err)
+		}
+
+		// Unlike EpisodeRepo.UpsertMany, a media file batch is all-or-nothing:
+		// the row that would otherwise have been written ahead of the
+		// failure must not be left standing either.
+		files, err := db.MediaFiles().ListByLibrary(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibrary() = %v, want nil", err)
+		}
+		if len(files) != 0 {
+			t.Errorf("ListByLibrary() after the failed batch = %v, want none written", files)
+		}
+	})
+
+	t.Run("a root's size is counted without listing its rows", func(t *testing.T) {
+		// Attributes checked: CountByLibrary against a root holding no files, one
+		// holding several, and a second root's own count staying unaffected by
+		// the first's.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		other := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		if count, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || count != 0 {
+			t.Errorf("CountByLibrary() for a root nothing has scanned yet = %d, %v, want 0, nil — "+
+				"this is every root's first scan, and scanner.loadRoot's own bound check has to "+
+				"read that as under the cap rather than as a failure", count, err)
+		}
+
+		const seeded = 3
+		for i := range seeded {
+			seedFile(t, db, root.ID, "Film-"+strconv.Itoa(i)+".mp4")
+		}
+		seedFile(t, db, other.ID, "Serien-Datei.mp4")
+
+		if count, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || count != seeded {
+			t.Errorf("CountByLibrary() = %d, %v, want %d, nil — a count that included the other "+
+				"root's file would trip scanner.loadRoot's bound on the strength of a library it "+
+				"was never scanning", count, err, seeded)
+		}
+		if count, err := db.MediaFiles().CountByLibrary(t.Context(), other.ID); err != nil || count != 1 {
+			t.Errorf("CountByLibrary() for the second root = %d, %v, want 1, nil", count, err)
+		}
+		if count, err := db.MediaFiles().CountByLibrary(t.Context(), "lb_never_configured"); err != nil || count != 0 {
+			t.Errorf("CountByLibrary() for an identifier no root ever had = %d, %v, want 0, nil — "+
+				"the same no-rows-no-error answer ListByLibrary gives, not an error the scan "+
+				"would abandon the root over", count, err)
 		}
 	})
 

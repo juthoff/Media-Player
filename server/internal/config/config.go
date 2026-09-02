@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // maxLibraries is the largest number of library roots that may be configured.
@@ -34,6 +35,34 @@ const maxLibraries = 64
 // deriving the bound from int's own range keeps the comparison below correct
 // on a build where int is 32 bits, rather than failing to compile there.
 const maxMemoryLimitMiB = math.MaxInt >> 20
+
+// indexedContainers are the extensions media.containerFromExtension resolves to
+// a named container instead of "unknown" — the same two the contract's
+// container field names, and the only two media.ExtractableContainer ever
+// answers true for. Validate checks scan.extensions against this list so that
+// an operator who widens it to something ffprobe still accepts, such as .mov or
+// .3gp, is refused at startup instead of getting files that scan, probe and
+// stream but never get a thumbnail (#199).
+//
+// Deliberately not imported from internal/media: config has no other reason to
+// depend on a package that shells out to ffprobe, and two three-byte literals
+// are cheaper to keep in step by hand than that layering would be. The two
+// copies move together by convention rather than by the compiler —
+// media.indexedContainers' doc comment points back here for the other half of
+// that promise.
+var indexedContainers = []string{"mp4", "m4v"}
+
+// joinExtensions renders containers, an indexedContainers-shaped list of bare
+// names, as the leading-dot, comma-separated form Validate's messages quote
+// scan.extensions in — so a problem about the setting names its offender the
+// same way the setting itself is written.
+func joinExtensions(containers []string) string {
+	quoted := make([]string, len(containers))
+	for i, c := range containers {
+		quoted[i] = "." + c
+	}
+	return strings.Join(quoted, ", ")
+}
 
 // indexFileName is the SQLite database inside the data directory. The files
 // SQLite writes beside it — index.db-wal and index.db-shm in WAL mode, and
@@ -150,6 +179,11 @@ type Scan struct {
 	// Extensions are the file extensions that are indexed, lowercase and
 	// leading-dot. This server plays files directly and never transcodes, so
 	// the list is short by design rather than by omission.
+	//
+	// Validate also refuses any extension outside indexedContainers: a file
+	// this server would index, probe and stream, but never generate a
+	// thumbnail for, is a gap this package would rather fail loudly on than
+	// leave the operator to notice as a permanently blank picture (#199).
 	Extensions []string
 }
 
@@ -210,7 +244,7 @@ type Runtime struct {
 	// server targets, not a value this project is confident enough in to
 	// enforce by default — see scanner's maxWalkedFiles doc for the
 	// arithmetic it backstops (a saturated root can cost the process on the
-	// order of 400 MB at peak). It covers this process alone: the ffprobe
+	// order of 425 MB at peak). It covers this process alone: the ffprobe
 	// and ffmpeg children forked to inspect and extract frames carry their
 	// own, separate RLIMIT_AS ceiling from internal/memlimit, so this value
 	// is not the machine's whole footprint and setting it to the machine's
@@ -249,7 +283,10 @@ type Library struct {
 	// does not exist, has not been scanned yet, or the name is misspelled —
 	// is not an error: nothing here is checked against a mount, only against
 	// itself, so an override simply matches nothing until a scan turns up a
-	// series or season by that name.
+	// series or season by that name. It is not silent, though: a scan logs
+	// every such entry it consulted and never matched, at info level, naming
+	// the series (and the season, for a Seasons entry) — see
+	// scanner.Scanner's logUnmatchedOverrides.
 	NumberingOverrides []SeriesNumberingOverride
 }
 
@@ -369,6 +406,13 @@ func (c Config) Validate() error {
 		if !strings.HasPrefix(ext, ".") || ext != strings.ToLower(ext) {
 			problems = append(problems, fmt.Errorf(
 				"scan.extensions[%d]: %q must be lowercase and start with a dot", i, ext))
+			continue
+		}
+		if container := strings.TrimPrefix(ext, "."); !slices.Contains(indexedContainers, container) {
+			problems = append(problems, fmt.Errorf(
+				"scan.extensions[%d]: %q would index and stream but this server can only "+
+					"generate thumbnails for %s — see media.ExtractableContainer", i, ext,
+				joinExtensions(indexedContainers)))
 		}
 	}
 	switch {
@@ -463,6 +507,18 @@ func validateNumberingOverrides(i int, lib Library) []error {
 		case series.Series == "":
 			problems = append(problems, fmt.Errorf(
 				"libraries[%d].numberingOverrides[%d].series: must not be empty", i, j))
+		case !naming.ValidFolderName(series.Series):
+			// naming.ValidFolderName is the shape a real series folder can have —
+			// no "/", since the scanner's lookup key is a single path segment
+			// (strings.Cut(relPath, "/")), and no leading or trailing whitespace,
+			// since that segment is compared literally against this string.
+			// Either shape is one this entry can never match, so it is caught
+			// here rather than left to log a silent no-match at scan time (#306,
+			// #308).
+			problems = append(problems, fmt.Errorf(
+				"libraries[%d].numberingOverrides[%d].series: %q is not a name a series folder "+
+					"can have — it must not contain \"/\" or have leading or trailing whitespace",
+				i, j, series.Series))
 		default:
 			if first, dup := seenSeries[series.Series]; dup {
 				problems = append(problems, fmt.Errorf(
@@ -517,6 +573,12 @@ func validateNumberingOverrides(i int, lib Library) []error {
 // overridableMode reports whether m is a mode an operator may force. It
 // excludes library.NumberingAmbiguous, which is a detection result rather
 // than something meaningful to configure.
+//
+// internal/scanner keeps its own copy of this exact rule, in its own
+// overridableMode, rather than importing this package to reuse it (#307):
+// Options carries no dependency on internal/config, the same way
+// naming.Override's own doc says internal/naming does not. A change here has
+// no compiler-enforced twin there, so change both together.
 func overridableMode(m library.NumberingMode) bool {
 	return m == library.NumberingSeasonRelative || m == library.NumberingAbsolute
 }

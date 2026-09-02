@@ -61,6 +61,21 @@
 // link or device node is reported rather than skipped: what an entry is outranks
 // what it is called, and only ordinary files are dropped in silence.
 //
+// That ordering reaches the entry itself and nothing under it. A directory
+// whose own name starts with "." is pruned on its name alone — never opened,
+// so nothing inside it is ever classified, irregular or not. A symbolic link
+// planted inside a genuinely dot-named directory (".AppleDouble/evil" pointing
+// at "/etc", say) is therefore never walked and never reported, unlike the
+// identical link sitting at ".AppleDouble" itself, which reaches the
+// classification above because the walk meets it before any directory has to
+// be opened to find it. Accepted rather than fixed (#226): closing it would
+// mean opening every hidden directory to look for exactly this, which is the
+// AppleDouble-flood reading and reporting this whole exclusion exists to avoid
+// in the first place. Nothing about containment turns on it — internal/streaming's
+// own os.OpenRoot and filepath.IsLocal checks refuse the escape regardless of
+// whether this package ever noticed it coming — what is lost is only the one
+// detection signal a household could otherwise have read about it.
+//
 // The root itself failing to read aborts the whole root, and the root is left
 // exactly as the index already had it. Treating an unreadable root as an empty
 // one would make a mount that hiccuped indistinguishable from a library
@@ -89,6 +104,22 @@
 // root that spent its budget before reaching a file this server indexes has
 // seen nothing and is not thereby empty.
 //
+// Skipping the removal pass for a root that stays over either of those two
+// bounds, scan after scan, has a side effect neither one closes by itself
+// (#233): nothing else in an ordinary scan prunes a root's stale rows, so one
+// kept truncated or kept short on its pruned-byte budget can accumulate them
+// without limit, even though no single scan ever indexes more than
+// maxWalkedFiles files. reconcile.go's own loadRoot is where that gets
+// closed, with a bound of its own rather than by changing either of these: past
+// maxIndexedFiles rows already indexed, it refuses to read the table at all —
+// see errRootIndexTooLarge — rather than materialize an ever-larger slice and
+// map into memory on every scan that follows. Unlike the two bounds just
+// above, an ordinary rescan does not get a root past it on its own: nothing
+// below loadRoot runs for a root that trips it, so nothing removeVanished
+// would otherwise prune is ever pruned, and the root stays refused until
+// whatever kept it truncated is cleared from the share or its excess rows are
+// pruned directly.
+//
 // A third bound, maxWalkedIrregular, protects part of the one finding this
 // package exists to produce against a root escape attempt: a symbolic link or
 // other non-regular entry is classified, and its own reporting decision made,
@@ -106,12 +137,14 @@
 // below for the fuller accounting. It needs its own bound only so that an
 // attacker cannot flood the root with irregular entries instead and grow the
 // report without limit. Unlike the two bounds above, tripping it does not
-// stop the walk: past it, no new finding is added for each further irregular
-// entry, but everything else continues exactly as if the bound did not exist,
-// and the removal pass and empty-root refusal both still run normally for
-// that root. The charge against maxWalkedFiles afterward is what keeps a
-// large enough flood of irregular entries from running the walk forever
-// instead of merely running past this bound's own, scoped response.
+// stop the walk: past it, no new per-entry finding is added for each further
+// irregular entry — one pathless, aggregate ReasonIrregularEntriesTruncated
+// finding stands in for the lot instead, added once per root rather than once
+// per entry (#270) — but everything else continues exactly as if the bound
+// did not exist, and the removal pass and empty-root refusal both still run
+// normally for that root. The charge against maxWalkedFiles afterward is what
+// keeps a large enough flood of irregular entries from running the walk
+// forever instead of merely running past this bound's own, scoped response.
 //
 // A fourth bound, maxWalkDepth, stops the walk from holding more directories
 // open at once than it will — the axis none of the other three can see, since
@@ -146,6 +179,22 @@
 // skipped for such a root before the flag is ever consulted: the flag says a
 // root is empty, and neither of those scans is one that could have found
 // that out.
+//
+// Both exclusions are permanent, not a gap awaiting a fix (#241, following up
+// #238 and #283). AllowEmptyRoot is already the destructive override; giving
+// it a second, sharper edge that reaches into a skip- or rename-protected
+// prefix, or into a root a pruned-byte budget left with no trustworthy
+// account of what it pruned, would mean threading a more dangerous override
+// through mechanisms that exist specifically to withhold judgement where the
+// walk cannot tell a live directory from a gone one. That is a bigger
+// commitment than the flag's one job warrants, especially since a safe path
+// to the same result already exists: clear whatever is doing the protecting —
+// rename the directory back if it is genuinely a rename that should stand, or
+// delete the offending unreadable, over-deep or dot-named directory from the
+// share directly — and rerun the scan, which then either finds the root
+// genuinely empty and reconciles it under AllowEmptyRoot as usual, or finds
+// the directory's own content and reconciles that instead. No request field,
+// however named, will make AllowEmptyRoot itself reach further than that.
 //
 // What the walk classified is never trusted by the time the file is probed. The
 // share is writable by the household and a scan takes minutes; between the two, a
@@ -222,9 +271,10 @@
 //
 // Every file below a root comes back indexed, reported, or both. A wrong
 // extension, a symbolic link, a file that could not be read, a file ffprobe
-// refused, a name with no leading episode number, a season slot another file
-// already holds: all of these land in the report. A row does not always
-// survive alongside that entry, and which reason it was does not by itself
+// refused, a name with no leading episode number, a season slot a same-scan
+// duplicate already claimed, or a season slot a stale row this scan's own
+// protections left standing already holds: all of these land in the report.
+// A row does not always survive alongside that entry, and which reason it was does not by itself
 // say which: a wrong extension, and a non-regular entry — a symbolic link, a
 // device node, a socket, a named pipe — the walk itself finds in a file's
 // place withdraw a row from an earlier scan before a probe is ever
@@ -239,10 +289,21 @@
 // that narrow window costs a report entry but not the row. A file the walk
 // could not examine at all is kept the same way, retained rather than
 // dropped. And a name that fails to parse — no leading episode number, or a
-// season slot another file already holds — never puts a row at risk in the
-// first place: naming is judged only after the walk and the probe already
-// counted the file present, so its media_file row exists before the name is
-// ever tried and survives regardless of what the name says. What being
+// season slot a same-scan duplicate already claimed — never puts a row at
+// risk in the first place: naming is judged only after the walk and the
+// probe already counted the file present, so its media_file row exists
+// before the name is ever tried and survives regardless of what the name
+// says. A season slot a stale row this scan's own protections left standing
+// already holds is a related but distinct case, and is not a naming failure
+// at all: writeEpisodes discovers it only after the name parsed and the
+// write itself collided, against a row the removal pass could not touch
+// (maxSeriesFolderFiles' own cap, a removal pass scanRoot skipped outright,
+// or a subtree the walk skipped — see writeEpisodes' own doc). The outcome
+// is identical to the naming case just above — the row is never at risk,
+// because it is the write that failed rather than anything about the name —
+// but the mechanism is not, which is why the two are two different reasons,
+// ReasonEpisodeSlotHeld and naming.ReasonDuplicateEpisode, in two different
+// report tiers rather than one (#268). What being
 // indexed and being reported never rule out, between them, is each other —
 // what they do rule out is a file that is neither: no row, no report entry,
 // gone in a way nothing downstream can detect. The
@@ -265,16 +326,25 @@
 // of one per file, since a bound that reported per file would produce the flood
 // it exists to prevent.
 //
-// The fourth is narrower than the first three, and newer: an irregular entry
-// past maxWalkedIrregular. The walk still classifies it — the count that bound
-// keeps is not fooled — but past that count it stops appending a finding for
-// each further one, so an entry withdrawn by a symbolic link landing past the
-// cut leaves no row and no report entry of its own, only one aggregate WARN
-// line in the scan's own log rather than in anything the household reads.
-// Unlike the third exception, no single report entry stands in for what this
-// one drops — see #270, tracked rather than closed, and maxWalkedIrregular's
-// own doc for why a bound protecting a security-relevant signal costs part of
-// that same signal once it is spent.
+// The fourth is like the third, and newer: an irregular entry past
+// maxWalkedIrregular. The walk still classifies it — the count that bound
+// keeps is not fooled — but past that count it stops appending a
+// ReasonNotRegularFile finding for each further one, so an entry withdrawn by
+// a symbolic link landing past the cut leaves no row and no finding of its
+// own. What used to stand in its place was only one aggregate WARN line in
+// the scan's own log, never anything the household read — a real, if narrow,
+// drop in what the API surfaced (#270, flagged during #231's own review).
+// #270 closed it the same way the third exception is already closed: one
+// pathless ReasonIrregularEntriesTruncated finding, added once per root at
+// the point the aggregate WARN line already fires, stands in for every entry
+// past the cap the way the third exception's own ReasonWalkTruncated stands
+// in for everything past the walk's own bound — a household reading a full
+// report now has the same signal an operator's logs already carried, even
+// though it still cannot say which entry among however many landed past the
+// cap was the one worth noticing. See maxWalkedIrregular's own doc for why a
+// bound protecting a security-relevant signal costs part of that same signal
+// once it is spent, and reasons.go's ReasonIrregularEntriesTruncated for the
+// aggregate finding's own doc.
 //
 // The series folder's bound is not a fifth, and what it costs a file depends
 // on whether that file already had an episode number. One an earlier, smaller
@@ -284,6 +354,20 @@
 // was never probed. The entry naming the folder is what tells the household
 // part of it went unnumbered — it does not distinguish the two cases, because
 // doing so per file would be the flood the bound exists to avoid.
+//
+// The per-folder cap on ReasonEpisodeSlotHeld findings is not a fifth either,
+// and its shape mirrors the series folder bound just above rather than
+// either walk-time exception: nothing about whether a blocked file's row
+// survives changes past maxEpisodeSlotHeldFindings — it already lost the
+// write to writeEpisodes' own retry loop, for the same slot-collision reason
+// whichever finding names it, and keeps whatever row an earlier scan already
+// gave it either way. What changes past the cap is only whether that loss is
+// named individually or folded into the one ReasonEpisodeSlotHeldTruncated
+// entry naming the folder instead — a report-shape cap on a write that was
+// already lost, not a new way to lose one (#298). Reasons.go's
+// ReasonEpisodeSlotHeldTruncated and series.go's maxEpisodeSlotHeldFindings
+// have the fuller account of what a dot-rename plus a same-numbered
+// replacement folder could do to a report before this cap existed.
 //
 // A skipped subtree is not a fifth either, and for the opposite reason to the
 // series folder's: nothing below it is dropped, because nothing below it was
@@ -345,15 +429,40 @@
 // the walk to remember more than one scan's own account of the root — out
 // of scope for what a single walk can observe.
 //
+// The second of those two gaps is confirmed permanent rather than an open
+// question (#242, following up #238 and its sibling #241). Telling a
+// coincidental stray dot-name apart from an actual rename needs the walk to
+// remember more than one scan's own account of the root — whether the same
+// dot-sibling was already there last scan, or how long a protected pairing
+// has held — and this package keeps no state across scans to compare
+// against: no scan counter, no timestamp, nothing a later run could read
+// back and reason from. Adding that would mean committing new persisted,
+// per-directory state to a package that today reasons entirely from one
+// walk's own observations, to catch a household's share having always
+// coincidentally carried a stray dot-name — a real schema decision, not a
+// fix this package's existing bookkeeping already affords, and
+// disproportionate to how rarely the gap actually fires. The
+// household-facing signal a title stuck this way already produces — listed,
+// unplayable, no different in appearance from a rename genuinely still
+// pending — already says something is wrong; what it cannot say is which of
+// the two this is. The safe answer is the same either way, and the same one
+// #241 already documents for AllowEmptyRoot's own protected prefixes: clear
+// whatever is doing the protecting — delete or rename away the offending
+// dot-named directory — and rescan. No later wording of
+// ReasonDirectoryRenamed, and no amount of scrutiny of a single walk's own
+// account of the root, will manage what the mechanism collecting it cannot.
+//
 // The reasons are persisted in unmatched_file.reason and served to clients, so
 // they are API text. None of them contains a mount point. Most carry the
 // file's own path, always relative to the root it was found under; the walk's
 // own whole-root truncation and a path that turned out not to be relative at
-// all carry no path; a series folder's truncation, an unreadable interior
-// directory, an over-deep one, and a directory found dot-renamed each carry a
-// directory's own relative path rather than any one file's — the folder or
-// subtree the condition describes, not something inside it, since nothing
-// inside was ever enumerated to have a path of its own this run.
+// all carry no path; a series folder's truncation, its writeEpisodes call
+// having blocked more files on a held episode slot than one report will name
+// individually, an unreadable interior directory, an over-deep one, and a
+// directory found dot-renamed each carry a directory's own relative path
+// rather than any one file's — the folder or subtree the condition
+// describes, not something inside it, since nothing inside was ever
+// enumerated to have a path of its own this run.
 //
 // One file can fail in more than one way, and one root's report shows it once:
 // the first reason wins, in walk-then-probe-then-parse order, because "the file
@@ -559,24 +668,31 @@
 // identity by path was chosen to avoid in the first place. And a
 // dot-prefixed directory that predates the deletion it is mistaken for the
 // product of a rename protects a genuinely-removed sibling forever, since
-// the evidence is only ever "does a matching name exist now" — fixing that
-// would need the walk to remember more than one scan's own account of the
-// root.
+// the evidence is only ever "does a matching name exist now" — telling that
+// apart from an actual rename would need the walk to remember more than one
+// scan's own account of the root, which this package keeps no state to do.
+// Confirmed a permanent limit rather than a deferred fix (#242); the fuller
+// rationale is above, in the two-gaps paragraph.
 //
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile
 // pass proceeds, and a whole series folder handed to the parser in one go
 // because the numbering rules need it (maxWalkedFiles' own doc has the full
-// per-stage accounting) — but the two things this package accumulates itself
-// are now bounded rather than open-ended. A root that would visit more than
-// maxWalkedFiles entries, or spell more than maxWalkedBytes of path across
-// them, stops with one ReasonWalkTruncated finding; a series folder that
-// would hand more than maxSeriesFolderFiles paths to one naming.ParseSeries
-// call is truncated to that many, with one ReasonSeriesFolderTruncated
-// finding naming the folder. An operator who wants the Go runtime to apply a
-// soft ceiling of its own rather than rely on this reasoning can set one —
-// see config.Runtime.MemoryLimitMiB, which bounds this process and not the
-// ffprobe children beside it.
+// per-stage accounting) — but the three things this package accumulates
+// itself are now bounded rather than open-ended. A root that would visit more
+// than maxWalkedFiles entries, or spell more than maxWalkedBytes of path
+// across them, stops with one ReasonWalkTruncated finding; a series folder
+// that would hand more than maxSeriesFolderFiles paths to one
+// naming.ParseSeries call is truncated to that many, with one
+// ReasonSeriesFolderTruncated finding naming the folder; and a root whose
+// index already holds more than maxIndexedFiles rows — the one of the three
+// that bounds what a prior scan left behind rather than what this one visits
+// or groups — has loadRoot refuse the read outright, with errRootIndexTooLarge
+// rather than a finding, since by the time it would fire nothing has been
+// read to name a folder or a file from (#233). An operator who wants the Go
+// runtime to apply a soft ceiling of its own rather than rely on this
+// reasoning can set one — see config.Runtime.MemoryLimitMiB, which bounds
+// this process and not the ffprobe children beside it.
 //
 // These two walk bounds are one bound in two variables, and the second exists
 // because the first is an assumption rather than a guarantee. maxWalkedFiles
@@ -631,22 +747,68 @@
 // an irregular entry landing exactly on a truncation cut is gone — without
 // claiming to close it.
 //
-// A second, narrower residual ships alongside that one, on the reporting axis
-// rather than the classification axis: past maxWalkedIrregular, the walk
-// stops adding a finding for each further irregular entry, so a flood large
-// enough to spend that bound — a few thousand entries, far short of what
-// maxWalkedFiles needs — can still make one specific irregular entry among
-// many go unreported, with only an aggregate WARN log to say how many were
-// left out. That log reaches an operator, not the household-facing report or
-// unmatched_file, so it is a real, if narrow, drop in what the API surfaces —
-// tracked as a follow-up rather than closed here, because doing better means
-// deciding how a scoped bound earns its own API-visible reason without
-// reading as a whole-root truncation it deliberately is not.
+// A second, narrower residual used to ship alongside that one, on the
+// reporting axis rather than the classification axis: past maxWalkedIrregular,
+// the walk stopped adding a per-entry finding for each further irregular
+// entry, so a flood large enough to spend that bound — a few thousand
+// entries, far short of what maxWalkedFiles needs — could make one specific
+// irregular entry among many go unreported, with only an aggregate WARN log
+// to say how many were left out. That log reached an operator, not the
+// household-facing report or unmatched_file, which was a real, if narrow,
+// drop in what the API surfaced. #270 closed it: past maxWalkedIrregular,
+// walkRoot now appends one pathless ReasonIrregularEntriesTruncated finding,
+// once per root at the same point the aggregate WARN line already fires, so a
+// household reading the report is told the same thing the operator's own logs
+// already said — that this root classified more irregular entries than it
+// individually named, without saying which one among them was worth noticing.
+// What doing better would still take — naming that one entry itself — is not
+// this fix's claim: a scoped bound this cheap to trip earning a per-entry
+// finding past its own cap would be the flood the bound exists to prevent, so
+// the aggregate entry is deliberately as far as #270 goes.
 // Traversal order is filesystem-defined rather than promised (see walkRoot's
 // own doc) either way, so which entries, if any, fall past whichever bound
 // trips is non-deterministic across scans of an unchanged tree, the same
 // trade the truncation-reproducibility discussion below already accepts for
 // every other bound in this section.
+//
+// A related but structurally different flood risk sat in series.go rather
+// than walk.go, and #298 closes it the same way #270 closes this one:
+// writeEpisodes reported one ReasonEpisodeSlotHeld finding per blocked
+// episode, up to maxSeriesFolderFiles per series folder, for a file whose
+// newly-resolved slot collides with a stale row one of this package's own
+// protections left standing (maxSeriesFolderFiles' own cap, a removal pass
+// scanRoot skipped outright, or a subtree the walk skipped — see
+// writeEpisodes' own doc). Nothing capped that count the way
+// ReasonSeriesFolderTruncated, ReasonWalkTruncated and
+// ReasonIrregularEntriesTruncated already cap theirs: a household member who
+// dot-renames an indexed season folder and drops a same-numbered replacement
+// in its place could make writeEpisodes' own retry loop stall on every
+// surviving episode at once, each earning its own ReasonEpisodeSlotHeld
+// finding — and because that reason is correctly tierOperational (#268's
+// fix, the same tier ReasonDirectoryRenamed holds), a large enough flood of
+// it could evict genuinely different tierOperational signals from a full
+// report through unmatchedRank.compare's own (root, path) tiebreak,
+// including the one ReasonDirectoryRenamed finding that is the only
+// report-visible trace of the dot-rename that armed the flood in the first
+// place. #298 closes it: past maxEpisodeSlotHeldFindings blocked files in
+// one series folder, writeEpisodes withdraws every individual
+// ReasonEpisodeSlotHeld finding for that folder and reports one
+// ReasonEpisodeSlotHeldTruncated finding naming it instead, bounding one
+// folder's contribution to that tier to a small, fixed count regardless of
+// how many episodes the dot-rename trick manages to stall.
+//
+// A narrower residual sits outside all four bounds rather than past any of
+// them: an irregular entry the walk would otherwise reach and classify, sitting
+// under a directory that is itself pruned for its dot-prefixed name before it
+// is ever opened. maxWalkedIrregular's own classify-before-prune ordering
+// covers the entry in that directory's own place — a symlink named
+// ".AppleDouble" is reported — but not an entry placed inside a real
+// ".AppleDouble", which is never opened to be seen at all (#226). See "What the
+// walk decides" above for the full accounting; noted here because it is the
+// same "detection signal only, containment untouched" shape as maxWalkedIrregular's
+// own residual just above, and it is deliberately not folded into that one:
+// what limits it is the "." exclusion pruning a whole subtree on a name, not
+// either walked-entries budget.
 //
 // maxWalkDepth bounds a fourth thing none of the first three describe: not
 // what the walk keeps but what it holds open while it is still descending. A
@@ -664,10 +826,12 @@
 // and the walk continues with everything else. An unreadable interior
 // directory gets the identical treatment for the same reason: what failed is
 // local, and the response is scoped to match. maxWalkedIrregular's response is
-// scoped the same way, just on a different axis: past it, no new finding is
-// added for each further irregular entry, and everything else — the rest of
-// this root's walk, and every other root's — continues exactly as if the
-// bound did not exist. The skipped directory's own path is charged against
+// scoped the same way, just on a different axis: past it, no new per-entry
+// finding is added for each further irregular entry — one aggregate
+// ReasonIrregularEntriesTruncated finding stands in for the lot, added once
+// per root rather than once per entry (#270) — and everything else — the
+// rest of this root's walk, and every other root's — continues exactly as if
+// the bound did not exist. The skipped directory's own path is charged against
 // maxPrunedBytes, a separate budget from maxWalkedBytes sized identically but
 // spent only by what the walk prunes rather than enumerates for itself (see
 // maxPrunedBytes' own doc), so a flood of over-deep or unreadable directories
@@ -689,14 +853,19 @@
 // root's scan once walkResult.prunedIncomplete is set — see its own doc, and
 // scanRoot's use of it alongside walkResult.truncated.
 //
-// All seven numbers are provisional — reasoned rather than measured on the Pi
-// this server targets, maxPrunedBytes among them only in the sense that it is
-// tied to maxWalkedBytes by definition rather than independently reasoned —
+// All eight numbers are provisional — reasoned rather than measured on the Pi
+// this server targets, maxPrunedBytes and maxIndexedFiles among them only in
+// the sense that each is tied to another by definition rather than
+// independently reasoned (maxWalkedBytes and maxWalkedFiles, respectively) —
 // but what they buy is not provisional: a root's report reaches
 // unmatched_repo.ReplaceForLibrary's write instead of the run dying somewhere
-// before it, at the same point on every retry, for ever.
+// before it, at the same point on every retry, for ever. maxIndexedFiles is
+// the one exception to that last claim, deliberately: past it, loadRoot never
+// reaches a write, or a report, at all — see errRootIndexTooLarge — so what a
+// root gets instead is the same repeated, named Status.Error every other
+// whole-root refusal in this package gives, not a report entry of its own.
 //
-// None of the other five costs a row on its own — maxWalkedIrregular is the
+// None of the other six costs a row on its own — maxWalkedIrregular is the
 // one exception, and already has its own paragraph above and its own
 // exception in "Nothing is dropped silently": past it, an entry that had
 // replaced an already-indexed file can lose that file's row with nothing in
@@ -785,11 +954,18 @@
 // than the one #236 closed for every directory beneath it.
 //
 // os.OpenRoot also resolves the configured root by name exactly as the Lstat
-// guard above did, so between the two the root is still check-then-use the
-// same way a directory beneath it was before #236 — a root swapped for a
-// symlink elsewhere in the gap between them would be opened, not refused.
-// #236 scopes itself to every directory beneath the root, which this is not:
-// tracked separately rather than closed here.
+// guard above did, which used to leave the root check-then-use the same way a
+// directory beneath it was before #236 — a root swapped for a symlink, or for
+// another directory entirely, in the gap between the two would be opened
+// rather than refused, and #236 scoped itself to every directory beneath the
+// root rather than to this. #279 closed it the same way #236 closed the
+// interior case: walkRoot Stats the descriptor os.OpenRoot and
+// openDirInRoot(root, ".") actually produced and compares it against the
+// earlier Lstat with os.SameFile, refusing with errRootUnreadable on a
+// mismatch. What that does not reach is the residual just above — an
+// os.OpenRoot that resolves to a named pipe still blocks before this
+// comparison ever runs, since nothing can be checked about a descriptor that
+// open(2) has not yet returned.
 //
 // The *os.Root itself is held for the whole of one walk, not renewed per
 // directory and not cached across walks or requests. internal/streaming and
@@ -826,4 +1002,12 @@
 // folder from the truncation rules above: a series folder handed over as
 // truncated still withholds every anchor, so a season forced to absolute there
 // resolves against no anchor and its numbers are stored as written.
+//
+// New re-validates every mode this map names against overridableMode before
+// building a Scanner at all (#307), rather than trusting that whatever
+// assembled Options already went through config.Validate's identical check.
+// cmd/mediaserver's path always does, today, but a second config-construction
+// path — the add-on's options schema, or a direct caller of this package —
+// would otherwise reach naming.ParseSeries with an unvalidated string and fail
+// only once it hit the numbering_mode CHECK constraint at scan time.
 package scanner

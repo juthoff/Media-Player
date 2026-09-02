@@ -37,8 +37,23 @@ const (
 	// EnvRuntimeMemoryLimitMiB overrides runtime.memoryLimitMiB. It has no flag
 	// counterpart: it is a once-per-deployment hardware tuning value, not a
 	// per-invocation override. Unlike every other setting here, its value is
-	// parsed rather than passed through — it has to be a whole number of MiB,
-	// and Load fails rather than ignoring a value that is not.
+	// parsed rather than passed through — it has to be a whole number of MiB —
+	// and Load fails rather than ignoring a value that is not, once whitespace
+	// is trimmed off.
+	//
+	// A value that is blank, or blank once trimmed, is treated as though the
+	// variable were unset rather than as a parse failure: it falls through to
+	// whatever the file or the default already set, the same "legal, not
+	// refused" treatment this package gives an empty admin token or signing
+	// key (see the package doc's "What is deliberately permissive" section).
+	// The add-on supervisor restarts a container that exits, so an operator
+	// leaving this field blank on the options form must not boot-loop the
+	// server; unset is also already this field's own zero-value default, so
+	// falling through to it costs nothing. This is why parseLevel trims
+	// MEDIAPLAYER_LOG_LEVEL rather than blanket-permitting it blank: a blank
+	// log level has no such natural fallback to be equivalent to, since "" is
+	// not a valid slog.Level name the way 0 is a valid, meaningful memory
+	// limit.
 	EnvRuntimeMemoryLimitMiB = "MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB"
 )
 
@@ -343,7 +358,9 @@ func applyFile(cfg *Config, path string) error {
 
 // applyEnv applies the environment variables that are present. An unset
 // variable is left alone rather than read as an empty string, so exporting
-// nothing is the same as saying nothing.
+// nothing is the same as saying nothing. EnvRuntimeMemoryLimitMiB goes
+// further, treating a variable that is exported but blank the same as one
+// that was never exported at all — see its doc comment for why.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
@@ -368,14 +385,24 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		cfg.Admin.Token = Secret(v)
 	}
 	if v, ok := lookupEnv(EnvRuntimeMemoryLimitMiB); ok {
-		limit, err := strconv.Atoi(v)
-		if errors.Is(err, strconv.ErrRange) {
-			return fmt.Errorf("%s: %q is too large a number of MiB", EnvRuntimeMemoryLimitMiB, v)
+		// Blank once trimmed — an empty value, or one that is only
+		// whitespace — is left alone rather than parsed: see
+		// EnvRuntimeMemoryLimitMiB's doc for why this variable falls through
+		// to the file or default instead of failing to boot. Surrounding
+		// whitespace on an otherwise-numeric value is trimmed before Atoi
+		// either way, so a value copied with a trailing newline or a leading
+		// space still parses.
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			limit, err := strconv.Atoi(trimmed)
+			if errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("%s: %q is too large a number of MiB", EnvRuntimeMemoryLimitMiB, v)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %q is not a whole number of MiB", EnvRuntimeMemoryLimitMiB, v)
+			}
+			cfg.Runtime.MemoryLimitMiB = limit
 		}
-		if err != nil {
-			return fmt.Errorf("%s: %q is not a whole number of MiB", EnvRuntimeMemoryLimitMiB, v)
-		}
-		cfg.Runtime.MemoryLimitMiB = limit
 	}
 	return nil
 }

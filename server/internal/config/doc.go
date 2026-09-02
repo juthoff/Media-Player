@@ -91,6 +91,18 @@
 // the point of signing instead, so a key below the floor costs a household its
 // playback and not its server.
 //
+// The same restart-loop concern decides what a blank
+// MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB does. An add-on options-form field left
+// empty exports the variable set but blank, not unset, so applyEnv trims it and
+// treats what remains as unset rather than as a parse failure — it falls
+// through to whatever the file or the default already gave
+// Runtime.MemoryLimitMiB, which is a meaningful value (zero, meaning no
+// ceiling) rather than a state this package has to invent one for. Contrast
+// MEDIAPLAYER_LOG_LEVEL: parseLevel trims surrounding whitespace too, but a
+// blank level is still rejected, because "" is not a level name and there is
+// no zero-value slog.Level to fall through to the way zero is a real memory
+// limit.
+//
 // A configuration file that was asked for and is not there is always an error,
 // though. Silently starting with defaults because a path was mistyped is how a
 // server ends up serving an empty library and looking healthy while it does it.

@@ -23,7 +23,10 @@
 //  23. nothing but a regular file is extracted from, whatever the name points at
 //     — checks, per entry: that the error unwraps to ErrNotRegularFile, that
 //     the fake ffmpeg recorded no argv, and that the error text names neither
-//     the root nor the entry
+//     the root nor the entry; entries cover a named pipe, a symbolic link out
+//     of the root as the final component, one pointing back inside it, a
+//     directory, and an intermediate directory component replaced by a
+//     symlink out of the root
 //
 // Out of scope:
 //   - The substitution race probe_unix_test.go drives. Both calls reach the same
@@ -63,6 +66,10 @@ func TestExtractEntryKind(t *testing.T) {
 		t.Fatalf("creating a directory named like a media file: %v", err)
 	}
 
+	outsideDir := t.TempDir()
+	writeFile(t, filepath.Join(outsideDir, "Folge.mp4"), notMP4)
+	symlink(t, outsideDir, filepath.Join(root, "Aussenlager"))
+
 	tests := []struct {
 		name    string
 		relPath string
@@ -87,6 +94,14 @@ func TestExtractEntryKind(t *testing.T) {
 		{
 			name:    "a directory carrying an indexed extension",
 			relPath: "Staffel 01.mp4",
+		},
+		{
+			// Not the last component: os.Root refuses the escape as it resolves
+			// "Aussenlager", carrying neither ErrNotRegularFile nor an fs sentinel
+			// of its own — openInRoot's escapesRoot is what folds this into the
+			// same error as the entries above (issue #96).
+			name:    "an intermediate directory component replaced by a symlink out of the root",
+			relPath: "Aussenlager/Folge.mp4",
 		},
 	}
 

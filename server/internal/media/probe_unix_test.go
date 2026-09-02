@@ -27,6 +27,9 @@
 //     checks: that every error from a long run against a name being swapped
 //     between a regular file and a named pipe is nil or ErrNotRegularFile, and
 //     that the run finishes inside a bound the test sets
+//  11. a directory component that is a symbolic link back inside the root is
+//     followed, and the file beneath it probes like any other — checks: every
+//     field of the returned Info, and that ffprobe was started
 //
 // Out of scope:
 //   - Device nodes and sockets. Both are refused by the same Mode().IsRegular()
@@ -128,6 +131,10 @@ func TestProbeEntryKind(t *testing.T) {
 		t.Fatalf("creating a directory named like a media file: %v", err)
 	}
 
+	outsideDir := t.TempDir()
+	writeFile(t, filepath.Join(outsideDir, "Folge.mp4"), notMP4)
+	symlink(t, outsideDir, filepath.Join(root, "Aussenlager"))
+
 	tests := []struct {
 		name    string
 		relPath string
@@ -152,6 +159,14 @@ func TestProbeEntryKind(t *testing.T) {
 		{
 			name:    "a directory carrying an indexed extension",
 			relPath: "Staffel 01.mp4",
+		},
+		{
+			// Not the last component: os.Root refuses the escape as it resolves
+			// "Aussenlager", carrying neither ErrNotRegularFile nor an fs sentinel
+			// of its own — openInRoot's escapesRoot is what folds this into the
+			// same error as the entries above (issue #96).
+			name:    "an intermediate directory component replaced by a symlink out of the root",
+			relPath: "Aussenlager/Folge.mp4",
 		},
 	}
 
@@ -180,6 +195,57 @@ func TestProbeEntryKind(t *testing.T) {
 					err.Error(), root, tc.relPath)
 			}
 		})
+	}
+}
+
+// TestProbeIntermediateLinkInsideRoot covers the admitted side of the boundary
+// TestProbeEntryKind's last entry sits on. See scenario 11 in the file header.
+func TestProbeIntermediateLinkInsideRoot(t *testing.T) {
+	// Attributes checked: every field of the returned Info, and that the fake
+	// ffprobe did record an argv.
+	t.Parallel()
+
+	// The counterpart to "an intermediate directory component replaced by a
+	// symlink out of the root", and what keeps that refusal a statement about
+	// leaving the library rather than about symbolic links. os.Root resolves a
+	// link that lands back inside itself and refuses only the escape, and the
+	// stricter rule the Lstat states — no link at all — is held against the last
+	// component alone. So a household that arranges its library with links of
+	// its own, a season folder standing where the files really sit, goes on
+	// being indexed.
+	//
+	// Without this, issue #96's fix could be tightened into refusing every
+	// intermediate link and nothing in this package would notice: every other
+	// scenario stages either an escape or no link at all, and a library that
+	// stopped being readable would be discovered by the household rather than
+	// by the suite.
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "Serie"), 0o755); err != nil {
+		t.Fatalf("creating the directory the link points at: %v", err)
+	}
+	writeFile(t, filepath.Join(root, "Serie", "Manitu.mp4"), notMP4)
+	// Relative, so it resolves against its own directory and stays inside the
+	// root however the temporary directory is named.
+	symlink(t, "Serie", filepath.Join(root, "Staffel 01"))
+
+	fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
+	got, err := fake.prober.Probe(t.Context(), root, "Staffel 01/Manitu.mp4")
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion: os.Root refuses a component "+
+			"that leaves the root, not one that stays inside it", err)
+	}
+	checkInfo(t, got, media.Info{
+		Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
+		DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
+		VideoStreamIndex: ptr(0),
+		BitrateBps:       ptr(int64(222536)), Playable: true,
+	})
+	// The whole Info above could be produced by a probe that never happened only
+	// if the fake's document arrived from somewhere else, which it cannot — but
+	// the argv is what says a child was forked for this file, which is the
+	// difference between "admitted" and "refused quietly".
+	if args := fake.arguments(t); args == nil {
+		t.Error("ffprobe never ran, want it started for a file the root does contain")
 	}
 }
 

@@ -60,6 +60,10 @@
 //     beside them earns no entry at all, the number of unmatched_file rows,
 //     ErrNotFound from MediaFiles().GetByLocation for all three, the base names
 //     ffprobe was asked about, the three counters, and the Movie rows
+//  4. an already-indexed file replaced by a symbolic link mid-probe keeps its
+//     row — checks: the report entry's Path and Reason, that the file's
+//     MediaFile.ID, ProbedAt and DurationSeconds are exactly what the first scan
+//     wrote, the five counters, and that its movie survives (#250)
 //
 // Out of scope:
 //   - The window between the check and the open inside one probe.
@@ -67,7 +71,9 @@
 //     stats and the O_NONBLOCK open that close it; from here it is one
 //     indistinguishable error.
 //   - An ordinarily named file substituted before the walk rather than after it,
-//     which rescan_test.go covers as an ordinary symbolic link.
+//     which rescan_test.go covers as an ordinary symbolic link — including the
+//     walk-time half of scenario 4's own asymmetry, where an indexed file is
+//     replaced between two scans rather than mid-probe.
 package scanner_test
 
 import (
@@ -293,6 +299,112 @@ func TestSubstitutedFile(t *testing.T) {
 				entry.Path, entry.Reason)
 		}
 	}
+}
+
+// TestFileReplacedBySymlinkMidProbe covers the probe-time half of the
+// asymmetry doc.go's "Nothing is dropped silently" section documents for an
+// indexed file replaced by a symbolic link between two scans. See scenario 4 in
+// the file header.
+//
+// rescan_test.go's "an indexed file replaced by a symbolic link has its row
+// withdrawn at walk time" is the other half: there, the walk's own lstat
+// already sees the link and withdraws the row before any probe runs, the same
+// way a vanished file's row is withdrawn. Here the walk still sees a regular
+// file — nothing on disk has changed yet when it runs — and only the second
+// scan's own probe, opening the file a moment later, meets the link instead.
+// classifyProbeFailure's media.ErrNotRegularFile arm (probe.go) keeps the row
+// on that narrower evidence, on the same rule as an unreadable file. Staging
+// that window deterministically, rather than hoping a real race lands inside
+// it, needs the afterProbing hook above and a single probe slot: the
+// substitution has to land after the walk has already classified the target as
+// regular and before the target's own probe opens it, which is exactly the
+// ordering TestSubstitutedFile above already relies on for a file that had no
+// row to begin with.
+func TestFileReplacedBySymlinkMidProbe(t *testing.T) {
+	// Attributes checked: the report entry's Path and Reason, that the file's
+	// MediaFile.ID, ProbedAt and DurationSeconds are exactly what the first scan
+	// wrote, the five counters, and that its movie survives.
+	t.Parallel()
+
+	db := openIndex(t)
+	fake := newFFprobe(t)
+	root := writeTree(t, "Anfang (2001).mp4", "Casablanca (1942).mp4")
+	// A real, playable MP4 outside the library, so a link that was followed by
+	// mistake would be caught the same way TestSubstitutedFile's argv assertion
+	// catches it — though this scenario never reaches ffprobe on the target at
+	// all, since internal/media refuses it on the descriptor before ffprobe is
+	// ever forked.
+	outside := writeMedia(t, t.TempDir(), "Geheim.mp4", defaultFiller)
+
+	// The roles come from the order the walk will meet these two names in, not
+	// from the names — see walkOrder's own doc. Read once, before either scan:
+	// nothing on disk changes until the second scan's own hook fires, and the
+	// assumption walkOrder rests on — an unchanged directory hands back the same
+	// order across two reads on the same live mount — covers both scans' walks
+	// equally.
+	order := walkOrder(t, root)
+	if len(order) != 2 {
+		t.Fatalf("the fixture root holds %d entries, want the 2 that were written", len(order))
+	}
+	trigger, target := order[0], order[1]
+
+	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+	first := runScan(t, newScanner(t, db, fake), scanner.Request{})
+	checkCounts(t, first.Counts, counts{seen: 2, added: 2})
+	before := mediaFileAt(t, db, roots[0].ID, target)
+	if before.ProbedAt == nil {
+		t.Fatalf("the file the first scan indexed has no ProbedAt, want the probe that wrote it")
+	}
+
+	// With one probe slot the second scan's pass is strictly sequential: no probe
+	// after the trigger's can start until the trigger's own has returned, and the
+	// hook — substituting a link for the target's file — has run by then, while
+	// the target itself is still on disk, unprobed.
+	fake.afterProbing(t, trigger, linkOver(outside, under(root, target), under(root, ".staging-link")))
+
+	// Full, because nothing on disk differs from what the first scan already
+	// recorded until the hook fires mid-scan — an incremental rescan's own
+	// needsProbe would skip the target and this scenario could never reach the
+	// probe-time window at all. Forcing every file to be reprobed is the same
+	// lever doc.go's "Change detection is size and modification time" section
+	// names for "a full scan was requested"; it changes nothing about what the
+	// walk itself classifies the target as, only whether the probe pass looks at
+	// it again.
+	second := runScan(t, scannerWithConcurrency(t, db, fake, 1), scanner.Request{Full: true})
+	if second.State != scanner.StateCompleted {
+		t.Fatalf("Status.State = %q (%s), want %q — a file substituted for a link mid-probe is that "+
+			"file's problem, not the root's", second.State, second.Error, scanner.StateCompleted)
+	}
+
+	entry := reportEntry(t, db, roots[0].ID, target)
+	if entry.Reason != scanner.ReasonNotRegularFile {
+		t.Errorf("the report entry for %q reads %q, want %q", target, entry.Reason, scanner.ReasonNotRegularFile)
+	}
+
+	after := mediaFileAt(t, db, roots[0].ID, target)
+	// DurationSeconds is a *float64, so the two are compared by value rather than
+	// by address: two reads of the identical row never share a pointer, and
+	// comparing the pointers themselves would fail this check on every unchanged
+	// row rather than only a genuinely rewritten one.
+	if after.ID != before.ID || after.ProbedAt == nil || before.ProbedAt == nil ||
+		!after.ProbedAt.Equal(*before.ProbedAt) ||
+		after.DurationSeconds == nil || before.DurationSeconds == nil ||
+		*after.DurationSeconds != *before.DurationSeconds {
+		t.Errorf("the indexed file after the second scan = %+v, want the first scan's row (%+v) "+
+			"untouched — a substitution the probe catches keeps whatever the index already held, on "+
+			"the same rule as an unreadable file", after, before)
+	}
+
+	if films := moviesUnder(t, db, roots[0].ID); len(films) != 2 {
+		t.Errorf("the library holds %d films, want both — a substitution the probe catches must not "+
+			"cost the title that was there this morning", len(films))
+	}
+
+	// seen counts both names: the walk itself still classified the target as an
+	// ordinary regular file, and it is only the probe a moment later that meets
+	// the link — unlike the walk-time scenario in rescan_test.go, where the link
+	// is already there when the walk runs and the count excludes it.
+	checkCounts(t, second.Counts, counts{seen: 2, updated: 1, unmatched: 1})
 }
 
 // TestSubstitutedPipesFreeThePool covers a scan whose every probe slot lands on

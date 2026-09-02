@@ -142,13 +142,15 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 
 	case errors.Is(err, media.ErrNotRegularFile):
 		// What the walk classified as a file has since become a symbolic link, a
-		// named pipe, a device node or a directory. The share is writable by the
-		// household, so this is an ordinary thing to find rather than
-		// necessarily an attack; internal/media refuses it on the descriptor it
-		// opened rather than on the name, so nothing outside the root was read
-		// to reach here. Kept rather than dropped, on the same rule as an
-		// unreadable file: a substitution says nothing about the title that was
-		// there this morning.
+		// named pipe, a device node or a directory — or a directory above it has
+		// become a link out of the library root, which os.Root refuses as it
+		// resolves and internal/media folds into this same sentinel (#96). The
+		// share is writable by the household, so this is an ordinary thing to
+		// find rather than necessarily an attack; internal/media refuses it on
+		// the descriptor it opened rather than on the name, so nothing outside
+		// the root was read to reach here. Kept rather than dropped, on the same
+		// rule as an unreadable file: a substitution says nothing about the
+		// title that was there this morning.
 		return keepFile, ReasonNotRegularFile
 
 	case errors.Is(err, fs.ErrNotExist):
@@ -192,6 +194,13 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		return abortRoot, ""
 
 	default:
+		// Untested: reachable only through a Prober returning an error none
+		// of the cases above recognises, which real ffprobe never does —
+		// every failure internal/media reports classifies into one of them.
+		// Forcing this arm from outside the package needs a fake Prober, and
+		// the repo's convention is no test seams for production interfaces,
+		// so this is left as the same safe default as the cases it echoes
+		// rather than demonstrated directly.
 		return keepFile, ReasonUnreadableFile
 	}
 }
@@ -221,8 +230,10 @@ type probeResult struct {
 // A target is taken as the walk left it and is not re-examined before it is
 // handed over, so a file deleted or substituted since then is discovered by its
 // probe failing. That is the only place the distinction can be drawn honestly:
-// internal/media rules on the descriptor it opened, where anything decided here
-// would be a statement about a name that was true the moment before.
+// internal/media rules on either the descriptor it opened or, for a component
+// above the last that has become a link out of the root, os.Root's own refusal
+// to resolve the name at all — where anything decided here would be a
+// statement about a name that was true the moment before.
 //
 // The probes run concurrently and every database write happens afterwards on the
 // caller's goroutine. The index has a single writer connection, so concurrent
@@ -256,6 +267,13 @@ func (s *Scanner) probeAll(ctx context.Context, root string, targets []walkedFil
 		case <-probeCtx.Done():
 			// Either the caller cancelled or a worker aborted. Either way there
 			// is nothing to gain by queueing the rest.
+			//
+			// Untested: hitting this case from a black-box test means holding
+			// every one of probeConcurrency's slots full until an abortRoot
+			// classification lands and calls cancel(), which needs control
+			// over goroutine scheduling this package has no seam for. A fixed
+			// delay in a fake Prober would only make the race more likely,
+			// not deterministic.
 		}
 		// Both cases above can be ready at once, and Go picks between them at
 		// random — so a slot may have just been taken and is then abandoned

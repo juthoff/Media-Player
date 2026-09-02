@@ -20,14 +20,18 @@
 //
 // Scenarios:
 //  11. ffmpeg is invoked the way the package documents — checks: the recorded
-//     argv in full and in order, that -ss precedes -i, that -threads,
-//     -max_pixels, -protocol_whitelist and -format_whitelist all precede it
-//     too — asserted by position rather than by index, so that a repaired argv
-//     comparison still fails — that -max_alloc is present at all, that it
-//     admits at least eight bytes for every pixel -max_pixels does, that the
-//     offset is a tenth of the runtime, and that -map carries the absolute
-//     index the caller named rather than ffmpeg's own "0:V:0"
-//     (scenario 24 below is the rest of that -map's story)
+//     argv in full and in order, that -i names the fixed /dev/fd/3 descriptor
+//     reference #95 put in place of the file's own path, that -ss precedes -i,
+//     that -threads, -max_pixels, -protocol_whitelist and -format_whitelist
+//     all precede it too — asserted by position rather than by index, so that
+//     a repaired argv comparison still fails — that -max_alloc is present at
+//     all, that it admits at least eight bytes for every pixel -max_pixels
+//     does, that the offset is a tenth of the runtime, that -map carries
+//     the absolute index the caller named rather than ffmpeg's own "0:V:0"
+//     (scenario 24 below is the rest of that -map's story), and that ffmpeg
+//     was started with no environment of its own — cmd.Env = []string{} is
+//     what keeps MEDIAPLAYER_STREAMING_SIGNING_KEY out of a process parsing
+//     bytes nobody here wrote (#197)
 //  12. a frame comes back as the bytes ffmpeg printed — checks: the returned
 //     image against the fake's canned JPEG, and that the caller's copy is not
 //     the buffer the run filled
@@ -88,6 +92,47 @@
 //     behind a single other stream, for one at the index where an absolute and
 //     a video-relative specifier diverge, and for one in double figures; and
 //     that exactly one -map is present
+//  25. ffmpeg itself failing to start is not read as a verdict on the file —
+//     checks: that the error names neither ErrExtractInterrupted nor an
+//     *ExtractError, that it is not a context error, and that its text names
+//     the running of ffmpeg — for a resolved binary path that stops existing
+//     between NewThumbnailer and Extract, standing in for a stale path or a
+//     package removed mid-scan, with no memory limit configured so the direct
+//     exec is what fails rather than the trampoline memorylimit_test.go's own
+//     scenario 6 already covers (#197)
+//  26. the exit status outranks the output cap when a run trips both at once
+//     — checks: that the error is an *ExtractError carrying the fake's exit
+//     code, and that it unwraps to neither ErrExtractTooLarge nor ErrNoFrame
+//     — mirroring probe_test.go's scenario 4 own precedence table for the
+//     reason stated there: a refusal should say it was refused, not that its
+//     output happened to be long (#197)
+//  27. stderr on an extraction that still produced a frame is logged rather
+//     than dropped — checks: that Extract still returns the frame with no
+//     error, and that the diagnostic reached the log — every other scenario
+//     with stderr set is also one where the run failed, so this is the one
+//     proof that logging stderr does not depend on the exit status (#197)
+//  28. ThumbnailRecipe moves when the parameters that decide a frame's pixels
+//     do — checks: a fingerprint combining ThumbnailRecipe itself with every
+//     frame-affecting flag thumbnailArgs renders (the scale, the quality, the
+//     pixel format, the codec, the muxer and the seek offset) against one
+//     literal, so that changing any of them without bumping the recipe — or
+//     bumping the recipe without changing any of them — fails this test
+//     rather than leaving a household's cache keyed as if nothing changed
+//     (#197)
+//  29. NewThumbnailer runs an argv self-check against the binary it just
+//     resolved — checks: that a binary rejecting the self-check's synthetic
+//     run fails NewThumbnailer with an error wrapping ErrExtractArgvRejected
+//     and naming the binary's own diagnostic, that a binary accepting it
+//     succeeds, and that the self-check's own recorded argv carries
+//     thumbnailArgs' four resource bounds (#195) at their real values —
+//     issue #208
+//  30. a clean exit with no frame distinguishes a -max_alloc refusal from an
+//     ordinary past-EOF seek — checks: that stderr shaped like the observed
+//     refusal ("Error during demuxing: Cannot allocate memory") unwraps to
+//     both ErrNoFrame and the new ErrExtractAllocCeiling, that the log
+//     records the distinct allocation-ceiling line, and that an ordinary
+//     no-frame case with unrelated or empty stderr still unwraps to
+//     ErrNoFrame alone — proving the two are now told apart (#210)
 //
 // The numbering continues probe_test.go's and probe_unix_test.go's, because the
 // package's scenarios are one list however many files they live in.
@@ -170,26 +215,38 @@ type fakeExtract struct {
 	// argvPath is where the fake writes one argument per line. It does not exist
 	// until the fake has run, which is how a scenario proves it never did.
 	argvPath string
+	// envPath is where the fake writes its own environment. See
+	// stageFakeBinary and fakeProbe.environment, which this mirrors.
+	envPath string
 }
 
 // newFakeExtract stands ffmpeg up as a shell script and returns a Thumbnailer
 // that runs it.
+//
+// Built through media.NewThumbnailerForTest rather than NewThumbnailer, for
+// the reason newFake gives for its own probe-side counterpart: the fake's
+// canned exit status and recorded argv exist to test Extract's own handling
+// of a real process's failures, not to answer NewThumbnailer's argv
+// self-check plausibly, and running that check here would both fail
+// construction for every scenario that stages a non-zero exit on purpose and
+// corrupt the recorded argv every scenario built on this helper asserts
+// against. See NewThumbnailerForTest's own comment.
 func newFakeExtract(t *testing.T, opts fakeOptions) *fakeExtract {
 	t.Helper()
 
-	binaryPath, argvPath := stageFakeBinary(t, "ffmpeg", opts)
+	binaryPath, argvPath, envPath, _ := stageFakeBinary(t, "ffmpeg", opts)
 
 	logger := opts.logger
 	if logger == nil {
 		logger = discardLogger()
 	}
-	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
+	thumbnailer, err := media.NewThumbnailerForTest(media.ThumbnailOptions{
 		Binary: binaryPath, Timeout: opts.timeout, Logger: logger,
 	})
 	if err != nil {
-		t.Fatalf("NewThumbnailer() with the fake ffmpeg = %v, want nil", err)
+		t.Fatalf("NewThumbnailerForTest() with the fake ffmpeg = %v, want nil", err)
 	}
-	return &fakeExtract{thumbnailer: thumbnailer, argvPath: argvPath}
+	return &fakeExtract{thumbnailer: thumbnailer, argvPath: argvPath, envPath: envPath}
 }
 
 // arguments returns the argv the fake recorded, and nil when the fake never ran.
@@ -199,13 +256,23 @@ func (f *fakeExtract) arguments(t *testing.T) []string {
 	return recordedArguments(t, f.argvPath)
 }
 
+// environment returns what the fake's own "env" printed, once the shell's own
+// variables are filtered out. See fakeProbe.environment and filterShellEnv,
+// which this is Extract's counterpart of.
+func (f *fakeExtract) environment(t *testing.T) []string {
+	t.Helper()
+
+	return filterShellEnv(readEnvFile(t, f.envPath))
+}
+
 // TestExtractArguments covers how ffmpeg is invoked. See scenario 11 in the file
 // header.
 func TestExtractArguments(t *testing.T) {
 	// Attributes checked: the recorded argv in full and in order, the position of
 	// -ss and of the four bounding flags relative to -i, the seek offset against a
-	// tenth of the runtime, the presence of -max_alloc, and its value against
-	// -max_pixels times the bytes a packed pixel costs.
+	// tenth of the runtime, the presence of -max_alloc, its value against
+	// -max_pixels times the bytes a packed pixel costs, and that ffmpeg was
+	// started with no environment of its own.
 	t.Parallel()
 
 	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
@@ -214,23 +281,44 @@ func TestExtractArguments(t *testing.T) {
 		t.Fatalf("Extract() = %v, want an extraction that ran to completion", err)
 	}
 
+	// The security property #197 exists to pin: cmd.Env = []string{} is what
+	// keeps MEDIAPLAYER_STREAMING_SIGNING_KEY, and everything else in this
+	// process's own environment, out of a child that parses bytes nobody here
+	// wrote. Checked against the fake's own "env" rather than against argv,
+	// because an empty environment is a fact about the process ffmpeg started
+	// as, not about any flag on its command line.
+	if got := fake.environment(t); len(got) != 0 {
+		t.Errorf("ffmpeg ran with a non-empty environment %v, want none — anything here would "+
+			"be handed to a process parsing untrusted bytes, the stream-signing key included", got)
+	}
+
 	// PINNED DELIBERATELY, and for two separate reasons that are worth telling
 	// apart.
 	//
 	// Some of these flags decide what a frame looks like — the scale, the
-	// quality, the pixel format, the codec, and the offset the -ss arithmetic
-	// produces. A cached image's identifier is derived from ThumbnailRecipe, so
-	// changing one of those without bumping the recipe leaves every household
-	// serving frames made by the old one, for ever, with nothing to tell the two
-	// apart. Those changes bump it in the same commit.
+	// quality, the pixel format, the codec, the stream -map selects, and the
+	// offset the -ss arithmetic produces. A cached image's identifier is derived
+	// from ThumbnailRecipe, so changing one of those without bumping the recipe
+	// leaves every household serving frames made by the old one, for ever, with
+	// nothing to tell the two apart. Those changes bump it in the same commit —
+	// -map is the flag this package has already gotten that judgment wrong for
+	// once: #207 replaced ffmpeg's own first-video-track rule with the exact
+	// stream the probe selected, and that needed a bump (jpeg-v1 to jpeg-v2)
+	// because two files that both decoded cleanly under the old rule and the new
+	// one could still end up with different pixels, if the two rules picked
+	// different streams for them. See TestExtractStreamSelector and
+	// ThumbnailRecipe's own comment for the rest of that story.
 	//
-	// The rest decide only which files yield a frame at all — the two whitelists,
-	// the stream selector, and the four resource bounds. They leave every frame
-	// that is still produced byte-identical, so they do not bump the recipe; they
-	// are pinned here because the argv is an interface and a silent reordering is
-	// a real defect. -ss drifting after -i is the live example, and -threads or
-	// -max_pixels drifting after it would bind the encoder instead of the decoder
-	// and quietly do nothing at all.
+	// The rest decide only which files yield a frame at all, and never which
+	// pixels one is made of once it is produced — the two whitelists (mov's
+	// -format_whitelist is the worked example: it was part of jpeg-v1 as first
+	// written and still is, because refusing a container earlier changes nothing
+	// about the frame a file that clears it produces) and the four resource
+	// bounds. They leave every frame that is still produced byte-identical, so
+	// they do not bump the recipe; they are pinned here because the argv is an
+	// interface and a silent reordering is a real defect. -ss drifting after -i
+	// is the live example, and -threads or -max_pixels drifting after it would
+	// bind the encoder instead of the decoder and quietly do nothing at all.
 	want := []string{
 		// Not merely quiet: ffmpeg prints a build banner to stderr at the default
 		// level, and any stderr at all is logged as a warning — one per file.
@@ -265,7 +353,18 @@ func TestExtractArguments(t *testing.T) {
 		// gigabyte across SMB to throw it away. Asserted again below, by position,
 		// so that a reordering shows up as the thing it is rather than as a diff.
 		"-ss", defaultOffset,
-		"-i", filepath.Join(root, rel),
+		// Not the file's own path any more (#95). The input operand is the
+		// fixed reference to the descriptor Extract already opened and
+		// verified — cmd.ExtraFiles places it at file descriptor 3 in the
+		// child, and /dev/fd/3 is the name the kernel resolves straight back to
+		// that open file description — so a rename at the file's own name after
+		// the open cannot change which bytes ffmpeg decodes, and nothing a
+		// library's layout can influence reaches this argument. Literal rather
+		// than the unexported probeDescriptorPath, on the convention the
+		// pixel/alloc pair above follows: this file is package media_test and
+		// cannot reach an unexported constant, and pinning the string is the
+		// point in any case.
+		"-i", "/dev/fd/3",
 		// The caller's own stream, as an absolute ffprobe index rather than as
 		// ffmpeg's "0:V:0" — the first video stream in file order that is not an
 		// attached picture, chosen by a rule this package never sees the result
@@ -882,12 +981,17 @@ func TestNewThumbnailer(t *testing.T) {
 		// Resolved in the constructor so that a startup log line can record which
 		// ffmpeg a whole scan used, and so that a mid-scan change to PATH cannot
 		// alter what that scan means.
-		binaryPath, _ := stageFakeBinary(t, "ffmpeg", fakeOptions{stdout: cannedJPEG})
-		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
+		//
+		// media.NewThumbnailerForTest, not NewThumbnailer: "sh" a few lines below
+		// understands none of the flags NewThumbnailer's own argv self-check
+		// would run against it, and this subtest is about Binary()'s own
+		// resolution rather than the self-check.
+		binaryPath, _, _, _ := stageFakeBinary(t, "ffmpeg", fakeOptions{stdout: cannedJPEG})
+		thumbnailer, err := media.NewThumbnailerForTest(media.ThumbnailOptions{
 			Binary: binaryPath, Logger: discardLogger(),
 		})
 		if err != nil {
-			t.Fatalf("NewThumbnailer() with an explicit path = %v, want nil", err)
+			t.Fatalf("NewThumbnailerForTest() with an explicit path = %v, want nil", err)
 		}
 		if got := thumbnailer.Binary(); got != binaryPath {
 			t.Errorf("Binary() = %q, want the path it was configured with, %q", got, binaryPath)
@@ -895,7 +999,7 @@ func TestNewThumbnailer(t *testing.T) {
 
 		// A bare name is what the add-on image actually configures. Any executable
 		// on PATH proves the resolution; sh is the one this suite already needs.
-		onPath, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: "sh", Logger: discardLogger()})
+		onPath, err := media.NewThumbnailerForTest(media.ThumbnailOptions{Binary: "sh", Logger: discardLogger()})
 		if err != nil {
 			t.Skipf("skipping: no sh on PATH to stand in for a bare binary name (%v)", err)
 		}
@@ -1446,4 +1550,370 @@ func TestThumbnailRecipe(t *testing.T) {
 		t.Errorf("ThumbnailRecipe = %q, want a bare token: it is written into log lines and "+
 			"hashed into an identifier", media.ThumbnailRecipe)
 	}
+}
+
+// TestExtractStartFailure covers ffmpeg itself failing to start. See scenario
+// 25 in the file header.
+func TestExtractStartFailure(t *testing.T) {
+	// Attributes checked: that the error is neither ErrExtractInterrupted nor a
+	// context error, that it is not an *ExtractError, and that its text names
+	// what failed to run.
+	t.Parallel()
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	binary := fake.thumbnailer.Binary()
+	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+
+	// Removed after NewThumbnailer, which requires the path to resolve, so the
+	// failure lands on cmd.Run's own exec of an absolute path that is no longer
+	// there — the same fault memorylimit_test.go's own scenario 6 provokes, but
+	// with no MemoryLimit configured here, so it is the direct exec that fails
+	// rather than the trampoline. That is the branch this scenario is for:
+	// Extract's plain fmt.Errorf("running ffmpeg: %w", …) fallback, reached
+	// whenever runErr is not an *exec.ExitError at all.
+	if err := os.Remove(binary); err != nil {
+		t.Fatalf("removing the fake binary = %v, want it gone before Extract runs", err)
+	}
+
+	_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
+	if err == nil {
+		t.Fatal("Extract() = nil, want an error: ffmpeg was removed before this call could run it")
+	}
+	if errors.Is(err, media.ErrExtractInterrupted) {
+		t.Errorf("Extract() = %v, want it not to unwrap to ErrExtractInterrupted: ffmpeg never "+
+			"started, so this is not the signal case that sentinel names", err)
+	}
+	var extractErr *media.ExtractError
+	if errors.As(err, &extractErr) {
+		t.Errorf("Extract() = %v, want no *ExtractError: ffmpeg never ran, so there is no exit "+
+			"status to build one from", err)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Extract() = %v, want neither context error: nothing here cancelled or expired "+
+			"the call — the binary simply was not there to run", err)
+	}
+	if !strings.Contains(err.Error(), "running ffmpeg") {
+		t.Errorf("Extract() = %q, want it to name what failed to run", err)
+	}
+}
+
+// TestExtractCapPrecedence covers a run that both wrote past the output cap
+// and exited non-zero. See scenario 26 in the file header.
+func TestExtractCapPrecedence(t *testing.T) {
+	// Attributes checked: ExtractError.ExitCode, and that the error unwraps to
+	// neither ErrExtractTooLarge nor ErrNoFrame.
+	t.Parallel()
+
+	// Three mebibytes against the two-mebibyte cap, as TestExtractTooLarge
+	// stages, but exiting non-zero this time — the pair of conditions Extract's
+	// own documentation orders: the exit status is read before stdout.overflow
+	// is ever consulted.
+	fake := newFakeExtract(t, fakeOptions{bulkKiB: 3 * 1024, exit: 4})
+	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+
+	_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
+
+	var extractErr *media.ExtractError
+	if !errors.As(err, &extractErr) {
+		t.Fatalf("Extract() = %v, want a *media.ExtractError: ffmpeg exited non-zero, so it "+
+			"refused this file — what it printed on the way out must not turn that into a "+
+			"verdict on the output size instead", err)
+	}
+	if extractErr.ExitCode != 4 {
+		t.Errorf("ExtractError.ExitCode = %d, want 4", extractErr.ExitCode)
+	}
+	if errors.Is(err, media.ErrExtractTooLarge) {
+		t.Errorf("Extract() = %v, want it not to unwrap to ErrExtractTooLarge: a rejected file "+
+			"should report that it was rejected, not that its output happened to be long", err)
+	}
+	if errors.Is(err, media.ErrNoFrame) {
+		t.Errorf("Extract() = %v, want it not to unwrap to ErrNoFrame either", err)
+	}
+}
+
+// TestExtractStderrOnSuccess covers a run that produced a usable frame and
+// still had something to say on stderr. See scenario 27 in the file header.
+func TestExtractStderrOnSuccess(t *testing.T) {
+	// Attributes checked: that Extract still returns the frame with no error,
+	// and that the diagnostic reached the log.
+	t.Parallel()
+
+	logger, logged := recordingLogger()
+	fake := newFakeExtract(t, fakeOptions{
+		stdout: cannedJPEG,
+		stderr: "deprecated pixel format used, make sure you did set range correctly\n",
+		logger: logger,
+	})
+	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+
+	image, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
+	if err != nil {
+		t.Fatalf("Extract() = %v, want an extraction that ran to completion despite the "+
+			"diagnostic on stderr — only the exit status and the bytes on stdout decide "+
+			"whether a run produced a frame", err)
+	}
+	if string(image) != cannedJPEG {
+		t.Errorf("Extract() returned %d bytes, want the %d ffmpeg printed", len(image), len(cannedJPEG))
+	}
+	if got := logged(); !strings.Contains(got, "deprecated pixel format") {
+		t.Errorf("the log recorded %q, want ffmpeg's diagnostic — every other scenario that sets "+
+			"stderr is also one where the run failed, so this is the only proof that logging it "+
+			"does not depend on the exit status", got)
+	}
+}
+
+// TestThumbnailRecipeTracksFrameAffectingArgs pins ThumbnailRecipe together
+// with every argument that decides what a cached frame looks like, so that
+// bumping one without the other fails here. See scenario 28 in the file
+// header.
+func TestThumbnailRecipeTracksFrameAffectingArgs(t *testing.T) {
+	// Attributes checked: a single fingerprint combining ThumbnailRecipe with
+	// the scale, the quality, the pixel format, the codec, the muxer and the
+	// seek offset thumbnailArgs rendered, against one literal.
+	t.Parallel()
+
+	fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+	if _, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex); err != nil {
+		t.Fatalf("Extract() = %v, want an extraction that ran to completion", err)
+	}
+	got := fake.arguments(t)
+
+	// Deliberately narrower than the full argv TestExtractArguments already
+	// pins: everything joined in here is a flag ThumbnailRecipe's own comment
+	// names as changing what a frame looks like, and nothing else — the two
+	// whitelists and the resource bounds are excluded on purpose, because
+	// thumbnailArgs' own documentation says bumping the recipe for one of
+	// those would re-extract a household's whole library to arrive back
+	// where it started.
+	//
+	// -map is frame-affecting too — #207 is why ThumbnailRecipe reads
+	// jpeg-v2 rather than jpeg-v1 — but it is not in the fingerprint below
+	// for a narrower reason than the whitelists': what it renders here is
+	// defaultStreamIndex, the caller's own argument, not a package constant,
+	// so pinning it would fingerprint this test's fixture rather than the
+	// rule that maps it. TestExtractStreamSelector is where that rule is
+	// covered.
+	fingerprint := strings.Join([]string{
+		media.ThumbnailRecipe,
+		"vf=" + valueAfter(t, got, "-vf"),
+		"q=" + valueAfter(t, got, "-q:v"),
+		"pixfmt=" + valueAfter(t, got, "-pix_fmt"),
+		"codec=" + valueAfter(t, got, "-c:v"),
+		"muxer=" + valueAfter(t, got, "-f"),
+		"offset=" + valueAfter(t, got, "-ss"),
+	}, "|")
+
+	const want = "jpeg-v2|vf=scale=640:-2|q=5|pixfmt=yuvj420p|codec=mjpeg|muxer=image2|offset=" + defaultOffset
+	if fingerprint != want {
+		t.Errorf("the recipe/argv fingerprint is %q, want %q — either ThumbnailRecipe moved with "+
+			"nothing behind it that changes a pixel, or one of the flags that does changed "+
+			"without a bump: either way every cached image would stay keyed as if nothing "+
+			"changed, which is exactly the silent, permanent staleness thumbnailArgs' own "+
+			"comment warns about", fingerprint, want)
+	}
+}
+
+// valueAfter returns the argument following flag in argv, failing the test if
+// the flag is absent or carries nothing.
+func valueAfter(t *testing.T, argv []string, flag string) string {
+	t.Helper()
+
+	at := slices.Index(argv, flag)
+	if at < 0 || at == len(argv)-1 {
+		t.Fatalf("%s is missing from %v, or carries no value", flag, argv)
+	}
+	return argv[at+1]
+}
+
+// TestNewThumbnailerArgvSelfCheck covers NewThumbnailer's own argv
+// self-check, run once against the binary NewThumbnailer just resolved and
+// before any Thumbnailer is handed back. See scenario 29 in the file header.
+//
+// Built with media.NewThumbnailer directly, deliberately not through
+// newFakeExtract: this test is about the self-check itself, which
+// newFakeExtract's helper (media.NewThumbnailerForTest) exists specifically
+// to skip.
+func TestNewThumbnailerArgvSelfCheck(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a binary that rejects the self-check's synthetic run fails NewThumbnailer", func(t *testing.T) {
+		// Attributes checked: that NewThumbnailer returns an error wrapping
+		// ErrExtractArgvRejected rather than a Thumbnailer, and that the
+		// message carries the binary's own diagnostic — this is what
+		// "naming the rejected flag" means in practice, since neither
+		// ffmpeg nor ffprobe exposes anything more structured than a
+		// stderr line for an unrecognised option.
+		t.Parallel()
+
+		dir := t.TempDir()
+		binary := filepath.Join(dir, "ffmpeg")
+		// Standing in for an ffmpeg old enough, or built without a filter
+		// -filter_threads touches, to reject one of #195's four additions —
+		// the wording is ffmpeg's real one for an unrecognised option,
+		// staged here rather than run against a real old build this
+		// repository has no way to pin.
+		script := "#!/bin/sh\necho \"Unrecognized option 'filter_threads'.\" >&2\nexit 1\n"
+		if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+			t.Fatalf("staging the rejecting fake: %v", err)
+		}
+
+		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: binary, Logger: discardLogger()})
+		if thumbnailer != nil {
+			t.Error("NewThumbnailer() returned a Thumbnailer alongside the error")
+		}
+		if !errors.Is(err, media.ErrExtractArgvRejected) {
+			t.Errorf("NewThumbnailer() = %v, want it to unwrap to ErrExtractArgvRejected: a binary "+
+				"that rejects the self-check's synthetic run would otherwise reject every real "+
+				"extraction identically, silently costing the whole library its thumbnails (issue "+
+				"#208)", err)
+		}
+		if !strings.Contains(err.Error(), "Unrecognized option 'filter_threads'") {
+			t.Errorf("NewThumbnailer() = %v, want the message to carry the binary's own diagnostic "+
+				"naming what it rejected", err)
+		}
+	})
+
+	t.Run("a binary that accepts the self-check's synthetic run succeeds", func(t *testing.T) {
+		// Attributes checked: that NewThumbnailer returns no error for a
+		// binary that exits cleanly regardless of its argv — the accept
+		// half of the same gate, and what proves the self-check does not
+		// fail construction on its own against an otherwise-working binary.
+		t.Parallel()
+
+		dir := t.TempDir()
+		binary := filepath.Join(dir, "ffmpeg")
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("staging the accepting fake: %v", err)
+		}
+
+		if _, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: binary, Logger: discardLogger()}); err != nil {
+			t.Errorf("NewThumbnailer() = %v, want nil: a binary that exits cleanly for any argv "+
+				"passes the self-check", err)
+		}
+	})
+
+	t.Run("the self-check runs the resource bounds thumbnailArgs itself carries", func(t *testing.T) {
+		// Attributes checked: that the argv the self-check ran with includes
+		// -threads, -filter_threads, -max_pixels and -max_alloc at the same
+		// values thumbnailArgs itself uses — pinned so that a self-check
+		// quietly checking the wrong numbers, or dropping one of the four
+		// flags #195 actually put at risk, passes every other scenario in
+		// this file while checking nothing that matters.
+		t.Parallel()
+
+		binary, argvPath, _, _ := stageFakeBinary(t, "ffmpeg", fakeOptions{})
+		if _, err := media.NewThumbnailer(media.ThumbnailOptions{Binary: binary, Logger: discardLogger()}); err != nil {
+			t.Fatalf("NewThumbnailer() = %v, want nil: the fake exits 0 for any argv", err)
+		}
+
+		got := recordedArguments(t, argvPath)
+		if got := valueAfter(t, got, "-threads"); got != "1" {
+			t.Errorf("the self-check ran with -threads %q, want \"1\"", got)
+		}
+		if got := valueAfter(t, got, "-filter_threads"); got != "1" {
+			t.Errorf("the self-check ran with -filter_threads %q, want \"1\"", got)
+		}
+		// The same two literals TestExtractArguments pins for thumbnailArgs'
+		// own pair.
+		if got := decodeBound(t, got, "-max_pixels"); got != 8847360 {
+			t.Errorf("the self-check ran with -max_pixels %d, want 8847360", got)
+		}
+		if got := decodeBound(t, got, "-max_alloc"); got != 100663296 {
+			t.Errorf("the self-check ran with -max_alloc %d, want 100663296", got)
+		}
+	})
+}
+
+// TestExtractAllocCeilingRefusal covers the residual #210 was filed over: a
+// clean exit with no frame has two causes indistinguishable from the bytes
+// alone — a -max_alloc refusal and an ordinary seek past the end of the
+// stream — and this proves stderr is now what tells them apart. See scenario
+// 30 in the file header.
+func TestExtractAllocCeilingRefusal(t *testing.T) {
+	t.Parallel()
+
+	t.Run("stderr shaped like an allocation-ceiling refusal", func(t *testing.T) {
+		// Attributes checked: that the error unwraps to both ErrNoFrame — so a
+		// caller matching only that, written before this distinction existed,
+		// keeps seeing exactly what it always did — and to the new
+		// ErrExtractAllocCeiling, and that the log carries a line distinct
+		// from the generic ffmpeg-reported-a-problem diagnostic.
+		t.Parallel()
+
+		logger, logged := recordingLogger()
+		// The literal line observed at a 64 MiB ceiling against a 4096x2160
+		// b64a .mov, per the issue.
+		fake := newFakeExtract(t, fakeOptions{
+			stderr: "[in#0/mov,mp4,m4a,3gp,3g2,mj2] Error during demuxing: Cannot allocate memory\n",
+			logger: logger,
+		})
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+
+		image, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
+		if !errors.Is(err, media.ErrNoFrame) {
+			t.Errorf("Extract() = %v, want it still to unwrap to ErrNoFrame", err)
+		}
+		if !errors.Is(err, media.ErrExtractAllocCeiling) {
+			t.Errorf("Extract() = %v, want it to unwrap to ErrExtractAllocCeiling — stderr named "+
+				"an allocation refused during demuxing, not an ordinary past-EOF seek", err)
+		}
+		if image != nil {
+			t.Errorf("Extract() returned %d bytes alongside the error, want none", len(image))
+		}
+		if got := logged(); !strings.Contains(got, "allocation-ceiling") {
+			t.Errorf("the log recorded %q, want a line distinct from the generic diagnostic — "+
+				"an operator cannot otherwise tell this apart from a seek past the end of the "+
+				"stream in the journal", got)
+		}
+	})
+
+	t.Run("an ordinary no-frame case stays ErrNoFrame alone", func(t *testing.T) {
+		// The negative case scenario 13 already covers by itself, repeated
+		// here so the two are proven distinguishable side by side rather than
+		// merely each individually correct.
+		t.Parallel()
+
+		logger, logged := recordingLogger()
+		fake := newFakeExtract(t, fakeOptions{
+			stdout: "",
+			stderr: "Output file #0 does not contain any stream\n",
+			logger: logger,
+		})
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+
+		_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
+		if !errors.Is(err, media.ErrNoFrame) {
+			t.Fatalf("Extract() = %v, want it to unwrap to ErrNoFrame", err)
+		}
+		if errors.Is(err, media.ErrExtractAllocCeiling) {
+			t.Errorf("Extract() = %v, want it not to unwrap to ErrExtractAllocCeiling — stderr "+
+				"named nothing about an allocation", err)
+		}
+		if got := logged(); strings.Contains(got, "allocation-ceiling") {
+			t.Errorf("the log recorded %q, want no allocation-ceiling line for a plain no-frame "+
+				"case", got)
+		}
+	})
+
+	t.Run("Cannot allocate memory alone, without a demuxing or decoding error, is not enough", func(t *testing.T) {
+		// isAllocCeilingRefusal requires both substrings so that stderr
+		// mentioning an allocation in a context other than a demuxing or
+		// decoding failure does not false-positive.
+		t.Parallel()
+
+		fake := newFakeExtract(t, fakeOptions{
+			stderr: "Cannot allocate memory\n",
+		})
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+
+		_, err := fake.thumbnailer.Extract(t.Context(), root, rel, defaultRuntime, defaultStreamIndex)
+		if !errors.Is(err, media.ErrNoFrame) {
+			t.Fatalf("Extract() = %v, want it to unwrap to ErrNoFrame", err)
+		}
+		if errors.Is(err, media.ErrExtractAllocCeiling) {
+			t.Errorf("Extract() = %v, want it not to unwrap to ErrExtractAllocCeiling — stderr "+
+				"named no demuxing or decoding error alongside the allocation", err)
+		}
+	})
 }

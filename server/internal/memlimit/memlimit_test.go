@@ -22,25 +22,47 @@
 // closed, with a distinguishable exit, when it cannot.
 //
 // Scenarios:
+//
 //  1. an argv Args did not build is left alone — checks: Dispatch returns
 //     rather than exiting or exec'ing, for an empty argv, a too-short one, and
-//     one whose first element merely resembles the sentinel
+//     one padded to three elements — the length Dispatch requires before it
+//     compares args[0] against the sentinel at all — whose first element
+//     merely resembles the sentinel, proving that comparison is exact rather
+//     than a prefix match
+//
 //  2. a trampoline invocation reaches its real target with its arguments
 //     intact — checks: a subprocess built from Args exec's into /bin/echo and
 //     its stdout is exactly the given arguments
+//
 //  3. an unparseable limit fails closed — checks: the subprocess exits with
 //     exitSetrlimitFailed, distinguishable via Failed, rather than hanging or
 //     exec'ing anyway
+//
 //  4. a target that cannot be started fails closed the same way — checks: the
 //     subprocess exits with exitExecFailed, distinguishable via Failed
+//
+//  5. clampRequestedLimit's own arithmetic, table-driven over a tighter
+//     existing soft limit, a tighter existing hard limit, neither, and both
+//     at once — checks: the (soft, hard) pair returned for each, including
+//     that soft never ends up above hard once hard has been narrowed
+//     further than soft was on its own. Run directly against the pure
+//     function rather than through Dispatch and a real Getrlimit, which is
+//     what makes this scenario runnable on every platform, this test binary
+//     included, without staging a real pre-existing rlimit — see the point
+//     this closes below.
 //
 // Out of scope:
 //   - RLIMIT_AS actually bounding anything. See the package comment and
 //     internal/media/memorylimit_test.go, above.
-//   - The Getrlimit-and-clamp behaviour around an already-stricter hard
-//     limit: reproducing one requires a limit already in place before the
+//   - Dispatch's own Getrlimit call, and Setrlimit actually applying what
+//     clampRequestedLimit computed: reproducing a pre-existing rlimit to
+//     drive that end to end requires a limit already in place before the
 //     test binary starts, which is a fact about the test runner's own
-//     environment rather than something a scenario here can stage.
+//     environment rather than something a scenario here can stage (verified
+//     by hand instead — see the package comment's "What was verified before
+//     this shipped"). clampRequestedLimit's own arithmetic, the part #212's
+//     review actually found a bug in, is covered directly by scenario 5
+//     instead, which needs no such staging.
 package memlimit_test
 
 import (
@@ -83,7 +105,13 @@ func TestDispatchIgnoresNonTrampolineArgs(t *testing.T) {
 		nil,
 		{},
 		{"too", "short"},
-		{"__mediaserver_memlimit_trampoline__not_quite"},
+		// Padded to three elements — the length Dispatch requires before it
+		// ever compares args[0] against its sentinel — so this case actually
+		// reaches, and exercises, that comparison. Shorter than three, the
+		// length check alone would return first and this case would prove
+		// nothing about the sentinel comparison being exact rather than a
+		// prefix match, which is what it exists to cover.
+		{"__mediaserver_memlimit_trampoline__not_quite", "134217728", "/bin/echo"},
 	} {
 		memlimit.Dispatch(args)
 	}

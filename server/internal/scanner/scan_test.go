@@ -497,7 +497,10 @@ func TestScan(t *testing.T) {
 					if err != nil {
 						t.Fatalf("stat before the change: %v", err)
 					}
-					writeFile(t, path, minimalMP4(defaultFiller*4))
+					// Rewritten under its own name, so the fake ffprobe still
+					// recognises the file it is handed afterwards: the name
+					// travels in the bytes now, not in the argv.
+					writeFile(t, path, minimalMP4(t, filepath.Base(path), defaultFiller*4))
 					if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
 						t.Fatalf("restoring the modification time: %v", err)
 					}

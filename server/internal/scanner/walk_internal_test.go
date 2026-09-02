@@ -280,6 +280,22 @@
 // whichever source spends the budget, and whichever kind the tipping charge
 // belonged to, what the rest of the root loses is identical (#283).
 //
+// One further scenario, added for #284 and sitting right after the two above
+// rather than renumbering anything: the same skipped-subtree flood pushed
+// thousands of children past the point that trips the sub-budget, rather than
+// stopping one past it the way scenario 20 does. Every scenario above that
+// budget only ever exercises chargePruned's spending call — the one that
+// crosses maxPrunedBytes and logs — because none of them holds more than one
+// entry past that boundary. This one is what exercises the early return ahead
+// of it, prunedBudgetSpent's own guard, thousands of times over in one walk,
+// and states the two things that guard promises: the WARN it logs still fires
+// exactly once no matter how many further entries ask to spend an
+// already-spent budget, and the prunedBytes the record reports is frozen at
+// the moment it was spent rather than climbing with every entry pruned past
+// that point — unlike TooDeep, which keeps counting every attempt regardless
+// of chargePruned's own verdict, the same distinction scenario 20's own
+// pruned-budget record already draws between Skipped and TooDeep.
+//
 // Scenario 15 and scenarios 26-32 are in walk_unix_internal_test.go, which
 // needs os.Symlink and is build-tagged for it. Three of the seven later ones
 // are stated against copies of the two fixtures below rather than against trees
@@ -1221,6 +1237,15 @@ func TestWalkBudgetBoundsPathBytes(t *testing.T) {
 // fixture to, and for the same reason.
 const budgetSkipPathMax = 1_000
 
+// prunedLogGuardExcess is how many children TestWalkChargesSkippedSubtreePaths
+// adds past the point that trips maxPrunedBytes, for the one scenario that is
+// about what happens after that point rather than at it. Thousands rather
+// than a handful, because chargePruned's own early return — the branch that
+// guard exists to prove exercised at all — is reached once per child past the
+// boundary, and a handful of them would still pass against a build that
+// forgot the guard and simply logged, or recomputed prunedBytes, every time.
+const prunedLogGuardExcess = 5_000
+
 // skipFlood is the fixture TestWalkChargesSkippedSubtreePaths walks: one chain
 // of directories as deep as the walk will go, with as many children at the
 // bottom of it as it takes to spend the byte budget on their paths alone.
@@ -1578,6 +1603,109 @@ func TestWalkChargesSkippedSubtreePaths(t *testing.T) {
 			t.Errorf("the walk visited at most %d entries, which is not fewer than the %d-entry "+
 				"budget — this root is supposed to be stopped by nothing at all, its entry count "+
 				"never in question", visited, maxWalkedFiles)
+		}
+	})
+
+	// Thousands more children past the point the sub-budget already ran out,
+	// added between the scenarios the same way every mutation of this shared
+	// tree is: this is the identical fixture pushed further past its own
+	// boundary rather than a second tree built to state it, so that the next
+	// scenario is a claim about what happens after the boundary rather than
+	// about a differently-sized root.
+	addSkipChildren(t, tree, tree.overflowAt, tree.overflowAt+prunedLogGuardExcess)
+
+	t.Run("chargePruned's one-time WARN still fires exactly once thousands of entries past the boundary", func(t *testing.T) {
+		// Attributes checked: walkResult.truncated (false),
+		// walkResult.prunedIncomplete (true), len(walkResult.skipped), the
+		// number of log records carrying the pruned-budget message and that
+		// record's Library, Limit, PrunedBytes and Skipped, and the aggregate
+		// skip record's TooDeep against every child this walk attempted.
+		s, lib, written := walkFixture(t, root)
+		result := walk(t, s, lib)
+
+		if result.truncated {
+			t.Fatalf("walkResult.truncated = true over a tree whose skipped paths only spend " +
+				"maxPrunedBytes, never maxWalkedBytes itself, however many thousands of children " +
+				"past the sub-budget's own boundary it holds")
+		}
+		if !result.prunedIncomplete {
+			t.Errorf("walkResult.prunedIncomplete = false after %d children past the sub-budget's "+
+				"own boundary — the guard scenario 20 already proves at one entry past it has to "+
+				"hold just as well at a thousand", prunedLogGuardExcess)
+		}
+
+		// Frozen at the boundary, not growing with every further child the
+		// walk still attempts to prune past it: chargePruned's own early
+		// return — the guard prunedBudgetSpent exists for — never touches
+		// prunedBytes again once it fires, which is the branch every earlier
+		// scenario in this file stops one entry short of ever reaching more
+		// than once.
+		if len(result.skipped) != tree.overflowAt-1 {
+			t.Errorf("walkResult.skipped holds %d paths, want %d — only the children whose charge "+
+				"fit inside maxPrunedBytes, whatever this walk pruned past that point",
+				len(result.skipped), tree.overflowAt-1)
+		}
+
+		var pruned []budgetLogRecord
+		var aggregate *budgetLogRecord
+		for _, record := range budgetLog(t, written) {
+			r := record
+			switch r.Message {
+			case prunedBudgetMessage:
+				pruned = append(pruned, r)
+			case skipMessage:
+				aggregate = &r
+			}
+		}
+		// The whole claim: thousands of entries past the boundary each ask
+		// chargePruned to spend a budget that is already spent, and every one
+		// of those calls has to return without writing a second line — or an
+		// operator's log fills with the same WARN thousands of times over for
+		// one flood.
+		if len(pruned) != 1 {
+			t.Fatalf("the walk wrote %d records carrying the pruned-budget message, want exactly "+
+				"1 — chargePruned logs once, on the call that spends the budget, and every one of "+
+				"the %d further calls past it must return silently",
+				len(pruned), prunedLogGuardExcess)
+		}
+		if pruned[0].Library != lib.Name {
+			t.Errorf("the pruned-budget record names the library %q, want %q", pruned[0].Library, lib.Name)
+		}
+		if pruned[0].Limit != maxPrunedBytes {
+			t.Errorf("the pruned-budget record reports a limit of %d, want %d", pruned[0].Limit, maxPrunedBytes)
+		}
+		// The frozen value itself: exactly what the tipping child's own charge
+		// left behind, the same total scenario 20's own record already
+		// states for this identical tree at that same boundary — unaffected
+		// by everything created since.
+		if pruned[0].PrunedBytes != tree.overflowAt*tree.perSkip {
+			t.Errorf("the pruned-budget record reports prunedBytes=%d, want %d — the value chargePruned "+
+				"logged once, at the moment it spent the budget, must stay exactly that however many "+
+				"further entries ask to spend it again", pruned[0].PrunedBytes, tree.overflowAt*tree.perSkip)
+		}
+		if pruned[0].Skipped != tree.overflowAt-1 {
+			t.Errorf("the pruned-budget record reports skipped=%d, want %d — protected count at the "+
+				"moment the budget ran out, frozen the same way PrunedBytes is",
+				pruned[0].Skipped, tree.overflowAt-1)
+		}
+
+		if aggregate == nil {
+			t.Fatalf("no record carries the aggregate skip message %q", skipMessage)
+		}
+		// The counter that does keep climbing, on purpose: skipSubtree counts
+		// every attempt regardless of chargePruned's own verdict (see its own
+		// doc), so TooDeep is the whole width of this fixture rather than the
+		// frozen boundary above — the distinction the guard's own doc draws
+		// between what is protected and what was merely attempted.
+		wantAttempts := tree.overflowAt + prunedLogGuardExcess
+		if aggregate.TooDeep != wantAttempts {
+			t.Errorf("the aggregate record reports tooDeep=%d, want %d — every child this walk met "+
+				"past the depth bound is counted, whether or not chargePruned still had budget left "+
+				"to protect it", aggregate.TooDeep, wantAttempts)
+		}
+		if aggregate.Skipped != tree.overflowAt-1 {
+			t.Errorf("the aggregate record reports skipped=%d, want %d — only the children the "+
+				"sub-budget actually protected", aggregate.Skipped, tree.overflowAt-1)
 		}
 	})
 

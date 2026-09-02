@@ -62,6 +62,21 @@
 //     that error like any other per-file Extract failure, rather than
 //     aborting the pass, only makes sense once the error can be shown to
 //     occur at all.
+//  7. the trampoline's Setrlimit call actually lands on the child running
+//     under it, not merely on the argv it was handed — checks, against the
+//     fake harness with fakeOptions.recordUlimitV, that an unset MemoryLimit
+//     leaves the child's own "ulimit -v" reading "unlimited" and that a
+//     nonzero one leaves it reading no more than the requested ceiling. This
+//     is #220's answer to a gap scenario 2 above cannot close on its own:
+//     memlimit.Dispatch reproduces the wrapped argv byte-for-byte after
+//     stripping its own sentinel prefix, so a regression that silently
+//     trampolined every probe regardless of MemoryLimit would still pass
+//     scenario 2's argv-shape check. Linux-only, like scenario 4's
+//     TestIntegrationMemoryLimitRefusesCleanly below, because RLIMIT_AS is
+//     not settable on darwin at all (see internal/memlimit's package
+//     comment) — unlike that scenario, this one needs no real ffprobe or
+//     ffmpeg on PATH, only a linux kernel to enforce the limit, since it runs
+//     against the fake.
 //
 // Out of scope:
 //   - Proving RLIMIT_AS actually bounds a real decode's memory, as opposed to
@@ -83,6 +98,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -101,11 +117,11 @@ func TestMemoryLimitThreadsThroughToRealTarget(t *testing.T) {
 	t.Parallel()
 
 	probeFake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
-	prober, err := media.New(media.Options{
+	prober, err := media.NewForTest(media.Options{
 		Binary: probeFake.prober.Binary(), Logger: discardLogger(), MemoryLimit: 64 << 20,
 	})
 	if err != nil {
-		t.Fatalf("New() = %v, want a Prober", err)
+		t.Fatalf("NewForTest() = %v, want a Prober", err)
 	}
 	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 	got, err := prober.Probe(t.Context(), root, rel)
@@ -135,9 +151,9 @@ func TestMemoryLimitFailedTrampolineYieldsErrProbeMemoryLimitFailed(t *testing.T
 	binary := fake.prober.Binary()
 	// 64 MiB is arbitrary: only a nonzero MemoryLimit matters here, since
 	// nothing ever runs under the ceiling this scenario applies.
-	prober, err := media.New(media.Options{Binary: binary, Logger: discardLogger(), MemoryLimit: 64 << 20})
+	prober, err := media.NewForTest(media.Options{Binary: binary, Logger: discardLogger(), MemoryLimit: 64 << 20})
 	if err != nil {
-		t.Fatalf("New() = %v, want a Prober", err)
+		t.Fatalf("NewForTest() = %v, want a Prober", err)
 	}
 	// Removed after New, which requires the path to resolve, and by removal
 	// rather than a bad path so ENOENT lands on Dispatch's own execve —
@@ -171,10 +187,10 @@ func TestMemoryLimitFailedTrampolineYieldsErrExtractMemoryLimitFailed(t *testing
 
 	fake := newFakeExtract(t, fakeOptions{})
 	binary := fake.thumbnailer.Binary()
-	thumbnailer, err := media.NewThumbnailer(
+	thumbnailer, err := media.NewThumbnailerForTest(
 		media.ThumbnailOptions{Binary: binary, Logger: discardLogger(), MemoryLimit: 64 << 20})
 	if err != nil {
-		t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer", err)
+		t.Fatalf("NewThumbnailerForTest() = %v, want a Thumbnailer", err)
 	}
 	if err := os.Remove(binary); err != nil {
 		t.Fatalf("removing the fake binary = %v, want it gone before Extract runs", err)
@@ -215,6 +231,93 @@ func TestMemoryLimitUnsetNeverInvokesTrampoline(t *testing.T) {
 	}
 }
 
+// TestMemoryLimitTrampolineAppliesRealUlimit covers scenario 7.
+func TestMemoryLimitTrampolineAppliesRealUlimit(t *testing.T) {
+	// Attributes checked: what the fake's own "ulimit -v" reads back as, not
+	// merely what argv it was called with. TestMemoryLimitUnsetNeverInvokesTrampoline
+	// above only proves argv shape, which memlimit.Dispatch reproduces
+	// byte-for-byte after stripping its own sentinel prefix — a regression
+	// that silently defaulted MemoryLimit to ProbeMemoryLimit (always
+	// trampolined, even when unset) would still leave that argv looking
+	// exactly as expected. This is the one assertion in this file that would
+	// catch it.
+	t.Parallel()
+	requireLinux(t)
+
+	t.Run("unset MemoryLimit leaves the child's own ulimit untouched", func(t *testing.T) {
+		t.Parallel()
+
+		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON, recordUlimitV: true})
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		if _, err := fake.prober.Probe(t.Context(), root, rel); err != nil {
+			t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+		}
+
+		if got := fake.ulimitV(t); got != "unlimited" {
+			t.Errorf(`ulimit -v inside the untrampolined child = %q, want "unlimited": `+
+				"Options.MemoryLimit was left at its zero value, which must leave RLIMIT_AS "+
+				"untouched, not merely omit it from argv", got)
+		}
+	})
+
+	t.Run("nonzero MemoryLimit bounds the child's own ulimit", func(t *testing.T) {
+		t.Parallel()
+
+		// 128 MiB divides evenly by the 1 KiB blocks ulimit -v reports in, so
+		// the expected reading is exact rather than merely bounded above, as
+		// long as this process itself runs under no tighter pre-existing
+		// limit — the same assumption TestIntegrationMemoryLimitRefusesCleanly
+		// below makes about its own ceiling.
+		const limitBytes = 128 << 20
+		fake := newFake(t, fakeOptions{stdout: minimalMP4JSON, recordUlimitV: true})
+		prober, err := media.NewForTest(media.Options{
+			Binary: fake.prober.Binary(), Logger: discardLogger(), MemoryLimit: limitBytes,
+		})
+		if err != nil {
+			t.Fatalf("NewForTest() = %v, want a Prober", err)
+		}
+
+		root, rel := mediaFile(t, "Manitu.mp4", notMP4)
+		if _, err := prober.Probe(t.Context(), root, rel); err != nil {
+			t.Fatalf("Probe() = %v, want a probe that ran to completion through the trampoline", err)
+		}
+
+		got := fake.ulimitV(t)
+		if got == "unlimited" {
+			t.Fatal(`ulimit -v inside the trampolined child = "unlimited", want a bounded reading: ` +
+				"a nonzero Options.MemoryLimit must actually reach Setrlimit, not merely be encoded into argv")
+		}
+		gotKiB, err := strconv.ParseUint(got, 10, 64)
+		if err != nil {
+			t.Fatalf("ulimit -v inside the trampolined child = %q, want a decimal count of 1 KiB blocks: %v", got, err)
+		}
+		// <=, not ==: a test runner whose own environment already runs under a
+		// tighter RLIMIT_AS than limitBytes would correctly clamp lower still
+		// (see internal/memlimit's Getrlimit clamp, and clampRequestedLimit's
+		// own unit test in internal/memlimit for that arithmetic in
+		// isolation) — what this scenario owns is that the ceiling was applied
+		// at all, not the exact value a CI runner's own limits happen to allow.
+		if wantKiB := uint64(limitBytes) / 1024; gotKiB > wantKiB {
+			t.Errorf("ulimit -v inside the trampolined child = %d KiB, want at most %d KiB (%d bytes): "+
+				"MemoryLimit did not bound the child's own RLIMIT_AS", gotKiB, wantKiB, limitBytes)
+		}
+	})
+}
+
+// requireLinux skips the calling test unless the RLIMIT_AS enforcement
+// internal/memlimit applies is meaningful — verified only on linux (see that
+// package's comment for why darwin's Setrlimit(RLIMIT_AS, ...) cannot enforce
+// anything at all). Narrower than requireLinuxTools, below: a scenario built
+// on the fake harness needs no real ffprobe or ffmpeg on PATH, only a linux
+// kernel to actually apply the limit it asks for.
+func requireLinux(t *testing.T) {
+	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("skipping: the memory-limit trampoline only enforces on linux")
+	}
+}
+
 // requireLinuxTools skips the calling test unless both binaries are present
 // and the RLIMIT_AS enforcement internal/memlimit applies is meaningful —
 // verified only on linux (see that package's comment for why darwin's
@@ -222,9 +325,7 @@ func TestMemoryLimitUnsetNeverInvokesTrampoline(t *testing.T) {
 func requireLinuxTools(t *testing.T) {
 	t.Helper()
 
-	if runtime.GOOS != "linux" {
-		t.Skip("skipping: the memory-limit trampoline only enforces on linux")
-	}
+	requireLinux(t)
 	for _, binary := range []string{"ffmpeg", "ffprobe"} {
 		if _, err := exec.LookPath(binary); err != nil {
 			t.Skipf("skipping: %s is not on PATH", binary)
@@ -276,12 +377,25 @@ func TestIntegrationMemoryLimitAdmitsOrdinaryWork(t *testing.T) {
 
 func TestIntegrationMemoryLimitRefusesCleanly(t *testing.T) {
 	// Attributes checked: that a real, ordinary file — one an unbounded probe
-	// reads without trouble — comes back as a *media.ProbeError rather than
-	// ErrProbeInterrupted once a limit far below what ffprobe needs even to
-	// start is applied. The control half (no limit, same file, succeeds) is
-	// what makes the refusal attributable to the limit: a fixture that failed
-	// on its own regardless of any limit — an empty file, plain text — would
-	// pass this assertion whether or not the trampoline did anything at all.
+	// reads without trouble — fails once a limit far below what ffprobe needs
+	// even to start is applied, and that the failure is not ErrProbeInterrupted
+	// (the signal-based classification that would abort a whole scan root
+	// rather than drop one file). The control half (no limit, same file,
+	// succeeds) is what makes the refusal attributable to the limit: a fixture
+	// that failed on its own regardless of any limit — an empty file, plain
+	// text — would pass this assertion whether or not the trampoline did
+	// anything at all.
+	//
+	// Which of two shapes the refusal itself takes is deliberately not
+	// asserted beyond that: a *media.ProbeError, when the loader gets far
+	// enough for execve to succeed and ffprobe's own code then fails to start
+	// under the ceiling, or media.ErrProbeMemoryLimitFailed, when the kernel
+	// instead refuses the initial ELF mapping — ENOMEM from execve itself —
+	// before any of ffprobe's own code runs. This repository has no linux CI,
+	// so nothing here says which way a given build lands at tooSmall below;
+	// see #220 gap 3. Both are Dispatch reaching a real, deterministic
+	// decision about this ceiling, not a hang or a signal, so both are
+	// accepted.
 	t.Parallel()
 	requireLinuxTools(t)
 	requireEncoder(t, "libx264")
@@ -307,14 +421,26 @@ func TestIntegrationMemoryLimitRefusesCleanly(t *testing.T) {
 	}
 
 	_, err = prober.Probe(t.Context(), root, rel)
-	var probeErr *media.ProbeError
-	if !errors.As(err, &probeErr) {
-		t.Fatalf("Probe() = %v, want a *media.ProbeError: a limit this far below what ffprobe "+
-			"needs to start should fail cleanly with a non-zero exit, not a signal", err)
+	if err == nil {
+		t.Fatal("Probe() = nil, want an error: a limit this far below what ffprobe needs to start " +
+			"should fail cleanly one way or another, not succeed")
 	}
 	if errors.Is(err, media.ErrProbeInterrupted) {
-		t.Errorf("Probe() = %v, want it not to unwrap to ErrProbeInterrupted: that classification "+
+		t.Fatalf("Probe() = %v, want it not to unwrap to ErrProbeInterrupted: that classification "+
 			"aborts the whole scan root, where this refusal is a fact about one probe's own limit", err)
+	}
+	var probeErr *media.ProbeError
+	switch {
+	case errors.As(err, &probeErr):
+		// execve succeeded under the ceiling and ffprobe's own code then
+		// failed to start — the outcome tooSmall was originally picked to
+		// produce.
+	case errors.Is(err, media.ErrProbeMemoryLimitFailed):
+		// the kernel refused execve's own ELF mapping before any of ffprobe's
+		// code ran — see this test's own comment and #220 gap 3.
+	default:
+		t.Errorf("Probe() = %v, want either a *media.ProbeError or an error wrapping "+
+			"media.ErrProbeMemoryLimitFailed", err)
 	}
 }
 

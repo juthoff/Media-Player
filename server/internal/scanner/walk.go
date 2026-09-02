@@ -211,15 +211,44 @@ type walkResult struct {
 // row also carries: on the order of 1.3 KB for the three of them together,
 // not per copy. The sorted path list series grouping works from and the
 // report's concatenate, deduplicate and attribute chain add more on top of
-// that, lighter per entry but not free. Summed across every stage a
-// saturated root's entries are simultaneously live in, one entry costs the
-// process closer to 2 KB than the 300 bytes a walk-stage-only estimate would
-// suggest, and 200,000 of them cost it closer to 400 MB at peak — six to
-// seven times a walk-stage-only estimate. That still fits the roughly 1 GB
-// this server has to work with on the Pi it targets, but with meaningfully
-// less room than a walk-stage estimate implies: closer to 600 MB left for
-// the rest of the Go process — the HTTP server, SQLite — than the ~940 MB a
-// 60 MB walk-stage estimate would suggest. It says nothing about the
+// that, lighter per entry but not free.
+//
+// #268 added three more maps live during that same window, all built once
+// per series root inside reconcileSeries. parsedPaths (map[string]struct{})
+// holds one entry per path handed to naming.ParseSeries, sized to the root's
+// own path count; pathByID and holders, both built together by slotHolders
+// from the same rootIndex, are sized to the file count and the episode count
+// respectively — an episode count that runs close to the file count for a
+// series root, so all three scale with the same N this section already
+// prices. Their keys and values are themselves aliases of strings loadRoot
+// and applyProbes already hold — a relative path, a MediaFile ID, a
+// SeasonID — the same aliasing the paragraph above relies on, so each entry
+// costs a small, fixed number of pointer-and-length headers plus the map's
+// own bucket overhead, not a second copy of any path's bytes. Priced the way
+// a Go map costs any small entry at its runtime-targeted load factor of 6.5
+// live entries per 8-slot bucket — a bucket spends 8 bytes of tophash, 8
+// slots' worth of key and value storage and one 8-byte overflow pointer,
+// divided across those 6.5 live slots — parsedPaths' entries (a 16-byte
+// string header key, a zero-byte value) run (8+8·16+8)/6.5 ≈ 22 bytes each;
+// pathByID's map[string]string entries (two 16-byte string headers) run
+// (8+8·16+8·16+8)/6.5 ≈ 42 bytes each; and holders' map[episodeSlot]string
+// entries — a 24-byte key (episodeSlot's own 16-byte string header plus its
+// 8-byte int) and a 16-byte string value — run (8+8·24+8·16+8)/6.5 ≈ 52
+// bytes each. Together that is on the order of 116 bytes per entry, rounded
+// up to 120 below. That bucket accounting is the same "provisional, reasoned
+// rather than measured" treatment the rest of this figure already carries —
+// see this doc's own close — not a measurement of this build's actual map
+// layout, which Go does not commit to across releases.
+//
+// Summed across every stage a saturated root's entries are simultaneously
+// live in, one entry costs the process closer to 2.1 KB than the 300 bytes a
+// walk-stage-only estimate would suggest, and 200,000 of them cost it closer
+// to 425 MB at peak — a little over seven times a walk-stage-only estimate.
+// That still fits the roughly 1 GB this server has to work with on the Pi it
+// targets, but with meaningfully less room than a walk-stage estimate
+// implies: closer to 575 MB left for the rest of the Go process — the HTTP
+// server, SQLite — than the ~940 MB a 60 MB walk-stage estimate would
+// suggest. It says nothing about the
 // ffprobe and ffmpeg children forked concurrently, which live in a separate
 // address space bounded by their own RLIMIT_AS ceiling (internal/memlimit),
 // entirely outside this arithmetic. The number is chosen to be nowhere near a
@@ -438,13 +467,18 @@ const maxPrunedBytes = maxWalkedBytes
 // root, the same reasoning maxWalkDepth's own doc gives for its identical
 // asymmetry. Past this many, the walk simply stops adding a ReasonNotRegularFile
 // finding for each further irregular entry it classifies — irregular is still
-// counted, but result.findings stops growing on this axis — and continues
-// walking everything else exactly as if the bound did not exist. One WARN line
-// at the end of a walk that ran past this bound records how many irregular
-// entries were found in total, the same aggregate treatment skipSubtree's own
-// counters get. It does not set walkResult.truncated: nothing about the rest
-// of the root is in doubt, so the removal pass and the empty-root refusal both
-// run normally.
+// counted, but result.findings stops growing per entry on this axis — and
+// continues walking everything else exactly as if the bound did not exist. One
+// WARN line at the end of a walk that ran past this bound records how many
+// irregular entries were found in total, the same aggregate treatment
+// skipSubtree's own counters get, and one pathless ReasonIrregularEntriesTruncated
+// finding is appended alongside it — added once per root, not once per entry
+// past the cap, which is what keeps this from becoming the very flood the cap
+// exists to stop (#270, closing the gap #231's own review flagged: before this,
+// that WARN line was the only place the cut showed up at all, an operator's
+// signal that never reached the household-facing report). It does not set
+// walkResult.truncated: nothing about the rest of the root is in doubt, so the
+// removal pass and the empty-root refusal both run normally.
 //
 // That scoped response is deliberately not the whole story, though: an
 // irregular entry still spends one maxWalkedFiles slot, charged right after
@@ -560,7 +594,12 @@ const readDirBatchSize = 512
 // outranks what it is called, though: a dot-named symbolic link or device node
 // is still reported as the irregular thing it is, because a name is a weaker
 // claim than a file type when the question is whether the entry could lead
-// somewhere outside the root.
+// somewhere outside the root. That precedence only reaches an entry the walk
+// actually looks at: a dot-named directory is never opened, so an irregular
+// entry placed inside one — a symlink under ".AppleDouble", say — is pruned
+// along with everything else in there and never gets the same chance to be
+// classified. Accepted rather than fixed (#226) — see doc.go's "What the walk
+// decides" for the reasoning.
 //
 // The root itself failing to open or read aborts the whole root. It is never
 // treated as an empty directory: doing so would make a mount that hiccuped
@@ -612,9 +651,11 @@ const readDirBatchSize = 512
 // from individually reporting more than so many irregular entries — are both
 // scoped rather than whole-root, unlike the two bounds above: maxWalkDepth
 // skips the one over-deep directory, the same treatment an unreadable
-// interior directory gets, and maxWalkedIrregular simply stops adding new
-// findings on that one axis. Neither one aborts the rest of the walk. See
-// each constant's own doc for why that asymmetry is the right call.
+// interior directory gets, and maxWalkedIrregular simply stops adding a new
+// per-entry finding on that one axis, appending one aggregate
+// ReasonIrregularEntriesTruncated finding in their place, once per root
+// (#270). Neither one aborts the rest of the walk. See each constant's own
+// doc for why that asymmetry is the right call.
 //
 // A fifth bound, maxPrunedBytes, prices the paths of the subtrees this
 // function prunes rather than enumerates — the skipped and the hidden ones
@@ -882,7 +923,14 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// to a private share, or to "/" — costs whoever can already write to the
 	// mount nothing. Refused the same way an unreadable directory is: nothing
 	// below a root that fails this check is ever opened, walked or indexed.
-	if info, statErr := os.Lstat(lib.Path); statErr != nil || !info.IsDir() {
+	//
+	// rootInfo is kept past this guard, not just used inside it: the
+	// establishment-confinement check below compares the root directory
+	// handle's own Stat against it with os.SameFile, which is what closes the
+	// window this Lstat alone leaves open — see that check's own doc for why
+	// this one is not enough by itself (#279).
+	rootInfo, statErr := os.Lstat(lib.Path)
+	if statErr != nil || !rootInfo.IsDir() {
 		if statErr == nil {
 			statErr = errors.New("not a directory")
 		}
@@ -902,6 +950,16 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// os/root_unix.go, openRootInRoot), so it cannot carry O_NONBLOCK and
 	// would leave every level's own open blockable on a substituted FIFO,
 	// which is the other half of what openDirInRoot exists to close.
+	//
+	// This open is itself the other half of the window rootInfo is kept for:
+	// os.OpenRoot resolves lib.Path by name exactly like os.Open would —
+	// verified against the Go 1.26 stdlib, os/root_unix.go's
+	// openRootNolog — a plain open(name, O_CLOEXEC, 0), no O_NOFOLLOW. So the
+	// configured root can still be swapped for a symlink, or for another
+	// directory entirely, in the gap between the Lstat above and this call
+	// succeeding, and this open alone cannot tell that apart from the root
+	// never having moved at all. See the confinement check below, which is
+	// what does (#279).
 	root, err := os.OpenRoot(lib.Path)
 	if err != nil {
 		s.logger.WarnContext(ctx, "a directory under a library root could not be read",
@@ -918,6 +976,46 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	if err != nil {
 		s.logger.WarnContext(ctx, "a directory under a library root could not be read",
 			"library", lib.Name, "error", bareCause(err))
+		return walkResult{}, errRootUnreadable
+	}
+
+	// The check the two comments above are both building toward, and the one
+	// that closes the root's own establishment the same way #236 already
+	// closed every directory beneath it. rootInfo is the Lstat this function
+	// took before os.OpenRoot or openDirInRoot ever ran; rootDir is the
+	// descriptor those two calls actually produced, resolving lib.Path by
+	// name exactly as os.Open would, with no O_NOFOLLOW of their own. Between
+	// the two, whoever can already write to the mount could swap the
+	// configured root's own directory for a symlink — or for an entirely
+	// different real directory — and neither of those calls succeeding would
+	// tell the difference: an open that resolves a name afresh follows
+	// whatever is standing there by the time it runs, not whatever the Lstat
+	// above already approved.
+	//
+	// os.SameFile compares the two FileInfo values' underlying device and
+	// inode, not their paths or their moment in time, so it is the one
+	// comparison here that cannot be fooled by a substitute that happens to
+	// share the configured root's name — including one that is itself an
+	// ordinary, readable directory. Stat is called on the descriptor rather
+	// than the name for the same reason openDirInRoot already Stats what it
+	// opened rather than what it was asked to open: what is checked has to be
+	// what the kernel actually resolved, not a name that could have changed
+	// again since.
+	//
+	// Refused exactly as the Lstat guard above refuses a root that fails its
+	// own check, including the identical log line: an operator cannot act
+	// differently on "the root was swapped mid-establishment" than on "the
+	// root could not be read", and a distinct message here would be a
+	// distinct branch for scanRoot to get right for no gain the household
+	// could name. rootDir is closed on this path rather than left to the
+	// deferred stack-sweep below, since it was never pushed onto stack.
+	if rootDirInfo, statErr := rootDir.Stat(); statErr != nil || !os.SameFile(rootInfo, rootDirInfo) {
+		_ = rootDir.Close()
+		if statErr == nil {
+			statErr = errors.New("the root directory changed after it was checked")
+		}
+		s.logger.WarnContext(ctx, "a library root could not be read",
+			"library", lib.Name, "error", bareCause(statErr))
 		return walkResult{}, errRootUnreadable
 	}
 
@@ -1283,6 +1381,18 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	if irregular > maxWalkedIrregular {
 		s.logger.WarnContext(ctx, "more irregular entries were found under one library root than this scan will report individually",
 			"library", lib.Name, "irregular", irregular, "limit", maxWalkedIrregular)
+		// The household-facing counterpart of the WARN line just above (#270):
+		// one pathless, aggregate finding standing in for every
+		// ReasonNotRegularFile finding this walk could not afford to keep
+		// making past maxWalkedIrregular, the same one-for-many bargain
+		// ReasonWalkTruncated makes for everything past the walk's own bound.
+		// Appended exactly once, at the same point the log line above fires
+		// and on no other path: a walk that truncates on maxWalkedFiles or
+		// maxWalkedBytes instead never reaches here, and truncate's own log
+		// line already carries this same irregular count for that run — see
+		// ReasonIrregularEntriesTruncated's own doc for why that path is
+		// deliberately not given a second entry here as well.
+		result.findings = append(result.findings, finding{reason: ReasonIrregularEntriesTruncated})
 	}
 
 	// The non-truncating half of truncate's own copy of this. The error returns

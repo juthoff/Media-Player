@@ -62,6 +62,67 @@
 // same reason on the test side: go test's own binary is what os.Executable()
 // resolves to inside a test, so proving the mechanism against a real ffprobe
 // needs the test binary to answer the sentinel the same way mediaserver does.
+//
+// # Two gaps against syscall.Exec, accepted rather than open
+//
+// Dispatch's linux path (below) ends in a raw execve rather than a call to
+// the standard library's syscall.Exec, and that raw call knowingly forgoes
+// two things syscall.Exec would otherwise do on its own. Both were flagged
+// during #212's review and investigated again for #218; this section is
+// that investigation's conclusion, not a placeholder for one — the two gaps
+// are permanently accepted for Dispatch's actual call site, not left open.
+//
+// Using syscall.Exec itself was the first thing checked, since it would
+// close both for free if it worked. It does not: syscall.Exec converts its
+// three string arguments to raw pointers internally, and that conversion
+// allocates. Dispatch does the equivalent conversion before calling
+// Setrlimit specifically so nothing below the ceiling can allocate — see the
+// comment at that conversion, in Dispatch itself — and calling syscall.Exec
+// after Setrlimit would redo the conversion on the wrong side of that line,
+// turning an ordinary exec failure into a fatal runtime error the moment the
+// ceiling is tight enough to matter. That is a worse failure than either gap
+// below, so the raw call stays.
+//
+// The first gap is runtime_BeforeExec/AfterExec's execLock (see
+// golang.org/issue/19546), which serialises an exec against a concurrent
+// OS-thread creation elsewhere in the runtime. Dispatch cannot take it:
+// runtime exposes it to syscall alone, through a //go:linkname push that
+// names "syscall" as the only permitted puller (verified directly against
+// runtime/proc.go), and reaching it anyway would mean this package's own
+// pull-side linkname onto unexported runtime state — a dependency on
+// internals the Go project has deliberately not extended past syscall,
+// unstable across toolchains, and a pattern nothing else in this codebase
+// uses. runtime.LockOSThread(), the fix the shape of this problem suggests,
+// is not a substitute: it pins the calling goroutine to its OS thread so a
+// preemption cannot move it mid-sequence, but it never touches execLock and
+// so places no obstacle in front of another M's newosproc — adopting it
+// would read as having closed the gap while closing nothing. What actually
+// bounds the risk is the call site instead: Dispatch runs as literally the
+// first statement of a freshly re-exec'd, single-purpose child's main (see
+// cmd/mediaserver's own comment on that call) or TestMain, before any
+// goroutine of this program's own has run, let alone started a new OS
+// thread — the only thread creation racing Dispatch's own window is
+// whatever the Go runtime does on its own initiative (sysmon, a GC worker),
+// the same exposure any other very-early-main exec would carry, trampoline
+// or not.
+//
+// The second gap is restoring RLIMIT_NOFILE to what it was before the
+// syscall package's own init() raised it (syscall/rlimit.go, upstream).
+// That original value lives only in an unexported package variable
+// (origRlimitNofile) syscall.Exec reads directly; nothing outside syscall
+// can read it back without the same unowned linkname reliance rejected
+// above, and Dispatch cannot recompute it either, because by the time
+// Dispatch runs this process's own init has already overwritten the soft
+// limit it would need to report. The practical exposure is smaller than
+// that sounds: os/exec's own child-launch path restores RLIMIT_NOFILE to
+// the ultimate ancestor's pre-raise value for every child it forks and
+// execs, including the trampoline itself, unrelated to this package — so
+// the trampoline's own init() re-raises from the true original, and it is
+// only that re-raise, several exec hops closer than it looks, that
+// Dispatch's raw execve leaves unwound. The real target inherits a wider
+// soft file-descriptor ceiling than its own parent got natively — a
+// resource-accounting nuance, still capped by its own hard limit either
+// way, for a probe or extract child that opens a handful of files.
 package memlimit
 
 import (
@@ -148,6 +209,52 @@ func Args(limitBytes uint64, binary string, args []string) []string {
 	return append(out, args...)
 }
 
+// clampRequestedLimit narrows a requested RLIMIT_AS ceiling to whatever this
+// process already runs under, returning the (soft, hard) pair Dispatch's
+// Setrlimit should actually be asked to set — never requested itself
+// unclamped, when curSoft or curHard already reads tighter.
+//
+// curSoft and curHard are this process's own Cur and Max, exactly as
+// syscall.Getrlimit(RLIMIT_AS, ...) already read them; requested is the
+// ceiling limitBytes encoded, unclamped. The two clamp for different
+// reasons. hard is bounded by curHard because an unprivileged process may
+// lower RLIMIT_AS but never raise it again, so asking to raise the hard
+// limit would fail the whole trampoline with EPERM the moment this process
+// already runs under a stricter ceiling — a unit file's LimitAS=, a
+// container's --memory-swap, or a future cgroup limit of exactly the kind
+// the package comment says may arrive later. soft is bounded by curSoft on a
+// different reason: an operator who already runs this process under a
+// tighter Cur (a unit file's LimitAS= with no matching hard limit, say) made
+// that ceiling deliberately, and Setrlimit would otherwise happily raise it
+// back to requested without complaint, since raising Cur below Max needs no
+// privilege at all — this is the bug #212's review caught and fixed, and the
+// reason this arithmetic is pulled out into its own tested function rather
+// than left inline in Dispatch.
+//
+// The two clamps run independently, against different operands, so a soft
+// value already at or below its own clamp can still end up above hard once
+// hard has been narrowed further — soft is clamped a second time against the
+// now-final hard, since Setrlimit rejects Cur > Max with EINVAL outright and
+// Dispatch cannot rely on the kernel's own Cur <= Max invariant alone to
+// keep the pair valid after two independent narrowings.
+//
+// RLIM_INFINITY is ^uint64(0) (syscall.Rlimit's Cur and Max are both
+// uint64), so an unbounded curSoft or curHard sorts above any requested
+// value and these unsigned compares need no special case for it.
+func clampRequestedLimit(requested, curSoft, curHard uint64) (soft, hard uint64) {
+	soft, hard = requested, requested
+	if curHard < hard {
+		hard = curHard
+	}
+	if curSoft < soft {
+		soft = curSoft
+	}
+	if soft > hard {
+		soft = hard
+	}
+	return soft, hard
+}
+
 // Dispatch inspects args — a caller passes os.Args[1:] or the test
 // equivalent — and, if it is a trampoline invocation built by Args, applies
 // the encoded RLIMIT_AS ceiling to the current process (on linux only; see
@@ -159,15 +266,11 @@ func Args(limitBytes uint64, binary string, args []string) []string {
 //
 // The ceiling actually applied is the lower of limitBytes and whatever this
 // process already runs under — a unit file's LimitAS=, a container's own
-// bound — soft and hard each clamped against their own counterpart, for two
-// different reasons. The hard limit clamps because an unprivileged process
-// may lower RLIMIT_AS but never raise it again, so asking to raise one would
-// fail the whole trampoline with EPERM. The soft limit clamps so that a
-// tighter Cur an operator set deliberately is never silently widened back out
-// to limitBytes, which Setrlimit would otherwise allow without complaint,
-// since raising Cur below Max needs no privilege at all. A process whose own
-// limits cannot be read is the one case neither clamp covers: limitBytes is
-// then asked for as encoded, and a hard limit already below it fails the
+// bound — soft and hard each clamped against their own counterpart; see
+// clampRequestedLimit, which does that clamping and owns the reasoning for
+// why each side clamps against what it does. A process whose own limits
+// cannot be read is the one case neither clamp covers: limitBytes is then
+// asked for as encoded, and a hard limit already below it fails the
 // trampoline with exitSetrlimitFailed rather than leaving the child
 // unbounded.
 //
@@ -249,27 +352,7 @@ func Dispatch(args []string) {
 		// Setrlimit below then either succeeds or returns EPERM, which already
 		// exits exitSetrlimitFailed.
 		if syscall.Getrlimit(syscall.RLIMIT_AS, &current) == nil {
-			// The hard limit clamps for the EPERM reason above; the soft
-			// limit clamps too, on a different reason — an operator who
-			// already runs this process under a tighter Cur (a unit file's
-			// LimitAS= with no matching hard limit, say) made that ceiling
-			// deliberately, and Setrlimit would otherwise happily raise it
-			// back to limitBytes without complaint, since raising Cur below
-			// Max needs no privilege at all.
-			// RLIM_INFINITY is ^uint64(0), so an unbounded ceiling sorts above
-			// any limitBytes and these unsigned compares need no special case.
-			if current.Max < rlim.Max {
-				rlim.Max = current.Max
-			}
-			if current.Cur < rlim.Cur {
-				rlim.Cur = current.Cur
-			}
-			// Unreachable while the kernel's own Cur <= Max holds, since both
-			// clamps above take the same limitBytes as their other operand.
-			// Kept because Setrlimit rejects Cur > Max with EINVAL outright.
-			if rlim.Cur > rlim.Max {
-				rlim.Cur = rlim.Max
-			}
+			rlim.Cur, rlim.Max = clampRequestedLimit(limitBytes, current.Cur, current.Max)
 		}
 		if err := syscall.Setrlimit(syscall.RLIMIT_AS, &rlim); err != nil {
 			os.Exit(exitSetrlimitFailed)
@@ -282,17 +365,15 @@ func Dispatch(args []string) {
 		// for a libc-mediated form instead on darwin and the other platforms
 		// this branch never runs on.
 		//
-		// Two things syscall.Exec also does are knowingly skipped, because
-		// both live behind unexported stdlib symbols this package cannot
-		// call: runtime_BeforeExec/AfterExec's execLock, which serialises
-		// exec against a concurrent thread creation inside the runtime
-		// (golang.org/issue/19546) — Dispatch narrows rather than closes
-		// that race, the same way it narrows rather than closes the
-		// allocation window above — and the syscall package's own init()
-		// restoring RLIMIT_NOFILE to what it was before Go raised it at
-		// process start, so the exec'd ffprobe/ffmpeg inherits whatever
-		// soft NOFILE this process happened to start with rather than the
-		// caller's original value.
+		// Two things syscall.Exec also does are knowingly skipped here:
+		// runtime_BeforeExec/AfterExec's execLock, and the syscall
+		// package's own init() restoring RLIMIT_NOFILE to what it was
+		// before Go raised it at process start. Both live behind
+		// unexported stdlib symbols this package cannot reach, and both
+		// are permanently accepted for Dispatch's call site rather than
+		// left as open work — see the package comment's "Two gaps
+		// against syscall.Exec" section for why each is closed out this
+		// way instead of fixed.
 		_, _, errno := syscall.RawSyscall(syscall.SYS_EXECVE,
 			uintptr(unsafe.Pointer(argv0)),
 			uintptr(unsafe.Pointer(&argvp[0])),

@@ -48,14 +48,30 @@
 //     context cancelled beforehand unwraps to context.Canceled
 //  7. Probe refuses a path it cannot vouch for — checks: the error for a
 //     relative library root, for a stored path that climbs out of its root, is
-//     absolute or is empty, for a missing file, for an unreadable file and for a
-//     directory; that ffprobe was never run for any path it refused; that the
-//     directory case unwraps to ErrNotRegularFile; and that neither filesystem
-//     error names the file, which is the property an *fs.PathError would break
+//     absolute or is empty, for a missing file, for an unreadable file and for
+//     a directory; that ffprobe was never run for any path it refused; that
+//     the directory case unwraps to ErrNotRegularFile; and that neither
+//     filesystem error names the file, which is the property an *fs.PathError
+//     would break. And the other direction, which is what makes that escape
+//     sentinel worth anything: that an intermediate directory which is merely
+//     absent, unreadable, or named after the very phrase os.Root's own refusal
+//     renders as still unwraps to its own filesystem sentinel and never to
+//     ErrNotRegularFile — checks there, per entry: that sentinel, that the
+//     error does not unwrap to ErrNotRegularFile, that its text names neither
+//     the root, the staged directory nor the file, and that ffprobe was never
+//     started. An intermediate directory component replaced by a symlink out
+//     of the root is probe_unix_test.go's TestProbeEntryKind, alongside the
+//     other entry-kind substitutions, and one that is a symlink back inside
+//     the root is that file's own scenario 11 — staging a symlink needs a
+//     build-tagged file; see that file's own header for why
 //  8. ffprobe is invoked the way the package documents — checks: the recorded
 //     argv in full, including the three decode-bound flags #206 added and the
-//     root and the name joined as its last element; and that -max_alloc
-//     admits at least as many bytes as -max_pixels lets through pixels
+//     fixed /dev/fd/3 descriptor reference #95 put in place of the root and the
+//     name joined as its last element; that -max_alloc admits at least as
+//     many bytes as -max_pixels lets through pixels; and that ffprobe was
+//     started with no environment of its own — cmd.Env = []string{} is what
+//     keeps MEDIAPLAYER_STREAMING_SIGNING_KEY out of a process parsing bytes
+//     nobody here wrote (#197)
 //
 // Out of scope:
 //   - The box walk behind Info.Faststart, which faststart_test.go drives with
@@ -988,6 +1004,18 @@ func TestProbeDeadline(t *testing.T) {
 	})
 }
 
+// escapeRefusal is the message os.Root's own unexported errPathEscapes renders
+// as, and which openInRoot recognises an escaped path component by.
+//
+// Spelled out here rather than reached for, because this file is package
+// media_test and the constant that holds it is unexported — the same reason
+// TestProbeArguments pins its pixel and allocation ceilings as literals. Naming
+// it twice is the point in any case: a build that matched the phrase more
+// loosely than internal/media does would be caught by the row below that uses
+// this as a directory's name, and that row can only be written by something
+// that knows the phrase.
+const escapeRefusal = "path escapes from parent"
+
 // TestProbePath covers the paths Probe refuses. See scenario 7 in the file
 // header.
 func TestProbePath(t *testing.T) {
@@ -1119,18 +1147,153 @@ func TestProbePath(t *testing.T) {
 			t.Errorf("ffprobe ran with %v, want it never to have been started", args)
 		}
 	})
+
+	t.Run("a failure on the way to the file is not reported as an escape", func(t *testing.T) {
+		t.Parallel()
+
+		// The other half of issue #96, and the half that would fail quietly.
+		// openInRoot recognises os.Root's escape refusal by comparing the
+		// wrapped error's own message against one exact phrase, and the risk
+		// that carries is not that an escape goes unnoticed — TestProbeEntryKind
+		// turns red for that — but that an ordinary filesystem failure is
+		// announced as a substitution somebody with write access made.
+		//
+		// Which is the worse of the two to be wrong about, because the scanner
+		// says different things about them to the household: a permission the
+		// mount does not grant reads as "the file could not be read", while
+		// ErrNotRegularFile reads as an entry on the share having changed under
+		// the scan. Every row below is a mount misbehaving, and none of them is
+		// that.
+		tests := []struct {
+			name string
+			// stage builds whatever the row needs beneath the root it is given.
+			// The file itself is never staged: what each row varies is the
+			// component above it.
+			stage func(t *testing.T, root string)
+			// relPath is the stored name, whose first component is the one the
+			// row is about.
+			relPath string
+			// want is the sentinel the error must still unwrap to.
+			want error
+			// unprivileged marks a row root would defeat by ignoring the
+			// permission bits and reading the directory anyway.
+			unprivileged bool
+			// directory is the component the row stages, whose name must not
+			// come back in the error either.
+			directory string
+		}{
+			{
+				name:      "an intermediate directory that is not there at all",
+				stage:     func(*testing.T, string) {},
+				relPath:   "Staffel 01/Manitu.mp4",
+				want:      fs.ErrNotExist,
+				directory: "Staffel 01",
+			},
+			{
+				name: "an intermediate directory the mount will not let this process read",
+				stage: func(t *testing.T, root string) {
+					dir := filepath.Join(root, "Staffel 01")
+					if err := os.Mkdir(dir, 0o000); err != nil {
+						t.Fatalf("staging an unreadable directory: %v", err)
+					}
+					// Put the bits back before the temporary directory is
+					// removed: RemoveAll cannot descend into a directory it may
+					// not open, and the failure would be reported against the
+					// test rather than against this line.
+					t.Cleanup(func() {
+						if err := os.Chmod(dir, 0o755); err != nil {
+							t.Errorf("restoring the staged directory's permissions: %v", err)
+						}
+					})
+				},
+				relPath:      "Staffel 01/Manitu.mp4",
+				want:         fs.ErrPermission,
+				unprivileged: true,
+				directory:    "Staffel 01",
+			},
+			{
+				// The row that separates escapesRoot's actual test from the
+				// tempting simplification. It compares the wrapped error's own
+				// message; an *fs.PathError renders its path as well, so a match
+				// against the rendered error would read this directory's name as
+				// os.Root's refusal and report a file that is simply not there
+				// as a substituted link. The name is not a fanciful one to find:
+				// the share is writable by every machine on it, so what a
+				// directory is called is whoever got there first's to decide.
+				name: "an intermediate directory named after the phrase the refusal renders as",
+				stage: func(t *testing.T, root string) {
+					if err := os.Mkdir(filepath.Join(root, escapeRefusal), 0o755); err != nil {
+						t.Fatalf("staging a directory named after os.Root's own refusal: %v", err)
+					}
+				},
+				relPath:   escapeRefusal + "/Manitu.mp4",
+				want:      fs.ErrNotExist,
+				directory: escapeRefusal,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that the error unwraps to the filesystem
+				// sentinel the row names, that it does not unwrap to
+				// ErrNotRegularFile, that its text names neither the root, the
+				// staged directory nor the file, and that ffprobe was never
+				// started.
+				t.Parallel()
+
+				if tc.unprivileged && os.Geteuid() == 0 {
+					t.Skip("skipping: running as root, which reads a directory carrying no permission bits")
+				}
+
+				root := t.TempDir()
+				tc.stage(t, root)
+
+				fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
+				_, err := fake.prober.Probe(t.Context(), root, tc.relPath)
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("Probe() = %v, want it to unwrap to %v", err, tc.want)
+				}
+				if errors.Is(err, media.ErrNotRegularFile) {
+					t.Errorf("Probe() = %v, want it not to unwrap to ErrNotRegularFile: os.Root "+
+						"refused no escape here, and reporting a mount that is missing or "+
+						"unreadable as a substitution tells the household somebody rewrote its "+
+						"library", err)
+				}
+				for _, disclosed := range []string{root, tc.directory, "Manitu"} {
+					if strings.Contains(err.Error(), disclosed) {
+						t.Errorf("Probe() error = %q, want it to disclose neither the root %q, the "+
+							"directory %q nor the file name", err.Error(), root, tc.directory)
+					}
+				}
+				if args := fake.arguments(t); args != nil {
+					t.Errorf("ffprobe ran with %v, want it never to have been started", args)
+				}
+			})
+		}
+	})
 }
 
 // TestProbeArguments covers how ffprobe is invoked. See scenario 8 in the file
 // header.
 func TestProbeArguments(t *testing.T) {
-	// Attributes checked: the recorded argv in full and in order.
+	// Attributes checked: the recorded argv in full and in order, and that
+	// ffprobe was started with no environment of its own.
 	t.Parallel()
 
 	fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
 	root, rel := mediaFile(t, "Manitu.mp4", notMP4)
 	if _, err := fake.prober.Probe(t.Context(), root, rel); err != nil {
 		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+
+	// The security property #197 exists to pin: cmd.Env = []string{} is what
+	// keeps MEDIAPLAYER_STREAMING_SIGNING_KEY, and everything else in this
+	// process's own environment, out of a child that parses bytes nobody here
+	// wrote. See TestExtractArguments' identical check for thumbnailArgs'
+	// counterpart.
+	if got := fake.environment(t); len(got) != 0 {
+		t.Errorf("ffprobe ran with a non-empty environment %v, want none — anything here would "+
+			"be handed to a process parsing untrusted bytes, the stream-signing key included", got)
 	}
 
 	want := []string{
@@ -1153,10 +1316,23 @@ func TestProbeArguments(t *testing.T) {
 		"-max_pixels", "8847360",
 		"-max_alloc", "100663296",
 		"-max_streams", "64",
-		// Second line of defence behind the absolute-root requirement: the root
-		// and the name reach ffprobe joined, and an absolute root joined with a
-		// local name can neither begin with a dash nor read as a protocol prefix.
-		"--", filepath.Join(root, rel),
+		// Not the file's own path any more (#95). ffprobe is handed the fixed
+		// reference to the descriptor this package already opened and verified —
+		// cmd.ExtraFiles places it at file descriptor 3 in the child, and
+		// /dev/fd/3 is the name the kernel resolves straight back to that open
+		// file description — so nothing about the root, the name or anything a
+		// rename does to either can reach this argument at all. Literal here
+		// rather than the unexported probeDescriptorPath, for the reason the
+		// pixel/alloc pair above is literal: this file is package media_test and
+		// cannot reach an unexported constant, and pinning the string is the
+		// point in any case.
+		//
+		// The -- is what would stop a path beginning with a dash from being read
+		// as an option, and it now guards a string this package wrote itself. It
+		// is pinned anyway, on probeArgs' own reasoning: the day this operand is
+		// a real path again, -- is what makes that change safe rather than a
+		// silent regression.
+		"--", "/dev/fd/3",
 	}
 	got := fake.arguments(t)
 	if len(got) != len(want) {

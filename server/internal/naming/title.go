@@ -51,7 +51,7 @@ var separatorReplacer = strings.NewReplacer(".", " ", "_", " ")
 // why a bare trailing number is not enough.
 //
 // The title comes back empty for a name that had nothing else in it — nothing
-// but separators, or nothing but the characters stripControlAndBidi removes.
+// but separators, or nothing but the characters StripControlAndBidi removes.
 // What that means is the caller's to decide: ParseMovie reports the file as
 // unmatched, ParseSeries falls back to the folder name.
 func parseTitleAndYear(name string) (string, *int) {
@@ -59,7 +59,7 @@ func parseTitleAndYear(name string) (string, *int) {
 	// year probe is a fixed-width scan from the bracket, and a bidi character
 	// sitting inside "(1982)" would still be there to throw off which byte it
 	// lands on if this waited until after extraction.
-	name = stripControlAndBidi(name)
+	name = StripControlAndBidi(name)
 
 	// Order is load-bearing. extractYear splices a space in where the year was,
 	// and a name that already contains a space is exactly what
@@ -90,7 +90,7 @@ func normalizeSeparators(name string) string {
 	return strings.Join(strings.Fields(name), " ")
 }
 
-// stripControlAndBidi removes C0/C1 control characters and Unicode
+// StripControlAndBidi removes C0/C1 control characters and Unicode
 // bidi-formatting characters from s, except a control character that is also
 // whitespace — a tab or a newline — which is left as it is.
 //
@@ -124,7 +124,13 @@ func normalizeSeparators(name string) string {
 // The result is empty for a name that was nothing but the characters removed,
 // which every caller already has an answer for — a name of nothing but
 // separators leaves the same thing behind.
-func stripControlAndBidi(s string) string {
+//
+// Exported because internal/scanner's attribute (reconcile.go) applies it to
+// library.UnmatchedFile.Path and .Reason too — the same attacker-influenced
+// filename content a title is built from, populated from a different set of
+// call sites this package does not own (#310). Every caller inside this
+// package keeps using it unqualified.
+func StripControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && unicode.IsSpace(r) {
 			return r
@@ -142,7 +148,7 @@ func stripControlAndBidi(s string) string {
 // markControlAndBidi replaces every C0/C1 control character and Unicode
 // bidi-formatting character in s with U+FFFD, rather than removing it.
 //
-// stripControlAndBidi is what every title is built from, and dropping is
+// StripControlAndBidi is what every title is built from, and dropping is
 // right there: something else in the name always survives to be the title.
 // This exists for the one place that is not true — a series folder named in
 // nothing else — where the result may not come back empty, so there is

@@ -1,45 +1,90 @@
-// Tests for underSkippedSubtree, the match removeVanished consults before it
-// deletes the index entry of a file this run's walk did not find.
+// Tests for two of reconcile.go's small, pure helpers: underSkippedSubtree,
+// the match removeVanished consults before it deletes the index entry of a
+// file this run's walk did not find, and protectSurvivors, the pass that
+// spares a survivor's cached frame from the very next sweep.
 //
 // Package scanner, not scanner_test, and for the reason walk_internal_test.go
-// gives about its own subject. underSkippedSubtree is unexported, and from
-// outside the package it is reachable only through a full scan of a root
-// holding a subtree the walk cannot open or refuses to descend into.
-// status_test.go drives exactly that, end to end, because the claim that a
-// skipped subtree's rows survive a real reconciliation is worth making against
-// the real index. What a scan cannot state cheaply is the shape of the match
-// itself: a scan proves one prefix protects one row, and would pass unchanged
-// against a bare strings.HasPrefix — which is the one implementation this
-// function must not be, because "Serien" would then protect "Serienschau.mp4"
-// and a film the household really did delete would stay on the shelf for ever.
+// gives about its own subject. Both are unexported, and from outside the
+// package each is reachable only through a full scan of a root shaped to
+// force it: a subtree the walk cannot open or refuses to descend into, for
+// underSkippedSubtree; a row the walk could only retain, or a walk that spent
+// one of its two whole-root bounds and never ran the removal pass at all, for
+// protectSurvivors. status_test.go and thumbnail_test.go both drive real
+// instances of those shapes end to end, because the claim that a real
+// reconciliation behaves this way is worth making against the real index and
+// a real cache directory. What a scan cannot state cheaply is the shape of
+// the functions themselves.
 //
-// What the subject is, in one sentence, since every row below turns on it: a
-// path is protected when it is one of the skipped prefixes or lies below one of
-// them at a path-segment boundary — never when it merely begins with the same
-// bytes. The implementation gets there by walking the path's own ancestor
-// directories and looking each up in the set, rather than by scanning the set,
-// which is what makes it a segment match without splicing a separator onto
-// every candidate and what bounds it by nesting depth rather than by how many
-// subtrees were skipped.
+// For underSkippedSubtree: a scan proves one prefix protects one row, and
+// would pass unchanged against a bare strings.HasPrefix — which is the one
+// implementation this function must not be, because "Serien" would then
+// protect "Serienschau.mp4" and a film the household really did delete would
+// stay on the shelf for ever. What the subject is, in one sentence, since
+// every row below turns on it: a path is protected when it is one of the
+// skipped prefixes or lies below one of them at a path-segment boundary —
+// never when it merely begins with the same bytes. The implementation gets
+// there by walking the path's own ancestor directories and looking each up in
+// the set, rather than by scanning the set, which is what makes it a segment
+// match without splicing a separator onto every candidate and what bounds it
+// by nesting depth rather than by how many subtrees were skipped.
 //
-// Every path in the table is the shape relativeTo really produces: cleaned,
+// Every path in its table is the shape relativeTo really produces: cleaned,
 // slash-separated, relative to the root, and never "." or a parent segment.
 // That precondition is the caller's, and rows that violated it would be
 // asserting behaviour the function is not required to have.
 //
-// Scenarios — one table, twelve rows, each named for the household-visible
-// consequence of getting it wrong:
+// For protectSurvivors: its own doc comment names three real causes a row can
+// have for reaching it — a skipped subtree, a walked.retained-only path, and
+// every row past a truncated walk's cut — and states that all three leave a
+// row in survivors without also leaving it in current, which is the one
+// condition the function tests. The table below takes that claim at face
+// value and states each cause as the exact (survivors, current) pair scanRoot
+// would hand the function for it, rather than reproducing the walk mechanics
+// that produce that pair in each real case — see the file's own "Out of
+// scope" for why two of the three are not reproduced at that lower level
+// here. A fourth cause the function's doc used to name — a row this run
+// genuinely deleted — is gone from this table since #289: removeVanished now
+// partitions index.files into removed and survivors itself, so a deleted row
+// is never one this table can hand protectSurvivors as a survivor in the
+// first place. That partition is removeVanished's own invariant, exercised
+// where removeVanished itself runs, against a real index and a real DeleteMany
+// (status_test.go's scenarios 10 to 15).
+//
+// Scenarios — underSkippedSubtree, one table, twelve rows, each named for the
+// household-visible consequence of getting it wrong:
 //  1. every case in the table — checks: the bool underSkippedSubtree returns
 //     for each (path, skipped) pair, and that the call left the skipped set's
 //     own length unchanged
 //
+// Scenarios — protectSurvivors:
+//  2. a table of four rows, one naming each of the function's three real
+//     causes and one naming the row it must leave alone — checks: produced's
+//     contents after the call, against the thumbnail identifier of every row
+//     the case expects to survive
+//  3. protecting a survivor never clears what produced already held — checks:
+//     an unrelated pre-existing entry, and the new survivor's own identifier,
+//     both present after the call
+//
 // Out of scope:
-//   - Which paths ever reach this function, and what the caller does with the
-//     answer. That is removeVanished's, and status_test.go's scenarios 10 to 15
-//     drive it against a real index.
+//   - Which paths ever reach underSkippedSubtree, and what the caller does
+//     with the answer. That is removeVanished's, and status_test.go's
+//     scenarios 10 to 15 drive it against a real index.
 //   - Path separators other than "/". relativeTo runs filepath.ToSlash over
-//     every path before it is stored or compared, so a backslash reaching here
-//     would already be a bug one layer up.
+//     every path before it is stored or compared, so a backslash reaching
+//     underSkippedSubtree would already be a bug one layer up.
+//   - Reproducing walked.retained itself at the walk level. entry.Info()
+//     failing between the ReadDir that listed a file and the Info that stats
+//     it is a race, not a scenario — walk_internal_test.go's own header rules
+//     it out of scope there for exactly that reason, and nothing changes that
+//     here. Scenario 2's retained-only row states the (survivors, current)
+//     shape applyProbes leaves behind — walked.retained marks a path present
+//     without ever adding it to current — rather than the race that produces
+//     it.
+//   - The truncated-walk-cut row's own real, two-hundred-thousand-entry
+//     scale. thumbnail_test.go's scenario 43 proves that claim at the size a
+//     real truncation takes, with a real cache directory; scenario 2's row
+//     here is the identical claim made cheaply, without paying for that
+//     fixture twice.
 package scanner
 
 import (
@@ -48,6 +93,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // skippedPrefixSet builds the set removeVanished is given, so that a row can be
@@ -228,4 +276,135 @@ func TestUnderSkippedSubtree(t *testing.T) {
 // does not depend on how the map was walked.
 func sortedPrefixes(skipped skippedPrefixes) []string {
 	return slices.Sorted(maps.Keys(skipped))
+}
+
+// TestProtectSurvivors covers the one rule that spares a survivor's cached
+// frame: a row survivors holds that current does not name. See the file
+// header for why the table states each of the function's real causes as the
+// (survivors, current) shape scanRoot would hand it, rather than reproducing
+// the walk mechanics that produce that shape in each real case, and for the
+// scenario list. Since #289, a genuinely deleted row can no longer even be
+// expressed in this table: removeVanished partitions index.files into
+// removed and survivors itself, so a row this run deleted is never a row
+// survivors can hold in the first place — that half of the old claim is
+// removeVanished's own invariant now, exercised where removeVanished itself
+// is, against a real index (status_test.go's scenarios 10 to 15).
+func TestProtectSurvivors(t *testing.T) {
+	t.Parallel()
+
+	const libraryID = "lib-1"
+	// survivor is the row every "protected" case below turns on: present in
+	// survivors, and — for a reason particular to each case — not named by
+	// current.
+	survivor := library.MediaFile{
+		LibraryID:    libraryID,
+		RelativePath: "Serien/Dark/Staffel 01/01 - Anfang.mp4",
+		SizeBytes:    1024,
+		ModTime:      time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC),
+	}
+	// reconfirmed is a row this run's walk did confirm — present in survivors
+	// and named by current, the ordinary shape of an untouched file on a
+	// clean scan.
+	reconfirmed := library.MediaFile{
+		LibraryID:    libraryID,
+		RelativePath: "Serien/Dark/Staffel 01/02 - Lügen.mp4",
+		SizeBytes:    2048,
+		ModTime:      time.Date(2024, 3, 1, 12, 5, 0, 0, time.UTC),
+	}
+
+	cases := []struct {
+		// name is the household-visible claim the case makes, not a
+		// description of the input.
+		name      string
+		survivors []library.MediaFile
+		current   map[string]library.MediaFile
+		// want is every row the call must have protected.
+		want []library.MediaFile
+	}{
+		{
+			// The skipped-subtree path. removeVanished leaves such a row's
+			// index entry standing without confirming anything about it, so
+			// it never reaches current — but it does reach survivors, the
+			// other half of removeVanished's own partition. Restated at this
+			// level for completeness — thumbnail_test.go's own scenario 37
+			// already makes this exact claim end to end, against a real
+			// unreadable directory.
+			name:      "a row under a skipped subtree is protected",
+			survivors: []library.MediaFile{survivor},
+			current:   map[string]library.MediaFile{},
+			want:      []library.MediaFile{survivor},
+		},
+		{
+			// The walked.retained-only path. applyProbes' loop over
+			// walked.retained (reconcile.go) marks such a path present
+			// without ever adding it to current — a file the walk could not
+			// stat is still a file that is there, but it was never handed to
+			// a probe, so nothing writes it into current the way an
+			// ordinarily confirmed file is. See the file header for why the
+			// race that produces this shape is not reproduced here.
+			name:      "a row the walk could only retain is protected",
+			survivors: []library.MediaFile{survivor},
+			current:   map[string]library.MediaFile{},
+			want:      []library.MediaFile{survivor},
+		},
+		{
+			// The truncated-walk-cut path, and the one protectSurvivors's own
+			// doc calls "the case that needs it most": scanRoot's switch on
+			// walked.truncated skips removeVanished for the whole root and
+			// passes index.files itself as survivors, and current holds only
+			// what the walk confirmed before its own cut. reconfirmed stands
+			// in for that pre-cut portion, so the case also proves the cut
+			// row is singled out rather than every row in survivors being
+			// swept in.
+			name:      "every row past a truncated walk's cut is protected",
+			survivors: []library.MediaFile{survivor, reconfirmed},
+			current:   map[string]library.MediaFile{reconfirmed.RelativePath: reconfirmed},
+			want:      []library.MediaFile{survivor},
+		},
+		{
+			name:      "a row this run reconfirmed present is not protected",
+			survivors: []library.MediaFile{reconfirmed},
+			current:   map[string]library.MediaFile{reconfirmed.RelativePath: reconfirmed},
+			want:      nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			produced := make(map[string]struct{})
+			protectSurvivors(produced, tc.survivors, tc.current)
+
+			want := make(map[string]struct{}, len(tc.want))
+			for _, file := range tc.want {
+				want[thumbnailID(file)] = struct{}{}
+			}
+			if !maps.Equal(produced, want) {
+				t.Errorf("protectSurvivors left produced holding %v, want %v",
+					slices.Sorted(maps.Keys(produced)), slices.Sorted(maps.Keys(want)))
+			}
+		})
+	}
+
+	t.Run("protecting a survivor never clears what produced already held", func(t *testing.T) {
+		// scanRoot's own comment on the call site states this as the reason
+		// the order against thumbnailAll's own produced update does not
+		// matter: "both only ever add to produced." A call that replaced the
+		// map, or that dropped an entry it did not itself recognise, would
+		// silently strand whatever ran before it in the same scan.
+		t.Parallel()
+
+		produced := map[string]struct{}{"already-there": {}}
+		protectSurvivors(produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
+
+		if _, ok := produced["already-there"]; !ok {
+			t.Error(`produced lost "already-there" — protectSurvivors must only ever add to the map, ` +
+				"never replace or prune it")
+		}
+		if _, ok := produced[thumbnailID(survivor)]; !ok {
+			t.Errorf("produced does not hold %q, the survivor's own identifier — the call protected "+
+				"nothing", thumbnailID(survivor))
+		}
+	})
 }

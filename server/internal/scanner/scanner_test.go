@@ -16,10 +16,18 @@
 // rescan of a library nobody touched must not add a line to it.
 // Production code gains no test-only seam.
 //
+// Which file the fake is looking at, it reads out of the file. #95 made
+// internal/media open every file itself and hand the child the verified
+// descriptor as /dev/fd/3, so no invocation's argv names the file any more —
+// and a fake that has to tell Casablanca from Metropolis is in the same
+// position as the household this server protects: the only trustworthy answer
+// is in the bytes it was actually given. Every fixture therefore carries its
+// own base name at a fixed offset; see fixtureNameOffset and minimalMP4.
+//
 // The MP4 files are built byte by byte rather than muxed, because what
 // internal/media reads out of them is the top-level box layout and eight bytes
 // of moov followed by a short mdat is enough to answer that. Every one of them
-// is about a hundred bytes; nothing in this repository commits library content,
+// is a few hundred bytes; nothing in this repository commits library content,
 // and there is no testdata directory.
 //
 // Package scanner_test: New, Start, Status, Shutdown, the three errors and the
@@ -73,6 +81,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -83,6 +92,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
@@ -160,6 +170,9 @@ type logRecord struct {
 	// Files is how many indexed rows the record said were about to go, and is
 	// zero on a record that counts none.
 	Files int `json:"files"`
+	// Count is thumbnailAll's own aggregated geometry-skip total (#209), and is
+	// zero on a record that carries no such count.
+	Count int `json:"count"`
 	// Raw is the line the fields above were decoded from.
 	Raw string `json:"-"`
 }
@@ -271,8 +284,51 @@ func box(typ string, payload []byte) []byte {
 // scenario does not care about its size.
 const defaultFiller = 64
 
-// minimalMP4 returns the bytes of a small, well-formed, faststart MP4: brand,
-// then moov, then a filler mdat.
+// The fixture's own name, carried inside the fixture.
+//
+// Both fakes in this package have to answer "which file am I being asked
+// about", and since #95 neither can read that off its command line: internal/media
+// opens the file itself and hands the child the already-verified descriptor as
+// /dev/fd/3, so every invocation's argv names the same string whatever file is
+// behind it. That is the property the fix exists for — a name in the argv is a
+// name that can be re-resolved to different bytes — and it leaves the bytes
+// themselves as the only honest channel. So every fixture carries its own base
+// name, and the fakes read it back through the descriptor they were handed,
+// which means each one answers for the file it was actually given rather than
+// for a name somebody could have changed underneath it.
+const (
+	// fixtureNameBox is the box type the name travels in. "free" is the
+	// format's own "ignore me" box, so a real demuxer skips it and
+	// internal/media's own faststart walk steps straight over it to the moov
+	// behind it.
+	fixtureNameBox = "free"
+	// fixtureNameOffset is where the name starts, counted from the front of
+	// the file: the ftyp box minimalMP4 writes first (8 header bytes and 16 of
+	// brands) followed by this box's own 8-byte header. Fixed rather than
+	// searched for, because what reads it is a shell script with dd and no
+	// business parsing a container.
+	fixtureNameOffset = 8 + 16 + 8
+	// fixtureNameLength is how many bytes the field holds, NUL-padded. Ample
+	// for the longest name any scenario here uses, and minimalMP4 refuses a
+	// name that would not fit rather than storing a truncated one.
+	fixtureNameLength = 128
+	// fixtureDescriptorPath is where the fakes read that field from. It is
+	// internal/media's own probeDescriptorPath, spelled out because it is
+	// unexported and this is another package; the argv assertions in
+	// internal/media's probe_test.go and thumbnail_test.go are what keep the
+	// two spellings honest.
+	fixtureDescriptorPath = "/dev/fd/3"
+	// unnamedFixture is what a fake logs when the field holds nothing — a
+	// zero-length file, or one some scenario wrote without going through
+	// minimalMP4. A placeholder rather than an empty line, so that a fixture
+	// the fakes cannot identify is visible in a failure message instead of
+	// silently shortening the log.
+	unnamedFixture = "(a fixture carrying no name)"
+)
+
+// minimalMP4 returns the bytes of a small, well-formed, faststart MP4 named
+// after the file it is about to be written as: brand, the name box above, then
+// moov, then a filler mdat.
 //
 // The layout is load-bearing rather than decorative. internal/media reads the
 // top-level boxes itself to decide Info.Faststart, so a file of arbitrary bytes
@@ -280,9 +336,28 @@ const defaultFiller = 64
 // playback can begin immediately" from "the layout could not be read". filler
 // sizes the mdat, which is what a scenario varies when it needs the file's size
 // to change without its name changing.
-func minimalMP4(filler int) []byte {
+//
+// name is the base name the file will be written under, and is what both fakes
+// recover to decide which file they were handed — see the constants above. It
+// is passed rather than derived because a scenario that rewrites a file in
+// place (a bigger filler, standing in for a re-encode) builds the bytes before
+// it names them.
+func minimalMP4(t *testing.T, name string, filler int) []byte {
+	t.Helper()
+
+	// Bytes rather than characters: the field is a fixed number of bytes and
+	// several fixtures are named in German, where one character is two of them.
+	if len(name) > fixtureNameLength {
+		t.Fatalf("the fixture name %q is %d bytes, and the name box holds %d — give the file a "+
+			"shorter name, or widen fixtureNameLength and the dd that reads it", name, len(name),
+			fixtureNameLength)
+	}
+	named := make([]byte, fixtureNameLength)
+	copy(named, name)
+
 	var out []byte
 	out = append(out, box("ftyp", []byte("isomiso2avc1mp41"))...)
+	out = append(out, box(fixtureNameBox, named)...)
 	out = append(out, box("moov", make([]byte, 8))...)
 	out = append(out, box("mdat", make([]byte, filler))...)
 	return out
@@ -293,7 +368,7 @@ func minimalMP4(filler int) []byte {
 func writeMedia(t *testing.T, root, relPath string, filler int) string {
 	t.Helper()
 
-	return writeUnder(t, root, relPath, minimalMP4(filler))
+	return writeUnder(t, root, relPath, minimalMP4(t, path.Base(relPath), filler))
 }
 
 // writeTree writes a minimal MP4 at each of the given paths below a fresh
@@ -491,7 +566,10 @@ type fakeFFprobe struct {
 	// binary is the script itself, for media.Options{Binary: ...}.
 	binary string
 	// argvLog is the file the script appends one line to per invocation, naming
-	// the file it was asked about.
+	// the file it was asked about — the base name it recovered from the
+	// descriptor it was handed, since #95 left nothing in the argv that could
+	// say which file that was. The field keeps its name because what it records
+	// is still "one line per fork".
 	argvLog string
 }
 
@@ -519,16 +597,26 @@ func newFFprobe(t *testing.T) *fakeFFprobe {
 	}
 	fake.printsDocument(t, playableMP4JSON(defaultDuration))
 
-	// ffprobe is invoked as "-v error ... -- <path>", so the last argument is
-	// the file. The diagnostic on stderr deliberately names it: ffprobe glues
-	// the absolute path into every one of its messages, and a scenario asserting
-	// that the stored reason carries no path is only worth writing if the fake
-	// behaves the same way.
+	// ffprobe is invoked as "-v error ... -- <operand>", so the last argument is
+	// the input — which since #95 is /dev/fd/3 for every file rather than the
+	// file's own path. The diagnostic on stderr deliberately repeats it: a real
+	// ffprobe glues its input argument into every one of its messages, and a
+	// scenario asserting that the stored reason carries no path is only worth
+	// writing if the fake writes something path-shaped in the first place. It is
+	// read out of the argv rather than hardcoded so that this fake keeps
+	// describing whatever internal/media actually passes.
+	//
+	// Which file that operand stands for is a separate question, and the answer
+	// is in the bytes: see fixtureNameOffset. LC_ALL=C because several fixtures
+	// are named in German and tr is being asked to drop NUL padding, not to
+	// interpret characters.
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
 	script.WriteString("for arg in \"$@\"; do target=\"$arg\"; done\n")
-	fmt.Fprintf(&script, "printf '%%s\\n' \"$target\" >> '%s'\n", fake.argvLog)
-	script.WriteString("name=$(basename \"$target\")\n")
+	fmt.Fprintf(&script, "name=$(dd if=%s bs=1 skip=%d count=%d 2>/dev/null | LC_ALL=C tr -d '\\000')\n",
+		fixtureDescriptorPath, fixtureNameOffset, fixtureNameLength)
+	fmt.Fprintf(&script, "[ -n \"$name\" ] || name='%s'\n", unnamedFixture)
+	fmt.Fprintf(&script, "printf '%%s\\n' \"$name\" >> '%s'\n", fake.argvLog)
 	// Run before the fake answers and therefore before the probe of this file
 	// returns, which is what lets a scenario change the mount while a scan is
 	// looking at it. See afterProbing.
@@ -576,6 +664,11 @@ func (f *fakeFFprobe) proberWithTimeout(t *testing.T, timeout time.Duration) *me
 		Binary:  f.binary,
 		Timeout: timeout,
 		Logger:  discardLogger(),
+		// This fake logs what it was asked about to prove which files were
+		// probed and which were not; the argv self-check's own synthetic
+		// invocation would log an extra call against no real file. See
+		// media.Options.SkipArgvSelfCheck's own comment.
+		SkipArgvSelfCheck: true,
 	})
 	if err != nil {
 		t.Fatalf("media.New() with the fake ffprobe = %v, want nil", err)
@@ -670,8 +763,13 @@ func (f *fakeFFprobe) dawdles(t *testing.T, seconds int) {
 	writeFile(t, filepath.Join(f.dir, "delay"), []byte(fmt.Sprintf("%d", seconds)))
 }
 
-// probes returns the absolute paths the fake was asked about, in the order it
+// probes returns the base names the fake was asked about, in the order it
 // recorded them, and nil when it never ran.
+//
+// Base names rather than the absolute paths this used to return: #95 took the
+// path out of ffprobe's argv, so what the fake records is what it read out of
+// the file itself. Every caller either counts the lines or takes the base name
+// of each, so the two forms are interchangeable for all of them.
 //
 // This is the instrument behind the claim that a rescan of an untouched library
 // is nearly free: the file does not exist until the first probe, and its length
@@ -693,7 +791,7 @@ func (f *fakeFFprobe) probes(t *testing.T) []string {
 	return strings.Split(trimmed, "\n")
 }
 
-// probesAfter returns the paths the fake was asked about since a scenario took
+// probesAfter returns the names the fake was asked about since a scenario took
 // the earlier log, which is how a rescan's probes are told apart from the first
 // scan's.
 func probesAfter(t *testing.T, fake *fakeFFprobe, earlier []string) []string {
@@ -710,6 +808,10 @@ func probesAfter(t *testing.T, fake *fakeFFprobe, earlier []string) []string {
 // probedNames returns the base names the fake was asked about, sorted, so that
 // a scenario can say which files were probed without depending on the order two
 // concurrent workers happened to finish in.
+//
+// The Base call below is a no-op on what probes now returns and is kept for
+// what it says: a scenario reading this wants names, and nothing here should
+// depend on the log's own form.
 func (f *fakeFFprobe) probedNames(t *testing.T) []string {
 	t.Helper()
 
@@ -1081,6 +1183,34 @@ func TestNew(t *testing.T) {
 				name: "no extensions, which would report a whole library as unmatched",
 				opts: scanner.Options{DB: db, Logger: discardLogger()},
 				want: "extension",
+			},
+			{
+				// #307: config.Validate's own allowlist (config.overridableMode) is
+				// one layer away from here, and does not run for an Options built
+				// directly rather than through config.Load. Left unchecked, this
+				// series-wide mode would reach naming.ParseSeries and then the
+				// numbering_mode CHECK constraint instead of failing here.
+				name: "a series-wide numbering override outside season-relative/absolute",
+				opts: scanner.Options{
+					DB: db, Logger: discardLogger(), Extensions: indexedExtensions,
+					NumberingOverrides: map[string]map[string]naming.Override{
+						"Serien": {"Firefly": {Series: "bogus"}},
+					},
+				},
+				want: "bogus",
+			},
+			{
+				// Same as above, for a per-season entry rather than the series-wide
+				// default — the two are checked separately in
+				// validateNumberingOverrides and each needs its own case.
+				name: "a per-season numbering override outside season-relative/absolute",
+				opts: scanner.Options{
+					DB: db, Logger: discardLogger(), Extensions: indexedExtensions,
+					NumberingOverrides: map[string]map[string]naming.Override{
+						"Serien": {"Firefly": {Seasons: map[int]library.NumberingMode{1: "bogus"}}},
+					},
+				},
+				want: "bogus",
 			},
 		}
 

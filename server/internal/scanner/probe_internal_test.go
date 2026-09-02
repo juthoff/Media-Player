@@ -27,17 +27,28 @@
 //     where every ProbeError was dropFile, and -max_pixels' own message-less
 //     refusal (#206) therefore deleted an already-indexed file's row on the
 //     next scan.
+//  3. media.ErrOutputTooLarge, media.ErrNotRegularFile, fs.ErrPermission and
+//     context.DeadlineExceeded each classify as keepFile with their own
+//     constant reason — checks: the disposition and reason returned, for each.
+//     None of the four says anything about the title that was there before the
+//     probe failed, so all four are kept rather than dropped; each is its own
+//     switch case in probe.go and would otherwise go untested by anything
+//     shorter than an end-to-end scan (rescan_test.go drives some of them that
+//     way, but not as a direct-call assertion on the classification itself).
 //
 // Out of scope:
-//   - classifyProbeFailure's remaining cases (forgetFile, and the keepFile
-//     branches for ErrOutputTooLarge, ErrNotRegularFile, fs.ErrPermission,
-//     context.DeadlineExceeded and the default) — pre-existing and untested
-//     before this file, and outside #212's and #213's scope to add here now.
-//     rescan_test.go covers several of them end to end through what a second
-//     scan leaves in the index.
+//   - classifyProbeFailure's forgetFile case and its default arm. forgetFile's
+//     fs.ErrNotExist branch is exercised end to end by rescan_test.go's
+//     deleted-file scenarios. The default arm is unreachable without a fake
+//     Prober returning an error this package does not otherwise classify, and
+//     this repo's convention is no test seams for production interfaces — see
+//     probe.go's own comment on that case for why it is left undemonstrated
+//     rather than untested-and-unexplained.
 package scanner
 
 import (
+	"context"
+	"io/fs"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/media"
@@ -152,6 +163,67 @@ func TestClassifyProbeFailureOnProbeError(t *testing.T) {
 				t.Errorf("classifyProbeFailure(%#v, ...) reason = %q, want %q — this string is "+
 					"persisted in unmatched_file.reason and served to clients",
 					tc.err, reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestClassifyProbeFailureKeepsFileForItsOwnFaults covers the four keepFile
+// cases besides the ProbeError shapes above: a fault attributable to the file
+// itself, or one too transient to blame it for, either way not a reason to
+// lose its row.
+func TestClassifyProbeFailureKeepsFileForItsOwnFaults(t *testing.T) {
+	// Attributes checked: the disposition and the reason, for each error.
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		err        error
+		wantReason string
+	}{
+		{
+			name: "output too large to parse keeps the file",
+			// internal/media cannot tell a file crafted to exhaust memory
+			// from one that honestly has that much to describe.
+			err:        media.ErrOutputTooLarge,
+			wantReason: ReasonProbeOutputTooLarge,
+		},
+		{
+			name: "a file substituted by something not regular keeps the file",
+			// A symbolic link, named pipe, device node or directory in the
+			// probed file's place says nothing about the title that was
+			// there this morning.
+			err:        media.ErrNotRegularFile,
+			wantReason: ReasonNotRegularFile,
+		},
+		{
+			name:       "a permission refusal keeps the file",
+			err:        fs.ErrPermission,
+			wantReason: ReasonUnreadableFile,
+		},
+		{
+			name: "a per-file probe timeout keeps the file",
+			// The per-probe deadline, not the scan's — distinct from the
+			// context.Canceled case TestClassifyProbeFailureAbortsRootOnMachineFault
+			// covers, which stops the whole root instead.
+			err:        context.DeadlineExceeded,
+			wantReason: ReasonProbeTimedOut,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			disposition, reason := classifyProbeFailure(tc.err, "/library/Filme/Beispiel.mp4")
+			if disposition != keepFile {
+				t.Errorf("classifyProbeFailure(%v, ...) disposition = %d, want keepFile (%d): none of "+
+					"these say anything about the title that was there this morning",
+					tc.err, disposition, keepFile)
+			}
+			if reason != tc.wantReason {
+				t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want %q — this string is "+
+					"persisted in unmatched_file.reason and served to clients", tc.err, reason, tc.wantReason)
 			}
 		})
 	}

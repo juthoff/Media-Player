@@ -49,6 +49,13 @@
 //   - MaxSeasonRelativeStart as a number. numbering_test.go asserts the
 //     behaviour at the threshold by deriving its cases from the constant, which
 //     is the part of it that can actually be wrong.
+//
+// TestValidFolderName separately checks ValidFolderName, the exported
+// name-shape predicate internal/config uses to validate a numbering
+// override's series name — checks: a plain name is accepted, a name
+// containing "/" and a name with leading or trailing whitespace are both
+// rejected, and an empty name is rejected the same way cleanSegment already
+// rejects one.
 package naming_test
 
 import (
@@ -961,4 +968,55 @@ func TestParseMovie(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestValidFolderName checks the name-shape predicate internal/config uses to
+// reject a numbering override's series name before it ever reaches this
+// package — see the file header for the scenario list.
+func TestValidFolderName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{
+			name: "a plain series folder name",
+			in:   "Some Show",
+			want: true,
+		},
+		{
+			name: "a name containing a path separator, which the scanner's " +
+				"single-segment lookup key can never carry",
+			in:   "Some Show/Specials",
+			want: false,
+		},
+		{
+			name: "a name with leading whitespace",
+			in:   " Some Show",
+			want: false,
+		},
+		{
+			name: "a name with trailing whitespace",
+			in:   "Some Show ",
+			want: false,
+		},
+		{
+			name: "the empty string, same as cleanSegment's own refusal",
+			in:   "",
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attribute checked: ValidFolderName's bool return.
+			t.Parallel()
+
+			if got := naming.ValidFolderName(tc.in); got != tc.want {
+				t.Errorf("ValidFolderName(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
 }

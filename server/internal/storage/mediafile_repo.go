@@ -32,73 +32,152 @@ type MediaFileRepo struct {
 // across a rescan, and therefore what stops a re-probe from orphaning the
 // playback progress recorded against the title this file belongs to. The
 // returned value carries the identifier and timestamps as stored.
+//
+// This is the one-row form. A pass with a whole batch of newly probed or
+// re-probed files in hand wants UpsertMany instead, which writes the set in one
+// transaction rather than one per file.
 func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (library.MediaFile, error) {
 	var stored library.MediaFile
 
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		now := time.Now()
-		stored = file
-		stored.UpdatedAt = now
-
-		var existingID, existingCreatedAt string
-		err := tx.QueryRowContext(ctx,
-			`SELECT id, created_at FROM media_file WHERE library_id = ? AND relative_path = ?`,
-			file.LibraryID, file.RelativePath).Scan(&existingID, &existingCreatedAt)
-
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			stored.ID = library.NewID(library.PrefixMediaFile)
-			stored.CreatedAt = now
-		case err != nil:
-			return err
-		default:
-			stored.ID = existingID
-			if stored.CreatedAt, err = parseTime(existingCreatedAt); err != nil {
-				return err
-			}
-		}
-
-		// Four lists in lockstep by hand: mediaFileColumns, the VALUES
-		// placeholders, this SET clause and the bound arguments below. Three of
-		// the four fail loudly on a mismatched count; the SET clause does not —
-		// a column left out of it inserts correctly on a new row and then never
-		// updates again, so a re-probe of an existing file keeps the stale
-		// value silently. id, library_id, relative_path and created_at are
-		// missing from it on purpose: Upsert's own contract above is that
-		// those survive a re-probe unchanged.
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO media_file (`+mediaFileColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (id) DO UPDATE SET
-				size_bytes = excluded.size_bytes,
-				mtime_unix_nano = excluded.mtime_unix_nano,
-				container = excluded.container,
-				video_codec = excluded.video_codec,
-				audio_codec = excluded.audio_codec,
-				duration_seconds = excluded.duration_seconds,
-				width = excluded.width,
-				height = excluded.height,
-				pix_fmt = excluded.pix_fmt,
-				bits_per_raw_sample = excluded.bits_per_raw_sample,
-				video_stream_index = excluded.video_stream_index,
-				bitrate_bps = excluded.bitrate_bps,
-				faststart = excluded.faststart,
-				playable = excluded.playable,
-				playability_reason = excluded.playability_reason,
-				probed_at = excluded.probed_at,
-				updated_at = excluded.updated_at`,
-			stored.ID, stored.LibraryID, stored.RelativePath, stored.SizeBytes,
-			stored.ModTime.UnixNano(),
-			nullString(stored.Container), nullString(stored.VideoCodec), nullString(stored.AudioCodec),
-			nullFloat64(stored.DurationSeconds), nullInt(stored.Width), nullInt(stored.Height),
-			nullString(stored.PixFmt), nullInt64(stored.BitsPerRawSample), nullInt(stored.VideoStreamIndex),
-			nullInt64(stored.BitrateBps), nullBool(stored.Faststart), stored.Playable,
-			nullString(stored.PlayabilityReason), nullTime(stored.ProbedAt),
-			formatTime(stored.CreatedAt), formatTime(stored.UpdatedAt))
+		var err error
+		stored, err = upsertMediaFileOne(ctx, tx, file, time.Now())
 		return err
 	})
 	if err != nil {
 		return library.MediaFile{}, fmt.Errorf("writing an indexed file: %w", err)
+	}
+	return stored, nil
+}
+
+// UpsertMany writes a set of files in one transaction rather than one per file
+// — the batch counterpart to Upsert, for a probe pass that has a whole batch of
+// newly probed or re-probed rows in hand at once. The results come back
+// index-aligned with files and the same length, so a caller reads a row's
+// stored identifier and timestamps straight back onto the entry it came from.
+// An empty or nil files returns nil, nil without opening a transaction, which
+// is what keeps the rescan where nothing was re-probed off the single writer
+// connection entirely.
+//
+// Unlike EpisodeRepo.UpsertMany, this is all-or-nothing, the same shape
+// DeleteMany uses: a failure rolls the whole batch back rather than leaving
+// some rows written and reporting a per-row outcome for the rest.
+//
+// That is sound here in a way it is not for episodes, because of what each
+// call's own Upsert conflicts on. Episode's ON CONFLICT target is id, but the
+// constraint two independently-computed rows can genuinely collide on is a
+// different, secondary one — the unique (season_id, episode_number) slot two
+// files can both resolve to — which is why that batch needs a per-row outcome
+// to report the loser rather than abort over it.
+//
+// A file has no equivalent secondary constraint. Its ON CONFLICT target, id,
+// is also the only uniqueness the table enforces beyond it, and a batch's own
+// rows can never contend for the same one: each row's id is decided by the
+// per-row lookup on media_file_location_unique (library_id, relative_path)
+// that upsertMediaFileOne performs before it writes — reusing the one id that
+// unique index already ties to that path, or minting a fresh one with
+// library.NewID's 128 bits of randomness otherwise. Two rows of one batch
+// never share a relative_path — the walk that built them visited each path
+// once — so two rows can never resolve to the same existing id, and two freshly
+// minted ids colliding is the same astronomically unlikely event Upsert's own
+// single-row form already lives with. A failure here is therefore a genuine
+// fault — a missing library row, a disk error — and not a condition the batch
+// is expected to partially succeed through.
+func (r *MediaFileRepo) UpsertMany(ctx context.Context, files []library.MediaFile) ([]library.MediaFile, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	stored := make([]library.MediaFile, len(files))
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// One instant for the whole call, not one per row: a batch's rows share
+		// an updated_at instead of spreading across the loop's own wall time —
+		// the same reasoning EpisodeRepo.UpsertMany's own now documents.
+		now := time.Now()
+		for i, file := range files {
+			var err error
+			stored[i], err = upsertMediaFileOne(ctx, tx, file, now)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("writing indexed files: %w", err)
+	}
+	return stored, nil
+}
+
+// upsertMediaFileOne writes one file inside a transaction the caller has
+// already opened — the shared body Upsert and UpsertMany both run per row, so
+// the statement and its column list live in exactly one place.
+//
+// now is a parameter rather than a clock read here, so that every row of one
+// UpsertMany batch is stamped with the same time, and so a single-row Upsert
+// stamps created_at and updated_at from the same instant. Errors come back as
+// the driver reported them: both callers run inside writeTx, which translates
+// on the way out.
+func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile, now time.Time) (library.MediaFile, error) {
+	stored := file
+	stored.UpdatedAt = now
+
+	var existingID, existingCreatedAt string
+	err := tx.QueryRowContext(ctx,
+		`SELECT id, created_at FROM media_file WHERE library_id = ? AND relative_path = ?`,
+		file.LibraryID, file.RelativePath).Scan(&existingID, &existingCreatedAt)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		stored.ID = library.NewID(library.PrefixMediaFile)
+		stored.CreatedAt = now
+	case err != nil:
+		return library.MediaFile{}, err
+	default:
+		stored.ID = existingID
+		if stored.CreatedAt, err = parseTime(existingCreatedAt); err != nil {
+			return library.MediaFile{}, err
+		}
+	}
+
+	// Four lists in lockstep by hand: mediaFileColumns, the VALUES
+	// placeholders, this SET clause and the bound arguments below. Three of
+	// the four fail loudly on a mismatched count; the SET clause does not —
+	// a column left out of it inserts correctly on a new row and then never
+	// updates again, so a re-probe of an existing file keeps the stale
+	// value silently. id, library_id, relative_path and created_at are
+	// missing from it on purpose: Upsert's own contract above is that
+	// those survive a re-probe unchanged.
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO media_file (`+mediaFileColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			size_bytes = excluded.size_bytes,
+			mtime_unix_nano = excluded.mtime_unix_nano,
+			container = excluded.container,
+			video_codec = excluded.video_codec,
+			audio_codec = excluded.audio_codec,
+			duration_seconds = excluded.duration_seconds,
+			width = excluded.width,
+			height = excluded.height,
+			pix_fmt = excluded.pix_fmt,
+			bits_per_raw_sample = excluded.bits_per_raw_sample,
+			video_stream_index = excluded.video_stream_index,
+			bitrate_bps = excluded.bitrate_bps,
+			faststart = excluded.faststart,
+			playable = excluded.playable,
+			playability_reason = excluded.playability_reason,
+			probed_at = excluded.probed_at,
+			updated_at = excluded.updated_at`,
+		stored.ID, stored.LibraryID, stored.RelativePath, stored.SizeBytes,
+		stored.ModTime.UnixNano(),
+		nullString(stored.Container), nullString(stored.VideoCodec), nullString(stored.AudioCodec),
+		nullFloat64(stored.DurationSeconds), nullInt(stored.Width), nullInt(stored.Height),
+		nullString(stored.PixFmt), nullInt64(stored.BitsPerRawSample), nullInt(stored.VideoStreamIndex),
+		nullInt64(stored.BitrateBps), nullBool(stored.Faststart), stored.Playable,
+		nullString(stored.PlayabilityReason), nullTime(stored.ProbedAt),
+		formatTime(stored.CreatedAt), formatTime(stored.UpdatedAt))
+	if err != nil {
+		return library.MediaFile{}, err
 	}
 
 	// Return the timestamps as they were stored rather than as they were
@@ -162,6 +241,25 @@ func (r *MediaFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]
 		return nil, fmt.Errorf("listing indexed files: %w", err)
 	}
 	return files, nil
+}
+
+// CountByLibrary returns how many files the index holds under a root, without
+// reading a single one of them.
+//
+// scanner.loadRoot calls this before ListByLibrary, to bound its own read: the
+// query touches media_file_location_unique's leading column rather than
+// decoding a row per file, so checking the count first costs a small fraction
+// of what listing every row already indexed would, however large that table
+// has grown. See that package's maxIndexedFiles for what the count is checked
+// against and why.
+func (r *MediaFileRepo) CountByLibrary(ctx context.Context, libraryID string) (int, error) {
+	var count int
+	err := r.db.reader.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM media_file WHERE library_id = ?`, libraryID).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("counting indexed files: %w", err)
+	}
+	return count, nil
 }
 
 // Delete removes a file and, by cascade, the movie or episode that played from

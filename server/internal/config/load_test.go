@@ -853,6 +853,53 @@ libraries:
 		}
 	})
 
+	t.Run("a blank memory limit falls through instead of failing to boot", func(t *testing.T) {
+		// Attributes checked: Runtime.MemoryLimitMiB when the environment
+		// variable is exported empty, or exported as only whitespace, against
+		// both a default and a file-set ceiling — and that a value that mixes
+		// whitespace with real digits still parses instead of being treated
+		// as blank.
+		t.Parallel()
+
+		cfg, err := config.Load(nil, envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: ""}), io.Discard)
+		if err != nil {
+			t.Fatalf("blank, no file: Load() = %v, want nil", err)
+		}
+		if got, want := cfg.Runtime.MemoryLimitMiB, 0; got != want {
+			t.Errorf("blank, no file: Runtime.MemoryLimitMiB = %d, want %d — a blank value must not "+
+				"be read as an override", got, want)
+		}
+
+		cfg, err = config.Load(nil, envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: "   "}), io.Discard)
+		if err != nil {
+			t.Fatalf("whitespace-only, no file: Load() = %v, want nil", err)
+		}
+		if got, want := cfg.Runtime.MemoryLimitMiB, 0; got != want {
+			t.Errorf("whitespace-only, no file: Runtime.MemoryLimitMiB = %d, want %d", got, want)
+		}
+
+		path := writeConfigFile(t, "runtime:\n  memoryLimitMiB: 512\n")
+		cfg, err = config.Load([]string{"--config", path},
+			envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: "  "}), io.Discard)
+		if err != nil {
+			t.Fatalf("whitespace-only, over a file: Load() = %v, want nil", err)
+		}
+		if got, want := cfg.Runtime.MemoryLimitMiB, 512; got != want {
+			t.Errorf("whitespace-only, over a file: Runtime.MemoryLimitMiB = %d, want %d — a blank "+
+				"environment value must fall through to the file's ceiling, not erase it", got, want)
+		}
+
+		cfg, err = config.Load(nil,
+			envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: " 768 "}), io.Discard)
+		if err != nil {
+			t.Fatalf("whitespace-padded digits: Load() = %v, want nil", err)
+		}
+		if got, want := cfg.Runtime.MemoryLimitMiB, 768; got != want {
+			t.Errorf("whitespace-padded digits: Runtime.MemoryLimitMiB = %d, want %d — surrounding "+
+				"whitespace around a real number must be trimmed, not turn it into a rejection", got, want)
+		}
+	})
+
 	t.Run("an unusable command line is rejected", func(t *testing.T) {
 		// Attributes checked: the returned error, and what reached the usage writer.
 		t.Parallel()

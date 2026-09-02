@@ -56,7 +56,7 @@ func leadingNumber(name string) (number int, title string, reason string, ok boo
 	// what follows the digits, though — scrubbing the whole name would let one
 	// sitting in front of them yield a number, where the rule is that a name
 	// not beginning with digits is reported rather than quietly numbered.
-	title = normalizeSeparators(strings.Trim(stripControlAndBidi(name[len(digits):]), titleSeparators))
+	title = normalizeSeparators(strings.Trim(StripControlAndBidi(name[len(digits):]), titleSeparators))
 
 	number, ok = boundedNumber(digits, maxEpisodeDigits)
 	if !ok {
