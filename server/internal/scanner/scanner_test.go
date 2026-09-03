@@ -919,12 +919,34 @@ func runScan(t *testing.T, s *scanner.Scanner, req scanner.Request) scanner.Stat
 	return awaitScan(t, s)
 }
 
+// runScanWithin is runScan with an explicit bound instead of scanDeadline, for
+// a fixture large enough that the race detector's own overhead — not the
+// scanner — is what threatens the deadline. See raceDeadlineScale's doc
+// comment for why a scenario would reach for this instead of runScan.
+func runScanWithin(t *testing.T, s *scanner.Scanner, req scanner.Request, bound time.Duration) scanner.Status {
+	t.Helper()
+
+	if _, err := s.Start(t.Context(), req); err != nil {
+		t.Fatalf("Start() = %v, want the scan admitted", err)
+	}
+	return awaitScanWithin(t, s, bound)
+}
+
 // awaitScan polls Status until the run in flight leaves the running state, and
 // fails with what it last saw if it never does.
 func awaitScan(t *testing.T, s *scanner.Scanner) scanner.Status {
 	t.Helper()
+	return awaitScanWithin(t, s, scanDeadline)
+}
 
-	deadline := time.Now().Add(scanDeadline)
+// awaitScanWithin is awaitScan with an explicit bound, for the rare scenario
+// whose fixture is large enough that the race detector's instrumentation
+// overhead — not the scanner — is what threatens scanDeadline. See
+// raceDeadlineScale's doc comment.
+func awaitScanWithin(t *testing.T, s *scanner.Scanner, bound time.Duration) scanner.Status {
+	t.Helper()
+
+	deadline := time.Now().Add(bound)
 	for {
 		status := s.Status()
 		if status.State != scanner.StateRunning {
@@ -933,7 +955,7 @@ func awaitScan(t *testing.T, s *scanner.Scanner) scanner.Status {
 		if time.Now().After(deadline) {
 			t.Fatalf("the scan was still running after %s, last state %q with counters %+v — "+
 				"a scan that never finishes leaves the household's library frozen at whatever "+
-				"the last completed run indexed", scanDeadline, status.State, status.Counts)
+				"the last completed run indexed", bound, status.State, status.Counts)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -842,9 +842,19 @@ func TestRun(t *testing.T) {
 			t.Errorf("debug.SetMemoryLimit(-1) = %d, want %d — the configured ceiling was not "+
 				"applied to the running process", got, wantBytes)
 		}
-		if got := server.stderr.String(); !strings.Contains(got, "applied a Go runtime memory limit") ||
+		got := server.stderr.String()
+		if !strings.Contains(got, "applied a Go runtime memory limit") ||
 			!strings.Contains(got, "limitMiB=256") {
 			t.Errorf("the log does not record the applied limit: %s", got)
+		}
+
+		// The actual guarantee this feature exists to provide: the ceiling is
+		// in force before the server can admit a request, not merely that both
+		// lines eventually appear somewhere in the log (#275).
+		limitAt := strings.Index(got, "applied a Go runtime memory limit")
+		listeningAt := strings.Index(got, "msg=listening")
+		if limitAt == -1 || listeningAt == -1 || limitAt > listeningAt {
+			t.Errorf("the memory-limit log line is not before the listening line: %s", got)
 		}
 
 		cancel()
@@ -912,6 +922,62 @@ func TestApplyMemoryLimit(t *testing.T) {
 		if got := buf.String(); !strings.Contains(got, "applied a Go runtime memory limit") ||
 			!strings.Contains(got, "limitMiB=256") {
 			t.Errorf("applyMemoryLimit(logger, 256) logged %q, want it to record limitMiB=256", got)
+		}
+	})
+
+	t.Run("a stricter pre-existing limit is not widened", func(t *testing.T) {
+		// Attributes checked: the runtime's memory limit stays at the
+		// tighter, pre-existing value rather than being replaced by a looser
+		// configured one, and the log still records both figures.
+		//
+		// #272: applyMemoryLimit used to call debug.SetMemoryLimit
+		// unconditionally, so a configured value always won even over a
+		// stricter operator-set GOMEMLIMIT. It now mirrors
+		// internal/memlimit's clamp-never-widen precedent instead.
+		previous := debug.SetMemoryLimit(-1)
+		defer debug.SetMemoryLimit(previous)
+
+		const strictMiB = 64
+		debug.SetMemoryLimit(strictMiB << 20)
+
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, nil))
+
+		applyMemoryLimit(logger, 256)
+
+		const wantBytes = strictMiB << 20
+		if got := debug.SetMemoryLimit(-1); got != wantBytes {
+			t.Errorf("debug.SetMemoryLimit(-1) = %d, want %d — a looser configured value must not "+
+				"widen a stricter pre-existing limit", got, wantBytes)
+		}
+		if got := buf.String(); !strings.Contains(got, "limitMiB=256") ||
+			!strings.Contains(got, "previousBytes=67108864") ||
+			!strings.Contains(got, "appliedBytes=67108864") {
+			t.Errorf("applyMemoryLimit(logger, 256) logged %q, want it to record the configured "+
+				"limitMiB alongside the stricter previousBytes/appliedBytes it deferred to", got)
+		}
+	})
+
+	t.Run("a looser pre-existing limit is tightened", func(t *testing.T) {
+		// Attributes checked: the runtime's memory limit is set to the
+		// stricter configured value when the pre-existing one is looser, the
+		// direction applyMemoryLimit's other subtests already exercise
+		// against an unset (unlimited) starting point — this pins it against
+		// an explicit, looser-but-set starting limit instead.
+		previous := debug.SetMemoryLimit(-1)
+		defer debug.SetMemoryLimit(previous)
+
+		debug.SetMemoryLimit(1024 << 20)
+
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, nil))
+
+		applyMemoryLimit(logger, 256)
+
+		const wantBytes = 256 << 20
+		if got := debug.SetMemoryLimit(-1); got != wantBytes {
+			t.Errorf("debug.SetMemoryLimit(-1) = %d, want %d — a stricter configured value must "+
+				"still tighten a looser pre-existing limit", got, wantBytes)
 		}
 	})
 }

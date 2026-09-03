@@ -251,13 +251,28 @@ type Runtime struct {
 	// RAM does not by itself rule out an OOM kill. Go has read the
 	// GOMEMLIMIT environment variable natively since 1.19; this field exists
 	// so the same ceiling can be set through this server's own configuration
-	// surface instead of a raw environment variable injected outside it, and
-	// a value set here always wins over one set that way, with no attempt to
-	// keep whichever is tighter.
+	// surface instead of a raw environment variable injected outside it.
+	// applyMemoryLimit takes the stricter of the two rather than letting this
+	// value always win — the same clamp-never-widen precedent
+	// internal/memlimit follows for the ffprobe/ffmpeg trampoline's own
+	// RLIMIT_AS ceiling — so setting both never leaves the more conservative
+	// one overridden by the other.
 	//
 	// A limit set too low is not refused: debug.SetMemoryLimit treats it as
 	// a soft target, so the runtime degrades into near-continuous garbage
 	// collection rather than failing an allocation or exiting.
+	//
+	// A limit set implausibly high is not refused either. Validate's upper
+	// bound (maxMemoryLimitMiB) guards only against the int64 overflow
+	// applyMemoryLimit's byte conversion would otherwise risk — it is not a
+	// plausibility check, and a value such as several exabytes of MiB passes
+	// it and gets applied and logged as if it were a real ceiling on a
+	// machine with roughly 1 GB of RAM. Rejecting that would need a sane
+	// multiple of plausible host RAM to reject against, which this project
+	// is not yet confident enough in to pick out of thin air — the same
+	// reason the low-end twin of this gap (a limit small enough to leave the
+	// runtime GC-thrashing) stays unwarned-against until #217 supplies a
+	// real-hardware floor to reason from.
 	MemoryLimitMiB int
 }
 

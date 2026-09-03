@@ -923,13 +923,13 @@ func controlArgvFromProbeArgs(t *testing.T, path string) []string {
 	}
 
 	if len(stripped) != len(bounding) {
-		t.Fatalf("probeArgs() = %v, want all of %v present — this control is only \"probeArgs "+
+		t.Fatalf("ProbeArgsForTest() = %v, want all of %v present — this control is only \"probeArgs "+
 			"minus the bounding flags\" if every one of them was actually found and stripped; "+
 			"probeArgs no longer names one of them under the name this derivation looks for",
 			full, bounding)
 	}
 	if !substituted {
-		t.Fatalf("probeArgs() = %v, want it to still name %q as its input — the control run has "+
+		t.Fatalf("ProbeArgsForTest() = %v, want it to still name %q as its input — the control run has "+
 			"to point at the fixture's real path instead, and this is the one substitution this "+
 			"derivation makes on purpose", full, probeDescriptorPath)
 	}

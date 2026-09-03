@@ -40,6 +40,10 @@
 //  8. a control character standing between two words still separates them,
 //     and does not fool normalizeSeparators into thinking a dotted name
 //     already has a space in it — checks: ParsedMovie.Title
+//  9. a Unicode format character is removed from a title the same way a bidi
+//     one is, the zero-width joiner and non-joiner are the one pair left
+//     alone, and a Unicode line separator collapses like ordinary
+//     whitespace without needing a carve-out — checks: ParsedMovie.Title
 //
 // Out of scope:
 //   - ParseSeries, which season_test.go drives for the folder shapes and the
@@ -112,6 +116,27 @@ const (
 	// marks a control or bidi character as, in the one case where a folder
 	// carrying nothing else has to become a non-empty title anyway.
 	replacementChar = string(rune(0xFFFD))
+	// formatZeroWidthSpace is U+200B ZERO WIDTH SPACE: category Cf like the
+	// bidi-formatting characters above, but not itself a bidi control — it
+	// renders as nothing rather than reordering anything (#311).
+	formatZeroWidthSpace = string(rune(0x200B))
+	// formatByteOrderMark is U+FEFF ZERO WIDTH NO-BREAK SPACE, better known by
+	// its other role as a UTF-8 byte order mark. Also category Cf.
+	formatByteOrderMark = string(rune(0xFEFF))
+	// zeroWidthNonJoiner is U+200C, category Cf like formatZeroWidthSpace but
+	// the one carve-out alongside zeroWidthJoiner below: ordinary content in
+	// scripts such as Persian and several Indic scripts, where removing it
+	// corrupts a genuine title rather than defending one.
+	zeroWidthNonJoiner = string(rune(0x200C))
+	// zeroWidthJoiner is U+200D, zeroWidthNonJoiner's counterpart and the
+	// other carve-out.
+	zeroWidthJoiner = string(rune(0x200D))
+	// lineSeparator is U+2028 LINE SEPARATOR: not category Cf and not
+	// unicode.IsControl, so outside what StripControlAndBidi itself removes —
+	// but unicode.IsSpace all the same, so every title-producing path already
+	// collapses it via the ordinary whitespace rules, with no carve-out of
+	// its own needed.
+	lineSeparator = string(rune(0x2028))
 )
 
 // ptr returns a pointer to v. A release year and an absolute episode number are
@@ -901,6 +926,85 @@ func TestParseMovie(t *testing.T) {
 					t.Errorf("ParsedMovie.Year = %s, want %s — the scrubbing runs before the year is "+
 						"lifted out, so a character hidden between the digits must not be able to "+
 						"cost the film its year", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("Unicode format characters, the joiner carve-out, and a line separator", func(t *testing.T) {
+		t.Parallel()
+
+		// See scenario 9 in the file header.
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				name: "a zero-width space, category Cf like a bidi character but not itself bidi",
+				path: "Blade" + formatZeroWidthSpace + "Runner (1982).mkv",
+				want: "BladeRunner",
+				year: ptr(1982),
+			},
+			{
+				name: "a byte order mark leading the whole name",
+				path: formatByteOrderMark + "Metropolis (1927).mp4",
+				want: "Metropolis",
+				year: ptr(1927),
+			},
+			{
+				// #312: stripExtension only recognises a trailing dot-segment as
+				// an extension when it is at most maxExtensionLength bytes.
+				// Scrubbing has to run before stripExtension sees this name, or
+				// the character pushes "mp4" past that bound and the literal
+				// ".mp4" text is folded into the title instead of being removed.
+				name: "a directional override appended right after the real extension",
+				path: "Blade Runner (1982).mp4" + bidiOverride,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The one thing this scrubbing declines to remove even though it
+				// is category Cf too: stripping it would corrupt a genuine title
+				// in a script that relies on it to join or separate two glyphs.
+				name: "a zero-width non-joiner, kept rather than stripped",
+				path: "Blade" + zeroWidthNonJoiner + "Runner (1982).mkv",
+				want: "Blade" + zeroWidthNonJoiner + "Runner",
+				year: ptr(1982),
+			},
+			{
+				name: "a zero-width joiner, kept rather than stripped",
+				path: "Blade" + zeroWidthJoiner + "Runner (1982).mkv",
+				want: "Blade" + zeroWidthJoiner + "Runner",
+				year: ptr(1982),
+			},
+			{
+				// Not category Cf and not unicode.IsControl, so this is not
+				// StripControlAndBidi's doing at all — it is unicode.IsSpace,
+				// which normalizeSeparators/strings.Fields already collapse the
+				// same as an ordinary space between two words.
+				name: "a Unicode line separator, already collapsed as whitespace",
+				path: "Blade" + lineSeparator + "Runner (1982).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
 				}
 			})
 		}

@@ -39,13 +39,15 @@
 //     the trampoline hop, against real ffprobe/ffmpeg; and that the two
 //     constants a real caller relies on are not themselves zero, which would
 //     pass every other scenario here while shipping the trampoline disabled
-//  4. a limit an ordinary file would pass without it, but that ffprobe cannot
-//     even start under, yields a *media.ProbeError rather than aborting the
-//     scan — checks: Probe returns a *media.ProbeError, not
-//     ErrProbeInterrupted (the signal-based classification that would abort
-//     a whole scan root rather than drop one file); the same file probes
-//     cleanly with no limit at all, which is what makes the refusal
-//     attributable to the limit rather than to the fixture
+//  4. a limit ffprobe cannot even start under is caught at construction,
+//     before any file is ever probed — checks: New returns an error wrapping
+//     media.ErrProbeMemoryCeilingUnusable, not
+//     media.ErrProbeInterrupted (the signal-based classification that is for
+//     a per-probe failure, not a construction-time self-check). Scenario 8
+//     below is Extract's counterpart. Before issue #329 added
+//     verifyProbeMemoryCeiling, this same ceiling only surfaced later, as a
+//     *media.ProbeError or media.ErrProbeMemoryLimitFailed against a real
+//     file — see #329 for why construction is the better place to catch it.
 //  5. the trampoline itself failing to reach ffprobe at all — a resolved
 //     binary path that stops existing between New and Probe, standing in for
 //     a stale path or a package removed mid-run — surfaces as
@@ -77,6 +79,9 @@
 //     comment) — unlike that scenario, this one needs no real ffprobe or
 //     ffmpeg on PATH, only a linux kernel to enforce the limit, since it runs
 //     against the fake.
+//  8. scenario 4's counterpart for NewThumbnailer/Extract — a limit ffmpeg
+//     cannot even start under is caught at construction, wrapping
+//     media.ErrExtractMemoryCeilingUnusable.
 //
 // Out of scope:
 //   - Proving RLIMIT_AS actually bounds a real decode's memory, as opposed to
@@ -376,71 +381,51 @@ func TestIntegrationMemoryLimitAdmitsOrdinaryWork(t *testing.T) {
 }
 
 func TestIntegrationMemoryLimitRefusesCleanly(t *testing.T) {
-	// Attributes checked: that a real, ordinary file — one an unbounded probe
-	// reads without trouble — fails once a limit far below what ffprobe needs
-	// even to start is applied, and that the failure is not ErrProbeInterrupted
-	// (the signal-based classification that would abort a whole scan root
-	// rather than drop one file). The control half (no limit, same file,
-	// succeeds) is what makes the refusal attributable to the limit: a fixture
-	// that failed on its own regardless of any limit — an empty file, plain
-	// text — would pass this assertion whether or not the trampoline did
-	// anything at all.
-	//
-	// Which of two shapes the refusal itself takes is deliberately not
-	// asserted beyond that: a *media.ProbeError, when the loader gets far
-	// enough for execve to succeed and ffprobe's own code then fails to start
-	// under the ceiling, or media.ErrProbeMemoryLimitFailed, when the kernel
-	// instead refuses the initial ELF mapping — ENOMEM from execve itself —
-	// before any of ffprobe's own code runs. This repository has no linux CI,
-	// so nothing here says which way a given build lands at tooSmall below;
-	// see #220 gap 3. Both are Dispatch reaching a real, deterministic
-	// decision about this ceiling, not a hang or a signal, so both are
-	// accepted.
+	// Attributes checked: that a limit far below what ffprobe needs even to
+	// start is now caught at construction — New's own verifyProbeMemoryCeiling
+	// self-check (issue #329) — rather than surfacing later against a real
+	// file. Before #329, this scenario proved the refusal at Probe() time; the
+	// whole point of that issue is that the same ceiling is unusable before
+	// any file is ever probed, so New() itself must fail here, wrapping
+	// ErrProbeMemoryCeilingUnusable.
 	t.Parallel()
 	requireLinuxTools(t)
-	requireEncoder(t, "libx264")
-
-	root, rel := encode(t, "Manitu.mp4", append(h264AAC(), "-movflags", "+faststart")...)
-
-	control, err := media.New(media.Options{Logger: discardLogger()})
-	if err != nil {
-		t.Fatalf("New() = %v, want a Prober", err)
-	}
-	if _, err := control.Probe(t.Context(), root, rel); err != nil {
-		t.Fatalf("Probe() = %v, want this fixture to probe cleanly with no limit at all — "+
-			"otherwise a refusal under a limit proves nothing about the limit", err)
-	}
 
 	// Well below the shared-library floor a real ffprobe build needs just to
 	// start (~192-256 MiB, measured against a Debian build — see
 	// ProbeMemoryLimit's own comment).
 	const tooSmall = 8 << 20
-	prober, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: tooSmall})
-	if err != nil {
-		t.Fatalf("New() = %v, want a Prober", err)
-	}
-
-	_, err = prober.Probe(t.Context(), root, rel)
+	_, err := media.New(media.Options{Logger: discardLogger(), MemoryLimit: tooSmall})
 	if err == nil {
-		t.Fatal("Probe() = nil, want an error: a limit this far below what ffprobe needs to start " +
-			"should fail cleanly one way or another, not succeed")
+		t.Fatal("New() = nil, want an error: a limit this far below what ffprobe needs to start " +
+			"should be caught at construction, not leave a Prober whose first Probe call discovers it")
+	}
+	if !errors.Is(err, media.ErrProbeMemoryCeilingUnusable) {
+		t.Errorf("New() = %v, want an error wrapping media.ErrProbeMemoryCeilingUnusable", err)
 	}
 	if errors.Is(err, media.ErrProbeInterrupted) {
-		t.Fatalf("Probe() = %v, want it not to unwrap to ErrProbeInterrupted: that classification "+
-			"aborts the whole scan root, where this refusal is a fact about one probe's own limit", err)
+		t.Errorf("New() = %v, want it not to unwrap to ErrProbeInterrupted: that classification is "+
+			"for a per-probe signal, not a construction-time self-check refusal", err)
 	}
-	var probeErr *media.ProbeError
-	switch {
-	case errors.As(err, &probeErr):
-		// execve succeeded under the ceiling and ffprobe's own code then
-		// failed to start — the outcome tooSmall was originally picked to
-		// produce.
-	case errors.Is(err, media.ErrProbeMemoryLimitFailed):
-		// the kernel refused execve's own ELF mapping before any of ffprobe's
-		// code ran — see this test's own comment and #220 gap 3.
-	default:
-		t.Errorf("Probe() = %v, want either a *media.ProbeError or an error wrapping "+
-			"media.ErrProbeMemoryLimitFailed", err)
+}
+
+func TestIntegrationExtractMemoryLimitRefusesCleanly(t *testing.T) {
+	// Extract's counterpart to TestIntegrationMemoryLimitRefusesCleanly:
+	// NewThumbnailer's own verifyExtractMemoryCeiling self-check (issue #329)
+	// catches the same too-tight ceiling at construction, wrapping
+	// ErrExtractMemoryCeilingUnusable.
+	t.Parallel()
+	requireLinuxTools(t)
+
+	const tooSmall = 8 << 20
+	_, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: discardLogger(), MemoryLimit: tooSmall})
+	if err == nil {
+		t.Fatal("NewThumbnailer() = nil, want an error: a limit this far below what ffmpeg needs to " +
+			"start should be caught at construction, not leave a Thumbnailer whose first Extract call " +
+			"discovers it")
+	}
+	if !errors.Is(err, media.ErrExtractMemoryCeilingUnusable) {
+		t.Errorf("NewThumbnailer() = %v, want an error wrapping media.ErrExtractMemoryCeilingUnusable", err)
 	}
 }
 

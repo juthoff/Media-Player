@@ -208,7 +208,7 @@ type Report struct {
 	// household to distrust it. Counts.Unmatched, unaffected by the cap, is where
 	// the true total lives.
 	Truncated bool
-	// DroppedByTier counts, indexed by tier (tierRootEscape through
+	// droppedByTier counts, indexed by tier (tierRootEscape through
 	// tierOrdinary, see tierCount), how many offered files of that tier did not
 	// make it into Unmatched: dropped on arrival because a full report already
 	// held nothing that ranks below it, or evicted later by a higher-priority
@@ -222,7 +222,7 @@ type Report struct {
 	// logs when a report comes back truncated. A household is told that entries
 	// were dropped, an operator reading the logs is told which kind — putting it
 	// on the wire would mean changing the contract first.
-	DroppedByTier [tierCount]int
+	droppedByTier [tierCount]int
 }
 
 // maxReportUnmatched bounds how many unmatched files a report carries.
@@ -344,7 +344,7 @@ const (
 	// parse, and any reason unmatchedPriority has never heard of.
 	tierOrdinary
 	// tierCount is not a tier. It is the sentinel that sizes
-	// Report.DroppedByTier, so a tier added above is counted there too, which
+	// Report.droppedByTier, so a tier added above is counted there too, which
 	// is why it has to stay last. A new tier must be declared before it, and
 	// doing so renumbers every tier below the insertion point — including the
 	// literals in status_internal_test.go's unmatchedPriorityCases table, which
@@ -454,6 +454,25 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // internal/naming, naming it explicitly here costs nothing the fallthrough
 // principle below is protecting.
 //
+// tierProbeCeiling still strictly outranks tierOperational, which #291
+// examined and deliberately left as is rather than reserving a per-tier quota
+// of the 500 slots: a flood of tierProbeCeiling reasons can still evict every
+// tierOperational entry from a capped report, the same shape of risk #262
+// closed one tier up for tierRootEscape. Two things keep this an accepted
+// tradeoff rather than the same gap re-opened one tier down. First,
+// Report.droppedByTier and the run-completion WARN log #262 also added (see
+// scanner.go's run) now surface that this happened even when the report
+// itself cannot show it — a visibility gap, not a silent one, which is not
+// true of what #262 fixed. Second, a reserved quota's own failure mode is
+// worse here than it would have been at tier 0: tierRootEscape holds exactly
+// two reasons and #262's own rationale for not reserving a quota within it
+// was that none was needed once ReasonNotRegularFile had a tier to itself —
+// but tierProbeCeiling and tierOperational are both populated by several
+// reasons apiece, so a quota would have to be split further, by reason or by
+// root, to mean anything, adding real complexity to a security-relevant
+// ranking function for a gap already visible through droppedByTier. Revisit
+// if droppedByTier's WARN log turns out not to be enough in practice.
+//
 // Everything else, including ReasonUnplayableExtension and every other
 // reason internal/naming records, falls to tierOrdinary by not matching any
 // case above rather than by an explicit list: those are the files a
@@ -521,7 +540,7 @@ func unmatchedPriority(reason string) int {
 // report. Filling a spare slot is the only offer that leaves it alone, and
 // it is never cleared once set.
 //
-// DroppedByTier is incremented alongside Truncated, once per file not kept,
+// droppedByTier is incremented alongside Truncated, once per file not kept,
 // indexed by the dropped entry's own tier — the candidate's when the
 // candidate itself is turned away, the incumbent's when an eviction is what
 // makes room instead. That distinction matters: charging an eviction to the
@@ -536,7 +555,7 @@ func unmatchedPriority(reason string) int {
 //
 // f.Path is bounded to maxUnmatchedPathRunes right here, after rank is built
 // from the candidate's full path and before the (possibly shorter) copy ever
-// reaches Unmatched — so ranking, eviction and DroppedByTier all still see
+// reaches Unmatched — so ranking, eviction and droppedByTier all still see
 // the same (root, path) dedupeFindings already guaranteed unique, and only
 // what a client is handed is cut short. See maxUnmatchedPathRunes's own doc
 // for why the bound has to land this late rather than any earlier.
@@ -566,16 +585,16 @@ func (r *Report) addUnmatched(files []library.UnmatchedFile) {
 			// INVARIANT: unmatchedPriority only ever returns a tier below
 			// tierCount, which is what bounds this index — a tier declared past
 			// that sentinel panics here.
-			r.DroppedByTier[rank.priority]++
+			r.droppedByTier[rank.priority]++
 			continue
 		}
 		// [:worst] is the eviction: dropping the worst-ranked entry makes the
 		// room, and Insert reuses that spare capacity rather than allocating, so
 		// both slices land back at exactly the cap. The count is charged to the
 		// entry being evicted, not the arriving candidate — see addUnmatched's
-		// own doc on DroppedByTier — so it is read off r.ranks[worst] before
+		// own doc on droppedByTier — so it is read off r.ranks[worst] before
 		// that slot is overwritten below.
-		r.DroppedByTier[r.ranks[worst].priority]++
+		r.droppedByTier[r.ranks[worst].priority]++
 		i, _ := slices.BinarySearchFunc(r.ranks[:worst], rank, unmatchedRank.compare)
 		r.ranks = slices.Insert(r.ranks[:worst], i, rank)
 		r.Unmatched = slices.Insert(r.Unmatched[:worst], i, f)
@@ -663,6 +682,6 @@ func (r *Report) clone() *Report {
 		Truncated: r.Truncated,
 		// An array, so this is a copy: a slice here would need cloning like the
 		// two above to keep Status's promise that a caller holds nothing shared.
-		DroppedByTier: r.DroppedByTier,
+		droppedByTier: r.droppedByTier,
 	}
 }

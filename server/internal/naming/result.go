@@ -127,6 +127,8 @@ type Unmatched struct {
 	// It is empty for a path that was not relative to begin with. Reporting
 	// even the base name of such a path would put a piece of a mount point in a
 	// row that is served to clients, and Reason already says what happened.
+	// Keeping it empty here was reconsidered and reaffirmed rather than
+	// changed (#54): ReasonPathNotRelative's own doc comment has the reasoning.
 	Path string
 	// Reason is one of this package's Reason constants, saying why the file
 	// could not be placed in terms a person reading a scan report can act on.

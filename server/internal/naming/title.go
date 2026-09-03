@@ -90,17 +90,43 @@ func normalizeSeparators(name string) string {
 	return strings.Join(strings.Fields(name), " ")
 }
 
-// StripControlAndBidi removes C0/C1 control characters and Unicode
-// bidi-formatting characters from s, except a control character that is also
-// whitespace — a tab or a newline — which is left as it is.
+// StripControlAndBidi removes C0/C1 control characters and Unicode category
+// Cf ("format") characters from s — bidi-formatting characters among them,
+// but not only those — except a control character that is also whitespace, a
+// tab or a newline, and the two zero-width joiners, all three of which are
+// left as they are.
 //
 // A title comes from a filename a household typed, but the household is not
 // the only party with write access to a shared drive: a directional-override
-// character reorders how the rest of the string renders wherever it is shown,
-// and a control character has a smaller version of the same nuisance. Neither
-// carries any of the title itself, so both are removed rather than escaped —
-// unlike a release tag or a recased word, doing so mutilates nothing a
-// household meant to type.
+// character reorders how the rest of the string renders wherever it is
+// shown, a zero-width character renders as nothing at all while still
+// comparing unequal to a title that looks identical without it, and a
+// control character has a smaller version of the same nuisance. None of
+// these carries any of the title itself, so all are removed rather than
+// escaped — unlike a release tag or a recased word, doing so mutilates
+// nothing a household meant to type.
+//
+// Category Cf, not only Bidi_Control, is what is actually removed: the
+// bidi-formatting characters (U+061C, U+200E-U+200F, U+202A-U+202E,
+// U+2066-U+2069) are themselves a subset of Cf, so checking the wider
+// category catches them along with the rest of the same "invisible,
+// carries no title content" family — U+200B ZERO WIDTH SPACE, U+2060 WORD
+// JOINER, U+FEFF ZERO WIDTH NO-BREAK SPACE / BOM, U+00AD SOFT HYPHEN,
+// U+FFF9-U+FFFB and the U+E0000-U+E007F tag block among them (#311).
+//
+// U+200C ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER are the one
+// carve-out: both are category Cf too, but both are ordinary content in the
+// scripts that rely on them — Persian, several Indic scripts — where
+// stripping one corrupts a genuine title rather than defending it. Excluded
+// by rune value rather than by narrowing the category check, so the
+// exclusion reads as what it is: two specific runes this package declines to
+// touch, not a second category boundary to keep in sync with the first.
+//
+// U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR are neither Cf nor
+// caught by unicode.IsControl, but need no carve-out of their own: both are
+// unicode.IsSpace, so every title-producing path in this package already
+// collapses them via normalizeSeparators/strings.Fields, the same as an
+// ordinary space.
 //
 // A tab or newline is left alone rather than dropped or rewritten, for two
 // reasons at once. Dropping it would weld the two words either side of it
@@ -115,11 +141,10 @@ func normalizeSeparators(name string) string {
 // nothing about a dotted name's separators changes because a control
 // character elsewhere in it happened to also be whitespace.
 //
-// Nothing else is touched. A zero-width joiner or non-joiner is ordinary
-// content in the scripts that use them, and this is a defence against a title
-// that renders as something other than what it says rather than a general
-// Unicode sanitiser: nothing is case-folded, normalised, or mapped away as a
-// confusable.
+// Nothing else is touched. This is a defence against a title that renders as
+// something other than what it says, or as nothing at all, rather than a
+// general Unicode sanitiser: nothing is case-folded, normalised, or mapped
+// away as a confusable.
 //
 // The result is empty for a name that was nothing but the characters removed,
 // which every caller already has an answer for — a name of nothing but
@@ -135,9 +160,12 @@ func StripControlAndBidi(s string) string {
 		if unicode.IsControl(r) && unicode.IsSpace(r) {
 			return r
 		}
+		if isKeptJoiner(r) {
+			return r
+		}
 		// Any negative result is strings.Map's "drop this rune"; returning 0
 		// instead would splice a NUL — a control character — back in.
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 
@@ -145,8 +173,19 @@ func StripControlAndBidi(s string) string {
 	}, s)
 }
 
+// isKeptJoiner reports whether r is one of the two zero-width joiners
+// StripControlAndBidi and markControlAndBidi both carve out of their
+// otherwise-blanket category Cf removal: U+200C ZERO WIDTH NON-JOINER and
+// U+200D ZERO WIDTH JOINER, ordinary content in the scripts that use them
+// rather than formatting noise. See StripControlAndBidi's own doc for why.
+func isKeptJoiner(r rune) bool {
+	return r == '\u200C' || r == '\u200D'
+}
+
 // markControlAndBidi replaces every C0/C1 control character and Unicode
-// bidi-formatting character in s with U+FFFD, rather than removing it.
+// category Cf character in s with U+FFFD, rather than removing it — the same
+// set StripControlAndBidi drops, including the same U+200C/U+200D carve-out;
+// see its own doc for both.
 //
 // StripControlAndBidi is what every title is built from, and dropping is
 // right there: something else in the name always survives to be the title.
@@ -158,7 +197,10 @@ func StripControlAndBidi(s string) string {
 // wrapped around it can be reordered by what used to be there.
 func markControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+		if isKeptJoiner(r) {
+			return r
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return utf8.RuneError
 		}
 

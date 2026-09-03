@@ -17,6 +17,17 @@ import (
 // would be right for one library layout and wrong for the one this server is
 // built around.
 //
+// A folder-name fallback for a one-folder-per-film layout ("Blade Runner
+// (1982)/movie.mp4") was considered and declined (#53). This package is
+// deliberately conservative about guessing — see the package comment — and a
+// fallback that only rescues a file named badly when the folder happens to be
+// named well is exactly that: it would title "Blade Runner (1982)/movie.mp4"
+// correctly while leaving an equally badly-named file directly under the root
+// unmatched, an inconsistency with no rule behind it other than which layout
+// happened to be used. The cost is documented, not hidden: naming the folder
+// well does not rescue a file named badly, because only the base name is ever
+// read.
+//
 // Exactly one of the two results is meaningful. The Unmatched is nil when the
 // film was parsed, and otherwise says why the path could not be placed.
 func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
@@ -25,7 +36,16 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 		return ParsedMovie{}, &Unmatched{Reason: ReasonPathNotRelative}
 	}
 
-	title, year := parseTitleAndYear(stripExtension(path.Base(cleaned)))
+	// StripControlAndBidi runs before stripExtension, not after: stripExtension
+	// only recognises a trailing dot-segment as an extension when it is at most
+	// maxExtensionLength bytes, and a control or bidi/format character
+	// appended right after a real extension pushes that segment past the
+	// bound before it is ever scrubbed — "…mp4" plus one such character stops
+	// reading as an extension at all, and the literal ".mp4" text is folded
+	// into the title as a result. parseTitleAndYear scrubs again regardless,
+	// which is a no-op the second time over a base name that has already had
+	// it done once (#312).
+	title, year := parseTitleAndYear(stripExtension(StripControlAndBidi(path.Base(cleaned))))
 	if title == "" {
 		return ParsedMovie{}, &Unmatched{Path: cleaned, Reason: ReasonNoTitle}
 	}

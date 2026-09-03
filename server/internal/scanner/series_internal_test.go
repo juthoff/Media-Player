@@ -584,17 +584,52 @@ func checkStoredSeasons(t *testing.T, s *Scanner, lib library.Library, want []st
 			"one series folder", len(series))
 	}
 
-	seasons, err := s.db.Seasons().ListBySeries(t.Context(), series[0].ID)
+	checkSeriesSeasons(t, s, series[0].ID, series[0].FolderName, want)
+}
+
+// checkStoredSeasonsForFolder is checkStoredSeasons for a scenario with more
+// than one series folder in play at once, where "the pass wrote 1 series
+// row" is not the claim being made — it selects the one named folderName out
+// of however many the pass wrote, rather than assuming there is only one to
+// find.
+func checkStoredSeasonsForFolder(t *testing.T, s *Scanner, lib library.Library, folderName string, want []storedSeasonWant) {
+	t.Helper()
+
+	series, err := s.db.Series().List(t.Context(), lib.ID)
 	if err != nil {
-		t.Fatalf("listing the seasons: %v", err)
+		t.Fatalf("listing the series: %v", err)
+	}
+	i := slices.IndexFunc(series, func(sr library.Series) bool { return sr.FolderName == folderName })
+	if i == -1 {
+		names := make([]string, len(series))
+		for j, sr := range series {
+			names[j] = sr.FolderName
+		}
+		t.Fatalf("the pass wrote series folders %v, want %q among them", names, folderName)
+	}
+
+	checkSeriesSeasons(t, s, series[i].ID, folderName, want)
+}
+
+// checkSeriesSeasons reads back the seasons and episodes one series row
+// holds and compares them against a scenario's expectation. The shared body
+// checkStoredSeasons and checkStoredSeasonsForFolder both call once they have
+// settled, between them, which series row this check is about.
+func checkSeriesSeasons(t *testing.T, s *Scanner, seriesID, seriesLabel string, want []storedSeasonWant) {
+	t.Helper()
+
+	seasons, err := s.db.Seasons().ListBySeries(t.Context(), seriesID)
+	if err != nil {
+		t.Fatalf("listing %q's seasons: %v", seriesLabel, err)
 	}
 	if len(seasons) != len(want) {
 		numbers := make([]int, 0, len(seasons))
 		for _, season := range seasons {
 			numbers = append(numbers, season.Number)
 		}
-		t.Fatalf("the pass wrote seasons %v, want %d of them — a season whose files never reached "+
-			"the parser has no row, and one whose files did has to have one", numbers, len(want))
+		t.Fatalf("the pass wrote %q seasons %v, want %d of them — a season whose files never "+
+			"reached the parser has no row, and one whose files did has to have one",
+			seriesLabel, numbers, len(want))
 	}
 
 	// Compared by position rather than by number: season_repo orders by
@@ -604,25 +639,25 @@ func checkStoredSeasons(t *testing.T, s *Scanner, lib library.Library, want []st
 		gotSeason := seasons[i]
 
 		if gotSeason.Number != wantSeason.number {
-			t.Errorf("season row %d is number %d, want %d — the rows come back ascending, so a "+
-				"different number here is a different season entirely",
-				i, gotSeason.Number, wantSeason.number)
+			t.Errorf("%q season row %d is number %d, want %d — the rows come back ascending, so "+
+				"a different number here is a different season entirely",
+				seriesLabel, i, gotSeason.Number, wantSeason.number)
 			continue
 		}
 		if gotSeason.NumberingMode != wantSeason.mode {
-			t.Errorf("season %d NumberingMode = %q, want %q — this is the only thing the index "+
-				"records about how the numbers below it were read, and the only warning a "+
+			t.Errorf("%q season %d NumberingMode = %q, want %q — this is the only thing the "+
+				"index records about how the numbers below it were read, and the only warning a "+
 				"household gets that they may be wrong",
-				wantSeason.number, gotSeason.NumberingMode, wantSeason.mode)
+				seriesLabel, wantSeason.number, gotSeason.NumberingMode, wantSeason.mode)
 		}
 
 		episodes, err := s.db.Episodes().ListBySeason(t.Context(), gotSeason.ID)
 		if err != nil {
-			t.Fatalf("listing season %d's episodes: %v", wantSeason.number, err)
+			t.Fatalf("listing %q season %d's episodes: %v", seriesLabel, wantSeason.number, err)
 		}
 		if len(episodes) != len(wantSeason.episodes) {
-			t.Errorf("season %d has %d episode rows, want %d",
-				wantSeason.number, len(episodes), len(wantSeason.episodes))
+			t.Errorf("%q season %d has %d episode rows, want %d",
+				seriesLabel, wantSeason.number, len(episodes), len(wantSeason.episodes))
 			continue
 		}
 
@@ -630,16 +665,16 @@ func checkStoredSeasons(t *testing.T, s *Scanner, lib library.Library, want []st
 			gotEpisode := episodes[j]
 
 			if gotEpisode.EpisodeNumber != wantEpisode.number {
-				t.Errorf("season %d episode row %d is numbered %d, want %d — this is the number "+
-					"the household sees and the slot the next episode is played from, and it is "+
-					"persisted, so nothing downstream can tell a wrong one from a library that "+
-					"was named that way", wantSeason.number, j, gotEpisode.EpisodeNumber,
-					wantEpisode.number)
+				t.Errorf("%q season %d episode row %d is numbered %d, want %d — this is the "+
+					"number the household sees and the slot the next episode is played from, and "+
+					"it is persisted, so nothing downstream can tell a wrong one from a library "+
+					"that was named that way", seriesLabel, wantSeason.number, j,
+					gotEpisode.EpisodeNumber, wantEpisode.number)
 			}
 			if !samePtr(gotEpisode.AbsoluteNumber, wantEpisode.absolute) {
-				t.Errorf("season %d episode row %d has AbsoluteNumber %s, want %s — it is kept "+
-					"only for a season read as an absolute count, and it is the only record left "+
-					"of the number the file itself carried", wantSeason.number, j,
+				t.Errorf("%q season %d episode row %d has AbsoluteNumber %s, want %s — it is "+
+					"kept only for a season read as an absolute count, and it is the only record "+
+					"left of the number the file itself carried", seriesLabel, wantSeason.number, j,
 					showNumber(gotEpisode.AbsoluteNumber), showNumber(wantEpisode.absolute))
 			}
 		}
@@ -925,6 +960,40 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 				},
 			},
 		},
+		{
+			// #296: the same fixture as "a season the folder's own cap cut
+			// away…" above, with a skip under the same folder added on top —
+			// cappedHere and skippedHere both true for "Dark" at once. The cap
+			// diverts every one of season 2's own paths into cappedFolders
+			// before the loop that checks skippedFolders ever runs (folders is
+			// built first, entirely, in the loop above), so the skip changes
+			// nothing observable here — this row pins that findings' own
+			// map-keyed-by-folder shape (line ~243) cannot double-report
+			// "Dark" no matter how many of the four truncation causes apply to
+			// it at once, not because the two causes interact with each other.
+			name:          "a folder's own cap and a skip beneath it both firing report the folder truncated exactly once",
+			filler:        limit - 5,
+			seasonTwo:     true,
+			walkTruncated: false,
+			skipped:       skippedPrefixes{"Dark/Season 2": {}},
+			wantTruncated: []string{"Dark"},
+			want: []storedSeasonWant{
+				{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []storedEpisodeWant{
+						{number: 1}, {number: 2}, {number: 3},
+					},
+				},
+				{
+					number: 10,
+					mode:   library.NumberingAmbiguous,
+					episodes: []storedEpisodeWant{
+						{number: 7}, {number: 8},
+					},
+				},
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -961,6 +1030,97 @@ func TestReconcileSeriesTruncatedAnchor(t *testing.T) {
 			checkStoredSeasons(t, s, lib, tc.want)
 		})
 	}
+}
+
+// TestReconcileSeriesTruncatedAnchorScopedPerFolder covers #296: the skip
+// check reconcileSeries applies per series folder must not leak root-wide
+// onto a series folder that has no skip beneath it, in the same
+// reconcileSeries call.
+//
+// TestReconcileSeriesTruncatedAnchor's own table cannot state this — every
+// row there runs against exactly one series folder, "Dark", and
+// checkStoredSeasons hard-fails if more than one series row exists. This is
+// a scenario of its own instead: two series folders offered to one
+// reconcileSeries call, "Dark" with the same season-2 skip
+// TestReconcileSeriesTruncatedAnchor's own scenario 4 uses, and "Stranger
+// Things" with nothing skipped beneath it at all. skippedFolders is built
+// once from the whole run's skipped set (series.go's reconcileSeries,
+// skippedHere is looked up per folder from it inside the per-folder loop),
+// not recomputed per folder, so this is exactly the shape that could leak: a
+// skip anywhere in skipped protecting every folder rather than only the one
+// it names.
+func TestReconcileSeriesTruncatedAnchorScopedPerFolder(t *testing.T) {
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	current := make(map[string]library.MediaFile)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+	// Dark/Season 2 deliberately absent from current, standing in for the
+	// files a skip pruned before the walk ever enumerated them — the same
+	// fixture shape as TestReconcileSeriesTruncatedAnchor's "a season a
+	// skipped subtree hid cannot renumber it either".
+	seasonEpisodes(t, s, lib, current, "Dark/Season 10", 7, 8)
+
+	// A second, wholly unrelated series folder with no skip anywhere beneath
+	// it — season 1 season-relative, season 10 continuing it as one absolute
+	// count, the same shape TestReconcileSeriesTruncatedAnchor's own control
+	// case uses for "Dark" when nothing is truncated at all.
+	seasonEpisodes(t, s, lib, current, "Stranger Things/Season 1", 1, 2, 3)
+	seasonEpisodes(t, s, lib, current, "Stranger Things/Season 10", 7, 8)
+
+	skipped := skippedPrefixes{"Dark/Season 2": {}}
+	findings := reconcileWalk(t, s, lib, current, false, false, skipped)
+
+	if got, want := truncatedFolders(findings), []string(nil); !slices.Equal(got, want) {
+		t.Errorf("the folders reported as truncated are %v, want %v — a skipped subtree is not a "+
+			"ReasonSeriesFolderTruncated cause the way a folder's own cap is, for either folder",
+			got, want)
+	}
+
+	// "Dark": season 10 must not chain off season 1's own anchor and resolve
+	// absolute — the skip's protection working as intended, exactly as
+	// TestReconcileSeriesTruncatedAnchor's own scenario 4 already proves in
+	// isolation.
+	checkStoredSeasonsForFolder(t, s, lib, "Dark", []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2}, {number: 3},
+			},
+		},
+		{
+			number: 10,
+			mode:   library.NumberingAmbiguous,
+			episodes: []storedEpisodeWant{
+				{number: 7}, {number: 8},
+			},
+		},
+	})
+
+	// "Stranger Things": nothing about it was ever skipped, so it must
+	// resolve exactly as it would have alone — season 10 chaining forward as
+	// one absolute count with season 1. A leak that read skippedFolders as
+	// root-wide, rather than per folder, would wrongly demote this to
+	// NumberingAmbiguous too.
+	checkStoredSeasonsForFolder(t, s, lib, "Stranger Things", []storedSeasonWant{
+		{
+			number: 1,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 1}, {number: 2}, {number: 3},
+			},
+		},
+		{
+			number: 10,
+			mode:   library.NumberingAbsolute,
+			episodes: []storedEpisodeWant{
+				{number: 4, absolute: ptrTo(7)},
+				{number: 5, absolute: ptrTo(8)},
+			},
+		},
+	})
 }
 
 // TestWriteEpisodesReportsExcludedFileNotDuplicate covers #268: a file one of

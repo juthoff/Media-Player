@@ -42,16 +42,25 @@ const (
 	// reason served to a household would be worse than saying so.
 	unknownContainer = "unknown"
 
-	// probeDescriptorPath is the argument Probe and Extract hand ffprobe and
-	// ffmpeg in place of the file's own path. cmd.ExtraFiles puts the verified
-	// descriptor openInRoot returned at index 0, which lands at file descriptor
-	// 3 in the child's own table — standard input, output and error always
-	// occupy 0, 1 and 2, with or without a pipe attached to them, so an
-	// ExtraFiles slice of one is always 3 regardless of what Cmd.Stdout and
+	// probeDescriptorPath is the operand that names the verified descriptor
+	// openInRoot returned when it is the only entry in cmd.ExtraFiles — which
+	// is what every exec in this package builds today. That entry lands at
+	// file descriptor 3 in the child's own table: standard input, output and
+	// error always occupy 0, 1 and 2, with or without a pipe attached to them,
+	// so the first ExtraFiles entry is fd 3 regardless of what Cmd.Stdout and
 	// Cmd.Stderr are set to. /dev/fd/3 is what the kernel resolves back to that
 	// open file rather than a name the child would have to walk for itself, so
 	// what it reads is the file this package already fstat'd, not whatever the
 	// same name resolves to by the time the child gets to it.
+	//
+	// Probe and Extract no longer read this constant: the operand their argvs
+	// carry comes back from attachDescriptor, derived from the index the file
+	// actually took in the slice handed to cmd.ExtraFiles (issue #325), and
+	// today that is this same string. selfcheck.go's two descriptor checks do
+	// still name it directly, because a check that stages exactly one
+	// descriptor may state the answer rather than derive it —
+	// attachdescriptor_test.go's scenario 4 is what keeps the two spellings of
+	// fd 3 from parting company unnoticed.
 	//
 	// Both platforms this repository targets spell it the same way and reach
 	// the same open file, by two different mechanisms: /dev/fd is a symlink to
@@ -64,12 +73,15 @@ const (
 	// one read this package makes of it is scanFaststart's ReadAt, which runs
 	// after the probe has finished and moves no offset in any case.
 	//
-	// A fixed string rather than one built per call, and that is the point of
-	// it: unlike the joined path it replaces, nothing about a file's name or a
-	// library's layout can ever reach this argument, so the safeguards the two
-	// argv builders used to carry for a real path — probeArgs' trailing --,
-	// thumbnailArgs' reliance on an absolute path for its protocol-whitelist
-	// argument — no longer have anything untrusted to defend against.
+	// Derived from a descriptor index and nothing else, and that is the point
+	// of it: unlike the joined path it replaces, nothing about a file's name
+	// or a library's layout can ever reach this argument — not this constant,
+	// and not attachDescriptor's per-call answer either, which varies only
+	// with how many descriptors the caller has already attached. So the
+	// safeguards the two argv builders used to carry for a real path —
+	// probeArgs' trailing --, thumbnailArgs' reliance on an absolute path for
+	// its protocol-whitelist argument — no longer have anything untrusted to
+	// defend against.
 	//
 	// What it does still carry is a protocol. There is no scheme in front of
 	// it, so the child opens it through libavformat's file protocol like any
@@ -77,6 +89,36 @@ const (
 	// the input itself will not open at all.
 	probeDescriptorPath = "/dev/fd/3"
 )
+
+// attachDescriptor appends file to *extraFiles — which the caller assigns to
+// cmd.ExtraFiles unchanged — and returns the /dev/fd/N operand that names it
+// in the child's own descriptor table. Descriptors 0-2 are always standard
+// input, output and error, so entry i of ExtraFiles always lands at fd 3+i in
+// the child regardless of what Cmd.Stdout and Cmd.Stderr are set to.
+//
+// The operand holds only for a command whose ExtraFiles is that same slice:
+// appending further entries after this one is fine, since they take later
+// indices, but reordering or dropping one leaves the operand naming somebody
+// else's file. file stays the caller's — nothing here reads, closes
+// or fstats it — and it must still be open when the child is forked, since
+// that is when the descriptor is handed over.
+//
+// All three exec sites in this package go through it — Prober.run,
+// Thumbnailer.run and runDescriptorSelfCheck — rather than each
+// independently writing cmd.ExtraFiles = []*os.File{file} and separately
+// trusting probeDescriptorPath to still name index 0, which is all that
+// coupled the slice to the argv before. Building the slice and reading the
+// matching operand through one call is what keeps them from silently
+// drifting apart if a second ExtraFiles entry is ever added ahead of this
+// one, the hazard issue #325 is about; today, with exactly one entry, this
+// always returns probeDescriptorPath's own value.
+func attachDescriptor(extraFiles *[]*os.File, file *os.File) string {
+	*extraFiles = append(*extraFiles, file)
+	// +2, not +3: the append just above already counts this entry, so len is
+	// this entry's 1-based position and the child sees it at fd 3 + (that
+	// position - 1) — descriptors 0-2 always being stdin/stdout/stderr.
+	return fmt.Sprintf("/dev/fd/%d", len(*extraFiles)+2)
+}
 
 // Options configures New.
 type Options struct {
@@ -110,11 +152,16 @@ type Options struct {
 	// exactly as if this were left zero, which is what keeps a developer's
 	// darwin machine working unchanged.
 	MemoryLimit uint64
-	// SkipArgvSelfCheck disables the argv self-check New otherwise runs once
-	// against the resolved binary — see New's own doc comment and
-	// verifyProbeArgv for what that check does and why it exists (issue
-	// #208). False is what every real deployment wants: cmd/mediaserver
-	// never sets this.
+	// SkipArgvSelfCheck disables every construction-time self-check New
+	// otherwise runs against the resolved binary: the argv check
+	// (verifyProbeArgv, issue #208), the descriptor check
+	// (verifyProbeDescriptor, issue #324), and, when MemoryLimit is nonzero,
+	// the memory-ceiling check (verifyProbeMemoryCeiling, issue #329). The
+	// name predates the second and third and covers them deliberately rather
+	// than by oversight — a caller that stands a fake binary in ffprobe's
+	// place needs all of them waived or none, so the exemption is one
+	// decision. See New's own doc comment for what each check proves. False
+	// is what every real deployment wants: cmd/mediaserver never sets this.
 	//
 	// It exists for a caller that stands ffprobe up as a fake process to
 	// test its own handling of a real process's failures — a non-zero exit,
@@ -122,10 +169,10 @@ type Options struct {
 	// plausibly. Two packages in this repository do exactly that:
 	// internal/media's own fake-ffprobe harness (media_test.go's newFake,
 	// through NewForTest) and internal/scanner's (scanner_test.go's
-	// fakeFFprobe). Against either, running the real check would fail
+	// fakeFFprobe). Against either, running the real checks would fail
 	// construction outright for every scenario that stages a non-zero exit
 	// on purpose, and — for a fake that logs what it was asked about, the
-	// way internal/scanner's does — would also record the self-check's own
+	// way internal/scanner's does — would also record each check's own
 	// synthetic invocation as a call against no real file, corrupting every
 	// assertion built on that log.
 	SkipArgvSelfCheck bool
@@ -181,6 +228,37 @@ type Prober struct {
 // #208). See verifyProbeArgv for what the check runs and why it is narrower
 // than probeArgs itself, and Options.SkipArgvSelfCheck for the only callers
 // that should ever disable it.
+//
+// New then runs a second, distinct self-check: that the resolved binary can
+// actually open a file handed to it at /dev/fd/3, the fixed operand every
+// real probe uses in place of the file's own path. A deployment where that
+// does not resolve — a hardened base image, a masked /proc, an ffprobe build
+// that opens the operand differently — would otherwise fail every probe
+// identically with a populated -show_error object, which classifyProbeFailure
+// reads as an ordinary explained refusal and a rescan deletes every title in
+// the library for it (issue #324). A rejection returns an error wrapping
+// ErrProbeDescriptorUnusable.
+//
+// Only a failure to open that operand is a rejection: what the check hands
+// over is a throwaway file holding no media, so a refusal of its content is
+// the expected answer and construction proceeds on it. See verifyProbeDescriptor
+// for what it runs.
+//
+// When Options.MemoryLimit is nonzero, New runs a third self-check: that the
+// resolved binary can still start once the memory-limit trampoline is added,
+// not merely under a direct exec. probeArgs' argv is already proven
+// acceptable directly by the first check above, so a failure that appears
+// only once the trampoline is added can only be the configured RLIMIT_AS
+// ceiling — too tight for ffprobe to finish loading its own shared
+// libraries, the failure mode #216 already names as unmeasured against the
+// add-on's real build. Without this, that ceiling only surfaces later, as
+// ErrProbeMemoryLimitFailed on the first real probe, one root at a time,
+// for as long as it stays wrong (issue #329). A rejection returns an error
+// wrapping ErrProbeMemoryCeilingUnusable.
+//
+// All three checks are gated by the same Options.SkipArgvSelfCheck, and all
+// three run once here rather than per file, on the same argument New
+// resolves the binary once. See verifyProbeMemoryCeiling for what it runs.
 func New(opts Options) (*Prober, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("media: a logger is required")
@@ -196,9 +274,19 @@ func New(opts Options) (*Prober, error) {
 		// missing ffmpeg package from one installed without an execute bit.
 		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrProbeUnavailable, err)
 	}
+	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, "probes")
+
 	if !opts.SkipArgvSelfCheck {
 		if err := verifyProbeArgv(context.Background(), binary); err != nil {
 			return nil, err
+		}
+		if err := verifyProbeDescriptor(context.Background(), binary, opts.Logger); err != nil {
+			return nil, err
+		}
+		if memoryLimit > 0 {
+			if err := verifyProbeMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -206,8 +294,6 @@ func New(opts Options) (*Prober, error) {
 	if timeout <= 0 {
 		timeout = defaultProbeTimeout
 	}
-
-	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, "probes")
 
 	return &Prober{
 		binary:      binary,
@@ -286,9 +372,10 @@ func (p *Prober) Binary() string { return p.binary }
 //   - *ProbeError, matched with errors.As, when ffprobe ran and refused the file
 //   - ErrNotRegularFile, when something other than a regular file stands where
 //     the walk saw one — the last component of relPath, or a component above it
-//     that has become a symbolic link out of the library root, which os.Root
-//     refuses as it resolves and this package folds into the same sentinel
-//     rather than reporting as a plain error (issue #96)
+//     that has become a symbolic link out of the library root or a
+//     non-directory, either of which os.Root refuses as it resolves and this
+//     package folds into the same sentinel rather than reporting as a plain
+//     error (issue #96 for the link, #326 for the non-directory)
 //   - ErrOutputTooLarge, when ffprobe printed more than the cap allows
 //   - ErrMalformedOutput, when it exited cleanly and printed something that is
 //     not the document this package reads
@@ -296,6 +383,11 @@ func (p *Prober) Binary() string { return p.binary }
 //   - ErrProbeMemoryLimitFailed, when Options.MemoryLimit is set and the
 //     trampoline could not apply its ceiling or could not start ffprobe at all,
 //     so nothing ever read this file — a fact about the machine, not about it
+//   - ErrProbeDescriptorUnusable, when ffprobe could not open the descriptor
+//     this call had already opened and fstat'd, so it never read this file
+//     either — /dev/fd has stopped resolving and every later probe will fail
+//     identically, which is why it is told apart from the *ProbeError it
+//     arrives looking like (issue #324)
 //   - an fs error, matching fs.ErrNotExist or fs.ErrPermission, when the file
 //     could not be opened
 //   - context.DeadlineExceeded when the probe outlived Options.Timeout, or
@@ -319,14 +411,24 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	// The stored form: slash-relative and never escaping, as the scanner's walk
 	// produces it. Checked anyway, because the value has been through a database
 	// since then and a corrupt row should be a refusal rather than a syscall.
-	name := filepath.FromSlash(relPath)
+	//
+	// Cleaned before the locality check, not just converted: IsLocal accepts a
+	// name that stays lexically inside the root even uncleaned — a trailing
+	// separator, or an internal ".." that never climbs out — and either shape
+	// still reaches os.Root as a multi-component path. That resolves a
+	// "regular file" component as if it needed to contain something and
+	// fails with the same ENOTDIR a real substitution produces, misreading a
+	// row nothing happened to as issue #326's case. Clean collapses both
+	// shapes to the single name they actually mean before either predicate
+	// in open.go ever sees the resulting error (issue #327).
+	name := filepath.Clean(filepath.FromSlash(relPath))
 	if !filepath.IsLocal(name) {
 		return Info{}, errors.New("media: a path inside the library root is required")
 	}
-	// Never reaches ffprobe's argv any more — probeArgs hands it
-	// probeDescriptorPath instead — so this is kept only for what a caller
-	// cannot get from the descriptor alone: a name to attach to a diagnostic
-	// logged below, and to scanFaststart's own warning.
+	// Never reaches ffprobe's argv any more — probeArgs hands it a /dev/fd
+	// operand instead — so this is kept only for what a caller cannot get
+	// from the descriptor alone: a name to attach to a diagnostic logged
+	// below, and to scanFaststart's own warning.
 	path := filepath.Join(rootPath, name)
 
 	// Derived once, here rather than around the exec alone, so that the box walk
@@ -372,7 +474,7 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 	if isMP4 {
 		faststart, err = scanFaststart(ctx, file, stat.Size())
 		if err != nil {
-			p.logger.Warn("could not read the file's box layout", "path", path, "error", err)
+			p.logger.WarnContext(ctx, "could not read the file's box layout", "path", path, "error", err)
 			faststart = nil
 		}
 	}
@@ -414,29 +516,38 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 
 // output runs ffprobe and decodes what it printed.
 //
-// The four failure modes are kept apart here so that Probe reads as the happy
-// path: a process that would not run at all, a process that ran and rejected the
-// file, output past the size cap, and output that is not the document this
-// package expects. The first two take precedence over the cap — a rejected file
-// should report why it was rejected, not that its error output was long.
+// The failure modes are kept apart here so that Probe reads as the happy path:
+// a process that would not run at all; a run the machine broke rather than the
+// file, which is a signal, a trampoline that never reached ffprobe, or an
+// operand ffprobe could not open; a process that ran and rejected the file;
+// output past the size cap; and output that is not the document this package
+// expects. Everything before the cap takes precedence over it — a rejected
+// file should report why it was rejected, not that its error output was long,
+// and a machine-level fault should report itself rather than either.
 //
 // file is the descriptor openInRoot already verified, and is what ffprobe
-// actually reads: it reaches the child at fd 3 and the argv names it as
-// probeDescriptorPath. path is never handed to ffprobe at all and is here for
+// actually reads: run attaches it to cmd.ExtraFiles and hands back the
+// operand the argv named it by, and it is that returned operand — not the
+// probeDescriptorPath constant — this matches ffprobe's own diagnostic line
+// against when deciding whether a failed open was the descriptor itself
+// (issue #325). path is never handed to ffprobe at all and is here for
 // the log line alone — which is the one place a real name is still wanted,
 // since ffprobe's own diagnostics now say /dev/fd/3, and that identifies
 // nothing in a scan of five thousand files. It must go no further than that
 // line: nothing returned from here may carry it.
 func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeOutput, error) {
-	stdout, stderr, runErr := p.run(ctx, file)
+	stdout, stderr, operand, runErr := p.run(ctx, file)
 
 	// The terminus for ffprobe's diagnostics: it glues its input argument —
-	// probeDescriptorPath, not the file's own path — into every one of them,
-	// and errors from here become rows served to clients. Only the first line
-	// is kept, because a library of broken files would otherwise write eight
-	// kibibytes each into the add-on's journal.
-	if diagnostics := firstLine(string(stderr.Bytes())); diagnostics != "" {
-		p.logger.Warn("ffprobe reported a problem", "path", path, "output", diagnostics)
+	// operand, not the file's own path — into every one of them, and errors
+	// from here become rows served to clients. Only the first line is kept,
+	// because a library of broken files would otherwise write eight
+	// kibibytes each into the add-on's journal. Also read below, to decide
+	// whether an open failure is about operand itself rather than a name
+	// nested inside the file's own content.
+	diagnostics := firstLine(string(stderr.Bytes()))
+	if diagnostics != "" {
+		p.logger.WarnContext(ctx, "ffprobe reported a problem", "path", path, "output", diagnostics)
 	}
 
 	var output probeOutput
@@ -473,6 +584,32 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeO
 		if decodeErr == nil && output.Error != nil {
 			probeErr.Code = output.Error.Code
 			probeErr.Message = output.Error.String
+		}
+		// Recognised ahead of the plain *ProbeError return below: this shape
+		// means ffprobe could not open probeDescriptorPath itself, on a file
+		// this call already holds open and fstat'd — a fact about the
+		// deployment, not about that file. New's own construction-time check
+		// (verifyProbeDescriptor) exists to catch this before a scan ever
+		// starts; this is the same recognition applied to a probe that
+		// reaches it anyway, so the scanner can abort the root instead of
+		// reading it as an explained refusal (issue #324).
+		//
+		// descriptorOpenFailed alone is not enough: probeArgs deliberately
+		// carries no -format_whitelist (see that function's own comment), so
+		// the demuxer is chosen by content, and a file whose bytes are an HLS
+		// playlist or ffconcat script naming a segment that does not exist
+		// fails with this exact AVERROR(ENOENT) shape for a name nested
+		// inside the file, not for the descriptor operand itself. ffprobe
+		// glues whichever name actually failed to open onto the front of its
+		// own diagnostic line, so requiring that line to name operand — the
+		// same value run just handed ffprobe via attachDescriptor, not the
+		// probeDescriptorPath constant, so this still matches correctly even
+		// if a second ExtraFiles entry ever shifts it off /dev/fd/3 — is what
+		// tells "the operand itself" apart from "something the file's
+		// content pointed at". The same discriminator verifyExtractDescriptor
+		// uses, since ffmpeg's stderr is all it has to go on.
+		if descriptorOpenFailed(probeErr) && strings.HasPrefix(diagnostics, operand+":") {
+			return probeOutput{}, fmt.Errorf("%w: %s", ErrProbeDescriptorUnusable, probeErr.Message)
 		}
 		return probeOutput{}, probeErr
 	}

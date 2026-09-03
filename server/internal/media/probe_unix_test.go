@@ -22,7 +22,10 @@
 //  9. nothing but a regular file is probed, whatever the name points at —
 //     checks, per entry: that the error unwraps to ErrNotRegularFile, that the
 //     fake ffprobe recorded no argv, and that the error text names neither the
-//     root nor the entry
+//     root nor the entry; entries cover a named pipe, a symbolic link out of
+//     the root as the final component, one pointing back inside it, a
+//     directory, an intermediate directory component replaced by a symlink out
+//     of the root, and one replaced by a regular file
 //  10. a named pipe in place of a file does not outlive the probe's deadline —
 //     checks: that every error from a long run against a name being swapped
 //     between a regular file and a named pipe is nil or ErrNotRegularFile, and
@@ -135,6 +138,8 @@ func TestProbeEntryKind(t *testing.T) {
 	writeFile(t, filepath.Join(outsideDir, "Folge.mp4"), notMP4)
 	symlink(t, outsideDir, filepath.Join(root, "Aussenlager"))
 
+	writeFile(t, filepath.Join(root, "Mauer"), notMP4)
+
 	tests := []struct {
 		name    string
 		relPath string
@@ -167,6 +172,14 @@ func TestProbeEntryKind(t *testing.T) {
 			// same error as the entries above (issue #96).
 			name:    "an intermediate directory component replaced by a symlink out of the root",
 			relPath: "Aussenlager/Folge.mp4",
+		},
+		{
+			// Not the last component either, but ENOTDIR rather than an escape:
+			// os.Root has nothing to resolve "Folge.mp4" against once "Mauer" is
+			// a regular file, and openInRoot's intermediateNotDir is what folds
+			// this into the same error as the entries above (issue #326).
+			name:    "an intermediate directory component replaced by a regular file",
+			relPath: "Mauer/Folge.mp4",
 		},
 	}
 
@@ -280,13 +293,17 @@ func TestProbeNamedPipeRace(t *testing.T) {
 	writeFile(t, original, notMP4)
 	writeFile(t, visible, notMP4)
 
-	// The timeout is deliberately loose. It bounds the ffprobe run and the box
+	// The timeout is deliberately loose — tied to probeBound itself rather than
+	// an independent constant, so it can never fire before the bound that
+	// actually governs this test does. It bounds the ffprobe run and the box
 	// walk and can do nothing about an open parked in the kernel, so tightening
-	// it would only make the scenario fail on a loaded machine — four goroutines
-	// fork against a fifth renaming as fast as the filesystem allows, and every
-	// other scenario in this package is running beside them. probeBound is what
-	// actually bounds this test.
-	fake := newFake(t, fakeOptions{stdout: minimalMP4JSON, timeout: 10 * time.Second})
+	// it below probeBound would only reintroduce the failure this pairing
+	// exists to prevent: four goroutines fork against a fifth renaming as fast
+	// as the filesystem allows, every other scenario in this package is running
+	// beside them, and a real ffprobe process under that load can take longer
+	// than a fixed handful of seconds to so much as start. A prior fixed 10s
+	// value was observed to fail this way on a loaded machine (issue #161).
+	fake := newFake(t, fakeOptions{stdout: minimalMP4JSON, timeout: probeBound})
 
 	swapping := make(chan struct{})
 	swapped := make(chan struct{})

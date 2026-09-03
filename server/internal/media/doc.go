@@ -104,7 +104,9 @@
 // ErrNotRegularFile: an intermediate directory that has become a link out of
 // the root stands on the same footing as a substituted final component, rather
 // than leaving the household told that a substitution merely could not be read
-// (issue #96).
+// (issue #96). An intermediate directory replaced by a non-directory instead of
+// a link gets the same treatment, matched on syscall.ENOTDIR rather than on a
+// message (issue #326).
 //
 // Three steps, doing three different jobs:
 //
@@ -127,8 +129,9 @@
 // inside the root, or the probe fails with ErrNotRegularFile.
 //
 // And that descriptor is what ffprobe or ffmpeg actually reads. It reaches the
-// child over cmd.ExtraFiles, and the argv names it as probeDescriptorPath —
-// /dev/fd/3, which the kernel resolves back to that open file rather than
+// child over cmd.ExtraFiles, and the argv names it by the /dev/fd/N operand
+// attachDescriptor derives from the index it took in that slice — /dev/fd/3
+// today, which the kernel resolves back to that open file rather than
 // walking a name for itself. Nothing downstream of the fstat above re-opens
 // anything by name, so the file this package decided on is the file the child
 // describes or takes a frame from — not whatever the stored name happens to
@@ -208,6 +211,33 @@
 // argv fails identically for every file — rather than at a full rescan's
 // mass deletion of a library whose every probe just started failing (#208).
 //
+// ErrProbeDescriptorUnusable is a machine-level fault of the same family and
+// the one that arrives wearing a file's clothes: ffprobe reports a failed
+// open of probeDescriptorPath through the very -show_error object it reports
+// a corrupt file through, so nothing about the shape says the deployment
+// rather than the title. New catches it at construction against the same
+// synthetic self-test the argv check uses (selfcheck.go), and Probe
+// recognises it again at runtime for a /dev/fd that stops resolving later —
+// which is what lets scanner.classifyProbeFailure stop the root instead of
+// recording an explained refusal against every file at once and letting the
+// next full rescan delete them all (#324). ErrExtractDescriptorUnusable is
+// its extraction-side counterpart and exists only at construction: ffmpeg's
+// failed open is prose rather than data, and one that slips past costs
+// pictures rather than titles.
+//
+// ErrProbeMemoryCeilingUnusable exists only at construction too, and only
+// when Options.MemoryLimit is nonzero: New reruns the same argv the argv
+// check already proved acceptable directly, this time through
+// internal/memlimit's trampoline, so a failure that appears only once the
+// trampoline is added can be read as the configured RLIMIT_AS ceiling and
+// nothing else. Without it, that ceiling only surfaces later, against a real
+// file, as ErrProbeMemoryLimitFailed — the identical fact, discovered one
+// scan root at a time instead of once at boot (#329).
+// ErrExtractMemoryCeilingUnusable is its extraction-side counterpart, on the
+// same terms ErrExtractArgvRejected already stands to ErrProbeArgvRejected:
+// milder once it happens, since a wrong ceiling costs every title its
+// thumbnail rather than its row.
+//
 // ErrNotRegularFile belongs to the file's side of that split, and is the one
 // outcome no child process is ever started for: whatever stands in the file's
 // place is refused before ffprobe is forked, whether that is the last component
@@ -255,19 +285,18 @@
 // where ProbeError carries a description when ffprobe got far enough to print
 // one. ffmpeg has no -show_error, so there is no account of the fault to be
 // had as data — every line it writes is prose, with its input argument glued
-// to the front. That costs little on the extraction side, because nothing acts on
-// why: a failed extraction only ever costs a picture. On the probe side it
-// costs more than it once did: #206's decode bound can cut ffprobe off
-// partway through the document it had begun printing, which leaves Code and
-// Message both zero and Error() falling back to the bare exit status — a
-// probe failure decides whether a file is a title at all. Since #213 the
-// household no longer gets that bare number for it, though: scanner.
-// classifyProbeFailure reads an empty Message as reason to keep the file
-// rather than report the number, so the only class of refusal ExtractError's
-// asymmetry describes now reaches a client is the one ffprobe did explain.
-// ExtractError's simplicity means the rule above holds for it by construction
-// rather than by care: a bare exit status was never going to carry a path in
-// the first place.
+// to the front. That costs little on the extraction side, because nothing acts
+// on why: a failed extraction only ever costs a picture. On the probe side it
+// costs more than it once did: #206's decode bound can cut ffprobe off partway
+// through the document it had begun printing, which leaves Code and Message
+// both zero and Error() falling back to the bare exit status — a probe failure
+// decides whether a file is a title at all. Since #213 the household no longer
+// gets that bare number for it, though: scanner.classifyProbeFailure reads an
+// empty Message as reason to keep the file rather than report the number, so
+// the only class of refusal ExtractError's asymmetry describes now reaches a
+// client is the one ffprobe did explain. ExtractError's simplicity means the
+// rule above holds for it by construction rather than by care: a bare exit
+// status was never going to carry a path in the first place.
 //
 // # Cost, and reading files nobody in the household wrote
 //
@@ -330,19 +359,19 @@
 // with the title itself: reported as an unmatched file for one never indexed;
 // for one this library already held, since #213 it is kept instead —
 // scanner.classifyProbeFailure recognises this refusal's own empty-Message
-// shape, distinct from an ordinary explained refusal, and leaves the row
-// alone rather than letting the reconcile pass remove it. That reason also
-// comes with less than the
-// "reason a human can act on" the -format_whitelist paragraph above promises:
-// #206's refusal can cut ffprobe off partway through the document it had
-// begun printing, in which case ProbeError carries no message at all (see the
-// Errors section above) — the same shape #213 now reads as a reason to keep
-// the row rather than as license to drop it. Worse, and accepted anyway: the
-// unbounded decode this closes was never conditional on the file being
-// crafted. Real 8K content is the case that would hit it, not a fictional
-// one, and leaving that path open would have left #206's exposure reachable
-// by an honest library rather than only by an attacker — #213 bounds that
-// exposure to a report rather than a deletion for anything already indexed.
+// shape, distinct from an ordinary explained refusal, and leaves the row alone
+// rather than letting the reconcile pass remove it. That reason also comes
+// with less than the "reason a human can act on" the -format_whitelist
+// paragraph above promises: #206's refusal can cut ffprobe off partway through
+// the document it had begun printing, in which case ProbeError carries no
+// message at all (see the Errors section above) — the same shape #213 now
+// reads as a reason to keep the row rather than as license to drop it. Worse,
+// and accepted anyway: the unbounded decode this closes was never conditional
+// on the file being crafted. Real 8K content is the case that would hit it,
+// not a fictional one, and leaving that path open would have left #206's
+// exposure reachable by an honest library rather than only by an attacker —
+// #213 bounds that exposure to a report rather than a deletion for anything
+// already indexed.
 //
 // The output cap bounds what this process holds, not what ffprobe allocates
 // while demuxing. Part of that demux is itself a decode, and that part is no
@@ -418,24 +447,25 @@
 // fixed-size headers are read, nothing is ever allocated from a length the file
 // supplied, and anything that stops looking like MP4 ends the walk with nil.
 //
-// Three limits are known and accepted. A frame inside the pixel budget can still
-// be expensive to decode, for two reasons that compound. Both -max_pixels flags
-// count pixels and can count nothing else, so wherever a bound is stated to a
-// child rather than decided before forking one, bit depth and chroma are still
-// the file's to pick and one frame's cost varies several times over inside the
-// same ceiling — DecodableGeometry closes that only for a file whose header is
-// honest about its geometry, and only on the extraction side, since it reads
-// fields a probe has to have produced first (#205). And -max_pixels bounds one
-// picture while -max_alloc bounds one block, so neither bounds the reference
-// list behind them. A 4K stream with a deep buffer costs hundreds of megabytes
-// in many separate allocations on a machine that has a gigabyte — the total
-// nothing per-flag bound counts, as above. internal/memlimit's RLIMIT_AS
-// ceiling is what catches the sum instead, on both children, but its own exact
-// value is itself the residual now: it is provisional rather than measured
-// against the deployment's actual ffmpeg build, which does not exist yet, so a
-// household running a build meaningfully different from the one this was
-// checked against is not fully covered by a number chosen for a different one.
-// The deadline bounds only how long any of this is held.
+// Three limits are known and accepted. A frame inside the pixel budget can
+// still be expensive to decode, for two reasons that compound. Both
+// -max_pixels flags count pixels and can count nothing else, so wherever a
+// bound is stated to a child rather than decided before forking one, bit depth
+// and chroma are still the file's to pick and one frame's cost varies several
+// times over inside the same ceiling — DecodableGeometry closes that only for
+// a file whose header is honest about its geometry, and only on the extraction
+// side, since it reads fields a probe has to have produced first (#205). And
+// -max_pixels bounds one picture while -max_alloc bounds one block, so neither
+// bounds the reference list behind them. A 4K stream with a deep buffer costs
+// hundreds of megabytes in many separate allocations on a machine that has a
+// gigabyte — the total nothing per-flag bound counts, as above.
+// internal/memlimit's RLIMIT_AS ceiling is what catches the sum instead, on
+// both children, but its own exact value is itself the residual now: it is
+// provisional rather than measured against the deployment's actual ffmpeg
+// build, which does not exist yet, so a household running a build meaningfully
+// different from the one this was checked against is not fully covered by a
+// number chosen for a different one. The deadline bounds only how long any of
+// this is held.
 //
 // A file rotated by a display matrix reports its coded orientation, because
 // nothing here reads the matrix.

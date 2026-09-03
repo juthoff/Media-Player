@@ -73,8 +73,10 @@
 //  49. every season under a root comes back grouped by its series — checks: the
 //     (Season.SeriesID, Season.Number) pairs ListByLibrary returns and their
 //     order, the Season.EpisodeCount on each row, that a series holding no
-//     seasons contributes nothing, and that no season under a second root
-//     appears while that root still lists its own
+//     seasons contributes nothing, that no season under a second root
+//     appears while that root still lists its own, and that
+//     ListByLibraryLean returns the identical rows and order with
+//     EpisodeCount always zero
 //  50. every episode under a root comes back grouped by its series — checks: the
 //     (Episode.SeriesID, SeasonNumber, EpisodeNumber) triples ListByLibrary
 //     returns and their order, the Title, SeasonID and MediaFileID on each row,
@@ -1610,6 +1612,31 @@ func TestRepositories(t *testing.T) {
 		if seasons, err := db.Seasons().ListByLibrary(t.Context(), other.ID); err != nil ||
 			len(seasons) != 1 || seasons[0].ID != elsewhere.ID {
 			t.Errorf("the other root lists %v, %v; want the one season seeded under it", seasons, err)
+		}
+
+		// ListByLibraryLean is the scanner's own read of the same root: the same
+		// (SeriesID, Number) rows in the same order as ListByLibrary, but with
+		// EpisodeCount always zero — seasonColumnsLean omits the column
+		// entirely, so this pins the scanner's read path pays nothing for a
+		// count it never reads (#320), while proving the leaner query still
+		// selects the identical set of rows the API-facing one does.
+		lean, err := db.Seasons().ListByLibraryLean(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibraryLean() = %v, want nil", err)
+		}
+		leanGot := make([]slot, 0, len(lean))
+		for _, season := range lean {
+			leanGot = append(leanGot, slot{season.SeriesID, season.Number})
+			if season.EpisodeCount != 0 {
+				t.Errorf("ListByLibraryLean() season %d of series %q reports EpisodeCount %d, "+
+					"want 0 — the lean column list carries no episode_count to read one from, "+
+					"however many episodes the season actually has (this one, %s, has some)",
+					season.Number, season.SeriesID, season.EpisodeCount, season.ID)
+			}
+		}
+		if !slices.Equal(leanGot, want) {
+			t.Errorf("ListByLibraryLean() returned %v, want %v — the same rows in the same order "+
+				"as ListByLibrary, minus EpisodeCount", leanGot, want)
 		}
 	})
 

@@ -108,6 +108,32 @@ func (r *MediaFileRepo) UpsertMany(ctx context.Context, files []library.MediaFil
 	return stored, nil
 }
 
+// placeholders returns the "?,?,...,?" VALUES list for n bound parameters,
+// so a caller sizes it off the argument slice it is about to bind rather than
+// hand-counting a separate literal that can drift from that count.
+func placeholders(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+// mediaFileArgs returns f's fields as bound arguments, in mediaFileColumns
+// order. It is the one place upsertMediaFileOne's INSERT builds its argument
+// list from, so that list and the VALUES placeholder count derived from it
+// cannot drift apart the way three independently hand-kept lists could.
+func mediaFileArgs(f library.MediaFile) []any {
+	return []any{
+		f.ID, f.LibraryID, f.RelativePath, f.SizeBytes, f.ModTime.UnixNano(),
+		nullString(f.Container), nullString(f.VideoCodec), nullString(f.AudioCodec),
+		nullFloat64(f.DurationSeconds), nullInt(f.Width), nullInt(f.Height),
+		nullString(f.PixFmt), nullInt64(f.BitsPerRawSample), nullInt(f.VideoStreamIndex),
+		nullInt64(f.BitrateBps), nullBool(f.Faststart), f.Playable,
+		nullString(f.PlayabilityReason), nullTime(f.ProbedAt),
+		formatTime(f.CreatedAt), formatTime(f.UpdatedAt),
+	}
+}
+
 // upsertMediaFileOne writes one file inside a transaction the caller has
 // already opened — the shared body Upsert and UpsertMany both run per row, so
 // the statement and its column list live in exactly one place.
@@ -139,17 +165,20 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 		}
 	}
 
-	// Four lists in lockstep by hand: mediaFileColumns, the VALUES
-	// placeholders, this SET clause and the bound arguments below. Three of
-	// the four fail loudly on a mismatched count; the SET clause does not —
-	// a column left out of it inserts correctly on a new row and then never
-	// updates again, so a re-probe of an existing file keeps the stale
-	// value silently. id, library_id, relative_path and created_at are
-	// missing from it on purpose: Upsert's own contract above is that
-	// those survive a re-probe unchanged.
+	// Three lists in lockstep, two of them by hand: mediaFileColumns, this
+	// SET clause and mediaFileArgs' return order. The VALUES placeholders
+	// are no longer a fourth — they're sized off len(args), so they cannot
+	// drift from the argument count. mediaFileColumns and the SET clause
+	// still have to be kept in sync with mediaFileArgs by hand: the SET
+	// clause fails silently on a mismatch — a column left out of it inserts
+	// correctly on a new row and then never updates again, so a re-probe of
+	// an existing file keeps the stale value silently. id, library_id,
+	// relative_path and created_at are missing from it on purpose: Upsert's
+	// own contract above is that those survive a re-probe unchanged.
+	args := mediaFileArgs(stored)
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO media_file (`+mediaFileColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (`+placeholders(len(args))+`)
 		ON CONFLICT (id) DO UPDATE SET
 			size_bytes = excluded.size_bytes,
 			mtime_unix_nano = excluded.mtime_unix_nano,
@@ -168,14 +197,7 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 			playability_reason = excluded.playability_reason,
 			probed_at = excluded.probed_at,
 			updated_at = excluded.updated_at`,
-		stored.ID, stored.LibraryID, stored.RelativePath, stored.SizeBytes,
-		stored.ModTime.UnixNano(),
-		nullString(stored.Container), nullString(stored.VideoCodec), nullString(stored.AudioCodec),
-		nullFloat64(stored.DurationSeconds), nullInt(stored.Width), nullInt(stored.Height),
-		nullString(stored.PixFmt), nullInt64(stored.BitsPerRawSample), nullInt(stored.VideoStreamIndex),
-		nullInt64(stored.BitrateBps), nullBool(stored.Faststart), stored.Playable,
-		nullString(stored.PlayabilityReason), nullTime(stored.ProbedAt),
-		formatTime(stored.CreatedAt), formatTime(stored.UpdatedAt))
+		args...)
 	if err != nil {
 		return library.MediaFile{}, err
 	}
@@ -290,7 +312,7 @@ const deleteManyChunkSize = 500
 // deleteManyChunkSize chunk, built once rather than by every full chunk a
 // large removal pass issues. DeleteMany only recomputes it for a batch's
 // final, possibly shorter chunk.
-var deleteManyPlaceholders = strings.Repeat("?,", deleteManyChunkSize-1) + "?"
+var deleteManyPlaceholders = placeholders(deleteManyChunkSize)
 
 // DeleteMany removes a set of files and, by cascade, the movies or episodes
 // that played from them — the batch counterpart to Delete, for a removal pass
@@ -332,12 +354,12 @@ func (r *MediaFileRepo) DeleteMany(ctx context.Context, ids []string) error {
 			for i, id := range chunk {
 				args[i] = id
 			}
-			placeholders := deleteManyPlaceholders
+			idPlaceholders := deleteManyPlaceholders
 			if len(chunk) != deleteManyChunkSize {
-				placeholders = strings.Repeat("?,", len(chunk)-1) + "?"
+				idPlaceholders = placeholders(len(chunk))
 			}
 			if _, err := tx.ExecContext(ctx,
-				`DELETE FROM media_file WHERE id IN (`+placeholders+`)`, args[:len(chunk)]...); err != nil {
+				`DELETE FROM media_file WHERE id IN (`+idPlaceholders+`)`, args[:len(chunk)]...); err != nil {
 				return err
 			}
 		}

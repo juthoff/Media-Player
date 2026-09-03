@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -187,11 +188,15 @@ func (s *Scanner) reconcileSeries(
 		}
 	}
 
-	// Built once, from the same index every other change-detection decision
-	// in this function already reads, so writeEpisodes can tell apart the two
-	// reasons a slot it wants can still be held without paying for a query of
-	// its own. See slotHolders' own doc.
-	holders := slotHolders(index)
+	// Built at most once, from the same index every other change-detection
+	// decision in this function already reads, so writeEpisodes can tell apart
+	// the two reasons a slot it wants can still be held without paying for a
+	// query of its own. sync.OnceValue rather than an eager call: writeEpisodes
+	// only reaches for this inside its stall branch, which a scan of an
+	// unchanged library never enters, so building it unconditionally on every
+	// call would pay slotHolders' full pass over index.episodes for a value the
+	// common case never reads. See slotHolders' own doc.
+	holders := sync.OnceValue(func() map[episodeSlot]string { return slotHolders(index) })
 
 	// Sorted rather than ranged over directly: once a folder can overflow
 	// maxSeriesFolderFiles below, which paths get kept has to be the same on
@@ -209,11 +214,6 @@ func (s *Scanner) reconcileSeries(
 	// this function never calls, but a shared name inside one package is one
 	// more thing a reader has to keep straight between the two files.
 	cappedFolders := make(map[string]struct{})
-	// parsedPaths is every path handed to naming.ParseSeries this run, not
-	// current — a file past maxSeriesFolderFiles' cut keeps its row and its
-	// slot but drops out here, one loop later. See writeEpisodes's own doc
-	// for why the distinction matters (#268).
-	parsedPaths := make(map[string]struct{}, len(paths))
 	for _, relPath := range paths {
 		folder, below, nested := strings.Cut(relPath, "/")
 		if !nested {
@@ -238,11 +238,31 @@ func (s *Scanner) reconcileSeries(
 		// The folder segment is stripped here and internal/naming joins it back
 		// on, so every path it returns is root-relative — the key current holds.
 		folders[folder] = append(folders[folder], below)
-		parsedPaths[relPath] = struct{}{}
 	}
 	for _, folder := range slices.Sorted(maps.Keys(cappedFolders)) {
 		findings = append(findings, finding{folder, ReasonSeriesFolderTruncated})
 	}
+
+	// parsedPaths is every path handed to naming.ParseSeries this run, not
+	// current — a file past maxSeriesFolderFiles' cut keeps its row and its
+	// slot but drops out here, one loop later. See writeEpisodes's own doc for
+	// why the distinction matters (#268).
+	//
+	// Rebuilt from folders — the folder/below pairs the loop above already
+	// kept for exactly the same reason (a path that passed the same cap) —
+	// rather than collected inline in that loop, and wrapped in sync.OnceValue
+	// so the second pass over the same information only happens inside
+	// writeEpisodes's stall branch, which a scan of an unchanged library never
+	// reaches.
+	parsedPaths := sync.OnceValue(func() map[string]struct{} {
+		m := make(map[string]struct{}, len(paths))
+		for folder, belows := range folders {
+			for _, below := range belows {
+				m[folder+"/"+below] = struct{}{}
+			}
+		}
+		return m
+	})
 
 	// Reduced to skipped's top-level segments once here rather than searched
 	// per folder below: a series folder is always a top-level segment itself
@@ -613,9 +633,11 @@ type episodeSlot struct {
 // storage.ErrConflict; only cross-referencing the slot's holder against the
 // set of paths this run actually parsed tells them apart.
 //
-// Built once per reconcileSeries call from the same rootIndex every other
-// change-detection decision in this file already reads, so distinguishing the
-// two costs no query beyond the one loadRoot already paid for.
+// Called at most once per reconcileSeries call, from the same rootIndex every
+// other change-detection decision in this file already reads — reconcileSeries
+// wraps it in sync.OnceValue, so distinguishing the two costs no query beyond
+// the one loadRoot already paid for, and no pass over index.episodes on a
+// call that never reaches writeEpisodes's stall branch at all.
 func slotHolders(index rootIndex) map[episodeSlot]string {
 	// The path rather than the identifier: writeEpisodes tests the holder
 	// against a set of paths, and an identifier would miss every lookup
@@ -698,6 +720,12 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 // exactly this join. See ReasonEpisodeSlotHeld's and slotHolders' own docs
 // (#268).
 //
+// Both are sync.OnceValue-wrapped rather than plain maps: reconcileSeries
+// builds them for every call, but this join is the only place either is
+// read, and this branch is the one this whole doc comment says a stall makes
+// rare. Calling either here is what actually pays for building it, the first
+// time, for the whole of this reconcileSeries call.
+//
 // More than maxEpisodeSlotHeldFindings blocked files reporting
 // ReasonEpisodeSlotHeld folds every one of them into a single
 // ReasonEpisodeSlotHeldTruncated finding naming the folder instead — never a
@@ -713,8 +741,8 @@ func (s *Scanner) writeEpisodes(
 	ctx context.Context,
 	folder string,
 	queue []pendingEpisode,
-	holders map[episodeSlot]string,
-	parsedPaths map[string]struct{},
+	holders func() map[episodeSlot]string,
+	parsedPaths func() map[string]struct{},
 ) ([]finding, bool, error) {
 	changed := false
 
@@ -798,8 +826,8 @@ func (s *Scanner) writeEpisodes(
 			for _, item := range blocked {
 				reason := ReasonEpisodeSlotHeld
 				slot := episodeSlot{item.episode.SeasonID, item.episode.EpisodeNumber}
-				if holder, held := holders[slot]; held {
-					if _, sawThisRun := parsedPaths[holder]; sawThisRun {
+				if holder, held := holders()[slot]; held {
+					if _, sawThisRun := parsedPaths()[holder]; sawThisRun {
 						reason = naming.ReasonDuplicateEpisode
 					}
 				}

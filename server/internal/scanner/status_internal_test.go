@@ -46,7 +46,7 @@
 // the planted entry still lands at the head of the report, which it can only do
 // because the two reasons now sit in a tier of their own below it.
 //
-// DroppedByTier is what makes the rest of that visible rather than merely
+// droppedByTier is what makes the rest of that visible rather than merely
 // asserted: Truncated is one bool for a whole run, so it says a report is short
 // without saying which tier paid. The rows for it check the count is charged to
 // the entry actually lost — the candidate when the candidate is turned away, the
@@ -73,7 +73,7 @@
 //     in reasons.go and in internal/naming's own reasons.go, and each one's
 //     value, against the table scenario 4 runs
 //  6. which tier a truncated report's losses are charged to — checks: the whole
-//     of Report.DroppedByTier, tier by tier, and Report.Truncated, for an
+//     of Report.droppedByTier, tier by tier, and Report.Truncated, for an
 //     overflow dropped on arrival, for an eviction, and for #262's flood
 //  7. truncateUnmatchedPath on its own, at and around the boundary, including a
 //     multi-byte rune straddling it — checks: the function's return, its rune
@@ -83,8 +83,40 @@
 //     against maxUnmatchedPathRunes, and the whole list's marshaled JSON size
 //     against a ceiling derived from maxReportUnmatched and
 //     maxUnmatchedPathRunes (#224)
+//  9. an exact rank tie between a full report's own worst-kept entry and a
+//     new candidate — checks: that the incumbent's Reason, not the
+//     candidate's, survives at the worst slot, pinning that the eviction
+//     boundary compares with < rather than <=
+//  10. a candidate offered ahead of every already-kept entry, and one offered
+//     behind all of them (including a prior top-of-range insert) — checks:
+//     the final Path order, exercising both ends of the range
+//     slices.BinarySearchFunc places a new candidate within
+//  11. an insert below the cap, an insert that reaches the cap exactly, an
+//     eviction once full, and a rejected candidate, in sequence — checks:
+//     len(ranks) == len(Unmatched) and that ranks stays sorted, after each
+//     step rather than only at the end
+//  12. a set of non-ASCII, German-language paths offered out of their eventual
+//     order — checks: the kept Path order against Go's own byte-wise string
+//     comparison, since the tie-break below rank is by path and this
+//     server's library paths are not guaranteed to be ASCII
+//  13. a clone taken, then the original written to again (an eviction) —
+//     checks: the clone's length and its first and last kept Paths are
+//     unchanged, the direction scenario 2 does not cover (which only checks
+//     that writing through the clone does not reach the original)
+//  14. clone() on a nil *Report — checks: the call returns nil rather than
+//     panicking, the shape getScanStatus is in before any scan has run
 //
 // Out of scope:
+//   - A true end-to-end scenario driving a real Scanner.Scan (rather than
+//     addUnmatched directly) under cap pressure. offerRoot/offerRoots above
+//     already build a report the documented way scanAll itself does — one
+//     LibrarySummary appended, then that root's findings offered, per root,
+//     in order — so scenarios 1, 3 and 6 already exercise the exact call
+//     pattern a real scan makes; the only thing a real filesystem-backed scan
+//     would add is the walk itself, which status_test.go's existing
+//     TestStatus scenarios already prove separately, at a cost this file's
+//     scenarios are deliberately built to avoid (see the file-level comment
+//     above on why this is package scanner, not an end-to-end test).
 //   - What a scan does with the capped report, which is status_test.go's
 //     end-to-end scenario: the wire count against the wire list.
 //   - Carrying Truncated onto the contract's ScanReport, which is
@@ -176,7 +208,7 @@ func offerRoot(r *Report, name string, files []library.UnmatchedFile) {
 // continuing from wherever the previous root's left off, and then at most one
 // planted entry, offered last and named so that it sorts last too.
 //
-// Shared by the priority table and the DroppedByTier one, because both describe
+// Shared by the priority table and the droppedByTier one, because both describe
 // a run as the same thing — a sequence of roots, each offering bulk and at most
 // one finding worth reading — and differ only in what they then assert about the
 // report it produced.
@@ -799,7 +831,7 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 }
 
 // tierNames labels each tier for a failure message, indexed the way
-// Report.DroppedByTier is, so a row that fails says which tier was charged
+// Report.droppedByTier is, so a row that fails says which tier was charged
 // rather than printing four bare numbers whose positions the reader has to
 // count.
 var tierNames = [tierCount]string{
@@ -809,7 +841,7 @@ var tierNames = [tierCount]string{
 	tierOrdinary:     "ordinary junk",
 }
 
-// showDropped renders a DroppedByTier array against tierNames.
+// showDropped renders a droppedByTier array against tierNames.
 func showDropped(dropped [tierCount]int) string {
 	parts := make([]string, 0, tierCount)
 	for tier, count := range dropped {
@@ -818,9 +850,9 @@ func showDropped(dropped [tierCount]int) string {
 	return strings.Join(parts, ", ")
 }
 
-// TestReportAddUnmatchedDroppedByTier covers which tier a truncated report's
+// TestReportAddUnmatcheddroppedByTier covers which tier a truncated report's
 // losses are charged to. See scenario 6 in the file header.
-func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
+func TestReportAddUnmatcheddroppedByTier(t *testing.T) {
 	t.Parallel()
 
 	// Stated as maxReportUnmatched for the reason the two tables above state it
@@ -833,7 +865,7 @@ func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
 		// roots is what each root in turn offers, in the order scanAll offers
 		// it.
 		roots []rootOffer
-		// wantDropped is the whole of Report.DroppedByTier afterwards, written
+		// wantDropped is the whole of Report.droppedByTier afterwards, written
 		// with indexed keys so that a row names the tier it charges and leaves
 		// every other one at zero explicitly.
 		wantDropped [tierCount]int
@@ -930,7 +962,7 @@ func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: every element of Report.DroppedByTier,
+			// Attributes checked: every element of Report.droppedByTier,
 			// Report.Truncated, and len(Report.Unmatched) plus the dropped
 			// counts against the number of files offered.
 			t.Parallel()
@@ -946,11 +978,11 @@ func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
 			var report Report
 			offerRoots(&report, tc.roots)
 
-			if report.DroppedByTier != tc.wantDropped {
-				t.Errorf("Report.DroppedByTier = [%s], want [%s] — the count says which tier "+
+			if report.droppedByTier != tc.wantDropped {
+				t.Errorf("Report.droppedByTier = [%s], want [%s] — the count says which tier "+
 					"paid for a full report, and a household reading a truncated one has "+
 					"nothing else to tell it whether anything worth reading was lost",
-					showDropped(report.DroppedByTier), showDropped(tc.wantDropped))
+					showDropped(report.droppedByTier), showDropped(tc.wantDropped))
 			}
 			if report.Truncated != tc.wantTruncated {
 				t.Errorf("Report.Truncated = %t, want %t", report.Truncated, tc.wantTruncated)
@@ -961,11 +993,11 @@ func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
 			// of the two branches in addUnmatched updated only half of what it
 			// owes.
 			dropped := 0
-			for _, count := range report.DroppedByTier {
+			for _, count := range report.droppedByTier {
 				dropped += count
 			}
 			if (dropped > 0) != report.Truncated {
-				t.Errorf("Report.DroppedByTier totals %d while Report.Truncated = %t — the flag "+
+				t.Errorf("Report.droppedByTier totals %d while Report.Truncated = %t — the flag "+
 					"and the counts describe the same event and are set together",
 					dropped, report.Truncated)
 			}
@@ -1485,5 +1517,230 @@ func TestReportAddUnmatchedBoundsResponseSize(t *testing.T) {
 		t.Errorf("a pathological report's unmatched list marshals to %d bytes, want at most %d — "+
 			"maxUnmatchedPathRunes is supposed to keep a getScanStatus response bounded even at "+
 			"the 500-entry cap (#224)", len(body), ceiling)
+	}
+}
+
+// unmatchedPaths is a formatting helper for a failed assertion's error
+// message: the Path of every entry a report currently keeps, in order.
+func unmatchedPaths(files []library.UnmatchedFile) []string {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Path
+	}
+	return paths
+}
+
+// TestReportAddUnmatchedRankTieKeepsIncumbent proves the eviction boundary in
+// addUnmatched compares with < rather than <=: a candidate whose rank exactly
+// ties the current worst-kept entry must not displace it, or a rescan of an
+// unchanged, already-capped library would churn the tail of an otherwise
+// stable report on every run. See scenario 9 in the file header.
+func TestReportAddUnmatchedRankTieKeepsIncumbent(t *testing.T) {
+	t.Parallel()
+
+	next := 0
+	var report Report
+	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched))
+	if report.Truncated {
+		t.Fatalf("the report is already truncated at exactly maxReportUnmatched entries")
+	}
+
+	worstPath := report.Unmatched[maxReportUnmatched-1].Path
+
+	// currentRoot() is unchanged (no further LibrarySummary is appended), so
+	// this candidate's root matches the incumbent's. Its Path matches too, so
+	// only priority and root and path — the three fields unmatchedRank
+	// actually compares — need to tie; Reason plays no part in rank, which is
+	// what makes the two entries distinguishable below without changing their
+	// rank.
+	const tieReason = "a tied candidate, distinguishable only by this Reason"
+	report.addUnmatched([]library.UnmatchedFile{{Path: worstPath, Reason: tieReason}})
+
+	if got := len(report.Unmatched); got != maxReportUnmatched {
+		t.Fatalf("len(report.Unmatched) = %d after a tied offer, want %d — a tie must not grow the "+
+			"list", got, maxReportUnmatched)
+	}
+	if got := report.Unmatched[maxReportUnmatched-1].Reason; got == tieReason {
+		t.Errorf("the tied candidate replaced the incumbent at the worst slot — addUnmatched's "+
+			"eviction boundary is comparing with <= rather than <, so a rank tie would churn an "+
+			"already-stable report's tail on every rescan; got Reason %q", got)
+	}
+}
+
+// TestReportAddUnmatchedInsertsAtBothRangeEnds proves the binary search that
+// places a new candidate among an already-kept, sorted set lands correctly at
+// both extremes of slices.BinarySearchFunc's return range — index 0, when the
+// candidate belongs ahead of everything kept, and len(ranks), when it belongs
+// behind everything kept — as opposed to the middle-of-the-list insertions
+// this file's other scenarios already exercise incidentally. See scenario 10
+// in the file header.
+func TestReportAddUnmatchedInsertsAtBothRangeEnds(t *testing.T) {
+	t.Parallel()
+
+	var report Report
+	report.addUnmatched([]library.UnmatchedFile{
+		{Path: "Extras/m1.txt", Reason: ReasonUnplayableExtension},
+		{Path: "Extras/m2.txt", Reason: ReasonUnplayableExtension},
+		{Path: "Extras/m3.txt", Reason: ReasonUnplayableExtension},
+	})
+
+	// Sorts ahead of every kept entry: the binary search must return index 0.
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/a-first.txt", Reason: ReasonUnplayableExtension}})
+	// Sorts behind every kept entry, including the one just inserted at index
+	// 0: the binary search must return len(ranks).
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/z-last.txt", Reason: ReasonUnplayableExtension}})
+
+	want := []string{"Extras/a-first.txt", "Extras/m1.txt", "Extras/m2.txt", "Extras/m3.txt", "Extras/z-last.txt"}
+	if got := unmatchedPaths(report.Unmatched); !slices.Equal(got, want) {
+		t.Errorf("report.Unmatched paths = %v, want %v", got, want)
+	}
+}
+
+// checkRanksPairWithUnmatched asserts the invariant addUnmatched's own
+// comment states: ranks[i] describes Unmatched[i] for every i, both slices
+// the same length, and ranks itself still sorted. Callers must offer only
+// paths short enough that truncateUnmatchedPath leaves untouched — ranks[i]
+// records a path before truncation, Unmatched[i].Path after, so the two would
+// legitimately differ on a truncated entry without the invariant being
+// broken.
+func checkRanksPairWithUnmatched(t *testing.T, label string, r *Report) {
+	t.Helper()
+
+	if len(r.ranks) != len(r.Unmatched) {
+		t.Fatalf("%s: len(ranks) = %d, len(Unmatched) = %d, want equal", label, len(r.ranks), len(r.Unmatched))
+	}
+	for i := range r.ranks {
+		if r.ranks[i].path != r.Unmatched[i].Path {
+			t.Errorf("%s: ranks[%d].path = %q, Unmatched[%d].Path = %q, want the same path",
+				label, i, r.ranks[i].path, i, r.Unmatched[i].Path)
+		}
+		if i > 0 && r.ranks[i-1].compare(r.ranks[i]) > 0 {
+			t.Errorf("%s: ranks[%d] sorts after ranks[%d] — the kept list is no longer in rank order",
+				label, i-1, i)
+		}
+	}
+}
+
+// TestReportRanksStayPairedWithUnmatched drives Report.addUnmatched through
+// every path that touches ranks and Unmatched together — an insert below the
+// cap, an insert that reaches the cap exactly, an eviction once full, and a
+// rejected candidate that changes neither slice — checking the invariant
+// addUnmatched's own comment states after each step rather than only at a
+// final assertion. See scenario 11 in the file header.
+func TestReportRanksStayPairedWithUnmatched(t *testing.T) {
+	t.Parallel()
+
+	var report Report
+
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/b.txt", Reason: ReasonUnplayableExtension}})
+	checkRanksPairWithUnmatched(t, "after the first insert", &report)
+
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/d.txt", Reason: ReasonUnplayableExtension}})
+	checkRanksPairWithUnmatched(t, "after a second insert", &report)
+
+	next := 0
+	report.addUnmatched(unmatchedBatchOf(&next, maxReportUnmatched-2, ReasonUnplayableExtension))
+	checkRanksPairWithUnmatched(t, "after filling to the cap", &report)
+	if report.Truncated {
+		t.Fatalf("the report is truncated at exactly the cap")
+	}
+
+	// Evict: tierRootEscape outranks tierOrdinary regardless of path, so this
+	// beats every entry filled above it, including the current worst.
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/planted.mkv", Reason: ReasonNotRegularFile}})
+	checkRanksPairWithUnmatched(t, "after an eviction", &report)
+	if !report.Truncated {
+		t.Fatalf("the report is not truncated after an eviction past the cap")
+	}
+
+	// Reject: "zzz" sorts behind every path offered above (the numeric flood,
+	// "b.txt", and "planted.mkv" outranks by tier rather than by path), so
+	// this candidate ranks behind the current worst entry and neither slice
+	// should change shape.
+	beforeLen := len(report.Unmatched)
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/zzz-reject.txt", Reason: ReasonUnplayableExtension}})
+	checkRanksPairWithUnmatched(t, "after a rejected candidate", &report)
+	if len(report.Unmatched) != beforeLen {
+		t.Fatalf("len(report.Unmatched) changed from %d to %d on a rejected candidate",
+			beforeLen, len(report.Unmatched))
+	}
+}
+
+// TestReportAddUnmatchedOrdersNonASCIIPaths proves the path tie-break sorts a
+// non-ASCII path the same way Go's own string comparison would. This package
+// makes no claim to locale-aware collation; the point is only that a German
+// path with umlauts and an eszett behaves the same as an ASCII one — neither
+// crashing nor silently dropped — since this server's library paths are not
+// guaranteed to be ASCII. See scenario 12 in the file header.
+func TestReportAddUnmatchedOrdersNonASCIIPaths(t *testing.T) {
+	t.Parallel()
+
+	// Offered out of their eventual sort order, so a report that merely kept
+	// offer order would pass this test by accident.
+	files := []library.UnmatchedFile{
+		{Path: "Extras/Zebra.txt", Reason: ReasonUnplayableExtension},
+		{Path: "Extras/Übersicht.txt", Reason: ReasonUnplayableExtension},
+		{Path: "Extras/äpfel.txt", Reason: ReasonUnplayableExtension},
+		{Path: "Extras/Äpfel.txt", Reason: ReasonUnplayableExtension},
+		{Path: "Extras/Straße.txt", Reason: ReasonUnplayableExtension},
+	}
+	var report Report
+	report.addUnmatched(files)
+
+	want := unmatchedPaths(files)
+	slices.Sort(want)
+
+	if got := unmatchedPaths(report.Unmatched); !slices.Equal(got, want) {
+		t.Errorf("report.Unmatched paths = %v, want %v (Go's own byte-wise string order)", got, want)
+	}
+}
+
+// TestReportCloneIsIndependentAfterFurtherWrites proves clone() isolation in
+// the direction TestReportCloneCarriesTruncated does not cover: a caller who
+// took a clone and then watches the scanner keep mutating the original (an
+// eviction, in particular, which reslices Unmatched and reuses spare
+// capacity) must still see the report exactly as it stood at the moment of
+// the clone. See scenario 13 in the file header.
+func TestReportCloneIsIndependentAfterFurtherWrites(t *testing.T) {
+	t.Parallel()
+
+	next := 0
+	var report Report
+	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched))
+
+	copied := report.clone()
+	wantLen := len(copied.Unmatched)
+	wantFirst := copied.Unmatched[0].Path
+	wantLast := copied.Unmatched[wantLen-1].Path
+
+	// An eviction on the original, past the clone: slices.Insert on
+	// report.Unmatched[:worst] is documented to reuse spare capacity rather
+	// than allocate, which is exactly the case worth pinning explicitly
+	// rather than trusting slices.Clone's own independence by inference.
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/zz-after-clone.txt", Reason: ReasonNotRegularFile}})
+
+	if got := len(copied.Unmatched); got != wantLen {
+		t.Errorf("len(copied.Unmatched) = %d after a further write to the original, want %d unchanged",
+			got, wantLen)
+	}
+	if got := copied.Unmatched[0].Path; got != wantFirst {
+		t.Errorf("copied.Unmatched[0].Path = %q after a further write to the original, want %q unchanged",
+			got, wantFirst)
+	}
+	if got := copied.Unmatched[wantLen-1].Path; got != wantLast {
+		t.Errorf("copied.Unmatched[%d].Path = %q after a further write to the original, want %q unchanged",
+			wantLen-1, got, wantLast)
+	}
+}
+
+// TestReportCloneNil proves clone() on a nil *Report returns nil rather than
+// panicking — the shape getScanStatus is in before any scan has ever run. See
+// scenario 14 in the file header.
+func TestReportCloneNil(t *testing.T) {
+	t.Parallel()
+
+	var report *Report
+	if got := report.clone(); got != nil {
+		t.Errorf("(*Report)(nil).clone() = %+v, want nil", got)
 	}
 }

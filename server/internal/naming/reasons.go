@@ -59,5 +59,15 @@ const (
 	// below it. Nothing upstream should produce one; rejecting them all here is
 	// what makes "no mount point reaches a stored path" a property of this
 	// package rather than a habit of its callers.
+	//
+	// The Unmatched this reason attaches to always carries an empty Path (see
+	// its doc comment) — considered and declined (#54) as a place to keep any
+	// identifying fragment of the rejected value. The value itself is exactly
+	// what must not reach a client, and it is what would have to supply the
+	// identifier: an absolute path or one climbing out of the root can still
+	// name something real outside the library, and even its base name is a
+	// piece of that same path. A folder-level identifier from the scanner (the
+	// library a rejection was found under, already carried by the enclosing
+	// scan report) is the only safe substitute, and it already exists.
 	ReasonPathNotRelative = "the path is not below the library root"
 )

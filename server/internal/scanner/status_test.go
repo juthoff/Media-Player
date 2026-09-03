@@ -282,6 +282,7 @@ package scanner_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -882,6 +883,99 @@ func TestStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("a run that both truncates and fails still logs what it dropped", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Report.Truncated,
+		// and the run-completion WARN log's message and its four per-tier
+		// counts.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		// #262's run-completion WARN log is deliberately checked ahead of the
+		// failure branch in scanner.go's run, and guarded on report itself
+		// rather than on that ordering, precisely so a run that truncated on
+		// one root and then failed on another still logs what it dropped
+		// rather than losing the signal to the failure (#293). This scenario
+		// is the regression for that: two roots, one truncated and fully
+		// reconciled, the other unreadable — an ordinary root failure, which
+		// scanAll continues past rather than aborting the run for, so both
+		// roots are always reached whichever order they are walked in.
+		const reportCap = 500
+		const extras = reportCap + 120
+
+		truncated := writeTree(t)
+		for i := range extras {
+			writeUnder(t, truncated, fmt.Sprintf("Extras/%04d.txt", i), []byte("nichts zu sehen\n"))
+		}
+		unreadable := writeTree(t, "Nosferatu.mp4")
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		s, recorder := recordingScanner(t, db, fake)
+		seedRoots(t, db,
+			library.Library{Name: "Extras", Type: library.TypeMovie, Path: truncated},
+			library.Library{Name: "Unreadable", Type: library.TypeMovie, Path: unreadable})
+
+		if err := os.Chmod(unreadable, 0o000); err != nil {
+			t.Fatalf("making the second root unreadable: %v", err)
+		}
+		t.Cleanup(func() {
+			// Restored so the temporary directory can be cleaned up whatever
+			// the scenario did inside it.
+			_ = os.Chmod(unreadable, 0o700)
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateFailed {
+			t.Fatalf("Status.State = %q (%s), want %q — a root that could not be read is not a "+
+				"scan that succeeded", status.State, status.Error, scanner.StateFailed)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil for a run whose readable root fully reconciled before " +
+				"the other failed — the readable root's report must survive the failure")
+		}
+		if !status.Report.Truncated {
+			t.Error("Report.Truncated = false, want true — the readable root offered more than " +
+				"the report's cap regardless of the other root's failure")
+		}
+
+		var found *logRecord
+		for _, w := range recorder.warnings(t) {
+			if w.Message == "the scan report dropped unmatched entries past its cap" {
+				w := w
+				found = &w
+				break
+			}
+		}
+		if found == nil {
+			t.Fatal("no WARN log records the per-tier drop count — a run that truncated on one " +
+				"root and then failed on another must not lose this signal to the failure")
+		}
+
+		var attrs struct {
+			RootEscape   int `json:"rootEscape"`
+			ProbeCeiling int `json:"probeCeiling"`
+			Operational  int `json:"operational"`
+			Ordinary     int `json:"ordinary"`
+		}
+		if err := json.Unmarshal([]byte(found.Raw), &attrs); err != nil {
+			t.Fatalf("decoding the drop-count log line %q: %v", found.Raw, err)
+		}
+		want := struct {
+			RootEscape   int `json:"rootEscape"`
+			ProbeCeiling int `json:"probeCeiling"`
+			Operational  int `json:"operational"`
+			Ordinary     int `json:"ordinary"`
+		}{Ordinary: extras - reportCap}
+		if attrs != want {
+			t.Errorf("the drop-count log records %+v, want %+v — every one of the %d files past "+
+				"the cap is ReasonUnplayableExtension junk, tierOrdinary alone",
+				attrs, want, extras-reportCap)
+		}
+	})
+
 	t.Run("a series folder past the numbering cap completes and commits its capped rows", func(t *testing.T) {
 		// Attributes checked: Status.State and Status.Error, Counts.FilesSeen,
 		// FilesAdded, FilesUpdated and Unmatched, Report.Truncated and
@@ -1458,7 +1552,14 @@ func TestStatus(t *testing.T) {
 			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
 		})
 
-		status := runScan(t, s, scanner.Request{})
+		// runScanWithin, not runScan: this fixture's 200,000+ entries are what
+		// make the truncating branch provable at real scale (see the comment
+		// above), and that walk is slow enough under the race detector's own
+		// instrumentation overhead that plain scanDeadline has been observed to
+		// trip on a loaded machine — not because the scan hung, but because
+		// -race made walking the fixture itself slower. raceDeadlineScale is 1
+		// outside a -race build, so this is scanDeadline unchanged there.
+		status := runScanWithin(t, s, scanner.Request{}, raceDeadlineScale*scanDeadline)
 		if status.State != scanner.StateCompleted {
 			t.Fatalf("Status.State = %q (%s), want %q — a root too large to hold in memory at "+
 				"once is a root to bound, never a reason for the run to fail. A root that spent "+

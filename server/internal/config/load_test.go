@@ -577,6 +577,15 @@ libraries:
 				want: []string{"reading"},
 			},
 			{
+				// The environment-variable path for the same field already has a
+				// dedicated test ("a memory limit that is not a whole number of
+				// MiB is rejected"); the YAML-decode path for a type mismatch on
+				// this field did not, before #275.
+				name: "a memory limit that is not an integer",
+				yaml: "runtime:\n  memoryLimitMiB: \"not-a-number\"\n",
+				want: []string{"reading"},
+			},
+			{
 				name: "a library type this server does not have",
 				yaml: "libraries:\n  - name: Musik\n    type: music\n    path: /media/musik\n",
 				want: []string{"libraries[0].type", "music"},

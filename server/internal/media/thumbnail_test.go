@@ -1077,6 +1077,45 @@ func TestExtractPath(t *testing.T) {
 		}
 	})
 
+	t.Run("a stored path with a trailing separator or a non-escaping .. still names the file it points at", func(t *testing.T) {
+		// Attributes checked: that the extraction runs to completion rather than
+		// misreporting ErrNotRegularFile. Both shapes pass filepath.IsLocal
+		// uncleaned and would otherwise reach os.Root as a multi-component path,
+		// resolving the file as if it needed to contain something and failing
+		// with the same ENOTDIR a real intermediate substitution produces
+		// (issue #327) — a misattribution for a row nothing happened to.
+		t.Parallel()
+
+		root, _ := mediaFile(t, "Manitu.mp4", []byte(cannedJPEG))
+
+		tests := []struct {
+			name    string
+			relPath string
+		}{
+			{name: "a trailing separator", relPath: "Manitu.mp4/"},
+			{name: "an internal .. that never climbs out", relPath: "Manitu.mp4/../Manitu.mp4"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that ffmpeg ran, which means the name reached
+				// openInRoot as the plain file it names rather than being refused.
+				t.Parallel()
+
+				fake := newFakeExtract(t, fakeOptions{stdout: cannedJPEG})
+				_, err := fake.thumbnailer.Extract(t.Context(), root, tc.relPath, defaultRuntime, defaultStreamIndex)
+				if err != nil {
+					t.Fatalf("Extract() = %v, want an extraction that ran to completion — Clean "+
+						"should have reduced this to the plain file name before it ever reached "+
+						"os.Root", err)
+				}
+				if args := fake.arguments(t); args == nil {
+					t.Error("ffmpeg never ran, want it started for a file the root does contain")
+				}
+			})
+		}
+	})
+
 	t.Run("a file that is not there is reported without naming it", func(t *testing.T) {
 		// Attributes checked: that the error unwraps to fs.ErrNotExist rather than
 		// surfacing as an opaque exit status, and that its text contains neither
@@ -1391,6 +1430,118 @@ func TestDecodableGeometry(t *testing.T) {
 			height: ptr(2160),
 			want:   true,
 		},
+
+		// #255's own rows begin here: two more chroma families pixFmtChromaFamilies
+		// was still missing (p210, p410), and four float32 formats bytesPerSample
+		// was silently mis-costing at a quarter of their real weight — it had no
+		// suffix marking them as anything other than an ordinary eight-bit
+		// sample. Each pair below is the scaled budget exactly and one column
+		// past it, the same shape as the yuv422p pair above.
+		{
+			// p210 is 4:2:2 always-ten-bit, two samples/pixel at two bytes/sample:
+			// four bytes/pixel, half of ten-bit 4:4:4's six. 8,847,360 * 1.5 / 4 =
+			// 3,317,760, which is 1536 columns at this height.
+			name:   "p210 at the scaled budget exactly",
+			width:  ptr(1536),
+			height: ptr(2160),
+			pixFmt: ptr("p210le"),
+			want:   true,
+		},
+		{
+			name:   "one column past p210's scaled budget",
+			width:  ptr(1537),
+			height: ptr(2160),
+			pixFmt: ptr("p210be"),
+			want:   false,
+		},
+		{
+			// p410 is 4:4:4 always-ten-bit: three samples/pixel at two
+			// bytes/sample, six bytes/pixel — the same cost as yuv444p10le above,
+			// so the same 1024-column budget.
+			name:   "p410 at the scaled budget exactly",
+			width:  ptr(1024),
+			height: ptr(2160),
+			pixFmt: ptr("p410le"),
+			want:   true,
+		},
+		{
+			name:   "one column past p410's scaled budget",
+			width:  ptr(1025),
+			height: ptr(2160),
+			pixFmt: ptr("p410be"),
+			want:   false,
+		},
+		{
+			// grayf32 is one sample/pixel at four bytes/sample: four bytes/pixel,
+			// the same cost as p210 above and the same 1536-column budget. Before
+			// #255, bytesPerSample read grayf32le as one byte/sample — one
+			// quarter this cost — so the real guard is the row below: it would
+			// have stayed "true" (13,271,040 pixels admitted, unscaled) rather
+			// than the "false" this pair now asserts.
+			name:   "grayf32 at the scaled budget exactly",
+			width:  ptr(1536),
+			height: ptr(2160),
+			pixFmt: ptr("grayf32le"),
+			want:   true,
+		},
+		{
+			name:   "one column past grayf32's scaled budget, which the pre-#255 quarter-cost admitted",
+			width:  ptr(1537),
+			height: ptr(2160),
+			pixFmt: ptr("grayf32be"),
+			want:   false,
+		},
+		{
+			// gbrpf32 is planar RGB, three samples/pixel at four bytes/sample:
+			// twelve bytes/pixel. 8,847,360 * 1.5 / 12 = 1,105,920, 512 columns.
+			name:   "gbrpf32 at the scaled budget exactly",
+			width:  ptr(512),
+			height: ptr(2160),
+			pixFmt: ptr("gbrpf32le"),
+			want:   true,
+		},
+		{
+			name:   "one column past gbrpf32's scaled budget",
+			width:  ptr(513),
+			height: ptr(2160),
+			pixFmt: ptr("gbrpf32be"),
+			want:   false,
+		},
+		{
+			// gbrapf32 adds an alpha plane to gbrpf32: four samples/pixel at four
+			// bytes/sample, sixteen bytes/pixel. 8,847,360 * 1.5 / 16 = 829,440,
+			// 384 columns — the same cost and budget as rgbaf32 below, since both
+			// are four four-byte samples per pixel.
+			name:   "gbrapf32 at the scaled budget exactly",
+			width:  ptr(384),
+			height: ptr(2160),
+			pixFmt: ptr("gbrapf32le"),
+			want:   true,
+		},
+		{
+			name:   "one column past gbrapf32's scaled budget",
+			width:  ptr(385),
+			height: ptr(2160),
+			pixFmt: ptr("gbrapf32be"),
+			want:   false,
+		},
+		{
+			// rgbaf32 is packed RGBA: four samples/pixel at four bytes/sample,
+			// the same sixteen bytes/pixel and 384-column budget as gbrapf32.
+			name:   "rgbaf32 at the scaled budget exactly",
+			width:  ptr(384),
+			height: ptr(2160),
+			pixFmt: ptr("rgbaf32le"),
+			want:   true,
+		},
+		{
+			name:   "one column past rgbaf32's scaled budget",
+			width:  ptr(385),
+			height: ptr(2160),
+			pixFmt: ptr("rgbaf32be"),
+			want:   false,
+		},
+
 		{
 			// Read the permissive way, like an unknown geometry rather than like
 			// an unknown container: this package's table lists the families a

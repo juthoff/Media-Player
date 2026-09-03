@@ -98,7 +98,7 @@ scenarios and what each checks, rendered in the target language's comment syntax
 // Scenarios:
 //  1. season-relative numbering — checks: Episode.Season, Episode.Number, Episode.Mode
 //  2. series-absolute numbering — checks: Episode.Number, Episode.Absolute, Episode.Mode
-//  3. ambiguous season — checks: Episode.Mode, the reason recorded on the season
+//  3. ambiguous season — checks: Episode.Mode, the season's NumberingMode
 //
 // Out of scope: filesystem walking (covered in scanner tests).
 package naming
@@ -168,7 +168,7 @@ Subject areas the roadmap already defines, and what "covered" means for each:
 - **Path / episode-number parser** — the full numbering matrix: season folder in English
   (`Season 01`) and German (`Staffel 01`), season-relative vs. series-absolute resolution, the
   per-season min/max rule, gaps within a season, mixed modes across seasons of one series, the
-  ambiguous fallback and the reason it records, and that a leading `103` is absolute episode 103
+  ambiguous fallback and the `NumberingMode` it records, and that a leading `103` is absolute episode 103
   and never `S01E03`. Unclassifiable files must be recorded with a reason, never dropped.
 - **ffprobe wrapper** — container / video codec / audio codec / duration / width / height /
   bitrate extraction, the `moov`-atom (faststart) flag, and the playability verdict, against a

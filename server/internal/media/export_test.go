@@ -22,7 +22,7 @@ package media
 // answer a self-check plausibly. Running the real check against it would
 // break two things at once: a scenario that stages a non-zero exit on
 // purpose to test Probe's handling of a rejected file would instead fail at
-// construction, before Probe is ever called; and the self-check's own
+// construction, before Probe is ever called; and each check's own
 // invocation would overwrite the fixed file recordedArguments reads back,
 // corrupting every scenario that asserts on the recorded argv —
 // TestExtractArguments most visibly, but also every "ffmpeg/ffprobe was
@@ -59,5 +59,5 @@ func NewThumbnailerForTest(opts ThumbnailOptions) (*Thumbnailer, error) {
 // that — this exists so the control follows probeArgs' real shape instead
 // (#214).
 func ProbeArgsForTest() []string {
-	return probeArgs()
+	return probeArgs(probeDescriptorPath)
 }

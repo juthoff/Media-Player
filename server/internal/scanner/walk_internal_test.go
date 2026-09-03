@@ -1343,7 +1343,18 @@ func buildSkipFlood(t *testing.T, root string) skipFlood {
 // bytes so that every skipped child's relative path is the same length. That
 // sameness is what the scenarios rest on rather than any ordering: the walk
 // stops on the nth path it charges whichever child that turns out to be.
+// skipFloodName panics rather than silently growing past width once n needs
+// more decimal digits than the padding allows — %0*d does not truncate, it
+// widens — so a caller sizing a flood against a machine-dependent nameLen
+// (t.TempDir's own path length shrinks it) fails loudly at the entry that
+// would break every scenario's constant byte-cost-per-entry assumption,
+// instead of producing a mysterious flaky byte-count mismatch (#285).
 func skipFloodName(width, n int) string {
+	if digits := len(fmt.Sprintf("%d", n)); digits > width {
+		panic(fmt.Sprintf("skipFloodName(width=%d, n=%d): %d needs %d digits, past the %d-byte "+
+			"padding budget this flood was sized for — a later entry would cost more bytes than an "+
+			"earlier one", width, n, n, digits, width))
+	}
 	return fmt.Sprintf("%0*d", width, n)
 }
 
@@ -1367,6 +1378,40 @@ func addSkipChildren(t *testing.T, tree skipFlood, from, to int) {
 // their combined total.
 func hiddenFloodName(width, n int) string {
 	return "." + skipFloodName(width-1, n)
+}
+
+// TestSkipFloodNameGuardsItsOwnPaddingWidth proves skipFloodName and
+// hiddenFloodName fail loudly rather than silently growing past their
+// padding once n needs one digit more than width allows, and that a
+// same-width n one digit short of the boundary still formats normally. See
+// #285.
+func TestSkipFloodNameGuardsItsOwnPaddingWidth(t *testing.T) {
+	t.Parallel()
+
+	const width = 3
+
+	if got := skipFloodName(width, 999); got != "999" {
+		t.Errorf("skipFloodName(%d, 999) = %q, want %q — the largest n this width allows must still "+
+			"format normally", width, got, "999")
+	}
+
+	assertPanics := func(t *testing.T, label string, f func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s did not panic, want it to refuse silently growing past its padding", label)
+			}
+		}()
+		f()
+	}
+
+	assertPanics(t, "skipFloodName(3, 1000)", func() { skipFloodName(width, 1000) })
+	// hiddenFloodName's own budget is width-1 (the leading dot), so it hits
+	// the same guard one digit earlier than skipFloodName does directly.
+	assertPanics(t, "hiddenFloodName(3, 100)", func() { hiddenFloodName(width, 100) })
+	if got := hiddenFloodName(width, 99); got != ".99" {
+		t.Errorf("hiddenFloodName(%d, 99) = %q, want %q", width, got, ".99")
+	}
 }
 
 // addHiddenFloodChildren creates the dot-prefixed children numbered [from,

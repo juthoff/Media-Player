@@ -52,11 +52,15 @@ const osErrPathEscapes = "path escapes from parent"
 // sentinel itself, and depends on a precondition callers hold rather than on
 // anything checked here: os returns errPathEscapes for a name beginning with a
 // separator and for ".." components climbing above the root as well. Probe and
-// Extract both gate on filepath.IsLocal before they ever reach openInRoot, so
-// neither of those names arrives — they are refused earlier, as the plain
-// error Probe's own documentation describes for a stored path that leaves its
-// root. A future caller that drops that gate would silently reclassify them as
-// ErrNotRegularFile and change Probe's contract without touching it.
+// Extract both clean the name and then gate on filepath.IsLocal before they
+// ever reach openInRoot, so neither of those names arrives — they are refused
+// earlier, as the plain error Probe's own documentation describes for a stored
+// path that leaves its root. A future caller that drops that gate would
+// silently reclassify them as ErrNotRegularFile and change Probe's contract
+// without touching it. The Clean half of that gate matters as much as the
+// IsLocal half: IsLocal alone accepts a name that stays lexically inside the
+// root uncleaned too, and an uncleaned name reaching os.Root is what
+// intermediateNotDir's own doc comment used to warn about (issue #327).
 func escapesRoot(err error) bool {
 	var pathErr *fs.PathError
 	if !errors.As(err, &pathErr) {
@@ -65,6 +69,44 @@ func escapesRoot(err error) bool {
 	// pathErr.Err rather than pathErr: PathError.Error() prefixes the op and
 	// the path, so the outer never matches. A Go reword fails #96's own tests.
 	return pathErr.Err != nil && pathErr.Err.Error() == osErrPathEscapes
+}
+
+// intermediateNotDir reports whether err is the kernel refusing to resolve a
+// path because a component above the last — one the walk saw as a directory —
+// has since become something that cannot be traversed into: a regular file, a
+// device node, or any other non-directory. Unlike escapesRoot's string match,
+// this reads syscall.ENOTDIR, an ordinary POSIX errno with no reformulation
+// risk across a Go upgrade.
+//
+// A substituted intermediate is the ordinary way this package's own calls
+// produce it: openInRoot asks os.Root to resolve a name the walk classified as
+// a file inside an indexed directory tree, so a non-directory blocking that
+// resolution now is usually something that changed since the walk read it,
+// the same kind of race escapesRoot exists to name honestly (issue #326, the
+// regular-file sibling of #96's symlink case) rather than let read as an
+// ordinary, unexplained I/O failure. Not the only way, though: a stored name
+// with a trailing separator, or one with an internal ".." that never climbs
+// out — filepath.IsLocal accepts either uncleaned — would resolve a trailing
+// "regular file" component as if it needed to contain something and fail the
+// same way without any substitution at all. The walk never records such a
+// name, but a legacy or corrupted row could still carry one, so Probe and
+// Extract clean the name before the IsLocal gate rather than leaving that to
+// this predicate (issue #327): what reaches openInRoot is either a name this
+// case cannot misfire on, or a real substitution.
+func intermediateNotDir(err error) bool {
+	return errors.Is(err, syscall.ENOTDIR)
+}
+
+// resolutionRefused reports whether err is os.Root declining to resolve name
+// at all, for either reason this package recognises: an escaped symbolic link
+// or a non-directory standing where an intermediate component needed to be a
+// directory. Both call sites in openInRoot ask this one function rather than
+// escapesRoot and intermediateNotDir separately, so a third refusal shape
+// added later cannot be wired into one call site and forgotten at the other —
+// the same hazard the comment on openInRoot's two syscalls warns about for a
+// refactor that merges them outright.
+func resolutionRefused(err error) bool {
+	return escapesRoot(err) || intermediateNotDir(err)
 }
 
 // openInRoot opens name beneath rootPath and returns it with the stat of the
@@ -93,19 +135,22 @@ func escapesRoot(err error) bool {
 // Returns ErrNotRegularFile when the name resolves to anything but a regular
 // file, which is the one outcome the scanner has to tell apart from a file it
 // merely could not read. That now includes a component above the last that has
-// become a symbolic link out of the root: os.Root refuses the escape as it
-// resolves, escapesRoot recognises the refusal, and it is folded into the same
-// sentinel as the final-component case rather than left to read as a plain I/O
-// failure (issue #96). Every other failure is the filesystem's, wrapped through
-// pathFree with what was being attempted and stripped of the path it named, so
-// errors.Is against fs.ErrNotExist and fs.ErrPermission still holds.
+// become a symbolic link out of the root, or a component above the last that
+// has become a non-directory: os.Root refuses to resolve either as it walks
+// the name, escapesRoot and intermediateNotDir recognise the two refusals, and
+// both are folded into the same sentinel as the final-component case rather
+// than left to read as a plain I/O failure (issue #96 for the symlink case,
+// #326 for the non-directory one). Every other failure is the filesystem's,
+// wrapped through pathFree with what was being attempted and stripped of the
+// path it named, so errors.Is against fs.ErrNotExist and fs.ErrPermission
+// still holds.
 //
-// Either of the two syscalls below can be the one that refuses that escape, so
-// both ask. Which gets there first depends on where the escaped component sits
-// and on whether the name still resolves to anything at all; neither is the
-// designated place for the check. A refactor that folds the two error paths
-// together has to keep both asking, or it restores #96 for whichever half it
-// drops, as silently as the original.
+// Either of the two syscalls below can be the one that refuses an escape or a
+// substitution, so both ask. Which gets there first depends on where the
+// changed component sits and on whether the name still resolves to anything at
+// all; neither is the designated place for the check. A refactor that folds
+// the two error paths together has to keep both asking, or it restores #96 or
+// #326 for whichever half it drops, as silently as the original.
 //
 // The sentinel says nothing about which component escaped, and does not
 // separate an escape from a substitution. That is deliberate rather than
@@ -130,9 +175,11 @@ func openInRoot(rootPath, name string) (*os.File, fs.FileInfo, error) {
 	// retries against the link's target (os/root_unix.go, rootOpenFileNolog).
 	info, err := root.Lstat(name)
 	if err != nil {
-		// Ahead of pathFree: an escape carries no fs sentinel, so wrapped it
-		// reaches classifyProbeFailure as ReasonUnreadableFile — #96's symptom.
-		if escapesRoot(err) {
+		// Ahead of pathFree: neither carries an fs sentinel of its own, so
+		// wrapped either reaches classifyProbeFailure as ReasonUnreadableFile
+		// instead of the honest ReasonNotRegularFile — #96's symptom for a
+		// symlinked intermediate, #326's for one replaced by a non-directory.
+		if resolutionRefused(err) {
 			return nil, nil, ErrNotRegularFile
 		}
 		return nil, nil, pathFree("looking at the file", err)
@@ -150,9 +197,10 @@ func openInRoot(rootPath, name string) (*os.File, fs.FileInfo, error) {
 	// O_NOFOLLOW it ORs in — see the Lstat above.
 	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		// The Lstat already refuses an escape; this catches one substituted in
-		// the window between the two, as the fstat below does for the last.
-		if escapesRoot(err) {
+		// The Lstat already refuses an escape or a non-directory substitution;
+		// this catches one that landed in the window between the two, as the
+		// fstat below does for the last.
+		if resolutionRefused(err) {
 			return nil, nil, ErrNotRegularFile
 		}
 		return nil, nil, pathFree("opening the file", err)

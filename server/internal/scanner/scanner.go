@@ -443,7 +443,7 @@ func (s *Scanner) run(roots []library.Library, mode scanMode, done chan struct{}
 	// Scanner: doing that would close a nil channel and panic on every scan.
 	s.done = nil
 
-	// report.Truncated is the same signal Report.DroppedByTier's own doc
+	// report.Truncated is the same signal Report.droppedByTier's own doc
 	// promises to break out by tier — logged here, rather than left for a
 	// caller to notice ScanReport.truncated on a poll, so a same-tier flood
 	// (#262) shows up to whoever reads this server's logs even if no client
@@ -458,10 +458,10 @@ func (s *Scanner) run(roots []library.Library, mode scanMode, done chan struct{}
 		// this log is the only place the breakdown surfaces, since the
 		// contract carries none of it.
 		s.logger.WarnContext(s.ctx, "the scan report dropped unmatched entries past its cap",
-			"rootEscape", report.DroppedByTier[tierRootEscape],
-			"probeCeiling", report.DroppedByTier[tierProbeCeiling],
-			"operational", report.DroppedByTier[tierOperational],
-			"ordinary", report.DroppedByTier[tierOrdinary])
+			"rootEscape", report.droppedByTier[tierRootEscape],
+			"probeCeiling", report.droppedByTier[tierProbeCeiling],
+			"operational", report.droppedByTier[tierOperational],
+			"ordinary", report.droppedByTier[tierOrdinary])
 	}
 
 	if failure != "" {

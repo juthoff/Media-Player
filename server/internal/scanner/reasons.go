@@ -41,11 +41,12 @@ const (
 	// of those when it was classified; the probe pass records it for a file that
 	// stopped being a file between the walk and the probe, a directory included —
 	// and also for one whose relative path now runs through a directory that has
-	// become a link out of the library root, which internal/media's os.Root
-	// refuses as it resolves and reports through the same sentinel as an
-	// ordinary substitution (#96). The second is the ordinary case on a share the
-	// household can write to, and it keeps whatever row the file already had
-	// rather than dropping it.
+	// become a link out of the library root or a non-directory, either of which
+	// internal/media's os.Root refuses as it resolves and reports through the
+	// same sentinel as an ordinary substitution (#96 for the link, #326 for the
+	// non-directory). The second is the ordinary case on a share the household
+	// can write to, and it keeps whatever row the file already had rather than
+	// dropping it.
 	//
 	// That last case reports differently from how it reads. What the entry names
 	// is the file the probe was for, never the directory that escaped, so one

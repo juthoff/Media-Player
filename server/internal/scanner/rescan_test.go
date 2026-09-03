@@ -398,6 +398,84 @@ func TestRescan(t *testing.T) {
 		}
 	})
 
+	t.Run("a file renamed back to a parseable name recovers its title and clears its report entry", func(t *testing.T) {
+		// Attributes checked: the Unmatched report before and after the
+		// recovery; that the episode is rebuilt under the new path; and that
+		// the recovered file's MediaFile.ID and DurationSeconds carry over
+		// from the row the unparseable rename already indexed, rather than a
+		// fresh probe minting a new one.
+		t.Parallel()
+
+		// #62 established that a file can be both indexed and reported at
+		// once, right after a rename to an unparseable name. What that left
+		// untested is whether the household can actually resolve that state
+		// by fixing the name — this proves the second rename, back to
+		// something parseable, is not a dead end.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+
+		renameUnder(t, series,
+			"Dark/Staffel 01/02 - Lügen.mp4",
+			"Dark/Staffel 01/Lügen ohne Nummer.mp4")
+		runScan(t, s, scanner.Request{})
+
+		unparsed := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/Lügen ohne Nummer.mp4")
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Dark/Staffel 01/Lügen ohne Nummer.mp4" {
+			t.Fatalf("the root reports %v after the unparseable rename, want the one file under "+
+				"its new name — this is the setup this test recovers from, not what it proves",
+				report)
+		}
+
+		// Back to a name ParseSeries can read again — the household acting on
+		// the report by fixing the file's name.
+		renameUnder(t, series,
+			"Dark/Staffel 01/Lügen ohne Nummer.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4")
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1})
+
+		if report := unmatchedFor(t, db, roots[0].ID); len(report) != 0 {
+			t.Errorf("UnmatchedFile report = %v, want none — the recovered name is parseable "+
+				"again, so nothing should still read as unmatched", report)
+		}
+
+		// A path is what this index keys a file by, the same as every other
+		// rename in this file — so the recovery re-probes rather than
+		// carrying the unparsed row's identifier over, which is this index's
+		// established, intentional behavior rather than a gap of its own.
+		recovered := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
+		if recovered.ID == unparsed.ID {
+			t.Errorf("MediaFile.ID = %q after recovery, want a new identifier — a rename mints "+
+				"one, whether the file was reported at its old name or not", recovered.ID)
+		}
+		if !equal(recovered.DurationSeconds, unparsed.DurationSeconds) {
+			t.Errorf("DurationSeconds = %s after recovery, want %s — the fake probe is "+
+				"deterministic, so a fresh probe at the new path should read the same duration",
+				show(recovered.DurationSeconds), show(unparsed.DurationSeconds))
+		}
+
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 2 {
+			t.Fatalf("Dark holds episodes %v, want both back — the recovered file should rebuild "+
+				"its episode slot, not just clear its report entry", episodes)
+		}
+		still := seriesNamed(t, db, roots[0].ID, "Dark")
+		if still.ID != dark.ID || still.EpisodeCount != 2 {
+			t.Errorf("Dark is %+v, want the same series back at 2 episodes", still)
+		}
+	})
+
 	t.Run("an emptied series folder leaves no orphan rows", func(t *testing.T) {
 		// Attributes checked: Series().List and Series().Get for the emptied
 		// series, Seasons().ListBySeries for it, and the other series' ID and
@@ -447,6 +525,84 @@ func TestRescan(t *testing.T) {
 		if seasons := seasonsOf(t, db, dark.ID); len(seasons) != 0 {
 			t.Errorf("the emptied series still has the seasons %v — seasons are pruned before "+
 				"series, because a series is empty only once its last season has gone", seasons)
+		}
+	})
+
+	t.Run("a season's last remaining episode renamed to an unparseable name prunes the season, not the series", func(t *testing.T) {
+		// Attributes checked: Counts.FilesAdded, FilesRemoved and Unmatched;
+		// Seasons().ListBySeries for the pruned season and the surviving one;
+		// the surviving series' ID and EpisodeCount; that the renamed file
+		// still gets a media_file row; and the report entry's Path and Reason.
+		t.Parallel()
+
+		// Two seasons, so pruning can be pinned at the season, not the whole
+		// series: Staffel 01 loses its only episode to the rename below, while
+		// Staffel 02 stands, the same way "an emptied series folder leaves no
+		// orphan rows" pins it for a season emptied by deletion rather than by
+		// a rename that leaves the file both indexed and reported.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 02/01 - Geheimnisse.mp4",
+			"Dark/Staffel 02/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		before := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/01 - Anfang.mp4")
+
+		// Still inside its season folder, so only the number is missing — the
+		// same rename shape as the no-leading-number case above, just landing
+		// on a season's only episode instead of one of several.
+		renameUnder(t, series,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/Ohne Nummer.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, removed: 1, unmatched: 1})
+
+		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file "+
+				"at that path is not there any more", err)
+		}
+		// The renamed file keeps a media_file row even though it lost its
+		// episode slot: ffprobe reads it before ParseSeries ever sees the
+		// name, the same as the movie and no-leading-number cases above.
+		mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/Ohne Nummer.mp4")
+
+		seasons := seasonsOf(t, db, dark.ID)
+		if len(seasons) != 1 || seasons[0].Number != 2 {
+			t.Fatalf("Dark's seasons are %v, want only Staffel 02 — Staffel 01 lost its last "+
+				"episode to the rename and should be pruned the same way an emptied folder is",
+				seasons)
+		}
+		if seasons[0].EpisodeCount != 2 {
+			t.Errorf("the surviving season reports %d episodes, want 2 untouched",
+				seasons[0].EpisodeCount)
+		}
+
+		still := seriesNamed(t, db, roots[0].ID, "Dark")
+		if still.ID != dark.ID {
+			t.Errorf("Dark's identifier changed across the rescan; a series row should survive " +
+				"in place when it still has a season left")
+		}
+		if still.EpisodeCount != 2 {
+			t.Errorf("Series.EpisodeCount = %d, want 2 — the series stands on its one remaining "+
+				"season, it just lost the other", still.EpisodeCount)
+		}
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Dark/Staffel 01/Ohne Nummer.mp4" {
+			t.Fatalf("the root reports %v, want the one file under its new, unparseable name", report)
+		}
+		if report[0].Reason != naming.ReasonNoEpisodeNumber {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the file is both indexed and "+
+				"reported, the same as the no-leading-number case above", report[0].Reason,
+				naming.ReasonNoEpisodeNumber)
 		}
 	})
 
@@ -529,6 +685,207 @@ func TestRescan(t *testing.T) {
 		episodes := episodesOf(t, db, dark.ID)
 		if len(episodes) != 2 || episodes[1].EpisodeNumber != 2 || episodes[1].Title != "Jetzt richtig" {
 			t.Errorf("Dark holds %v, want the reported file to have become episode 2", episodes)
+		}
+	})
+
+	t.Run("a file renamed out of its season folder withdraws its episode and reports once, not accumulating", func(t *testing.T) {
+		// Attributes checked: the season's remaining episodes and
+		// EpisodeCount; the series' EpisodeCount; the report entry's Path and
+		// Reason after the move; that the moved file still gets a media_file
+		// row; and that an unchanged rescan reports the same single entry
+		// rather than a second, duplicate one.
+		t.Parallel()
+
+		// "unmatched files are replaced rather than accumulated" above covers
+		// a file that starts loose and is then filed correctly. This is the
+		// other direction: a file that starts properly filed and is moved
+		// loose between two scans, which has to withdraw an existing episode
+		// row rather than simply never creating one.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+
+		// Out of Staffel 01 and into the series folder directly — still under
+		// Dark, just no longer exactly one season folder above the file.
+		renameUnder(t, series,
+			"Dark/Staffel 01/02 - Lügen.mp4",
+			"Dark/Lügen.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1, unmatched: 1})
+
+		// The loose file still has an indexed extension, so it keeps a
+		// media_file row even though it lost its episode slot — the same
+		// both-indexed-and-reported state every other unparseable rename in
+		// this file leaves.
+		mediaFileAt(t, db, roots[0].ID, "Dark/Lügen.mp4")
+
+		seasons := seasonsOf(t, db, dark.ID)
+		if len(seasons) != 1 || seasons[0].EpisodeCount != 1 {
+			t.Fatalf("Dark's seasons are %v, want Staffel 01 kept with its one remaining episode",
+				seasons)
+		}
+		if still := seriesNamed(t, db, roots[0].ID, "Dark"); still.EpisodeCount != 1 {
+			t.Errorf("Series.EpisodeCount = %d, want 1 — the series stands, it just lost the "+
+				"episode that moved out of its season folder", still.EpisodeCount)
+		}
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Dark/Lügen.mp4" {
+			t.Fatalf("the root reports %v, want the one file lying loose in its series folder", report)
+		}
+		if report[0].Reason != naming.ReasonNoSeasonFolder {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q", report[0].Reason,
+				naming.ReasonNoSeasonFolder)
+		}
+
+		// Nothing changed on disk this time — proving the report does not
+		// grow a second entry for the same file across repeated scans.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, unmatched: 1})
+		if report := unmatchedFor(t, db, roots[0].ID); len(report) != 1 {
+			t.Errorf("the root reports %v after an unchanged rescan, want still exactly the one "+
+				"entry — a report that grows on every scan is one the household cannot trust",
+				report)
+		}
+	})
+
+	t.Run("a folder renamed to collide with an already-indexed season keeps its episodes indexed while reporting them as duplicates", func(t *testing.T) {
+		// Attributes checked: the losing season's episodes and EpisodeCount
+		// before and after the collision; the winning folder's own season
+		// row; every report entry the collision produces, by path and
+		// Reason; and that the losing folder's files keep their media_file
+		// rows.
+		t.Parallel()
+
+		// naming.ParseSeries breaks a season-number tie by folder name, and a
+		// plain "Season N" folder always beats "Staffel NN" (see
+		// numbering_test.go's "an English and a German spelling of one
+		// season number"). So "Staffel 01" is deliberately the folder
+		// indexed first here, and "Season 1" is deliberately the name the
+		// rename introduces — the only ordering that makes an
+		// already-indexed folder LOSE its number to a later rename, rather
+		// than the renamed folder simply losing to whatever the scanner
+		// already preferred.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+			"Dark/Bonus/03 - Zusatz.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 3, unmatched: 1})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		before := seasonsOf(t, db, dark.ID)
+		if len(before) != 1 || before[0].FolderName != "Staffel 01" || before[0].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %v, want Staffel 01 alone with its two episodes", before)
+		}
+
+		// Rename an unrelated folder — its one file, "03 - Zusatz.mp4", is not
+		// itself under a season folder yet, so scan 1 reports it as
+		// ReasonNoSeasonFolder and it plays no part in the season-1 claim —
+		// so it collides with the already-indexed season number. Nothing
+		// under Staffel 01 itself changes on disk.
+		renameUnder(t, series, "Dark/Bonus", "Dark/Season 1")
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, removed: 1, unmatched: 2})
+
+		// "Season 1" wins the tie against "Staffel 01" — plain "Season N"
+		// beats "Staffel NN" whenever neither carries a title (see
+		// naming.beatsClaim) — so the folder the rename introduced now owns
+		// the number, and its FolderName is what the season row now carries.
+		//
+		// What is NOT true, and is exactly the thing this test exists to
+		// pin: Staffel 01's two episodes are not withdrawn. A season row is
+		// keyed by (series, number), so the pre-existing season 1 row
+		// persists across the folder-name change, and reconcileSeries only
+		// ever adds/updates the episodes a parse actually produces for a
+		// season — it never removes an episode whose file is still walked
+		// and still indexed just because a later scan's parse no longer
+		// produces it. Both Anfang and Lügen keep their original episode
+		// rows (same ID, same AddedAt) and stay fully playable under
+		// "Season 1" alongside the new "Zusatz" entry, at the same time as
+		// being reported below as ReasonDuplicateSeasonFolder — a stronger
+		// and stranger state than the "file indexed but not an episode"
+		// pattern #246/#247/#248 exercise above: here the file is BOTH a
+		// live, playable title AND a duplicate-collision report entry.
+		seasons := seasonsOf(t, db, dark.ID)
+		if len(seasons) != 1 || seasons[0].FolderName != "Season 1" || seasons[0].EpisodeCount != 3 {
+			t.Fatalf("Dark's seasons are %v, want Season 1 alone, holding all three episodes — "+
+				"see the comment above for why Staffel 01's two are not withdrawn", seasons)
+		}
+		kept := episodesOf(t, db, dark.ID)
+		wantTitles := map[string]bool{"Anfang": true, "Lügen": true, "Zusatz": true}
+		if len(kept) != 3 {
+			t.Fatalf("Dark's episodes are %v, want all three — Anfang and Lügen's original rows "+
+				"survive the collision untouched", kept)
+		}
+		for _, ep := range kept {
+			if !wantTitles[ep.Title] {
+				t.Errorf("unexpected episode %+v", ep)
+			}
+		}
+
+		// The two files that lost their season claim are ALSO reported as
+		// duplicates — simultaneously indexed as playable episodes (above)
+		// and flagged in the report as having lost their season to another
+		// folder.
+		report := unmatchedFor(t, db, roots[0].ID)
+		byPath := make(map[string]library.UnmatchedFile, len(report))
+		for _, entry := range report {
+			byPath[entry.Path] = entry
+		}
+		if len(report) != 2 {
+			t.Fatalf("the root reports %v, want exactly the two Staffel 01 files as duplicates",
+				report)
+		}
+		for _, path := range []string{
+			"Dark/Staffel 01/01 - Anfang.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		} {
+			entry, ok := byPath[path]
+			if !ok {
+				t.Errorf("no report entry for %q, want one with Reason %q", path,
+					naming.ReasonDuplicateSeasonFolder)
+				continue
+			}
+			if entry.Reason != naming.ReasonDuplicateSeasonFolder {
+				t.Errorf("UnmatchedFile.Reason for %q = %q, want %q", path, entry.Reason,
+					naming.ReasonDuplicateSeasonFolder)
+			}
+			// The file is untouched on disk, still indexed, and — per the
+			// comment above — still a playable episode besides.
+			mediaFileAt(t, db, roots[0].ID, path)
+		}
+
+		// Nothing changed on disk this time — proving the report and the
+		// season/episode rows are stable rather than churning on every scan
+		// of an unchanged, still-colliding tree.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
+		if again := unmatchedFor(t, db, roots[0].ID); len(again) != 2 {
+			t.Errorf("the root reports %v after an unchanged rescan, want still exactly the two "+
+				"duplicate entries", again)
+		}
+		if again := seasonsOf(t, db, dark.ID); len(again) != 1 || again[0].EpisodeCount != 3 {
+			t.Errorf("Dark's seasons are %v after an unchanged rescan, want still Season 1 alone "+
+				"with all three episodes", again)
 		}
 	})
 
@@ -675,6 +1032,56 @@ func TestRescan(t *testing.T) {
 		}
 		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].Title != "Gut" {
 			t.Errorf("the root holds %v, want the one film that probed cleanly", films)
+		}
+	})
+
+	t.Run("a file that refuses opaquely on its first scan is reported and not indexed", func(t *testing.T) {
+		// Attributes checked: Counts.FilesAdded and Unmatched, ErrNotFound from
+		// MediaFiles().GetByLocation, the report entry's Path and Reason, and
+		// the film indexed beside it.
+		t.Parallel()
+
+		// #213 taught an already-indexed file to keep its row when ffprobe
+		// refuses it without explanation — "an already-indexed file that
+		// starts refusing opaquely keeps its row" below. This is the other
+		// half of that reason: a file that has never been indexed at all
+		// behaves the same as any other refused file — no row, one report
+		// entry — rather than the opaque-refusal handling reading as
+		// "nothing happened" for a file it has nothing to keep.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		fake.refusesOpaquely(t, "Kaputt.mp4")
+		films := writeTree(t, "Gut.mp4", "Kaputt.mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+
+		status := runScan(t, newScanner(t, db, fake), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Errorf("Status.State = %q (%s), want %q — a refusal ffprobe did not explain is "+
+				"not a failed scan even on a file's very first scan",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 2, added: 1, unmatched: 1})
+
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Kaputt.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("GetByLocation() for the refused file = %v, want ErrNotFound — a file "+
+				"never successfully probed must not reach a client as a playable title", err)
+		}
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "Kaputt.mp4" {
+			t.Fatalf("the root reports %v, want the one file ffprobe refused opaquely", report)
+		}
+		if report[0].Reason != scanner.ReasonProbeRefusalUnexplained {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the refusal named no fault to blame "+
+				"the file for, on a first scan the same as on any later one",
+				report[0].Reason, scanner.ReasonProbeRefusalUnexplained)
+		}
+
+		gut := mediaFileAt(t, db, roots[0].ID, "Gut.mp4")
+		if !gut.Playable {
+			t.Errorf("MediaFile{Gut.mp4}.Playable = false with reason %s, want the file beside "+
+				"the refused one indexed normally", show(gut.PlayabilityReason))
 		}
 	})
 
@@ -918,6 +1325,90 @@ func TestRescan(t *testing.T) {
 		}
 		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].ID != beforeFilms[0].ID {
 			t.Errorf("the movie built from this file did not survive: %v", films)
+		}
+	})
+
+	t.Run("a file that both fails to parse and refuses opaquely reports only the probe refusal", func(t *testing.T) {
+		// Attributes checked: the report entry's Path and Reason, that it is
+		// the only entry for the path, and that the file's MediaFile.ID and
+		// DurationSeconds are the ones the earlier, successful probe wrote.
+		t.Parallel()
+
+		// reconcile.go concatenates a run's findings probe-then-parse before
+		// deduplicating one entry per path, first-wins — so a path that both
+		// fails to parse a title and, on a later scan, starts refusing to
+		// probe at all should read as the probe refusal alone: the more
+		// actionable of the two, and the reason this scenario pins.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Der Schuh des Manitu (2001).mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+
+		// Renamed to a name naming.ParseMovie cannot build a title from — the
+		// same unparseable name "a movie renamed to a name that no longer
+		// parses is indexed and reported at once" above uses. ffprobe still
+		// reads it, so this scan alone leaves it indexed and reported for
+		// naming.ReasonNoTitle only — the starting state this scenario builds
+		// its own case on top of.
+		renameUnder(t, films, "Der Schuh des Manitu (2001).mp4", "- -.mp4")
+		runScan(t, s, scanner.Request{})
+		unparseable := mediaFileAt(t, db, roots[0].ID, "- -.mp4")
+
+		if report := unmatchedFor(t, db, roots[0].ID); len(report) != 1 || report[0].Reason != naming.ReasonNoTitle {
+			t.Fatalf("the root reports %v after the rename, want the one %q entry the sibling "+
+				"scenario above already pins — this scenario starts from that same state",
+				report, naming.ReasonNoTitle)
+		}
+
+		// The same, still-unparseable name now also refuses to probe at all.
+		// Keyed on the fixture's original base name, not its current path:
+		// the fake identifies a file by a marker written into its own bytes
+		// at creation (see fixtureNameOffset), the same way #95 made the
+		// real ffprobe read /dev/fd/3 rather than a path — a rename changes
+		// neither. Its modification time has to move too, or the
+		// incremental scan skips re-probing an unchanged file entirely —
+		// the same reason the sibling opaque-refusal scenario above moves
+		// it — and the fake would never be asked, leaving no probe finding
+		// to take precedence over the parse finding this scenario means to
+		// test.
+		fake.refusesOpaquely(t, "Der Schuh des Manitu (2001).mp4")
+		moved := time.Date(2021, 6, 5, 4, 3, 2, 0, time.UTC)
+		if err := os.Chtimes(filepath.Join(films, "- -.mp4"), moved, moved); err != nil {
+			t.Fatalf("moving the modification time: %v", err)
+		}
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Errorf("Status.State = %q (%s), want %q — an unexplained refusal is not a "+
+				"failed scan", status.State, status.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, unmatched: 1})
+
+		report := unmatchedFor(t, db, roots[0].ID)
+		if len(report) != 1 || report[0].Path != "- -.mp4" {
+			t.Fatalf("the root reports %v, want exactly one entry for the one file that both "+
+				"fails to parse and now refuses to probe", report)
+		}
+		if report[0].Reason != scanner.ReasonProbeRefusalUnexplained {
+			t.Errorf("UnmatchedFile.Reason = %q, want %q — the probe-side reason has to win "+
+				"over the parser's own, superseded complaint, not add a second entry beside it",
+				report[0].Reason, scanner.ReasonProbeRefusalUnexplained)
+		}
+
+		after := mediaFileAt(t, db, roots[0].ID, "- -.mp4")
+		if after.ID != unparseable.ID {
+			t.Errorf("the file is now %q, was %q — an unexplained refusal must not read as "+
+				"the file having gone, even for a file naming could never title",
+				after.ID, unparseable.ID)
+		}
+		if !equal(after.DurationSeconds, ptr(defaultDuration)) {
+			t.Errorf("MediaFile.DurationSeconds = %s, want the %v the earlier probe read: a "+
+				"probe ffprobe refused without explanation has nothing to overwrite it with",
+				show(after.DurationSeconds), defaultDuration)
 		}
 	})
 

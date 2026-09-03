@@ -36,12 +36,20 @@ import "strings"
 // "yuva420p" and "yuv420p" first differ at the fourth byte.
 //
 // A prefix does reach names outside the table, and that direction is safe by
-// the same argument. "gray" matches grayf32le, "gbrp" matches gbrpf32le,
-// "gbrap" matches gbrapf32le and "rgba" matches rgbaf32le — each a four-byte
-// float format this then reads as one-byte samples — which leaves the budget
-// wider than it should be, never narrower, so such a file is admitted exactly
-// as it was before any of this existed and met by -max_pixels and
-// ExtractMemoryLimit as it always was.
+// the same argument: "gray" matches grayf32le, "gbrp" matches gbrpf32le,
+// "gbrap" matches gbrapf32le and "rgba" matches rgbaf32le, each a four-byte
+// float format sharing its non-float counterpart's chroma family — one
+// grayscale sample, three planar-RGB samples, four with alpha. What used to
+// go wrong here was reading each as a one-byte sample instead of a four-byte
+// one; bytesPerSample now corrects that from the suffix, so the family
+// entries above only ever need to state samples per pixel and never the
+// sample's own width.
+//
+// p210 and p410 are the semi-planar hardware-decode-oriented counterparts of
+// yuv422p and yuv444p — 4:2:2 and 4:4:4 respectively, always ten-bit.
+// "p210le"/"p210be" and "p410le"/"p410be" end in "10le"/"10be" exactly like
+// any other ten-bit name, so once their chroma family is listed here,
+// bytesPerSample reads their depth the same way it reads everyone else's.
 var pixFmtChromaFamilies = []struct {
 	// prefix is matched against the front of a pix_fmt name by samplesPerPixel.
 	prefix string
@@ -49,8 +57,8 @@ var pixFmtChromaFamilies = []struct {
 	samples float64
 }{
 	{"yuv420p", 1.5}, {"yuvj420p", 1.5}, {"nv12", 1.5}, {"nv21", 1.5}, {"p010", 1.5}, {"p016", 1.5},
-	{"yuv422p", 2}, {"yuvj422p", 2}, {"nv16", 2}, {"yuyv422", 2}, {"uyvy422", 2},
-	{"yuv444p", 3}, {"yuvj444p", 3}, {"nv24", 3}, {"gbrp", 3}, {"rgb24", 3}, {"bgr24", 3}, {"rgb48", 3}, {"bgr48", 3},
+	{"yuv422p", 2}, {"yuvj422p", 2}, {"nv16", 2}, {"yuyv422", 2}, {"uyvy422", 2}, {"p210", 2},
+	{"yuv444p", 3}, {"yuvj444p", 3}, {"nv24", 3}, {"gbrp", 3}, {"rgb24", 3}, {"bgr24", 3}, {"rgb48", 3}, {"bgr48", 3}, {"p410", 3},
 	{"gray", 1}, {"grey", 1},
 	{"yuva420p", 2.5}, {"yuva422p", 3}, {"yuva444p", 4},
 	{"rgba", 4}, {"bgra", 4}, {"argb", 4}, {"abgr", 4}, {"gbrap", 4}, {"ayuv", 4},
@@ -85,6 +93,15 @@ var deepPixFmtSuffixes = []string{
 	"48le", "48be", "64le", "64be",
 }
 
+// float32PixFmtSuffixes are the suffixes ffmpeg appends to grayf32, gbrpf32,
+// gbrapf32 and rgbaf32 — its four-byte-per-sample floating-point formats, in
+// both byte orders. bytesPerSample matches these ahead of deepPixFmtSuffixes
+// and returns four rather than two: a float sample is twice as wide as
+// anything "deep" means there, and letting a float name fall through to that
+// table (or further, to bitsPerRawSample) would cost it half or all of the
+// difference.
+var float32PixFmtSuffixes = []string{"f32le", "f32be"}
+
 // samplesPerPixel reads the chroma family off a pix_fmt name, as samples per
 // pixel averaged over the planes.
 //
@@ -100,12 +117,12 @@ func samplesPerPixel(pixFmt string) (samples float64, ok bool) {
 	return 0, false
 }
 
-// bytesPerSample reads how many bytes one decoded component occupies: one
-// for eight bits or fewer, two for anything wider. It prefers the depth
-// suffix ffmpeg encodes into pixFmt itself, since that names the storage
-// width libavcodec actually allocates; bitsPerRawSample — the source's own
-// precision, which can differ from how it is stored — is only consulted when
-// pixFmt carries no such suffix.
+// bytesPerSample reads how many bytes one decoded component occupies: four
+// for a float32 format, two for anything else wider than eight bits, one for
+// eight bits or fewer. It prefers a suffix ffmpeg encodes into pixFmt itself,
+// since that names the storage width libavcodec actually allocates;
+// bitsPerRawSample — the source's own precision, which can differ from how
+// it is stored — is only consulted when pixFmt carries neither suffix.
 //
 // "Carries no suffix" is read as "states nothing" rather than as "states
 // eight-bit," even though a bare yuv420p is unambiguously eight-bit in
@@ -130,6 +147,11 @@ func samplesPerPixel(pixFmt string) (samples float64, ok bool) {
 // than as a shallow sample. parseInt stores only positive values, so the last
 // two describe a row that came from somewhere other than a probe.
 func bytesPerSample(pixFmt string, bitsPerRawSample *int64) float64 {
+	for _, suffix := range float32PixFmtSuffixes {
+		if strings.HasSuffix(pixFmt, suffix) {
+			return 4
+		}
+	}
 	for _, suffix := range deepPixFmtSuffixes {
 		if strings.HasSuffix(pixFmt, suffix) {
 			return 2

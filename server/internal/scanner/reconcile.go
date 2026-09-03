@@ -879,7 +879,11 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex,
 		index.series[series.FolderName] = series
 	}
 
-	seasons, err := s.db.Seasons().ListByLibrary(ctx, lib.ID)
+	// ListByLibraryLean, not ListByLibrary: upsertSeason, the only consumer of
+	// index.seasons, never reads library.Season.EpisodeCount, so there is
+	// nothing here to pay seasonColumns' correlated episode_count subquery for
+	// (#320).
+	seasons, err := s.db.Seasons().ListByLibraryLean(ctx, lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}

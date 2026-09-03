@@ -20,22 +20,27 @@
 //
 // Scenarios:
 //  1. a pix_fmt name states how many samples a pixel costs — checks: the samples
-//     returned and the ok flag, over every chroma family the table lists, for
-//     names carrying a depth suffix, for the two pairs whose prefixes could
-//     shadow each other, for a family with alpha that the table deliberately
-//     does not list, for an unrecognized name and for the empty string
-//  2. a sample is one byte or two, and the name decides before the container
-//     does — checks: the bytes returned for a name with no depth marker, for
-//     each shape of marker including the packed 48- and 64-bit forms, for a
-//     depth carried only in bits_per_raw_sample on either side of the eight-bit
-//     line, for a nil, zero and negative depth, and for a name and a container
-//     that disagree
+//     returned and the ok flag, over every chroma family the table lists
+//     (including the hardware-decode p210/p410 semi-planar forms #255 added),
+//     for names carrying a depth suffix, for the two pairs whose prefixes could
+//     shadow each other, for the four float32 families read as their non-float
+//     counterpart's sample count, for a family with alpha that the table
+//     deliberately does not list, for an unrecognized name and for the empty
+//     string
+//  2. a sample is one, two or four bytes, and the name decides before the
+//     container does — checks: the bytes returned for a name with no depth
+//     marker, for each shape of marker including the packed 48- and 64-bit
+//     forms and the four-byte float32 forms #255 added, for a depth carried
+//     only in bits_per_raw_sample on either side of the eight-bit line, for a
+//     float32 name against a container reporting a bit count (which must not
+//     double the suffix's own answer), for a nil, zero and negative depth, and
+//     for a name and a container that disagree
 //  3. the two combine into a cost per pixel, or into nothing at all — checks:
 //     the bpp returned and the ok flag for the baseline, for ten-bit 4:2:0 by
 //     name and by container, for ten-bit 4:4:4, for the eight-bytes-a-pixel
 //     packed format maxDecodeAlloc's own comment is sized against, for
-//     grayscale, and that an unrecognized name reports not-ok however deep it
-//     claims to be
+//     grayscale, for #255's p210/p410 and four float32 families, and that an
+//     unrecognized name reports not-ok however deep it claims to be
 //
 // Out of scope:
 //   - Whether a given bytes-per-pixel figure matches ffmpeg's real resident
@@ -125,6 +130,14 @@ func TestSamplesPerPixel(t *testing.T) {
 			wantOK:      true,
 		},
 		{
+			// #255: absent from the table before this issue, so this row is the
+			// difference between the correct answer and reporting not-ok at all.
+			name:        "p210le, the semi-planar hardware-decode 4:2:2 form",
+			pixFmt:      "p210le",
+			wantSamples: 2,
+			wantOK:      true,
+		},
+		{
 			name:        "yuv444p, where no chroma is thrown away",
 			pixFmt:      "yuv444p",
 			wantSamples: 3,
@@ -154,8 +167,43 @@ func TestSamplesPerPixel(t *testing.T) {
 			wantOK:      true,
 		},
 		{
+			// #255's semi-planar 4:4:4 counterpart to p210le above.
+			name:        "p410le, the semi-planar hardware-decode 4:4:4 form",
+			pixFmt:      "p410le",
+			wantSamples: 3,
+			wantOK:      true,
+		},
+		{
+			// #255: samplesPerPixel's answer for a float format is the same as
+			// for its non-float counterpart — grayf32le costs one sample a pixel
+			// exactly like gray does. Getting the sample four bytes wide instead
+			// of one is bytesPerSample's job, covered in TestBytesPerSample below.
+			name:        "grayf32le, which samplesPerPixel reads no differently than gray",
+			pixFmt:      "grayf32le",
+			wantSamples: 1,
+			wantOK:      true,
+		},
+		{
+			name:        "gbrpf32le, planar RGB at the same three samples as gbrp",
+			pixFmt:      "gbrpf32le",
+			wantSamples: 3,
+			wantOK:      true,
+		},
+		{
 			name:        "rgba, which carries an alpha plane and so costs four",
 			pixFmt:      "rgba",
+			wantSamples: 4,
+			wantOK:      true,
+		},
+		{
+			name:        "rgbaf32le, packed RGBA at the same four samples as rgba",
+			pixFmt:      "rgbaf32le",
+			wantSamples: 4,
+			wantOK:      true,
+		},
+		{
+			name:        "gbrapf32be, planar RGBA at the same four samples as gbrap, other byte order",
+			pixFmt:      "gbrapf32be",
 			wantSamples: 4,
 			wantOK:      true,
 		},
@@ -288,6 +336,14 @@ func TestBytesPerSample(t *testing.T) {
 			want:   2,
 		},
 		{
+			// #255: p210le's "10le" is at the end of the name rather than
+			// following a "p" marker of its own, but the suffix match does not
+			// care where in the name it sits.
+			name:   "p210le, whose ten-bit depth is read the same as any other name ending in 10le",
+			pixFmt: "p210le",
+			want:   2,
+		},
+		{
 			// Nine bits is the smallest marker there is, and it is worth a row
 			// because it is the one that proves the rule is "more than eight"
 			// rather than "ten or more".
@@ -323,6 +379,32 @@ func TestBytesPerSample(t *testing.T) {
 			name:   "the packed 64-bit form, likewise",
 			pixFmt: "rgba64le",
 			want:   2,
+		},
+		{
+			// #255: a float32 sample is twice as wide as anything deepPixFmtSuffixes
+			// means by "deep" — four bytes, not two — which is why float32PixFmtSuffixes
+			// is matched first rather than folded into that table.
+			name:   "grayf32le, a four-byte float sample rather than a two-byte deep one",
+			pixFmt: "grayf32le",
+			want:   4,
+		},
+		{
+			name:   "rgbaf32be, the other byte order",
+			pixFmt: "rgbaf32be",
+			want:   4,
+		},
+		{
+			// #255: the precedence a float name has to hold against the container,
+			// the same shape as the ten-bit-name-vs-eight-bit-container row below,
+			// but the failure mode this guards against is different — a container
+			// that reported a plausible bit count for a float format (32 does not
+			// even appear on deepPixFmtSuffixes) must not be added on top of the
+			// four bytes the suffix already established, or this would answer 6
+			// instead of 4.
+			name:             "grayf32le against a container reporting a bit count, which must not double-count",
+			pixFmt:           "grayf32le",
+			bitsPerRawSample: depth(32),
+			want:             4,
 		},
 		{
 			// The fallback: nothing in the name says how deep this is, so the
@@ -493,6 +575,47 @@ func TestBytesPerPixel(t *testing.T) {
 			name:    "deep grayscale, which is still under the baseline",
 			pixFmt:  "gray16le",
 			wantBPP: 2,
+			wantOK:  true,
+		},
+		{
+			// #255's own rows: two chroma families the table was missing (p210,
+			// p410) and four it already listed but silently mis-costed at a
+			// quarter of their real weight, because their prefix ("gray", "gbrp",
+			// "gbrap", "rgba") matched before bytesPerSample knew to read the
+			// "f32le"/"f32be" suffix as four bytes rather than one.
+			name:    "p210le, 4:2:2 always-ten-bit: two samples at two bytes",
+			pixFmt:  "p210le",
+			wantBPP: 4,
+			wantOK:  true,
+		},
+		{
+			name:    "p410be, 4:4:4 always-ten-bit: three samples at two bytes, the same as yuv444p10le",
+			pixFmt:  "p410be",
+			wantBPP: 6,
+			wantOK:  true,
+		},
+		{
+			name:    "grayf32le, one sample at four bytes — a quarter of this before #255",
+			pixFmt:  "grayf32le",
+			wantBPP: 4,
+			wantOK:  true,
+		},
+		{
+			name:    "gbrpf32be, planar RGB at four bytes a sample",
+			pixFmt:  "gbrpf32be",
+			wantBPP: 12,
+			wantOK:  true,
+		},
+		{
+			name:    "gbrapf32le, planar RGBA at four bytes a sample",
+			pixFmt:  "gbrapf32le",
+			wantBPP: 16,
+			wantOK:  true,
+		},
+		{
+			name:    "rgbaf32be, packed RGBA at four bytes a sample, the same cost as gbrapf32",
+			pixFmt:  "rgbaf32be",
+			wantBPP: 16,
 			wantOK:  true,
 		},
 		{

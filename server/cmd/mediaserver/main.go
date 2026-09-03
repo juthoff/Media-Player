@@ -192,7 +192,24 @@ func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
 	if memoryLimitMiB <= 0 {
 		return
 	}
-	previous := debug.SetMemoryLimit(int64(memoryLimitMiB) << 20)
+	configured := int64(memoryLimitMiB) << 20
+
+	// A negative argument to debug.SetMemoryLimit reads the current limit
+	// back without changing it — the same query internal/memlimit's own
+	// RLIMIT_AS clamp uses before deciding whether to tighten a pre-existing
+	// ceiling. Mirroring that precedent here: an operator-set GOMEMLIMIT
+	// stricter than the configured value is left alone rather than widened,
+	// so the two configuration surfaces can never fight to whichever set the
+	// limit last.
+	previous := debug.SetMemoryLimit(-1)
+
+	applied := configured
+	if previous < configured {
+		applied = previous
+	} else {
+		debug.SetMemoryLimit(configured)
+	}
+
 	// math.MaxInt64 is debug.SetMemoryLimit's own sentinel for "nothing had
 	// set a limit" — the ordinary case on every boot that does not export
 	// GOMEMLIMIT. Rendered as a raw byte count it reads as a real, enormous
@@ -202,7 +219,7 @@ func applyMemoryLimit(logger *slog.Logger, memoryLimitMiB int) {
 		previousLog = strconv.FormatInt(previous, 10)
 	}
 	logger.Info("applied a Go runtime memory limit",
-		"limitMiB", memoryLimitMiB, "previousBytes", previousLog)
+		"limitMiB", memoryLimitMiB, "previousBytes", previousLog, "appliedBytes", applied)
 }
 
 // main answers memlimit's trampoline, sets the umask, runs the server, and
@@ -486,8 +503,12 @@ func newLogger(cfg config.Log, w io.Writer) *slog.Logger {
 // watch it. A scan reports the absence through the contract's failed state
 // instead, and internal/scanner accepts a nil Prober precisely so it can.
 //
-// Any other error from media.New is a programming fault rather than a
-// deployment one, and is returned.
+// Any other error from media.New is returned, and stops the server booting
+// rather than degrading: unlike a missing binary, this is a resolved ffprobe
+// this build cannot actually use for every probe alike — a rejected argv
+// (#208) or an unusable /dev/fd (#324) — and letting a scan run against it
+// would misread that machine fault as a wave of per-file refusals rather
+// than surface it at boot, where an operator can act on it.
 func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) {
 	prober, err := media.New(media.Options{Logger: logger, MemoryLimit: media.ProbeMemoryLimit})
 	switch {
@@ -522,8 +543,10 @@ func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) 
 // because exec.LookPath is the only thing that can answer and an image built by
 // hand is not obliged to be tidy.
 //
-// Any other error from media.NewThumbnailer is a programming fault rather than a
-// deployment one, and is returned.
+// Any other error from media.NewThumbnailer is returned, for newProber's own
+// reason: a rejected argv (#208) or an unusable /dev/fd (#324) is a resolved
+// ffmpeg every extraction would fail identically, which construction refuses
+// rather than lets a scan discover silently, one warning per file forever.
 func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config) (*media.Thumbnailer, error) {
 	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger, MemoryLimit: media.ExtractMemoryLimit})
 	switch {

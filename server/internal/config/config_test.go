@@ -362,6 +362,15 @@ func TestConfig(t *testing.T) {
 				wantProblems: 0,
 			},
 			{
+				// The smallest value that means "enabled" at all — 0 is the
+				// disabled default, so 1 is the boundary between them, distinct
+				// from the "negative is rejected" and "too large overflows" cases
+				// above, neither of which exercises it.
+				name:         "the smallest enabled memory limit is accepted",
+				mutate:       func(c *config.Config) { c.Runtime.MemoryLimitMiB = 1 },
+				wantProblems: 0,
+			},
+			{
 				name: "a library root with no name",
 				mutate: func(c *config.Config) {
 					c.Libraries = []config.Library{movieRoot("", "/media/films")}

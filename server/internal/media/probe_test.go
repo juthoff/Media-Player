@@ -1082,6 +1082,44 @@ func TestProbePath(t *testing.T) {
 		}
 	})
 
+	t.Run("a stored path with a trailing separator or a non-escaping .. still names the file it points at", func(t *testing.T) {
+		// Attributes checked: that the probe runs to completion rather than
+		// misreporting ErrNotRegularFile. Both shapes pass filepath.IsLocal
+		// uncleaned and would otherwise reach os.Root as a multi-component path,
+		// resolving the file as if it needed to contain something and failing
+		// with the same ENOTDIR a real intermediate substitution produces
+		// (issue #327) — a misattribution for a row nothing happened to.
+		t.Parallel()
+
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "Manitu.mp4"), notMP4)
+
+		tests := []struct {
+			name    string
+			relPath string
+		}{
+			{name: "a trailing separator", relPath: "Manitu.mp4/"},
+			{name: "an internal .. that never climbs out", relPath: "Manitu.mp4/../Manitu.mp4"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that the probe succeeds and that ffprobe ran.
+				t.Parallel()
+
+				fake := newFake(t, fakeOptions{stdout: minimalMP4JSON})
+				_, err := fake.prober.Probe(t.Context(), root, tc.relPath)
+				if err != nil {
+					t.Fatalf("Probe() = %v, want a probe that ran to completion — Clean should have "+
+						"reduced this to the plain file name before it ever reached os.Root", err)
+				}
+				if args := fake.arguments(t); args == nil {
+					t.Error("ffprobe never ran, want it started for a file the root does contain")
+				}
+			})
+		}
+	})
+
 	t.Run("a file that is not there is reported as such, without naming it", func(t *testing.T) {
 		// Attributes checked: that the error unwraps to fs.ErrNotExist rather than
 		// surfacing as an opaque non-zero exit, and that its text contains

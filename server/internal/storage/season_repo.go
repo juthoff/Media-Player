@@ -16,6 +16,16 @@ const seasonColumns = `s.id, s.series_id, s.number, s.folder_name, s.title,
 	s.numbering_mode, s.added_at, s.updated_at,
 	(SELECT count(*) FROM episode WHERE episode.season_id = s.id) AS episode_count`
 
+// seasonColumnsLean is seasonColumns without the correlated episode_count
+// subquery, for a caller that is never going to read library.Season.EpisodeCount.
+//
+// That subquery runs once per row a query returns, on every one of
+// ListByLibraryLean's callers' behalf otherwise — a real cost paid for a column
+// nothing reads. See ListByLibraryLean's own doc for the one caller this exists
+// for (#320).
+const seasonColumnsLean = `s.id, s.series_id, s.number, s.folder_name, s.title,
+	s.numbering_mode, s.added_at, s.updated_at`
+
 // SeasonRepo reads and writes seasons.
 //
 // A cheap value built on demand by DB.Seasons rather than a handle to hold on
@@ -99,25 +109,9 @@ func (r *SeasonRepo) Get(ctx context.Context, id string) (library.Season, error)
 
 // ListBySeries returns a series' seasons, ordered by season number.
 func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]library.Season, error) {
-	rows, err := r.db.reader.QueryContext(ctx,
-		`SELECT `+seasonColumns+` FROM season s WHERE s.series_id = ? ORDER BY s.number`, seriesID)
-	if err != nil {
-		return nil, fmt.Errorf("listing seasons: %w", err)
-	}
-	defer rows.Close()
-
-	var seasons []library.Season
-	for rows.Next() {
-		season, err := scanSeason(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing seasons: %w", err)
-		}
-		seasons = append(seasons, season)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing seasons: %w", err)
-	}
-	return seasons, nil
+	return r.list(ctx, scanSeason,
+		`SELECT `+seasonColumns+` FROM season s WHERE s.series_id = ? ORDER BY s.number`,
+		seriesID)
 }
 
 // ListByLibrary returns every season under a root, grouped by series and
@@ -131,11 +125,53 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 // A season carries no library_id of its own — its series does — so the root is
 // reached through the same series-scoped subquery DeleteEmptyForLibrary
 // already uses.
+//
+// EpisodeCount included: this is the shape an API-facing caller needs. The
+// scanner's own read of a root's seasons, which never reads EpisodeCount, goes
+// through ListByLibraryLean instead (#320).
 func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.Season, error) {
-	rows, err := r.db.reader.QueryContext(ctx,
+	return r.list(ctx, scanSeason,
 		`SELECT `+seasonColumns+` FROM season s
 		  WHERE s.series_id IN (SELECT id FROM series WHERE library_id = ?)
-		  ORDER BY s.series_id, s.number`, libraryID)
+		  ORDER BY s.series_id, s.number`,
+		libraryID)
+}
+
+// ListByLibraryLean is ListByLibrary without EpisodeCount.
+//
+// reconcileSeries (internal/scanner/series.go, via upsertSeason) is the one
+// caller: it reads a root's seasons to detect what changed since the last
+// scan, and never reads library.Season.EpisodeCount — internal/api/convert.go
+// is the only reader of that field, for API responses, and reaches seasons
+// through ListBySeries instead. seasonColumns' correlated episode_count
+// subquery runs once per row regardless of whether anything reads it, so
+// paying for it here bought the scanner's read path nothing (#320).
+//
+// A zero library.Season.EpisodeCount on every returned row, not a meaningful
+// count — the same "don't read this from here" contract a caller relying on
+// the wrong Season.EpisodeCount could get wrong silently, which is why this is
+// a distinctly named method rather than a flag on ListByLibrary: a caller has
+// to opt into the leaner shape by name, not by a default it could forget to
+// set.
+func (r *SeasonRepo) ListByLibraryLean(ctx context.Context, libraryID string) ([]library.Season, error) {
+	return r.list(ctx, scanSeasonLean,
+		`SELECT `+seasonColumnsLean+` FROM season s
+		  WHERE s.series_id IN (SELECT id FROM series WHERE library_id = ?)
+		  ORDER BY s.series_id, s.number`,
+		libraryID)
+}
+
+// list runs a season query and collects the rows, scanning each with scan —
+// seasonColumns and seasonColumnsLean need different scan functions, since
+// they select a different number of columns, so the loop takes one as a
+// parameter rather than being written once per column shape.
+func (r *SeasonRepo) list(
+	ctx context.Context,
+	scan func(rowScanner) (library.Season, error),
+	query string,
+	args ...any,
+) ([]library.Season, error) {
+	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing seasons: %w", err)
 	}
@@ -143,7 +179,7 @@ func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]lib
 
 	var seasons []library.Season
 	for rows.Next() {
-		season, err := scanSeason(rows)
+		season, err := scan(rows)
 		if err != nil {
 			return nil, fmt.Errorf("listing seasons: %w", err)
 		}
@@ -215,6 +251,36 @@ func scanSeason(row rowScanner) (library.Season, error) {
 	season.Title = stringPtr(title)
 	season.NumberingMode = library.NumberingMode(mode)
 	season.EpisodeCount = episodes
+
+	if season.AddedAt, err = parseTime(addedAt); err != nil {
+		return library.Season{}, err
+	}
+	if season.UpdatedAt, err = parseTime(updated); err != nil {
+		return library.Season{}, err
+	}
+	return season, nil
+}
+
+// scanSeasonLean reads one season row in seasonColumnsLean order — scanSeason
+// without the trailing episode_count column, for ListByLibraryLean. The
+// returned library.Season.EpisodeCount is always zero; see ListByLibraryLean's
+// own doc for why that is safe for its one caller.
+func scanSeasonLean(row rowScanner) (library.Season, error) {
+	var (
+		season  library.Season
+		title   sql.NullString
+		mode    string
+		addedAt string
+		updated string
+	)
+	err := row.Scan(&season.ID, &season.SeriesID, &season.Number, &season.FolderName,
+		&title, &mode, &addedAt, &updated)
+	if err != nil {
+		return library.Season{}, err
+	}
+
+	season.Title = stringPtr(title)
+	season.NumberingMode = library.NumberingMode(mode)
 
 	if season.AddedAt, err = parseTime(addedAt); err != nil {
 		return library.Season{}, err

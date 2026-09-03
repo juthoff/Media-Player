@@ -39,9 +39,9 @@
 // Both are closed by the same three-step shape: one *os.Root established over
 // lib.Path for the whole walk, every interior directory opened through it by a
 // root-relative name — which refuses to resolve past a symbolic link that leaves
-// the root at any component — with O_NONBLOCK on the final component, and a Stat
-// of the returned descriptor rather than of the name, so that what is checked is
-// what the kernel actually opened.
+// the root at any component — with O_NONBLOCK and O_DIRECTORY on the final
+// component, so that what is checked is what the kernel actually resolved during
+// the open itself, not a name it was told to open.
 //
 // The shape of the scenarios, and the precedent they are built to. Both mirror
 // internal/media's TestProbeNamedPipeRace, which closed the identical window for

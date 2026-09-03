@@ -83,11 +83,19 @@ const (
 // two of itself, not this plus ExtractMemoryLimit.
 const ProbeMemoryLimit = 512 << 20
 
-// probeArgs builds the argv every probe runs, and it names no file. The input
-// is probeDescriptorPath — the fixed /dev/fd/3 that resolves to the descriptor
-// Probe has already opened and fstat'd — so nothing about a library's layout
-// reaches this command line, and there is nothing per-call left for it to take
-// as a parameter.
+// probeArgs builds the argv every probe runs, and it names no file. operand
+// is the /dev/fd/N value for the file Probe has already opened and fstat'd,
+// and it must be one this package derived from a descriptor index rather than
+// anything a filename could reach — that obligation is what the paragraphs
+// below still rest on now that it is a parameter instead of the
+// probeDescriptorPath constant baked in. Prober.run satisfies it by passing
+// back exactly what attachDescriptor returned for the file it attached, and
+// runDescriptorSelfCheck (probeArgs is itself a valid buildArgs there) the
+// same way — so the argv and cmd.ExtraFiles are built from one call rather
+// than agreeing by convention (issue #325); ProbeArgsForTest passes the
+// probeDescriptorPath constant instead, since it builds no ExtraFiles slice
+// of its own to derive an operand from. Either way, nothing about a
+// library's layout reaches this command line.
 //
 // -show_error is what makes the failure path usable. Without it a rejected
 // file yields an empty JSON object on stdout and the reason only on stderr, as
@@ -95,8 +103,9 @@ const ProbeMemoryLimit = 512 << 20
 // *ProbeError could be built from without parsing text this package does not
 // own. With it the reason arrives as data: a code and a string, which is what
 // the scanner persists and the contract serves. That it also names no path is
-// no longer this flag's doing, since stderr now says /dev/fd/3 too; the rule
-// that stderr stops here stands on its own terms. See ProbeError.
+// no longer this flag's doing, since stderr now names the descriptor operand
+// too; the rule that stderr stops here stands on its own terms. See
+// ProbeError.
 //
 // -protocol_whitelist file stops a demuxer from opening a URI. A crafted dref
 // box is the case usually named, and it is already inert — ffmpeg has gated
@@ -104,9 +113,9 @@ const ProbeMemoryLimit = 512 << 20
 // case is sniffing: ffprobe picks a demuxer by content, not by extension, so a
 // file called Film.mp4 whose bytes are an HLS playlist reaches the HLS demuxer
 // and would otherwise make the Pi fetch an attacker-chosen host on every scan.
-// The list cannot shrink to nothing, either: probeDescriptorPath carries no
-// scheme, so the input itself is opened through the file protocol like any
-// other path, and dropping "file" would refuse every probe outright.
+// The list cannot shrink to nothing, either: operand carries no scheme, so
+// the input itself is opened through the file protocol like any other path,
+// and dropping "file" would refuse every probe outright.
 //
 // Deliberately not narrowing further with -format_whitelist. Refusing to demux
 // anything but MP4 would turn a Matroska file behind an .mp4 name into an opaque
@@ -170,12 +179,12 @@ const ProbeMemoryLimit = 512 << 20
 // whole argv rather than inside it (#212).
 //
 // The trailing -- no longer guards against anything a file's own name could
-// put in front of it — probeDescriptorPath is a fixed string this package
-// wrote, not a value the library's layout can influence, so it can neither
-// begin with a dash nor be read as a protocol prefix regardless. It stays for
-// the same reason a caller keeps a check that happens to be unreachable
-// today: the day probeArgs takes a real path again, -- is what makes that
-// change safe rather than a silent regression.
+// put in front of it — operand is a value this package derived from a
+// descriptor index, not one the library's layout can influence, so it can
+// neither begin with a dash nor be read as a protocol prefix regardless. It
+// stays for the same reason a caller keeps a check that happens to be
+// unreachable today: the day probeArgs takes a real path again, -- is what
+// makes that change safe rather than a silent regression.
 //
 // All three bounds above must stand in front of that terminator, for a reason
 // simpler and stricter than thumbnailArgs' equivalent placement rule: -- stops
@@ -190,7 +199,7 @@ const ProbeMemoryLimit = 512 << 20
 // is version-sensitive enough to fail open — a mistyped selector silently omits
 // a field rather than erroring — and the output cap already bounds the risk this
 // would address.
-func probeArgs() []string {
+func probeArgs(operand string) []string {
 	return []string{
 		// Not merely quiet: ffmpeg's tools print a build banner to stderr at the
 		// default level, and output treats any stderr at all as a warning worth
@@ -204,7 +213,7 @@ func probeArgs() []string {
 		"-max_pixels", strconv.Itoa(maxDecodePixels),
 		"-max_alloc", strconv.Itoa(maxDecodeAlloc),
 		"-max_streams", strconv.Itoa(maxProbeStreams),
-		"--", probeDescriptorPath,
+		"--", operand,
 	}
 }
 
@@ -307,7 +316,8 @@ type probeDisposition struct {
 }
 
 // run executes ffprobe against the already-open, already-verified file and
-// returns its captured output.
+// returns its captured output together with the operand its argv named that
+// file by.
 //
 // A non-zero exit is returned in err rather than being interpreted here: the
 // caller reads the status out of it and builds the ProbeError, because the
@@ -318,11 +328,16 @@ type probeDisposition struct {
 // process that ignores it — killing one still leaves Wait blocked on the output
 // pipes until the delay expires and they are closed.
 //
-// file is placed at cmd.ExtraFiles[0], which lands at file descriptor 3 in the
-// child's own table regardless of what Cmd.Stdout and Cmd.Stderr are set to —
-// see probeDescriptorPath, the argument probeArgs builds around that number.
-// It stays the caller's: nothing here closes it, reads from it, or moves its
-// offset.
+// file is handed to attachDescriptor, which appends it to the ExtraFiles
+// slice this assigns to cmd.ExtraFiles and returns the /dev/fd/N operand that
+// names it in the child's own descriptor table — see that function's own
+// comment for why building the two together is what keeps them from
+// drifting apart (issue #325). That operand is what probeArgs is built
+// around, and it comes back as the third result on every return path, the
+// failing ones included: output needs it precisely when the run failed, to
+// tell an ffprobe that could not open the operand itself apart from one that
+// could not open a name the file's own content pointed at. file stays the
+// caller's: nothing here closes it, reads from it, or moves its offset.
 //
 // It composes unchanged with the memory-limit trampoline below, and two
 // separate facts are what make that true. os/exec hands an ExtraFiles entry to
@@ -331,16 +346,19 @@ type probeDisposition struct {
 // image in place with a raw execve rather than forking again. So the
 // descriptor this process handed the trampoline at fd 3 is the same open file
 // at fd 3 once the real ffprobe is running there.
-func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *cappedBuffer, err error) {
+func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *cappedBuffer, operand string, err error) {
 	stdout = &cappedBuffer{limit: maxStdout}
 	stderr = &cappedBuffer{limit: maxStderr}
+
+	var extraFiles []*os.File
+	operand = attachDescriptor(&extraFiles, file)
 
 	// The trampoline stands in for ffprobe only when a memory limit was
 	// configured; every other caller of New leaves memoryLimit zero and gets
 	// the direct form unchanged. See memlimit's own package comment for why a
 	// re-exec is what applies the bound at all, and internal/media/doc.go for
 	// what it closes (#212).
-	binary, args := p.binary, probeArgs()
+	binary, args := p.binary, probeArgs(operand)
 	if p.memoryLimit > 0 {
 		binary, args = p.self, memlimit.Args(p.memoryLimit, p.binary, args)
 	}
@@ -348,7 +366,11 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = waitDelay
-	cmd.ExtraFiles = []*os.File{file}
+	// Assigned after every attachDescriptor call above, deliberately: this
+	// copies extraFiles' current header, so a later append into the same
+	// variable would leave cmd holding a shorter slice than the operand
+	// baked into args names.
+	cmd.ExtraFiles = extraFiles
 	// An empty environment, not an inherited one. The stream-signing key arrives
 	// as MEDIAPLAYER_STREAMING_SIGNING_KEY precisely because a command line is
 	// world-readable, and handing it to the one process in this system that
@@ -366,10 +388,10 @@ func (p *Prober) run(ctx context.Context, file *os.File) (stdout, stderr *capped
 	// success into a retry.
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return stdout, stderr, ctxErr
+			return stdout, stderr, operand, ctxErr
 		}
 	}
-	return stdout, stderr, err
+	return stdout, stderr, operand, err
 }
 
 // cappedBuffer accumulates the first limit bytes written to it and silently

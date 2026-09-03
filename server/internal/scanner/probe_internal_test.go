@@ -35,6 +35,15 @@
 //     switch case in probe.go and would otherwise go untested by anything
 //     shorter than an end-to-end scan (rescan_test.go drives some of them that
 //     way, but not as a direct-call assertion on the classification itself).
+//  4. media.ErrProbeDescriptorUnusable classifies as abortRoot, with no report
+//     reason — checks: the disposition and reason returned, for the wrapped
+//     value internal/media actually produces rather than for the bare sentinel,
+//     and the same for a *media.ProbeError carrying the neighbouring shapes that
+//     must keep being dropped. Its own switch case in probe.go, placed ahead of
+//     the errors.As arm on purpose: ffprobe reports a failed open of /dev/fd/3
+//     as a populated -show_error object, so before #324 this arrived here as an
+//     ordinary explained refusal and every file in the root was dropped for it —
+//     which the next full rescan turns into the removal of the entire library.
 //
 // Out of scope:
 //   - classifyProbeFailure's forgetFile case and its default arm. forgetFile's
@@ -48,6 +57,7 @@ package scanner
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"testing"
 
@@ -75,6 +85,102 @@ func TestClassifyProbeFailureAbortsRootOnMachineFault(t *testing.T) {
 			t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want empty: abortRoot carries no "+
 				"report entry", err, reason)
 		}
+	}
+}
+
+// TestClassifyProbeFailureAbortsRootOnAnUnusableDescriptor covers scenario 4 in
+// the file header: the case #324 added, and the one shape of probe failure that
+// arrives looking exactly like a file's own explained refusal.
+func TestClassifyProbeFailureAbortsRootOnAnUnusableDescriptor(t *testing.T) {
+	// Attributes checked: the disposition and reason returned, for the wrapped
+	// error internal/media really produces and for the bare sentinel, against
+	// the two neighbouring shapes that must stay dropFile.
+	//
+	// The wrapped value is the one that matters. internal/media returns
+	// fmt.Errorf("%w: %s", ErrProbeDescriptorUnusable, message) rather than the
+	// sentinel itself, so a classification written as an equality comparison
+	// instead of errors.Is would pass against the bare value and drop every file
+	// in the root in production.
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want disposition
+		// wantName is the disposition constant's own name, for a failure
+		// message a reader can act on without counting iota.
+		wantName   string
+		wantReason string
+	}{
+		{
+			name: "the wrapped error internal/media returns aborts the root",
+			err: fmt.Errorf("%w: %s", media.ErrProbeDescriptorUnusable,
+				"No such file or directory"),
+			want:     abortRoot,
+			wantName: "abortRoot",
+			// Empty: abortRoot removes nothing and records nothing, because
+			// there is nothing true to say about this file. Every other file in
+			// the root would fail identically.
+			wantReason: "",
+		},
+		{
+			name:       "the bare sentinel aborts the root too",
+			err:        media.ErrProbeDescriptorUnusable,
+			want:       abortRoot,
+			wantName:   "abortRoot",
+			wantReason: "",
+		},
+		{
+			// The control. ffprobe reports a failed open of /dev/fd/3 through
+			// the same -show_error object it reports a bad file through, so the
+			// two arrive at this function looking alike — and the new case must
+			// not have widened into the one below it, or nothing is ever
+			// removed from the index again.
+			name: "an ordinary explained refusal still drops the file",
+			err: &media.ProbeError{
+				ExitCode: 1,
+				Code:     -1094995529,
+				Message:  "Invalid data found when processing input",
+			},
+			want:       dropFile,
+			wantName:   "dropFile",
+			wantReason: "ffprobe rejected the file: Invalid data found when processing input",
+		},
+		{
+			// The near miss on the other side: internal/media leaves a refusal
+			// carrying AVERROR(ENOENT) under different wording as a plain
+			// *ProbeError, and this function must go on treating it as the
+			// file's own explained refusal rather than as a broken deployment.
+			name: "AVERROR(ENOENT) under different wording still drops the file",
+			err: &media.ProbeError{
+				ExitCode: 1,
+				Code:     -2,
+				Message:  "Invalid argument",
+			},
+			want:       dropFile,
+			wantName:   "dropFile",
+			wantReason: "ffprobe rejected the file: Invalid argument",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the disposition and the reason.
+			t.Parallel()
+
+			disposition, reason := classifyProbeFailure(tc.err, "/library/Filme/Beispiel.mp4")
+			if disposition != tc.want {
+				t.Errorf("classifyProbeFailure(%v, ...) disposition = %d, want %s (%d) — the "+
+					"difference is between stopping one scan root and deleting every title in "+
+					"the library on the next full rescan (issue #324)",
+					tc.err, disposition, tc.wantName, tc.want)
+			}
+			if reason != tc.wantReason {
+				t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want %q — this string is "+
+					"persisted in unmatched_file.reason and served to clients",
+					tc.err, reason, tc.wantReason)
+			}
+		})
 	}
 }
 

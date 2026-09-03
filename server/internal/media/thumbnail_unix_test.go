@@ -25,8 +25,8 @@
 //     the fake ffmpeg recorded no argv, and that the error text names neither
 //     the root nor the entry; entries cover a named pipe, a symbolic link out
 //     of the root as the final component, one pointing back inside it, a
-//     directory, and an intermediate directory component replaced by a
-//     symlink out of the root
+//     directory, an intermediate directory component replaced by a symlink
+//     out of the root, and one replaced by a regular file
 //
 // Out of scope:
 //   - The substitution race probe_unix_test.go drives. Both calls reach the same
@@ -70,6 +70,8 @@ func TestExtractEntryKind(t *testing.T) {
 	writeFile(t, filepath.Join(outsideDir, "Folge.mp4"), notMP4)
 	symlink(t, outsideDir, filepath.Join(root, "Aussenlager"))
 
+	writeFile(t, filepath.Join(root, "Mauer"), notMP4)
+
 	tests := []struct {
 		name    string
 		relPath string
@@ -102,6 +104,14 @@ func TestExtractEntryKind(t *testing.T) {
 			// same error as the entries above (issue #96).
 			name:    "an intermediate directory component replaced by a symlink out of the root",
 			relPath: "Aussenlager/Folge.mp4",
+		},
+		{
+			// Not the last component either, but ENOTDIR rather than an escape:
+			// os.Root has nothing to resolve "Folge.mp4" against once "Mauer" is
+			// a regular file, and openInRoot's intermediateNotDir is what folds
+			// this into the same error as the entries above (issue #326).
+			name:    "an intermediate directory component replaced by a regular file",
+			relPath: "Mauer/Folge.mp4",
 		},
 	}
 

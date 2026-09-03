@@ -100,17 +100,27 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 		// context.Canceled — one is about a file, the other is not.
 		return abortRoot, ""
 
+	case errors.Is(err, media.ErrProbeDescriptorUnusable):
+		// ffprobe could not open the descriptor this call already verified is
+		// open and readable — not a fact about this file, which was fstat'd
+		// successfully before ffprobe ever ran, but about the deployment's
+		// /dev/fd support breaking after New's own construction-time check
+		// passed. Every remaining probe in this root would fail identically,
+		// so this must not read as a wave of per-file refusals the way an
+		// explained *media.ProbeError below would (issue #324).
+		return abortRoot, ""
+
 	case errors.As(err, &probeErr):
-		if probeErr.Message == "" {
-			// Message alone, not Code too: Error() itself branches on
-			// Message alone (errors.go), so a Code without a Message would
-			// still render as the bare, unactionable "ffprobe exited with
-			// status N" — no better a reason to blame the file than the
-			// shape this guards against, so it would deserve the same
-			// treatment. Testing Message alone costs nothing here: internal/
-			// media sets Code and Message together from one -show_error
-			// object, or leaves both zero, and never one without the other
-			// (media.go's output).
+		if probeErr.Unexplained() {
+			// Unexplained tests Message alone, not Code too: Error() itself
+			// branches on Message alone (errors.go), so a Code without a
+			// Message would still render as the bare, unactionable "ffprobe
+			// exited with status N" — no better a reason to blame the file
+			// than the shape this guards against, so it would deserve the
+			// same treatment. Testing Message alone costs nothing here:
+			// internal/media sets Code and Message together from one
+			// -show_error object, or leaves both zero, and never one
+			// without the other (media.go's output).
 			//
 			// An empty Message is what -max_pixels and -max_alloc's own
 			// refusal produces: the document ffprobe was printing is cut off
@@ -143,14 +153,15 @@ func classifyProbeFailure(err error, path string) (disposition, string) {
 	case errors.Is(err, media.ErrNotRegularFile):
 		// What the walk classified as a file has since become a symbolic link, a
 		// named pipe, a device node or a directory — or a directory above it has
-		// become a link out of the library root, which os.Root refuses as it
-		// resolves and internal/media folds into this same sentinel (#96). The
-		// share is writable by the household, so this is an ordinary thing to
-		// find rather than necessarily an attack; internal/media refuses it on
-		// the descriptor it opened rather than on the name, so nothing outside
-		// the root was read to reach here. Kept rather than dropped, on the same
-		// rule as an unreadable file: a substitution says nothing about the
-		// title that was there this morning.
+		// become a link out of the library root or a non-directory, either of
+		// which os.Root refuses as it resolves and internal/media folds into
+		// this same sentinel (#96 for the link, #326 for the non-directory).
+		// The share is writable by the household, so this is an ordinary thing
+		// to find rather than necessarily an attack; internal/media refuses it
+		// on the descriptor it opened rather than on the name, so nothing
+		// outside the root was read to reach here. Kept rather than dropped, on
+		// the same rule as an unreadable file: a substitution says nothing
+		// about the title that was there this morning.
 		return keepFile, ReasonNotRegularFile
 
 	case errors.Is(err, fs.ErrNotExist):

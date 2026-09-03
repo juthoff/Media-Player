@@ -1,30 +1,63 @@
 // selfcheck.go proves, once at construction, that the ffprobe or ffmpeg New
-// and NewThumbnailer just resolved actually accepts the flags probeArgs and
-// thumbnailArgs build — rather than deferring that discovery to the first
-// scan's warning spam (an extraction-side rejection) or, worse, a full
-// rescan's mass deletion (a probe-side one). See issue #208, and New's and
-// NewThumbnailer's own doc comments for the consequence each side risks.
+// and NewThumbnailer just resolved can actually run what this package is
+// about to ask of it — rather than deferring that discovery to the first
+// scan's warning spam (an extraction-side failure) or, worse, a full
+// rescan's mass deletion (a probe-side one). See New's and NewThumbnailer's
+// own doc comments for the consequence each side risks.
+//
+// Three independent things are proved, each in a pair of checks. That the
+// flags probeArgs and thumbnailArgs build are accepted at all (verifyProbeArgv,
+// verifyExtractArgv — issue #208); that the operand those argvs name,
+// probeDescriptorPath, resolves to the descriptor the child is handed
+// (verifyProbeDescriptor, verifyExtractDescriptor — issue #324); and, when a
+// memory ceiling is configured, that the resolved binary can still start
+// under it (verifyProbeMemoryCeiling, verifyExtractMemoryCeiling — issue
+// #329). All three fail identically for every file in a library, which is
+// why all three are worth a process's whole startup rather than a per-file
+// discovery.
 package media
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/memlimit"
 )
 
+// errDescriptorCheckNotStaged wraps a runDescriptorSelfCheck failure that
+// happened before binary was ever exec'd — the throwaway file could not be
+// created, written or rewound. verifyProbeDescriptor and
+// verifyExtractDescriptor match it with errors.Is to tell "the deployment
+// answered and failed" apart from "the deployment was never asked": the
+// second says nothing about whether ffprobe or ffmpeg can open /dev/fd, and
+// is logged and let through rather than treated as a rejection, on the same
+// "degrade rather than fail construction over a fact about the container"
+// rule resolveTrampolineSelf applies elsewhere in this package.
+var errDescriptorCheckNotStaged = errors.New("media: could not stage the descriptor self-check")
+
 const (
-	// selfCheckTimeout bounds each of the two argv self-checks, end to end.
+	// selfCheckTimeout bounds each of the four self-checks, end to end: the
+	// two argv checks (verifyProbeArgv, verifyExtractArgv) and the two
+	// descriptor checks (verifyProbeDescriptor, verifyExtractDescriptor).
 	//
-	// Generous rather than tight, and deliberately so: the synthetic frame
-	// both checks decode is 64x64 and a tenth of a second long, so a healthy
-	// binary answers in low tens of milliseconds, and this cost is paid once
-	// per process start, not once per file. What ten seconds actually bounds
-	// is a wedged or badly misconfigured binary, so construction fails fast
-	// rather than hanging main forever — not the ordinary case, which never
-	// comes close to it.
+	// Generous rather than tight, and deliberately so: the argv checks decode
+	// a synthetic frame that is 64x64 and a tenth of a second long, and the
+	// descriptor checks read four bytes from a local temp file, so a healthy
+	// binary answers either in low tens of milliseconds, and this cost is
+	// paid once per process start, not once per file. What ten seconds
+	// actually bounds is a wedged or badly misconfigured binary, so
+	// construction fails fast rather than hanging main forever — not the
+	// ordinary case, which never comes close to it.
 	selfCheckTimeout = 10 * time.Second
 
 	// selfCheckSource is the -f lavfi input both self-checks read: a small,
@@ -56,7 +89,16 @@ const (
 // selfCheckSource's own comment is why a synthetic lavfi source does not
 // have to satisfy either.
 func verifyProbeArgv(ctx context.Context, binary string) error {
-	args := []string{
+	return runSelfCheck(ctx, binary, probeArgvSelfCheckArgs(), ErrProbeArgvRejected)
+}
+
+// probeArgvSelfCheckArgs builds the argv verifyProbeArgv runs directly and
+// verifyProbeMemoryCeiling runs a second time through the memory-limit
+// trampoline — the same flags, so that a failure appearing only once the
+// trampoline is added can be read as the ceiling and nothing else. See
+// verifyProbeArgv's own comment for why each flag is here.
+func probeArgvSelfCheckArgs() []string {
+	return []string{
 		"-v", "error",
 		"-max_pixels", strconv.Itoa(maxDecodePixels),
 		"-max_alloc", strconv.Itoa(maxDecodeAlloc),
@@ -64,7 +106,6 @@ func verifyProbeArgv(ctx context.Context, binary string) error {
 		"-f", "lavfi",
 		"-i", selfCheckSource,
 	}
-	return runSelfCheck(ctx, binary, args, ErrProbeArgvRejected)
 }
 
 // verifyExtractArgv is verifyProbeArgv's counterpart for the ffmpeg
@@ -86,7 +127,14 @@ func verifyProbeArgv(ctx context.Context, binary string) error {
 // for it regardless of which flag triggers the failure, so there is no
 // reason to hide that from this check.
 func verifyExtractArgv(ctx context.Context, binary string) error {
-	args := []string{
+	return runSelfCheck(ctx, binary, extractArgvSelfCheckArgs(), ErrExtractArgvRejected)
+}
+
+// extractArgvSelfCheckArgs is probeArgvSelfCheckArgs' counterpart for
+// verifyExtractArgv and verifyExtractMemoryCeiling. See verifyExtractArgv's
+// own comment for why each flag is here.
+func extractArgvSelfCheckArgs() []string {
+	return []string{
 		"-hide_banner",
 		"-v", "error",
 		"-nostdin",
@@ -101,7 +149,6 @@ func verifyExtractArgv(ctx context.Context, binary string) error {
 		"-c:v", "mjpeg",
 		"-",
 	}
-	return runSelfCheck(ctx, binary, args, ErrExtractArgvRejected)
 }
 
 // runSelfCheck runs one self-check argv against binary and turns anything
@@ -132,7 +179,9 @@ func verifyExtractArgv(ctx context.Context, binary string) error {
 // "the ceiling is too tight for this binary to start under", which call for
 // different fixes — pin the deployment's ffmpeg build for the first, widen
 // the ceiling for the second — and reporting them as one would leave an
-// operator guessing which.
+// operator guessing which. verifyProbeMemoryCeiling and
+// verifyExtractMemoryCeiling are where the second question is asked, as
+// their own checks, precisely so the two stay distinguishable (issue #329).
 func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr error) error {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
@@ -157,4 +206,287 @@ func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr
 		return fmt.Errorf("%w (%s): %v", rejectedErr, binary, err)
 	}
 	return nil
+}
+
+// verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
+// under self, binary and memoryLimit — the exact self/binary/memoryLimit
+// triple Prober.run builds into a trampoline exec once memoryLimit is
+// nonzero — before any file from the library is ever probed through it.
+//
+// It runs probeArgvSelfCheckArgs' own argv a second time, through
+// runTrampolineSelfCheck this time rather than runSelfCheck: verifyProbeArgv
+// has already proven that exact argv is accepted directly, so a failure that
+// only appears once the trampoline is added can be read as the ceiling and
+// nothing else, with no need to parse ffprobe's own wording to tell the two
+// apart. An error wraps ErrProbeMemoryCeilingUnusable.
+//
+// Only called when memoryLimit is nonzero — a zero MemoryLimit runs no
+// trampoline for any real probe either, so there is nothing this check would
+// prove.
+func verifyProbeMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64) error {
+	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, probeArgvSelfCheckArgs(), ErrProbeMemoryCeilingUnusable)
+}
+
+// verifyExtractMemoryCeiling is verifyProbeMemoryCeiling's counterpart for
+// the ffmpeg NewThumbnailer resolves, run when ThumbnailOptions.MemoryLimit
+// is nonzero. An error wraps ErrExtractMemoryCeilingUnusable.
+func verifyExtractMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64) error {
+	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrExtractMemoryCeilingUnusable)
+}
+
+// runTrampolineSelfCheck is runSelfCheck's counterpart for a check that must
+// go through internal/memlimit's trampoline rather than exec binary
+// directly — self and memoryLimit are exactly what Prober.run and
+// Thumbnailer.run already read off memoryLimit > 0 to build their own real
+// trampoline execs, so this runs args under the identical mechanism a real
+// probe or extraction would.
+//
+// Any failure is reported as rejectedErr, deliberately without first asking
+// memlimit.Failed whether Dispatch's own machinery produced it or the real
+// binary did once it started: args is already known-accepted by an ordinary
+// direct run (that is what verifyProbeArgv/verifyExtractArgv proved before
+// this ever runs), so anything that fails it now — Dispatch unable to apply
+// the ceiling, the real binary killed while starting under it, or the real
+// binary exiting non-zero once it has — is a fact about self/binary/
+// memoryLimit's combination that a caller cannot run against either, and
+// rejectedErr's own doc comment is what tells an operator which of the two
+// this is.
+func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimit uint64, args []string, rejectedErr error) error {
+	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, self, memlimit.Args(memoryLimit, binary, args)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	// Empty rather than inherited, on the same rule runSelfCheck and every
+	// real exec in this package apply — memlimit.Dispatch also hands the
+	// real target an empty environment unconditionally, so this changes
+	// nothing about what the trampoline itself does.
+	cmd.Env = []string{}
+
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("%w: %s did not answer a memory-ceiling self-test run within %s: %w",
+				rejectedErr, binary, selfCheckTimeout, ctxErr)
+		}
+		if diagnostic := firstLine(stderr.String()); diagnostic != "" {
+			return fmt.Errorf("%w (%s): %s", rejectedErr, binary, diagnostic)
+		}
+		return fmt.Errorf("%w (%s): %v", rejectedErr, binary, err)
+	}
+	return nil
+}
+
+// verifyProbeDescriptor proves that binary can open a file handed to it at
+// /dev/fd/3 — probeDescriptorPath, the fixed operand every real Probe call
+// uses in place of the file's own path — before any file from the library is
+// ever probed through it.
+//
+// Without this, a deployment where /dev/fd does not resolve (a hardened base
+// image, a missing /proc mount, an ffprobe build that opens the operand
+// differently) fails every probe identically with a populated -show_error
+// object. classifyProbeFailure reads that as an ordinary explained refusal,
+// and a rescan deletes every title in the library for it — the same failure
+// class #208's argv check exists to catch, one operand over (issue #324).
+//
+// Runs probeArgs unmodified against a throwaway file's content, through
+// runDescriptorSelfCheck: what this proves is whether the *operand* resolves
+// at all, not whether any flag is accepted, so narrowing the argv the way
+// verifyProbeArgv does would test the wrong thing. probeArgs itself is passed
+// as the argv builder, so runDescriptorSelfCheck derives the operand from its
+// own attachDescriptor call and builds the argv around that same value —
+// the two can no longer disagree about which fd the throwaway file landed on
+// (issue #325).
+//
+// Two failures are rejections and nothing else is. An error wraps
+// ErrProbeDescriptorUnusable when ffprobe's own -show_error object carries
+// the failed-open shape descriptorOpenFailed recognises, and again when the
+// binary does not answer inside selfCheckTimeout — the second on
+// runSelfCheck's own rule that construction must fail fast rather than hang
+// main. Every other outcome returns nil and lets New proceed: an ordinary
+// content refusal is what four bytes of nothing are expected to produce and
+// is itself proof the descriptor opened. A check that could not be staged at
+// all — a throwaway file this process could not create — also returns nil,
+// on the same "degrade rather than fail construction over a fact about the
+// container, not the binary" rule resolveTrampolineSelf applies, but it is
+// logged first: unlike an ordinary content refusal, this leaves #324's
+// protection silently withdrawn, and logger is what lets an operator notice.
+func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger) error {
+	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, probeArgs)
+	if runErr == nil {
+		return nil
+	}
+	if timedOut {
+		return fmt.Errorf("%w: %s did not answer a descriptor self-test within %s: %w",
+			ErrProbeDescriptorUnusable, binary, selfCheckTimeout, runErr)
+	}
+	if errors.Is(runErr, errDescriptorCheckNotStaged) {
+		logger.Warn(
+			"could not stage the /dev/fd self-check; proceeding without proof ffprobe can read it",
+			"error", runErr)
+		return nil
+	}
+	var out probeOutput
+	if json.Unmarshal(stdout, &out) == nil && out.Error != nil {
+		// ExitCode is deliberately left zero: this value exists only to feed
+		// descriptorOpenFailed's Code/Message pair and is discarded right
+		// after, never logged or returned, so it does not inherit
+		// ProbeError.ExitCode's "always positive" field doc.
+		probeErr := &ProbeError{Code: out.Error.Code, Message: out.Error.String}
+		if descriptorOpenFailed(probeErr) {
+			return fmt.Errorf("%w (%s): %s", ErrProbeDescriptorUnusable, binary, probeErr.Message)
+		}
+	}
+	// Any other failure shape — malformed output, a plain non-zero exit — is
+	// exactly what a throwaway file with no real media is expected to
+	// produce, and proves the descriptor opened regardless. Construction
+	// proceeds; a genuine, non-descriptor probe failure surfaces normally
+	// once real files are probed.
+	return nil
+}
+
+// verifyExtractDescriptor is verifyProbeDescriptor's counterpart for the
+// ffmpeg NewThumbnailer resolves, proving it can open a file handed to it at
+// /dev/fd/3 before any file from the library is ever extracted from it. It
+// runs thumbnailArgs at a zero offset and stream index, wrapped so
+// runDescriptorSelfCheck can pass it the operand its own attachDescriptor
+// call derived — neither the offset nor the stream index decides anything
+// here: no frame is ever produced, and what is being proved is the operand
+// rather than the picture.
+//
+// Unlike ffprobe, ffmpeg has no -show_error equivalent: what it prints on a
+// failed open is a line of its own prose with the operand glued to the
+// front, "/dev/fd/3: No such file or directory" — the stderr text
+// ProbeError's own doc comment gives as the reason the probe side reports
+// the -show_error object instead. A suffix match on that line is what this
+// check has in place of descriptorOpenFailed's structured Code/Message pair,
+// and the tail it matches is the C library's strerror rather than ffmpeg's
+// own wording, on a child given no environment — so no locale can translate
+// it out from under the match.
+//
+// That line does travel into the returned error, where nothing this package
+// returns from Extract ever carries ffmpeg's prose. The rule ExtractError's
+// doc comment states is about what may reach a client: this error fails
+// construction at startup, for an operator to read, and is never persisted
+// as an unmatched_file reason — and what it names is the fixed operand
+// rather than anything the library's layout supplied.
+//
+// Rejections are the same two verifyProbeDescriptor's comment lists: this
+// shape, and a binary that does not answer inside selfCheckTimeout. Any
+// other failure — the unrecognised format four zero bytes are, refused by
+// thumbnailArgs' own -format_whitelist, or a check that could not be staged
+// at all — returns nil and lets NewThumbnailer proceed; a staging failure is
+// logged first, on the same rule verifyProbeDescriptor documents.
+func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Logger) error {
+	buildArgs := func(operand string) []string { return thumbnailArgs(0, 0, operand) }
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, buildArgs)
+	if runErr == nil {
+		return nil
+	}
+	if timedOut {
+		return fmt.Errorf("%w: %s did not answer a descriptor self-test within %s: %w",
+			ErrExtractDescriptorUnusable, binary, selfCheckTimeout, runErr)
+	}
+	if errors.Is(runErr, errDescriptorCheckNotStaged) {
+		logger.Warn(
+			"could not stage the /dev/fd self-check; proceeding without proof ffmpeg can read it",
+			"error", runErr)
+		return nil
+	}
+	// First line only, and with no errno to corroborate it the way
+	// descriptorOpenFailed has: a shared-library loader failure ends in this
+	// same sentence too ("...: cannot open shared object file: No such file
+	// or directory"), and would read as a rejection here. Narrower than the
+	// probe side's Code+Message pair because that is all ffmpeg gives this
+	// check — no -show_error equivalent exists to name what actually failed
+	// to open.
+	if diagnostic := firstLine(string(stderr)); strings.HasSuffix(diagnostic, "No such file or directory") {
+		return fmt.Errorf("%w (%s): %s", ErrExtractDescriptorUnusable, binary, diagnostic)
+	}
+	// Any other failure shape is exactly what a throwaway file with no real
+	// media is expected to produce (an unrecognised format, refused by
+	// thumbnailArgs' own -format_whitelist), and proves the descriptor
+	// opened regardless.
+	return nil
+}
+
+// runDescriptorSelfCheck execs binary against a throwaway file, with its argv
+// built by buildArgs around whatever operand the file actually landed on —
+// the same wiring Prober.run and Thumbnailer.run use for every real probe and
+// extraction, down to building the ExtraFiles slice through attachDescriptor
+// and deriving the argv from its answer rather than from a constant a caller
+// hopes still matches (issue #325) — and returns what the child printed, so
+// verifyProbeDescriptor and verifyExtractDescriptor can each read the one
+// shape of failure they are looking for out of it. probeArgs and the closure
+// verifyExtractDescriptor builds around thumbnailArgs are both valid
+// buildArgs values, since attachDescriptor's answer is always
+// probeDescriptorPath's own string for the single entry staged here — but
+// nothing here assumes that; a second entry staged ahead of this one would
+// still get the argv it actually needs.
+//
+// The file's content is four zero bytes: not media of any kind, and
+// deliberately so. What this proves is that the descriptor itself opens, not
+// that its content decodes — an ordinary content refusal is success for
+// either caller's purposes, the same way it would be if the file genuinely
+// held four bytes of noise. It is rewound before the exec, so the child reads
+// those four bytes rather than end-of-file on a platform where /dev/fd hands
+// over this process's own offset (see probeDescriptorPath). Bounded by
+// selfCheckTimeout, the same ceiling runSelfCheck applies, since a binary
+// that never answers here is the same "construction must fail fast" case
+// that timeout already exists for.
+//
+// All four returns carry something a caller needs. Whatever the child printed
+// comes back on both streams even when the run failed, because that output is
+// the only evidence either caller has to classify it by. timedOut separates a
+// binary that never answered from one that exited non-zero, which matters
+// because only the first is a rejection on its own. err is non-nil both for a
+// failed run and for a check that could not be staged at all — a throwaway
+// file this process could not create, write or rewind, before binary was ever
+// exec'd — and a caller tells the two apart with errors.Is against
+// errDescriptorCheckNotStaged, since only the latter means the deployment
+// itself was never asked anything.
+func runDescriptorSelfCheck(ctx context.Context, binary string, buildArgs func(operand string) []string) (stdout, stderr []byte, timedOut bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
+	defer cancel()
+
+	f, err := os.CreateTemp("", "mediaplayer-descriptor-check-*")
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("creating a throwaway descriptor for the self-check: %w: %w", errDescriptorCheckNotStaged, err)
+	}
+	defer os.Remove(f.Name())
+	// Held open across cmd.Run below: ExtraFiles hands the child this
+	// descriptor at fork, so closing it any earlier leaves nothing at
+	// /dev/fd/3 for binary to open.
+	defer f.Close()
+	if _, err := f.Write([]byte{0, 0, 0, 0}); err != nil {
+		return nil, nil, false, fmt.Errorf("writing the throwaway descriptor's content: %w: %w", errDescriptorCheckNotStaged, err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, false, fmt.Errorf("rewinding the throwaway descriptor: %w: %w", errDescriptorCheckNotStaged, err)
+	}
+
+	// Attached, and the argv built around the operand this returns, before
+	// cmd exists — buildArgs needs that operand as its own argument, so the
+	// order here is not incidental the way it reads in Prober.run and
+	// Thumbnailer.run, where cmd.ExtraFiles is assigned after the fact.
+	var extraFiles []*os.File
+	operand := attachDescriptor(&extraFiles, f)
+
+	cmd := exec.CommandContext(ctx, binary, buildArgs(operand)...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	cmd.WaitDelay = waitDelay
+	cmd.ExtraFiles = extraFiles
+	// Empty rather than inherited, on the same rule the other self-checks and
+	// every real exec in this package apply.
+	cmd.Env = []string{}
+
+	if runErr := cmd.Run(); runErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return outBuf.Bytes(), errBuf.Bytes(), true, ctxErr
+		}
+		return outBuf.Bytes(), errBuf.Bytes(), false, runErr
+	}
+	return outBuf.Bytes(), errBuf.Bytes(), false, nil
 }

@@ -38,11 +38,12 @@ var (
 	// nothing outside that root was read to reach here, and the entry cannot
 	// have changed back in between — or os.Root declined to resolve the name at
 	// all, which is what a directory above the last component that has become a
-	// link out of the root produces: openInRoot's escapesRoot recognises that
-	// refusal and reports it here rather than letting it read as an ordinary
-	// I/O failure (issue #96). Nothing was opened on that second path, and
-	// either way no child process was ever started for the name — both are
-	// settled before ffprobe or ffmpeg is forked.
+	// link out of the root, or a non-directory, produces: openInRoot's
+	// escapesRoot and intermediateNotDir recognise those refusals and report
+	// them here rather than letting either read as an ordinary I/O failure
+	// (issue #96 for the link, #326 for the non-directory). Nothing was opened
+	// on that second path, and either way no child process was ever started for
+	// the name — both are settled before ffprobe or ffmpeg is forked.
 	//
 	// A sentinel rather than the plain error it replaces, because the scanner has
 	// to tell it apart to record ReasonNotRegularFile against the file while
@@ -91,6 +92,52 @@ var (
 	// same way, is the whole library (issue #208).
 	ErrProbeArgvRejected = errors.New("media: ffprobe rejected an argument this package requires")
 
+	// ErrProbeDescriptorUnusable reports that ffprobe could not open
+	// probeDescriptorPath — the fixed /dev/fd/3 operand every probe hands it
+	// in place of the file's own path — at all, rather than that it read the
+	// file there and refused its content.
+	//
+	// New's own construction-time check (verifyProbeDescriptor) exists to
+	// catch this before a single file from the library is ever probed,
+	// refusing to build a Prober rather than one that would fail every probe
+	// it is ever given identically. Probe returns this sentinel itself if the
+	// same failure appears anyway — on a deployment where /dev/fd stops
+	// resolving between construction and a later probe, or one that set
+	// Options.SkipArgvSelfCheck and so ran no check at all — wrapped with
+	// ffprobe's own -show_error message, which states the fault and names no
+	// path.
+	//
+	// Either way it is a fact about the machine that ran ffprobe rather than
+	// about the file it was handed, and a caller has to treat it as one:
+	// scanner.classifyProbeFailure abandons the root on it, exactly as it
+	// already does for ErrProbeMemoryLimitFailed. Read instead as the
+	// ordinary *ProbeError it arrives looking like, it would record an
+	// explained refusal against every file in the library at once, and the
+	// next full rescan would delete every title for it (issue #324).
+	ErrProbeDescriptorUnusable = errors.New("media: ffprobe could not open the file descriptor it was handed")
+
+	// ErrProbeMemoryCeilingUnusable reports that Options.MemoryLimit's
+	// RLIMIT_AS ceiling is too tight for the resolved ffprobe to even start
+	// under internal/memlimit's trampoline — as opposed to
+	// ErrProbeMemoryLimitFailed, which is the identical fact discovered later,
+	// against a real file, once a scan is already under way.
+	//
+	// New's own construction-time check (verifyProbeMemoryCeiling) runs
+	// verifyProbeArgv's already-accepted argv a second time, through the
+	// trampoline this time, once MemoryLimit is nonzero: an argv already
+	// proven acceptable directly that then fails only once the trampoline is
+	// added can only be the ceiling, not the flags. Catching that here turns
+	// a fault that would otherwise surface as ErrProbeMemoryLimitFailed on
+	// the first real probe — an ordinary refusal classifyProbeFailure keeps
+	// abandoning the root over, one root at a time, for as long as the
+	// ceiling stays wrong — into a boot refusal instead, the same trade #208
+	// made for a rejected flag (issue #329).
+	//
+	// Only reachable when Options.MemoryLimit is set and
+	// Options.SkipArgvSelfCheck is false; a caller that skips either never
+	// sees it.
+	ErrProbeMemoryCeilingUnusable = errors.New("media: ffprobe could not run under the configured memory ceiling")
+
 	// ErrExtractUnavailable reports that the ffmpeg binary could not be found.
 	// NewThumbnailer returns it wrapped, the counterpart to ErrProbeUnavailable
 	// and told apart from it for the same reason: it is a fact about the
@@ -105,7 +152,8 @@ var (
 	// ErrExtractTooLarge reports that ffmpeg printed more image than this
 	// package is willing to hold. A scaled-down single frame is tens of
 	// kilobytes, so output large enough to reach the cap is a file answering
-	// with something other than the thumbnail that was asked for.
+	// with something other than the thumbnail that was asked for. It costs
+	// the file its thumbnail and nothing more.
 	ErrExtractTooLarge = errors.New("media: the extracted image exceeded the size limit")
 
 	// ErrNoFrame reports that ffmpeg exited cleanly and wrote nothing.
@@ -181,6 +229,38 @@ var (
 	// otherwise ignores, one line per file per scan, forever (#194's failure
 	// class, and issue #208).
 	ErrExtractArgvRejected = errors.New("media: ffmpeg rejected an argument this package requires")
+
+	// ErrExtractDescriptorUnusable is ErrProbeDescriptorUnusable's
+	// counterpart for the ffmpeg NewThumbnailer resolves: its own
+	// construction-time check (verifyExtractDescriptor) returns an error
+	// wrapping this when ffmpeg cannot open probeDescriptorPath at all.
+	//
+	// Construction is the only place it is ever produced. Extract does not
+	// recognise the same failure at runtime the way Probe does, for two
+	// reasons that agree: ffmpeg has no -show_error, so all there is to match
+	// on is a line of prose whose wording the build chooses, where ffprobe
+	// hands descriptorOpenFailed a code and a message as data; and nothing
+	// downstream would act on the answer, because a failed extraction costs a
+	// picture and never a title (see ExtractError). What that leaves open is
+	// a deployment where /dev/fd breaks only after NewThumbnailer has
+	// returned: every title loses its thumbnail silently, one warning line
+	// per file per scan, the same residual the argv check leaves for a binary
+	// that is replaced after it passed.
+	ErrExtractDescriptorUnusable = errors.New("media: ffmpeg could not open the file descriptor it was handed")
+
+	// ErrExtractMemoryCeilingUnusable is ErrProbeMemoryCeilingUnusable's
+	// counterpart for NewThumbnailer: ThumbnailOptions.MemoryLimit's
+	// RLIMIT_AS ceiling is too tight for the resolved ffmpeg to even start
+	// under the trampoline, caught at construction (verifyExtractMemoryCeiling)
+	// rather than left to surface as ErrExtractMemoryLimitFailed on the first
+	// real extraction. Milder in consequence than its probe-side counterpart
+	// once it does happen, on the same terms ErrExtractArgvRejected already
+	// documents: a wrong ceiling here costs every title its thumbnail, not
+	// its row.
+	//
+	// Only reachable when ThumbnailOptions.MemoryLimit is set and
+	// ThumbnailOptions.SkipArgvSelfCheck is false.
+	ErrExtractMemoryCeilingUnusable = errors.New("media: ffmpeg could not run under the configured memory ceiling")
 )
 
 // ProbeError reports that ffprobe ran and refused the file — it is not media,
@@ -223,6 +303,47 @@ func (e *ProbeError) Error() string {
 		return fmt.Sprintf("ffprobe exited with status %d", e.ExitCode)
 	}
 	return "ffprobe rejected the file: " + e.Message
+}
+
+// Unexplained reports whether ffprobe refused the file without an
+// explanation, as opposed to one that includes -show_error's message. This
+// is the same empty-Message test Error uses to choose its fallback
+// rendering; callers outside this package should ask through this method
+// rather than comparing e.Message to "" themselves, so the meaning of an
+// empty Message stays defined in one place.
+func (e *ProbeError) Unexplained() bool { return e.Message == "" }
+
+// descriptorOpenFailed reports whether e is ffprobe's own signal that it
+// could not open probeDescriptorPath at all, rather than an ordinary refusal
+// of what was inside it.
+//
+// Both halves of the conjunction are load-bearing. -2 is AVERROR(ENOENT):
+// POSIX standardises errno 2 as "no such file or directory" on every
+// platform this package targets (darwin and linux/arm64), so matching it is
+// portable despite being a magic number — but a bare code is cheap to arrive
+// at by coincidence from an unrelated fault, so the message is required
+// alongside it, on the same "match the one exact phrase this failure
+// actually produces rather than infer it from a broader signal" rule
+// escapesRoot applies to os.Root's own unexported sentinel (issue #96).
+//
+// That phrase is not ffmpeg's prose, which is what makes requiring it cheap
+// rather than brittle: av_strerror falls back to the C library's strerror
+// for an errno-shaped AVERROR, and every child this package forks runs with
+// an empty environment (Prober.run, runDescriptorSelfCheck), so no locale
+// can translate the text out from under this match.
+//
+// Load-bearing on the caller already holding a verified, already-open file
+// handle by the time ffprobe runs against it: Probe only ever reaches output
+// after openInRoot has succeeded, and verifyProbeDescriptor stages its own
+// throwaway file before the exec that might report this. So this shape can
+// only mean the deployment itself cannot resolve /dev/fd — never that a file
+// named by a caller's relPath is missing, since no such name ever reaches
+// ffprobe's argv (issue #324).
+//
+// A nil e answers false, so a caller may ask before it has decided it has an
+// error worth building.
+func descriptorOpenFailed(e *ProbeError) bool {
+	return e != nil && e.Code == -2 && e.Message == "No such file or directory"
 }
 
 // ExtractError reports that ffmpeg ran and refused the file — there was no frame

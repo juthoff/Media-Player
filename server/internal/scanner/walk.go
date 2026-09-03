@@ -997,10 +997,10 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// comparison here that cannot be fooled by a substitute that happens to
 	// share the configured root's name — including one that is itself an
 	// ordinary, readable directory. Stat is called on the descriptor rather
-	// than the name for the same reason openDirInRoot already Stats what it
-	// opened rather than what it was asked to open: what is checked has to be
-	// what the kernel actually resolved, not a name that could have changed
-	// again since.
+	// than the name for the same reason openDirInRoot's own O_DIRECTORY flag
+	// is checked by the open itself rather than by a Stat afterward: what is
+	// checked has to be what the kernel actually resolved, not a name that
+	// could have changed again since.
 	//
 	// Refused exactly as the Lstat guard above refuses a root that fails its
 	// own check, including the identical log line: an operator cannot act
@@ -1494,53 +1494,40 @@ func relativeTo(root, path string) (string, bool) {
 // wait for a writer that will never come, and no context can cancel a
 // syscall already parked in the kernel — the hazard issue #56 closed for a
 // probed file, applied here to a directory. Every intermediate component
-// root resolves on the way to name is opened with O_DIRECTORY instead
-// (os/root_unix.go, rootOpenDir), which the kernel refuses immediately
-// against anything but a directory during path resolution rather than
-// reaching a FIFO's own blocking-open behavior — only the final component
-// needs the explicit flag.
+// root resolves on the way to name is opened with O_DIRECTORY (os/root_unix.go,
+// rootOpenDir), which the kernel refuses immediately against anything but a
+// directory during path resolution rather than reaching a FIFO's own
+// blocking-open behavior; the final component carries the same flag here
+// (#280) so the whole path, not just the components leading to it, is
+// refused the same way.
 //
-// Stat-ing the descriptor this returns, rather than an Lstat of name before
-// opening it, is what closes the window between the walk's dirent-based
-// classification and this open, not merely narrows it: the descriptor names
-// whatever the kernel actually resolved and opened, not whatever was there
-// at some earlier moment this function checked. That descriptor's own type
-// is therefore the whole of the policy, and it is a narrower policy than the
-// dirent check that sent the walk here: a name that became a symbolic link
-// to another directory still inside root in that window is followed and
-// descended into rather than refused, exactly as media.openInRoot admits a
-// link to a regular file substituted into its own window. Containment is
-// unaffected — root refuses the link that leaves it — and an in-root cycle
-// made that way costs at most maxWalkDepth levels before the walk prunes it.
+// The open itself is what closes the window between the walk's dirent-based
+// classification and this call, not merely narrows it: O_DIRECTORY is
+// checked against whatever the kernel actually resolves during this one
+// open(2), not whatever was there at some earlier moment a separate check
+// might have read. That is a narrower policy than the dirent check that sent
+// the walk here: a name that became a symbolic link to another directory
+// still inside root in that window is followed and descended into rather
+// than refused, exactly as media.openInRoot admits a link to a regular file
+// substituted into its own window. Containment is unaffected — root refuses
+// the link that leaves it — and an in-root cycle made that way costs at most
+// maxWalkDepth levels before the walk prunes it.
 //
-// All three failures — the open, the Stat, and a descriptor that turns out
-// not to be a directory — come back as a plain error with nothing to tell
-// them apart, because neither call site has anything different to do with
-// them: the root's own open aborts the whole root, an interior one is
-// skipped as ReasonSubtreeUnreadable. The not-a-directory case is dressed as
-// an *fs.PathError so bareCause unwraps it to a bare cause the way it
-// unwraps a real one. The open and Stat failures are not dressed the same
-// way — root.OpenFile and a descriptor's own Stat already return one, naming
-// the file by root's own absolute name rather than by name relative to
-// root — so it is bareCause at each call site, not name being relative here,
-// that keeps the mount point out of a log line.
+// A non-directory substituted for name — #280's own case, and #236's
+// original motivation for a post-open Stat here before O_DIRECTORY covered
+// it — now fails at the open itself with ENOTDIR, rather than needing a
+// separate Stat call and a synthesized error to say the same thing. That
+// collapses what used to be three distinguishable failures (the open, a
+// Stat, and a descriptor that turned out not to be a directory) into one:
+// the open. Nothing here or at either call site ever told them apart in the
+// first place — the root's own open aborts the whole root, an interior one
+// is skipped as ReasonSubtreeUnreadable — so losing the distinction costs
+// nothing. root.OpenFile's own *fs.PathError already names the file by
+// root's own absolute name rather than by name relative to root, which is
+// why it is bareCause at each call site, not name being relative here, that
+// keeps the mount point out of a log line.
 func openDirInRoot(root *os.Root, name string) (*os.File, error) {
-	dir, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	info, err := dir.Stat()
-	if err != nil {
-		// Read-only, nothing buffered: there is no flush to fail and nothing
-		// here could act on a second error.
-		_ = dir.Close()
-		return nil, err
-	}
-	if !info.IsDir() {
-		_ = dir.Close()
-		return nil, &fs.PathError{Op: "open", Path: name, Err: errors.New("not a directory")}
-	}
-	return dir, nil
+	return root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_DIRECTORY, 0)
 }
 
 // bareCause strips the context a filesystem error carries so that it can be
