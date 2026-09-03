@@ -778,6 +778,18 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				wantReason: naming.ReasonEpisodeNumberZero,
 			},
 			{
+				// leadingDigits reads its run directly off the raw, unscrubbed
+				// name (numbering.go's own doc says so): a format character
+				// sitting between two digits stops the run rather than being
+				// removed and letting them merge into one number. Pinned
+				// because #334's stripExtension fix runs a scrub of its own
+				// immediately before this — proof that scrub stays confined to
+				// the trailing extension and never reaches this far forward.
+				name:       "a directional override between two leading digits",
+				file:       "1" + bidiOverride + "0 - Der Wald.mp4",
+				wantNumber: 1,
+			},
+			{
 				name:       "one significant digit past the longest run accepted",
 				file:       "10000 - Zu groß.mp4",
 				wantReason: naming.ReasonEpisodeNumberTooLarge,
@@ -930,6 +942,38 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				name:      "a title that is nothing but a directional override",
 				file:      "07" + bidiOverride + ".mp4",
 				wantTitle: "",
+			},
+			{
+				// #334, the episode-path counterpart to #312's ParseMovie fix:
+				// stripExtension only recognises a trailing dot-segment as an
+				// extension when it is at most maxExtensionLength bytes, so a
+				// character appended right after the real extension used to
+				// push "mp4" past that bound and fold the literal ".mp4" text
+				// into the title instead of removing it.
+				name:      "a directional override appended right after the real extension",
+				file:      "01 - Der Wald.mp4" + bidiOverride,
+				wantTitle: "Der Wald",
+			},
+			{
+				// The bound itself, on the scrubbed suffix rather than the raw
+				// one: "mpeg2" is exactly maxExtensionLength bytes once the
+				// appended override is scrubbed away (8 raw, 5 scrubbed), so it
+				// still counts as an extension. A length test measuring the raw
+				// suffix, or an off-by-one on the comparison, would both fail
+				// this the same way #334's own case does — by leaking ".mpeg2"
+				// into the title.
+				name:      "a scrubbed suffix landing exactly on the extension-length bound",
+				file:      "01 - Der Wald.mpeg2" + bidiOverride,
+				wantTitle: "Der Wald",
+			},
+			{
+				// One byte past the same bound, even after scrubbing (9 raw, 6
+				// scrubbed): still not an extension. Scrubbing the suffix widens
+				// what counts as one, and this is the case that says how far —
+				// it does not dissolve the bound.
+				name:      "a scrubbed suffix one byte past the extension-length bound",
+				file:      "01 - Der Wald.mpeg24" + bidiOverride,
+				wantTitle: "Der Wald.mpeg24",
 			},
 		}
 

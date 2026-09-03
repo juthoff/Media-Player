@@ -36,15 +36,26 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 		return ParsedMovie{}, &Unmatched{Reason: ReasonPathNotRelative}
 	}
 
-	// StripControlAndBidi runs before stripExtension, not after: stripExtension
-	// only recognises a trailing dot-segment as an extension when it is at most
-	// maxExtensionLength bytes, and a control or bidi/format character
-	// appended right after a real extension pushes that segment past the
-	// bound before it is ever scrubbed — "…mp4" plus one such character stops
-	// reading as an extension at all, and the literal ".mp4" text is folded
-	// into the title as a result. parseTitleAndYear scrubs again regardless,
-	// which is a no-op the second time over a base name that has already had
-	// it done once (#312).
+	// StripControlAndBidi runs here over the whole name, ahead of stripExtension,
+	// not for the extension boundary any more — since #334, stripExtension
+	// scrubs its own candidate suffix before judging its length, so a
+	// character appended right after a real extension can no longer push it
+	// past maxExtensionLength regardless of what runs first here — and not
+	// for a character sitting in the title either, which parseTitleAndYear's
+	// own first statement already reaches on its own.
+	//
+	// What only this pre-scrub still reaches is a removable character sitting
+	// in front of the name's only dot: unscrubbed, stripExtension finds that
+	// dot at whatever raw byte offset it sits at and reads past the character
+	// to a real suffix; scrubbed first, the character is gone and the dot can
+	// end up at index 0 instead, which stripExtension reports as a name that
+	// is nothing but an extension (ReasonNoTitle) rather than one with a
+	// title after a short leading segment. A zero-width space (U+200B)
+	// immediately before the only dot in "<U+200B>.Mr Robot" verifies both
+	// ways: scrubbed first (here), it is ReasonNoTitle; read raw, dot lands
+	// past the character and "Mr Robot" would survive as a title instead.
+	// parseTitleAndYear scrubs again regardless, which is a no-op the second
+	// time over a name that already had it done once (#312, #334).
 	title, year := parseTitleAndYear(stripExtension(StripControlAndBidi(path.Base(cleaned))))
 	if title == "" {
 		return ParsedMovie{}, &Unmatched{Path: cleaned, Reason: ReasonNoTitle}

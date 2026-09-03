@@ -1,7 +1,7 @@
 // Tests for what a caller of internal/media sees when the ffprobe or ffmpeg it
 // resolved cannot open probeDescriptorPath — the fixed /dev/fd/3 operand every
-// probe and every extraction is handed in place of the file's own path (issue
-// #324).
+// probe and every extraction is handed in place of the file's own path (issues
+// #324 and #332).
 //
 // The failure this file is about is a fact about the deployment rather than
 // about any file: /dev/fd not resolving, a hardened base image, a missing /proc
@@ -48,16 +48,18 @@
 //  6. Probe reclassifies the same shape when it appears at runtime rather than at
 //     construction — checks: that the error unwraps to ErrProbeDescriptorUnusable,
 //     that it is *not* a *media.ProbeError, that Info came back zero, and that
-//     the message discloses neither the root nor the file name
+//     the message discloses neither the root nor the file name, for both
+//     AVERROR(ENOENT) and AVERROR(EACCES)
 //  7. a probe failure that only resembles a failed open is still a *ProbeError —
 //     checks: errors.As against *media.ProbeError, ProbeError.Code and .Message,
 //     and that the error does not unwrap to ErrProbeDescriptorUnusable, for an
 //     ordinary content refusal, for AVERROR(ENOENT) under different wording, for
-//     that wording under a different code, and for the exact code and message
-//     naming a path nested in the file's own content (an HLS playlist or
-//     ffconcat script) rather than probeDescriptorPath itself — the case
-//     descriptorOpenFailed alone cannot tell apart from a genuine failed open,
-//     which is why Probe also requires the stderr line to name the operand
+//     that wording under a different code, and for each of AVERROR(ENOENT) and
+//     AVERROR(EACCES)'s exact code and message naming a path nested in the
+//     file's own content (an HLS playlist or ffconcat script) rather than
+//     probeDescriptorPath itself — the case descriptorOpenFailed alone cannot
+//     tell apart from a genuine failed open, which is why Probe also requires
+//     the stderr line to name the operand
 //
 // Out of scope:
 //   - Extract's runtime behaviour for this failure. *ExtractError carries only
@@ -90,6 +92,15 @@ import (
 const (
 	descriptorFailureJSON   = `{"error":{"code":-2,"string":"No such file or directory"}}`
 	descriptorFailureStderr = "/dev/fd/3: No such file or directory"
+)
+
+// The EACCES-shaped counterparts to descriptorFailureJSON and
+// descriptorFailureStderr — the narrower fault #332 added recognising, where
+// an LSM/seccomp policy or a restrictive container profile lets /dev/fd
+// resolve but denies opening it.
+const (
+	eaccesFailureJSON   = `{"error":{"code":-13,"string":"Permission denied"}}`
+	eaccesFailureStderr = "/dev/fd/3: Permission denied"
 )
 
 // stageTwoPhaseFake writes a #!/bin/sh script that passes New's or
@@ -356,6 +367,44 @@ func TestProbeReportsAnUnusableDescriptor(t *testing.T) {
 	}
 }
 
+// TestProbeReportsAnUnusableDescriptorForEACCES covers the same scenario 6 as
+// TestProbeReportsAnUnusableDescriptor above, for the EACCES shape #332
+// added: an LSM/seccomp policy or a restrictive container profile that lets
+// /dev/fd resolve but denies opening it, reported through the same runtime
+// path rather than only at construction.
+func TestProbeReportsAnUnusableDescriptorForEACCES(t *testing.T) {
+	// Attributes checked: the same three as TestProbeReportsAnUnusableDescriptor.
+	t.Parallel()
+
+	root, rel := mediaFile(t, "Winnetou.mp4", notMP4)
+	fake := newFake(t, fakeOptions{
+		stdout: eaccesFailureJSON,
+		stderr: eaccesFailureStderr + "\n",
+		exit:   1,
+	})
+
+	info, err := fake.prober.Probe(t.Context(), root, rel)
+
+	if !errors.Is(err, media.ErrProbeDescriptorUnusable) {
+		t.Fatalf("Probe() = %v, want it to unwrap to ErrProbeDescriptorUnusable: this file was "+
+			"opened and fstat'd beneath the root before ffprobe ran, so ffprobe being denied the "+
+			"descriptor it was handed is a fact about the machine and not about the file (#332)", err)
+	}
+	var probeErr *media.ProbeError
+	if errors.As(err, &probeErr) {
+		t.Errorf("Probe() = %v, want it not to be a *media.ProbeError — internal/scanner drops the "+
+			"file's index row for any refusal ffprobe explains, and this one explains nothing "+
+			"about the file", err)
+	}
+	if info != (media.Info{}) {
+		t.Errorf("Probe() info = %+v, want the zero Info: nothing was learned about the file", info)
+	}
+	if strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "Winnetou") {
+		t.Errorf("Probe() error = %q, want it to disclose neither the root %q nor the file name — "+
+			"this string reaches a scan report", err.Error(), root)
+	}
+}
+
 // TestProbeStillReportsNeighbouringRefusalsAsProbeErrors covers scenario 7 in
 // the file header: the three shapes that look like a failed open in one respect
 // each and must keep costing the file its row.
@@ -414,6 +463,17 @@ func TestProbeStillReportsNeighbouringRefusalsAsProbeErrors(t *testing.T) {
 			stderr:      "segment001.ts: No such file or directory\n",
 			wantCode:    -2,
 			wantMessage: "No such file or directory",
+		},
+		{
+			// The EACCES counterpart, and the likelier of the two in practice: a
+			// playlist naming a segment the server's own permissions cannot read
+			// is a more plausible occurrence than one naming a segment that does
+			// not exist at all.
+			name:        "AVERROR(EACCES) naming a path nested in the file, not the operand",
+			stdout:      `{"error":{"code":-13,"string":"Permission denied"}}`,
+			stderr:      "segment001.ts: Permission denied\n",
+			wantCode:    -13,
+			wantMessage: "Permission denied",
 		},
 	}
 

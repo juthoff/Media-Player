@@ -674,6 +674,27 @@
 // Confirmed a permanent limit rather than a deferred fix (#242); the fuller
 // rationale is above, in the two-gaps paragraph.
 //
+// A season row is keyed by (series, number), not by folder, so a folder
+// rename that wins an already-indexed season number away from another folder
+// — naming.beatsClaim's tie-break, a plain "Season N" over a "Staffel NN" —
+// updates that row's FolderName in place rather than minting a new season.
+// The losing folder's files never moved, so the removal pass that would
+// otherwise free an episode's slot never runs for them either: their
+// media_file and episode rows survive untouched, fully playable under the
+// winning folder's new FolderName, at the same time as being reported
+// naming.ReasonDuplicateSeasonFolder for having lost the claim. A household
+// can see a title playing normally in a row the same scan's report calls a
+// duplicate. Withdrawing those episodes on this signal was considered and
+// declined: beatsClaim's tie-break is a naming-convention preference between
+// two folder names, not a judgement about which folder's content is correct,
+// so deleting the losing folder's episode rows — and any resume progress
+// keyed to them — on a file that never changed is not obviously the safer
+// reading either, and the only existing withdrawal path (the removal pass's
+// delete-on-disappearance, driven by a file's own path changing) does not
+// reach this case at all. Accepted rather than fixed on that basis; pinned by
+// rescan_test.go's own regression scenario for a folder rename that collides
+// with an already-indexed season (#333).
+//
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile
 // pass proceeds, and a whole series folder handed to the parser in one go

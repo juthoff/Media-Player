@@ -1,7 +1,7 @@
 // Tests for the descriptor half of selfcheck.go: runDescriptorSelfCheck, and
 // the two checks built on it that New and NewThumbnailer run once at
-// construction — verifyProbeDescriptor and verifyExtractDescriptor (issue
-// #324).
+// construction — verifyProbeDescriptor and verifyExtractDescriptor (issues
+// #324 and #332).
 //
 // What these three exist to catch is a deployment where /dev/fd does not
 // resolve, so that ffprobe cannot open probeDescriptorPath at all and fails
@@ -45,11 +45,15 @@
 //  5. verifyProbeDescriptor accepts every failure that is not a failed open —
 //     checks: the returned error is nil for an ordinary -show_error content
 //     refusal, for output that is not JSON at all, for JSON carrying no error
-//     object, for the failed-open message under a different code, and for
-//     AVERROR(ENOENT) under a different message
-//  6. verifyProbeDescriptor rejects ffprobe's own failed-open shape — checks:
-//     the error unwraps to ErrProbeDescriptorUnusable, and that its message
-//     carries ffprobe's own -show_error text
+//     object, and for each of AVERROR(ENOENT) and AVERROR(EACCES)'s code
+//     under an unrelated message and message under an unrelated code — the
+//     pairing itself, including the cross between the two, is errors_test.go's
+//     TestDescriptorOpenFailed's to prove, since this check only ever
+//     delegates to descriptorOpenFailed
+//  6. verifyProbeDescriptor rejects ffprobe's own failed-open shapes — checks:
+//     for both AVERROR(ENOENT) and AVERROR(EACCES), that the error unwraps to
+//     ErrProbeDescriptorUnusable, and that its message carries ffprobe's own
+//     -show_error text
 //  7. verifyProbeDescriptor rejects a binary that never answers — checks: the
 //     error unwraps to ErrProbeDescriptorUnusable and to context.DeadlineExceeded
 //  8. verifyProbeDescriptor runs probeArgs(probeDescriptorPath) unmodified —
@@ -127,6 +131,11 @@ const (
 	// cannot be opened at all. AVERROR(ENOENT) is -2, and this is the whole
 	// signal #324 turns on.
 	failedOpenJSON = `{"error":{"code":-2,"string":"No such file or directory"}}`
+	// eaccesOpenJSON is failedOpenJSON's counterpart for the narrower fault
+	// #332 added recognising: the operand resolves but an LSM/seccomp policy
+	// or a restrictive container profile denies opening it. AVERROR(EACCES)
+	// is -13.
+	eaccesOpenJSON = `{"error":{"code":-13,"string":"Permission denied"}}`
 	// contentRefusalJSON is what it prints for the ordinary case: it opened
 	// the descriptor, read what was behind it, and refused the bytes. This is
 	// what four zero bytes actually produce, so it is the shape the check must
@@ -386,6 +395,16 @@ func TestVerifyProbeDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 			stdout: `{"error":{"code":-2,"string":"Invalid argument"}}`,
 			exit:   1,
 		},
+		{
+			name:   "the EACCES failed-open message under a different code",
+			stdout: `{"error":{"code":-22,"string":"Permission denied"}}`,
+			exit:   1,
+		},
+		{
+			name:   "AVERROR(EACCES) under a different message",
+			stdout: `{"error":{"code":-13,"string":"Invalid argument"}}`,
+			exit:   1,
+		},
 	}
 
 	for _, tc := range tests {
@@ -427,6 +446,29 @@ func TestVerifyProbeDescriptorRejectsAFailedOpen(t *testing.T) {
 				"having vanished (issue #324)", err, probeDescriptorPath)
 		}
 		if !strings.Contains(err.Error(), "No such file or directory") {
+			t.Errorf("verifyProbeDescriptor() = %v, want the message to carry ffprobe's own "+
+				"diagnostic", err)
+		}
+	})
+
+	t.Run("ffprobe's own EACCES failed-open shape", func(t *testing.T) {
+		// Attributes checked: the same two as the ENOENT subtest above, against
+		// the LSM/seccomp-shaped failure #332 added recognising: that the error
+		// unwraps to ErrProbeDescriptorUnusable, and that its message carries
+		// ffprobe's own -show_error text.
+		t.Parallel()
+
+		binary, _ := exitingBinary(t, "ffprobe", eaccesOpenJSON, "", 1)
+
+		err := verifyProbeDescriptor(t.Context(), binary, discardLogger())
+
+		if !errors.Is(err, ErrProbeDescriptorUnusable) {
+			t.Fatalf("verifyProbeDescriptor() = %v, want it to unwrap to "+
+				"ErrProbeDescriptorUnusable: a binary denied permission to open %s would otherwise "+
+				"fail every probe in the library identically, which a rescan reads as every title "+
+				"having vanished (issue #332)", err, probeDescriptorPath)
+		}
+		if !strings.Contains(err.Error(), "Permission denied") {
 			t.Errorf("verifyProbeDescriptor() = %v, want the message to carry ffprobe's own "+
 				"diagnostic", err)
 		}
@@ -537,6 +579,18 @@ func TestVerifyExtractDescriptorAcceptsAnythingButAFailedOpen(t *testing.T) {
 			// puts it there.
 			name:   "the failed-open wording mid-line rather than at the end",
 			stderr: "No such file or directory was expected here: continuing\n",
+			exit:   1,
+		},
+		{
+			// A deliberate asymmetry with the probe side, not an oversight:
+			// descriptorOpenFailedCases gained AVERROR(EACCES) for #332, but no
+			// "Permission denied" suffix was added here, because ffmpeg's stderr
+			// prose carries no errno to corroborate against — the same
+			// loader-false-positive risk the ENOENT case above already accepts
+			// for this check. An ffmpeg denied the open still constructs
+			// NewThumbnailer and costs a household its thumbnails, never a row.
+			name:   "AVERROR(EACCES)'s wording is not recognized here",
+			stderr: probeDescriptorPath + ": Permission denied\n",
 			exit:   1,
 		},
 	}

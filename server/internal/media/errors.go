@@ -313,37 +313,88 @@ func (e *ProbeError) Error() string {
 // empty Message stays defined in one place.
 func (e *ProbeError) Unexplained() bool { return e.Message == "" }
 
+// descriptorOpenFailedCases maps each ProbeError.Code this package recognizes
+// as a failed open of probeDescriptorPath to the one ProbeError.Message
+// ffprobe's own -show_error object pairs it with — a map rather than a list
+// of pairs so a second entry for the same code is a compile-time duplicate-key
+// error rather than a silently-inert row: this predicate's whole premise is
+// one message per errno.
+//
+// -2 is AVERROR(ENOENT) (issue #324, a hardened base image or a missing /proc
+// mount); -13 is AVERROR(EACCES) (issue #332, an LSM/seccomp policy or a
+// restrictive container profile that lets the path resolve but denies
+// opening it). Both are portable despite being magic numbers, on two
+// coinciding facts rather than one: AVERROR(e) is -e for a POSIX errno on
+// every platform this package targets (darwin and linux/arm64), and Linux
+// and Darwin both assign ENOENT 2 and EACCES 13 — a shared Unix inheritance
+// POSIX itself only requires by name, not by number. Either fact alone would
+// leave the other magic number unexplained.
+//
+// descriptorOpenFailed is this table's only reader. A further entry added
+// here has to be the exact phrase libavutil's own strerror fallback prints
+// for that errno, byte for byte — never ffmpeg's own prose — or the row is
+// either dead weight or, worse, matches an ordinary per-file refusal and
+// abandons the scan root over it.
+var descriptorOpenFailedCases = map[int]string{
+	-2:  "No such file or directory",
+	-13: "Permission denied",
+}
+
 // descriptorOpenFailed reports whether e is ffprobe's own signal that it
 // could not open probeDescriptorPath at all, rather than an ordinary refusal
 // of what was inside it.
 //
-// Both halves of the conjunction are load-bearing. -2 is AVERROR(ENOENT):
-// POSIX standardises errno 2 as "no such file or directory" on every
-// platform this package targets (darwin and linux/arm64), so matching it is
-// portable despite being a magic number — but a bare code is cheap to arrive
+// Both halves of the match are load-bearing. A bare code is cheap to arrive
 // at by coincidence from an unrelated fault, so the message is required
-// alongside it, on the same "match the one exact phrase this failure
-// actually produces rather than infer it from a broader signal" rule
-// escapesRoot applies to os.Root's own unexported sentinel (issue #96).
+// alongside it, on the same "match the one exact phrase this failure actually
+// produces rather than infer it from a broader signal" rule escapesRoot
+// applies to os.Root's own unexported sentinel (issue #96).
 //
-// That phrase is not ffmpeg's prose, which is what makes requiring it cheap
-// rather than brittle: av_strerror falls back to the C library's strerror
-// for an errno-shaped AVERROR, and every child this package forks runs with
-// an empty environment (Prober.run, runDescriptorSelfCheck), so no locale
-// can translate the text out from under this match.
+// Neither phrase is ffmpeg's own prose, which is what makes requiring it
+// cheap rather than brittle: av_strerror falls back to the C library's
+// strerror for an errno-shaped AVERROR, and every child this package forks
+// runs with an empty environment (Prober.run, runDescriptorSelfCheck), so no
+// locale can translate either text out from under this match.
 //
 // Load-bearing on the caller already holding a verified, already-open file
 // handle by the time ffprobe runs against it: Probe only ever reaches output
 // after openInRoot has succeeded, and verifyProbeDescriptor stages its own
-// throwaway file before the exec that might report this. So this shape can
-// only mean the deployment itself cannot resolve /dev/fd — never that a file
-// named by a caller's relPath is missing, since no such name ever reaches
-// ffprobe's argv (issue #324).
+// throwaway file before the exec that might report this. So neither shape can
+// be a file named by a caller's relPath — no such name ever reaches ffprobe's
+// argv (issues #324, #332).
+//
+// Neither shape is sufficient on its own at runtime, though, only necessary:
+// probeArgs carries no -format_whitelist, so a file whose bytes are an HLS
+// playlist or ffconcat script can itself name a segment that is missing or
+// unreadable, producing one of descriptorOpenFailedCases' own pairs for a
+// path nested in the file's content rather than for probeDescriptorPath. A
+// true answer from this function alone cannot tell the two apart; that is
+// why Prober.output also requires ffprobe's diagnostic line to name the
+// operand before it reclassifies. verifyProbeDescriptor needs no such second
+// check, because its own throwaway file carries no references of its own.
+//
+// AVERROR(EACCES) carries one residual the ENOENT half never could, on
+// Linux specifically: /dev/fd/N is a magic link to the held descriptor's own
+// inode, and re-opening a magic link re-runs a permission check against
+// whatever that inode's mode is now — unlike ENOENT, which a magic link to
+// an already-open, already-unlinkable file cannot produce no matter what
+// changes after openInRoot succeeds. A permission or ACL change on the
+// file itself, mid-scan, is thin ground to stand a whole-root abort on, but
+// it costs nothing worse than that abort: nothing is removed either way.
 //
 // A nil e answers false, so a caller may ask before it has decided it has an
 // error worth building.
 func descriptorOpenFailed(e *ProbeError) bool {
-	return e != nil && e.Code == -2 && e.Message == "No such file or directory"
+	if e == nil {
+		return false
+	}
+	// The comma-ok is load-bearing, not merely idiomatic: without it, a
+	// zero-valued ProbeError (Code 0, Message "") would need entry 0 to be
+	// absent from the map to read as false by luck of Go's zero value rather
+	// than by the map answering "no such code". #206's cut-off-document shape
+	// is exactly that zero value, and it must never abort a scan root.
+	message, ok := descriptorOpenFailedCases[e.Code]
+	return ok && e.Message == message
 }
 
 // ExtractError reports that ffmpeg ran and refused the file — there was no frame

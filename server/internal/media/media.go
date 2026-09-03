@@ -596,18 +596,21 @@ func (p *Prober) output(ctx context.Context, file *os.File, path string) (probeO
 		//
 		// descriptorOpenFailed alone is not enough: probeArgs deliberately
 		// carries no -format_whitelist (see that function's own comment), so
-		// the demuxer is chosen by content, and a file whose bytes are an HLS
-		// playlist or ffconcat script naming a segment that does not exist
-		// fails with this exact AVERROR(ENOENT) shape for a name nested
-		// inside the file, not for the descriptor operand itself. ffprobe
-		// glues whichever name actually failed to open onto the front of its
-		// own diagnostic line, so requiring that line to name operand — the
-		// same value run just handed ffprobe via attachDescriptor, not the
+		// the demuxer is chosen by content, and a file whose bytes are an
+		// HLS playlist or ffconcat script naming a segment that is missing,
+		// or present but unreadable, fails with one of the exact shapes
+		// descriptorOpenFailedCases lists — AVERROR(ENOENT), or
+		// AVERROR(EACCES) since #332 — for a name nested inside the file,
+		// not for the descriptor operand itself. ffprobe glues whichever
+		// name actually failed to open onto the front of its own diagnostic
+		// line, so requiring that line to name operand — the same value run
+		// just handed ffprobe via attachDescriptor, not the
 		// probeDescriptorPath constant, so this still matches correctly even
-		// if a second ExtraFiles entry ever shifts it off /dev/fd/3 — is what
-		// tells "the operand itself" apart from "something the file's
-		// content pointed at". The same discriminator verifyExtractDescriptor
-		// uses, since ffmpeg's stderr is all it has to go on.
+		// if a second ExtraFiles entry ever shifts it off /dev/fd/3 — is
+		// what tells "the operand itself" apart from "something the file's
+		// content pointed at". verifyExtractDescriptor has only stderr too,
+		// but needs no operand test: its throwaway file's content names
+		// nothing.
 		if descriptorOpenFailed(probeErr) && strings.HasPrefix(diagnostics, operand+":") {
 			return probeOutput{}, fmt.Errorf("%w: %s", ErrProbeDescriptorUnusable, probeErr.Message)
 		}

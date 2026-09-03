@@ -12,7 +12,9 @@
 // `make test` has to stay green for a contributor with no ffmpeg, and the add-on
 // image is where the real guarantee lives. Every scenario that can skip has a
 // canned twin in probe_test.go, so a skip narrows the evidence without erasing
-// the coverage.
+// the coverage — except scenario 17, which by its own nature can have none: it
+// tests a -map spelling no production code emits, so there is no package
+// behaviour for a canned document to stand in for.
 //
 // Package media_test: see media_test.go.
 //
@@ -98,6 +100,17 @@
 //     of the flags probeArgs/thumbnailArgs actually carry — standing in for
 //     the old-or-differently-built ffmpeg the self-check exists to catch,
 //     which this repository has no way to install and run for real
+//  17. a raw ffmpeg run using the type-relative "0:v:0" -map specifier
+//     decodes cover art rather than the feature track, against a real file
+//     whose first video stream is picture-shaped and whose second is an
+//     ordinary H.264 track — checks: the fixture's own two video streams as
+//     a control ffprobe reports them, and the decoded geometry of a raw
+//     "-map 0:v:0" extraction against the picture's dimensions rather than
+//     the feature's. thumbnailArgs' own comment states this as the reason
+//     streamIndex is mapped by absolute index; Thumbnailer.Extract itself
+//     never emits "0:v:N" at all (see TestExtractStreamSelector), so this
+//     is the only place the claim about what it would have done is proven
+//     rather than left as prose (#328)
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -118,6 +131,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -631,6 +645,10 @@ type controlStream struct {
 	Index int `json:"index"`
 	// CodecType is what separates the video tracks from everything else.
 	CodecType string `json:"codec_type"`
+	// CodecName is read only where a scenario's fixture withholds every
+	// disposition a selector could otherwise tell two streams apart by,
+	// scenario 17's still-image track among them.
+	CodecName string `json:"codec_name"`
 	// Width and Height are the coded frame size, and are what name a track once
 	// two of them differ in shape.
 	Width, Height int
@@ -814,6 +832,208 @@ func TestIntegrationExtractTargetsSelectedStream(t *testing.T) {
 			"320x240, so a different height means the index this test varies is not what decides "+
 			"which stream is decoded, and the assertion above proved nothing",
 			streams[0].Index, otherConfig.Height)
+	}
+}
+
+// coverArtAheadOfFeatureSource encodes a real MP4 whose first video stream is a
+// single-frame 64x64 MJPEG still and whose second is an ordinary 320x240 H.264
+// feature track, in that file order, and returns it in the two parts encode
+// itself returns: the directory and the name inside it. A build that cannot
+// produce either pass skips the calling test, on encode's own terms.
+//
+// mjpeg rather than any other still codec because it is a member of
+// coverArtCodecs — the third of isCoverArt's three tests (verdict.go), the one
+// that recognizes artwork by codec name when no disposition says so. Neither
+// attached_pic nor still_image is set here on purpose: the mov muxer places
+// artwork on its own terms rather than where -map put it, at the trailing
+// iTunes-style position, which is standard for a cover and the opposite of what
+// this fixture needs. isCoverArt runs three tests precisely because the muxers
+// disagree like that, so recognizing the still by codec alone reaches the same
+// classification without arguing with the muxer over track order. Two ffmpeg
+// passes rather than one, the still encoded on its own first, so its
+// single-frame shape is settled before it is muxed in front of the feature.
+//
+// 64x64 against 320x240 differs in both dimensions rather than only in aspect
+// ratio, unlike twoAngleSource's 4:3-against-4:1 pair, because the two fixtures
+// are read through different argv: controlExtractWithMapSpecifier applies no
+// scale filter, so the decoded frame comes back at its source stream's own size
+// and either dimension names the track it was decoded from. The file stays in
+// the MP4 family the rest of this package indexes, so the scenario stands in for
+// a file a household could actually hold — not because the control run below
+// carries a -format_whitelist, which it does not.
+func coverArtAheadOfFeatureSource(t *testing.T) (root, rel string) {
+	t.Helper()
+
+	// color= is an unbounded source (no d=), so -frames:v 1 is load-bearing: image2
+	// refuses a second frame under a pattern-free name and encode would skip instead.
+	coverRoot, coverRel := encode(t, "cover.jpg", "-f", "lavfi", "-i", "color=c=red:size=64x64", "-frames:v", "1")
+
+	args := []string{"-i", filepath.Join(coverRoot, coverRel)}
+	// The feature track's 320x240 is videoSource's own size rather than this fixture's:
+	// resizing that shared var turns the caller's precondition guard into a silent skip.
+	args = append(args, videoSource...)
+	args = append(args,
+		"-map", "0:v", "-map", "1:v",
+		// No caller re-checks that isCoverArt still classifies this: nothing in
+		// scenario 17 runs Probe, so dropping mjpeg from coverArtCodecs stays green.
+		"-c:v:0", "mjpeg",
+		"-c:v:1", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+	)
+	return encode(t, "Titelbild.mp4", args...)
+}
+
+// controlExtractWithMapSpecifier runs ffmpeg directly against path with spec as
+// its only -map argument, and returns the one MJPEG frame it wrote to stdout.
+//
+// Raw rather than through Thumbnailer.Extract, and for a different reason than
+// videoStreams is raw: videoStreams has to be able to disagree with the package
+// under test, while this argv asks for something the package cannot be asked for
+// at all. thumbnailArgs only ever maps an absolute stream index —
+// TestExtractStreamSelector pins that — so a type-relative specifier like
+// "0:v:0" has no production caller, and composing one here is the only way to
+// put it in front of a real decoder.
+//
+// Deliberately not thumbnailArgs, and carrying none of its bounds or its
+// -format_whitelist: nothing this returns says anything about the production
+// argv, only about what the specifier itself means to ffmpeg. What it does keep
+// is MJPEG output and no scale filter, so the frame arrives at the decoded
+// stream's native size and image.DecodeConfig can name which stream that was —
+// the property every caller of this asserts on.
+func controlExtractWithMapSpecifier(t *testing.T, ffmpeg, path, spec string) []byte {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, ffmpeg,
+		"-hide_banner", "-v", "error", "-nostdin",
+		"-protocol_whitelist", "file",
+		"-i", path,
+		"-map", spec,
+		"-frames:v", "1",
+		"-f", "image2",
+		"-c:v", "mjpeg",
+		"-pix_fmt", "yuvj420p",
+		"-")
+	// Mirrors media.go's own waitDelay: SIGKILL from the context deadline does
+	// not unblock Wait by itself if a grandchild still holds the stdout pipe's
+	// write end, and Output wires that pipe up on this helper's behalf.
+	cmd.WaitDelay = 5 * time.Second
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("control ffmpeg run selecting %q: %v: %s", spec, err, diagnostics.String())
+	}
+	if len(out) == 0 {
+		t.Fatalf("control ffmpeg run selecting %q exited cleanly but wrote no frame", spec)
+	}
+	return out
+}
+
+// TestIntegrationLowercaseMapSelectsCoverArt pins thumbnailArgs' own claim
+// about the discarded "0:v:N" spelling: given a stream isCoverArt would
+// recognize as artwork sitting ahead of the feature track in file order, a
+// raw ffmpeg run using the type-relative "0:v:0" specifier decodes that
+// artwork rather than the feature. See scenario 17 in the file header.
+//
+// Split out of #8's final review during #197 (flagged there as unproven) and
+// deferred as #328: current production code never emits "0:v:N" or "0:V:N" —
+// TestExtractStreamSelector already pins that thumbnailArgs always maps an
+// absolute index — so this is a test of a discarded historical selector's
+// documented claim, not of any path a regression in this package could reach.
+//
+// Which is what decides how to read a failure here. Nothing in this package can
+// have broken, so either ffmpeg's specifier semantics changed or the prose was
+// wrong all along, and the repair is to correct thumbnailArgs' own -map comment
+// rather than to touch any argv.
+//
+// The fixture sets neither attached_pic nor still_image on its still — the two
+// dispositions ffmpeg's uppercase "V" filters on — so the "0:V:0" the pre-#207
+// argv actually used would not have excluded it either. Artwork recognized by
+// codec name rather than by a flag is therefore the interesting case, and the
+// lowercase spelling is the one asserted below.
+func TestIntegrationLowercaseMapSelectsCoverArt(t *testing.T) {
+	// Attributes checked: the fixture's own two video streams and their
+	// dimensions as a control ffprobe reports them, and the decoded geometry
+	// of a raw "-map 0:v:0" run against the picture stream's dimensions
+	// rather than the feature stream's.
+	t.Parallel()
+
+	// Neither Probe nor Extract is called anywhere below: both of these are here for
+	// their Binary() and for the skip gate. The subject is ffmpeg's -map, not them.
+	prober := requireTools(t)
+	thumbnailer := requireThumbnailer(t)
+	requireEncoder(t, "libx264")
+	requireEncoder(t, "mjpeg")
+
+	root, rel := coverArtAheadOfFeatureSource(t)
+	path := filepath.Join(root, rel)
+
+	// The fixture is a precondition, checked on its own terms before it is
+	// asked to prove anything: a build whose mov muxer reordered the streams
+	// anyway, or that produced them at some other size, would otherwise leave
+	// the assertion below passing by coincidence rather than by naming the
+	// stream this scenario means to.
+	streams := videoStreams(t, prober.Binary(), path)
+	if len(streams) != 2 {
+		t.Skipf("skipping: this ffmpeg muxed %d video streams into the fixture, want 2 — "+
+			"there is no ordering to prove anything about with fewer than two", len(streams))
+	}
+	if streams[0].Width != 64 || streams[0].Height != 64 {
+		t.Skipf("skipping: this ffmpeg wrote the first video stream at %dx%d, want 64x64 — "+
+			"the fixture's picture-shaped stream is not first, so \"0:v:0\" naming it would "+
+			"prove nothing", streams[0].Width, streams[0].Height)
+	}
+	if streams[1].Width != 320 || streams[1].Height != 240 {
+		t.Skipf("skipping: this ffmpeg wrote the second video stream at %dx%d, want 320x240 — "+
+			"the feature track has to differ in size from the picture for the geometry below to "+
+			"tell them apart", streams[1].Width, streams[1].Height)
+	}
+	// The one precondition size alone cannot pin: neither attached_pic nor
+	// still_image is set on this fixture on purpose (see coverArtAheadOfFeatureSource),
+	// so mjpeg is the only thing that makes streams[0] artwork rather than merely
+	// a small video. Without this guard a build that muxed a 64x64 H.264 track
+	// first would still pass every assertion below while proving only that
+	// "0:v:0" picks the first video stream — a claim nobody disputes.
+	if streams[0].CodecName != "mjpeg" {
+		t.Skipf("skipping: this ffmpeg's first video stream is %q, want mjpeg — the fixture's "+
+			"still has to be built from a codec isCoverArt recognizes by name, since neither "+
+			"disposition it also checks is set here", streams[0].CodecName)
+	}
+
+	frame := controlExtractWithMapSpecifier(t, thumbnailer.Binary(), path, "0:v:0")
+	config, format, err := image.DecodeConfig(bytes.NewReader(frame))
+	if err != nil {
+		t.Fatalf("decoding the control extraction's output: %v — ffmpeg accepted the request "+
+			"and wrote a frame a moment ago", err)
+	}
+	if format != "jpeg" {
+		t.Errorf("the control extraction decodes as %q, want jpeg", format)
+	}
+	if config.Width != streams[0].Width || config.Height != streams[0].Height {
+		t.Errorf("the control extraction is %dx%d, want %dx%d — \"0:v:0\" was supposed to name "+
+			"the picture-shaped stream at index %d, not the %dx%d feature track at index %d: "+
+			"thumbnailArgs' own comment about this discarded spelling would be unproven",
+			config.Width, config.Height, streams[0].Width, streams[0].Height, streams[0].Index,
+			streams[1].Width, streams[1].Height, streams[1].Index)
+	}
+
+	// The control, and what makes the assertion above falsifiable rather than
+	// merely satisfied — the same shape scenario 12 uses its second extraction
+	// for. Naming the feature track by its own absolute index, the only spelling
+	// thumbnailArgs ever emits, has to decode 320x240: if it came back 64x64 too,
+	// every assertion above would have passed for a decoder that ignores -map
+	// entirely rather than one that resolves "0:v:0" the way the claim says.
+	other := controlExtractWithMapSpecifier(t, thumbnailer.Binary(), path, "0:"+strconv.Itoa(streams[1].Index))
+	otherConfig, _, err := image.DecodeConfig(bytes.NewReader(other))
+	if err != nil {
+		t.Fatalf("decoding the frame extracted from index %d: %v", streams[1].Index, err)
+	}
+	if otherConfig.Width != streams[1].Width || otherConfig.Height != streams[1].Height {
+		t.Errorf("naming the feature track by its own absolute index decoded %dx%d, want %dx%d — "+
+			"a decoder that returned the same frame regardless of -map would make the assertion "+
+			"above meaningless", otherConfig.Width, otherConfig.Height, streams[1].Width, streams[1].Height)
 	}
 }
 

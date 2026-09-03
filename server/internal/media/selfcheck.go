@@ -400,6 +400,15 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 	// probe side's Code+Message pair because that is all ffmpeg gives this
 	// check — no -show_error equivalent exists to name what actually failed
 	// to open.
+	//
+	// Narrower still since #332: descriptorOpenFailedCases gained
+	// AVERROR(EACCES) but no "Permission denied" suffix was added here — not
+	// an oversight, but the same false-positive risk the paragraph above
+	// already argues against, applying more strongly to this wording than to
+	// ENOENT's: a non-executable binary, a denied dlopen, or a denied temp
+	// write can all end a build's stderr in the same sentence, with nothing
+	// here to corroborate it against. An ffmpeg denied the open still
+	// constructs and still costs a household its thumbnails, never a row.
 	if diagnostic := firstLine(string(stderr)); strings.HasSuffix(diagnostic, "No such file or directory") {
 		return fmt.Errorf("%w (%s): %s", ErrExtractDescriptorUnusable, binary, diagnostic)
 	}

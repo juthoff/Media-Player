@@ -284,6 +284,43 @@ func yearBracket(c byte) (byte, bool) {
 // Without that bound "Mr. Robot" loses its surname, and no parser can tell an
 // extension from a title by position alone — a file is not required to have one
 // for the caller to have decided it wants the file.
+//
+// Both halves of that bound are measured against the suffix scrubbed by
+// StripControlAndBidi, not the raw one: the length test the same way the
+// unspaced test is, since no scrub can hide a space that was actually in the
+// name — StripControlAndBidi deliberately keeps a control character that is
+// also whitespace. So a control or bidi/format character appended right
+// after a real extension cannot push it past maxExtensionLength and leak the
+// literal extension text into whatever the caller builds from the result.
+// #312 fixed this for ParseMovie's path by scrubbing at the call site,
+// ahead of this function; #334 moved the same guarantee in here so
+// ParseSeries' episode path gets it too, without needing a call-site scrub
+// of its own.
+//
+// That guarantee holds for the category of characters StripControlAndBidi
+// removes outright — a dropped rune can only shorten the suffix, never
+// lengthen it. It does not extend to a byte sequence that is not valid UTF-8
+// at all: strings.Map, which the scrub is built on, substitutes U+FFFD (3
+// bytes) for each invalid byte rather than dropping it, so a single invalid
+// byte appended right after a real extension can still push the scrubbed
+// suffix past maxExtensionLength and leak the extension text, the same
+// failure this function exists to close for a format character. Weighed
+// against and left as is: the same substitution also rescues a genuinely
+// invalid-UTF-8 title tail that used to be misread as an extension outright,
+// and correcting one direction without the other needs a decision this fix
+// does not make (#334 follow-up).
+//
+// Only the suffix is scrubbed for this: dot is found on the unscrubbed base,
+// and base[:dot] — everything returned on the passing path — is sliced from
+// that same unscrubbed base, never from a pre-scrubbed copy. leadingNumber
+// relies on that: it reads a leading digit run directly off the raw name its
+// caller hands it, deliberately unscrubbed, so a pre-scrubbed prefix here
+// would change what it reports for a filename carrying a format character
+// between two leading digits.
+//
+// Nothing this returns has been scrubbed, on either path — this bounds what
+// counts as an extension, and does not sanitise a title. Every caller still
+// scrubs for itself.
 func stripExtension(base string) string {
 	dot := strings.LastIndexByte(base, '.')
 	switch {
@@ -293,7 +330,7 @@ func stripExtension(base string) string {
 		return ""
 	}
 
-	if suffix := base[dot+1:]; len(suffix) > maxExtensionLength || strings.ContainsAny(suffix, " \t") {
+	if suffix := StripControlAndBidi(base[dot+1:]); len(suffix) > maxExtensionLength || strings.ContainsAny(suffix, " \t") {
 		return base
 	}
 
