@@ -975,6 +975,83 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				file:      "01 - Der Wald.mpeg24" + bidiOverride,
 				wantTitle: "Der Wald.mpeg24",
 			},
+			{
+				// #336: a real extension immediately followed by one invalid
+				// UTF-8 byte — exactly what a legacy, non-UTF-8-aware SMB
+				// client can leave behind. scrubExtensionBoundary charges the
+				// trailing byte nothing, the same as a dropped control
+				// character, so the scrubbed suffix is "mp4" (3 bytes) rather
+				// than the "mp4�" (6 bytes) StripControlAndBidi's own
+				// substitution would have produced — inside the bound, so the
+				// extension is recognised and stripped same as if the byte
+				// had never been appended.
+				name:      "a single invalid UTF-8 byte appended right after the real extension",
+				file:      "01 - Der Wald.mp4" + invalidUTF8Byte,
+				wantTitle: "Der Wald",
+			},
+			{
+				// The bound this fix relies on: a mostly-valid suffix that
+				// drops to exactly maxExtensionLength once its one invalid
+				// byte is removed is still recognised, proving scrubExtensionBoundary
+				// charges an invalid byte a length (zero) rather than acting
+				// as an outright veto on the suffix being an extension.
+				name:      "a suffix dropping to exactly the extension-length bound",
+				file:      "01 - Der Wald.mpeg2" + invalidUTF8Byte,
+				wantTitle: "Der Wald",
+			},
+			{
+				// One valid byte past the same bound: the invalid byte is
+				// still free, but "mpeg24" itself is already six bytes, so
+				// dropping the trailing byte cannot rescue it.
+				name:      "a suffix one valid byte past the extension-length bound",
+				file:      "01 - Der Wald.mpeg24" + invalidUTF8Byte,
+				wantTitle: "Der Wald.mpeg24" + replacementChar,
+			},
+			{
+				// The opposite-facing side of the same fix: a dot-segment
+				// that is nothing but invalid bytes — what could equally be a
+				// short legacy-encoded title tail — drops to empty, and an
+				// empty result no longer counts as "an extension of nothing"
+				// (#336: without that non-empty requirement this would swing
+				// back to being stripped, the same loss #334 introduced the
+				// rescue to avoid). Reads as title content instead, the same
+				// answer as before this fix, by a different route: previously
+				// StripControlAndBidi's substitution pushed the scrubbed
+				// suffix to 6 bytes, past the bound; now scrubExtensionBoundary
+				// empties it below the bound but the non-empty check rejects
+				// it either way.
+				name:      "two invalid UTF-8 bytes as the only dot-segment, read as title text",
+				file:      "01 - Der Wald." + invalidUTF8Byte + invalidUTF8Byte,
+				wantTitle: "Der Wald." + replacementChar + replacementChar,
+			},
+			{
+				// A single invalid byte alone as the only dot-segment is the
+				// case #336's fix actually improves on #334, not just
+				// restores: before this fix it scrubbed to one U+FFFD (3
+				// bytes, inside the bound) and was wrongly stripped as a
+				// trivial "extension". Dropping the byte empties the suffix,
+				// and the non-empty check now keeps it as title content
+				// instead. A suffix mixing valid bytes with an invalid one
+				// stays undecidable either way — stripExtension's own doc,
+				// the "Fu\xdf" example.
+				name:      "a single invalid UTF-8 byte alone as the only dot-segment",
+				file:      "01 - Der Wald." + invalidUTF8Byte,
+				wantTitle: "Der Wald." + replacementChar,
+			},
+			{
+				// ParseSeries hands stripExtension the raw filename (no
+				// call-site pre-scrub), so every case above exercises
+				// scrubExtensionBoundary's raw-byte arm. This one instead
+				// hands it a name that already carries a validly-encoded
+				// U+FFFD — indistinguishable, once decoded, from the U+FFFD
+				// ParseMovie's own pre-scrub substitutes for a raw invalid
+				// byte before stripExtension ever runs (see naming_test.go's
+				// counterpart case) — proving both arms land on the same
+				// answer for the same decoded rune.
+				name:      "a replacement character the name already carried, at the extension boundary",
+				file:      "01 - Der Wald.mp4" + replacementChar,
+				wantTitle: "Der Wald",
+			},
 		}
 
 		for _, tc := range tests {

@@ -58,8 +58,11 @@
 // has nowhere to put one and "01 - Die Tote (1982)" is a title with a number in
 // it rather than a release.
 //
-// A trailing dot-segment is only an extension when it is short and unspaced,
-// which is what stops Mr. Robot losing its surname.
+// A trailing dot-segment is only an extension when it is short, unspaced and
+// leaves something behind once invisible and invalid bytes are discounted —
+// which is what stops Blade.Runner losing "Runner" to an unspaced dot, and
+// what still recognises "mp4" as a real extension when a legacy SMB client
+// has left one stray invalid byte after it (#336).
 //
 // A year is recognised only inside brackets — (1982) or [1982] — and only when
 // removing it leaves a title behind. A bare four-digit token at the end of a
@@ -282,6 +285,19 @@
 // inside a folder named Blade Runner (1982) is titled "movie", because reaching
 // for the folder is right for exactly one library layout and wrong for the one
 // this server is built around, where a movie root holds files.
+//
+// A dot-segment that mixes a few ordinary bytes with an invalid UTF-8 byte
+// cannot always be told apart from a short foreign-language title fragment
+// written in a legacy encoding — "Fu\xdf", a German word's final syllable
+// with its ß corrupted, scrubs to the same short, non-empty, unspaced shape
+// of remainder as "mp3\xdf", a three-letter extension with the same corruption
+// (#336). stripExtension closes the leak this reopens for a real extension
+// immediately followed by corruption, since nothing about that shape is
+// ambiguous; it does not resolve the mixed case, which would need an
+// extension allow-list this package deliberately doesn't have. See
+// stripExtension's own doc for the full reasoning. A related residual —
+// U+200C/U+200D, kept rather than dropped, can defeat the same bound with no
+// invalid byte involved — is tracked separately as #338.
 //
 // Output is deterministic and does not depend on the order the paths arrive in:
 // seasons come back ascending by number, episodes ascending by resolved number,

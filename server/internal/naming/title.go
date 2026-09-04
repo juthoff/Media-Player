@@ -21,8 +21,11 @@ const (
 	// deliberately not recognised: (82) is as likely to be a disc number.
 	yearDigits = 4
 	// maxExtensionLength bounds what stripExtension is willing to treat as an
-	// extension. It is what keeps a dot inside a title — "Mr. Robot" — from
-	// being read as one.
+	// extension, in bytes of the scrubbed suffix rather than the raw one. It
+	// is what keeps a dot inside an unspaced dotted title — "Blade.Runner"
+	// losing "Runner" to it — from being read as one; "Mr. Robot" is caught
+	// by the space test below it instead, since " Robot" itself is short
+	// enough to pass this bound alone.
 	maxExtensionLength = 5
 )
 
@@ -90,6 +93,26 @@ func normalizeSeparators(name string) string {
 	return strings.Join(strings.Fields(name), " ")
 }
 
+// dropsFromTitle reports whether r is a rune StripControlAndBidi removes
+// outright: a control character, unless it is also whitespace, or a category
+// Cf character, unless it is one of the two kept joiners (isKeptJoiner).
+// Factored out of StripControlAndBidi so scrubExtensionBoundary's own scrub —
+// StripControlAndBidi's rule plus one more rune it drops — cannot silently
+// drift from it: before this existed, the two functions each open-coded the
+// same three branches, and nothing would have caught a future edit landing in
+// only one of them (#338, the kept-joiner residual, is exactly the kind of
+// change that would need to).
+func dropsFromTitle(r rune) bool {
+	if unicode.IsControl(r) && unicode.IsSpace(r) {
+		return false
+	}
+	if isKeptJoiner(r) {
+		return false
+	}
+
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
 // StripControlAndBidi removes C0/C1 control characters and Unicode category
 // Cf ("format") characters from s — bidi-formatting characters among them,
 // but not only those — except a control character that is also whitespace, a
@@ -141,14 +164,29 @@ func normalizeSeparators(name string) string {
 // nothing about a dotted name's separators changes because a control
 // character elsewhere in it happened to also be whitespace.
 //
+// Runes are the only thing this touches directly, but a byte that is not
+// valid UTF-8 at all is not a rune to leave alone: strings.Map decodes it as
+// U+FFFD and hands that to the mapping function like any other rune, and
+// U+FFFD is category So, not Cf, so dropsFromTitle keeps it — one invalid
+// byte comes out as the three-byte U+FFFD encoding, not as the original byte
+// and not dropped. That substitution, not removal, is deliberate for
+// anything title-facing: a visible "something illegible was here" mark beats
+// a byte silently vanishing, and it keeps a title's genuine, correctly-typed
+// U+FFFD indistinguishable from a corrupted one only where that distinction
+// truly doesn't matter. scrubExtensionBoundary is the one place it does
+// matter, and drops both instead (#336).
+//
 // Nothing else is touched. This is a defence against a title that renders as
 // something other than what it says, or as nothing at all, rather than a
 // general Unicode sanitiser: nothing is case-folded, normalised, or mapped
 // away as a confusable.
 //
-// The result is empty for a name that was nothing but the characters removed,
-// which every caller already has an answer for — a name of nothing but
-// separators leaves the same thing behind.
+// The result is empty for a name that was nothing but the characters this
+// removes outright; it is not empty for a name that was nothing but invalid
+// UTF-8, which comes back as a run of U+FFFD instead. Every caller already
+// has an answer for both — a name of nothing but separators leaves the same
+// thing behind, and a name of nothing but replacement characters is treated
+// as a title, not as empty.
 //
 // Exported because internal/scanner's attribute (reconcile.go) applies it to
 // library.UnmatchedFile.Path and .Reason too — the same attacker-influenced
@@ -157,15 +195,10 @@ func normalizeSeparators(name string) string {
 // package keeps using it unqualified.
 func StripControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && unicode.IsSpace(r) {
-			return r
-		}
-		if isKeptJoiner(r) {
-			return r
-		}
-		// Any negative result is strings.Map's "drop this rune"; returning 0
-		// instead would splice a NUL — a control character — back in.
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if dropsFromTitle(r) {
+			// Any negative result is strings.Map's "drop this rune";
+			// returning 0 instead would splice a NUL — a control
+			// character — back in.
 			return -1
 		}
 
@@ -173,11 +206,12 @@ func StripControlAndBidi(s string) string {
 	}, s)
 }
 
-// isKeptJoiner reports whether r is one of the two zero-width joiners
-// StripControlAndBidi and markControlAndBidi both carve out of their
-// otherwise-blanket category Cf removal: U+200C ZERO WIDTH NON-JOINER and
-// U+200D ZERO WIDTH JOINER, ordinary content in the scripts that use them
-// rather than formatting noise. See StripControlAndBidi's own doc for why.
+// isKeptJoiner reports whether r is one of the two zero-width joiners every
+// scrub in this package carves out of its otherwise-blanket category Cf
+// removal — dropsFromTitle, and markControlAndBidi directly: U+200C ZERO
+// WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER, ordinary content in the
+// scripts that use them rather than formatting noise. See StripControlAndBidi's
+// own doc for why.
 func isKeptJoiner(r rune) bool {
 	return r == '\u200C' || r == '\u200D'
 }
@@ -194,7 +228,11 @@ func isKeptJoiner(r rune) bool {
 // nothing to drop these into. U+FFFD is not this package inventing text: it
 // is the same "this could not be represented" marker Go's own UTF-8 decoding
 // already substitutes, and it carries no direction of its own, so nothing
-// wrapped around it can be reordered by what used to be there.
+// wrapped around it can be reordered by what used to be there. An invalid
+// UTF-8 byte in s arrives at U+FFFD the same way, via strings.Map's own
+// decoding rather than anything below marking it — so a folder name mixing a
+// dropped format character with genuinely invalid bytes cannot be told apart
+// from one carrying only the latter, by this function or by its caller.
 func markControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
 		if isKeptJoiner(r) {
@@ -275,62 +313,127 @@ func yearBracket(c byte) (byte, bool) {
 	}
 }
 
+// scrubExtensionBoundary is StripControlAndBidi's rule plus one more thing it
+// drops: a byte that is not valid UTF-8 at all. strings.Map decodes such a
+// byte as U+FFFD and hands that to the mapping function exactly as it would a
+// genuinely-encoded U+FFFD already in s — the two are indistinguishable once
+// decoded, so this drops both alike, unlike StripControlAndBidi, which keeps
+// both alike (U+FFFD is category So, not Cf). It exists only for
+// stripExtension's own boundary test (#336) and is not a general-purpose
+// scrub: StripControlAndBidi's substitution is the right choice for anything
+// that becomes part of a title, since a visible "something illegible was
+// here" mark beats a byte silently vanishing. stripExtension's boundary test
+// has the opposite need — it only ever asks "how much did a household
+// actually type here", and an invalid byte answers "nothing countable"
+// whether it started life as one raw byte or several, the same answer a
+// dropped control character already gives.
+func scrubExtensionBoundary(s string) string {
+	return strings.Map(func(r rune) rune {
+		// r == utf8.RuneError catches a raw invalid byte on ParseSeries'
+		// path and a U+FFFD ParseMovie's own pre-scrub already substituted
+		// for one on its — strings.Map cannot tell those apart by the time
+		// this runs, and #336's fix depends on it not needing to: narrowing
+		// this to only genuinely invalid bytes would silently stop fixing
+		// ParseMovie while every test for it still passed.
+		if r == utf8.RuneError || dropsFromTitle(r) {
+			return -1
+		}
+
+		return r
+	}, s)
+}
+
 // stripExtension removes the final dot-suffix from a base name.
 //
-// A name that is nothing but an extension is left with nothing, so that ".mp4"
-// reports no title rather than being read as a film called "mp4".
+// A name that is nothing but an extension is left with nothing, so that
+// ".mp4" reports no title rather than being read as a film called "mp4" —
+// dot == 0 is checked ahead of everything below, so this floor holds
+// regardless of what the rest of the name scrubs down to.
 //
-// A trailing dot-segment is only an extension when it is short and unspaced.
-// Without that bound "Mr. Robot" loses its surname, and no parser can tell an
-// extension from a title by position alone — a file is not required to have one
-// for the caller to have decided it wants the file.
+// Past that, a trailing dot-segment counts as an extension only once it is
+// scrubbed by scrubExtensionBoundary (#336): short (at most
+// maxExtensionLength bytes), unspaced, and non-empty. All three are measured
+// on the scrub, not on the raw suffix, for the same reason the space test
+// has to be — no scrub can hide a space that was actually in the name, since
+// StripControlAndBidi's rule (which scrubExtensionBoundary shares via
+// dropsFromTitle) deliberately keeps a control character that is also
+// whitespace. Without the length bound, no parser could tell an unspaced
+// dotted extension from an unspaced dotted title by position alone —
+// "Blade.Runner" would lose "Runner" to it. Without the non-empty
+// requirement, a suffix that evaporates entirely under scrubbing — dropped
+// control characters, dropped invalid bytes, or both — would count as "an
+// extension of nothing" and take the dot down with it; every caller trims
+// titleSeparators from its result regardless, so in practice the requirement
+// only changes what happens to that dot, never to a character a household
+// actually typed.
 //
-// Both halves of that bound are measured against the suffix scrubbed by
-// StripControlAndBidi, not the raw one: the length test the same way the
-// unspaced test is, since no scrub can hide a space that was actually in the
-// name — StripControlAndBidi deliberately keeps a control character that is
-// also whitespace. So a control or bidi/format character appended right
-// after a real extension cannot push it past maxExtensionLength and leak the
-// literal extension text into whatever the caller builds from the result.
-// #312 fixed this for ParseMovie's path by scrubbing at the call site,
-// ahead of this function; #334 moved the same guarantee in here so
-// ParseSeries' episode path gets it too, without needing a call-site scrub
-// of its own.
+// The length bound is what #312 and #334 close a leak against: a control or
+// bidi/format character that StripControlAndBidi drops outright cannot push
+// a real extension's scrub past maxExtensionLength and leak the literal
+// extension text into whatever the caller builds from the result — #312 for
+// ParseMovie's path, by scrubbing at the call site ahead of this function;
+// #334 moved the same guarantee in here so ParseSeries' episode path gets it
+// without a call-site scrub of its own. #336 closes the same leak for a
+// single invalid UTF-8 byte, left behind by exactly the kind of legacy,
+// non-UTF-8-aware SMB client that would produce one:
+// scrubExtensionBoundary charges it nothing, the same as a dropped control
+// character, rather than the three bytes StripControlAndBidi's own U+FFFD
+// substitution would have charged it. That charge is independent per byte
+// and position-independent within the suffix — every invalid byte in it is
+// dropped, not just a trailing one — and it applies identically whether the
+// byte reaches this function raw (ParseSeries' path, which hands stripExtension
+// the unscrubbed filename) or already substituted into a literal U+FFFD by a
+// caller's own pre-scrub (ParseMovie's path, at naming.go:59) —
+// scrubExtensionBoundary cannot tell those two origins apart, which is what
+// makes the fix reach both call sites without either needing its own case.
+// The same non-distinction applies to a filename that carries a validly-
+// encoded U+FFFD of its own, with no corruption anywhere in it: it is charged
+// nothing too, for the same reason a marked-and-later-re-scrubbed name would
+// be — see markControlAndBidi's own doc.
 //
-// That guarantee holds for the category of characters StripControlAndBidi
-// removes outright — a dropped rune can only shorten the suffix, never
-// lengthen it. It does not extend to a byte sequence that is not valid UTF-8
-// at all: strings.Map, which the scrub is built on, substitutes U+FFFD (3
-// bytes) for each invalid byte rather than dropping it, so a single invalid
-// byte appended right after a real extension can still push the scrubbed
-// suffix past maxExtensionLength and leak the extension text, the same
-// failure this function exists to close for a format character. Weighed
-// against and left as is: the same substitution also rescues a genuinely
-// invalid-UTF-8 title tail that used to be misread as an extension outright,
-// and correcting one direction without the other needs a decision this fix
-// does not make (#334 follow-up).
+// Two things #336 does not close, on purpose. First, the two kept joiners,
+// U+200C and U+200D: real content in the scripts that rely on them, so
+// neither StripControlAndBidi nor scrubExtensionBoundary drops them, and one
+// appended right after a real extension reopens the identical leak with no
+// invalid byte involved at all. Tracked separately (#338), since it turns on
+// a valid rune StripControlAndBidi chooses to keep rather than on an
+// undecidable byte. Second, a dot-segment that mixes a few ordinary bytes
+// with an invalid one — "Fu\xdf", a German title's final syllable in Latin-1
+// with its ß corrupted, versus "mp3\xdf", a three-letter extension with the
+// same corruption — scrubs to the same short, non-empty, unspaced shape of
+// remainder either way, and nothing about the bytes says which reading is
+// right. Resolving that would need an extension allow-list this package
+// deliberately doesn't have, since no parser here tells an extension from a
+// title by position or content alone. What #336 actually reopened — a real
+// extension immediately followed by corruption, with nothing ambiguous about
+// the extension itself — is what this fix closes; the allow-list case was
+// never open to begin with.
 //
-// Only the suffix is scrubbed for this: dot is found on the unscrubbed base,
-// and base[:dot] — everything returned on the passing path — is sliced from
-// that same unscrubbed base, never from a pre-scrubbed copy. leadingNumber
-// relies on that: it reads a leading digit run directly off the raw name its
-// caller hands it, deliberately unscrubbed, so a pre-scrubbed prefix here
-// would change what it reports for a filename carrying a format character
-// between two leading digits.
+// Only the suffix is scrubbed for this: dot is found on the base as this
+// function received it, and base[:dot] — everything returned on the passing
+// path — is sliced from that same base, never from a further-scrubbed copy.
+// leadingNumber relies on that on ParseSeries' path: it reads a leading digit
+// run directly off the raw name its caller hands it, deliberately unscrubbed,
+// so a pre-scrubbed prefix here would change what it reports for a filename
+// carrying a format character between two leading digits.
 //
-// Nothing this returns has been scrubbed, on either path — this bounds what
-// counts as an extension, and does not sanitise a title. Every caller still
-// scrubs for itself.
+// Nothing this returns has been scrubbed beyond what it already carried in —
+// this bounds what counts as an extension, and does not sanitise a title.
+// Every caller still scrubs for itself.
 func stripExtension(base string) string {
 	dot := strings.LastIndexByte(base, '.')
 	switch {
 	case dot < 0:
 		return base
 	case dot == 0:
+		// Ahead of the scrub deliberately: a name with nothing before the
+		// dot has no title to save, whatever its suffix scrubs down to —
+		// the non-empty rescue below never gets a say (#336).
 		return ""
 	}
 
-	if suffix := StripControlAndBidi(base[dot+1:]); len(suffix) > maxExtensionLength || strings.ContainsAny(suffix, " \t") {
+	suffix := scrubExtensionBoundary(base[dot+1:])
+	if suffix == "" || len(suffix) > maxExtensionLength || strings.ContainsAny(suffix, " \t") {
 		return base
 	}
 

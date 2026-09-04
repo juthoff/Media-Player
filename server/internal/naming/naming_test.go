@@ -69,16 +69,29 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
-// The characters the title scrubbing exists for, named rather than written into
-// a case directly. Every one of them renders as nothing at all, so a case that
-// pasted one into a string literal would be a case nobody could review and one
-// an editor could silently move or drop; each is written here as its code point
-// once, with the name Unicode gives it, and referred to by name everywhere else.
+// Fixtures the title-scrubbing and extension-boundary tests exist for, named
+// rather than pasted into a case directly — a case that pasted one into a
+// string literal would be a case nobody could review and one an editor could
+// silently move or drop. Most render as nothing at all or reorder what
+// surrounds them, which is exactly why they are dangerous left unnamed; each
+// is written here once and referred to by name everywhere else.
 //
-// Two classes, because the package removes two. The bidi ones reorder how the
-// text around them renders, which is the nuisance worth a fix: a title carrying
-// an override is shown backwards in every client. The control ones are the
-// smaller version of the same problem.
+// Not two classes but several, now that the block covers both title
+// scrubbing and the extension-boundary tests it interacts with. The bidi,
+// control and other Cf constants (including formatByteOrderMark and
+// formatZeroWidthSpace) are runes the package removes outright — bidi ones
+// because they reorder how the text around them renders (a title carrying an
+// override is shown backwards in every client), the rest as the smaller
+// version of the same problem. The two zero-width joiners are the one
+// carve-out: category Cf too, but kept rather than dropped. lineSeparator is
+// removed by neither rule — it is collapsed the same as an ordinary space,
+// because unicode.IsSpace already covers it. replacementChar is usually this
+// package's own output — what a control or bidi character, or an invalid
+// UTF-8 byte, is marked or substituted as — but a case that uses it as input
+// is exercising a name that already carries a genuinely-encoded U+FFFD,
+// indistinguishable from either of those once decoded. invalidUTF8Byte is
+// none of the above — not a rune this package recognises by category, but a
+// single byte that is not valid UTF-8 on its own.
 const (
 	// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE, which renders everything
 	// after it in reverse until something ends it.
@@ -112,9 +125,12 @@ const (
 	// a tab. It exists to prove that guard sees the name as a household wrote
 	// it rather than one already rewritten by this package's own scrubbing.
 	controlLineFeed = string(rune(0x000A))
-	// replacementChar is U+FFFD, what ParseSeries' last-resort title fallback
-	// marks a control or bidi character as, in the one case where a folder
-	// carrying nothing else has to become a non-empty title anyway.
+	// replacementChar is U+FFFD: what ParseSeries' last-resort title fallback
+	// marks a control or bidi character as, what StripControlAndBidi
+	// substitutes for an invalid UTF-8 byte, and — used as a case's input
+	// rather than only its expected output — a validly-encoded U+FFFD a
+	// filename can carry on its own, indistinguishable from either of those
+	// once decoded.
 	replacementChar = string(rune(0xFFFD))
 	// formatZeroWidthSpace is U+200B ZERO WIDTH SPACE: category Cf like the
 	// bidi-formatting characters above, but not itself a bidi control — it
@@ -137,6 +153,12 @@ const (
 	// collapses it via the ordinary whitespace rules, with no carve-out of
 	// its own needed.
 	lineSeparator = string(rune(0x2028))
+	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
+	// unlike every constant above, it is not a rune StripControlAndBidi
+	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for
+	// instead (#336). A legacy, non-UTF-8-aware SMB client can leave exactly
+	// this kind of byte in a filename.
+	invalidUTF8Byte = "\xff"
 )
 
 // ptr returns a pointer to v. A release year and an absolute episode number are
@@ -723,6 +745,15 @@ func TestParseMovie(t *testing.T) {
 				path:     bidiOverride + bidiOverride + ".mp4",
 				wantPath: bidiOverride + bidiOverride + ".mp4",
 			},
+			{
+				// #336: dot == 0 short-circuits before scrubExtensionBoundary ever
+				// runs, so this is reported the same as a name that is
+				// nothing but an extension — the rescue direction has a
+				// floor, and this is it.
+				name:     "a name that is nothing but invalid UTF-8 bytes after the dot",
+				path:     "." + invalidUTF8Byte + invalidUTF8Byte,
+				wantPath: "." + invalidUTF8Byte + invalidUTF8Byte,
+			},
 		}
 
 		for _, tc := range tests {
@@ -986,6 +1017,88 @@ func TestParseMovie(t *testing.T) {
 				// same as an ordinary space between two words.
 				name: "a Unicode line separator, already collapsed as whitespace",
 				path: "Blade" + lineSeparator + "Runner (1982).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("an invalid UTF-8 byte at the extension boundary, the accepted #336 tradeoff", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				// The leak #336 fixes: a real extension immediately followed
+				// by one invalid UTF-8 byte, left behind by exactly the kind
+				// of legacy, non-UTF-8-aware SMB client stripExtension's own
+				// doc names. scrubExtensionBoundary charges the byte nothing, so the
+				// extension is recognised and the year still comes out
+				// alongside it.
+				name: "an invalid byte right after the real extension",
+				path: "Blade Runner (1982).mp4" + invalidUTF8Byte,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The bound the fix relies on: a suffix that drops to exactly
+				// maxExtensionLength once its one invalid byte is removed is
+				// still recognised — proof the byte is charged nothing rather
+				// than acting as an outright veto on the suffix.
+				name: "a suffix dropping to exactly the extension-length bound",
+				path: "Blade Runner (1982).mpeg2" + invalidUTF8Byte,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The opposite-facing side of the same fix on the film path:
+				// a dot-segment that is nothing but invalid bytes — what
+				// could equally be a short legacy-encoded title tail — drops
+				// to empty, and an empty result no longer counts as an
+				// extension, so it survives as title text instead. No year
+				// to lift out here, unlike the two cases above.
+				name: "invalid UTF-8 bytes as the only dot-segment, read as title text",
+				path: "Der Räuber Hotzenplotz." + invalidUTF8Byte + invalidUTF8Byte,
+				want: "Der Räuber Hotzenplotz." + replacementChar + replacementChar,
+				year: nil,
+			},
+			{
+				// The load-bearing case for this whole fix, not just an
+				// extra one: ParseMovie pre-scrubs the whole base with
+				// StripControlAndBidi before stripExtension ever runs
+				// (naming.go:59), so by the time scrubExtensionBoundary
+				// looks at this suffix, the raw invalid byte from the case
+				// above has already become a validly-encoded U+FFFD.
+				// scrubExtensionBoundary cannot tell that origin apart from
+				// a name that carried a genuine U+FFFD from the start — both
+				// decode to the same rune — so this proves the fix reaches
+				// ParseMovie by relying on exactly that non-distinction,
+				// using a U+FFFD the name carries with no corruption
+				// involved at all.
+				name: "a replacement character the name already carried, at the extension boundary",
+				path: "Blade Runner (1982).mp4" + replacementChar,
 				want: "Blade Runner",
 				year: ptr(1982),
 			},
