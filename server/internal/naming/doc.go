@@ -62,7 +62,10 @@
 // leaves something behind once invisible and invalid bytes are discounted —
 // which is what stops Blade.Runner losing "Runner" to an unspaced dot, and
 // what still recognises "mp4" as a real extension when a legacy SMB client
-// has left one stray invalid byte after it (#336).
+// has left one stray invalid byte after it (#336). "Unspaced" means any
+// Unicode whitespace, not only a literal space or tab, so "Mr.\nRob" reads
+// as the title it is rather than as an extension a newline happened to sit
+// inside (#339).
 //
 // A year is recognised only inside brackets — (1982) or [1982] — and only when
 // removing it leaves a title behind. A bare four-digit token at the end of a
@@ -294,10 +297,23 @@
 // (#336). stripExtension closes the leak this reopens for a real extension
 // immediately followed by corruption, since nothing about that shape is
 // ambiguous; it does not resolve the mixed case, which would need an
-// extension allow-list this package deliberately doesn't have. See
-// stripExtension's own doc for the full reasoning. A related residual —
-// U+200C/U+200D, kept rather than dropped, can defeat the same bound with no
-// invalid byte involved — is tracked separately as #338.
+// extension allow-list this package deliberately doesn't have. A related
+// leak — U+200C/U+200D, kept rather than dropped by StripControlAndBidi, can
+// defeat the same bound with no invalid byte involved — is closed instead
+// (#338), by a carve-out scoped to the boundary scrub alone rather than to
+// StripControlAndBidi itself, since the two runes are genuine title content
+// everywhere else. See stripExtension's own doc for the full reasoning
+// behind both.
+//
+// The scrubbed suffix's length is bounded; the raw suffix behind it is not
+// (#340). A run of characters the boundary scrub drops at zero cost, ahead
+// of a short real extension, can be arbitrarily long and still pass — a
+// gap left open on purpose rather than closed with an arbitrary cap, for
+// the same reason this package has no extension allow-list of its own:
+// internal/scanner's own allow-list is what actually stands between this
+// package and an untrusted filename, and it never hands ParseMovie or
+// ParseSeries anything but an already-clean, already-short extension. See
+// stripExtension's own doc for the full reasoning.
 //
 // Output is deterministic and does not depend on the order the paths arrive in:
 // seasons come back ascending by number, episodes ascending by resolved number,

@@ -1052,6 +1052,154 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				file:      "01 - Der Wald.mp4" + replacementChar,
 				wantTitle: "Der Wald",
 			},
+			{
+				// #338, the episode-path counterpart to the same fix on
+				// ParseMovie's, and the leak #336 left open beside it: U+200D
+				// is one of the two runes StripControlAndBidi deliberately
+				// keeps, so nothing anywhere upstream removes it and the raw
+				// suffix stripExtension is handed here is "mp4" plus its three
+				// bytes — 6, one past maxExtensionLength — which used to fold
+				// the literal ".mp4" text into the stored title.
+				// scrubExtensionBoundary charges the joiner nothing, the same
+				// as a dropped control character (#334) and the same as an
+				// invalid byte (#336), so the suffix measures 3 and the
+				// extension is stripped as if the joiner had never been
+				// appended.
+				name:      "a zero-width joiner appended right after the real extension",
+				file:      "01 - Der Wald.mp4" + zeroWidthJoiner,
+				wantTitle: "Der Wald",
+			},
+			{
+				// U+200C is the other half of the carve-out, dropped at the
+				// boundary by the same rule: a fix naming only U+200D would
+				// pass the case above and still leak ".mkv" here.
+				name:      "a zero-width non-joiner appended right after the real extension",
+				file:      "01 - Der Wald.mkv" + zeroWidthNonJoiner,
+				wantTitle: "Der Wald",
+			},
+			{
+				// The bound the fix relies on, the joiner's counterpart to the
+				// invalid-byte case above: "mpeg2" is 8 raw bytes with the
+				// joiner and exactly maxExtensionLength without it, so
+				// recognising it proves the joiner is charged a length (zero)
+				// rather than vetoing the suffix outright — the carve-out is in
+				// what the length is measured on, not in a special case for
+				// whatever rune trails the suffix.
+				name:      "a joiner suffix dropping to exactly the extension-length bound",
+				file:      "01 - Der Wald.mpeg2" + zeroWidthJoiner,
+				wantTitle: "Der Wald",
+			},
+			{
+				// One valid byte past the same bound: the joiner is still free,
+				// but "mpeg24" is already six bytes on its own, so dropping it
+				// cannot rescue the suffix. Scrubbing widens what counts as an
+				// extension and this says how far — it does not dissolve the
+				// bound. The joiner survives into the title, because only the
+				// boundary test drops it and this suffix never became one.
+				name:      "a joiner suffix one valid byte past the extension-length bound",
+				file:      "01 - Der Wald.mpeg24" + zeroWidthJoiner,
+				wantTitle: "Der Wald.mpeg24" + zeroWidthJoiner,
+			},
+			{
+				// The charge is per rune and position-independent within the
+				// suffix, exactly as it is for an invalid byte: a joiner
+				// wedged between the dot and the extension text is dropped the
+				// same as a trailing one, so an implementation that only
+				// trimmed the end of the suffix would fail here while passing
+				// every case above it.
+				name:      "a joiner inside the suffix rather than trailing it",
+				file:      "01 - Der Wald." + zeroWidthJoiner + "mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// The opposite-facing side of the carve-out, and the case that
+				// says how narrow it is: a dot-segment of nothing but a joiner
+				// scrubs to empty, an empty suffix is not an extension (#336's
+				// non-empty requirement), so it survives as title content with
+				// the joiner still in it — the boundary test decides what
+				// counts as an extension, never what a title is spelled with.
+				name:      "a joiner alone as the only dot-segment, read as title text",
+				file:      "01 - Der Wald." + zeroWidthJoiner,
+				wantTitle: "Der Wald." + zeroWidthJoiner,
+			},
+			{
+				// The guard on all of the above: away from the extension
+				// boundary a joiner is ordinary title content — Persian and
+				// several Indic scripts write it between two glyphs — and
+				// StripControlAndBidi keeps it, unlike every other category Cf
+				// character it removes. ParseSeries is where that is worth
+				// re-asserting rather than only on ParseMovie's path
+				// (naming_test.go's "a zero-width joiner, kept rather than
+				// stripped"), because this path hands stripExtension the raw
+				// filename with no call-site pre-scrub: if #338's carve-out
+				// ever leaked out of scrubExtensionBoundary into dropsFromTitle,
+				// this is the case that would spell the episode differently.
+				name:      "a zero-width joiner inside the title, away from the extension boundary",
+				file:      "01 - Der" + zeroWidthJoiner + "Wald.mp4",
+				wantTitle: "Der" + zeroWidthJoiner + "Wald",
+			},
+			{
+				// #339, on the path that hands stripExtension the raw
+				// filename. A suffix is only an extension when it is unspaced,
+				// and the test for that used to look for a literal space or
+				// tab — narrower than what the scrub in front of it keeps,
+				// since dropsFromTitle deliberately holds on to every control
+				// character that is also whitespace so normalizeSeparators can
+				// collapse it as the word separator it is. "\nTeil" is five
+				// scrubbed bytes, exactly maxExtensionLength, so the length
+				// rule cannot refuse it and the episode used to come back
+				// titled "Der Wald" with the word after the dot stripped as an
+				// extension.
+				name:      "a newline right after the dot of a short dot-segment",
+				file:      "01 - Der Wald." + controlLineFeed + "Teil",
+				wantTitle: "Der Wald. Teil",
+			},
+			{
+				// The carriage return reaches the same boundary the same way
+				// and has to be refused by the same rule: a fix naming the
+				// newline would pass the case above and still lose "Teil"
+				// here, exactly as a #338 fix naming only U+200D would have
+				// leaked ".mkv" above.
+				name:      "a carriage return right after the dot of a short dot-segment",
+				file:      "01 - Der Wald." + controlCarriageReturn + "Teil",
+				wantTitle: "Der Wald. Teil",
+			},
+			{
+				// How wide the question is, and the case a fix widened only to
+				// the whitespace controls still fails: U+00A0 is no control
+				// character at all, just a space, kept by every rule here for
+				// the same reason lineSeparator is and counted as one at the
+				// boundary only because that test asks unicode.IsSpace.
+				// " Ort" is five bytes, on the bound, so nothing but the
+				// space test decides it.
+				name:      "a no-break space right after the dot of a short dot-segment",
+				file:      "01 - Der Wald." + noBreakSpace + "Ort",
+				wantTitle: "Der Wald. Ort",
+			},
+			{
+				// The regression guard on the narrower test the fix replaced:
+				// the tab is one of the two characters it did see, and asking
+				// unicode.IsSpace instead must not have cost it. Five bytes
+				// again, so the answer comes from the space test rather than
+				// from the bound.
+				name:      "a tab right after the dot, which the old literal test already saw",
+				file:      "01 - Der Wald." + controlTab + "Teil",
+				wantTitle: "Der Wald. Teil",
+			},
+			{
+				// The scope of the fix, pinned from the other side: only
+				// stripExtension's boundary test asks unicode.IsSpace.
+				// normalizeSeparators still asks its own narrower question —
+				// literally a space or a tab — and answers "no" for this name,
+				// so its dots are read as the separators a dotted name uses
+				// and the newline collapses alongside them. Widening that
+				// guard too would keep the dots here as punctuation and spell
+				// the episode "Der.Wald. Teil", which is why the two tests
+				// deliberately disagree.
+				name:      "a newline at the boundary of a dotted name, whose dots are still separators",
+				file:      "01.Der.Wald." + controlLineFeed + "Teil",
+				wantTitle: "Der Wald Teil",
+			},
 		}
 
 		for _, tc := range tests {

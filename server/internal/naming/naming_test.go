@@ -44,6 +44,18 @@
 //     one is, the zero-width joiner and non-joiner are the one pair left
 //     alone, and a Unicode line separator collapses like ordinary
 //     whitespace without needing a carve-out — checks: ParsedMovie.Title
+//  10. a trailing dot-segment counts as an extension on what it scrubs down to
+//     rather than on the bytes it arrived as — checks: ParsedMovie.Title,
+//     ParsedMovie.Year, over an invalid UTF-8 byte appended right after the
+//     real extension (#336) and a kept zero-width joiner appended in the same
+//     place (#338), the two characters the boundary test charges nothing that
+//     the title rules themselves do not remove
+//  11. a whitespace character at the extension boundary that is neither a
+//     literal space nor a tab still makes the suffix a spaced one, so the
+//     dot-segment is title text rather than an extension — checks:
+//     ParsedMovie.Title, ParsedMovie.Year, over a newline, a carriage return
+//     and a non-control Unicode space separator (#339), with the tab and the
+//     literal space the old test named asserted alongside them
 //
 // Out of scope:
 //   - ParseSeries, which season_test.go drives for the folder shapes and the
@@ -83,11 +95,13 @@ import (
 // because they reorder how the text around them renders (a title carrying an
 // override is shown backwards in every client), the rest as the smaller
 // version of the same problem. The two zero-width joiners are the one
-// carve-out: category Cf too, but kept rather than dropped. lineSeparator is
-// removed by neither rule — it is collapsed the same as an ordinary space,
-// because unicode.IsSpace already covers it. replacementChar is usually this
-// package's own output — what a control or bidi character, or an invalid
-// UTF-8 byte, is marked or substituted as — but a case that uses it as input
+// carve-out: category Cf too, but kept rather than dropped. lineSeparator and
+// noBreakSpace are removed by neither rule — both are collapsed the same as an
+// ordinary space, because unicode.IsSpace already covers them, and both sit
+// outside every control range the control* constants are drawn from.
+// replacementChar is usually this package's own output — what a control or
+// bidi character, or an invalid UTF-8 byte, is marked or substituted as —
+// but a case that uses it as input
 // is exercising a name that already carries a genuinely-encoded U+FFFD,
 // indistinguishable from either of those once decoded. invalidUTF8Byte is
 // none of the above — not a rune this package recognises by category, but a
@@ -114,10 +128,11 @@ const (
 	// controlSequenceIntroducer is U+009B, inside the C1 range.
 	controlSequenceIntroducer = string(rune(0x009B))
 	// controlTab is U+0009 CHARACTER TABULATION. It is a control character and
-	// a space at the same time, which is what makes it the one case this
-	// package leaves alone rather than removing: dropping it would weld the
-	// words either side of it together, so it is left for the same
-	// strings.Fields collapse that already tidies up an ordinary space.
+	// a space at the same time, which is the condition this package leaves
+	// alone rather than removing, for every rune that meets it, not only this
+	// one: dropping it would weld the words either side of it together, so it
+	// is left for the same strings.Fields collapse that already tidies up an
+	// ordinary space.
 	controlTab = string(rune(0x0009))
 	// controlLineFeed is U+000A LINE FEED — a control character and a space
 	// like controlTab, but one normalizeSeparators' own "does this name
@@ -125,6 +140,14 @@ const (
 	// a tab. It exists to prove that guard sees the name as a household wrote
 	// it rather than one already rewritten by this package's own scrubbing.
 	controlLineFeed = string(rune(0x000A))
+	// controlCarriageReturn is U+000D CARRIAGE RETURN, the third such
+	// constant here that is also a space, alongside controlTab and
+	// controlLineFeed. It carries no case controlLineFeed does
+	// not, and exists for exactly that reason: a boundary test written against
+	// the newline by name would pass every case controlLineFeed drives and
+	// still misread this one, where a test written against unicode.IsSpace
+	// answers both alike (#339).
+	controlCarriageReturn = string(rune(0x000D))
 	// replacementChar is U+FFFD: what ParseSeries' last-resort title fallback
 	// marks a control or bidi character as, what StripControlAndBidi
 	// substitutes for an invalid UTF-8 byte, and — used as a case's input
@@ -153,6 +176,14 @@ const (
 	// collapses it via the ordinary whitespace rules, with no carve-out of
 	// its own needed.
 	lineSeparator = string(rune(0x2028))
+	// noBreakSpace is U+00A0 NO-BREAK SPACE: like lineSeparator a space by
+	// unicode.IsSpace and removed by neither rule, but unlike every control*
+	// constant above not a control character at all. It is what separates a
+	// boundary test that asks unicode.IsSpace from one that merely widened a
+	// literal list to cover the whitespace controls: the latter answers the
+	// newline and carriage-return cases correctly and still misreads this one
+	// (#339).
+	noBreakSpace = string(rune(0x00A0))
 	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
 	// unlike every constant above, it is not a rune StripControlAndBidi
 	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for
@@ -1115,6 +1146,234 @@ func TestParseMovie(t *testing.T) {
 				}
 				if movie.Title != tc.want {
 					t.Errorf("ParsedMovie.Title = %q, want %q", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("a kept zero-width joiner at the extension boundary, the one place it is not kept", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				// The leak #338 closes, and the one #336 left open behind it.
+				// U+200D is one of the two runes StripControlAndBidi
+				// deliberately declines to drop, so ParseMovie's own pre-scrub
+				// (naming.go:59) hands stripExtension the joiner intact and the
+				// raw suffix is "mp4" plus its three bytes — 6, one past
+				// maxExtensionLength — which used to fold the literal ".mp4"
+				// text into the title. scrubExtensionBoundary now charges the
+				// joiner nothing, the same as a dropped control character
+				// (#312/#334) and the same as an invalid byte (#336), so the
+				// extension is recognised and the year still comes out
+				// alongside it.
+				name: "a zero-width joiner right after the real extension",
+				path: "Blade Runner (1982).mp4" + zeroWidthJoiner,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// U+200C is the other half of the same carve-out and reaches
+				// the boundary by the same route, so it has to be charged
+				// nothing by the same rule: a fix naming only U+200D would pass
+				// the case above and still leak ".mkv" here.
+				name: "a zero-width non-joiner right after the real extension",
+				path: "Blade Runner (1982).mkv" + zeroWidthNonJoiner,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The bound the fix relies on, the counterpart of #336's own:
+				// "mpeg2" is 8 raw bytes with the joiner and exactly
+				// maxExtensionLength without it, so recognising it proves the
+				// joiner is charged a length (zero) rather than acting as an
+				// outright veto on the suffix — the carve-out lives in what the
+				// length is measured on, not in a special case for whatever
+				// rune happens to trail the suffix.
+				name: "a joiner suffix dropping to exactly the extension-length bound",
+				path: "Blade Runner (1982).mpeg2" + zeroWidthJoiner,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The opposite-facing side of the same carve-out, and the case
+				// that says how narrow it is: a dot-segment of nothing but a
+				// joiner scrubs to empty, an empty suffix is not an extension
+				// (stripExtension's non-empty requirement), so the segment
+				// survives as title text — where the joiner is still there,
+				// because the title is built by StripControlAndBidi and only
+				// the boundary test drops it. Same shape and same reason as
+				// #336's "invalid bytes as the only dot-segment" case above:
+				// the boundary carve-out decides what counts as an extension,
+				// never what a title is spelled with. No year to lift out here.
+				name: "a non-joiner as the only dot-segment, read as title text",
+				path: "Der Räuber Hotzenplotz." + zeroWidthNonJoiner,
+				want: "Der Räuber Hotzenplotz." + zeroWidthNonJoiner,
+				year: nil,
+			},
+			{
+				// #336 and #338 compose rather than each rescuing only a suffix
+				// the other has not touched. By the time scrubExtensionBoundary
+				// sees this one, ParseMovie's pre-scrub has substituted U+FFFD
+				// for the invalid byte and left the joiner exactly as it was,
+				// and both are charged nothing in the same pass — "mp4" plus
+				// six raw bytes, three scrubbed. A fix that dropped only the
+				// last rune of a suffix, rather than every rune of either class
+				// anywhere in it, would leak ".mp4" here while passing every
+				// case above.
+				name: "a joiner and an invalid byte at the same boundary",
+				path: "Blade Runner (1982).mp4" + zeroWidthJoiner + invalidUTF8Byte,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The accepted cost of the fix, pinned rather than left to
+				// drift: charging a joiner nothing widens what counts as an
+				// extension for genuine script content too, not only for a
+				// real extension trailing corruption. "ب" + zeroWidthNonJoiner
+				// + "ی" is a real two-letter Persian word joined by a ZWNJ —
+				// 7 raw bytes, but 4 once the joiner is charged nothing — so
+				// it now reads as an extension and is stripped, the same as
+				// "mp3\xdf" already can't be told apart from a corrupted
+				// title fragment (stripExtension's own doc). Unreachable
+				// through the scanner's own walk in practice, since its
+				// extension allow-list never hands this package a suffix
+				// like this one — see stripExtension's doc for why that
+				// makes this an accepted trade rather than a live leak.
+				name: "a genuine joined word as the whole suffix, the accepted #338 tradeoff",
+				path: "فیلم.ب" + zeroWidthNonJoiner + "ی",
+				want: "فیلم",
+				year: nil,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("a whitespace character at the extension boundary that is not a space or a tab", func(t *testing.T) {
+		t.Parallel()
+
+		// #339. stripExtension's last test asks whether the scrubbed suffix is
+		// spaced, and a spaced suffix is a title fragment rather than an
+		// extension — that is what keeps "Mr. Robot" whole. It used to ask by
+		// looking for a literal space or tab, which is a narrower question than
+		// the one the scrub answers: dropsFromTitle deliberately keeps every
+		// control character that is also whitespace, precisely so
+		// normalizeSeparators and strings.Fields can collapse it as the word
+		// separator it is, and a newline or a carriage return kept for that
+		// reason sat in the scrubbed suffix unseen. Every path below is a
+		// dot-segment short enough to be inside maxExtensionLength, so the
+		// space test is the only thing standing between the word after the dot
+		// and being stripped as an extension.
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				// The leak itself. "\nRob" is four bytes of scrubbed suffix,
+				// inside the bound, so the length rule cannot save it and the
+				// space test has to: unseen, the name reads as a film called
+				// "Mr" with a ".\nRob" extension. The dot becomes a space here
+				// rather than surviving as punctuation because the name carries
+				// no literal space anywhere, which is normalizeSeparators' own
+				// rule and not something this fix changes — the newline itself
+				// is what strings.Fields then collapses.
+				name: "a newline right after the dot",
+				path: "Mr." + controlLineFeed + "Rob",
+				want: "Mr Rob",
+				year: nil,
+			},
+			{
+				// The carriage return reaches the same boundary by the same
+				// route and has to be answered by the same rule: a fix that
+				// named the newline rather than asking unicode.IsSpace would
+				// pass the case above and still lose "Rob" here.
+				name: "a carriage return right after the dot",
+				path: "Mr." + controlCarriageReturn + "Rob",
+				want: "Mr Rob",
+				year: nil,
+			},
+			{
+				// The case that says how wide the question actually is.
+				// U+00A0 is no control character, so it is not covered by
+				// "keep the whitespace controls" either — it is simply a
+				// space, kept by every rule in this package for the same
+				// reason lineSeparator is, and counted as one by the boundary
+				// test only because that test asks unicode.IsSpace. Five bytes
+				// of suffix, exactly on maxExtensionLength, so again nothing
+				// but the space test decides it.
+				name: "a no-break space right after the dot",
+				path: "Mr." + noBreakSpace + "Rob",
+				want: "Mr Rob",
+				year: nil,
+			},
+			{
+				// The regression guard on the narrower question the fix
+				// replaced: the tab is one of the two characters the old
+				// literal test did see, and widening the test must not have
+				// cost it. It is also the one whitespace both tests in this
+				// package see — normalizeSeparators' own "does this name
+				// already have a space in it" guard checks for a tab
+				// literally too, which is why the dot survives as punctuation
+				// here and became a space in the three cases above.
+				name: "a tab right after the dot, which the old literal test already saw",
+				path: "Mr." + controlTab + "Rob",
+				want: "Mr. Rob",
+				year: nil,
+			},
+			{
+				// The other half of that guard, and a case the existing
+				// "Mr. Robot" one does not stand in for: " Robot" is six bytes
+				// and refused by the length bound before the space test is
+				// ever consulted, where " Rob" is four and inside it. This is
+				// the ordinary space actually being read as one.
+				name: "a literal space in a suffix short enough for only the space test to save",
+				path: "Mr. Rob",
+				want: "Mr. Rob",
+				year: nil,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q — the suffix is spaced, so it is a word "+
+						"the household typed rather than an extension, and a boundary test that only "+
+						"recognises some of the whitespace the scrub deliberately keeps strips a "+
+						"piece of the title away with the dot", movie.Title, tc.want)
 				}
 				if !equalPtr(movie.Year, tc.year) {
 					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
