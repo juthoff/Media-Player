@@ -472,9 +472,12 @@ func scrubExtensionBoundary(s string) string {
 // currently limits that to "mp4"/"m4v" — before naming.ParseMovie/ParseSeries
 // ever see it. filepath.Ext and this function's own dot-finding locate the
 // same trailing dot, so the raw suffix a caller reached through the scanner's
-// walk already is the gated extension, byte for byte; a zero-cost run long
-// enough to matter would have to sit before that dot, where it is title text
-// this function never looks at. The gap would only be live if this package
+// walk is never longer or dirtier than the gated extension itself — exactly
+// it on ParseSeries' unscrubbed path, or a subsequence of it on ParseMovie's,
+// where StripControlAndBidi's own pre-scrub can only have shortened it
+// first. Either way, a zero-cost run long enough to matter would have to sit
+// before that dot, where it is title text this function never looks at. The
+// gap would only be live if this package
 // were ever called directly on input from somewhere other than that walk —
 // a boundary this package doesn't have and shouldn't grow speculatively.
 //
