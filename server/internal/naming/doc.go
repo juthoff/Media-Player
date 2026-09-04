@@ -305,6 +305,16 @@
 // everywhere else. See stripExtension's own doc for the full reasoning
 // behind both.
 //
+// The scrubbed suffix's length is bounded; the raw suffix behind it is not
+// (#340). A run of characters the boundary scrub drops at zero cost, ahead
+// of a short real extension, can be arbitrarily long and still pass — a
+// gap left open on purpose rather than closed with an arbitrary cap, for
+// the same reason this package has no extension allow-list of its own:
+// internal/scanner's own allow-list is what actually stands between this
+// package and an untrusted filename, and it never hands ParseMovie or
+// ParseSeries anything but an already-clean, already-short extension. See
+// stripExtension's own doc for the full reasoning.
+//
 // Output is deterministic and does not depend on the order the paths arrive in:
 // seasons come back ascending by number, episodes ascending by resolved number,
 // and unmatched files ascending by path.

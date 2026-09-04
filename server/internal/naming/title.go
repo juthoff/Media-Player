@@ -458,6 +458,26 @@ func scrubExtensionBoundary(s string) string {
 // a second-layer trade a caller outside that walk would need to weigh, not a
 // live one today.
 //
+// The raw suffix carries no length bound of its own, only the scrubbed one
+// checked above (#340): a run of characters scrubExtensionBoundary drops at
+// zero cost, ahead of a short real extension, still scrubs down to something
+// within maxExtensionLength no matter how long the raw segment actually is.
+// The cost of that is a mis-titled file, not unbounded work — strings.Map is
+// one linear pass regardless of how long the run is — so this is a parsing
+// limit, not a resource one. Left unbounded rather than given an arbitrary
+// cap, because there is no reachable caller to defend against and no
+// principled number to pick one with: internal/scanner's own extension
+// allow-list (Scanner.indexes, walk.go) admits only a filename whose final
+// dot-segment already is a configured, clean extension — config.Validate
+// currently limits that to "mp4"/"m4v" — before naming.ParseMovie/ParseSeries
+// ever see it. filepath.Ext and this function's own dot-finding locate the
+// same trailing dot, so the raw suffix a caller reached through the scanner's
+// walk already is the gated extension, byte for byte; a zero-cost run long
+// enough to matter would have to sit before that dot, where it is title text
+// this function never looks at. The gap would only be live if this package
+// were ever called directly on input from somewhere other than that walk —
+// a boundary this package doesn't have and shouldn't grow speculatively.
+//
 // Only the suffix is scrubbed for this: dot is found on the base as this
 // function received it, and base[:dot] — everything returned on the passing
 // path — is sliced from that same base, never from a further-scrubbed copy.
