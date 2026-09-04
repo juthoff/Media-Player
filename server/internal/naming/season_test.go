@@ -1138,6 +1138,68 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				file:      "01 - Der" + zeroWidthJoiner + "Wald.mp4",
 				wantTitle: "Der" + zeroWidthJoiner + "Wald",
 			},
+			{
+				// #339, on the path that hands stripExtension the raw
+				// filename. A suffix is only an extension when it is unspaced,
+				// and the test for that used to look for a literal space or
+				// tab — narrower than what the scrub in front of it keeps,
+				// since dropsFromTitle deliberately holds on to every control
+				// character that is also whitespace so normalizeSeparators can
+				// collapse it as the word separator it is. "\nTeil" is five
+				// scrubbed bytes, exactly maxExtensionLength, so the length
+				// rule cannot refuse it and the episode used to come back
+				// titled "Der Wald" with the word after the dot stripped as an
+				// extension.
+				name:      "a newline right after the dot of a short dot-segment",
+				file:      "01 - Der Wald." + controlLineFeed + "Teil",
+				wantTitle: "Der Wald. Teil",
+			},
+			{
+				// The carriage return reaches the same boundary the same way
+				// and has to be refused by the same rule: a fix naming the
+				// newline would pass the case above and still lose "Teil"
+				// here, exactly as a #338 fix naming only U+200D would have
+				// leaked ".mkv" above.
+				name:      "a carriage return right after the dot of a short dot-segment",
+				file:      "01 - Der Wald." + controlCarriageReturn + "Teil",
+				wantTitle: "Der Wald. Teil",
+			},
+			{
+				// How wide the question is, and the case a fix widened only to
+				// the whitespace controls still fails: U+00A0 is no control
+				// character at all, just a space, kept by every rule here for
+				// the same reason lineSeparator is and counted as one at the
+				// boundary only because that test asks unicode.IsSpace.
+				// " Ort" is five bytes, on the bound, so nothing but the
+				// space test decides it.
+				name:      "a no-break space right after the dot of a short dot-segment",
+				file:      "01 - Der Wald." + noBreakSpace + "Ort",
+				wantTitle: "Der Wald. Ort",
+			},
+			{
+				// The regression guard on the narrower test the fix replaced:
+				// the tab is one of the two characters it did see, and asking
+				// unicode.IsSpace instead must not have cost it. Five bytes
+				// again, so the answer comes from the space test rather than
+				// from the bound.
+				name:      "a tab right after the dot, which the old literal test already saw",
+				file:      "01 - Der Wald." + controlTab + "Teil",
+				wantTitle: "Der Wald. Teil",
+			},
+			{
+				// The scope of the fix, pinned from the other side: only
+				// stripExtension's boundary test asks unicode.IsSpace.
+				// normalizeSeparators still asks its own narrower question —
+				// literally a space or a tab — and answers "no" for this name,
+				// so its dots are read as the separators a dotted name uses
+				// and the newline collapses alongside them. Widening that
+				// guard too would keep the dots here as punctuation and spell
+				// the episode "Der.Wald. Teil", which is why the two tests
+				// deliberately disagree.
+				name:      "a newline at the boundary of a dotted name, whose dots are still separators",
+				file:      "01.Der.Wald." + controlLineFeed + "Teil",
+				wantTitle: "Der Wald Teil",
+			},
 		}
 
 		for _, tc := range tests {

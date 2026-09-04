@@ -23,9 +23,10 @@ const (
 	// maxExtensionLength bounds what stripExtension is willing to treat as an
 	// extension, in bytes of the scrubbed suffix rather than the raw one. It
 	// is what keeps a dot inside an unspaced dotted title — "Blade.Runner"
-	// losing "Runner" to it — from being read as one; "Mr. Robot" is caught
-	// by the space test below it instead, since " Robot" itself is short
-	// enough to pass this bound alone.
+	// losing "Runner" to it — from being read as one. "Mr. Rob" needs the
+	// space test below it to be caught, since " Rob" alone is short enough to
+	// pass this bound; "Mr. Robot" is long enough that this bound alone
+	// already rejects it, with the space test never needing a say.
 	maxExtensionLength = 5
 )
 
@@ -85,6 +86,15 @@ func parseTitleAndYear(name string) (string, *int) {
 // "Blade.Runner.(1982)" and "Mr. Robot - 01_extended" both intact: the first is
 // a name whose separator is the dot, the second is a name that already has
 // spaces and whose dots and underscores are punctuation the household meant.
+//
+// Deliberately narrower than stripExtension's own "is this spaced" test
+// (#339), which asks unicode.IsSpace over the scrubbed suffix rather than
+// this literal " \t" pair over the whole name. Widening this guard to match
+// would start reading a dotted name's dots as separators wherever it
+// happens to carry a bare newline or another control-whitespace character —
+// a bigger change than the leak #339 closes, and not the same question:
+// this guard decides how a whole name's punctuation reads, not whether one
+// trailing dot-segment is an extension.
 func normalizeSeparators(name string) string {
 	if !strings.ContainsAny(name, " \t") && strings.ContainsAny(name, "._") {
 		name = separatorReplacer.Replace(name)
@@ -372,9 +382,19 @@ func scrubExtensionBoundary(s string) string {
 // has to be — no scrub can hide a space that was actually in the name, since
 // StripControlAndBidi's rule (which scrubExtensionBoundary shares via
 // dropsFromTitle) deliberately keeps a control character that is also
-// whitespace. Without the length bound, no parser could tell an unspaced
-// dotted extension from an unspaced dotted title by position alone —
-// "Blade.Runner" would lose "Runner" to it. Without the non-empty
+// whitespace. "Unspaced" is asked with unicode.IsSpace over the scrub, not a
+// literal " \t" pair (#339): dropsFromTitle keeps every control character
+// that is also whitespace, not only tab, so a suffix carrying a bare
+// newline or carriage return — "Mr.\nRob" — has to be recognised as spaced
+// the same way "Mr. Rob" already was, or it reads as an unspaced dotted
+// extension no household ever typed. normalizeSeparators asks the same
+// question about the whole name, deliberately narrower ("Mr.\nRob" spells
+// unspaced there): widening that guard to match would start reading a
+// dotted name's dots as separators wherever it carries a bare newline,
+// which is not this fix's problem to solve. Without the length bound, no
+// parser could tell an unspaced dotted extension from an unspaced dotted
+// title by position alone — "Blade.Runner" would lose "Runner" to it.
+// Without the non-empty
 // requirement, a suffix that evaporates entirely under scrubbing — dropped
 // control characters, dropped invalid bytes, or both — would count as "an
 // extension of nothing" and take the dot down with it; every caller trims
@@ -462,7 +482,12 @@ func stripExtension(base string) string {
 	}
 
 	suffix := scrubExtensionBoundary(base[dot+1:])
-	if suffix == "" || len(suffix) > maxExtensionLength || strings.ContainsAny(suffix, " \t") {
+	// unicode.IsSpace, not a literal " \t" pair: dropsFromTitle keeps every
+	// whitespace control character, not only tab, so a newline or another
+	// one here has to read as spaced too, or it defeats this test the same
+	// way a bare tab used to (#339). normalizeSeparators asks the narrower
+	// question deliberately — see its own doc.
+	if suffix == "" || len(suffix) > maxExtensionLength || strings.ContainsFunc(suffix, unicode.IsSpace) {
 		return base
 	}
 

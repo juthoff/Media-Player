@@ -62,7 +62,10 @@
 // leaves something behind once invisible and invalid bytes are discounted —
 // which is what stops Blade.Runner losing "Runner" to an unspaced dot, and
 // what still recognises "mp4" as a real extension when a legacy SMB client
-// has left one stray invalid byte after it (#336).
+// has left one stray invalid byte after it (#336). "Unspaced" means any
+// Unicode whitespace, not only a literal space or tab, so "Mr.\nRob" reads
+// as the title it is rather than as an extension a newline happened to sit
+// inside (#339).
 //
 // A year is recognised only inside brackets — (1982) or [1982] — and only when
 // removing it leaves a title behind. A bare four-digit token at the end of a
