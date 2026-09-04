@@ -44,6 +44,12 @@
 //     one is, the zero-width joiner and non-joiner are the one pair left
 //     alone, and a Unicode line separator collapses like ordinary
 //     whitespace without needing a carve-out — checks: ParsedMovie.Title
+//  10. a trailing dot-segment counts as an extension on what it scrubs down to
+//     rather than on the bytes it arrived as — checks: ParsedMovie.Title,
+//     ParsedMovie.Year, over an invalid UTF-8 byte appended right after the
+//     real extension (#336) and a kept zero-width joiner appended in the same
+//     place (#338), the two characters the boundary test charges nothing that
+//     the title rules themselves do not remove
 //
 // Out of scope:
 //   - ParseSeries, which season_test.go drives for the folder shapes and the
@@ -1101,6 +1107,126 @@ func TestParseMovie(t *testing.T) {
 				path: "Blade Runner (1982).mp4" + replacementChar,
 				want: "Blade Runner",
 				year: ptr(1982),
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("a kept zero-width joiner at the extension boundary, the one place it is not kept", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				// The leak #338 closes, and the one #336 left open behind it.
+				// U+200D is one of the two runes StripControlAndBidi
+				// deliberately declines to drop, so ParseMovie's own pre-scrub
+				// (naming.go:59) hands stripExtension the joiner intact and the
+				// raw suffix is "mp4" plus its three bytes — 6, one past
+				// maxExtensionLength — which used to fold the literal ".mp4"
+				// text into the title. scrubExtensionBoundary now charges the
+				// joiner nothing, the same as a dropped control character
+				// (#312/#334) and the same as an invalid byte (#336), so the
+				// extension is recognised and the year still comes out
+				// alongside it.
+				name: "a zero-width joiner right after the real extension",
+				path: "Blade Runner (1982).mp4" + zeroWidthJoiner,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// U+200C is the other half of the same carve-out and reaches
+				// the boundary by the same route, so it has to be charged
+				// nothing by the same rule: a fix naming only U+200D would pass
+				// the case above and still leak ".mkv" here.
+				name: "a zero-width non-joiner right after the real extension",
+				path: "Blade Runner (1982).mkv" + zeroWidthNonJoiner,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The bound the fix relies on, the counterpart of #336's own:
+				// "mpeg2" is 8 raw bytes with the joiner and exactly
+				// maxExtensionLength without it, so recognising it proves the
+				// joiner is charged a length (zero) rather than acting as an
+				// outright veto on the suffix — the carve-out lives in what the
+				// length is measured on, not in a special case for whatever
+				// rune happens to trail the suffix.
+				name: "a joiner suffix dropping to exactly the extension-length bound",
+				path: "Blade Runner (1982).mpeg2" + zeroWidthJoiner,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The opposite-facing side of the same carve-out, and the case
+				// that says how narrow it is: a dot-segment of nothing but a
+				// joiner scrubs to empty, an empty suffix is not an extension
+				// (stripExtension's non-empty requirement), so the segment
+				// survives as title text — where the joiner is still there,
+				// because the title is built by StripControlAndBidi and only
+				// the boundary test drops it. Same shape and same reason as
+				// #336's "invalid bytes as the only dot-segment" case above:
+				// the boundary carve-out decides what counts as an extension,
+				// never what a title is spelled with. No year to lift out here.
+				name: "a non-joiner as the only dot-segment, read as title text",
+				path: "Der Räuber Hotzenplotz." + zeroWidthNonJoiner,
+				want: "Der Räuber Hotzenplotz." + zeroWidthNonJoiner,
+				year: nil,
+			},
+			{
+				// #336 and #338 compose rather than each rescuing only a suffix
+				// the other has not touched. By the time scrubExtensionBoundary
+				// sees this one, ParseMovie's pre-scrub has substituted U+FFFD
+				// for the invalid byte and left the joiner exactly as it was,
+				// and both are charged nothing in the same pass — "mp4" plus
+				// six raw bytes, three scrubbed. A fix that dropped only the
+				// last rune of a suffix, rather than every rune of either class
+				// anywhere in it, would leak ".mp4" here while passing every
+				// case above.
+				name: "a joiner and an invalid byte at the same boundary",
+				path: "Blade Runner (1982).mp4" + zeroWidthJoiner + invalidUTF8Byte,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The accepted cost of the fix, pinned rather than left to
+				// drift: charging a joiner nothing widens what counts as an
+				// extension for genuine script content too, not only for a
+				// real extension trailing corruption. "ب" + zeroWidthNonJoiner
+				// + "ی" is a real two-letter Persian word joined by a ZWNJ —
+				// 7 raw bytes, but 4 once the joiner is charged nothing — so
+				// it now reads as an extension and is stripped, the same as
+				// "mp3\xdf" already can't be told apart from a corrupted
+				// title fragment (stripExtension's own doc). Unreachable
+				// through the scanner's own walk in practice, since its
+				// extension allow-list never hands this package a suffix
+				// like this one — see stripExtension's doc for why that
+				// makes this an accepted trade rather than a live leak.
+				name: "a genuine joined word as the whole suffix, the accepted #338 tradeoff",
+				path: "فیلم.ب" + zeroWidthNonJoiner + "ی",
+				want: "فیلم",
+				year: nil,
 			},
 		}
 

@@ -97,11 +97,14 @@ func normalizeSeparators(name string) string {
 // outright: a control character, unless it is also whitespace, or a category
 // Cf character, unless it is one of the two kept joiners (isKeptJoiner).
 // Factored out of StripControlAndBidi so scrubExtensionBoundary's own scrub —
-// StripControlAndBidi's rule plus one more rune it drops — cannot silently
+// StripControlAndBidi's rule plus two more things it drops — cannot silently
 // drift from it: before this existed, the two functions each open-coded the
 // same three branches, and nothing would have caught a future edit landing in
-// only one of them (#338, the kept-joiner residual, is exactly the kind of
-// change that would need to).
+// only one of them. The two kept joiners stay kept here regardless — this
+// function is the title-preserving rule every caller but
+// scrubExtensionBoundary needs unchanged; scrubExtensionBoundary drops them
+// itself, on top of what this reports, rather than this function ever doing
+// so (#338).
 func dropsFromTitle(r rune) bool {
 	if unicode.IsControl(r) && unicode.IsSpace(r) {
 		return false
@@ -206,12 +209,14 @@ func StripControlAndBidi(s string) string {
 	}, s)
 }
 
-// isKeptJoiner reports whether r is one of the two zero-width joiners every
-// scrub in this package carves out of its otherwise-blanket category Cf
-// removal — dropsFromTitle, and markControlAndBidi directly: U+200C ZERO
-// WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER, ordinary content in the
-// scripts that use them rather than formatting noise. See StripControlAndBidi's
-// own doc for why.
+// isKeptJoiner reports whether r is one of the two zero-width joiners this
+// package treats specially: U+200C ZERO WIDTH NON-JOINER and U+200D ZERO
+// WIDTH JOINER, ordinary content in the scripts that use them rather than
+// formatting noise. dropsFromTitle and markControlAndBidi both carve them out
+// of their otherwise-blanket category Cf removal, so a title keeps them; only
+// scrubExtensionBoundary goes the other way and drops them, since its scrub
+// has no title to preserve (#338). See StripControlAndBidi's own doc for why
+// the joiners are kept in the first place.
 func isKeptJoiner(r rune) bool {
 	return r == '\u200C' || r == '\u200D'
 }
@@ -313,20 +318,27 @@ func yearBracket(c byte) (byte, bool) {
 	}
 }
 
-// scrubExtensionBoundary is StripControlAndBidi's rule plus one more thing it
-// drops: a byte that is not valid UTF-8 at all. strings.Map decodes such a
-// byte as U+FFFD and hands that to the mapping function exactly as it would a
-// genuinely-encoded U+FFFD already in s — the two are indistinguishable once
-// decoded, so this drops both alike, unlike StripControlAndBidi, which keeps
-// both alike (U+FFFD is category So, not Cf). It exists only for
-// stripExtension's own boundary test (#336) and is not a general-purpose
-// scrub: StripControlAndBidi's substitution is the right choice for anything
-// that becomes part of a title, since a visible "something illegible was
-// here" mark beats a byte silently vanishing. stripExtension's boundary test
-// has the opposite need — it only ever asks "how much did a household
-// actually type here", and an invalid byte answers "nothing countable"
-// whether it started life as one raw byte or several, the same answer a
-// dropped control character already gives.
+// scrubExtensionBoundary is StripControlAndBidi's rule plus two more things
+// it drops. The first is a byte that is not valid UTF-8 at all. strings.Map
+// decodes such a byte as U+FFFD and hands that to the mapping function
+// exactly as it would a genuinely-encoded U+FFFD already in s — the two are
+// indistinguishable once decoded, so this drops both alike, unlike
+// StripControlAndBidi, which keeps both alike (U+FFFD is category So, not
+// Cf). The second is the two kept joiners, U+200C and U+200D (#338):
+// StripControlAndBidi and dropsFromTitle both preserve them deliberately,
+// since they are real content in the scripts that rely on them, but a
+// boundary test has no title to preserve — it only asks how much of the
+// suffix a household actually typed, and a joiner counts toward that no more
+// than a dropped control character does. Neither carve-out belongs in
+// dropsFromTitle itself, which stays the title-preserving rule every other
+// caller needs; both live here because this is not a general-purpose scrub:
+// StripControlAndBidi's substitution is the right choice for anything that
+// becomes part of a title, since a visible "something illegible was here"
+// mark beats a byte silently vanishing, and keeping the joiners is the right
+// choice for the same reason. stripExtension's boundary test has the
+// opposite need in both cases — it only ever asks "how much did a household
+// actually type here", and both an invalid byte and a joiner answer "nothing
+// countable" the same way a dropped control character already does.
 func scrubExtensionBoundary(s string) string {
 	return strings.Map(func(r rune) rune {
 		// r == utf8.RuneError catches a raw invalid byte on ParseSeries'
@@ -335,7 +347,10 @@ func scrubExtensionBoundary(s string) string {
 		// this runs, and #336's fix depends on it not needing to: narrowing
 		// this to only genuinely invalid bytes would silently stop fixing
 		// ParseMovie while every test for it still passed.
-		if r == utf8.RuneError || dropsFromTitle(r) {
+		// isKeptJoiner is not redundant with dropsFromTitle below: that
+		// one returns false for U+200C/U+200D by design, so this is what
+		// re-adds them here (#338).
+		if r == utf8.RuneError || isKeptJoiner(r) || dropsFromTitle(r) {
 			return -1
 		}
 
@@ -391,23 +406,37 @@ func scrubExtensionBoundary(s string) string {
 // nothing too, for the same reason a marked-and-later-re-scrubbed name would
 // be — see markControlAndBidi's own doc.
 //
-// Two things #336 does not close, on purpose. First, the two kept joiners,
-// U+200C and U+200D: real content in the scripts that rely on them, so
-// neither StripControlAndBidi nor scrubExtensionBoundary drops them, and one
-// appended right after a real extension reopens the identical leak with no
-// invalid byte involved at all. Tracked separately (#338), since it turns on
-// a valid rune StripControlAndBidi chooses to keep rather than on an
-// undecidable byte. Second, a dot-segment that mixes a few ordinary bytes
-// with an invalid one — "Fu\xdf", a German title's final syllable in Latin-1
-// with its ß corrupted, versus "mp3\xdf", a three-letter extension with the
-// same corruption — scrubs to the same short, non-empty, unspaced shape of
-// remainder either way, and nothing about the bytes says which reading is
-// right. Resolving that would need an extension allow-list this package
-// deliberately doesn't have, since no parser here tells an extension from a
-// title by position or content alone. What #336 actually reopened — a real
-// extension immediately followed by corruption, with nothing ambiguous about
-// the extension itself — is what this fix closes; the allow-list case was
-// never open to begin with.
+// One thing #336 does not close, on purpose: a dot-segment that mixes a few
+// ordinary bytes with an invalid one — "Fu\xdf", a German title's final
+// syllable in Latin-1 with its ß corrupted, versus "mp3\xdf", a three-letter
+// extension with the same corruption — scrubs to the same short, non-empty,
+// unspaced shape of remainder either way, and nothing about the bytes says
+// which reading is right. Resolving that would need an extension allow-list
+// this package deliberately doesn't have, since no parser here tells an
+// extension from a title by position or content alone. What #336 actually
+// reopened — a real extension immediately followed by corruption, with
+// nothing ambiguous about the extension itself — is what this fix closes; the
+// allow-list case was never open to begin with.
+//
+// A related leak #336 left open — the two kept joiners, U+200C and U+200D,
+// appended right after a real extension — is closed separately by
+// scrubExtensionBoundary's own extra carve-out (#338), rather than by
+// anything here. Those two runes are real content in the scripts that rely
+// on them, so StripControlAndBidi and dropsFromTitle both still keep them for
+// every other caller — only the boundary test drops them, and only for the
+// purpose of measuring how much of the suffix a household actually typed.
+//
+// That carve-out has the same inverse-direction cost #336's own fix accepts:
+// charging a joiner nothing widens what counts as an extension, not just for
+// corruption but for genuine script content too. A dot-segment that is a
+// short, real word in a script that relies on the joiners — two Persian
+// letters plus a U+200C between them, say — can scrub down to something
+// short enough to pass as an extension where it previously didn't, the same
+// way "mp3\xdf" and "Fu\xdf" already can't be told apart above. Accepted for
+// the same reason: internal/scanner's own extension allow-list means neither
+// case ever reaches this function through the scanner's own walk, so this is
+// a second-layer trade a caller outside that walk would need to weigh, not a
+// live one today.
 //
 // Only the suffix is scrubbed for this: dot is found on the base as this
 // function received it, and base[:dot] — everything returned on the passing

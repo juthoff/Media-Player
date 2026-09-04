@@ -294,10 +294,13 @@
 // (#336). stripExtension closes the leak this reopens for a real extension
 // immediately followed by corruption, since nothing about that shape is
 // ambiguous; it does not resolve the mixed case, which would need an
-// extension allow-list this package deliberately doesn't have. See
-// stripExtension's own doc for the full reasoning. A related residual —
-// U+200C/U+200D, kept rather than dropped, can defeat the same bound with no
-// invalid byte involved — is tracked separately as #338.
+// extension allow-list this package deliberately doesn't have. A related
+// leak — U+200C/U+200D, kept rather than dropped by StripControlAndBidi, can
+// defeat the same bound with no invalid byte involved — is closed instead
+// (#338), by a carve-out scoped to the boundary scrub alone rather than to
+// StripControlAndBidi itself, since the two runes are genuine title content
+// everywhere else. See stripExtension's own doc for the full reasoning
+// behind both.
 //
 // Output is deterministic and does not depend on the order the paths arrive in:
 // seasons come back ascending by number, episodes ascending by resolved number,

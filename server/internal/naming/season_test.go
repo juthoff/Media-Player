@@ -1052,6 +1052,92 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				file:      "01 - Der Wald.mp4" + replacementChar,
 				wantTitle: "Der Wald",
 			},
+			{
+				// #338, the episode-path counterpart to the same fix on
+				// ParseMovie's, and the leak #336 left open beside it: U+200D
+				// is one of the two runes StripControlAndBidi deliberately
+				// keeps, so nothing anywhere upstream removes it and the raw
+				// suffix stripExtension is handed here is "mp4" plus its three
+				// bytes — 6, one past maxExtensionLength — which used to fold
+				// the literal ".mp4" text into the stored title.
+				// scrubExtensionBoundary charges the joiner nothing, the same
+				// as a dropped control character (#334) and the same as an
+				// invalid byte (#336), so the suffix measures 3 and the
+				// extension is stripped as if the joiner had never been
+				// appended.
+				name:      "a zero-width joiner appended right after the real extension",
+				file:      "01 - Der Wald.mp4" + zeroWidthJoiner,
+				wantTitle: "Der Wald",
+			},
+			{
+				// U+200C is the other half of the carve-out, dropped at the
+				// boundary by the same rule: a fix naming only U+200D would
+				// pass the case above and still leak ".mkv" here.
+				name:      "a zero-width non-joiner appended right after the real extension",
+				file:      "01 - Der Wald.mkv" + zeroWidthNonJoiner,
+				wantTitle: "Der Wald",
+			},
+			{
+				// The bound the fix relies on, the joiner's counterpart to the
+				// invalid-byte case above: "mpeg2" is 8 raw bytes with the
+				// joiner and exactly maxExtensionLength without it, so
+				// recognising it proves the joiner is charged a length (zero)
+				// rather than vetoing the suffix outright — the carve-out is in
+				// what the length is measured on, not in a special case for
+				// whatever rune trails the suffix.
+				name:      "a joiner suffix dropping to exactly the extension-length bound",
+				file:      "01 - Der Wald.mpeg2" + zeroWidthJoiner,
+				wantTitle: "Der Wald",
+			},
+			{
+				// One valid byte past the same bound: the joiner is still free,
+				// but "mpeg24" is already six bytes on its own, so dropping it
+				// cannot rescue the suffix. Scrubbing widens what counts as an
+				// extension and this says how far — it does not dissolve the
+				// bound. The joiner survives into the title, because only the
+				// boundary test drops it and this suffix never became one.
+				name:      "a joiner suffix one valid byte past the extension-length bound",
+				file:      "01 - Der Wald.mpeg24" + zeroWidthJoiner,
+				wantTitle: "Der Wald.mpeg24" + zeroWidthJoiner,
+			},
+			{
+				// The charge is per rune and position-independent within the
+				// suffix, exactly as it is for an invalid byte: a joiner
+				// wedged between the dot and the extension text is dropped the
+				// same as a trailing one, so an implementation that only
+				// trimmed the end of the suffix would fail here while passing
+				// every case above it.
+				name:      "a joiner inside the suffix rather than trailing it",
+				file:      "01 - Der Wald." + zeroWidthJoiner + "mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// The opposite-facing side of the carve-out, and the case that
+				// says how narrow it is: a dot-segment of nothing but a joiner
+				// scrubs to empty, an empty suffix is not an extension (#336's
+				// non-empty requirement), so it survives as title content with
+				// the joiner still in it — the boundary test decides what
+				// counts as an extension, never what a title is spelled with.
+				name:      "a joiner alone as the only dot-segment, read as title text",
+				file:      "01 - Der Wald." + zeroWidthJoiner,
+				wantTitle: "Der Wald." + zeroWidthJoiner,
+			},
+			{
+				// The guard on all of the above: away from the extension
+				// boundary a joiner is ordinary title content — Persian and
+				// several Indic scripts write it between two glyphs — and
+				// StripControlAndBidi keeps it, unlike every other category Cf
+				// character it removes. ParseSeries is where that is worth
+				// re-asserting rather than only on ParseMovie's path
+				// (naming_test.go's "a zero-width joiner, kept rather than
+				// stripped"), because this path hands stripExtension the raw
+				// filename with no call-site pre-scrub: if #338's carve-out
+				// ever leaked out of scrubExtensionBoundary into dropsFromTitle,
+				// this is the case that would spell the episode differently.
+				name:      "a zero-width joiner inside the title, away from the extension boundary",
+				file:      "01 - Der" + zeroWidthJoiner + "Wald.mp4",
+				wantTitle: "Der" + zeroWidthJoiner + "Wald",
+			},
 		}
 
 		for _, tc := range tests {
