@@ -84,11 +84,11 @@
 //     real decoder is asked what it makes of four zero bytes behind /dev/fd/3
 //
 // Out of scope:
-//   - runDescriptorSelfCheck's three os.CreateTemp/Write/Seek failure paths.
-//     Reaching them needs an unwritable TMPDIR or a full filesystem, which is a
-//     property of the machine rather than of this package, and each returns a
-//     wrapped error with timedOut false — the same shape scenario 2 already
-//     pins the callers' handling of.
+//   - runDescriptorSelfCheck's staging failures, and the two callers' handling
+//     of them: descriptorstaging_unix_test.go owns those, staging the
+//     os.CreateTemp one by pointing TMPDIR at a directory that is not there.
+//     Its own header records why the Write and Seek paths beside it stay
+//     unreached.
 //   - A deployment where /dev/fd genuinely does not resolve, which is what all
 //     of this exists for and which cannot be produced portably from a test: it
 //     needs a container built without /proc or /dev/fd. The fakes above

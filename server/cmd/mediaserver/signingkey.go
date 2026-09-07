@@ -118,6 +118,15 @@ const (
 // alternatives. Exiting would hand the add-on supervisor a restart loop, and
 // refusing to sign would reinstate exactly the dead playback this change
 // removes.
+//
+// Since ADR 0010, that degraded path costs more than outstanding stream URLs.
+// library.DeriveImageIDKey derives the scanner's image-id key from this same
+// return value, so a process-local key on every boot also mints a new image
+// id for every title on every boot — no thumbnail from a previous boot is
+// findable under its old id, and the next scan re-extracts the entire cache
+// with ffmpeg to replace it. The warnings below name the filesystem problem;
+// they do not separately name this consequence, because it follows from the
+// same "key held only in memory" state they already report.
 func resolveSigningKey(ctx context.Context, logger *slog.Logger, cfg config.Config) []byte {
 	// Reveal is the one way to get at a Secret, named so that every use of one
 	// is obvious in a diff. The value goes to internal/streaming and to the

@@ -73,6 +73,7 @@ package scanner_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,13 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+
+	// The driver behind backdateTombstone's own connection. internal/storage
+	// registers it for its own use, but this package opens the index file
+	// directly for the one thing no repository will do — writing a deleted_at
+	// older than now — and a blank import is what makes "sqlite" a name
+	// database/sql knows here.
+	_ "modernc.org/sqlite"
 )
 
 // TestMain skips the whole package on Windows. Every scenario stands ffprobe up
@@ -219,8 +227,23 @@ func (r *logRecorder) warnings(t *testing.T) []logRecord {
 func openIndex(t *testing.T) *storage.DB {
 	t.Helper()
 
+	db, _ := openIndexAt(t)
+	return db
+}
+
+// openIndexAt is openIndex plus the path the index file lives at, for a
+// scenario that has to stage a column no repository will write.
+//
+// The tombstone scenarios need it: MediaFileRepo.TombstoneMany stamps
+// time.Now(), the reaping window is thirty days wide, and there is no clock to
+// wind forward — so the only way to produce a row that is genuinely old enough
+// to be reaped is to write deleted_at directly. See backdateTombstone.
+func openIndexAt(t *testing.T) (*storage.DB, string) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "index.db")
 	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Path:   path,
 		Logger: discardLogger(),
 	})
 	if err != nil {
@@ -231,7 +254,45 @@ func openIndex(t *testing.T) *storage.DB {
 			t.Errorf("closing the index: %v", err)
 		}
 	})
-	return db
+	return db, path
+}
+
+// backdateTombstone marks one media_file row gone at a given instant, through a
+// connection of the test's own.
+//
+// Bypassing the repository is the point rather than a shortcut: what is being
+// staged is the passage of the thirty-day retention window
+// scanner.mediaFileReapAfter defines, and no call this package exposes can
+// produce a deleted_at older than the moment it was made. The value written is
+// exactly what storage's own formatTime would have written — RFC 3339, UTC, to
+// the second — so nothing downstream can tell this apart from a tombstone a
+// scan placed a month ago.
+func backdateTombstone(t *testing.T, indexPath, id string, at time.Time) {
+	t.Helper()
+
+	raw, err := sql.Open("sqlite", "file:"+indexPath)
+	if err != nil {
+		t.Fatalf("opening %s directly: %v", indexPath, err)
+	}
+	defer func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("closing the direct connection: %v", err)
+		}
+	}()
+
+	result, err := raw.Exec(
+		`UPDATE media_file SET deleted_at = ? WHERE id = ?`,
+		at.UTC().Truncate(time.Second).Format("2006-01-02T15:04:05Z"), id)
+	if err != nil {
+		t.Fatalf("back-dating the tombstone on %q: %v", id, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		t.Fatalf("reading how many rows the back-dating touched: %v", err)
+	}
+	if affected != 1 {
+		t.Fatalf("back-dating the tombstone on %q touched %d rows, want 1", id, affected)
+	}
 }
 
 // seedRoots reconciles library roots into the index and returns them as stored,
@@ -875,6 +936,12 @@ func scannerWith(t *testing.T, db *storage.DB, prober *media.Prober, logger *slo
 	})
 }
 
+// testImageIDKey is the key scannerFrom defaults Options.ImageIDKey to when a
+// scenario leaves it unset. Fixed and shared, because almost every scenario in
+// this package is about something other than the key itself; a scenario that
+// is about the key sets its own.
+var testImageIDKey = []byte("a fixed key these scenarios all sign with")
+
 // scannerFrom builds a Scanner from options a scenario assembled itself, and
 // shuts it down when the test ends.
 //
@@ -886,6 +953,9 @@ func scannerWith(t *testing.T, db *storage.DB, prober *media.Prober, logger *slo
 func scannerFrom(t *testing.T, opts scanner.Options) *scanner.Scanner {
 	t.Helper()
 
+	if opts.ImageIDKey == nil {
+		opts.ImageIDKey = testImageIDKey
+	}
 	s, err := scanner.New(opts)
 	if err != nil {
 		t.Fatalf("scanner.New() = %v, want a Scanner", err)
@@ -1059,6 +1129,69 @@ func mediaFileAt(t *testing.T, db *storage.DB, libraryID, relPath string) librar
 	return file
 }
 
+// tombstonedFile reads back the row for one identifier and fails the test
+// unless it is there and carries a deleted_at.
+//
+// Since issue #98 a scan that stops finding a file does not delete its row: it
+// sets deleted_at, so the identifier — and every progress row joinable through
+// the title that plays from it — survives a mount being offline. "The file is
+// gone" is therefore no longer ErrNotFound from MediaFiles().Get, which stays
+// deliberately unfiltered because the scanner itself has to see a tombstoned
+// row to resurrect or re-tombstone it. This is what the scenarios that used to
+// assert ErrNotFound assert instead, and it is strictly the stronger claim:
+// ErrNotFound would also be satisfied by a row nothing ever wrote.
+func tombstonedFile(t *testing.T, db *storage.DB, id string) library.MediaFile {
+	t.Helper()
+
+	file, err := db.MediaFiles().Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("MediaFiles().Get(%q) = %v, want the row still there: a vanished file is "+
+			"tombstoned, never deleted, so that a later scan can resurrect it", id, err)
+	}
+	if file.DeletedAt == nil {
+		t.Fatalf("MediaFile{%s}.DeletedAt is nil, want the instant the scan stopped finding "+
+			"%q — an unmarked row keeps its title in every listing", id, file.RelativePath)
+	}
+	return file
+}
+
+// liveFile reads back the row for one path under a root and fails the test
+// unless it is there with a nil DeletedAt — the counterpart to tombstonedFile
+// for a path a scan has just confirmed, or resurrected.
+func liveFile(t *testing.T, db *storage.DB, libraryID, relPath string) library.MediaFile {
+	t.Helper()
+
+	file := mediaFileAt(t, db, libraryID, relPath)
+	if file.DeletedAt != nil {
+		t.Fatalf("MediaFile{%s}.DeletedAt = %v for %q, want nil — a row the walk saw this run "+
+			"must not still be marked gone", file.ID, file.DeletedAt, relPath)
+	}
+	return file
+}
+
+// liveFileID is liveFile keyed on the identifier rather than the path, for a
+// scenario holding a row from an earlier scan and asserting that this one left
+// it alone.
+//
+// The DeletedAt check is what carries the claim since #98. "The row survives"
+// used to be MediaFiles().Get answering at all, because a row the removal pass
+// touched was deleted outright; a tombstone leaves it answering either way, so
+// a bare Get would now pass for a row the pass wrongly marked gone.
+func liveFileID(t *testing.T, db *storage.DB, id string) library.MediaFile {
+	t.Helper()
+
+	file, err := db.MediaFiles().Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("MediaFiles().Get(%q) = %v, want the row still there", id, err)
+	}
+	if file.DeletedAt != nil {
+		t.Fatalf("MediaFile{%s}.DeletedAt = %v for %q, want nil — the row was marked gone by a "+
+			"pass that had no grounds to conclude anything about it", id, file.DeletedAt,
+			file.RelativePath)
+	}
+	return file
+}
+
 // moviesUnder reads back a movie root's films, ordered by title.
 func moviesUnder(t *testing.T, db *storage.DB, libraryID string) []library.Movie {
 	t.Helper()
@@ -1207,6 +1340,26 @@ func TestNew(t *testing.T) {
 				want: "extension",
 			},
 			{
+				// ADR 0010: a Scanner minting thumbnail ids under a zero-value key
+				// would mint ids anyone could reproduce, since library.ImageID
+				// treats an unkeyed HMAC as a legal (if worthless) one rather than
+				// refusing it itself. Required even with no Thumbnailer — see
+				// Options.ImageIDKey's own doc for why.
+				name: "no image-id key, which would make every thumbnail id reproducible",
+				opts: scanner.Options{DB: db, Logger: discardLogger(), Extensions: indexedExtensions},
+				want: "image-id key",
+			},
+			{
+				// The empty non-nil slice is the same failure as nil by a
+				// different route: len(opts.ImageIDKey) == 0 is what New actually
+				// tests, not a nil comparison.
+				name: "an empty, non-nil image-id key",
+				opts: scanner.Options{
+					DB: db, Logger: discardLogger(), Extensions: indexedExtensions, ImageIDKey: []byte{},
+				},
+				want: "image-id key",
+			},
+			{
 				// #307: config.Validate's own allowlist (config.overridableMode) is
 				// one layer away from here, and does not run for an Options built
 				// directly rather than through config.Load. Left unchecked, this
@@ -1214,7 +1367,7 @@ func TestNew(t *testing.T) {
 				// numbering_mode CHECK constraint instead of failing here.
 				name: "a series-wide numbering override outside season-relative/absolute",
 				opts: scanner.Options{
-					DB: db, Logger: discardLogger(), Extensions: indexedExtensions,
+					DB: db, Logger: discardLogger(), Extensions: indexedExtensions, ImageIDKey: testImageIDKey,
 					NumberingOverrides: map[string]map[string]naming.Override{
 						"Serien": {"Firefly": {Series: "bogus"}},
 					},
@@ -1227,7 +1380,7 @@ func TestNew(t *testing.T) {
 				// validateNumberingOverrides and each needs its own case.
 				name: "a per-season numbering override outside season-relative/absolute",
 				opts: scanner.Options{
-					DB: db, Logger: discardLogger(), Extensions: indexedExtensions,
+					DB: db, Logger: discardLogger(), Extensions: indexedExtensions, ImageIDKey: testImageIDKey,
 					NumberingOverrides: map[string]map[string]naming.Override{
 						"Serien": {"Firefly": {Seasons: map[int]library.NumberingMode{1: "bogus"}}},
 					},
@@ -1283,7 +1436,7 @@ func TestNew(t *testing.T) {
 		indexed := mediaFileAt(t, db, roots[0].ID, "Der Schuh des Manitu (2001).mp4")
 
 		withoutProbe, err := scanner.New(scanner.Options{
-			DB: db, Extensions: indexedExtensions, Logger: discardLogger(),
+			DB: db, Extensions: indexedExtensions, Logger: discardLogger(), ImageIDKey: testImageIDKey,
 		})
 		if err != nil {
 			t.Fatalf("New() with no Prober = %v, want a Scanner: a deployment without ffprobe "+

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -35,6 +36,21 @@ const maxLibraries = 64
 // deriving the bound from int's own range keeps the comparison below correct
 // on a build where int is 32 bits, rather than failing to compile there.
 const maxMemoryLimitMiB = math.MaxInt >> 20
+
+// maxStreamLifetime is the longest Streaming.Lifetime Validate accepts,
+// mirroring streaming.MaxLifetime — the contract's own cap on a signed
+// stream URL, an hour regardless of what this package or an operator would
+// otherwise allow.
+//
+// Deliberately not imported from internal/streaming: config has no other
+// reason to depend on a package that pulls in internal/storage and, through
+// it, the SQLite driver, and one time.Duration literal is cheaper to keep in
+// step by hand than that layering would be — the same trade indexedContainers
+// below makes against internal/media. The two copies move together by
+// convention rather than by the compiler; streaming.MaxLifetime's own doc
+// names the contract clause both constants exist to enforce, so a change to
+// one is a change to a value the other's doc already points at.
+const maxStreamLifetime = time.Hour
 
 // indexedContainers are the extensions media.containerFromExtension resolves to
 // a named container instead of "unknown" — the same two the contract's
@@ -147,6 +163,50 @@ type HTTP struct {
 	// empty host means every interface, which is what the add-on needs: the
 	// container's address is not knowable from inside it.
 	Addr string
+
+	// MaxConnections bounds how many TCP connections the listener will hold
+	// open at once, across every address combined. Zero means no cap.
+	//
+	// Every route including /healthz is unauthenticated to a connection —
+	// authentication happens per request, once a handler runs — so nothing
+	// upstream of this bounds how many connections one LAN host can hold
+	// open. Each is cheap alone (on the order of tens of kilobytes for the
+	// kernel's own buffers, before this process's), but a Pi's memory is
+	// finite and the add-on supervisor restarting a killed process is a worse
+	// failure than queuing a connection briefly. cmd/mediaserver wraps the
+	// listener with api.LimitConnections when this is positive; a connection
+	// past the cap waits for an existing one to close rather than being
+	// refused outright, so a brief burst above the cap still drains rather
+	// than failing.
+	//
+	// Defaults' 256 is "the low hundreds" this was filed asking for: a
+	// household's browsers and video players do not come close to it even
+	// with several devices open at once, so it costs nothing in the ordinary
+	// case, and it is a fraction of what a Pi 4's roughly 1 GB can be driven
+	// to exhaust one connection at a time.
+	MaxConnections int
+
+	// MaxConnectionsPerAddress bounds how many of those a single remote
+	// address may hold concurrently. Zero means no cap.
+	//
+	// MaxConnections alone bounds the total, but a single address could still
+	// claim a disproportionate share of it, crowding out the rest of the
+	// household without exceeding the total itself. This is the per-address
+	// half of the same defence, enforced ahead of MaxConnections: a
+	// connection past this cap is refused immediately rather than counted
+	// against the shared total at all. It raises the price of that crowding
+	// rather than ruling it out — an attacker able to present several
+	// addresses (a LAN host is not limited to one) still divides the total
+	// among them, just more of them than without this cap. See
+	// api.LimitConnections' doc for the address derivation that residual
+	// rests on.
+	//
+	// Defaults' 16 is generous against a single device's own concurrency — a
+	// browser opens only a handful of connections per origin at once even
+	// loading a full grid of thumbnails — while keeping the number of
+	// distinct addresses a flood needs to exhaust MaxConnections' own
+	// default in the tens rather than the low single digits.
+	MaxConnectionsPerAddress int
 }
 
 // Data is where the server's own state is written.
@@ -214,6 +274,47 @@ type Streaming struct {
 	// into a restart loop. Validate deliberately checks nothing about it: the
 	// refusal belongs at the point of signing.
 	SigningKey Secret
+
+	// Lifetime is how long a signed stream URL lives once issued. Zero, the
+	// default, means streaming.DefaultLifetime, which is five minutes.
+	//
+	// The upper bound is the hour the contract puts on a signed URL — held
+	// here as maxStreamLifetime and in the other package as
+	// streaming.MaxLifetime — and a value past it is refused rather than
+	// clamped: Validate rejects it here so it joins whatever else is wrong in
+	// one report, and streaming.New refuses the same value again where a
+	// lifetime is actually chosen. Exactly the cap is inside it; a negative
+	// value is refused too.
+	//
+	// Any value up to the cap is legal, in either direction from the default.
+	// A shorter lifetime narrows the window in which a signed URL observed on
+	// the wire — this server runs on plain HTTP, per ADR 0006 — still works,
+	// at the cost of a client re-fetching one more often; a longer one widens
+	// that window, and the cap is all that bounds how far. Neither direction
+	// reaches a URL already issued: the signing key is unchanged by this
+	// setting, so an outstanding URL keeps working until the expiry it was
+	// minted with, and shortening this shortens only the next one.
+	Lifetime time.Duration
+
+	// IdleTimeout bounds how long a stream may make no progress before it is
+	// dropped. Zero, the default, means streaming's own defaultIdleTimeout,
+	// which is two minutes.
+	//
+	// This is not the URL's own lifetime: a stream already in progress when
+	// Lifetime's window closes keeps running, since the token was verified
+	// once at the start of the request rather than checked again as bytes
+	// are copied. IdleTimeout is the bound that matters for a stalled
+	// connection instead — one that stopped reading rather than one that
+	// simply started earlier than Lifetime allows. A paused player looks the
+	// same as a stalled one from here, deliberately: it re-requests when it
+	// resumes, which it does on every seek anyway, so a low value costs a
+	// resumed pause one request rather than the playback.
+	//
+	// There is no upper bound to refuse, but Validate does refuse a negative
+	// value, which streaming would not: it treats anything at or below zero
+	// as its own default, so a negative one would otherwise be accepted,
+	// ignored, and indistinguishable from having been applied.
+	IdleTimeout time.Duration
 }
 
 // Admin is the credential the administration routes take.
@@ -348,7 +449,7 @@ type SeasonNumberingOverride struct {
 // because `make run` passes no arguments at all.
 func Defaults() Config {
 	return Config{
-		HTTP: HTTP{Addr: ":8080"},
+		HTTP: HTTP{Addr: ":8080", MaxConnections: 256, MaxConnectionsPerAddress: 16},
 		Data: Data{Dir: "data"},
 		Log: Log{
 			Level:  slog.LevelInfo,
@@ -390,7 +491,9 @@ func (c Config) SigningKeyPath() string {
 // It is the only one that is disposable in full. Deleting it costs a rescan of
 // the frames and nothing else — where deleting the index strands playback
 // progress, and deleting the signing key invalidates every stream URL
-// outstanding.
+// outstanding. What it costs in the meantime is visible rather than silent:
+// internal/api serves getImage out of this directory, so every poster answers
+// 404 until a scan puts the frames back under the same names.
 func (c Config) ThumbnailDir() string {
 	return filepath.Join(c.Data.Dir, thumbnailDirName)
 }
@@ -407,6 +510,12 @@ func (c Config) Validate() error {
 
 	if c.HTTP.Addr == "" {
 		problems = append(problems, errors.New("http.addr: must not be empty"))
+	}
+	if c.HTTP.MaxConnections < 0 {
+		problems = append(problems, errors.New("http.maxConnections: must not be negative"))
+	}
+	if c.HTTP.MaxConnectionsPerAddress < 0 {
+		problems = append(problems, errors.New("http.maxConnectionsPerAddress: must not be negative"))
 	}
 	if c.Data.Dir == "" {
 		problems = append(problems, errors.New("data.dir: must not be empty"))
@@ -429,6 +538,17 @@ func (c Config) Validate() error {
 					"generate thumbnails for %s — see media.ExtractableContainer", i, ext,
 				joinExtensions(indexedContainers)))
 		}
+	}
+	switch {
+	case c.Streaming.Lifetime < 0:
+		problems = append(problems, errors.New("streaming.lifetime: must not be negative"))
+	case c.Streaming.Lifetime > maxStreamLifetime:
+		problems = append(problems, fmt.Errorf(
+			"streaming.lifetime: %s exceeds %s, the contract's own cap on a signed URL",
+			c.Streaming.Lifetime, maxStreamLifetime))
+	}
+	if c.Streaming.IdleTimeout < 0 {
+		problems = append(problems, errors.New("streaming.idleTimeout: must not be negative"))
 	}
 	switch {
 	case c.Runtime.MemoryLimitMiB < 0:

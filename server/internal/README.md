@@ -11,7 +11,7 @@ contains.
 
 | Package | Responsibility | Status |
 |---|---|---|
-| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | all but images |
+| `api/` | HTTP handlers, implementing the interfaces generated from the contract. | real |
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
@@ -46,10 +46,13 @@ contains.
 ```
 
 One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA
-exists. One operation is unserved — `getImage` answers `501`, and no longer because there is nothing to
-return: scans generate thumbnails and `image_id` is populated. What it now waits on is the question
-of how a request for one is to be authenticated, since an `<img>` tag cannot send a bearer header
-and the contract asks it to. That is issue #26.
+exists. One arrow is missing from it rather than unbuilt: `getImage` reads a cached frame straight
+off the filesystem — the directory `cmd/mediaserver` hands both `api/` and `scanner/`, which is the
+only state those two share without `storage/` between them, and the reason both spell the `.jpg`
+suffix for themselves rather than importing it from the other (issue #196). The route is
+unauthenticated because an `<img>` tag cannot send a bearer header, and issue #26 settled in
+[ADR 0010](../../docs/decisions/0010-image-ids-are-the-capability.md) that the id's own 128 bits are
+the capability instead.
 Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner, the streamer
 and the authenticator, `startScan` is what asks the scanner to run, `createStreamUrl` and
 `streamMedia` are what ask the streamer to mint a signed URL and serve the bytes behind it, and the
@@ -57,9 +60,13 @@ five pairing operations are what drive `auth/`.
 
 `auth/` and `streaming/` are the two halves of one problem, split by what a client can carry.
 `streaming/` secures the bytes with a signature inside a URL, because a video element will not
-attach a header; `auth/` secures everything else with a bearer token, because everything else is
-fetched by code that will. Neither knows about the other, and `api/` is where a request that has
-been authenticated by one is attributed to a token minted by it in the other.
+attach a header; `auth/` secures the rest with a bearer token, because the rest is fetched by code
+that will. Neither knows about the other, and `api/` is where a request that has been authenticated
+by one is attributed to a token minted by it in the other. Thumbnails are the one case that belongs
+to neither package: an `<img>` tag will not attach a header either, and the answer there is not a
+third mechanism but the absence of one — the id in the path is already unguessable, so `getImage`
+is exempt in `api/`'s own route table
+([ADR 0010](../../docs/decisions/0010-image-ids-are-the-capability.md)).
 
 The direction is the design. `library/` is the vocabulary every other package speaks and it performs
 no I/O, so it can be exercised without a filesystem, a database or an HTTP server. `config/` is read

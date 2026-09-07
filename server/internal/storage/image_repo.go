@@ -59,7 +59,7 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 		UNION
 		SELECT image_id FROM episode WHERE image_id IS NOT NULL`)
 	if err != nil {
-		return nil, fmt.Errorf("reading the thumbnails still in use: %w", err)
+		return nil, fmt.Errorf("reading the thumbnails still in use: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -67,12 +67,12 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("reading a thumbnail still in use: %w", err)
+			return nil, fmt.Errorf("reading a thumbnail still in use: %w", translate(err))
 		}
 		referenced[id] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading the rest of the thumbnails still in use: %w", err)
+		return nil, fmt.Errorf("reading the rest of the thumbnails still in use: %w", translate(err))
 	}
 	return referenced, nil
 }

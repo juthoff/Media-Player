@@ -74,6 +74,9 @@ type Server struct {
 	// startedAt is when the process began serving, which is what GetServerInfo
 	// reports an uptime against.
 	startedAt time.Time
+	// thumbnailDir is where GetImage reads a cached frame from, one file per
+	// image id, named exactly as the scanner's own thumbnail sweep names them.
+	thumbnailDir string
 }
 
 // Options configures New.
@@ -98,6 +101,10 @@ type Options struct {
 	Version string
 	// StartedAt is the instant uptime is measured from. Zero means now.
 	StartedAt time.Time
+	// ThumbnailDir is where GetImage reads a cached frame from. Required — the
+	// same directory the scanner was given as its own ThumbnailDir, so the two
+	// agree on what a live thumbnail is named.
+	ThumbnailDir string
 }
 
 // Compile-time proof that every operation in the contract has a handler. When
@@ -131,6 +138,11 @@ func New(opts Options) (*Server, error) {
 	if opts.Auth == nil {
 		return nil, errors.New("api: an authenticator is required")
 	}
+	// Required to be named, but deliberately not stat'ed: the scanner creates the
+	// directory on its first run, so a server booted before any scan still starts.
+	if opts.ThumbnailDir == "" {
+		return nil, errors.New("api: a thumbnail directory is required")
+	}
 	startedAt := opts.StartedAt
 	if startedAt.IsZero() {
 		startedAt = time.Now()
@@ -148,6 +160,7 @@ func New(opts Options) (*Server, error) {
 		pairingLimit: newLimiter(now),
 		version:      opts.Version,
 		startedAt:    startedAt,
+		thumbnailDir: opts.ThumbnailDir,
 	}, nil
 }
 

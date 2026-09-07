@@ -63,12 +63,93 @@
 //     Runtime.MemoryLimitMiB is 0 after a file sets it and the environment
 //     overrides it with 0, distinguishing this from a loader that only
 //     applies a nonzero environment value
+//  20. a blank memory limit falls through instead of failing to boot — checks:
+//     Runtime.MemoryLimitMiB for an empty and a whitespace-only variable, over
+//     both the default and a file-set ceiling, and that whitespace-padded
+//     digits still parse
+//  21. a memory limit too wide for an int is refused as out of range — checks,
+//     per case: that the error names MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB,
+//     quotes the value, says it is too large rather than not a number, and
+//     that Load returned no configuration; plus the neighbouring boundary where
+//     the value is a legal int and runtime.memoryLimitMiB's own ceiling is what
+//     refuses it
+//  22. an unset path stays unset rather than becoming the working directory —
+//     checks: that an empty data.dir and an empty library path are reported as
+//     empty, quoting neither "." nor the working directory, whichever source
+//     left them blank
+//  23. each connection cap resolves from the default, the file and the
+//     environment — checks, per cap: HTTP.MaxConnections or
+//     HTTP.MaxConnectionsPerAddress with nothing set, with a file setting it,
+//     with a variable setting it, and with the variable set over the file
+//  24. a file can set both connection caps at once — checks:
+//     HTTP.MaxConnections, HTTP.MaxConnectionsPerAddress and HTTP.Addr from one
+//     http: block, so neither key can be read into the other's field
+//  25. the environment can lift a connection cap the file set — checks, per
+//     cap: the resolved value is 0 after a file sets a ceiling and the
+//     environment overrides it with 0
+//  26. a blank connection cap falls through instead of failing to boot —
+//     checks, per cap: the resolved value for an empty and a whitespace-only
+//     variable, over both the default and a file-set ceiling, and that
+//     whitespace-padded digits still parse
+//  27. a connection cap that is not a whole number is rejected — checks, per
+//     cap: that the error names the variable and quotes the value, and that
+//     Load returned no configuration
+//  28. a connection cap too wide for an int is refused as out of range —
+//     checks, per cap and value: that the error names the variable, quotes the
+//     value and says it is too large rather than unparseable, plus the
+//     boundary where math.MaxInt parses and is applied
+//  29. a negative connection cap is refused whichever source supplied it —
+//     checks, per cap: that the error carries "<setting>: must not be negative"
+//     whether the value came from the file or the environment, and that Load
+//     returned no configuration
+//  30. neither connection cap has a flag — checks: that Load rejects
+//     --http-max-connections and --http-max-connections-per-address as
+//     undefined, and that the usage text reached the usage writer
+//  31. each streaming duration resolves from the default, the file and the
+//     environment — checks, per duration: Streaming.Lifetime or
+//     Streaming.IdleTimeout with nothing set, with a file setting it, with a
+//     variable setting it, and with the variable set over the file
+//  32. a file can set both streaming durations at once — checks:
+//     Streaming.Lifetime, Streaming.IdleTimeout and Streaming.SigningKey from
+//     one streaming: block, at two different durations, so neither key can be
+//     read into the other's field
+//  33. the environment can lift a streaming duration the file set — checks,
+//     per duration: the resolved value is 0 after a file sets one and the
+//     environment overrides it with "0s"
+//  34. a blank streaming duration falls through instead of failing to boot —
+//     checks, per duration: the resolved value for an empty and a
+//     whitespace-only variable, over both the default and a file-set value,
+//     and that a whitespace-padded duration still parses
+//  35. a streaming duration the clock cannot read is rejected — checks, per
+//     duration and value: that the error names the variable, quotes the value
+//     and says it is not a duration, and that Load returned no configuration
+//  36. a file whose streaming duration nothing parses is rejected, naming the
+//     YAML path — checks, per duration: the substrings identifying the setting
+//     and the file, and that a bare number written without a unit is refused
+//     rather than read as nanoseconds
+//  37. a negative streaming duration is refused whichever source supplied it —
+//     checks, per duration: that the error carries "<setting>: must not be
+//     negative" whether the value came from the file or the environment, and
+//     that Load returned no configuration
+//  38. the lifetime is capped and the idle timeout is not — checks:
+//     Streaming.Lifetime at exactly streaming.MaxLifetime, the error naming
+//     streaming.lifetime and quoting the cap one minute past it, and
+//     Streaming.IdleTimeout at a value far beyond that cap
+//  39. neither streaming duration has a flag — checks: that Load rejects
+//     --streaming-lifetime and --streaming-idle-timeout as undefined, and that
+//     the usage text reached the usage writer
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
 //     Validate directly. Scenario 11 asserts only that Load surfaces them.
 //   - Reading the real os.Environ or os.Args, which is cmd/mediaserver's job
 //     and is exercised end to end in cmd/mediaserver/main_test.go.
+//   - yaml.v3's own wording for a value of the wrong type. Scenario 36's
+//     unquoted-number case asserts that such a document is refused and names
+//     the file, and nothing about the sentence the decoder chose.
+//   - That a configured lifetime reaches the Streamer that issues URLs with it.
+//     Load resolves a value; whether cmd/mediaserver hands it on is that
+//     package's wiring, and main_test.go asserts it against a real grant.
 package config_test
 
 import (
@@ -78,13 +159,16 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
 // noEnv is an environment in which nothing is set. Load reads the environment
@@ -111,6 +195,117 @@ func writeConfigFile(t *testing.T, body string) string {
 		t.Fatalf("writing the configuration file: %v", err)
 	}
 	return path
+}
+
+// connectionCap is one of the two connection ceilings, described well enough
+// for a scenario to drive it through all three sources without naming either
+// setting twice.
+//
+// The two are deliberately identical in every respect a loader can see — the
+// same blank-tolerant parse, the same "zero means no cap", the same absence of
+// a flag — so the scenarios below are written once and run against both. A
+// change that reached only one of them is what these tables exist to catch.
+type connectionCap struct {
+	// name is how a scenario names the setting in its subtest.
+	name string
+	// env is the environment variable that overrides it.
+	env string
+	// yaml renders a whole document setting it to v.
+	yaml func(v int) string
+	// setting is the path Validate reports a problem with it against.
+	setting string
+	// get reads the resolved value out of a Config, so the assertions below
+	// need no reflection to say which field they mean.
+	get func(config.Config) int
+	// wantDefault is the value Defaults declares. Written out rather than read
+	// back from Defaults so that this file states the wiring's own expectation;
+	// config_test.go pins the same two numbers as the policy they are.
+	wantDefault int
+}
+
+// connectionCaps returns the two ceilings, in the order internal/config
+// declares them.
+func connectionCaps() []connectionCap {
+	return []connectionCap{
+		{
+			name:        "the total connection cap",
+			env:         config.EnvHTTPMaxConnections,
+			yaml:        func(v int) string { return fmt.Sprintf("http:\n  maxConnections: %d\n", v) },
+			setting:     "http.maxConnections",
+			get:         func(c config.Config) int { return c.HTTP.MaxConnections },
+			wantDefault: 256,
+		},
+		{
+			name:        "the per-address connection cap",
+			env:         config.EnvHTTPMaxConnectionsPerAddress,
+			yaml:        func(v int) string { return fmt.Sprintf("http:\n  maxConnectionsPerAddress: %d\n", v) },
+			setting:     "http.maxConnectionsPerAddress",
+			get:         func(c config.Config) int { return c.HTTP.MaxConnectionsPerAddress },
+			wantDefault: 16,
+		},
+	}
+}
+
+// streamingDuration is one of the two streaming durations, described well
+// enough for a scenario to drive it through every source without naming either
+// setting twice. It is connectionCap's counterpart for a value written as a Go
+// duration string rather than as a number, and the two are deliberately alike:
+// the same blank-tolerant parse, the same "zero means the default", the same
+// absence of a flag.
+//
+// One difference is worth stating rather than leaving to be inferred from the
+// zero below. wantDefault is 0 for both of these, and 0 is the default rather
+// than the absence of one: internal/streaming reads a zero Lifetime as
+// streaming.DefaultLifetime and a zero IdleTimeout as its own, so
+// config.Defaults sets neither on purpose — where it ships 256 and 16 for the
+// caps because those numbers are this package's own policy. A scenario asserting
+// "nothing overrode the default" therefore asserts 0 here and a positive number
+// there, and a scenario overriding a file's value with 0 is asserting that an
+// explicit "use the package default" wins over the file rather than reading as
+// unset.
+type streamingDuration struct {
+	// name is how a scenario names the setting in its subtest.
+	name string
+	// env is the environment variable that overrides it.
+	env string
+	// yaml renders a whole document setting it to v.
+	//
+	// v is the document's own text rather than a time.Duration, so that a case
+	// can supply something time.ParseDuration will refuse — which is most of
+	// what there is to get wrong about a setting written by hand.
+	yaml func(v string) string
+	// setting is the path Validate reports a problem with it against.
+	setting string
+	// get reads the resolved value out of a Config, so the assertions below
+	// need no reflection to say which field they mean.
+	get func(config.Config) time.Duration
+	// wantDefault is the value Defaults leaves this at. See the type's own doc
+	// for why it is zero and why that is not the same statement connectionCap's
+	// wantDefault makes.
+	wantDefault time.Duration
+}
+
+// streamingDurations returns the two durations, in the order internal/config
+// declares them.
+func streamingDurations() []streamingDuration {
+	return []streamingDuration{
+		{
+			name:        "the stream-URL lifetime",
+			env:         config.EnvStreamingLifetime,
+			yaml:        func(v string) string { return fmt.Sprintf("streaming:\n  lifetime: %s\n", v) },
+			setting:     "streaming.lifetime",
+			get:         func(c config.Config) time.Duration { return c.Streaming.Lifetime },
+			wantDefault: 0,
+		},
+		{
+			name:        "the stream idle timeout",
+			env:         config.EnvStreamingIdleTimeout,
+			yaml:        func(v string) string { return fmt.Sprintf("streaming:\n  idleTimeout: %s\n", v) },
+			setting:     "streaming.idleTimeout",
+			get:         func(c config.Config) time.Duration { return c.Streaming.IdleTimeout },
+			wantDefault: 0,
+		},
+	}
 }
 
 // manyLibrariesYAML renders a document declaring n valid library roots. It is
@@ -909,6 +1104,159 @@ libraries:
 		}
 	})
 
+	t.Run("a memory limit too wide for an int is refused as out of range", func(t *testing.T) {
+		t.Parallel()
+
+		// strconv.Atoi fails two distinguishable ways, and the loader says which:
+		// a value that is not digits at all is "not a whole number of MiB"
+		// (scenario 17), while digits that overflow an int are "too large a number
+		// of MiB". The distinction is the whole point — an operator who typed one
+		// zero too many is told the number is too big, not that it is not a number.
+		tests := []struct {
+			name  string
+			value string
+		}{
+			{name: "more digits than any int can hold", value: "99999999999999999999"},
+			{name: "one past the largest int64", value: "9223372036854775808"},
+			// Overflow in the other direction has to be refused rather than
+			// wrapped: a wrapped negative would land back inside Validate's
+			// accepted range on some magnitudes, and a wrapped positive would be
+			// applied as a real ceiling nobody asked for.
+			{name: "the same magnitude negative", value: "-99999999999999999999"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that the error names the environment
+				// variable, quotes the rejected value and reports it as too large
+				// rather than as unparseable, and that Load returned no
+				// configuration.
+				t.Parallel()
+
+				cfg, err := config.Load(nil,
+					envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: tc.value}), io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the out-of-range value rejected", cfg)
+				}
+				if !strings.Contains(err.Error(), config.EnvRuntimeMemoryLimitMiB) {
+					t.Errorf("Load() = %v, want it to name %s", err, config.EnvRuntimeMemoryLimitMiB)
+				}
+				if !strings.Contains(err.Error(), tc.value) {
+					t.Errorf("Load() = %v, want it to quote the value that was rejected", err)
+				}
+				if !strings.Contains(err.Error(), "too large") {
+					t.Errorf("Load() = %v, want it to report the number as too large rather than as "+
+						"unparseable: the operator typed digits, just too many of them", err)
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error; a rejected value must not "+
+						"yield a half-resolved configuration", cfg)
+				}
+			})
+		}
+
+		t.Run("a legal int past the conversion ceiling is refused by validation instead", func(t *testing.T) {
+			// Attributes checked: that the error names runtime.memoryLimitMiB
+			// rather than the environment variable's parse failure, and that Load
+			// returned no configuration.
+			t.Parallel()
+
+			// The boundary partner of the cases above. math.MaxInt parses cleanly —
+			// it is exactly what an int holds — so the environment layer passes it
+			// through and Validate's own ceiling (math.MaxInt >> 20, the largest
+			// value that survives applyMemoryLimit's shift into bytes) is what
+			// refuses it. Two different rejections, two different messages.
+			cfg, err := config.Load(nil,
+				envOf(map[string]string{config.EnvRuntimeMemoryLimitMiB: fmt.Sprint(math.MaxInt)}), io.Discard)
+			if err == nil {
+				t.Fatalf("Load() = %+v, nil; want the value refused by validation", cfg)
+			}
+			if !strings.Contains(err.Error(), "runtime.memoryLimitMiB") {
+				t.Errorf("Load() = %v, want it to name runtime.memoryLimitMiB: this value parsed, "+
+					"it is the conversion to bytes that it does not survive", err)
+			}
+			if strings.Contains(err.Error(), "is not a whole number of MiB") {
+				t.Errorf("Load() = %v, want it not to claim the value is unparseable", err)
+			}
+			if cfg.Runtime.MemoryLimitMiB != 0 {
+				t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+			}
+		})
+	})
+
+	t.Run("an unset path stays unset rather than becoming the working directory", func(t *testing.T) {
+		t.Parallel()
+
+		// filepath.Clean("") is ".", a real and valid path, so cleaning an unset
+		// value would silently put the index wherever the process happened to
+		// start and report a blank library root as `"." must be absolute` instead
+		// of as the omission it is. Preserving the empty string is what keeps "not
+		// configured" reportable as itself, and each case below asserts on both
+		// halves: the setting is named as empty, and "." is nowhere in the error.
+		tests := []struct {
+			name string
+			args func(t *testing.T) []string
+			env  map[string]string
+			want string
+		}{
+			{
+				name: "data.dir blanked by the environment",
+				args: func(*testing.T) []string { return nil },
+				env:  map[string]string{config.EnvDataDir: ""},
+				want: "data.dir: must not be empty",
+			},
+			{
+				name: "data.dir blanked by the file",
+				args: func(t *testing.T) []string {
+					return []string{"--config", writeConfigFile(t, "data:\n  dir: \"\"\n")}
+				},
+				want: "data.dir: must not be empty",
+			},
+			{
+				name: "data.dir blanked by the flag",
+				args: func(*testing.T) []string { return []string{"--data-dir", ""} },
+				want: "data.dir: must not be empty",
+			},
+			{
+				name: "a library root with no path at all",
+				args: func(t *testing.T) []string {
+					return []string{"--config", writeConfigFile(t,
+						"libraries:\n  - name: Filme\n    type: movie\n    path: \"\"\n")}
+				},
+				want: "libraries[0].path: must not be empty",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the error names the setting as empty, the
+				// error never quotes ".", and Load returned no configuration.
+				t.Parallel()
+
+				lookup := noEnv
+				if tc.env != nil {
+					lookup = envOf(tc.env)
+				}
+
+				cfg, err := config.Load(tc.args(t), lookup, io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the blank path reported", cfg)
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("Load() = %v, want it to say %q", err, tc.want)
+				}
+				if strings.Contains(err.Error(), `"."`) {
+					t.Errorf("Load() = %v, want it not to quote \".\": an unset path that was cleaned "+
+						"into the working directory is a server that writes its index wherever it "+
+						"happened to start", err)
+				}
+				if cfg.Data.Dir != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
+	})
+
 	t.Run("an unusable command line is rejected", func(t *testing.T) {
 		// Attributes checked: the returned error, and what reached the usage writer.
 		t.Parallel()
@@ -932,6 +1280,745 @@ libraries:
 		}
 		if !strings.Contains(err.Error(), "scan") {
 			t.Errorf("Load() = %v, want it to quote the unexpected argument", err)
+		}
+	})
+
+	t.Run("each connection cap resolves from the default, the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// The whole precedence chain for one setting, run against both caps.
+		// A household that never touches either gets the defaults; an add-on
+		// that writes a file gets the file; a deployment that exports a
+		// variable gets the variable, whatever the file said.
+		for _, cap := range connectionCaps() {
+			t.Run(cap.name, func(t *testing.T) {
+				// Attributes checked: HTTP.MaxConnections or
+				// HTTP.MaxConnectionsPerAddress after nothing sets it, after a
+				// file sets it, and after the environment sets it over that
+				// file.
+				t.Parallel()
+
+				cfg, err := config.Load(nil, noEnv, io.Discard)
+				if err != nil {
+					t.Fatalf("no source at all: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != cap.wantDefault {
+					t.Errorf("no source at all: %s = %d, want the default %d", cap.setting, got, cap.wantDefault)
+				}
+
+				path := writeConfigFile(t, cap.yaml(12))
+				cfg, err = config.Load([]string{"--config", path}, noEnv, io.Discard)
+				if err != nil {
+					t.Fatalf("from the file: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != 12 {
+					t.Errorf("from the file: %s = %d, want 12", cap.setting, got)
+				}
+
+				cfg, err = config.Load(nil, envOf(map[string]string{cap.env: "34"}), io.Discard)
+				if err != nil {
+					t.Fatalf("from the environment: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != 34 {
+					t.Errorf("from the environment: %s = %d, want 34", cap.setting, got)
+				}
+
+				cfg, err = config.Load([]string{"--config", path},
+					envOf(map[string]string{cap.env: "34"}), io.Discard)
+				if err != nil {
+					t.Fatalf("the environment over the file: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != 34 {
+					t.Errorf("the environment over the file: %s = %d, want 34 — the add-on delivers "+
+						"this setting as a variable, so a file that still names the old value must "+
+						"not win", cap.setting, got)
+				}
+			})
+		}
+	})
+
+	t.Run("a file can set both connection caps at once", func(t *testing.T) {
+		// Attributes checked: HTTP.MaxConnections and
+		// HTTP.MaxConnectionsPerAddress from one http: block.
+		t.Parallel()
+
+		// The two live in the same YAML block, which is the arrangement where
+		// a loader that read one key into the other's field would still look
+		// right in either single-setting scenario above.
+		path := writeConfigFile(t, "http:\n  addr: 127.0.0.1:9000\n"+
+			"  maxConnections: 128\n  maxConnectionsPerAddress: 16\n")
+
+		cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+		if err != nil {
+			t.Fatalf("Load() = %v, want nil", err)
+		}
+		if got, want := cfg.HTTP.MaxConnections, 128; got != want {
+			t.Errorf("HTTP.MaxConnections = %d, want %d", got, want)
+		}
+		if got, want := cfg.HTTP.MaxConnectionsPerAddress, 16; got != want {
+			t.Errorf("HTTP.MaxConnectionsPerAddress = %d, want %d", got, want)
+		}
+		// The neighbouring key in the same block, so a document that sets all
+		// three is proof none of them displaced another.
+		if got, want := cfg.HTTP.Addr, "127.0.0.1:9000"; got != want {
+			t.Errorf("HTTP.Addr = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("the environment can lift a connection cap the file set", func(t *testing.T) {
+		t.Parallel()
+
+		for _, cap := range connectionCaps() {
+			t.Run(cap.name, func(t *testing.T) {
+				// Attributes checked: the resolved cap after a file sets a
+				// ceiling and the environment overrides it with 0.
+				t.Parallel()
+
+				// Zero means no cap, so this is how a household on a machine
+				// that is not a Pi turns the ceiling off without editing the
+				// file the add-on wrote. A loader that only applied a nonzero
+				// environment value would leave the file's 8 in place.
+				path := writeConfigFile(t, cap.yaml(8))
+				cfg, err := config.Load([]string{"--config", path},
+					envOf(map[string]string{cap.env: "0"}), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != 0 {
+					t.Errorf("%s = %d, want 0 — the environment's 0 must override the file's "+
+						"ceiling rather than read as unset", cap.setting, got)
+				}
+			})
+		}
+	})
+
+	t.Run("a blank connection cap falls through instead of failing to boot", func(t *testing.T) {
+		t.Parallel()
+
+		for _, cap := range connectionCaps() {
+			t.Run(cap.name, func(t *testing.T) {
+				// Attributes checked: the resolved cap when the variable is
+				// exported empty and when it is exported as whitespace, over
+				// both the default and a file-set ceiling, and that
+				// whitespace-padded digits still parse.
+				t.Parallel()
+
+				// The add-on supervisor restarts a container that exits, so an
+				// operator who leaves this field blank on the options form must
+				// not boot-loop the server — the same treatment
+				// MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB gets.
+				cfg, err := config.Load(nil, envOf(map[string]string{cap.env: ""}), io.Discard)
+				if err != nil {
+					t.Fatalf("blank, no file: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != cap.wantDefault {
+					t.Errorf("blank, no file: %s = %d, want the default %d — a blank value must not "+
+						"be read as an override", cap.setting, got, cap.wantDefault)
+				}
+
+				cfg, err = config.Load(nil, envOf(map[string]string{cap.env: "   "}), io.Discard)
+				if err != nil {
+					t.Fatalf("whitespace-only, no file: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != cap.wantDefault {
+					t.Errorf("whitespace-only, no file: %s = %d, want the default %d",
+						cap.setting, got, cap.wantDefault)
+				}
+
+				path := writeConfigFile(t, cap.yaml(8))
+				cfg, err = config.Load([]string{"--config", path},
+					envOf(map[string]string{cap.env: "  "}), io.Discard)
+				if err != nil {
+					t.Fatalf("whitespace-only, over a file: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != 8 {
+					t.Errorf("whitespace-only, over a file: %s = %d, want 8 — a blank environment "+
+						"value must fall through to the file's ceiling, not erase it", cap.setting, got)
+				}
+
+				cfg, err = config.Load(nil, envOf(map[string]string{cap.env: " 48 "}), io.Discard)
+				if err != nil {
+					t.Fatalf("whitespace-padded digits: Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != 48 {
+					t.Errorf("whitespace-padded digits: %s = %d, want 48 — whitespace around a real "+
+						"number is trimmed, not turned into a rejection", cap.setting, got)
+				}
+			})
+		}
+	})
+
+	t.Run("a connection cap that is not a whole number is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		for _, cap := range connectionCaps() {
+			t.Run(cap.name, func(t *testing.T) {
+				// Attributes checked: that the error names the environment
+				// variable that carried the value, quotes the value, and that
+				// Load returned no configuration.
+				t.Parallel()
+
+				cfg, err := config.Load(nil,
+					envOf(map[string]string{cap.env: "sixty-four"}), io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the value rejected", cfg)
+				}
+				// The variable's name followed by its colon rather than the
+				// name alone: MEDIAPLAYER_HTTP_MAX_CONNECTIONS is a prefix of
+				// MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS, so a bare
+				// substring match would pass on an error about the other cap.
+				if !strings.Contains(err.Error(), cap.env+": ") {
+					t.Errorf("Load() = %v, want it to name %s", err, cap.env)
+				}
+				if !strings.Contains(err.Error(), "sixty-four") {
+					t.Errorf("Load() = %v, want it to quote the value that was rejected", err)
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error; a rejected value must not "+
+						"yield a half-resolved configuration", cfg)
+				}
+			})
+		}
+	})
+
+	t.Run("a connection cap too wide for an int is refused as out of range", func(t *testing.T) {
+		t.Parallel()
+
+		// strconv.Atoi fails two distinguishable ways and the loader says
+		// which, exactly as it does for the memory limit: digits that overflow
+		// an int are "too large a number", not "not a whole number". An
+		// operator who typed one zero too many is told the number is too big.
+		values := []struct {
+			name  string
+			value string
+		}{
+			{name: "more digits than any int can hold", value: "99999999999999999999"},
+			{name: "one past the largest int64", value: "9223372036854775808"},
+			// Overflow the other way has to be refused rather than wrapped: a
+			// wrapped positive would become a cap nobody asked for, and a
+			// wrapped negative would be refused with the wrong reason.
+			{name: "the same magnitude negative", value: "-99999999999999999999"},
+		}
+
+		for _, cap := range connectionCaps() {
+			for _, tc := range values {
+				t.Run(cap.name+", "+tc.name, func(t *testing.T) {
+					// Attributes checked: that the error names the environment
+					// variable, quotes the value, says it is too large rather
+					// than unparseable, and that Load returned no
+					// configuration.
+					t.Parallel()
+
+					cfg, err := config.Load(nil,
+						envOf(map[string]string{cap.env: tc.value}), io.Discard)
+					if err == nil {
+						t.Fatalf("Load() = %+v, nil; want the out-of-range value rejected", cfg)
+					}
+					if !strings.Contains(err.Error(), cap.env+": ") {
+						t.Errorf("Load() = %v, want it to name %s", err, cap.env)
+					}
+					if !strings.Contains(err.Error(), tc.value) {
+						t.Errorf("Load() = %v, want it to quote the value that was rejected", err)
+					}
+					if !strings.Contains(err.Error(), "too large") {
+						t.Errorf("Load() = %v, want it to report the number as too large rather "+
+							"than as unparseable: the operator typed digits, just too many of "+
+							"them", err)
+					}
+					if cfg.HTTP.Addr != "" {
+						t.Errorf("Load() returned %+v alongside the error; a rejected value must "+
+							"not yield a half-resolved configuration", cfg)
+					}
+				})
+			}
+
+			t.Run(cap.name+", the largest int an operator can express is accepted", func(t *testing.T) {
+				// Attributes checked: the resolved cap for math.MaxInt, which
+				// is the boundary partner of the rows above.
+				t.Parallel()
+
+				// Unlike the memory limit, this value is never converted into
+				// bytes, so there is no second ceiling behind Atoi's: the
+				// largest int parses and is applied. A cap this size is
+				// indistinguishable from no cap at all in practice, which is
+				// the operator's business rather than the loader's.
+				cfg, err := config.Load(nil,
+					envOf(map[string]string{cap.env: fmt.Sprint(math.MaxInt)}), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil", err)
+				}
+				if got := cap.get(cfg); got != math.MaxInt {
+					t.Errorf("%s = %d, want %d", cap.setting, got, math.MaxInt)
+				}
+			})
+		}
+	})
+
+	t.Run("a negative connection cap is refused whichever source supplied it", func(t *testing.T) {
+		t.Parallel()
+
+		for _, cap := range connectionCaps() {
+			t.Run(cap.name, func(t *testing.T) {
+				// Attributes checked: that the error names the YAML path of the
+				// setting whether the value came from the file or the
+				// environment, and that Load returned no configuration.
+				t.Parallel()
+
+				// The message is asserted whole — "http.maxConnections" is a
+				// prefix of "http.maxConnectionsPerAddress", so a bare
+				// substring would be satisfied by a complaint about the other
+				// cap.
+				want := cap.setting + ": must not be negative"
+
+				fromFile := writeConfigFile(t, cap.yaml(-1))
+				cfg, err := config.Load([]string{"--config", fromFile}, noEnv, io.Discard)
+				if err == nil {
+					t.Fatalf("from the file: Load() = %+v, nil; want the negative value rejected", cfg)
+				}
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("from the file: Load() = %v, want it to say %q", err, want)
+				}
+
+				cfg, err = config.Load(nil, envOf(map[string]string{cap.env: "-1"}), io.Discard)
+				if err == nil {
+					t.Fatalf("from the environment: Load() = %+v, nil; want the negative value "+
+						"rejected", cfg)
+				}
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("from the environment: Load() = %v, want it to say %q", err, want)
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
+	})
+
+	t.Run("neither connection cap has a flag", func(t *testing.T) {
+		t.Parallel()
+
+		// Deliberate, and the same decision runtime.memoryLimitMiB got: these
+		// are once-per-deployment tuning values rather than per-invocation
+		// overrides. A flag that quietly appeared would be a fourth source
+		// with its own precedence rule, so the absence is worth pinning.
+		for _, name := range []string{"--http-max-connections", "--http-max-connections-per-address"} {
+			t.Run(name, func(t *testing.T) {
+				// Attributes checked: that Load rejects the flag and names it.
+				t.Parallel()
+
+				var usage bytes.Buffer
+				cfg, err := config.Load([]string{name, "8"}, noEnv, &usage)
+				if err == nil {
+					t.Fatalf("Load(%s) = %+v, nil; want the undefined flag rejected", name, cfg)
+				}
+				if !strings.Contains(usage.String(), "-http-addr") {
+					t.Errorf("the usage writer received %q, want the flag list", usage.String())
+				}
+			})
+		}
+	})
+
+	t.Run("each streaming duration resolves from the default, the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// The whole precedence chain for one setting, run against both
+		// durations — the same shape the connection caps get above, and the
+		// same guarantee: a household that touches neither keeps streaming's
+		// own defaults, a file gets the file, a variable gets the variable.
+		for _, dur := range streamingDurations() {
+			t.Run(dur.name, func(t *testing.T) {
+				// Attributes checked: Streaming.Lifetime or
+				// Streaming.IdleTimeout after nothing sets it, after a file
+				// sets it, after the environment sets it, and after the
+				// environment sets it over that file.
+				t.Parallel()
+
+				cfg, err := config.Load(nil, noEnv, io.Discard)
+				if err != nil {
+					t.Fatalf("no source at all: Load() = %v, want nil", err)
+				}
+				if got := dur.get(cfg); got != dur.wantDefault {
+					t.Errorf("no source at all: %s = %s, want the default %s — zero is what "+
+						"defers to streaming's own value", dur.setting, got, dur.wantDefault)
+				}
+
+				path := writeConfigFile(t, dur.yaml("45s"))
+				cfg, err = config.Load([]string{"--config", path}, noEnv, io.Discard)
+				if err != nil {
+					t.Fatalf("from the file: Load() = %v, want nil", err)
+				}
+				if got, want := dur.get(cfg), 45*time.Second; got != want {
+					t.Errorf("from the file: %s = %s, want %s", dur.setting, got, want)
+				}
+
+				// A compound form, because that is the half of
+				// time.ParseDuration a bare number of seconds would never
+				// exercise: a loader that read the digits and ignored the units
+				// would still pass the "45s" case above. Under an hour so that
+				// one value serves both durations — the lifetime's own cap is
+				// scenario 38's subject, not this one's.
+				const compound = 12*time.Minute + 30*time.Second
+				env := envOf(map[string]string{dur.env: "12m30s"})
+				cfg, err = config.Load(nil, env, io.Discard)
+				if err != nil {
+					t.Fatalf("from the environment: Load() = %v, want nil", err)
+				}
+				if got := dur.get(cfg); got != compound {
+					t.Errorf("from the environment: %s = %s, want %s", dur.setting, got, compound)
+				}
+
+				cfg, err = config.Load([]string{"--config", path}, env, io.Discard)
+				if err != nil {
+					t.Fatalf("the environment over the file: Load() = %v, want nil", err)
+				}
+				if got := dur.get(cfg); got != compound {
+					t.Errorf("the environment over the file: %s = %s, want %s — the add-on "+
+						"delivers this setting as a variable, so a file that still names the "+
+						"old value must not win", dur.setting, got, compound)
+				}
+			})
+		}
+	})
+
+	t.Run("a file can set both streaming durations at once", func(t *testing.T) {
+		// Attributes checked: Streaming.Lifetime, Streaming.IdleTimeout and
+		// Streaming.SigningKey from one streaming: block.
+		t.Parallel()
+
+		// The three live in the same YAML block, which is the arrangement where
+		// a loader that read one key into another's field would still look
+		// right in either single-setting scenario above. The two durations are
+		// deliberately different from each other: equal values would make a
+		// swap invisible.
+		const key = "0123456789abcdef0123456789abcdef"
+		path := writeConfigFile(t, "streaming:\n  signingKey: "+key+
+			"\n  lifetime: 45s\n  idleTimeout: 90s\n")
+
+		cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+		if err != nil {
+			t.Fatalf("Load() = %v, want nil", err)
+		}
+		if got, want := cfg.Streaming.Lifetime, 45*time.Second; got != want {
+			t.Errorf("Streaming.Lifetime = %s, want %s", got, want)
+		}
+		if got, want := cfg.Streaming.IdleTimeout, 90*time.Second; got != want {
+			t.Errorf("Streaming.IdleTimeout = %s, want %s — a value of %s would mean the "+
+				"lifetime was read into this field", got, want, 45*time.Second)
+		}
+		// The neighbouring key in the same block, so a document that sets all
+		// three is proof none of them displaced another. Compared rather than
+		// rendered: Reveal is the one way at a Secret, and a mismatch reports
+		// that it differed rather than what it was.
+		if cfg.Streaming.SigningKey.Reveal() != key {
+			t.Error("Streaming.SigningKey is not the value the same block set; a duration key " +
+				"was read into the credential's field or the other way round")
+		}
+	})
+
+	t.Run("the environment can lift a streaming duration the file set", func(t *testing.T) {
+		t.Parallel()
+
+		for _, dur := range streamingDurations() {
+			t.Run(dur.name, func(t *testing.T) {
+				// Attributes checked: the resolved duration after a file sets a
+				// value and the environment overrides it with "0s".
+				t.Parallel()
+
+				// Zero means "use streaming's own default", so this is how a
+				// household returns to it without editing the file the add-on
+				// wrote. A loader that only applied a nonzero environment value
+				// would leave the file's 45s in place.
+				path := writeConfigFile(t, dur.yaml("45s"))
+				cfg, err := config.Load([]string{"--config", path},
+					envOf(map[string]string{dur.env: "0s"}), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil", err)
+				}
+				if got := dur.get(cfg); got != 0 {
+					t.Errorf("%s = %s, want 0 — the environment's 0s must override the file's "+
+						"value rather than read as unset", dur.setting, got)
+				}
+			})
+		}
+	})
+
+	t.Run("a blank streaming duration falls through instead of failing to boot", func(t *testing.T) {
+		t.Parallel()
+
+		for _, dur := range streamingDurations() {
+			t.Run(dur.name, func(t *testing.T) {
+				// Attributes checked: the resolved duration when the variable is
+				// exported empty and when it is exported as whitespace, over
+				// both the default and a file-set value, and that a
+				// whitespace-padded duration still parses.
+				t.Parallel()
+
+				// The add-on supervisor restarts a container that exits, so an
+				// operator who leaves this field blank on the options form must
+				// not boot-loop the server — the same treatment
+				// MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB and both caps get.
+				cfg, err := config.Load(nil, envOf(map[string]string{dur.env: ""}), io.Discard)
+				if err != nil {
+					t.Fatalf("blank, no file: Load() = %v, want nil", err)
+				}
+				if got := dur.get(cfg); got != dur.wantDefault {
+					t.Errorf("blank, no file: %s = %s, want the default %s — a blank value must "+
+						"not be read as an override", dur.setting, got, dur.wantDefault)
+				}
+
+				cfg, err = config.Load(nil, envOf(map[string]string{dur.env: "   "}), io.Discard)
+				if err != nil {
+					t.Fatalf("whitespace-only, no file: Load() = %v, want nil", err)
+				}
+				if got := dur.get(cfg); got != dur.wantDefault {
+					t.Errorf("whitespace-only, no file: %s = %s, want the default %s",
+						dur.setting, got, dur.wantDefault)
+				}
+
+				path := writeConfigFile(t, dur.yaml("45s"))
+				cfg, err = config.Load([]string{"--config", path},
+					envOf(map[string]string{dur.env: "  "}), io.Discard)
+				if err != nil {
+					t.Fatalf("whitespace-only, over a file: Load() = %v, want nil", err)
+				}
+				if got, want := dur.get(cfg), 45*time.Second; got != want {
+					t.Errorf("whitespace-only, over a file: %s = %s, want %s — a blank "+
+						"environment value must fall through to the file's value, not erase it",
+						dur.setting, got, want)
+				}
+
+				cfg, err = config.Load(nil, envOf(map[string]string{dur.env: " 5m "}), io.Discard)
+				if err != nil {
+					t.Fatalf("whitespace-padded duration: Load() = %v, want nil", err)
+				}
+				if got, want := dur.get(cfg), 5*time.Minute; got != want {
+					t.Errorf("whitespace-padded duration: %s = %s, want %s — whitespace around a "+
+						"real duration is trimmed, not turned into a rejection", dur.setting, got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("a streaming duration the clock cannot read is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		// Every one of these is something an operator plausibly types into a
+		// settings form, and none of them is a Go duration. The bare number is
+		// the one that matters most: time.ParseDuration refuses it for want of
+		// a unit, which is exactly why the setting is carried as a string —
+		// a numeric field would have accepted 300 and quietly meant 300
+		// nanoseconds.
+		values := []struct {
+			name  string
+			value string
+		}{
+			{name: "a word", value: "bogus"},
+			{name: "a unit written out in full", value: "5 minutes"},
+			{name: "a bare number with no unit", value: "300"},
+			{name: "a unit with no number", value: "m"},
+		}
+
+		for _, dur := range streamingDurations() {
+			for _, tc := range values {
+				t.Run(dur.name+", "+tc.name, func(t *testing.T) {
+					// Attributes checked: that the error names the environment
+					// variable, quotes the value, says it is not a duration, and
+					// that Load returned no configuration.
+					t.Parallel()
+
+					cfg, err := config.Load(nil,
+						envOf(map[string]string{dur.env: tc.value}), io.Discard)
+					if err == nil {
+						t.Fatalf("Load() = %+v, nil; want the value rejected", cfg)
+					}
+					// The variable's name followed by its colon rather than the
+					// name alone, on the connection caps' own reasoning: a bare
+					// substring match would be satisfied by an error about a
+					// neighbouring variable.
+					if !strings.Contains(err.Error(), dur.env+": ") {
+						t.Errorf("Load() = %v, want it to name %s", err, dur.env)
+					}
+					if !strings.Contains(err.Error(), tc.value) {
+						t.Errorf("Load() = %v, want it to quote the value that was rejected", err)
+					}
+					if !strings.Contains(err.Error(), "is not a duration") {
+						t.Errorf("Load() = %v, want it to say the value is not a duration: the "+
+							"operator has to be told the field wants \"5m\" rather than a number", err)
+					}
+					if cfg.HTTP.Addr != "" {
+						t.Errorf("Load() returned %+v alongside the error; a rejected value must "+
+							"not yield a half-resolved configuration", cfg)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("a file whose streaming duration nothing parses is rejected, naming the YAML path", func(t *testing.T) {
+		t.Parallel()
+
+		for _, dur := range streamingDurations() {
+			t.Run(dur.name, func(t *testing.T) {
+				// Attributes checked: that the error names the setting's YAML
+				// path and the file it came from, that an unquoted bare number
+				// is refused too, and that Load returned no configuration in
+				// either case.
+				t.Parallel()
+
+				path := writeConfigFile(t, dur.yaml("bogus"))
+				cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+				if err == nil {
+					t.Fatalf("Load() = %+v, nil; want the value rejected", cfg)
+				}
+				if !strings.Contains(err.Error(), dur.setting+": ") {
+					t.Errorf("Load() = %v, want it to name %s — a file is edited by hand, so the "+
+						"error has to name the key that was typed", err, dur.setting)
+				}
+				if !strings.Contains(err.Error(), path) {
+					t.Errorf("Load() = %v, want it to name the file at %s", err, path)
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+
+				// Unquoted, so YAML hands the decoder an integer rather than a
+				// string. The value is refused either way, which is the
+				// guarantee the *string field buys: an operator who writes
+				// "300" meaning five minutes is told, rather than served a
+				// lifetime of 300 nanoseconds that expires every URL before the
+				// client can use it. The decoder's own wording is not asserted
+				// — only that the document was refused and the file named.
+				bare := writeConfigFile(t, dur.yaml("300"))
+				cfg, err = config.Load([]string{"--config", bare}, noEnv, io.Discard)
+				if err == nil {
+					t.Fatalf("a bare number: Load() = %+v, nil; want it refused rather than read "+
+						"as nanoseconds", cfg)
+				}
+				if !strings.Contains(err.Error(), bare) {
+					t.Errorf("a bare number: Load() = %v, want it to name the file at %s", err, bare)
+				}
+			})
+		}
+	})
+
+	t.Run("a negative streaming duration is refused whichever source supplied it", func(t *testing.T) {
+		t.Parallel()
+
+		for _, dur := range streamingDurations() {
+			t.Run(dur.name, func(t *testing.T) {
+				// Attributes checked: that the error names the YAML path of the
+				// setting whether the value came from the file or the
+				// environment, that it does not name the other duration, and
+				// that Load returned no configuration.
+				t.Parallel()
+
+				// Refused here rather than at streaming.New, which refuses it
+				// too: a constructor that fails is a boot loop under the add-on
+				// supervisor, where this is one of several problems reported
+				// together and fixable in one restart.
+				want := dur.setting + ": must not be negative"
+
+				fromFile := writeConfigFile(t, dur.yaml("-1s"))
+				cfg, err := config.Load([]string{"--config", fromFile}, noEnv, io.Discard)
+				if err == nil {
+					t.Fatalf("from the file: Load() = %+v, nil; want the negative value rejected", cfg)
+				}
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("from the file: Load() = %v, want it to say %q", err, want)
+				}
+
+				cfg, err = config.Load(nil, envOf(map[string]string{dur.env: "-1s"}), io.Discard)
+				if err == nil {
+					t.Fatalf("from the environment: Load() = %+v, nil; want the negative value "+
+						"rejected", cfg)
+				}
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("from the environment: Load() = %v, want it to say %q", err, want)
+				}
+				if cfg.HTTP.Addr != "" {
+					t.Errorf("Load() returned %+v alongside the error, want the zero Config", cfg)
+				}
+			})
+		}
+	})
+
+	t.Run("the lifetime is capped and the idle timeout is not", func(t *testing.T) {
+		// Attributes checked: Streaming.Lifetime at exactly streaming.MaxLifetime,
+		// the error and its substrings one minute past it, and
+		// Streaming.IdleTimeout at a value far beyond that cap.
+		t.Parallel()
+
+		// The one place the two durations stop being interchangeable, which is
+		// why this scenario is written out rather than run over the table. The
+		// cap bounds how long an observed URL keeps working on a plain-HTTP LAN;
+		// nothing equivalent bounds how long a stalled connection may sit, so
+		// the idle timeout takes any non-negative value at all.
+		cfg, err := config.Load(nil,
+			envOf(map[string]string{config.EnvStreamingLifetime: streaming.MaxLifetime.String()}),
+			io.Discard)
+		if err != nil {
+			t.Fatalf("exactly the cap: Load() = %v, want nil — streaming.New accepts this "+
+				"boundary, so refusing it here would be a configuration one package takes and "+
+				"the other does not", err)
+		}
+		if got := cfg.Streaming.Lifetime; got != streaming.MaxLifetime {
+			t.Errorf("exactly the cap: Streaming.Lifetime = %s, want %s", got, streaming.MaxLifetime)
+		}
+
+		over := (streaming.MaxLifetime + time.Minute).String()
+		cfg, err = config.Load(nil,
+			envOf(map[string]string{config.EnvStreamingLifetime: over}), io.Discard)
+		if err == nil {
+			t.Fatalf("past the cap: Load() = %+v, nil; want the value refused", cfg)
+		}
+		if !strings.Contains(err.Error(), "streaming.lifetime: ") {
+			t.Errorf("past the cap: Load() = %v, want it to name streaming.lifetime", err)
+		}
+		if !strings.Contains(err.Error(), streaming.MaxLifetime.String()) {
+			t.Errorf("past the cap: Load() = %v, want it to quote the %s cap, which is the "+
+				"number the operator has to come back under", err, streaming.MaxLifetime)
+		}
+		if cfg.HTTP.Addr != "" {
+			t.Errorf("past the cap: Load() returned %+v alongside the error, want the zero "+
+				"Config", cfg)
+		}
+
+		// Well past the lifetime's cap, and legal: this is the assertion that
+		// says the two bounds are separate rather than one rule applied twice.
+		cfg, err = config.Load(nil,
+			envOf(map[string]string{config.EnvStreamingIdleTimeout: "8760h"}), io.Discard)
+		if err != nil {
+			t.Fatalf("an uncapped idle timeout: Load() = %v, want nil", err)
+		}
+		if got, want := cfg.Streaming.IdleTimeout, 8760*time.Hour; got != want {
+			t.Errorf("an uncapped idle timeout: Streaming.IdleTimeout = %s, want %s — nothing "+
+				"bounds this setting from above", got, want)
+		}
+	})
+
+	t.Run("neither streaming duration has a flag", func(t *testing.T) {
+		t.Parallel()
+
+		// Deliberate, and the same decision the connection caps and
+		// runtime.memoryLimitMiB got: these are once-per-deployment tuning
+		// values rather than per-invocation overrides. A flag that quietly
+		// appeared would be a fourth source with its own precedence rule, so
+		// the absence is worth pinning.
+		for _, name := range []string{"--streaming-lifetime", "--streaming-idle-timeout"} {
+			t.Run(name, func(t *testing.T) {
+				// Attributes checked: that Load rejects the flag, and that the
+				// usage text reached the usage writer.
+				t.Parallel()
+
+				var usage bytes.Buffer
+				cfg, err := config.Load([]string{name, "5m"}, noEnv, &usage)
+				if err == nil {
+					t.Fatalf("Load(%s) = %+v, nil; want the undefined flag rejected", name, cfg)
+				}
+				if !strings.Contains(usage.String(), "-http-addr") {
+					t.Errorf("the usage writer received %q, want the flag list", usage.String())
+				}
+			})
 		}
 	})
 }

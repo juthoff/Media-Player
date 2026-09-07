@@ -43,13 +43,18 @@
 //     tuples which share their concatenation but split at different places
 //     produce different identifiers, for the library-and-path pair and for the
 //     recipe-and-library pair
+//  9. the key changes the identifier, and DeriveImageIDKey is deterministic —
+//     checks: the identifier for one tuple under two different keys, that
+//     DeriveImageIDKey returns the same bytes for the same configured value
+//     twice, and different bytes for two different configured values
 //
 // Out of scope:
 //   - The quality of crypto/rand. NewID delegates to rand.Text, and a unit test
 //     that graded the distribution would be testing the standard library.
-//   - The strength of SHA-256 behind ImageID. What is asserted is that the
-//     inputs reach it distinguishably; that distinct bytes hash distinctly is
-//     crypto/sha256's claim, not this package's.
+//   - The strength of HMAC-SHA256 behind ImageID. What is asserted is that the
+//     inputs and the key each reach it distinguishably; that distinct bytes
+//     hash distinctly is crypto/hmac and crypto/sha256's claim, not this
+//     package's.
 //   - Identifier stability across a rescan. That is a property of the storage
 //     layer's natural-key lookups rather than of the generator, and it is
 //     asserted there — internal/storage/repository_test.go.
@@ -70,6 +75,12 @@ import (
 // and to the thumbnail cache, so the test has to state it independently of
 // whatever the generator emitted.
 var contractIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// testImageIDKey is the key every ImageID scenario but TestImageIDKey signs
+// with. Fixed and shared, because those scenarios are about the five data
+// inputs, not about the key — varying it per call would make a collision
+// there indistinguishable from one the key caused.
+var testImageIDKey = []byte("a fixed key these scenarios all sign with")
 
 // allPrefixes is every prefix the package declares. A prefix added without a
 // line here is a kind of identifier nothing checks the shape of, which is why
@@ -200,9 +211,9 @@ type imageInput struct {
 	modTimeUnixNano int64
 }
 
-// id derives the identifier for this tuple.
+// id derives the identifier for this tuple, under testImageIDKey.
 func (in imageInput) id() string {
-	return library.ImageID(in.recipe, in.libraryID, in.relPath, in.sizeBytes, in.modTimeUnixNano)
+	return library.ImageID(testImageIDKey, in.recipe, in.libraryID, in.relPath, in.sizeBytes, in.modTimeUnixNano)
 }
 
 // baseImageInput is an ordinary file: a German series episode under a real
@@ -427,6 +438,58 @@ func TestImageID(t *testing.T) {
 						tc.left, tc.right, left)
 				}
 			})
+		}
+	})
+}
+
+// TestImageIDKey checks that the key is load-bearing, not merely accepted —
+// see the file header's scenario 9. ADR 0010 makes ImageID's output
+// getImage's whole authentication, which holds only if a caller without the
+// key cannot predict it; a build that quietly stopped mixing the key in would
+// still pass every other scenario in this file, since none of them vary it.
+func TestImageIDKey(t *testing.T) {
+	t.Parallel()
+
+	t.Run("two different keys over one tuple produce different identifiers", func(t *testing.T) {
+		// Attributes checked: the identifier for baseImageInput under
+		// testImageIDKey against the same tuple under a second key.
+		t.Parallel()
+
+		other := library.ImageID([]byte("a different fixed key"), baseImageInput.recipe,
+			baseImageInput.libraryID, baseImageInput.relPath, baseImageInput.sizeBytes,
+			baseImageInput.modTimeUnixNano)
+		if want := baseImageInput.id(); other == want {
+			t.Errorf("ImageID(...) = %q under both keys, want the key to change the identifier", want)
+		}
+	})
+
+	t.Run("DeriveImageIDKey is deterministic and distinguishes its input", func(t *testing.T) {
+		// Attributes checked: two derivations of the same configured value
+		// against each other, two derivations of different configured values
+		// against each other, and the error return.
+		t.Parallel()
+
+		first, err := library.DeriveImageIDKey([]byte("configured signing key text"))
+		if err != nil {
+			t.Fatalf("DeriveImageIDKey() = %v, want a key", err)
+		}
+		second, err := library.DeriveImageIDKey([]byte("configured signing key text"))
+		if err != nil {
+			t.Fatalf("DeriveImageIDKey() = %v, want a key", err)
+		}
+		if string(first) != string(second) {
+			t.Errorf("DeriveImageIDKey() over the same configured value returned two different "+
+				"keys (%x, %x), want the same one every time so a rescan finds what a previous "+
+				"boot cached", first, second)
+		}
+
+		third, err := library.DeriveImageIDKey([]byte("a different configured signing key"))
+		if err != nil {
+			t.Fatalf("DeriveImageIDKey() = %v, want a key", err)
+		}
+		if string(first) == string(third) {
+			t.Error("DeriveImageIDKey() over two different configured values returned the same " +
+				"key, want them to differ")
 		}
 	})
 }

@@ -22,8 +22,11 @@
 //  2. a file the walk cannot trust reports nothing rather than guessing —
 //     checks: Info.Faststart for an mdat with no moov behind it, an empty file,
 //     a header cut short, a box smaller than its own header, a 64-bit length
-//     smaller than its own header, a type that is not four printable
-//     characters, and a box claiming to run past the end of the file
+//     smaller than its own header, a 64-bit box with too few bytes left to hold
+//     that header at all, a 64-bit length too large to hold in an int64, a
+//     64-bit length claiming to run past the end of the file, a type that is not
+//     four printable characters, and a 32-bit box claiming to run past the end
+//     of the file
 //  3. the walk is bounded — checks: Info.Faststart for a file whose moov sits
 //     behind more boxes than the walk will read
 //  4. the walk only runs for the container it describes — checks:
@@ -39,6 +42,7 @@ package media_test
 
 import (
 	"encoding/binary"
+	"math"
 	"testing"
 )
 
@@ -147,6 +151,31 @@ func TestFaststart(t *testing.T) {
 		{
 			name:   "a 64-bit length smaller than its own header ends the walk",
 			layout: concat(rawBox64(8, "mdat", make([]byte, 32)), box("moov", []byte("metadata"))),
+			want:   nil,
+		},
+		{
+			name: "a 64-bit box with too few bytes left to hold that header ends the walk",
+			// Twelve bytes in total: enough for the eight-byte header that
+			// announces the 64-bit form, and four short of the sixteen the real
+			// length would have to be read out of. Reading it anyway is how a
+			// truncated file would hand the walk a length nobody wrote.
+			layout: rawBox(1, "mdat", make([]byte, 4)),
+			want:   nil,
+		},
+		{
+			name: "a 64-bit length too large to hold in an int64 ends the walk",
+			// The one length that is not merely wrong but unrepresentable.
+			// Converting it would wrap to a negative offset, and the walk would
+			// then step backwards through bytes it has already read.
+			layout: concat(rawBox64(math.MaxUint64, "mdat", make([]byte, 32)), box("moov", []byte("metadata"))),
+			want:   nil,
+		},
+		{
+			name: "a 64-bit length claiming to run past the end of the file is not followed",
+			// The 64-bit twin of the 32-bit case below, and it needs its own
+			// row: the two lengths are read from different places and checked
+			// against remaining by different arms.
+			layout: concat(rawBox64(1<<30, "mdat", make([]byte, 32)), box("moov", []byte("metadata"))),
 			want:   nil,
 		},
 		{

@@ -33,8 +33,9 @@
 //  4. an If-Range validator decides whether the range is honoured — checks, per
 //     validator: the status code and Content-Range
 //  5. the response names the media type the contract declares — checks: the
-//     Content-Type for each indexed extension and for one that cannot reach a
-//     playable row
+//     Content-Type for each indexed extension, for each of them spelled in
+//     capitals, for one that cannot reach a playable row and for a name carrying
+//     no extension at all
 //  6. the response describes the bytes on the mount, not the row in the index —
 //     checks: Content-Length, the entity tag's shape and its size component,
 //     and that a range past the indexed size is still served
@@ -235,6 +236,13 @@ func TestRanges(t *testing.T) {
 				header: "bytes=abc",
 			},
 			{
+				// The dash makes this a well-formed spec whose first byte is not a
+				// number, which is the other half of the row above: that one has no
+				// dash at all and is refused before either end is parsed.
+				name:   "a first byte that is not a number",
+				header: "bytes=abc-1",
+			},
+			{
 				// Stricter than net/http, which reads this as no ranges and serves
 				// 200. A client that sent a range unit and then no range asked a
 				// question this server would rather answer than guess at.
@@ -242,10 +250,16 @@ func TestRanges(t *testing.T) {
 				header: "bytes=",
 			},
 			{
+				// The same empty-element drop that reads "bytes=0-1," as one range
+				// in the table above leaves this one with no spec at all, which is
+				// the refusal.
 				name:   "a range unit with only an empty element",
 				header: "bytes=,",
 			},
 			{
+				// The only spelling that reaches checkSpec's suffix < 0 guard: Cut
+				// takes the first dash and leaves "-1", where "bytes=-1" is an
+				// ordinary suffix.
 				name:   "a negative suffix",
 				header: "bytes=--1",
 			},
@@ -269,9 +283,14 @@ func TestRanges(t *testing.T) {
 			},
 			{
 				// The contract's maxLength for the parameter describes the contract
-				// and is not self-enforcing; this is where it becomes true.
+				// and is not self-enforcing; this is where it becomes true. Padded
+				// with leading zeros rather than repeated nines, so the header is
+				// refused for its length alone: a spec this long but otherwise
+				// well-formed (offset 1, open-ended) would still parse if the length
+				// cap were ever dropped, so a header that also overflows int64 could
+				// pass this row for the wrong reason.
 				name:   "a header longer than the contract's cap",
-				header: "bytes=0-" + strings.Repeat("9", 1024),
+				header: "bytes=" + strings.Repeat("0", 1020) + "1-",
 			},
 		}
 
@@ -320,6 +339,9 @@ func TestRanges(t *testing.T) {
 		p := seedPlayable(t, "Leer.mp4", nil)
 		token := p.token(t)
 
+		// "bytes=abc" is the row that pins the ordering: checkRange answers a
+		// zero-length file before it parses a spec, so even a malformed header is
+		// ignored here rather than refused.
 		for _, header := range []string{"bytes=0-499", "bytes=-500", "bytes=0-", "bytes=abc"} {
 			t.Run(header, func(t *testing.T) {
 				t.Parallel()
@@ -397,6 +419,9 @@ func TestRanges(t *testing.T) {
 				wantRange: false,
 			},
 			{
+				// Matches only because ifRangeMatches truncates the file's mtime to a
+				// second: an HTTP-date carries no finer resolution and the mtime
+				// carries nanoseconds.
 				name:      "the file's own modification time",
 				ifRange:   info.ModTime().UTC().Format(http.TimeFormat),
 				wantRange: true,
@@ -460,10 +485,27 @@ func TestRanges(t *testing.T) {
 			{name: "the other one", relPath: "Ein Film.m4v", want: "video/x-m4v"},
 			{name: "an extension a household typed in capitals", relPath: "EIN FILM.MP4", want: "video/mp4"},
 			{
+				// The other extension case-folded as well, because a fold applied to
+				// one arm and not the other is a plausible edit that the .mp4 row
+				// above would not notice.
+				name:    "the other one, typed in capitals",
+				relPath: "Ein Film.M4V",
+				want:    "video/x-m4v",
+			},
+			{
 				// Cannot reach here through a playable row, so the fallback is the
 				// honest "some bytes" type rather than a guess.
 				name:    "an extension no playable row can carry",
 				relPath: "Ein Film.mkv",
+				want:    "application/octet-stream",
+			},
+			{
+				// The boundary of the same arm: no extension at all, which is what a
+				// file whose name is only a title looks like. It reaches the fallback
+				// rather than an empty Content-Type that would send ServeContent
+				// sniffing — a 512-byte read and a seek back over SMB per request.
+				name:    "a stored name carrying no extension at all",
+				relPath: "Ein Film",
 				want:    "application/octet-stream",
 			},
 		}

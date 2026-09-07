@@ -17,10 +17,30 @@ import (
 // episode, and this index holds tens of series. Correlated subqueries keep the
 // whole listing one statement, rather than the query-per-row shape a join in
 // application code would produce.
+// season_count is tombstone-aware for the identical reason episode_count is:
+// a season survives its every episode being tombstoned — see
+// SeasonRepo.DeleteEmptyForLibrary's own doc for why that row now has to
+// outlive them — so counting every season row here would count one nothing
+// under it can currently play, the same gap SeasonRepo.ListBySeries closes
+// for the listing itself (#98). Not a bare live-episode EXISTS, for the
+// identical reason ListBySeries' own filter is not: a season with no episode
+// row at all yet is a real, older case that still counts, and only a season
+// with episode rows that are all tombstoned does not.
 const seriesColumns = `s.id, s.library_id, s.folder_name, s.title, s.year, s.image_id,
 	s.added_at, s.updated_at,
-	(SELECT count(*) FROM season WHERE season.series_id = s.id) AS season_count,
-	(SELECT count(*) FROM episode WHERE episode.series_id = s.id) AS episode_count`
+	(SELECT count(*) FROM season
+	  WHERE season.series_id = s.id
+	    AND (
+	      NOT EXISTS (SELECT 1 FROM episode WHERE episode.season_id = season.id)
+	      OR EXISTS (
+	        SELECT 1 FROM episode
+	        JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+	        WHERE episode.season_id = season.id
+	      )
+	    )) AS season_count,
+	(SELECT count(*) FROM episode
+	   JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+	  WHERE episode.series_id = s.id) AS episode_count`
 
 // SeriesRepo reads and writes series.
 //
@@ -144,10 +164,29 @@ func (r *SeriesRepo) DeleteEmptyForLibrary(ctx context.Context, libraryID string
 	return int(removed), nil
 }
 
-// Get returns one series by identifier, with its counts, or ErrNotFound.
+// liveEpisodeExists is the clause every series-level query that must not
+// surface a series with episode rows and every one of them tombstoned uses —
+// a series survives that exactly as a season does, for the identical reason
+// (see SeasonRepo.DeleteEmptyForLibrary), so hiding one is a read-time
+// filter rather than a row that stops existing. Not a bare EXISTS: a series
+// whose folder structure names it but that has no episode row at all yet —
+// an empty show just added — is a real, older case than #98 and must keep
+// showing exactly as it always did, the same distinction
+// SeasonRepo.ListBySeries draws for the identical reason.
+const liveEpisodeExists = `(
+	NOT EXISTS (SELECT 1 FROM episode WHERE episode.series_id = s.id)
+	OR EXISTS (
+		SELECT 1 FROM episode
+		JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+		WHERE episode.series_id = s.id
+	)
+)`
+
+// Get returns one series by identifier, with its counts, or ErrNotFound —
+// excluding one with no live episode. See liveEpisodeExists.
 func (r *SeriesRepo) Get(ctx context.Context, id string) (library.Series, error) {
 	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT `+seriesColumns+` FROM series s WHERE s.id = ?`, id)
+		`SELECT `+seriesColumns+` FROM series s WHERE s.id = ? AND `+liveEpisodeExists, id)
 
 	series, err := scanSeries(row)
 	if err != nil {
@@ -156,9 +195,45 @@ func (r *SeriesRepo) Get(ctx context.Context, id string) (library.Series, error)
 	return series, nil
 }
 
-// List returns series ordered by title. An empty libraryID lists every series
-// in the collection.
+// List returns series ordered by title, excluding one with no live episode.
+// An empty libraryID lists every series in the collection. See
+// liveEpisodeExists.
 func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Series, error) {
+	query := `SELECT ` + seriesColumns + ` FROM series s WHERE ` + liveEpisodeExists
+	var args []any
+	if libraryID != "" {
+		query += ` AND s.library_id = ?`
+		args = append(args, libraryID)
+	}
+	query += ` ORDER BY s.title, s.id`
+
+	rows, err := r.db.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing series: %w", translate(err))
+	}
+	defer rows.Close()
+
+	var all []library.Series
+	for rows.Next() {
+		series, err := scanSeries(rows)
+		if err != nil {
+			return nil, fmt.Errorf("listing series: %w", translate(err))
+		}
+		all = append(all, series)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing series: %w", translate(err))
+	}
+	return all, nil
+}
+
+// ListIncludingTombstoned is List without the live-episode filter, for
+// scanner.loadRoot's own snapshot, which matches series by folder name and
+// needs every series row that exists — including one whose episodes are all
+// currently tombstoned — to tell a genuinely new series from one whose files
+// have merely vanished and may yet return. See MovieRepo.ListIncludingTombstoned
+// for the identical reasoning applied to films.
+func (r *SeriesRepo) ListIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Series, error) {
 	query := `SELECT ` + seriesColumns + ` FROM series s`
 	var args []any
 	if libraryID != "" {
@@ -169,7 +244,7 @@ func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Seri
 
 	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing series: %w", err)
+		return nil, fmt.Errorf("listing series: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -177,12 +252,12 @@ func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Seri
 	for rows.Next() {
 		series, err := scanSeries(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing series: %w", err)
+			return nil, fmt.Errorf("listing series: %w", translate(err))
 		}
 		all = append(all, series)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing series: %w", err)
+		return nil, fmt.Errorf("listing series: %w", translate(err))
 	}
 	return all, nil
 }

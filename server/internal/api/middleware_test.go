@@ -11,9 +11,9 @@
 // that *is* reachable from outside, from outside.
 //
 // Scenarios:
-//  1. a streaming path is redacted and every other path is not — checks: the
-//     string redactPath returns for each of eight paths, including the prefix
-//     boundaries
+//  1. a streaming or image path is redacted and every other path is not —
+//     checks: the string redactPath returns for each path, including the
+//     prefix boundaries of both routes
 //  2. a panicking handler becomes a 500 in the contract's error shape — checks:
 //     the status code, the decoded Error.Code, that neither the panic value nor
 //     a stack trace reaches the body, and the logged record
@@ -31,6 +31,15 @@
 //     requirement requirementFor returns for eleven patterns, covering all three
 //     classes, both spellings the mux reports, and the patterns no route is
 //     registered at today
+//  8. a panic after the response has begun drops the connection rather than
+//     appending a second one — checks: the value that propagates out, the status
+//     and body the client had already been sent, and the logged record
+//  9. a panic before the response has begun is still answered through the whole
+//     chain — checks: that nothing propagated, the status code, the decoded
+//     Error.Code, and both of the records the request leaves
+//  10. a writer that will not take a deadline is reported once and served anyway
+//     — checks, per writer: whether a record was written, what it names, and that
+//     the request still reached the handler
 //
 // Out of scope:
 //   - The deadline's duration. Thirty seconds is policy; asserting the constant
@@ -124,11 +133,12 @@ func testServer(t *testing.T) (*Server, *bytes.Buffer) {
 	}
 
 	server, err := New(Options{
-		Logger:   logger,
-		DB:       db,
-		Scanner:  idleScanner{},
-		Streamer: stream,
-		Auth:     credentials,
+		Logger:       logger,
+		DB:           db,
+		Scanner:      idleScanner{},
+		Streamer:     stream,
+		Auth:         credentials,
+		ThumbnailDir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("New() = %v, want a server", err)
@@ -154,6 +164,22 @@ func (w *deadlineWriter) SetWriteDeadline(time.Time) error {
 	w.deadlines++
 	return nil
 }
+
+// refusingDeadlineWriter is a ResponseWriter whose SetWriteDeadline fails with
+// whatever a scenario puts in it.
+//
+// Separate from deadlineWriter above, which accepts every deadline: the
+// middleware's two failure branches turn on which error came back, and a single
+// writer that could do both would need a mode flag read at every call site.
+type refusingDeadlineWriter struct {
+	// ResponseWriter is the recorder the response is actually written to.
+	http.ResponseWriter
+	// err is what SetWriteDeadline refuses with.
+	err error
+}
+
+// SetWriteDeadline refuses with the configured error.
+func (w *refusingDeadlineWriter) SetWriteDeadline(time.Time) error { return w.err }
 
 // flushWriter is a ResponseWriter that records flushes, for asserting that the
 // recorder forwards one rather than swallowing it.
@@ -200,7 +226,7 @@ func requestFor(requestPath string) *http.Request {
 func TestMiddleware(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a streaming path is redacted and every other path is not", func(t *testing.T) {
+	t.Run("a streaming or image path is redacted and every other path is not", func(t *testing.T) {
 		t.Parallel()
 
 		tests := []struct {
@@ -259,6 +285,30 @@ func TestMiddleware(t *testing.T) {
 				name: "an identifier in an ordinary path is kept",
 				path: "/api/v1/movies/mv_abc123",
 				want: "/api/v1/movies/mv_abc123",
+			},
+			{
+				// Unlike an ordinary identifier, an image id is redacted: ADR 0010
+				// makes it getImage's whole authentication, and a credential that
+				// never expires is a stronger reason to keep it out of the log,
+				// not a weaker one.
+				name: "an image id collapses to the contract's spelling",
+				path: "/api/v1/images/im_abc123",
+				want: redactedImagePath,
+			},
+			{
+				name: "a doubled separator before the image route",
+				path: "//api/v1/images/im_abc123",
+				want: redactedImagePath,
+			},
+			{
+				name: "the image route named without its trailing separator",
+				path: "/api/v1/images",
+				want: redactedImagePath,
+			},
+			{
+				name: "a path that merely starts with the same letters as the image route",
+				path: "/api/v1/imagestore/im_abc123",
+				want: "/api/v1/imagestore/im_abc123",
 			},
 			{
 				name: "the root",
@@ -357,6 +407,142 @@ func TestMiddleware(t *testing.T) {
 		err, isError := recovered.(error)
 		if !isError || !errors.Is(err, http.ErrAbortHandler) {
 			t.Errorf("recover() = %v, want http.ErrAbortHandler to have propagated", recovered)
+		}
+	})
+
+	t.Run("a panic after the response has begun drops the connection rather than appending a second one", func(t *testing.T) {
+		// Attributes checked: the value that propagates out of the chain, the
+		// status and body the client had already been sent, that no error document
+		// was appended, and the logged record.
+		t.Parallel()
+
+		// The chain is built as Handler builds it — logRequest around recoverPanic
+		// — rather than recoverPanic alone, and that is the whole setup. The
+		// recorder recovery inspects is the one logRequest creates; handed a plain
+		// writer instead, the type assertion fails and the branch under test is
+		// unreachable by construction. So the two middlewares have to be composed
+		// for this to mean anything.
+		//
+		// The condition it is testing is a real one as soon as a handler streams:
+		// the status line for the partial response has already gone out, so
+		// WriteHeader(500) on top of it produces a corrupt body and a
+		// "superfluous WriteHeader" line, and the client is left parsing a range
+		// of video with an error document glued to the end of it. Re-panicking is
+		// how net/http is told to drop the connection instead, which is the only
+		// honest outcome left.
+		server, logged := testServer(t)
+		const (
+			panicValue = "the file handle was closed underneath the copy"
+			partial    = "the first megabyte of a film, notionally"
+		)
+
+		handler := server.logRequest(server.recoverPanic(
+			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusPartialContent)
+				if _, err := w.Write([]byte(partial)); err != nil {
+					t.Errorf("writing the partial response: %v", err)
+				}
+				panic(panicValue)
+			})))
+
+		under := httptest.NewRecorder()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			handler.ServeHTTP(under, httptest.NewRequest(http.MethodGet, "/stream/a-signed-token", nil))
+		}()
+
+		if recovered != panicValue {
+			t.Fatalf("recover() = %v, want the panic value %q to have propagated so net/http "+
+				"drops the connection", recovered, panicValue)
+		}
+		if under.Code != http.StatusPartialContent {
+			t.Errorf("the client was sent %d, want %d — the status line had already gone out and "+
+				"nothing may replace it", under.Code, http.StatusPartialContent)
+		}
+		if got := under.Body.String(); got != partial {
+			t.Errorf("the client was sent %q, want exactly the bytes the handler wrote (%q) — an "+
+				"error document appended to a partial body is a response no client can parse",
+				got, partial)
+		}
+		if strings.Contains(under.Body.String(), codeInternal) {
+			t.Errorf("the body carries an error document as well as the partial response: %s",
+				under.Body)
+		}
+
+		// Dropping the connection is not a reason to drop the record: this is the
+		// only trace the request leaves anywhere.
+		record := logged.String()
+		if !strings.Contains(record, "handler panicked") {
+			t.Errorf("the log is %s, want it to record the panic", record)
+		}
+		if !strings.Contains(record, panicValue) {
+			t.Errorf("the log is %s, want it to carry the panic value", record)
+		}
+		// The path is a streaming one, so what reaches the log is the contract's
+		// spelling rather than the signed token the request carried.
+		if !strings.Contains(record, redactedStreamPath) {
+			t.Errorf("the log is %s, want it to name the route as %q", record, redactedStreamPath)
+		}
+		if strings.Contains(record, "a-signed-token") {
+			t.Errorf("the log carries the stream token: %s", record)
+		}
+	})
+
+	t.Run("a panic before the response has begun is still answered through the whole chain", func(t *testing.T) {
+		// Attributes checked: that nothing propagated out, the status code, the
+		// decoded Error.Code, and that the request was logged as well as the panic.
+		t.Parallel()
+
+		// The other half of the pair above, and the reason it is asserted through
+		// the composed chain rather than left to scenario 2. Scenario 2 hands
+		// recoverPanic a plain httptest recorder, so the writer is not a *recorder*
+		// at all and recovery reaches the 500 by failing a type assertion. Here the
+		// recorder is present and reports that nothing has been written, which is
+		// the case every JSON handler would actually produce — a panic while
+		// querying the index, before a byte has gone out. The two arrive at the
+		// same answer by different routes, and only this one says the recorder's
+		// own bookkeeping is what admits it.
+		server, logged := testServer(t)
+		const panicValue = "the index handle was nil"
+
+		handler := server.logRequest(server.recoverPanic(
+			http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic(panicValue)
+			})))
+
+		under := httptest.NewRecorder()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			handler.ServeHTTP(under, httptest.NewRequest(http.MethodGet, "/api/v1/movies", nil))
+		}()
+
+		if recovered != nil {
+			t.Fatalf("recover() = %v, want nothing to have propagated — no byte had gone out, so "+
+				"the response could still be replaced with an honest one", recovered)
+		}
+		if under.Code != http.StatusInternalServerError {
+			t.Fatalf("a panic before any write produced %d, want %d (body: %s)",
+				under.Code, http.StatusInternalServerError, under.Body)
+		}
+		var body gen.Error
+		if err := json.Unmarshal(under.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decoding %q: %v", under.Body.String(), err)
+		}
+		if got, want := body.Code, codeInternal; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+
+		// Two records, not one: the panic says what went wrong and the deferred
+		// request line says what was asked for, and neither is much use alone.
+		record := logged.String()
+		if !strings.Contains(record, "handler panicked") {
+			t.Errorf("the log is %s, want it to record the panic", record)
+		}
+		if !strings.Contains(record, `"status":500`) {
+			t.Errorf("the log is %s, want the deferred request line to report the 500 the caller "+
+				"was actually sent", record)
 		}
 	})
 
@@ -574,6 +760,87 @@ func TestMiddleware(t *testing.T) {
 				}
 				// Whatever the deadline did, the request is still served: a writer
 				// that does not support deadlines must not cost a response.
+				if !served {
+					t.Error("the request did not reach the handler")
+				}
+			})
+		}
+	})
+
+	t.Run("a writer that will not take a deadline is reported once and served anyway", func(t *testing.T) {
+		t.Parallel()
+
+		// The two ways this fails are worth telling apart, which is why the
+		// middleware does. A writer that supports no deadlines at all is the
+		// ordinary case under httptest and is nothing to say anything about; a
+		// writer that supports them and refused is either a connection already in
+		// trouble or — the reason the branch is not a silent one — a future
+		// middleware wrapping the writer without an Unwrap method, which would
+		// disable the deadline on every request rather than on this one, and would
+		// otherwise leave no trace anywhere.
+		tests := []struct {
+			name string
+			// writer wraps a recorder in whatever this case needs.
+			writer func(http.ResponseWriter) http.ResponseWriter
+			// wantRecord is the message the log should carry, or empty for a case
+			// that must say nothing at all.
+			wantRecord string
+		}{
+			{
+				name: "a writer that takes the deadline says nothing",
+				writer: func(w http.ResponseWriter) http.ResponseWriter {
+					return &deadlineWriter{ResponseWriter: w}
+				},
+			},
+			{
+				name: "a writer that supports no deadlines is the ordinary case and says nothing",
+				// No wrapper: httptest's recorder implements no deadline method and
+				// offers no Unwrap, which is exactly what the controller reports as
+				// unsupported.
+				writer: func(w http.ResponseWriter) http.ResponseWriter { return w },
+			},
+			{
+				name: "a writer that supports deadlines and refused one is recorded",
+				writer: func(w http.ResponseWriter) http.ResponseWriter {
+					return &refusingDeadlineWriter{
+						ResponseWriter: w,
+						err:            errors.New("use of closed network connection"),
+					}
+				},
+				wantRecord: "could not set a write deadline",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: whether a record was written, the message and
+				// path it names, and that the handler still ran.
+				t.Parallel()
+
+				server, logged := testServer(t)
+				var served bool
+				handler := server.writeDeadline(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					served = true
+				}))
+
+				handler.ServeHTTP(tc.writer(httptest.NewRecorder()),
+					httptest.NewRequest(http.MethodGet, "/api/v1/movies", nil))
+
+				record := logged.String()
+				switch {
+				case tc.wantRecord == "" && strings.Contains(record, "could not set a write deadline"):
+					t.Errorf("the log is %s, want nothing said — a writer that never offered "+
+						"deadlines is every httptest request and every future one, and a warning "+
+						"per request is a warning nobody reads", record)
+				case tc.wantRecord != "" && !strings.Contains(record, tc.wantRecord):
+					t.Errorf("the log is %s, want it to carry %q", record, tc.wantRecord)
+				}
+				if tc.wantRecord != "" && !strings.Contains(record, "/api/v1/movies") {
+					t.Errorf("the log is %s, want it to name the request the deadline was refused on",
+						record)
+				}
+				// The bound is a bound and not a precondition: a writer that would
+				// not take one still gets its response.
 				if !served {
 					t.Error("the request did not reach the handler")
 				}

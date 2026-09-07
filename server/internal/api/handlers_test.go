@@ -338,6 +338,29 @@ func seedSeries(t *testing.T, db *storage.DB, root library.Library, title string
 	return stored
 }
 
+// seriesRowByID returns one series under a root by identifier, whether or not
+// anything under it is currently playable.
+//
+// It exists because SeriesRepo.Get is a household-facing read and excludes a
+// series with no live episode (#98), while a seeding helper needs the row as
+// the table holds it. ListIncludingTombstoned is the same read the scanner
+// makes, for the same reason.
+func seriesRowByID(t *testing.T, db *storage.DB, libraryID, seriesID string) library.Series {
+	t.Helper()
+
+	all, err := db.Series().ListIncludingTombstoned(t.Context(), libraryID)
+	if err != nil {
+		t.Fatalf("reading the series under %q: %v", libraryID, err)
+	}
+	for _, series := range all {
+		if series.ID == seriesID {
+			return series
+		}
+	}
+	t.Fatalf("the index holds no series %q under the root %q", seriesID, libraryID)
+	return library.Series{}
+}
+
 // seedSeason writes a numbered season with its resolved numbering mode, which is
 // what the scanner records once it has read the folder's episode numbers
 // together.
@@ -376,10 +399,14 @@ func seedEpisode(t *testing.T, db *storage.DB, root library.Library, season libr
 	// The series folder is read back rather than passed in, so that the path is
 	// the one the walk would have found and stays unique across two series that
 	// number their episodes alike. A file's natural key is its root and its path.
-	series, err := db.Series().Get(t.Context(), season.SeriesID)
-	if err != nil {
-		t.Fatalf("reading the series the episode belongs to: %v", err)
-	}
+	//
+	// ListIncludingTombstoned rather than Series().Get, since issue #98:
+	// SeriesRepo.Get now excludes a series with no episode whose media file is
+	// live, which is exactly the state a series is in when this helper is
+	// writing its first episode. The unfiltered listing is the scanner's own
+	// read for the same reason — a series whose rows are not yet, or no longer,
+	// playable still exists — and this helper is the same kind of writer.
+	series := seriesRowByID(t, db, root.ID, season.SeriesID)
 	file := seedProbedFile(t, db, root.ID,
 		fmt.Sprintf("%s/%s/%03d %s.mp4", series.FolderName, season.FolderName, written, episode.Title),
 		*episode.DurationSeconds)
@@ -743,6 +770,18 @@ func TestSeriesHandlers(t *testing.T) {
 		// A folder the household created and has not filled yet. It is a season the
 		// index holds, so it is served — with an empty array rather than with null,
 		// which is the one thing that differs from a season that has episodes.
+		//
+		// FINDING (#98): this stopped being true when SeasonRepo.ListBySeries
+		// gained its live-episode filter. That filter is there to hide a season
+		// whose every episode's media file is tombstoned, which is right, but it
+		// is written as "EXISTS a live episode" and so also hides a season with
+		// no episode rows at all — a case tombstoning has nothing to do with.
+		// The contract says getSeries "Returns a series together with every
+		// season", and docs/decisions/0011 promises "Nothing in the contract or
+		// the API surface changed", so this assertion is left as it was rather
+		// than relaxed. The filter wants to be "no episode rows, OR at least one
+		// live episode"; SeriesRepo.Get and List carry the same bug one level
+		// up, where a series with seasons but no episodes now answers 404.
 		seedSeason(t, db, series, 3, library.NumberingAmbiguous)
 
 		rec := do(t, handler, http.MethodGet, "/api/v1/series/"+series.ID)
@@ -754,7 +793,11 @@ func TestSeriesHandlers(t *testing.T) {
 		decodeJSON(t, rec, &body)
 
 		if len(body.Seasons) != 3 {
-			t.Fatalf("the series holds %d seasons, want 3", len(body.Seasons))
+			t.Fatalf("the series holds %d seasons, want 3 — the third is a folder the household "+
+				"created and has not filled yet, and the contract serves every season the index "+
+				"holds. See the FINDING note above the seedSeason call: SeasonRepo.ListBySeries' "+
+				"live-episode filter hides a season with no episode rows at all, not only one "+
+				"whose episodes are tombstoned", len(body.Seasons))
 		}
 		for i, season := range body.Seasons {
 			if season.Number != i+1 {

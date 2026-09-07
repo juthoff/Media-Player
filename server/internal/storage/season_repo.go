@@ -14,7 +14,9 @@ import (
 // rather than stored for the same reason the series counts are.
 const seasonColumns = `s.id, s.series_id, s.number, s.folder_name, s.title,
 	s.numbering_mode, s.added_at, s.updated_at,
-	(SELECT count(*) FROM episode WHERE episode.season_id = s.id) AS episode_count`
+	(SELECT count(*) FROM episode
+	   JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+	  WHERE episode.season_id = s.id) AS episode_count`
 
 // seasonColumnsLean is seasonColumns without the correlated episode_count
 // subquery, for a caller that is never going to read library.Season.EpisodeCount.
@@ -96,6 +98,20 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 }
 
 // Get returns one season by identifier, or ErrNotFound.
+//
+// Deliberately unfiltered on tombstone state, unlike ListBySeries: a season
+// whose episode rows are all tombstoned still comes back from here, with the
+// live-only EpisodeCount seasonColumns computes. The #98 filtering is a
+// listing concern — it decides what a household is offered — and answering
+// ErrNotFound here for a season the index plainly holds would collapse "no
+// such identifier" and "nothing under it currently plays" into one answer no
+// caller could then tell apart. A caller that must not surface an
+// all-tombstoned season reaches it through ListBySeries rather than by
+// filtering added here; if some future caller cannot, the filter belongs on
+// the query that hands out the identifier, not on this lookup.
+//
+// Nothing outside a test calls this yet: the contract has no get-a-season
+// operation, and internal/api reaches a series' seasons through ListBySeries.
 func (r *SeasonRepo) Get(ctx context.Context, id string) (library.Season, error) {
 	row := r.db.reader.QueryRowContext(ctx,
 		`SELECT `+seasonColumns+` FROM season s WHERE s.id = ?`, id)
@@ -107,10 +123,43 @@ func (r *SeasonRepo) Get(ctx context.Context, id string) (library.Season, error)
 	return season, nil
 }
 
-// ListBySeries returns a series' seasons, ordered by season number.
+// ListBySeries returns a series' seasons, ordered by season number, excluding
+// one that has episode rows and every one of them is tombstoned.
+//
+// Not "excluding one with no live episode": a season the household's folder
+// structure names but has not put a single file under yet is a real, older
+// case than #98 and has to keep showing exactly as it always did — it is the
+// season with episode rows, all of them tombstoned, that #98 adds. A season
+// survives its every episode being tombstoned — DeleteEmptyForLibrary only
+// removes one whose episode rows are genuinely gone — so this is the filter
+// that keeps that survival internal: a season nothing under it can currently
+// play stays out of the API the same way a genuinely empty one it plays
+// nothing from never stopped doing, and the same way this one did before its
+// row was ever allowed to outlive its episodes.
 func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]library.Season, error) {
-	return r.list(ctx, scanSeason,
-		`SELECT `+seasonColumns+` FROM season s WHERE s.series_id = ? ORDER BY s.number`,
+	return r.list(ctx, scanSeason, `
+		SELECT `+seasonColumns+` FROM season s
+		WHERE s.series_id = ?
+		  -- INVARIANT: this "live episode" test and seasonColumns' own episode_count
+		  -- subquery must keep agreeing on what "live" means (mf.deleted_at IS NULL).
+		  -- Together they guarantee a season this query returns has episode_count >= 1
+		  -- or no episode rows at all — never episode_count = 0 with hidden rows
+		  -- underneath. Change one without the other and that stops holding, silently.
+		  AND (
+		    NOT EXISTS (SELECT 1 FROM episode WHERE episode.season_id = s.id)
+		    OR EXISTS (
+		      -- mf here is this subquery's own alias, a separate scope from the mf
+		      -- seasonColumns' correlated subquery introduces above for episode_count
+		      -- — the two never collide today only because both stay correlated
+		      -- subqueries. A rewrite that joins media_file AS mf at this query's top
+		      -- level instead would still parse, but silently stop being the same join
+		      -- seasonColumns computes its count from.
+		      SELECT 1 FROM episode
+		      JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
+		      WHERE episode.season_id = s.id
+		    )
+		  )
+		ORDER BY s.number`,
 		seriesID)
 }
 
@@ -128,7 +177,12 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 //
 // EpisodeCount included: this is the shape an API-facing caller needs. The
 // scanner's own read of a root's seasons, which never reads EpisodeCount, goes
-// through ListByLibraryLean instead (#320).
+// through ListByLibraryLean instead (#320) — which leaves nothing outside a
+// test calling this today, since internal/api reaches seasons one series at a
+// time through ListBySeries. Note also that it is unfiltered on tombstone
+// state where ListBySeries is not: it lists every season row under the root,
+// with only its EpisodeCount reading live episodes. A caller that must not
+// surface an all-tombstoned season wants ListBySeries.
 func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.Season, error) {
 	return r.list(ctx, scanSeason,
 		`SELECT `+seasonColumns+` FROM season s
@@ -173,7 +227,7 @@ func (r *SeasonRepo) list(
 ) ([]library.Season, error) {
 	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing seasons: %w", err)
+		return nil, fmt.Errorf("listing seasons: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -181,24 +235,37 @@ func (r *SeasonRepo) list(
 	for rows.Next() {
 		season, err := scan(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing seasons: %w", err)
+			return nil, fmt.Errorf("listing seasons: %w", translate(err))
 		}
 		seasons = append(seasons, season)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing seasons: %w", err)
+		return nil, fmt.Errorf("listing seasons: %w", translate(err))
 	}
 	return seasons, nil
 }
 
 // DeleteEmptyForLibrary removes every season under a root that holds no
-// episodes, and reports how many rows went.
+// episode rows at all, and reports how many rows went.
 //
-// Cascading from media_file is the only removal this index has, and it reaches
-// an episode but not the season it hung from: a season folder emptied on the
-// mount would otherwise leave a row behind that a series listing still counts.
-// A season is emptied rather than deleted directly because nothing observes a
-// folder disappearing — the walk only observes the files that are still there.
+// Deliberately "no episode rows", not "no episode with a live media file":
+// an episode row survives its file being tombstoned, since issue #98 — the
+// cascade from media_file only fires on a real DELETE, which Tombstone/
+// TombstoneMany never issue — so a season every one of whose files has
+// merely vanished still has real episode rows under it, each carrying the
+// identifier a resurrection depends on. Pruning the season on the strength
+// of "no *live* episode" would fire season's own ON DELETE CASCADE onto
+// those rows in the very same scan that tombstoned their files, destroying
+// the identifiers and the progress that named them — the exact loss #98
+// exists to prevent, reintroduced one join away from where the tombstone
+// was written. This call only ever removes a season once
+// MediaFileRepo.ReapTombstoned has already taken the last of its episode
+// rows for good, so what "empty" means here never had to change; what
+// changed is that a season with only tombstoned episodes is not empty by
+// this measure, and callers who must not show such a season need to filter
+// on live-episode existence at read time instead — see ListBySeries, which
+// is the only read here that does. SeasonRepo.Get deliberately does not;
+// see its own doc.
 //
 // Scoped to a root because that is the unit a scan reconciles. It carries an
 // obligation with it: a caller must already have settled which episodes under

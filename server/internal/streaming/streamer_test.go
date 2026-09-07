@@ -15,8 +15,10 @@
 //
 // This file holds the harness the other external test files in this package
 // share: the index, the fixture builder, the streamer builder and the request
-// helper. ranges_test.go builds its file on all four. The token-format helpers
-// it borrows in return live in token_test.go.
+// helper. ranges_test.go builds its file on all four, and deadline_test.go,
+// errors_test.go, resolve_test.go, roots_test.go and unreadable_unix_test.go on
+// most of them. The token-format helpers it borrows in return live in
+// token_test.go.
 //
 // Scenarios:
 //  1. New refuses what it cannot work without — checks, per bad option: the
@@ -65,10 +67,17 @@
 //     no path, and that Serve returned at all rather than parking in open(2).
 //     It lives in streamer_unix_test.go, because staging a pipe needs a syscall
 //     that is not defined on every GOOS
+//  13. Unsigned reports the state Issue and Serve fail closed on — checks, per
+//     configured key: Streamer.Unsigned, and the Issue outcome it has to agree
+//     with, either ErrUnsigned or a Grant carrying a /stream/ URL
 //
 // Out of scope:
 //   - Range handling and the headers a successful response carries, which are
 //     ranges_test.go's subject.
+//   - Whether a library row's root is one this boot was configured with, which
+//     is roots_test.go's subject. Every scenario here is about a root that is,
+//     which is what newStreamer's default Roots keeps true without each of them
+//     having to say so.
 //   - The write deadline. httptest's ResponseRecorder does not support one, so
 //     the attempt is absorbed and there is nothing observable to assert; what
 //     is asserted here is that a stream is still served without it.
@@ -122,14 +131,29 @@ func discardLogger() *slog.Logger {
 //
 // A real SQLite file rather than a fake: the index is embedded, and what Serve
 // asks of it — a title, the file it plays from, the root that file lives under —
-// is three joins a mock would only prove itself capable of returning. Cleanup is
-// registered with t.Cleanup because this helper returns long before the test
-// does.
+// is three joins a mock would only prove itself capable of returning.
 func openIndex(t *testing.T) *storage.DB {
 	t.Helper()
 
+	db, _ := openIndexOnDisk(t)
+	return db
+}
+
+// openIndexOnDisk opens the same index and returns the file it lives in
+// alongside the handle.
+//
+// The path is what a second connection to the same database needs, and a second
+// connection is the only way to write a state internal/storage will not produce:
+// its reader pool is opened query_only and its writer is reachable only through
+// the repositories. resolve_test.go uses it to stage an index that contradicts
+// itself. Cleanup is registered with t.Cleanup because this helper returns long
+// before the test does.
+func openIndexOnDisk(t *testing.T) (*storage.DB, string) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "index.db")
 	db, err := storage.Open(t.Context(), storage.Options{
-		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Path:   path,
 		Logger: discardLogger(),
 	})
 	if err != nil {
@@ -140,7 +164,7 @@ func openIndex(t *testing.T) *storage.DB {
 			t.Errorf("closing the index: %v", err)
 		}
 	})
-	return db
+	return db, path
 }
 
 // seedRoot reconciles one configured library root into the index and returns it
@@ -205,16 +229,31 @@ func indexMovie(t *testing.T, db *storage.DB, root library.Library, file library
 }
 
 // newStreamer builds a Streamer, filling in only the logger a scenario has no
-// opinion about.
+// opinion about, plus Roots when the scenario has not said which roots it
+// wants trusted.
 //
 // The signing key is deliberately never defaulted: an empty key is the
 // unconfigured server, which is a scenario in this package rather than an
 // oversight, so every caller says which one it wants.
+//
+// Roots defaults to every root already synced into opts.DB, mirroring
+// production: main.go always passes streaming.New the same roots it just gave
+// LibraryRepo.Sync. A scenario deliberately testing an unconfigured root sets
+// Roots itself, which this leaves untouched.
 func newStreamer(t *testing.T, opts streaming.Options) *streaming.Streamer {
 	t.Helper()
 
 	if opts.Logger == nil {
 		opts.Logger = discardLogger()
+	}
+	if opts.Roots == nil && opts.DB != nil {
+		synced, err := opts.DB.Libraries().List(t.Context())
+		if err != nil {
+			t.Fatalf("listing synced libraries for default Roots: %v", err)
+		}
+		for _, lib := range synced {
+			opts.Roots = append(opts.Roots, lib.Path)
+		}
 	}
 	stream, err := streaming.New(opts)
 	if err != nil {
@@ -1048,6 +1087,83 @@ func TestStreamer(t *testing.T) {
 		if logged.Len() != 0 {
 			t.Errorf("New() logged %s, want nothing: the startup warning in cmd/mediaserver is the "+
 				"single voice on a key that is too short", logged.String())
+		}
+	})
+
+	t.Run("Unsigned reports the state Issue and Serve fail closed on", func(t *testing.T) {
+		t.Parallel()
+
+		// The one piece of the fail-closed state anything outside this package is
+		// meant to read (#105), and the api package puts it on getServerInfo. It
+		// is asserted against Issue in the same breath rather than on its own,
+		// because a report that agrees with nothing is a second source of truth: a
+		// monitor has to be told "up and cannot stream" exactly when playback
+		// refuses, or reading it is worse than reading nothing.
+		//
+		// The rows are the same key ladder the floor scenario above walks, both
+		// sides of MinSigningKeyBytes included, because Unsigned answers for a
+		// short key and an absent one alike and nothing outside would otherwise
+		// notice the two parting company.
+		tests := []struct {
+			name string
+			key  string
+			// wantUnsigned is whether a Streamer over this key holds no signer,
+			// which is also whether Issue refuses every title it is handed.
+			wantUnsigned bool
+		}{
+			{
+				name:         "no key at all, which is the unconfigured server",
+				wantUnsigned: true,
+			},
+			{
+				name:         "a key an operator typed as though it were a password",
+				key:          shortSigningKey,
+				wantUnsigned: true,
+			},
+			{
+				name:         "one byte under the minimum, which is the nearest refusal",
+				key:          strings.Repeat("k", streaming.MinSigningKeyBytes-1),
+				wantUnsigned: true,
+			},
+			{
+				name: "exactly the minimum, which is the nearest acceptance",
+				key:  strings.Repeat("k", streaming.MinSigningKeyBytes),
+			},
+			{
+				name: "a key of a reasonable length, which is the working server",
+				key:  testSigningKey,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Streamer.Unsigned, and the Issue outcome it has
+				// to agree with — ErrUnsigned, or a Grant carrying a /stream/ URL.
+				t.Parallel()
+
+				p := seedPlayable(t, "Ein Film (2019).mp4", mediaBytes(64))
+				stream := newStreamer(t, streaming.Options{DB: p.db, SigningKey: []byte(tc.key)})
+
+				if got := stream.Unsigned(); got != tc.wantUnsigned {
+					t.Errorf("Unsigned() over a key of %d bytes = %t, want %t", len(tc.key), got, tc.wantUnsigned)
+				}
+
+				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
+				if tc.wantUnsigned {
+					if !errors.Is(err, streaming.ErrUnsigned) {
+						t.Fatalf("Issue() = %v, want ErrUnsigned: Unsigned() reports this server cannot "+
+							"sign, and the two have to be the same condition", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("Issue() = %v, want a grant: Unsigned() reports this server can sign, and "+
+						"the two have to be the same condition", err)
+				}
+				if !strings.HasPrefix(grant.URL, "/stream/") {
+					t.Errorf("Grant.URL = %q, want it rooted at the contract's /stream/", grant.URL)
+				}
+			})
 		}
 	})
 }

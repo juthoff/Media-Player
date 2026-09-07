@@ -20,10 +20,13 @@
 //  1. a series takes its title and year from its own folder name, scrubbed of
 //     the control and bidi-formatting characters a folder name can carry —
 //     checks: ParsedSeries.FolderName, ParsedSeries.Title, ParsedSeries.Year,
-//     including for the two fallbacks a folder that parses to nothing takes
+//     including for the two fallbacks a folder that parses to nothing takes,
+//     and for the two space characters the second of those fallbacks marks
+//     nothing on, because it recognises neither
 //  2. a series folder that is not a single directory below the root is refused
 //     outright — checks: ParsedSeries.FolderName, ParsedSeries.Seasons,
-//     Unmatched.Reason and Unmatched.Path for every path handed in
+//     Unmatched.Reason and Unmatched.Path for every path handed in, and that
+//     the report comes back empty when no path was handed in at all
 //  3. the folder names read as a season, and the ones declined — checks:
 //     ParsedSeason.Number, ParsedSeason.FolderName, ParsedSeason.Title, and
 //     Unmatched.Reason for the declined ones, including a season title carrying
@@ -191,6 +194,34 @@ func TestParseSeriesTitle(t *testing.T) {
 			year:       nil,
 		},
 		{
+			// The same fallback reached for a character it marks nothing on.
+			// U+00A0 is unicode.IsSpace, so strings.Fields empties the folder
+			// the way the tabs above do and the marked fallback is the one that
+			// answers — but it is neither a control character nor category Cf,
+			// so it comes back exactly as it was written rather than as U+FFFD.
+			// A title that renders as blank, which is the cost of the folder
+			// being the only thing there is to show; not a title that can
+			// reorder what renders around it, which is the whole reason the
+			// fallback marks anything at all.
+			name:       "a folder named in a no-break space alone",
+			folder:     noBreakSpace,
+			wantFolder: noBreakSpace,
+			want:       noBreakSpace,
+			year:       nil,
+		},
+		{
+			// One Unicode category further out than the case above — Zl rather
+			// than Zs — and the rune StripControlAndBidi's own doc names as
+			// needing no carve-out of its own, because unicode.IsSpace already
+			// covers it everywhere a title is built. This is that claim asserted
+			// through the one path where nothing else survives to be the title.
+			name:       "a folder named in a line separator alone",
+			folder:     lineSeparator,
+			wantFolder: lineSeparator,
+			want:       lineSeparator,
+			year:       nil,
+		},
+		{
 			// The folder is cleaned before it becomes the prefix of every path
 			// this package builds, so two spellings of one directory cannot
 			// produce two series.
@@ -299,6 +330,31 @@ func TestParseSeriesFolderName(t *testing.T) {
 			})
 		})
 	}
+
+	// The refusal is per path handed in, not per call, so a refused folder with
+	// nothing below it has nothing to report. Worth its own case because the
+	// alternative is not an empty report but a report of one entry standing in
+	// for a file nobody handed over — a line in the scan report naming no path,
+	// which is exactly the kind of entry a household cannot act on.
+	t.Run("a refused folder with no files below it reports nothing", func(t *testing.T) {
+		// Attributes checked: ParsedSeries.FolderName, ParsedSeries.Title,
+		// ParsedSeries.Seasons, and the length of the report.
+		t.Parallel()
+
+		series, unmatched := naming.ParseSeries("../Tatort", nil, false, naming.Override{})
+		checkSeriesInvariants(t, nil, series, unmatched)
+
+		if series.FolderName != "" || series.Title != "" || len(series.Seasons) != 0 {
+			t.Errorf("ParseSeries(\"../Tatort\", nil, …) = %+v, want an empty series — a folder "+
+				"climbing out of the root is refused whether or not anything was handed in "+
+				"below it", series)
+		}
+		if len(unmatched) != 0 {
+			t.Errorf("ParseSeries(\"../Tatort\", nil, …) reported %d unmatched files %v, want none "+
+				"— the report has one entry per path handed in, and no path was",
+				len(unmatched), unmatched)
+		}
+	})
 }
 
 // TestParseSeriesSeasonFolders checks the closed set of directory names that are

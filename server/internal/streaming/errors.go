@@ -14,15 +14,19 @@ import (
 // error text reaches the add-on log, and a token that reaches a log is a
 // working credential sitting in it for longer than the token's own expiry.
 var (
-	// ErrTitleNotFound is an item type and identifier the index does not hold.
-	// Issue only. Rendered as 404.
+	// ErrTitleNotFound is an item type and identifier the index does not hold,
+	// or one it holds under a library root this boot was not configured with —
+	// locate reports both the same way, since the second is an ordinary
+	// operator edit rather than a title anyone asked for. Issue only; Serve
+	// maps it to ErrFileGone instead. Rendered as 404.
 	ErrTitleNotFound = errors.New("streaming: no title with that identifier")
 
 	// ErrUnsigned is a request to sign a URL on a server that cannot sign one:
 	// no signing key was configured, or the one that was is too short to sign
 	// with. Returned by Issue for both states, and by NewSigner for an empty
-	// key. Rendered as 500, because it is a deployment fault the caller can do
-	// nothing about and the contract declares no status for it.
+	// key. Rendered as 500: it is a deployment fault the caller can do nothing
+	// about, which is what the contract's InternalError response — declared on
+	// every operation — describes.
 	//
 	// The sentence says "usable" rather than naming emptiness, because Issue
 	// cannot tell the two apart by the time it answers and the operator-facing

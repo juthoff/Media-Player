@@ -175,6 +175,34 @@
 // a driver type. Driver errors are translated by SQLite result code, because
 // message text is not part of any API.
 //
+// Where that translation happens is a boundary rather than a call site, and
+// there are three of them. writeTx translates a write's begin, its body and
+// its commit, so a repository writing through it does not call translate
+// itself; a single-row read translates its own scan, which is what turns
+// sql.ErrNoRows into ErrNotFound; and a listing translates every exit its
+// query can take — the initial QueryContext, each row's scan, and rows.Err
+// once its loop has ended. EpisodeRepo.UpsertMany translates a row's own
+// error alongside these; that is a call site rather than a fourth boundary,
+// because the error is recorded into a result rather than returned to one of
+// the three above — see translate's own comment for why. A listing that runs
+// inside a transaction, such as attemptsByUserCode, hands its own errors back
+// untranslated on purpose and lets writeTx's boundary do it instead of its own.
+//
+// The third of those decides nothing reachable today, and is kept for the
+// shape rather than for an answer: none of a listing's three exits is
+// sql.ErrNoRows, because an empty listing is an empty slice rather than a
+// miss, and a SELECT violates no constraint — so translate hands back
+// whatever it was given at each of them. It is there so that no read leaves a
+// repository by a route that has not been through it, and so that the listing
+// written next is copied from a body where the funnel is already in place at
+// every exit rather than only the last one. What a listing's query or rows.Err
+// reports is left as the driver phrased it; what a row's scan reports is
+// usually the same, except where the scan is a per-table helper that also
+// calls parseTime, whose failure is a timestamp the helper could not read
+// rather than anything the driver said. Either way it is wrapped only in the
+// name of the step, and falls under the rule below for anything this package
+// does not recognise.
+//
 // ErrIndexSymlink and ErrIndexNotRegular are the third and fourth sentinels and
 // are neither of those two. Both belong to startup rather than to a request, so
 // nothing above this package matches on either in a handler; they are exported
@@ -192,15 +220,22 @@
 // that arrived wide open, there is nothing to refuse and a plant is reported as
 // itself.
 //
-// ErrNotFound and ErrConflict are the only errors safe to render to a client.
-// Anything else that leaves this package may carry driver text, and SQLite's
-// driver text names tables and columns ("no such column: title", "UNIQUE
-// constraint failed: media_file.library_id"); Open's errors, the three refusal
-// sentinels' among them, can carry the index path and the file mode found at it
-// as well, and ErrDataDirWritable's carries a shell command on top. The contract
-// forbids an error body from disclosing a filesystem path or a database
-// identifier, so an unrecognised error belongs in a log and a fixed message
-// belongs in the response. Do not pass one through.
+// ErrNotFound is the only sentinel safe to render to a client as it stands —
+// it always arrives bare, and its message adds nothing to say. ErrConflict is
+// safe to match on with errors.Is but not to render: translate wraps it around
+// the driver's own text so an operator can tell which constraint fired, and
+// that text names a table or column ("UNIQUE constraint failed:
+// media_file.library_id") the contract forbids in a response body just as
+// surely as an unrecognised error's. A handler answering a conflict writes its
+// own fixed message; it does not pass ErrConflict's through.
+//
+// Anything else that leaves this package may carry the same kind of driver
+// text. Open's errors, the three refusal sentinels' among them, can carry the
+// index path and the file mode found at it as well, and ErrDataDirWritable's
+// carries a shell command on top. The contract forbids an error body from
+// disclosing a filesystem path or a database identifier, so an unrecognised
+// error belongs in a log and a fixed message belongs in the response. Do not
+// pass one through.
 //
 // # Time
 //

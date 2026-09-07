@@ -9,6 +9,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // deviceNameMaxLength is the longest device label this server accepts, matching
@@ -67,6 +68,25 @@ func withinBounds(value string, min, max int) bool {
 // API, which is why they are the two routes the pairing rate limit covers and
 // why internal/auth caps how many attempts may be open at once.
 //
+// The name that is stored is not always the name that was sent: it goes through
+// naming.StripControlAndBidi first, because it is the only thing an approver
+// judges a device by and a name free to reorder its own display can claim to be
+// a device it is not. StripControlAndBidi's own doc assumes what comes after it
+// is a strings.Fields collapse — every caller inside internal/naming supplies
+// one — so this is that collapse, applied here for the same reason: a
+// character it deliberately keeps because it is also whitespace (an interior
+// tab, a forced line break) must not survive as one, or the approval screen
+// still lies about how the name lays out. Both of the contract's bounds are
+// then measured on what survives, so a name is never refused for length it
+// loses on the way in, and one that scrubs away to nothing is refused as
+// missing rather than stored blank (#79). Which characters go and which stay
+// is StripControlAndBidi's own subject.
+//
+// The attempt is bound to clientAddr(r) — once approved, ClaimPairing accepts
+// it only from that same address, so a device that changes address between
+// the two calls has to start over rather than complete pairing. See issue
+// #83.
+//
 // The response is the only time either code exists outside a hash, and nothing
 // logs it.
 func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
@@ -74,19 +94,27 @@ func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeBody(w, r, &request, "the request body could not be read as a pairing request") {
 		return
 	}
+	// Stripped and collapsed before either bound is checked, not after: a name of
+	// nothing but control, bidi-formatting or whitespace characters must answer
+	// the same "required" the contract promises for one that arrived empty, and
+	// the length this server enforces has to be the length an approver will
+	// actually see. strings.Fields does the collapsing and the trimming in one
+	// pass, so what auth.Start is handed below is also what was validated —
+	// nothing here computes a check on one string and stores another.
+	deviceName := strings.Join(strings.Fields(naming.StripControlAndBidi(request.DeviceName)), " ")
 	// The contract's minLength and maxLength, checked in the order that gives the
 	// more useful answer: an empty name is the likely client bug, an overlong one
 	// the likely paste. Neither message quotes what was sent.
-	if strings.TrimSpace(request.DeviceName) == "" {
+	if deviceName == "" {
 		s.invalid(w, r, "a device name is required", "deviceName")
 		return
 	}
-	if utf8.RuneCountInString(request.DeviceName) > deviceNameMaxLength {
+	if utf8.RuneCountInString(deviceName) > deviceNameMaxLength {
 		s.invalid(w, r, "the device name is too long", "deviceName")
 		return
 	}
 
-	session, err := s.auth.Start(r.Context(), request.DeviceName)
+	session, err := s.auth.Start(r.Context(), deviceName, clientAddr(r))
 	switch {
 	case errors.Is(err, auth.ErrTooManyAttempts):
 		// The global cap rather than the per-address one, and answered with the
@@ -124,10 +152,11 @@ func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
 // by the response that carries the token, so a second call with the same code is
 // refused like any other unknown one.
 //
-// 404 covers a code that never existed, one that expired and one already
-// claimed, indistinguishably. Telling them apart tells someone working through
-// guesses which of them was close, and the whole value of the long code is that
-// a wrong guess yields nothing.
+// 404 covers a code that never existed, one that expired, one approved but
+// presented from an address other than the one that opened it, and one
+// already claimed — indistinguishably. Telling them apart tells someone
+// working through guesses which of them was close, and the whole value of the
+// long code is that a wrong guess yields nothing.
 func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 	var claim gen.PairingClaim
 	if !s.decodeBody(w, r, &claim, "the request body could not be read as a pairing claim") {
@@ -142,7 +171,10 @@ func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, device, err := s.auth.Claim(r.Context(), claim.DeviceCode)
+	// Must be the same derivation Start recorded, or every claim 404s (#83):
+	// clientAddr is shared with the pairing rate limit, so a change to it for
+	// the limiter's sake breaks pairing too.
+	token, device, err := s.auth.Claim(r.Context(), claim.DeviceCode, clientAddr(r))
 	switch {
 	case err == nil:
 		// The one response in this API that carries a device token. The server
@@ -155,6 +187,10 @@ func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, auth.ErrPendingApproval):
 		// Not a refusal: the device is meant to keep polling, and a 404 here
 		// would end its loop before approval could ever arrive.
+		//
+		// Not address-bound either: a poll from another address is still told
+		// the attempt is pending, since only the token-issuing claim above
+		// checks the opening address (#83).
 		pending, err := s.auth.Pending(r.Context(), claim.DeviceCode)
 		if errors.Is(err, auth.ErrUnknownAttempt) {
 			// It expired between the claim and this read. The 404 is what the

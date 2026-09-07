@@ -258,7 +258,7 @@ func (s *Scanner) thumbnailAll(
 		// again wherever Extract is called below — the same reason relPath and
 		// duration are already locals here rather than repeated field reads.
 		streamIndex := *file.VideoStreamIndex
-		id := thumbnailID(file)
+		id := thumbnailID(s.imageIDKey, file)
 		path := s.thumbnailPath(id)
 
 		// The cache hit, and the reason a rescan is nearly free. Checked before
@@ -315,8 +315,14 @@ func (s *Scanner) thumbnailAll(
 				return
 			}
 			if err := writeThumbnail(path, image); err != nil {
+				// withoutPath, not the raw error: writeThumbnail's failures are
+				// os.PathError-shaped and render the temp file's name, which
+				// is id-derived — since ADR 0010 the id is getImage's whole
+				// authentication, and the same "no path in the log" rule
+				// media.Extract's own errors already follow above applies to
+				// it too.
 				s.logger.WarnContext(ctx, "could not write a thumbnail to the cache",
-					"library", lib.Name, "file", relPath, "error", err)
+					"library", lib.Name, "file", relPath, "error", withoutPath(err))
 				return
 			}
 
@@ -494,8 +500,15 @@ func runtimeOf(seconds *float64) (time.Duration, bool) {
 // matching what the cache actually holds, silently: the frame it exists to
 // spare would still be swept, and the next clean scan of that root would
 // re-extract it with nothing in a log to explain why.
-func thumbnailID(file library.MediaFile) string {
-	return library.ImageID(media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
+//
+// key is a parameter rather than a field read, because those two callers are
+// package-level functions with no Scanner in hand. Every call site passes
+// s.imageIDKey, and the fixed formula above only holds the callers together
+// while they do: the key is as much a part of the name as the tuple is, so two
+// of them under different keys would drift exactly as two copies of the formula
+// would.
+func thumbnailID(key []byte, file library.MediaFile) string {
+	return library.ImageID(key, media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
 		file.SizeBytes, file.ModTime.UnixNano())
 }
 
@@ -507,13 +520,43 @@ func thumbnailID(file library.MediaFile) string {
 // server ever lists. Sharding would buy a directory level to reason about and
 // nothing else.
 //
-// The join is safe by construction rather than by checking: the identifier comes
-// from library.ImageID, whose output is a prefix, an underscore and base32, so
-// it can contain neither a separator nor a traversal segment. That is also what
-// the contract's Id pattern promises for the identifier arriving on the serving
-// side, for the same reason.
+// The join is safe by construction rather than by checking, but only for this
+// caller: every id reaching this function was minted by thumbnailID, so it is
+// already a prefix, an underscore and base32, and can contain neither a
+// separator nor a traversal segment. api.imageIDPattern enforces the
+// contract's Id pattern on the serving side of getImage, against an id that
+// arrives from a URL rather than from thumbnailID — a caller there must not
+// read this comment as license to join an externally-supplied id the way this
+// function joins one it minted itself.
 func (s *Scanner) thumbnailPath(id string) string {
 	return filepath.Join(s.thumbnailDir, id+thumbnailExtension)
+}
+
+// withoutPath returns a filesystem error without the path or paths it
+// carries, so that a log line naming the path (or the id) in its own
+// attribute does not render it a second time embedded in the error.
+//
+// internal/storage's errors.go carries a same-named helper for the identical
+// reason, duplicated rather than exported: what each package's caller needs
+// stripped is a detail of that package's own error shapes, not a shared type.
+// Type assertions rather than errors.As, deliberately — see internal/storage's
+// copy for why: errors.As would find a match at any wrapping depth and
+// discard every layer above it, where a type assertion only strips one that
+// is already bare.
+//
+// Both shapes writeThumbnail can produce are handled: *fs.PathError, which
+// os.CreateTemp, Write, Chmod, Sync and Close all return and which renders one
+// path, and *os.LinkError, which os.Rename returns and which renders two —
+// the temporary name and path itself, both id-derived. Missing the second
+// would leave this function's whole reason for existing half done.
+func withoutPath(err error) error {
+	if pathErr, ok := err.(*fs.PathError); ok {
+		return pathErr.Err
+	}
+	if linkErr, ok := err.(*os.LinkError); ok {
+		return linkErr.Err
+	}
+	return err
 }
 
 // writeThumbnail puts an image at path, atomically.

@@ -32,11 +32,32 @@ const (
 	// DefaultMaxOpenAttempts bounds how many pairings may be in flight at once
 	// across the whole server.
 	//
-	// A household pairs one device at a time, so sixteen is generous. The bound
-	// exists because the per-address rate limit is not sufficient by itself on a
-	// LAN, where one machine can help itself to as many source addresses as it
-	// likes.
+	// A household pairs one device at a time, so sixteen is generous. This
+	// bound alone is not sufficient on a LAN, where one machine can help
+	// itself to as many source addresses as it likes — see
+	// DefaultMaxOpenAttemptsPerAddressGroup, which raises the cost of reaching
+	// this ceiling from one address to several groups, but does not remove the
+	// ability outright; see issue #84 and storage.OpenLimits for the residual
+	// this does not close.
 	DefaultMaxOpenAttempts = 16
+
+	// DefaultMaxOpenAttemptsPerAddressGroup bounds how many of those may share
+	// one caller's address group — storage.OpenLimits.PerAddressGroup, keyed by
+	// storage.addrGroup.
+	//
+	// Four rather than one, because a household legitimately pairs several
+	// devices from the same LAN segment close together — a TV, a phone, a
+	// tablet — and a cap of one would refuse the second while the first is
+	// still being approved. Four is short of DefaultMaxOpenAttempts, which
+	// bounds how many *groups* worth of flooding it takes to exhaust the
+	// server-wide ceiling — several distinct source blocks rather than one
+	// address's unlimited SLAAC rotation within a single block. It does not
+	// bound how many groups exist: on the ordinary home LAN, where every
+	// device shares one delegated /64, this is the household's own ceiling
+	// and a flooding device inside it can still deny pairing to the rest —
+	// see storage.OpenLimits for why that residual is accepted rather than
+	// hidden.
+	DefaultMaxOpenAttemptsPerAddressGroup = 4
 
 	// codeAttempts is how many times a colliding user code is regenerated before
 	// the attempt is given up on.
@@ -83,6 +104,11 @@ type Options struct {
 	// MaxOpenAttempts bounds concurrently-open attempts. Zero means
 	// DefaultMaxOpenAttempts; negative means unbounded, which is for tests.
 	MaxOpenAttempts int
+	// MaxOpenAttemptsPerAddressGroup bounds how many of those may share one
+	// caller's address group. Zero means
+	// DefaultMaxOpenAttemptsPerAddressGroup; negative means unbounded, which
+	// is for tests exercising MaxOpenAttempts in isolation.
+	MaxOpenAttemptsPerAddressGroup int
 	// Now is the clock every expiry is minted and checked against. Nil means
 	// time.Now.
 	Now func() time.Time
@@ -111,6 +137,9 @@ type Service struct {
 	pollInterval time.Duration
 	// maxOpenAttempts bounds concurrently-open attempts.
 	maxOpenAttempts int
+	// maxOpenAttemptsPerAddressGroup bounds how many of those may share one
+	// caller's address group.
+	maxOpenAttemptsPerAddressGroup int
 	// now is the clock.
 	now func() time.Time
 	// seen throttles the last-seen write. See seenInterval.
@@ -167,20 +196,26 @@ func New(opts Options) (*Service, error) {
 		maxOpen = DefaultMaxOpenAttempts
 	}
 
+	maxOpenPerGroup := opts.MaxOpenAttemptsPerAddressGroup
+	if maxOpenPerGroup == 0 {
+		maxOpenPerGroup = DefaultMaxOpenAttemptsPerAddressGroup
+	}
+
 	now := opts.Now
 	if now == nil {
 		now = time.Now
 	}
 
 	return &Service{
-		db:              opts.DB,
-		logger:          opts.Logger,
-		adminToken:      opts.AdminToken,
-		lifetime:        lifetime,
-		pollInterval:    pollInterval,
-		maxOpenAttempts: maxOpen,
-		now:             now,
-		seen:            newSeenTracker(),
+		db:                             opts.DB,
+		logger:                         opts.Logger,
+		adminToken:                     opts.AdminToken,
+		lifetime:                       lifetime,
+		pollInterval:                   pollInterval,
+		maxOpenAttempts:                maxOpen,
+		maxOpenAttemptsPerAddressGroup: maxOpenPerGroup,
+		now:                            now,
+		seen:                           newSeenTracker(),
 	}, nil
 }
 
@@ -201,7 +236,8 @@ type Session struct {
 	PollInterval time.Duration
 }
 
-// Start opens a pairing attempt for a device calling itself deviceName.
+// Start opens a pairing attempt for a device calling itself deviceName, from
+// addr.
 //
 // It mints both codes, stores a hash of each and returns the pair. A user code
 // that collides with an open attempt's is regenerated rather than reported: the
@@ -209,8 +245,16 @@ type Session struct {
 // rather than by a preceding read, which is what makes two concurrent calls
 // safe.
 //
-// ErrTooManyAttempts reports the global cap. Nothing else here is a refusal.
-func (s *Service) Start(ctx context.Context, deviceName string) (Session, error) {
+// addr is recorded against the attempt and Claim later requires an exact
+// match against it — see issue #83. It is the caller's job to derive addr the
+// same way for both calls; this package does not read a request itself. addr
+// also decides which address group this attempt counts against for
+// DefaultMaxOpenAttemptsPerAddressGroup — see issue #84.
+//
+// ErrTooManyAttempts reports either cap the attempt would have exceeded, the
+// household's own ceiling or one address group's share of it, without saying
+// which — see storage.OpenLimits. Nothing else here is a refusal.
+func (s *Service) Start(ctx context.Context, deviceName, addr string) (Session, error) {
 	now := s.now()
 	// Minted once: only the user code is retried below, and storage reports every
 	// unique violation on the insert as ErrCodeTaken whichever column collided.
@@ -224,14 +268,23 @@ func (s *Service) Start(ctx context.Context, deviceName string) (Session, error)
 			UserCodeHash:   hash(userCode),
 			DeviceCodeHash: hash(deviceCode),
 			ExpiresAt:      now.Add(s.lifetime),
-		}, s.maxOpenAttempts, now)
+			OpenAddr:       addr,
+		}, storage.OpenLimits{
+			Global:          s.maxOpenAttempts,
+			PerAddressGroup: s.maxOpenAttemptsPerAddressGroup,
+		}, now)
 
 		switch {
 		case errors.Is(err, storage.ErrCodeTaken):
 			continue
 		case errors.Is(err, storage.ErrTooManyAttempts):
+			// Both configured ceilings logged as context, not as a diagnosis:
+			// storage reports one undifferentiated sentinel for either, so
+			// this line cannot say which one a given refusal hit, only what
+			// they currently are. Distinguishing them would need storage to
+			// return which count it matched, which nothing here asks it for.
 			s.logger.WarnContext(ctx, "refused a pairing attempt: too many are already open",
-				"max", s.maxOpenAttempts)
+				"max", s.maxOpenAttempts, "maxPerAddressGroup", s.maxOpenAttemptsPerAddressGroup)
 			return Session{}, ErrTooManyAttempts
 		case err != nil:
 			return Session{}, err
@@ -276,20 +329,33 @@ func (s *Service) Pending(ctx context.Context, deviceCode string) (Pending, erro
 	return Pending{ExpiresAt: attempt.ExpiresAt, PollInterval: s.pollInterval}, nil
 }
 
-// Claim collects the device token for an approved attempt, exactly once.
+// Claim collects the device token for an approved attempt, exactly once, for
+// the caller at addr.
 //
 // The attempt is consumed by the write that succeeds, so the token is issued to
 // the first caller presenting the code and to no other. It returns the token and
 // the device it belongs to; the server keeps only a hash, so this return value
 // is the only copy that will ever exist.
 //
+// addr must match what Start recorded for this attempt, once it is approved,
+// or the claim is refused exactly like an unknown code — see issue #83 and
+// storage.PairingRepo.Claim for why binding it this way closes a captured
+// code's replay window without adding a distinguishable answer. That closes
+// the window for an observer with no way onto the opening address's path; one
+// already capable of ARP or NDP spoofing on the LAN segment can still
+// complete a claim from an address indistinguishable from the real device's.
+// An attempt still awaiting approval answers ErrPendingApproval from any
+// address; the binding takes effect where the token is handed over, not on
+// every poll.
+//
 // ErrPendingApproval means keep polling. ErrUnknownAttempt covers a code that
-// was never issued, one that expired and one already claimed, indistinguishably.
-func (s *Service) Claim(ctx context.Context, deviceCode string) (string, library.Device, error) {
+// was never issued, one that expired, an approved one claimed from the wrong
+// address, and one already claimed — indistinguishably from each other.
+func (s *Service) Claim(ctx context.Context, deviceCode, addr string) (string, library.Device, error) {
 	now := s.now()
 	token := newSecret()
 
-	device, err := s.db.PairingAttempts().Claim(ctx, hash(deviceCode), hash(token), now)
+	device, err := s.db.PairingAttempts().Claim(ctx, hash(deviceCode), hash(token), addr, now)
 	switch {
 	case errors.Is(err, storage.ErrPendingApproval):
 		return "", library.Device{}, ErrPendingApproval
@@ -299,6 +365,10 @@ func (s *Service) Claim(ctx context.Context, deviceCode string) (string, library
 		// working through codes, and neither is visible any other way. The code
 		// is not logged — it is live until it expires, and this is the one place
 		// that would be tempted to record it.
+		//
+		// Since #83 a device that changed address mid-pairing lands here too,
+		// indistinguishably from a captured code claimed by someone else — it
+		// has to re-pair, same as either of those.
 		s.logger.WarnContext(ctx, "refused a pairing claim: no matching open attempt")
 		return "", library.Device{}, ErrUnknownAttempt
 	case err != nil:

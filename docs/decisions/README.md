@@ -26,6 +26,8 @@ is postdate it silently, which is why its **Status** carries both dates.
 | [0007](0007-openapi-as-the-shared-contract.md) | OpenAPI is the contract shared across all clients |
 | [0008](0008-npm-workspaces.md) | Use npm workspaces, never pnpm or yarn |
 | [0009](0009-refuse-to-start-rather-than-boot-a-doubtful-index.md) | Refuse to start rather than boot a doubtful index |
+| [0010](0010-image-ids-are-the-capability.md) | A thumbnail's own id is its capability |
+| [0011](0011-tombstone-and-reap-vanished-media-files.md) | Tombstone a vanished file and reap it after 30 days |
 
 ## Writing a new one
 

@@ -44,21 +44,36 @@
 //     as a populated -show_error object, so before #324 this arrived here as an
 //     ordinary explained refusal and every file in the root was dropped for it —
 //     which the next full rescan turns into the removal of the entire library.
+//  5. context.Canceled classifies as abortRoot rather than as the per-file
+//     timeout beside it — checks: the disposition and reason returned, for the
+//     bare sentinel and for a wrapped one. Its case sits first in probe.go's
+//     switch precisely so a scan being shut down is never read as thousands of
+//     files individually refusing; falling through to the
+//     context.DeadlineExceeded case below it would file one report entry per
+//     file for a shutdown nobody's library caused.
+//  6. an ENOENT is believed only once the file is confirmed gone — checks: the
+//     disposition and reason returned for fs.ErrNotExist against a path that
+//     still exists on disk (abortRoot) and against one that does not
+//     (forgetFile). This is the one disposition that deletes a row and writes
+//     no report entry, so the Lstat behind it is the whole of what stops a
+//     replaced or unexecutable ffprobe from silently emptying a root.
+//  7. an error this package does not recognise keeps the file — checks: the
+//     disposition and reason returned for a plain errors.New value. probe.go's
+//     default arm: it cannot be reached through a real ffprobe, since every
+//     failure internal/media reports classifies into one of the cases above,
+//     but the safe default it encodes is what a future internal/media error
+//     value would land on, and "safe" here means "does not delete a title".
 //
-// Out of scope:
-//   - classifyProbeFailure's forgetFile case and its default arm. forgetFile's
-//     fs.ErrNotExist branch is exercised end to end by rescan_test.go's
-//     deleted-file scenarios. The default arm is unreachable without a fake
-//     Prober returning an error this package does not otherwise classify, and
-//     this repo's convention is no test seams for production interfaces — see
-//     probe.go's own comment on that case for why it is left undemonstrated
-//     rather than untested-and-unexplained.
+// Out of scope: none. Every arm of the switch is asserted on directly.
 package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/media"
@@ -332,5 +347,128 @@ func TestClassifyProbeFailureKeepsFileForItsOwnFaults(t *testing.T) {
 					"persisted in unmatched_file.reason and served to clients", tc.err, reason, tc.wantReason)
 			}
 		})
+	}
+}
+
+// TestClassifyProbeFailureAbortsRootOnCancellation covers scenario 5: the case
+// probe.go deliberately puts first in its switch.
+func TestClassifyProbeFailureAbortsRootOnCancellation(t *testing.T) {
+	// Attributes checked: the disposition and the reason, for the bare sentinel
+	// and for a wrapped one.
+	//
+	// The wrapped value matters for the same reason it does for
+	// ErrProbeDescriptorUnusable above: internal/media does not promise to hand
+	// the sentinel back untouched, and a classification written as an equality
+	// comparison would fall through to the per-file timeout case below it and
+	// file one unmatched_file row per file in the library for a shutdown.
+	t.Parallel()
+
+	for _, err := range []error{
+		context.Canceled,
+		fmt.Errorf("probing %s: %w", "Filme/Beispiel.mp4", context.Canceled),
+	} {
+		disposition, reason := classifyProbeFailure(err, "/library/Filme/Beispiel.mp4")
+		if disposition != abortRoot {
+			t.Errorf("classifyProbeFailure(%v, ...) disposition = %d, want abortRoot (%d) — a scan "+
+				"being shut down is not a statement about any file, and reading it as one costs "+
+				"a report entry per file in the root", err, disposition, abortRoot)
+		}
+		if reason != "" {
+			t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want empty: abortRoot carries no "+
+				"report entry", err, reason)
+		}
+	}
+}
+
+// TestClassifyProbeFailureOnMissingFile covers scenario 6: the only disposition
+// that removes a row without saying anything about why.
+//
+// Driven against a real directory rather than an invented path, because the
+// branch is a real os.Lstat and the whole point of the case is that the answer
+// depends on what is actually on disk rather than on what the error said.
+func TestClassifyProbeFailureOnMissingFile(t *testing.T) {
+	// Attributes checked: the disposition and the reason, for a path that
+	// exists and for one that does not.
+	t.Parallel()
+
+	dir := t.TempDir()
+	present := filepath.Join(dir, "Casablanca (1942).mp4")
+	if err := os.WriteFile(present, smallMP4(), 0o644); err != nil {
+		t.Fatalf("staging the file that is still there: %v", err)
+	}
+	absent := filepath.Join(dir, "Metropolis (1927).mp4")
+
+	tests := []struct {
+		name string
+		path string
+		want disposition
+		// wantName is the constant's own name, so a failure reads as more than
+		// a pair of iota values.
+		wantName string
+	}{
+		{
+			// ENOENT from something other than the file: an ffprobe binary
+			// removed or replaced mid-scan reports the same errno through
+			// exec. Believing it would delete a row for a file that is still
+			// on the mount — and, repeated across the root, empty the library.
+			name:     "an ENOENT for a file that is still there aborts the root",
+			path:     present,
+			want:     abortRoot,
+			wantName: "abortRoot",
+		},
+		{
+			// The ordinary case: the household deleted the file between the
+			// walk and the probe. Its row goes, and no report entry is written
+			// because there is nothing for anyone to act on.
+			name:     "an ENOENT for a file that has gone forgets it",
+			path:     absent,
+			want:     forgetFile,
+			wantName: "forgetFile",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the disposition and the reason.
+			t.Parallel()
+
+			disposition, reason := classifyProbeFailure(fs.ErrNotExist, tc.path)
+			if disposition != tc.want {
+				t.Errorf("classifyProbeFailure(fs.ErrNotExist, %q) disposition = %d, want %s (%d) "+
+					"— the Lstat is what tells a deleted file apart from a broken deployment, "+
+					"and getting it wrong empties a root in silence",
+					tc.path, disposition, tc.wantName, tc.want)
+			}
+			if reason != "" {
+				t.Errorf("classifyProbeFailure(fs.ErrNotExist, %q) reason = %q, want empty: "+
+					"neither of these two dispositions writes a report entry", tc.path, reason)
+			}
+		})
+	}
+}
+
+// TestClassifyProbeFailureOnAnUnrecognisedError covers scenario 7: probe.go's
+// default arm.
+//
+// It cannot be reached through a real ffprobe — every failure internal/media
+// reports classifies into one of the named cases — which is exactly why the
+// default is worth pinning: it is what a value added to internal/media, and not
+// added here, would land on, and the only acceptable answer is the one that
+// costs the household nothing.
+func TestClassifyProbeFailureOnAnUnrecognisedError(t *testing.T) {
+	// Attributes checked: the disposition and the reason.
+	t.Parallel()
+
+	err := errors.New("a failure mode internal/media does not have yet")
+
+	disposition, reason := classifyProbeFailure(err, "/library/Filme/Beispiel.mp4")
+	if disposition != keepFile {
+		t.Errorf("classifyProbeFailure(%v, ...) disposition = %d, want keepFile (%d) — an error "+
+			"this package cannot explain says nothing about the file, so the default must be the "+
+			"one that keeps the title rather than the one that deletes it",
+			err, disposition, keepFile)
+	}
+	if reason != ReasonUnreadableFile {
+		t.Errorf("classifyProbeFailure(%v, ...) reason = %q, want %q", err, reason, ReasonUnreadableFile)
 	}
 }

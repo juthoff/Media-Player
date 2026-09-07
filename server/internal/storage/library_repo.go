@@ -149,7 +149,7 @@ func (r *LibraryRepo) List(ctx context.Context) ([]library.Library, error) {
 	rows, err := r.db.reader.QueryContext(ctx,
 		`SELECT id, name, type, path, created_at, updated_at FROM library ORDER BY name`)
 	if err != nil {
-		return nil, fmt.Errorf("listing library roots: %w", err)
+		return nil, fmt.Errorf("listing library roots: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -157,12 +157,12 @@ func (r *LibraryRepo) List(ctx context.Context) ([]library.Library, error) {
 	for rows.Next() {
 		lib, err := scanLibrary(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing library roots: %w", err)
+			return nil, fmt.Errorf("listing library roots: %w", translate(err))
 		}
 		libraries = append(libraries, lib)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing library roots: %w", err)
+		return nil, fmt.Errorf("listing library roots: %w", translate(err))
 	}
 	return libraries, nil
 }

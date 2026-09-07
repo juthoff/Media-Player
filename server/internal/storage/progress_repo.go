@@ -102,9 +102,19 @@ func (r *ProgressRepo) Get(ctx context.Context, userID string, itemType library.
 // ListUnfinished returns a profile's unfinished titles, most recently watched
 // first, at most limit of them.
 //
-// This is continue-watching. Completed titles are excluded rather than sorted
-// to the bottom, and the ordering and filter together are exactly what the
-// supporting index is built for.
+// This is continue-watching as the progress table alone can answer it.
+// Completed titles are excluded rather than sorted to the bottom, and the
+// ordering and filter together are exactly what the supporting index is built
+// for.
+//
+// It joins nothing, so it cannot and does not drop a position whose title has
+// gone — including one whose file is currently tombstoned, which
+// ListContinueWatching's own media_file join does drop (#98). That is not an
+// oversight to correct here: a row this returns is still a real recorded
+// position, and this method's contract is what the profile has watched, not
+// what it can play right now. Nothing outside a test calls it; the API serves
+// continue-watching from ListContinueWatching, which is what a caller
+// rendering a shelf wants.
 //
 // A zero limit selects this package's default page size rather than reaching
 // SQL, where zero returns no rows at all — so a handler that defaults an absent
@@ -124,7 +134,7 @@ func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit 
 		 LIMIT ?`,
 		userID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("listing continue-watching: %w", err)
+		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -132,12 +142,12 @@ func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit 
 	for rows.Next() {
 		progress, err := scanProgress(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing continue-watching: %w", err)
+			return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 		}
 		all = append(all, progress)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing continue-watching: %w", err)
+		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
 	return all, nil
 }
@@ -160,6 +170,19 @@ func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit 
 // the position is still in the index and still correct, but there is nothing to
 // show for it until a scan brings the file back.
 //
+// A fourth join, against media_file, is what makes "brings the file back"
+// true rather than aspirational (#98). Tombstoning a file's row leaves its
+// movie or episode row standing — the cascade that used to remove it only
+// fires on a real DELETE — so the two left joins above keep matching a title
+// whose file is gone, and without this join the row would stay in
+// continue-watching pointing at something that no longer plays. Plain JOIN
+// rather than LEFT, unlike the two above it: movie.media_file_id and
+// episode.media_file_id are both NOT NULL with their own foreign key to
+// media_file, so a movie or episode row that matched above always has a real
+// media_file row to find, and the row this progress entry names is dropped
+// from the result the same way an unmatched title already is — by finding no
+// match at all — the moment that file is tombstoned.
+//
 // A zero limit selects the package default and NoLimit returns every unfinished
 // title, which is what the unpaginated continue-watching endpoint asks for.
 func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, limit int) ([]library.ContinueWatchingItem, error) {
@@ -181,15 +204,20 @@ func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, 
 		LEFT JOIN movie m ON p.item_type = 'movie' AND m.id = p.item_id
 		LEFT JOIN episode e ON p.item_type = 'episode' AND e.id = p.item_id
 		LEFT JOIN series s ON s.id = e.series_id
+		JOIN media_file mf ON mf.id = COALESCE(m.media_file_id, e.media_file_id) AND mf.deleted_at IS NULL
 		WHERE p.user_id = ? AND p.completed = 0
 		-- Also what keeps the COALESCE above non-null: the title is scanned
-		-- into a plain string, so an orphaned position must not reach it.
+		-- into a plain string, so an orphaned position must not reach it. The
+		-- plain JOIN above already drops a row whose title matched neither
+		-- left join or whose file is tombstoned; this is belt and braces for
+		-- the same condition, kept because it is what the title columns
+		-- being scanned into non-nullable strings actually depends on.
 		  AND (m.id IS NOT NULL OR e.id IS NOT NULL)
 		ORDER BY p.updated_at DESC
 		LIMIT ?`,
 		userID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("listing continue-watching: %w", err)
+		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -197,12 +225,12 @@ func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, 
 	for rows.Next() {
 		item, err := scanContinueWatching(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing continue-watching: %w", err)
+			return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 		}
 		all = append(all, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing continue-watching: %w", err)
+		return nil, fmt.Errorf("listing continue-watching: %w", translate(err))
 	}
 	return all, nil
 }

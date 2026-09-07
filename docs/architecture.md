@@ -22,10 +22,13 @@ behind them. So is `auth/`: it runs the pairing flow, keeps each device's token
 as a hash and checks the credential on every request that needs one, with the
 admin token kept separate from a device's. `media/` carries both halves: `ffprobe`
 reads what is in a file, and `ffmpeg` grabs the frame a scan caches as that
-title's thumbnail. One operation still answers `501`: `getImage`, which no longer
-waits on the pictures but on how a request for one is to be authenticated — an
-`<img>` tag cannot send the bearer header the contract asks for, which is issue
-#26. `webui/` and all of `web/src/` are empty.
+title's thumbnail. Every operation the contract declares is now served:
+`getImage` was the last one, and reads a cached frame back off the server's own
+disk by its image id (issue #196). It carries no bearer token, because an `<img>`
+tag cannot send one: issue #26 settled that in
+[0010](decisions/0010-image-ids-are-the-capability.md), which makes the
+content-addressed id itself the capability. `webui/` and all of `web/src/` are
+empty.
 
 | Path | Responsibility |
 |---|---|
@@ -86,9 +89,9 @@ What the contract itself is guarded by is `server/contract_test.go`, which
 `operationId`, that every operation, schema, property, response, parameter and
 header carries the prose [0007](decisions/0007-openapi-as-the-shared-contract.md)
 requires, that each list response resolves to a named component, and that the
-only unauthenticated operations are the four intended ones — the health probe,
-the signed stream route, and the two pairing operations a device reaches before
-it has a token to send.
+only unauthenticated operations are the five intended ones — the health probe,
+the signed stream route, the image route whose id is its own capability, and the
+two pairing operations a device reaches before it has a token to send.
 
 Two rules follow from this. Both are conventions, not mechanisms — nothing
 prevents breaking either one:
@@ -164,7 +167,12 @@ the SQLite index, never touching the NAS mount.
 read-only mount with HTTP range support, and are never re-encoded. Seeking is
 the client asking for the byte ranges it wants. Stream URLs carry an HMAC
 signature with an expiry, because the LAN runs plain HTTP and a URL travelling
-over it is observable. That observability is also why the signing key is derived
+over it is observable. That expiry is a setting, bounded rather than free: the
+contract caps it at an hour, and a configured value past the cap is refused at
+startup instead of clamped. A second setting bounds a stream that has stopped
+making progress, which the expiry does not — a token is checked once, when the
+request arrives, and never again as the bytes are copied. See the
+[README](../README.md#configuration) for both. That observability is also why the signing key is derived
 from the configured value rather than used as typed, why a key below the
 package's minimum length is refused for signing altogether instead of producing
 a signature that only looks strong, and why an unconfigured key is generated
@@ -179,10 +187,24 @@ client can carry. Metadata is fetched by code that will attach a header, so it
 takes a bearer token — a per-device one for the library, a separate configured
 one for `/api/v1/admin`, checked by `server/internal/auth/`. Media is fetched by
 a video element that will not, so the credential is the signature in the URL.
-Four operations need neither: the health probe the add-on supervisor uses, the
-stream route that carries its own, and the two pairing operations, which are the
+Thumbnails are fetched by an `<img>` tag that will not either, and the same
+reasoning lands somewhere else: the id in the path is itself the capability, with
+no expiry and no separate issuing step, because a poster appears inline on every
+list response and should stay cacheable — see
+[0010](decisions/0010-image-ids-are-the-capability.md). Five operations need no
+bearer token: the health probe the add-on supervisor uses, those two routes that
+carry a credential of their own, and the two pairing operations, which are the
 only route this API has from no credential to a credential and are rate-limited
 for exactly that reason.
+
+Both kinds of traffic share one listener, and it is bounded before either
+credential is looked at, because a connection that never sends a request is
+still memory on a 1 GB Pi and authentication is per request. Two caps, both
+settings, enforced by one wrapper in `server/internal/api/connlimit.go`: a
+per-address one that refuses a connection on the spot, checked first so one
+host cannot take the shared total for itself, and a total one that lets an
+existing connection's own close free the slot a new one is waiting on. See
+the [README](../README.md#configuration) for the settings themselves.
 
 ## Data ownership
 

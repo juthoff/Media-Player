@@ -74,6 +74,16 @@
 //     tests own signing and verification; main_test.go owns the end-to-end
 //     assertion that the file this package writes is the key the server signs
 //     with.
+//   - The two failures openSigningKey can only meet after the open has already
+//     succeeded: the fstat at signingkey.go:403-405 and the bounded read at
+//     :442-444. Both act on a descriptor this function has just opened on a
+//     regular file it has just proved it owns, so reaching either needs a
+//     syscall failure — an fstat that fails on a valid descriptor, or a read
+//     that answers EIO — which no portable staging can produce and which
+//     openSigningKey offers no seam to inject. Named rather than left silent.
+//   - The four writes between os.CreateTemp and os.Rename inside
+//     writeSigningKey, for the same reason. writesigningkey_test.go names those
+//     lines and drives everything around them.
 package main
 
 import (

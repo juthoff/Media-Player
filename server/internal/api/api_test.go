@@ -1,6 +1,5 @@
 // Tests for internal/api's HTTP surface: the health endpoint, the server-info
-// endpoint behind it, the one operation this build does not serve yet, and what
-// a request that matches no route gets back.
+// endpoint behind it, and what a request that matches no route gets back.
 //
 // Every scenario drives the real handler — the generated routing table, the
 // fallback and the whole middleware chain — through httptest, rather than
@@ -35,9 +34,11 @@
 //     of the unauthenticated health body, and the status code of the info
 //     operation for no credential, a device token and the admin token, together
 //     with the `uptimeSeconds` key it then carries
-//  6. every operation this build does not serve answers 501 — checks, per
-//     operation: the status code, the Content-Type, and the decoded Error's
-//     Code, Message and Details
+//  6. the server info says whether this server can sign a stream at all —
+//     checks: the decoded ServerInfo.StreamingUnsigned for a server with a
+//     usable signing key and for one with none, the raw `streamingUnsigned` key
+//     the contract makes required, and the status /healthz still answers the
+//     second of those with
 //  7. a path that matches no route answers in the contract's error shape —
 //     checks: the status code, the Content-Type, and the decoded Error.Code
 //  8. the request log carries the request and never the stream token — checks:
@@ -63,6 +64,16 @@
 //     exist.
 //   - The two playback operations. They are stream_test.go's subject, which
 //     needs a real file under a real root as well as an index row.
+//   - getImage, which used to be here only as the operation that answered 501
+//     and now serves a real file (#196). What it needs is a cached frame on
+//     disk rather than an index row, so it does not belong in this file's
+//     harness — see image_test.go, which builds its own. The harness below
+//     does hand every server a thumbnail directory, which is what lets that
+//     file's tests go through newHandler like every other scenario here.
+//   - Non-canonical spellings of getServerInfo's path, both process endpoints
+//     answering with the index closed, and getServerInfo's response shape —
+//     serverinfo_test.go's subject (#90). What stays here is scenario 5's
+//     overlap above and nothing more.
 package api_test
 
 import (
@@ -177,6 +188,11 @@ const testSigningKey = "test-signing-key-of-a-reasonable-length"
 // a log has to pass the same logger it gave the server: this package redacts the
 // request path, but the streamer holds a logger of its own and a record written
 // through that one would go unseen.
+//
+// Roots defaults to every root already synced into db, mirroring main.go: it
+// always gives streaming.New the same roots it just gave LibraryRepo.Sync. A
+// scenario deliberately testing an unconfigured root builds its own
+// streaming.Options instead of calling this helper.
 func newStreamer(t *testing.T, db *storage.DB, key string, now func() time.Time, logger *slog.Logger) *streaming.Streamer {
 	t.Helper()
 
@@ -186,11 +202,20 @@ func newStreamer(t *testing.T, db *storage.DB, key string, now func() time.Time,
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	synced, err := db.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("listing synced libraries for default Roots: %v", err)
+	}
+	roots := make([]string, len(synced))
+	for i, lib := range synced {
+		roots[i] = lib.Path
+	}
 	stream, err := streaming.New(streaming.Options{
 		DB:         db,
 		Logger:     logger,
 		SigningKey: []byte(key),
 		Now:        now,
+		Roots:      roots,
 	})
 	if err != nil {
 		t.Fatalf("streaming.New() = %v, want a streamer", err)
@@ -204,6 +229,15 @@ const (
 	testAdminToken = "test-admin-token-of-a-reasonable-length"
 	// testDeviceName is what the harness's paired device calls itself.
 	testDeviceName = "Test device"
+	// testClientAddr is the address the harness pairs its device from.
+	//
+	// It is deliberately what clientAddr derives from the RemoteAddr
+	// httptest.NewRequest writes — 192.0.2.1:1234, with the port stripped — so a
+	// device paired through pairTestDevice is one that could equally have been
+	// paired over HTTP through this handler. A pairing attempt is bound to the
+	// address that opened it, so a value that did not match would leave the
+	// harness pairing a device no request could have produced.
+	testClientAddr = "192.0.2.1"
 )
 
 // testHandler is the server's real handler together with the credentials the
@@ -259,14 +293,14 @@ func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.De
 	t.Helper()
 
 	ctx := t.Context()
-	session, err := credentials.Start(ctx, testDeviceName)
+	session, err := credentials.Start(ctx, testDeviceName, testClientAddr)
 	if err != nil {
 		t.Fatalf("starting a pairing: %v", err)
 	}
 	if _, err := credentials.Approve(ctx, session.UserCode); err != nil {
 		t.Fatalf("approving a pairing: %v", err)
 	}
-	token, device, err := credentials.Claim(ctx, session.DeviceCode)
+	token, device, err := credentials.Claim(ctx, session.DeviceCode, testClientAddr)
 	if err != nil {
 		t.Fatalf("claiming a pairing: %v", err)
 	}
@@ -277,8 +311,9 @@ func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.De
 //
 // Anything opts leaves unset is filled with what New requires but the scenario
 // does not care about: a logger that discards, an empty index, a scanner
-// reporting a server on which nothing has run, and an authenticator holding
-// testAdminToken with testDeviceToken already paired into it.
+// reporting a server on which nothing has run, an authenticator holding
+// testAdminToken with testDeviceToken already paired into it, and an empty
+// directory GetImage reads its thumbnails from.
 //
 // Pairing a device here is what lets every existing scenario keep sending the
 // requests it always sent. The alternative — building a server with
@@ -300,6 +335,9 @@ func newHandler(t *testing.T, opts api.Options) http.Handler {
 	}
 	if opts.Auth == nil {
 		opts.Auth = newAuth(t, opts.DB, opts.Logger, auth.Options{AdminToken: testAdminToken})
+	}
+	if opts.ThumbnailDir == "" {
+		opts.ThumbnailDir = t.TempDir()
 	}
 	server, err := api.New(opts)
 	if err != nil {
@@ -411,11 +449,13 @@ func TestServer(t *testing.T) {
 	t.Run("New refuses to build a server missing a dependency", func(t *testing.T) {
 		t.Parallel()
 
-		// All four are required, including for a server that would only ever be
+		// All six are required, including for a server that would only ever be
 		// asked for /healthz. One built without an index, a scanner or a streamer
 		// would answer every library operation with a panic while still reporting
 		// itself healthy, and the supervisor would keep it running — which is a
-		// worse failure than refusing to start.
+		// worse failure than refusing to start. One built without an authenticator
+		// is worse again: the middleware asks it what a credential is worth, so a
+		// server that started without one would serve the library to the LAN.
 		//
 		// A streamer with no signing key is a different thing and is accepted:
 		// that server starts and browses, and only playback fails.
@@ -448,6 +488,34 @@ func TestServer(t *testing.T) {
 				name: "no streamer, which both playback operations go through",
 				opts: api.Options{Logger: logger, DB: db, Scanner: &stubScanner{}},
 				want: "streamer",
+			},
+			{
+				// The one whose absence is a security failure rather than an
+				// availability one: authenticate asks this for every request, so a
+				// server that started without it would either panic on the first
+				// request or, worse, answer it.
+				name: "no authenticator, which every credentialled route is checked against",
+				opts: api.Options{
+					Logger:   logger,
+					DB:       db,
+					Scanner:  &stubScanner{},
+					Streamer: newStreamer(t, db, testSigningKey, nil, nil),
+				},
+				want: "authenticator",
+			},
+			{
+				// Without this, GetImage would have nowhere to open a cached frame
+				// from, and every request to it would fail the same way regardless
+				// of the id — a misconfiguration indistinguishable from a bug.
+				name: "no thumbnail directory, which getImage reads cached frames from",
+				opts: api.Options{
+					Logger:   logger,
+					DB:       db,
+					Scanner:  &stubScanner{},
+					Streamer: newStreamer(t, db, testSigningKey, nil, nil),
+					Auth:     newAuth(t, db, logger, auth.Options{AdminToken: testAdminToken}),
+				},
+				want: "thumbnail",
 			},
 		}
 
@@ -591,7 +659,11 @@ func TestServer(t *testing.T) {
 
 		var health map[string]any
 		decodeJSON(t, doAs(t, handler, http.MethodGet, "/healthz", ""), &health)
-		for _, key := range []string{"version", "uptimeSeconds"} {
+		// streamingUnsigned belongs on the same list as the other two: it says
+		// this host will refuse every playback, which tells a scanner of the LAN
+		// that the operator is not watching, and it is answered to the operator
+		// alone for that reason.
+		for _, key := range []string{"version", "uptimeSeconds", "streamingUnsigned"} {
 			if _, present := health[key]; present {
 				t.Errorf("an unauthenticated GET /healthz carries %q (%v); the health probe "+
 					"reports liveness and nothing a scanner of the LAN can act on",
@@ -628,79 +700,63 @@ func TestServer(t *testing.T) {
 		}
 	})
 
-	t.Run("every operation this build does not serve answers 501", func(t *testing.T) {
+	t.Run("the server info says whether this server can sign a stream at all", func(t *testing.T) {
+		// Attributes checked: the decoded ServerInfo.StreamingUnsigned for a
+		// server with no signing key and for one with a usable key, the raw
+		// `streamingUnsigned` key on the second of those, and the status /healthz
+		// answers the first with.
 		t.Parallel()
 
-		// One row per operation the contract declares and this build stubs. The
-		// table is the checklist: an operation implemented for real fails here and
-		// has to be moved out deliberately, and one whose route was mistyped
-		// answers 404 instead of 501, which is the difference this catches.
-		//
-		// It was twelve rows, then one, and is now six. The nine that left are
-		// served against the index and are handlers_test.go's subject; the two
-		// playback operations left with internal/streaming and are stream_test.go's.
-		// One operation is left, and it is waiting on something outside this
-		// package: getImage on a thumbnail cache, without which image_id is null on
-		// every row and there would be nothing to return. The five pairing rows
-		// that used to be here are gone because the device-token lifecycle is
-		// implemented — a token store, a hash at rest and a rate limit — which is
-		// what pairing_test.go and auth_test.go now cover.
-		//
-		// The row is worth keeping as a table of one. The contract declares the
-		// operation, so a client generated from it will find the path on this
-		// build; a 501 tells that client plainly that the build does not serve it,
-		// where a route quietly missing from the mux would be indistinguishable
-		// from a wrong URL. This is what keeps the two apart.
-		//
-		// The request carries a device token, because getImage is one of the
-		// operations that requires one: the 501 has to be the answer to a request
-		// that would otherwise have been served, not to one refused before the
-		// handler was reached.
-		//
-		// The identifier in the path is shaped like a real one but names nothing;
-		// no handler reads it, and the routing is what is under test. The request
-		// is sent without a body for the same reason — the generated server is the
-		// non-strict one and validates none, so a body would be read by nothing.
-		tests := []struct {
-			method string
-			target string
-			// operation is the contract's operationId, which the handler reports as
-			// the error's detail so a client developer knows which operation they
-			// reached without mapping a path back to the specification.
-			operation string
-		}{
-			{http.MethodGet, "/api/v1/images/im_abc123", "getImage"},
+		// Issue #105. A signing key the operator got wrong costs a household its
+		// playback and not its boot — streaming.New holds no signer rather than
+		// refusing to build, and /healthz goes on answering 200 by design — so
+		// until this field there was nothing a monitor could read that told "up
+		// and cannot stream" apart from "up", short of attempting a playback and
+		// getting a generic failure. Both halves are asserted together for that
+		// reason: that the field reports the state, and that the state still
+		// shows nowhere else.
+		db := openIndex(t)
+		unsigned := newHandler(t, api.Options{
+			DB:       db,
+			Streamer: newStreamer(t, db, "", nil, nil),
+		})
+
+		rec := do(t, unsigned, http.MethodGet, "/api/v1/admin/info")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/admin/info = %d, want %d (body: %s)",
+				rec.Code, http.StatusOK, rec.Body)
+		}
+		var info gen.ServerInfo
+		decodeJSON(t, rec, &info)
+		if !info.StreamingUnsigned {
+			t.Errorf("ServerInfo.StreamingUnsigned = false for a server holding no signing key, want " +
+				"true — it is the only place that state is visible short of a failed playback")
 		}
 
-		handler := newHandler(t, api.Options{})
-		for _, tc := range tests {
-			t.Run(tc.operation, func(t *testing.T) {
-				// Attributes checked: the status code, the Content-Type, and the
-				// decoded Error's Code and Details.
-				t.Parallel()
+		// And the server really is up while it says so, which is the whole reason
+		// the field has to exist rather than the liveness probe simply failing.
+		if health := do(t, unsigned, http.MethodGet, "/healthz"); health.Code != http.StatusOK {
+			t.Errorf("GET /healthz on a server holding no signing key = %d, want %d — a key an "+
+				"operator can correct must not become a restart loop", health.Code, http.StatusOK)
+		}
 
-				rec := do(t, handler, tc.method, tc.target)
+		signed := do(t, newHandler(t, api.Options{}), http.MethodGet, "/api/v1/admin/info")
+		var signedInfo gen.ServerInfo
+		decodeJSON(t, signed, &signedInfo)
+		if signedInfo.StreamingUnsigned {
+			t.Errorf("ServerInfo.StreamingUnsigned = true for a server signing with a usable key, " +
+				"want false")
+		}
 
-				// 501 rather than 404, 500 or 503: the route exists, nothing failed,
-				// and retrying will not help until a later build ships.
-				if rec.Code != http.StatusNotImplemented {
-					t.Fatalf("%s %s = %d, want %d (body: %s)",
-						tc.method, tc.target, rec.Code, http.StatusNotImplemented, rec.Body)
-				}
-
-				var body gen.Error
-				decodeJSON(t, rec, &body)
-				if got, want := body.Code, "not_implemented"; got != want {
-					t.Errorf("Error.Code = %q, want %q — a client branches on the code, never "+
-						"on the message", got, want)
-				}
-				if body.Message == "" {
-					t.Error("Error.Message is empty")
-				}
-				if body.Details == nil || *body.Details != tc.operation {
-					t.Errorf("Error.Details = %v, want %q", body.Details, tc.operation)
-				}
-			})
+		// False rather than absent, asserted against the raw object because the
+		// decoded struct reads the same for both. The contract makes the field
+		// required, and a monitor that meets it missing has no way to tell a
+		// server that can stream from a build that never learned to answer.
+		var body map[string]any
+		decodeJSON(t, signed, &body)
+		if got, present := body["streamingUnsigned"]; !present || got != false {
+			t.Errorf("the info body is %v, want a streamingUnsigned key reading false; the contract "+
+				"makes it required, so an absent one is not an answer", body)
 		}
 	})
 

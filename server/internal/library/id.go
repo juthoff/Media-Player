@@ -1,10 +1,13 @@
 package library
 
 import (
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/binary"
+	"fmt"
 	"strings"
 )
 
@@ -85,6 +88,48 @@ func NewID(prefix string) string {
 // whether a thumbnail is already cached with a stat, and runs no ffmpeg for a
 // library nothing has touched.
 //
+// What it also carries, since ADR 0010, is the whole of getImage's
+// authentication. That operation is declared security: [], because an <img> tag
+// cannot send a bearer header, so this value is the only thing between an
+// unauthenticated caller on the LAN and a thumbnail.
+//
+// That is why the hash is keyed rather than plain. An earlier version of this
+// function hashed libraryID on the theory that a value minted by crypto/rand
+// rather than derived from anything on the share was itself the secret — but
+// libraryID is a required field on every summary a paired device receives, so
+// any device that has made one authenticated call already holds it, and could
+// then compute the id of a file it was never shown from nothing more than that
+// file's path, size and modification time, all readable from the share alone.
+// A revoked device's already-learned libraryID keeps working forever, since
+// nothing here can be rotated per device. key is what actually closes that: it
+// is derived (DeriveImageIDKey) from the same configured secret
+// streaming.NewSigner derives its own key from, and no API response ever
+// discloses it, so producing a valid id at all — for any file, ever shown or
+// not — requires holding that secret rather than merely having called this API
+// once.
+//
+// key must be what DeriveImageIDKey returned, and nothing here checks it.
+// hmac.New accepts a nil or empty key, so this would go on returning
+// well-formed identifiers anyone could recompute from a path, a size and a
+// modification time — the state the paragraph above exists to rule out, reached
+// silently, since such an identifier looks like any other. The guard is
+// scanner.New's refusal to build a Scanner without a key; putting one here
+// would mean a second return value every call site has to thread.
+//
+// It also has to be the key the last scan used. Every identifier moves when the
+// key does, so rotating the configured secret re-extracts the whole thumbnail
+// cache on the next scan, invalidates every imageId already handed to a client,
+// and leaves the old frames on disk until a scan clean enough to sweep collects
+// them. Survivable — a thumbnail is a cache, and progress is keyed on the title
+// rather than on the image — but it is what rotating a signing key costs
+// outside internal/streaming, where it is not otherwise apparent that it costs
+// anything at all.
+//
+// The digest is truncated to 128 bits rather than to something shorter. A key
+// makes the truncated bits themselves unpredictable without it; shortening them
+// further would only narrow the space a key holder's own ids live in, which
+// buys nothing since a key holder was never the caller this length limits.
+//
 // recipe names the extraction parameters the image was produced with. Folding it
 // into the hash is what makes a change to those parameters invalidate every
 // cached image by construction, instead of leaving a library split across two
@@ -94,8 +139,10 @@ func NewID(prefix string) string {
 // distinct tuples can hash the same bytes — without it a library identifier
 // ending in a digit and a path beginning with one would collide with the pair
 // that splits at the other place.
-func ImageID(recipe, libraryID, relPath string, sizeBytes, modTimeUnixNano int64) string {
-	sum := sha256.New()
+func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUnixNano int64) string {
+	// An unkeyed HMAC is still a valid HMAC, so nothing here refuses an empty
+	// key — scanner.New's len(opts.ImageIDKey) == 0 case is the only guard.
+	sum := hmac.New(sha256.New, key)
 	// hash.Hash guarantees Write never returns an error, which is what lets the
 	// eight-byte fields go in through a scratch array rather than binary.Write.
 	var field [8]byte
@@ -118,4 +165,70 @@ func ImageID(recipe, libraryID, relPath string, sizeBytes, modTimeUnixNano int64
 	// inside the contract's character set, which has no "=".
 	digest := sum.Sum(nil)[:16]
 	return PrefixImage + "_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest))
+}
+
+// imageIDKeyInfo binds a derived key to this one purpose, the same role
+// streaming's own keyDerivationInfo plays for its key: the same configured
+// secret produces a different derived key here than it does there, so a key
+// derived for one purpose is not a shortcut to the other even though both
+// ultimately trace back to one configured value.
+//
+// The literal calls itself a salt; it is HKDF's info string, and the salt
+// DeriveImageIDKey passes is nil for the reason streaming's own deriveKey
+// gives — there is no per-deployment value to salt with. The wording is fixed
+// by what it has already produced rather than by what it describes: every
+// image id in every index was minted under this exact byte sequence, so
+// correcting the word would move all of them.
+//
+// The v1 is not a rotation lever either, on keyDerivationInfo's reasoning: the
+// label is a constant in this source, so anyone holding the configured secret
+// recomputes a bumped key in one line. Bumping it costs more here than it does
+// there, which is worth knowing before anyone tries — a stream URL expires
+// within its lifetime anyway, whereas every image id is minted under this
+// label, so see ImageID for what moving the key actually costs.
+const imageIDKeyInfo = "mediaplayer image-id salt v1"
+
+// DeriveImageIDKey derives the key ImageID signs with, from the same raw
+// configured text streaming.NewSigner derives its own signing key from
+// (resolveSigningKey in cmd/mediaserver, before either package sees it).
+//
+// It returns sha256.Size bytes and is deterministic, which is the property the
+// cache rests on: cmd/mediaserver derives this again on every boot, so the same
+// configured value has to produce the same key or a restart would look to the
+// next scan like a library whose every thumbnail had gone missing. Treat the
+// result as the secret it is — nothing logs it, stores it or serves it.
+//
+// It does not enforce streaming.MinSigningKeyBytes, which is a division of
+// labour rather than a claim that a short secret is harmless here. An image id
+// is a truncated MAC over a tuple most of which a share reader already knows,
+// so a guessable configured value is a target here much as it is for a
+// signature. The floor is applied where refusing still achieves something —
+// streaming.NewSigner refuses to sign at all, and resolveSigningKey warns as it
+// passes the value on — and this function runs downstream of both, on whatever
+// they let through. Failing closed here would trade a weak image id for a
+// server that will not boot, which is the worse of the two: a deployment
+// configured below the floor already streams nothing, and refusing it a
+// thumbnail cache as well would help nobody. configured is never empty in
+// practice — cmd/mediaserver resolves either an operator's value or a generated
+// one — so a caller reaching this with nothing is a fault in this build rather
+// than a configuration an operator can produce, and still gets a well-defined
+// (if worthless) key rather than a construction error.
+//
+// Errors are unreachable in this build: hkdf.Key errors only above 255 hash
+// lengths (8160 bytes, against the 32 asked for here) or under GODEBUG
+// fips140=only for a secret below 14 bytes, and nothing here sets that mode.
+// Note what does not hold, though, unlike in streaming's own deriveKey, whose
+// comment this otherwise mirrors: no floor has refused a short secret by this
+// point, so a FIPS-only build over a short configured value is the one shape
+// that could reach the second branch. Returned rather than ignored so
+// cmd/mediaserver can treat it as the boot fault it would be rather than mint
+// unkeyed image ids with nothing to say why.
+func DeriveImageIDKey(configured []byte) ([]byte, error) {
+	// nil salt and a sha256.Size output, exactly as streaming's deriveKey does
+	// it: nothing per-deployment to salt with, and the 32 is SHA-256's own.
+	key, err := hkdf.Key(sha256.New, configured, nil, imageIDKeyInfo, sha256.Size)
+	if err != nil {
+		return nil, fmt.Errorf("library: deriving the image-id key: %w", err)
+	}
+	return key, nil
 }

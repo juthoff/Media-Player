@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 
 	"modernc.org/sqlite"
@@ -13,12 +14,30 @@ var (
 	// ErrNotFound reports that the row a caller asked for does not exist.
 	// Callers match on this rather than on sql.ErrNoRows, so that nothing above
 	// this package has to import database/sql to tell a miss from a failure.
+	//
+	// That meaning belongs to a single-row read. A listing passes through the
+	// same translate and could in principle produce this sentinel too, but an
+	// empty listing is an empty slice, never a miss — so no caller should ever
+	// match ErrNotFound against the result of a List or a ListBy..., or against
+	// a Count, whose empty answer is a zero and not a miss either. Doing so
+	// would read a driver failure mid-iteration as "nothing here" instead of
+	// the fault it actually is. See this package's doc comment, under Errors,
+	// for why the sentinel reaches those exits at all despite never
+	// legitimately firing there.
 	ErrNotFound = errors.New("storage: not found")
 
 	// ErrConflict reports that a write violated a constraint the schema
 	// enforces: a duplicate natural key, or a reference to a row that is not
 	// there. It is a distinct error because the caller's response differs — a
 	// conflict is usually a condition in the library to report, not a fault.
+	//
+	// Match with errors.Is, never by equality: a violation the driver reports
+	// arrives wrapped around the driver's own message and whatever the caller
+	// had already named the write as — see translate — while one a repository
+	// raises by hand, such as PairingRepo.Approve on an attempt already
+	// resolved, arrives bare. The sentinel is safe to match on; the message is
+	// not safe to render, because the wrapped half may name a table, a column
+	// or an index the schema defines.
 	ErrConflict = errors.New("storage: constraint violated")
 
 	// ErrIndexSymlink reports that the index, or one of the names SQLite uses
@@ -26,9 +45,10 @@ var (
 	// rather than a handle; see refusePlantedIndex.
 	//
 	// Unlike the two above it belongs to startup and never to a request, so it
-	// never reaches a client — the rule that only ErrNotFound and ErrConflict
-	// are safe to render is unchanged by it, and the message that wraps it names
-	// a filesystem path the contract forbids in a response body.
+	// never reaches a client — the rule that only ErrNotFound is safe to render
+	// bare, and ErrConflict only by matching it, is unchanged by it, and the
+	// message that wraps it names a filesystem path the contract forbids in a
+	// response body.
 	//
 	// Exported all the same, because the alternative is worse. The tests for
 	// this live outside the package and would otherwise have to match the
@@ -132,17 +152,63 @@ var (
 // code and the high bits an extended one, so masking is what turns
 // SQLITE_CONSTRAINT_UNIQUE, _FOREIGNKEY, _CHECK and the rest into the single
 // answer a caller acts on.
+//
+// The constraint case wraps err rather than replacing it: a caller several
+// frames up may have already named what the write was about (a library root,
+// a series, an episode slot) before handing the error to writeTx, and that
+// context is the only way an operator with several of something configured
+// can tell which one collided. errors.Is(result, ErrConflict) still finds the
+// sentinel through the wrap; only a caller matching on identity rather than
+// Is would notice, and no caller in this tree does. What the wrap carries
+// alongside the sentinel is the driver's own text, which names a table or
+// column — see ErrConflict's own comment for why that makes the result safe
+// to match on and not safe to render.
+//
+// Not idempotent: err stays live in the chain, so calling translate a second
+// time on an already-translated constraint error re-matches the same
+// *sqlite.Error and wraps ErrConflict again. Every error still passes through
+// exactly once today, but there is more than one place it can pass through,
+// and that is what a change here has to be checked against: writeTx
+// translates a write on the way out, a single-row read translates its own
+// scan, a listing on the reader pool translates every exit its query can
+// take — the initial QueryContext, each row's scan, and rows.Err once its
+// loop has ended, where the scan's error is usually the driver's but, for a
+// listing whose scan is a per-table helper, may instead be parseTime's on a
+// timestamp the helper could not read — and EpisodeRepo.UpsertMany translates
+// a row's error itself because that one is recorded in a result rather than
+// returned to writeTx. A listing that runs inside a transaction, such as
+// attemptsByUserCode, hands its own errors back untranslated on purpose and
+// lets writeTx do it.
+//
+// So what would break the rule is a nesting rather than another call site: a
+// method that read through another repository from inside its own writeTx
+// closure and returned what it got would have it translated there and again
+// on the way out.
 func translate(err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
+		// Bare, unlike the constraint case below: sql.ErrNoRows carries no
+		// detail worth keeping — "sql: no rows in result set" says nothing
+		// ErrNotFound does not — and every caller already prefixes its own
+		// "reading a ...: %w" context before this reaches them.
+		//
+		// A listing's QueryContext, Scan and rows.Err all pass through here
+		// too, and none of them ever produces sql.ErrNoRows: an empty result
+		// set is an empty slice, not a miss, and modernc.org/sqlite's Next
+		// never returns it. So this branch is unreachable from a list method
+		// today, but the sentinel it would return is still ErrNotFound —
+		// which means a caller must never read a listing's ErrNotFound as
+		// "no such row" the way it would a single-row Get's. Match it on a
+		// list result and a future driver quirk turns an iteration failure
+		// into a silent empty page instead of the 500 it should be.
 		return ErrNotFound
 	}
 
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_CONSTRAINT {
-		return ErrConflict
+		return fmt.Errorf("%w: %w", ErrConflict, err)
 	}
 	return err
 }

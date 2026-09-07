@@ -127,18 +127,35 @@
 //     it needs a file this process may open and may not chmod, and there are two
 //     routes: a second uid, which a test process cannot arrange and a root runner
 //     would ignore, or an immutable flag, which is darwin's for free and Linux's
-//     only with a capability. Scenario 29 takes the second route for the data
-//     directory, where that branch decides whether the boot happens at all. Here
-//     it decides between a warning and a warning, which is not worth a
-//     platform-specific test.
-//   - The fstat that fails on a descriptor already opened, before the chmod.
-//     There is no state a test can put a live descriptor into that makes it fail,
-//     and the branch returns in silence by design. The fstat *after* the chmod
-//     stood here beside it for the same reason until scenario 38, which reaches
-//     that one as a decision over two modes rather than through a descriptor at
-//     all — which is worth having, because it is the one branch in either
-//     function where a mode that cannot be read refuses the boot rather than
-//     being let through.
+//     only with a capability. That is scenario 67, in
+//     tighten_immutable_darwin_test.go, which cannot live behind this file's unix
+//     tag for exactly that reason. It stayed out of scope here for longer than the
+//     others on the argument that it decides between a warning and a warning and
+//     is not worth a platform-specific test; what changed is the price rather than
+//     the argument, since scenario 29 had already brought chflags into the package
+//     and the branch was the last uncovered statement in the function.
+//   - The fstat that fails on a descriptor already opened, before the chmod:
+//     storage.go:536.16,542.3, which is the one statement in tightenDataDir no
+//     scenario reaches and the reason the function measures below 100%. The
+//     branch returns in silence by design, and there is no state a test can put a
+//     live descriptor into that makes it fail. That is a claim about fstat(2)
+//     rather than about this package, and it is worth spelling out because
+//     "unreachable" is otherwise indistinguishable from "not tried": os.File.Stat
+//     is fstat on a descriptor this function opened three statements earlier and
+//     still holds, and fstat's whole error set on a directory descriptor is
+//     EBADF, EFAULT, EIO and EOVERFLOW. The first is a descriptor already closed
+//     and the second a bad buffer, neither of which a caller can arrange from
+//     outside; the third needs a failing device and the fourth a size no
+//     directory has. What is left is a filesystem that answers EIO on demand,
+//     which means FUSE, and mounting one is not something a test in this package
+//     may do. Anything that happens to the *path* after the open — unlinked,
+//     replaced, its parent sealed — reaches the descriptor not at all, which is
+//     the property the open was chosen for in the first place.
+//     The fstat *after* the chmod stood here beside it for the same reason until
+//     scenario 38, which reaches that one as a decision over two modes rather
+//     than through a descriptor at all — which is worth having, because it is the
+//     one branch in either function where a mode that cannot be read refuses the
+//     boot rather than being let through.
 //   - One half of the refusal, staged through a real filesystem: a data directory
 //     this process can *read* and cannot chmod, so that a mode found writable
 //     survives the repair. The decision behind it is scenario 38, below; what is

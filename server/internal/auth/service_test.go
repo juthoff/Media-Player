@@ -45,8 +45,19 @@
 //     and Pending's
 //  8. a code typed the way a person types it still approves — checks: the
 //     Device.ID returned for a lower-case, space-separated retyping
-//  9. the global cap refuses rather than evicts — checks: the third Start's
-//     error, and that both earlier attempts are still approvable and claimable
+//  9. the two ceilings on open attempts refuse rather than evict, over three
+//     scenarios — "the global cap refuses rather than evicts" checks the third
+//     Start's error and that both earlier attempts are still approvable and
+//     claimable; "one address's share of the ceiling is spent without closing
+//     pairing for the house" checks the error of the Start past
+//     MaxOpenAttemptsPerAddressGroup, that a sibling address in the same IPv6
+//     /64 gets the same answer, that an address in another /64 still gets a
+//     session while the household ceiling is unbounded, and that the attempts
+//     already open are still approvable and claimable; "an unset per-address
+//     share takes the documented default" checks that
+//     DefaultMaxOpenAttemptsPerAddressGroup Starts from one address all return a
+//     session, the error of the one past it, and that a second address still
+//     returns a session
 //  10. an expired attempt is deleted rather than merely refused — checks: the
 //     rows in pairing_attempt after the clock passes an attempt's expiry and
 //     another is opened
@@ -67,15 +78,34 @@
 //  16. a device's last request is recorded at most once an interval — checks:
 //     Device.LastSeenAt read back after a first call, an immediate second, and
 //     one past the interval
+//  17. a claim from an address the pairing was not started from is refused —
+//     checks: Claim's error from a second address against ErrUnknownAttempt and
+//     against ErrPendingApproval, the token and Device returned beside it, that
+//     Pending still reports the attempt is not waiting, the token and Device.ID
+//     a later claim from the starting address returns, and that that token
+//     authenticates
 //
 // Out of scope:
 //   - Which HTTP status each refusal becomes. internal/api decides that by
 //     matching on these sentinels, and api/pairing_test.go asserts the mapping.
 //   - The rate limit. It is per-address and therefore lives where the address
-//     is, which is internal/api; the global cap is here, in scenario 9.
-//   - Storage failing mid-flow. The index is embedded and a repository error
-//     needs a broken database rather than a fixture; the sentinels this package
-//     translates are asserted in storage's own tests.
+//     is, which is internal/api; the two caps on how many attempts may be open
+//     at once are here, in scenario 9.
+//   - How an address is grouped — that an IPv6 /64 is one group and an IPv4
+//     address its own. Scenario 9 pins the wiring, that Start hands its addr
+//     through unaltered and a sibling in the same block counts against the same
+//     share; the grouping rule itself is storage.addrGroup's, and the full
+//     matrix of address shapes is in storage's pairing_test.go, scenario 15.
+//   - Storage failing mid-flow, which needs a broken index rather than a
+//     fixture and is therefore staged rather than driven: service_failures_test.go
+//     covers it, scenarios 18 to 23, along with the two states — every generated
+//     code colliding, and a tracker that has just restarted — no caller can put
+//     this package into either. The sentinels storage reports on the way are
+//     asserted in storage's own tests.
+//   - Where the address in scenario 17 comes from. This package is handed one
+//     and never reads a request, so what internal/api derives it from — the host
+//     half of RemoteAddr, by way of clientAddr — is asserted there, in
+//     ratelimit_test.go for the derivation and pairing_test.go for the threading.
 package auth_test
 
 import (
@@ -96,6 +126,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
@@ -106,6 +137,20 @@ const (
 	testAdminToken = "test-admin-token-of-a-reasonable-length"
 	// testDeviceName is what a pairing device calls itself.
 	testDeviceName = "Living room iPad"
+	// testDeviceAddr is the address every pairing below is started from, and
+	// therefore the one its claim has to present back. Documentation example
+	// space (RFC 5737 TEST-NET-1), which routes nowhere, so no scenario can come
+	// to depend on it being a real host.
+	//
+	// One constant rather than a literal per call, because the property Start and
+	// Claim now share is that the two strings are equal: two spellings of the same
+	// address would pass for the wrong reason, and a typo in one would look like
+	// the refusal scenario 17 is about.
+	testDeviceAddr = "192.0.2.10"
+	// otherDeviceAddr is a second address, for the scenario that wants the two to
+	// differ. TEST-NET-2, so the two cannot be confused at a glance in a failure
+	// message.
+	otherDeviceAddr = "198.51.100.7"
 	// seenInterval is how stale a device's last-seen timestamp may get before it
 	// is written again. Restated here because the package's own constant is
 	// unexported and these scenarios assert from outside it — which is the point:
@@ -244,17 +289,21 @@ func countRows(t *testing.T, path, table string) int {
 // device holding it. Most scenarios need a paired device rather than the pairing
 // itself, and driving the real flow is what makes that device one the flow can
 // actually produce.
+//
+// Start and Claim are given the same address, which is what an honest device
+// does: the attempt is bound to the address that opened it, so a helper that
+// varied them would fail every pairing it ran.
 func pair(t *testing.T, service *auth.Service, name string) (string, string) {
 	t.Helper()
 
-	session, err := service.Start(t.Context(), name)
+	session, err := service.Start(t.Context(), name, testDeviceAddr)
 	if err != nil {
 		t.Fatalf("Start() = %v, want a session", err)
 	}
 	if _, err := service.Approve(t.Context(), session.UserCode); err != nil {
 		t.Fatalf("Approve() = %v, want the device it approved", err)
 	}
-	token, device, err := service.Claim(t.Context(), session.DeviceCode)
+	token, device, err := service.Claim(t.Context(), session.DeviceCode, testDeviceAddr)
 	if err != nil {
 		t.Fatalf("Claim() = %v, want a token", err)
 	}
@@ -334,7 +383,7 @@ func TestService(t *testing.T) {
 			// how long an unauthenticated route to a token stays open.
 			service, _, _ := newService(t, auth.Options{})
 
-			session, err := service.Start(t.Context(), testDeviceName)
+			session, err := service.Start(t.Context(), testDeviceName, testDeviceAddr)
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -347,14 +396,28 @@ func TestService(t *testing.T) {
 		})
 
 		t.Run("a negative attempt cap means unbounded, which is for tests", func(t *testing.T) {
-			// Attributes checked: that three Starts in a row all return a session.
+			// Attributes checked: that DefaultMaxOpenAttempts+1 Starts in a row all
+			// return a session, under both caps set negative.
 			t.Parallel()
 
-			service, _, _ := newService(t, auth.Options{MaxOpenAttempts: -1})
+			// Both caps, because leaving either at its default would leave this
+			// scenario passing on the default rather than on the unbounded value:
+			// every Start below comes from one address, so a per-group cap left at
+			// DefaultMaxOpenAttemptsPerAddressGroup would refuse the fifth.
+			service, _, _ := newService(t, auth.Options{
+				MaxOpenAttempts:                -1,
+				MaxOpenAttemptsPerAddressGroup: -1,
+			})
 
-			for i := range 3 {
-				if _, err := service.Start(t.Context(), testDeviceName); err != nil {
-					t.Fatalf("Start() number %d = %v, want a session under an unbounded cap", i+1, err)
+			// Past both defaults rather than merely past three, so an unbounded cap
+			// that quietly fell back to either of them is a failure here rather
+			// than a scenario that never reached the number it was about.
+			for i := range auth.DefaultMaxOpenAttempts + 1 {
+				if _, err := service.Start(t.Context(), testDeviceName, testDeviceAddr); err != nil {
+					t.Fatalf("Start() number %d = %v, want a session under unbounded caps — %d is "+
+						"past DefaultMaxOpenAttempts (%d) and DefaultMaxOpenAttemptsPerAddressGroup "+
+						"(%d), so either default still in force refuses it", i+1, err, i+1,
+						auth.DefaultMaxOpenAttempts, auth.DefaultMaxOpenAttemptsPerAddressGroup)
 				}
 			}
 		})
@@ -370,7 +433,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{Lifetime: lifetime, PollInterval: 7 * time.Second})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName)
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -412,7 +475,7 @@ func TestService(t *testing.T) {
 				approved.PairedAt)
 		}
 
-		token, claimed, err := service.Claim(ctx, session.DeviceCode)
+		token, claimed, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Claim() = %v, want a token", err)
 		}
@@ -450,15 +513,22 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{Lifetime: 3 * time.Minute})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName)
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
 
 		// Not a refusal. Answering this as one would end the device's polling loop
 		// before the person at the other end could ever approve it.
-		if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrPendingApproval) {
+		if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrPendingApproval) {
 			t.Fatalf("Claim() before approval = %v, want ErrPendingApproval", err)
+		}
+
+		// Not address-bound either, before approval: the binding takes effect
+		// where the token is handed over, so a claim from otherDeviceAddr gets
+		// the identical pending answer rather than ErrUnknownAttempt.
+		if _, _, err := service.Claim(ctx, session.DeviceCode, otherDeviceAddr); !errors.Is(err, auth.ErrPendingApproval) {
+			t.Fatalf("Claim() before approval from a different address = %v, want ErrPendingApproval", err)
 		}
 
 		pending, err := service.Pending(ctx, session.DeviceCode)
@@ -491,14 +561,14 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName)
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
 		if _, err := service.Approve(ctx, session.UserCode); err != nil {
 			t.Fatalf("Approve() = %v, want the device it approved", err)
 		}
-		token, device, err := service.Claim(ctx, session.DeviceCode)
+		token, device, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("the first Claim() = %v, want a token", err)
 		}
@@ -506,7 +576,7 @@ func TestService(t *testing.T) {
 		// The attempt is consumed by the write that succeeded. A second claim of a
 		// code somebody else copied has to find nothing, and must not be told that
 		// it was close.
-		if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+		if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
 			t.Errorf("the second Claim() = %v, want ErrUnknownAttempt — the code is spent, and "+
 				"a second token minted from it would be one nobody approved", err)
 		}
@@ -534,7 +604,7 @@ func TestService(t *testing.T) {
 			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
 			ctx := t.Context()
 
-			session, err := service.Start(ctx, testDeviceName)
+			session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -545,7 +615,7 @@ func TestService(t *testing.T) {
 			// One second short of the deadline the device was given. Still good, or
 			// the deadline in the response was a lie.
 			clock.advance(lifetime - time.Second)
-			if _, _, err := service.Claim(ctx, session.DeviceCode); err != nil {
+			if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); err != nil {
 				t.Fatalf("Claim() one second before the expiry = %v, want a token", err)
 			}
 		})
@@ -557,7 +627,7 @@ func TestService(t *testing.T) {
 			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
 			ctx := t.Context()
 
-			session, err := service.Start(ctx, testDeviceName)
+			session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -566,7 +636,7 @@ func TestService(t *testing.T) {
 			}
 
 			clock.advance(lifetime)
-			if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+			if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
 				t.Errorf("Claim() at the expiry second = %v, want ErrUnknownAttempt — expired, "+
 					"unknown and already claimed are one answer so that a wrong guess yields nothing", err)
 			}
@@ -580,7 +650,7 @@ func TestService(t *testing.T) {
 			service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
 			ctx := t.Context()
 
-			session, err := service.Start(ctx, testDeviceName)
+			session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 			if err != nil {
 				t.Fatalf("Start() = %v, want a session", err)
 			}
@@ -590,7 +660,7 @@ func TestService(t *testing.T) {
 				t.Errorf("Approve() past the expiry = %v, want ErrUnknownAttempt — an attempt "+
 					"nobody approved in time is an unauthenticated route to a token if it survives", err)
 			}
-			if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+			if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
 				t.Errorf("Claim() after the refused approval = %v, want ErrUnknownAttempt", err)
 			}
 		})
@@ -607,7 +677,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName)
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -621,7 +691,7 @@ func TestService(t *testing.T) {
 				"authenticated and is being told about their own action rather than probing", err)
 		}
 
-		_, claimed, err := service.Claim(ctx, session.DeviceCode)
+		_, claimed, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Claim() after the refused second approval = %v, want a token", err)
 		}
@@ -646,7 +716,8 @@ func TestService(t *testing.T) {
 			t.Errorf("Approve(\"\") = %v, want ErrUnknownAttempt — an empty code must not match "+
 				"an attempt, whatever hashing an empty string produces", err)
 		}
-		if _, _, err := service.Claim(ctx, "not-a-device-code"); !errors.Is(err, auth.ErrUnknownAttempt) {
+		if _, _, err := service.Claim(ctx, "not-a-device-code", testDeviceAddr); !errors.Is(
+			err, auth.ErrUnknownAttempt) {
 			t.Errorf("Claim() with an unissued code = %v, want ErrUnknownAttempt", err)
 		}
 		if _, err := service.Pending(ctx, ""); !errors.Is(err, auth.ErrUnknownAttempt) {
@@ -664,7 +735,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName)
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -693,19 +764,30 @@ func TestService(t *testing.T) {
 		// standing in front of, which is the attack the cap exists to stop. So what
 		// matters is not only that the third is refused but that the first two
 		// survive intact.
-		service, _, _ := newService(t, auth.Options{MaxOpenAttempts: 2})
+		//
+		// The per-address bound is switched off, and that is what keeps this
+		// scenario about the household's ceiling: all three Starts come from
+		// testDeviceAddr, so a per-address bound of two would refuse the third for
+		// a reason this scenario is not about, through the same sentinel, and the
+		// global count would never be the thing under test. The per-address bound
+		// has its own scenario below.
+		service, _, _ := newService(t, auth.Options{
+			MaxOpenAttempts:                2,
+			MaxOpenAttemptsPerAddressGroup: -1,
+		})
 		ctx := t.Context()
 
-		first, err := service.Start(ctx, "First device")
+		first, err := service.Start(ctx, "First device", testDeviceAddr)
 		if err != nil {
 			t.Fatalf("the first Start() = %v, want a session", err)
 		}
-		second, err := service.Start(ctx, "Second device")
+		second, err := service.Start(ctx, "Second device", testDeviceAddr)
 		if err != nil {
 			t.Fatalf("the second Start() = %v, want a session", err)
 		}
 
-		if _, err := service.Start(ctx, "Third device"); !errors.Is(err, auth.ErrTooManyAttempts) {
+		if _, err := service.Start(ctx, "Third device", testDeviceAddr); !errors.Is(
+			err, auth.ErrTooManyAttempts) {
 			t.Fatalf("the third Start() = %v, want ErrTooManyAttempts", err)
 		}
 
@@ -720,13 +802,130 @@ func TestService(t *testing.T) {
 				t.Fatalf("Approve() for %s = %v, want the device it approved — the refused third "+
 					"attempt must not have evicted it", session.name, err)
 			}
-			_, device, err := service.Claim(ctx, session.session.DeviceCode)
+			_, device, err := service.Claim(ctx, session.session.DeviceCode, testDeviceAddr)
 			if err != nil {
 				t.Fatalf("Claim() for %s = %v, want a token", session.name, err)
 			}
 			if got, want := device.Name, session.name; got != want {
 				t.Errorf("the token went to a device called %q, want %q", got, want)
 			}
+		}
+	})
+
+	t.Run("one address's share of the ceiling is spent without closing pairing for the house", func(t *testing.T) {
+		// Attributes checked: the error of the Start past
+		// MaxOpenAttemptsPerAddressGroup from one address, that a Start from a
+		// second address still returns a session, that a sibling address in the
+		// same IPv6 /64 does not, and that the attempts already open are still
+		// approvable and claimable.
+		t.Parallel()
+
+		// Issue #84. The household's own ceiling is not a defence on a LAN: one
+		// machine holds every address in its /64 by SLAAC and needs nobody's
+		// cooperation to open sixteen attempts, which would leave the rest of the
+		// house unable to pair anything. What is asserted here is both halves —
+		// that a caller past its own share is refused, and that the refusal
+		// reaches nobody else.
+		const (
+			// Two addresses out of one /64, which is one caller's block however
+			// many addresses it spends.
+			flooder = "2001:db8:1::1"
+			sibling = "2001:db8:1::2"
+			// A different /64, which is a different household member.
+			neighbour = "2001:db8:2::1"
+		)
+		service, _, _ := newService(t, auth.Options{
+			MaxOpenAttempts:                -1,
+			MaxOpenAttemptsPerAddressGroup: 2,
+		})
+		ctx := t.Context()
+
+		first, err := service.Start(ctx, "First device", flooder)
+		if err != nil {
+			t.Fatalf("the first Start() from %s = %v, want a session", flooder, err)
+		}
+		second, err := service.Start(ctx, "Second device", flooder)
+		if err != nil {
+			t.Fatalf("the second Start() from %s = %v, want a session", flooder, err)
+		}
+
+		// The household ceiling is unbounded here, so nothing but the per-address
+		// bound can produce this.
+		if _, err := service.Start(ctx, "Third device", flooder); !errors.Is(
+			err, auth.ErrTooManyAttempts) {
+			t.Fatalf("the third Start() from %s = %v, want ErrTooManyAttempts — the household "+
+				"ceiling is unbounded in this scenario, so only the address's own share can "+
+				"refuse it", flooder, err)
+		}
+		// The whole point of grouping by /64 rather than by address: moving to
+		// the next address in the same block buys nothing.
+		if _, err := service.Start(ctx, "Third device again", sibling); !errors.Is(
+			err, auth.ErrTooManyAttempts) {
+			t.Fatalf("Start() from %s = %v, want ErrTooManyAttempts — %s is the same /64, and a "+
+				"bound one host steps around by picking its next SLAAC address is not a bound",
+				sibling, err, flooder)
+		}
+
+		// The half a global-only ceiling could not deliver.
+		if _, err := service.Start(ctx, "Kitchen tablet", neighbour); err != nil {
+			t.Fatalf("Start() from %s = %v, want a session — one caller spending its own share "+
+				"must not close pairing for the rest of the house", neighbour, err)
+		}
+
+		// Refused rather than evicted, exactly as the household ceiling is: a
+		// flood that pushed out the pairing somebody is standing in front of
+		// would be the attack rather than the defence.
+		for _, opened := range []struct {
+			name    string
+			session auth.Session
+		}{
+			{name: "First device", session: first},
+			{name: "Second device", session: second},
+		} {
+			if _, err := service.Approve(ctx, opened.session.UserCode); err != nil {
+				t.Fatalf("Approve() for %s = %v, want the device it approved — the refused Starts "+
+					"must not have evicted it", opened.name, err)
+			}
+			if _, _, err := service.Claim(ctx, opened.session.DeviceCode, flooder); err != nil {
+				t.Fatalf("Claim() for %s = %v, want a token", opened.name, err)
+			}
+		}
+	})
+
+	t.Run("an unset per-address share takes the documented default", func(t *testing.T) {
+		// Attributes checked: that DefaultMaxOpenAttemptsPerAddressGroup Starts
+		// from one address all return a session, the error of the one past it, and
+		// that a second address still returns a session.
+		t.Parallel()
+
+		// The default is what a deployment actually runs with, and it is the
+		// number every other scenario in this package now has to keep clear of:
+		// four is far below DefaultMaxOpenAttempts, which is the property that
+		// stops one host reaching the household ceiling on its own.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		for i := range auth.DefaultMaxOpenAttemptsPerAddressGroup {
+			if _, err := service.Start(ctx, testDeviceName, testDeviceAddr); err != nil {
+				t.Fatalf("Start() number %d of %d = %v, want a session — a household pairs a "+
+					"television, a phone and a tablet from one segment close together, and the "+
+					"default has to leave room for that", i+1, auth.DefaultMaxOpenAttemptsPerAddressGroup, err)
+			}
+		}
+
+		if _, err := service.Start(ctx, testDeviceName, testDeviceAddr); !errors.Is(
+			err, auth.ErrTooManyAttempts) {
+			t.Errorf("Start() number %d from one address = %v, want ErrTooManyAttempts — the "+
+				"default share is %d and the household ceiling is %d, so this is the address's "+
+				"own bound and not the household's",
+				auth.DefaultMaxOpenAttemptsPerAddressGroup+1, err,
+				auth.DefaultMaxOpenAttemptsPerAddressGroup, auth.DefaultMaxOpenAttempts)
+		}
+		if _, err := service.Start(ctx, testDeviceName, otherDeviceAddr); err != nil {
+			t.Errorf("Start() from %s = %v, want a session — %d of the household's %d slots are "+
+				"taken, so nothing here should refuse a second address",
+				otherDeviceAddr, err, auth.DefaultMaxOpenAttemptsPerAddressGroup,
+				auth.DefaultMaxOpenAttempts)
 		}
 	})
 
@@ -743,7 +942,7 @@ func TestService(t *testing.T) {
 		service, clock, path := newService(t, auth.Options{Lifetime: lifetime})
 		ctx := t.Context()
 
-		if _, err := service.Start(ctx, "Abandoned device"); err != nil {
+		if _, err := service.Start(ctx, "Abandoned device", testDeviceAddr); err != nil {
 			t.Fatalf("the first Start() = %v, want a session", err)
 		}
 		if got, want := countRows(t, path, "pairing_attempt"), 1; got != want {
@@ -751,7 +950,7 @@ func TestService(t *testing.T) {
 		}
 
 		clock.advance(lifetime + time.Second)
-		if _, err := service.Start(ctx, "Later device"); err != nil {
+		if _, err := service.Start(ctx, "Later device", testDeviceAddr); err != nil {
 			t.Fatalf("the second Start() = %v, want a session", err)
 		}
 
@@ -801,7 +1000,7 @@ func TestService(t *testing.T) {
 		service, _, _ := newService(t, auth.Options{})
 		ctx := t.Context()
 
-		session, err := service.Start(ctx, testDeviceName)
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -845,7 +1044,7 @@ func TestService(t *testing.T) {
 				"success would tell an operator that a device they still want gone has been dealt with", err)
 		}
 
-		session, err := service.Start(ctx, testDeviceName)
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -859,7 +1058,7 @@ func TestService(t *testing.T) {
 		if err := service.Revoke(ctx, approved.ID); err != nil {
 			t.Fatalf("Revoke() on an approved, unclaimed device = %v, want nil", err)
 		}
-		if _, _, err := service.Claim(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+		if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
 			t.Errorf("Claim() after the approval was revoked = %v, want ErrUnknownAttempt — the "+
 				"attempt has to go with the device, or the undo left a token still collectable", err)
 		}
@@ -880,7 +1079,7 @@ func TestService(t *testing.T) {
 		_, middle := pair(t, service, "Middle device")
 		clock.advance(time.Second)
 
-		session, err := service.Start(ctx, "Approved but unclaimed")
+		session, err := service.Start(ctx, "Approved but unclaimed", testDeviceAddr)
 		if err != nil {
 			t.Fatalf("Start() = %v, want a session", err)
 		}
@@ -1034,6 +1233,90 @@ func TestService(t *testing.T) {
 		if third == nil || !third.Equal(want) {
 			t.Errorf("Device.LastSeenAt = %s after a request past the interval, want %s — the "+
 				"timestamp is throttled, not frozen", third, want)
+		}
+	})
+
+	t.Run("a claim from an address the pairing was not started from is refused", func(t *testing.T) {
+		// Attributes checked: Claim's error from the second address against
+		// ErrUnknownAttempt and ErrPendingApproval, the token and Device beside it,
+		// Pending's error afterwards, the token and Device.ID a claim from the
+		// starting address then returns, and that that token authenticates.
+		t.Parallel()
+
+		// The replay window issue #83 closes. The device code is in the clear exactly
+		// once, in the response Start's caller writes, over the plain HTTP LAN ADR
+		// 0006 accepts. Whoever captures it can wait for the household to approve and
+		// claim first; the real device then gets the same 404 an expired attempt
+		// gets, follows the contract's advice and pairs again, and the theft is
+		// indistinguishable from a glitch. Requiring the claim to come from the
+		// address that opened the attempt is what makes the captured code worth
+		// nothing anywhere else.
+		//
+		// The cost is stated and accepted rather than worked around: a device that
+		// changes address between Start and Claim — WiFi to Ethernet, a lease
+		// renewal — has to start again. That is the rarer and cheaper failure.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		session, err := service.Start(ctx, testDeviceName, testDeviceAddr)
+		if err != nil {
+			t.Fatalf("Start() = %v, want a session", err)
+		}
+		approved, err := service.Approve(ctx, session.UserCode)
+		if err != nil {
+			t.Fatalf("Approve() = %v, want the device it approved", err)
+		}
+
+		token, device, err := service.Claim(ctx, session.DeviceCode, otherDeviceAddr)
+
+		if !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Fatalf("Claim() from %q of an attempt started at %q = %v, want ErrUnknownAttempt — "+
+				"a wrong address is folded in with unknown, expired and already claimed so that "+
+				"a captured code answers the same nothing however it is presented",
+				otherDeviceAddr, testDeviceAddr, err)
+		}
+		// ErrPendingApproval is the one answer that would still be worth something to
+		// whoever holds the code: it says an attempt under it is real and live.
+		if errors.Is(err, auth.ErrPendingApproval) {
+			t.Errorf("Claim() from the wrong address = %v, want it not to answer "+
+				"ErrPendingApproval — that would confirm the code names a live attempt, and "+
+				"would also tell the caller to keep polling until it expired", err)
+		}
+		if token != "" {
+			t.Errorf("Claim() returned the token %q alongside %v, want none", token, err)
+		}
+		if device != (library.Device{}) {
+			t.Errorf("Claim() returned %+v alongside %v, want the zero Device", device, err)
+		}
+		// Pending is the other half of the same answer. An approved attempt is
+		// claimed rather than reported on, so the refused claim must not have made it
+		// visible here either — a caller told to wait would learn that the code is
+		// live by a second route.
+		if _, err := service.Pending(ctx, session.DeviceCode); !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("Pending() after the refused claim = %v, want ErrUnknownAttempt", err)
+		}
+
+		// The refusal consumed nothing, so the device that actually started the
+		// pairing still completes it. Without this the scenario would pass equally
+		// against a Claim that had simply stopped working.
+		realToken, claimed, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
+		if err != nil {
+			t.Fatalf("Claim() from the address the pairing was started at = %v, want a token — "+
+				"a refusal that spent the attempt would leave the household re-pairing anyway, "+
+				"which is most of what the captured code was worth", err)
+		}
+		if got, want := claimed.ID, approved.ID; got != want {
+			t.Errorf("Claim returned device %q, want %q", got, want)
+		}
+		if realToken == "" {
+			t.Fatal("Claim() returned an empty token for the device that started the pairing")
+		}
+		resolved, err := service.Device(ctx, realToken)
+		if err != nil {
+			t.Fatalf("Device() = %v, want the device the surviving claim paired", err)
+		}
+		if got, want := resolved.ID, approved.ID; got != want {
+			t.Errorf("Device() resolved to %q, want %q", got, want)
 		}
 	})
 }

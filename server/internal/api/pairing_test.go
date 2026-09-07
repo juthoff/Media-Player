@@ -9,11 +9,18 @@
 // that an approval cannot be repeated, that a revoked approval takes its attempt
 // with it. A stub would answer whatever the scenario put in it.
 //
-// The one thing that is not real is the clock, and only where it has to be. Two
-// scenarios inject one: the rate limit, which would otherwise mean sleeping
-// through a minute, and the device listing, whose order is by a timestamp the
-// index stores to the second — two devices paired in the same second have no
-// order to assert.
+// The one thing that is not real is the clock, and only where it has to be. The
+// rate-limit scenarios inject one because the window is a minute and a test that
+// waited one out would be a minute of nothing on every run; the device listing
+// injects one because its order is by a timestamp the index stores to the second,
+// and two devices paired in the same second have no order to assert. Two more —
+// scenarios 15 and 16 — inject a clock that changes what it answers partway
+// through a single request, which is the only way to open the window between a
+// claim's verdict and the read behind it that the handler has two branches for.
+//
+// An index that will not answer is a request whose context is already cancelled,
+// which is auth_test.go's idiom and reaches exactly one request rather than
+// breaking the handler for the rest of the scenario.
 //
 // The harness — newHandler, harness, doAs, send, sendAs and decodeJSON — lives
 // in api_test.go and handlers_test.go. auth_test.go covers which credential each
@@ -56,6 +63,48 @@
 //     checks: the status code of each request across the burst, the 429's
 //     Error.Code and Retry-After header, that a claim is refused in the same
 //     window, and that the next window admits a request again
+//  12. a household already pairing as much as the server will hold is told to
+//     wait, in the same words — checks: the status code, Error.Code,
+//     Error.Message against the per-address refusal's, the Retry-After header,
+//     and that the body carries neither code
+//  13. a pairing the index cannot record hands out no codes — checks: the
+//     status code, Error.Code, Error.Details, the absence of either code from
+//     the body, and the operation the log names
+//  14. a device code the contract's pattern could not have produced is refused
+//     before the index is touched — checks, per length: the status code,
+//     Error.Code, Error.Details, and that the refusal echoes no code
+//  15. an attempt that expires between the claim and the read behind it is a
+//     404 rather than a stale wait — checks: the 202 while the clock is still,
+//     then the status code, Error.Code, Error.Details and the absence of a
+//     deadline from the body
+//  16. a read the index will not answer behind a claim is a 500 rather than a
+//     wait — checks: the status code, Error.Code, the absence of a deadline and
+//     a poll interval from the body, and the operation the log names
+//  17. a claim the index cannot answer at all is a 500 and never a 404 —
+//     checks: the status code, Error.Code and the operation the log names
+//  18. a user code outside the contract's bounds is refused, and the bound is
+//     measured on what was typed — checks, per code: the status code,
+//     Error.Code and Error.Details
+//  19. a code naming more than one open attempt is refused rather than resolved
+//     — checks: the status code, Error.Code, Error.Details and DeviceList.Total
+//     afterwards
+//  20. an approval the index cannot record mints nothing — checks: the status
+//     code, Error.Code, the operation the log names, and the status of a claim
+//     for the attempt afterwards
+//  21. a device list the index cannot answer is a 500 and never an empty list —
+//     checks: the status code, Error.Code, the absence of `items` and `total`
+//     from the body, and the operation the log names
+//  22. a revocation the index cannot record leaves the token working — checks:
+//     the status code, Error.Code, the operation the log names, and the status
+//     of the device's next request
+//  23. a device name is bounded in characters rather than in bytes — checks:
+//     the status code for a name of the maximum length in non-ASCII characters,
+//     and the status code and Error.Details for one character more
+//  24. a claim from an address the pairing was not started from is refused —
+//     checks: the status code and Error.Code of a claim sent from a second
+//     address, that the body carries no deadline or poll interval, and the
+//     status code, DeviceToken.Token and Device.Id of the claim the starting
+//     address then makes; plus that a differing port alone changes nothing
 //
 // Out of scope:
 //   - Which credential each route requires, and what the refusals look like.
@@ -65,14 +114,20 @@
 //     two bounds the contract states on deviceName; the rest of the shape is
 //     enforced by the decoder, and body_test coverage of that lives in
 //     handlers_test.go's request-body scenarios.
-//   - The global cap on open attempts. It is internal/auth's, and
-//     auth/service_test.go drives it; here it would need sixteen requests
-//     against a rate limit of twelve.
+//   - What the global cap on open attempts is by default, and how internal/auth
+//     counts towards it. Scenario 12 drives the refusal it produces through an
+//     authenticator configured to hold one attempt, because sixteen startPairing
+//     calls would spend most of a rate-limit window getting there;
+//     auth/service_test.go owns the cap itself.
 package api_test
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -82,6 +137,12 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/auth"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+
+	// The driver behind the one raw connection this file opens; see
+	// duplicateUserCode. internal/storage registers it for its own pools, but a
+	// test that opens a second connection to the same file names it itself.
+	_ "modernc.org/sqlite"
 )
 
 const (
@@ -99,6 +160,15 @@ const (
 	// is standing in front of.
 	pairingBurst  = 20
 	pairingWindow = time.Minute
+	// The contract's length bounds on the two pairing codes, from the patterns on
+	// PairingClaim.deviceCode and PairingApproval.userCode. Restated here for the
+	// reason deviceNameMaxLength is, and the same numbers the patterns below
+	// carry: a bound the handler enforces more narrowly than the document states
+	// refuses a request every generated client believes is valid.
+	deviceCodeMinLength = 22
+	deviceCodeMaxLength = 256
+	userCodeMinLength   = 8
+	userCodeMaxLength   = 32
 )
 
 // contractUserCode and contractDeviceCode are the patterns the contract puts on
@@ -155,6 +225,182 @@ func claimPairing(t *testing.T, handler http.Handler, deviceCode string) *httpte
 // valid JSON can say so directly; this is what keeps the ordinary ones honest.
 func quote(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// sendFrom sends one unauthenticated request with a body, from a RemoteAddr the
+// caller chooses.
+//
+// httptest.NewRequest writes a fixed RemoteAddr, which is the right default
+// everywhere else in this file — every request looks like the same device — and
+// is exactly what scenario 24 cannot use: what it asserts is that two requests
+// from *different* addresses are treated differently, which is unobservable
+// while they share one.
+//
+// The address carries a port, because that is what net/http hands a handler for
+// a TCP connection, and stripping it is the behaviour under test rather than
+// something the test should do first.
+func sendFrom(
+	t *testing.T,
+	handler http.Handler,
+	method, target, body, remoteAddr string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r.RemoteAddr = remoteAddr
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	return rec
+}
+
+// sendWithUnreadableIndex sends one request carrying a body, against an index
+// that will not answer.
+//
+// The body-carrying counterpart of auth_test.go's doWithUnreadableIndex, and it
+// makes the index unanswerable the same way and for the same reasons: a
+// cancelled request context rather than a closed database. Closing the index
+// would leave newHandler's own cleanup closing it a second time and would break
+// every later request through the same handler, where cancelling reaches exactly
+// the one request the scenario is about. The error it produces is also the one
+// these branches are written for — the index could not answer — rather than a
+// sentinel the handler has a case of its own for.
+func sendWithUnreadableIndex(
+	t *testing.T,
+	handler http.Handler,
+	method, target, body, authorization string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	r := httptest.NewRequest(method, target, strings.NewReader(body)).WithContext(ctx)
+	if authorization != "" {
+		r.Header.Set("Authorization", authorization)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	return rec
+}
+
+// assertInternalError checks the shape every 500 in this package answers with,
+// and that the log says which operation produced it.
+//
+// The body is asserted to carry no detail because everything reaching
+// internalError is a wrapped storage error, and those name tables, columns and
+// identifiers — all of which the contract forbids in an error body. The log is
+// asserted to name the operation because a 500 that says nothing about where it
+// came from is indistinguishable from a 500 anywhere else in the chain.
+func assertInternalError(t *testing.T, rec *httptest.ResponseRecorder, recorded *bytes.Buffer, operation string) {
+	t.Helper()
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("the response is %d, want %d (body: %s)",
+			rec.Code, http.StatusInternalServerError, rec.Body)
+	}
+
+	var body gen.Error
+	decodeJSON(t, rec, &body)
+	if got, want := body.Code, "internal_error"; got != want {
+		t.Errorf("Error.Code = %q, want %q", got, want)
+	}
+	if body.Details != nil {
+		t.Errorf("Error.Details = %q, want it omitted: the cause belongs in the log", *body.Details)
+	}
+	if record := recorded.String(); !strings.Contains(record, `"operation":"`+operation+`"`) {
+		t.Errorf("the log is %s, want it to name the failing operation as %q", record, operation)
+	}
+}
+
+// assertAbsent checks that a response body carries none of the named keys.
+//
+// Asserted against the raw object rather than a decoded struct, because what the
+// scenarios below need to know is whether the server sent a field at all: a
+// failure that answered with a zero-valued session or an empty list would decode
+// into exactly the same Go value as one that sent nothing.
+func assertAbsent(t *testing.T, rec *httptest.ResponseRecorder, keys ...string) {
+	t.Helper()
+
+	body := decodeObject(t, rec)
+	for _, key := range keys {
+		if value, present := body[key]; present {
+			t.Errorf("the response carries %s = %v, want the key absent", key, value)
+		}
+	}
+}
+
+// openIndexAt opens a migrated index in the test's own temporary directory and
+// returns it along with the path it lives at.
+//
+// The path is the whole difference from openIndex, and one scenario needs it:
+// two open attempts sharing a user code cannot be produced through the server's
+// own API, so duplicateUserCode reaches the same file over a second connection.
+func openIndexAt(t *testing.T) (*storage.DB, string) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "index.db")
+	db, err := storage.Open(t.Context(), storage.Options{Path: path, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+	return db, path
+}
+
+// duplicateUserCode copies the user code of the one open pairing attempt onto a
+// second attempt row, which is the state approvePairing answers 409 for.
+//
+// It drops pairing_attempt_user_code_unique first, over a second connection to
+// the same file, because that index is exactly what makes this state impossible
+// through the server: internal/storage records the ambiguous case as
+// unreachable for that reason, and its own sentinel as existing "for a future
+// migration that relaxed the index". This is that migration, applied to a
+// database that lives for the length of one test — and it is worth applying,
+// because the branch under test is not storage's detection but the handler's
+// answer to it, which is the difference between refusing an ambiguous code and
+// silently approving one of the two devices that share it.
+func duplicateUserCode(t *testing.T, path string) {
+	t.Helper()
+
+	// busy_timeout so this connection waits for the writer pool's lock rather
+	// than failing the moment the server happens to hold it.
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("opening a second connection to the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("closing the second connection: %v", err)
+		}
+	})
+
+	if _, err := raw.ExecContext(t.Context(),
+		`DROP INDEX pairing_attempt_user_code_unique`); err != nil {
+		t.Fatalf("dropping the user-code index: %v", err)
+	}
+
+	result, err := raw.ExecContext(t.Context(),
+		`INSERT INTO pairing_attempt
+		   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at)
+		 SELECT 'pair_duplicate', 'Second device', user_code_hash,
+		        'a-second-device-code-hash', NULL, created_at, expires_at
+		 FROM pairing_attempt`)
+	if err != nil {
+		t.Fatalf("copying the user code onto a second attempt: %v", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		t.Fatalf("counting the copied attempts: %v", err)
+	}
+	// One attempt in, one copy out. Any other number means the fixture built
+	// something other than the two-attempt collision the scenario asserts on.
+	if affected != 1 {
+		t.Fatalf("the fixture copied %d attempts, want exactly one", affected)
+	}
 }
 
 // TestPairingHandlers checks the five operations of the device-token lifecycle.
@@ -796,6 +1042,667 @@ func TestPairingHandlers(t *testing.T) {
 			t.Errorf("guess %d = %d, want %d (body: %s) — unthrottled, the admin token is the "+
 				"one credential in this API an attacker may work through at line speed",
 				pairingBurst+1, refused.Code, http.StatusTooManyRequests, refused.Body)
+		}
+	})
+
+	t.Run("a household already pairing as much as the server will hold is told to wait", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, Error.Message, the
+		// Retry-After header, Error.Details, and the absence of either code from
+		// the body.
+		t.Parallel()
+
+		// The second of the two bounds in front of this route, and the one that is
+		// about the household rather than about the caller. The cap is set to one
+		// so that reaching it costs two requests instead of seventeen: what is
+		// under test is the answer, not the number, and seventeen requests would
+		// spend most of the per-address window getting to it and leave the 429
+		// ambiguous about which bound produced it.
+		//
+		// The per-address share is switched off so that the one bound left is the
+		// household's. Both answer with this same 429 and the same sentence, so a
+		// scenario that left both in force would not be able to say which of them
+		// it had shown — and every request here comes from the one RemoteAddr
+		// httptest writes, which is exactly the case the per-address share is for.
+		db := openIndex(t)
+		credentials := newAuth(t, db, discardLogger(), auth.Options{
+			AdminToken:                     testAdminToken,
+			MaxOpenAttempts:                1,
+			MaxOpenAttemptsPerAddressGroup: -1,
+		})
+		handler := newHandler(t, api.Options{DB: db, Auth: credentials})
+
+		// The harness's own pairing is claimed rather than open, and a claim
+		// consumes its attempt, so the cap is untouched when this one opens.
+		if first := startPairing(t, handler, "Kitchen tablet"); first.Code != http.StatusCreated {
+			t.Fatalf("the first pairing = %d, want %d (body: %s)",
+				first.Code, http.StatusCreated, first.Body)
+		}
+
+		rec := startPairing(t, handler, "Living room television")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("a pairing opened while the server is full = %d, want %d (body: %s)",
+				rec.Code, http.StatusTooManyRequests, rec.Body)
+		}
+
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if got, want := body.Code, "rate_limited"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+		// The same sentence the per-address limit uses, deliberately: an
+		// unauthenticated caller who could tell the two apart could ask this
+		// endpoint whether the household is mid-pairing, which is the one thing
+		// worth knowing before trying to have an attempt approved in place of
+		// theirs.
+		if got, want := body.Message, "too many pairing attempts; wait before trying again"; got != want {
+			t.Errorf("Error.Message = %q, want %q — the two bounds answer in one sentence so that "+
+				"the caller cannot tell which of them refused", got, want)
+		}
+		if body.Details != nil {
+			t.Errorf("Error.Details = %q, want it omitted for the same reason", *body.Details)
+		}
+		// The Retry-After does differ, and that is the deliberate half: it is a
+		// hint an honest client acts on, and what frees a slot here is somebody
+		// finishing or abandoning a pairing elsewhere in the house rather than a
+		// window running out.
+		if got, want := rec.Header().Get("Retry-After"), "30"; got != want {
+			t.Errorf("Retry-After = %q, want %q — the interval a crowded server offers is a plain "+
+				"guess at when a slot frees, not the remainder of a rate-limit window", got, want)
+		}
+		assertAbsent(t, rec, "userCode", "deviceCode")
+	})
+
+	t.Run("a pairing the index cannot record hands out no codes", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, Error.Details, the
+		// absence of either code from the body, and the operation the log names.
+		t.Parallel()
+
+		// A refusal here would be wrong twice over: a device told 400 stops asking
+		// with a name it will never fix, and a device told 429 waits out a window
+		// that changes nothing. What it is being told is that the server is broken.
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+
+		rec := sendWithUnreadableIndex(t, handler, http.MethodPost, "/api/v1/pairing",
+			`{"deviceName":"Kitchen tablet"}`, "")
+		assertInternalError(t, rec, recorded, "startPairing")
+		// A failed attempt that still answered with codes would hand out a pair
+		// nothing in the index is waiting for, and the device would poll them
+		// until they expired.
+		assertAbsent(t, rec, "userCode", "deviceCode", "expiresAt")
+	})
+
+	t.Run("a device code the contract's pattern could not have produced is refused before the index is touched", func(t *testing.T) {
+		t.Parallel()
+
+		// The contract's bound on deviceCode, checked by the handler or not at
+		// all: the generated server is the non-strict one and validates no body.
+		// What the bound buys is that a megabyte of nonsense is not hashed and
+		// looked up; the length that actually matters is an entropy floor no
+		// document can express.
+		handler := newHandler(t, api.Options{})
+
+		tests := []struct {
+			name string
+			// code is the deviceCode sent, chosen by length rather than content.
+			code string
+			// wantStatus and wantCode are the answer; a code inside the bound is
+			// refused by the index rather than by the bound, and says so
+			// differently.
+			wantStatus int
+			wantCode   string
+			// wantDetail is the field the refusal names, empty where the answer is
+			// a 404 that names nothing.
+			wantDetail string
+		}{
+			{
+				name:       "an empty code, which is what a client with an unset field sends",
+				code:       "",
+				wantStatus: http.StatusBadRequest,
+				wantCode:   "invalid_request",
+				wantDetail: "deviceCode",
+			},
+			{
+				name:       "one character below the contract's minimum",
+				code:       strings.Repeat("a", deviceCodeMinLength-1),
+				wantStatus: http.StatusBadRequest,
+				wantCode:   "invalid_request",
+				wantDetail: "deviceCode",
+			},
+			{
+				name:       "exactly the contract's minimum, which is a lookup rather than a refusal",
+				code:       strings.Repeat("a", deviceCodeMinLength),
+				wantStatus: http.StatusNotFound,
+				wantCode:   "not_found",
+			},
+			{
+				name:       "exactly the contract's maximum",
+				code:       strings.Repeat("a", deviceCodeMaxLength),
+				wantStatus: http.StatusNotFound,
+				wantCode:   "not_found",
+			},
+			{
+				name:       "one character past the contract's maximum",
+				code:       strings.Repeat("a", deviceCodeMaxLength+1),
+				wantStatus: http.StatusBadRequest,
+				wantCode:   "invalid_request",
+				wantDetail: "deviceCode",
+			},
+			{
+				name:       "the minimum counted in characters, which is more than that many bytes",
+				code:       strings.Repeat("ü", deviceCodeMinLength),
+				wantStatus: http.StatusNotFound,
+				wantCode:   "not_found",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, Error.Code and Error.Details.
+				t.Parallel()
+
+				rec := claimPairing(t, handler, tc.code)
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("POST /api/v1/pairing/claim = %d, want %d (body: %s)",
+						rec.Code, tc.wantStatus, rec.Body)
+				}
+
+				var body gen.Error
+				decodeJSON(t, rec, &body)
+				if got := body.Code; got != tc.wantCode {
+					t.Errorf("Error.Code = %q, want %q", got, tc.wantCode)
+				}
+				switch {
+				case tc.wantDetail == "" && body.Details != nil:
+					t.Errorf("Error.Details = %q, want it omitted", *body.Details)
+				case tc.wantDetail != "" && (body.Details == nil || *body.Details != tc.wantDetail):
+					t.Errorf("Error.Details = %v, want %q", body.Details, tc.wantDetail)
+				}
+				// The refusal names the field and never its value: a code that was
+				// long enough to be real is one an error body must not carry back.
+				if tc.code != "" && strings.Contains(rec.Body.String(), tc.code) {
+					t.Errorf("the refusal echoes the code it was given: %s", rec.Body)
+				}
+			})
+		}
+	})
+
+	t.Run("an attempt that expires between the claim and the read behind it is a 404", func(t *testing.T) {
+		// Attributes checked: the 202 while the clock is still, then the status
+		// code, Error.Code, Error.Details and the absence of a deadline.
+		t.Parallel()
+
+		// A claim that finds an unapproved attempt answers 202, and the deadline
+		// in that answer comes from a second statement against the reader pool.
+		// Between the two the attempt can expire, and the handler has a branch for
+		// it: the 404 is what the device's next poll would have got anyway, and
+		// the alternative is a 202 carrying a deadline that has already passed.
+		//
+		// The clock is what puts the expiry in that gap, and the count is the
+		// coupling worth naming: it answers `base` until the scenario arms it, so
+		// newHandler's own pairing and the session below are minted against a
+		// still clock, and from then on every reading after the first is past the
+		// attempt's deadline. One reading belongs to the claim's conditional
+		// write, the next to the read behind it. A claim that consulted the clock
+		// twice would answer 202 here and fail this scenario rather than pass it
+		// for the wrong reason.
+		base := time.Now()
+		armed := false
+		readings := 0
+		clock := func() time.Time {
+			if !armed {
+				return base
+			}
+			readings++
+			if readings > 1 {
+				return base.Add(2 * auth.MaxLifetime)
+			}
+			return base
+		}
+
+		db := openIndex(t)
+		credentials := newAuth(t, db, discardLogger(), auth.Options{
+			AdminToken: testAdminToken,
+			Now:        clock,
+		})
+		handler := newHandler(t, api.Options{DB: db, Auth: credentials})
+		session := startSession(t, handler, "Kitchen tablet")
+
+		if polled := claimPairing(t, handler, session.DeviceCode); polled.Code != http.StatusAccepted {
+			t.Fatalf("the claim before the clock moves = %d, want %d (body: %s) — the scenario "+
+				"needs an attempt that is genuinely still waiting",
+				polled.Code, http.StatusAccepted, polled.Body)
+		}
+
+		armed = true
+		rec := claimPairing(t, handler, session.DeviceCode)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("the claim whose read falls past the expiry = %d, want %d (body: %s)",
+				rec.Code, http.StatusNotFound, rec.Body)
+		}
+
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if got, want := body.Code, "not_found"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+		// The same answer an unknown code gets, with the same absence of a
+		// reason: unknown, expired and already claimed are one response on
+		// purpose.
+		if body.Details != nil {
+			t.Errorf("Error.Details = %q, want it omitted — a detail here is the difference "+
+				"between the three reasons a claim misses", *body.Details)
+		}
+		assertAbsent(t, rec, "expiresAt", "pollIntervalSeconds")
+	})
+
+	t.Run("a read the index will not answer behind a claim is a 500 rather than a wait", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, the absence of a
+		// deadline and a poll interval from the body, and the operation the log
+		// names.
+		t.Parallel()
+
+		// The other way the read behind a 202 can fail, and it is not the same
+		// answer: an attempt that expired is gone and 404 is the truth, where an
+		// index that would not answer says nothing about whether the attempt is
+		// still there. A 404 here would end the polling loop of a device whose
+		// pairing is still open and still approvable.
+		//
+		// The cancellation is driven from the clock for the reason the scenario
+		// above injects one: it is the only place that runs between the claim's
+		// verdict and the read behind it. The claim's own transaction has already
+		// committed by the second reading, so what this breaks is exactly the one
+		// statement under test.
+		base := time.Now()
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		armed := false
+		readings := 0
+		clock := func() time.Time {
+			if armed {
+				readings++
+				if readings == 2 {
+					cancel()
+				}
+			}
+			return base
+		}
+
+		logger, recorded := capturingLogger()
+		db := openIndex(t)
+		credentials := newAuth(t, db, discardLogger(), auth.Options{
+			AdminToken: testAdminToken,
+			Now:        clock,
+		})
+		handler := newHandler(t, api.Options{DB: db, Auth: credentials, Logger: logger})
+		session := startSession(t, handler, "Kitchen tablet")
+
+		armed = true
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/pairing/claim",
+			strings.NewReader(`{"deviceCode":`+quote(session.DeviceCode)+`}`)).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+
+		assertInternalError(t, rec, recorded, "claimPairing")
+		// A 500 that still carried the pending shape would tell the device to
+		// wait a poll interval it was never given.
+		assertAbsent(t, rec, "expiresAt", "pollIntervalSeconds")
+	})
+
+	t.Run("a claim the index cannot answer at all is a 500 and never a 404", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, Error.Details and the
+		// operation the log names.
+		t.Parallel()
+
+		// The distinction this earns: a device that is told 404 gives up its code
+		// and starts a pairing somebody has to approve again, so answering one
+		// while the index is unreachable turns a passing fault into a person
+		// walking to the television.
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+		const unissued = "8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN"
+
+		rec := sendWithUnreadableIndex(t, handler, http.MethodPost, "/api/v1/pairing/claim",
+			`{"deviceCode":`+quote(unissued)+`}`, "")
+		assertInternalError(t, rec, recorded, "claimPairing")
+		if strings.Contains(rec.Body.String(), unissued) {
+			t.Errorf("the failure echoes the code it was given: %s", rec.Body)
+		}
+	})
+
+	t.Run("a user code outside the contract's bounds is refused, on what was typed", func(t *testing.T) {
+		t.Parallel()
+
+		// The bound is checked before normalisation, on what was sent, because it
+		// describes what a person may type rather than what the comparison ends up
+		// seeing. The two spaced cases below are the ones that say so: they carry
+		// the same eight-character code and differ only in how much punctuation
+		// was typed around it.
+		handler := newHandler(t, api.Options{})
+
+		tests := []struct {
+			name       string
+			code       string
+			wantStatus int
+			wantCode   string
+			wantDetail string
+		}{
+			{
+				name:       "one character below the contract's minimum",
+				code:       strings.Repeat("A", userCodeMinLength-1),
+				wantStatus: http.StatusBadRequest,
+				wantCode:   "invalid_request",
+				wantDetail: "userCode",
+			},
+			{
+				name:       "exactly the contract's minimum, which is a lookup rather than a refusal",
+				code:       strings.Repeat("A", userCodeMinLength),
+				wantStatus: http.StatusNotFound,
+				wantCode:   "not_found",
+			},
+			{
+				name:       "exactly the contract's maximum, spaced out as a person might type it",
+				code:       "KRPD9F4T" + strings.Repeat("-", userCodeMaxLength-8),
+				wantStatus: http.StatusNotFound,
+				wantCode:   "not_found",
+			},
+			{
+				name:       "one character past the maximum, though it normalises to eight",
+				code:       "KRPD9F4T" + strings.Repeat("-", userCodeMaxLength-7),
+				wantStatus: http.StatusBadRequest,
+				wantCode:   "invalid_request",
+				wantDetail: "userCode",
+			},
+			{
+				name:       "the maximum counted in characters, which is more than that many bytes",
+				code:       strings.Repeat("ü", userCodeMaxLength),
+				wantStatus: http.StatusNotFound,
+				wantCode:   "not_found",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, Error.Code and Error.Details.
+				t.Parallel()
+
+				rec := approvePairing(t, handler, tc.code)
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("POST /api/v1/admin/pairing/approve = %d, want %d (body: %s)",
+						rec.Code, tc.wantStatus, rec.Body)
+				}
+
+				var body gen.Error
+				decodeJSON(t, rec, &body)
+				if got := body.Code; got != tc.wantCode {
+					t.Errorf("Error.Code = %q, want %q", got, tc.wantCode)
+				}
+				switch {
+				case tc.wantDetail == "" && body.Details != nil:
+					t.Errorf("Error.Details = %q, want it omitted", *body.Details)
+				case tc.wantDetail != "" && (body.Details == nil || *body.Details != tc.wantDetail):
+					t.Errorf("Error.Details = %v, want %q", body.Details, tc.wantDetail)
+				}
+			})
+		}
+	})
+
+	t.Run("a code naming more than one open attempt is refused rather than resolved", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, Error.Details, and
+		// DeviceList.Total afterwards.
+		t.Parallel()
+
+		// What the contract requires of an ambiguous code, and what makes it worth
+		// asserting even though the index makes it unreachable today: approving
+		// one of two attempts sharing a code hands a token to whichever device is
+		// not the one in the room, and nothing about the response would say so.
+		// The fixture drops that index — see duplicateUserCode — so this is the
+		// handler's answer to the state a relaxed schema would allow.
+		db, path := openIndexAt(t)
+		credentials := newAuth(t, db, discardLogger(), auth.Options{AdminToken: testAdminToken})
+		handler := newHandler(t, api.Options{DB: db, Auth: credentials})
+		session := startSession(t, handler, "Kitchen tablet")
+		duplicateUserCode(t, path)
+
+		rec := approvePairing(t, handler, session.UserCode)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("approving an ambiguous code = %d, want %d (body: %s) — resolving it by "+
+				"picking one attempt pairs a device nobody in the room is holding",
+				rec.Code, http.StatusConflict, rec.Body)
+		}
+
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if got, want := body.Code, "conflict"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+		if body.Details != nil {
+			t.Errorf("Error.Details = %q, want it omitted", *body.Details)
+		}
+
+		// The refusal has to leave nothing behind: approving mints the device the
+		// token will be issued to, so an ambiguous approval that got half way
+		// would leave a device row an operator has to find and revoke.
+		listed := doAs(t, handler, http.MethodGet, "/api/v1/admin/devices", "Bearer "+testAdminToken)
+		if listed.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/admin/devices = %d, want %d (body: %s)",
+				listed.Code, http.StatusOK, listed.Body)
+		}
+		var list gen.DeviceList
+		decodeJSON(t, listed, &list)
+		if got, want := list.Total, 1; got != want {
+			t.Errorf("DeviceList.Total = %d, want %d — the refused approval minted a device", got, want)
+		}
+	})
+
+	t.Run("an approval the index cannot record mints nothing", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, the operation the log
+		// names, and the status of a claim for the attempt afterwards.
+		t.Parallel()
+
+		// A 404 or a 409 here would tell an operator standing at the device that
+		// the code they read aloud is wrong or already used, and the next thing
+		// they do is start the pairing again. The 500 says the code is fine and
+		// the server is not.
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+		session := startSession(t, handler, "Kitchen tablet")
+
+		rec := sendWithUnreadableIndex(t, handler, http.MethodPost, "/api/v1/admin/pairing/approve",
+			`{"userCode":`+quote(session.UserCode)+`}`, "Bearer "+testAdminToken)
+		assertInternalError(t, rec, recorded, "approvePairing")
+
+		// The attempt is still waiting rather than half-approved: a 202 here says
+		// no device was minted and the code the household is holding still works.
+		claim := claimPairing(t, handler, session.DeviceCode)
+		if claim.Code != http.StatusAccepted {
+			t.Errorf("claiming after the failed approval = %d, want %d (body: %s) — an approval "+
+				"that failed must leave the attempt exactly as it found it",
+				claim.Code, http.StatusAccepted, claim.Body)
+		}
+	})
+
+	t.Run("a device list the index cannot answer is a 500 and never an empty list", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, the absence of `items`
+		// and `total`, and the operation the log names.
+		t.Parallel()
+
+		// An empty list is a statement — nothing is paired — and it is the one an
+		// operator acts on by re-pairing every device in the house. A read that
+		// failed has to say so.
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+
+		rec := sendWithUnreadableIndex(t, handler, http.MethodGet, "/api/v1/admin/devices",
+			"", "Bearer "+testAdminToken)
+		assertInternalError(t, rec, recorded, "listDevices")
+		assertAbsent(t, rec, "items", "total")
+	})
+
+	t.Run("a revocation the index cannot record leaves the token working", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, the operation the log
+		// names, and the status of the revoked device's next request.
+		t.Parallel()
+
+		// The one refusal in this file where reporting success would be actively
+		// dangerous: an operator revoking a device that has left the house and
+		// being told 204 stops looking, and the token keeps working. So the answer
+		// is a 500, and the assertion below is that the answer was true.
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+		paired := harness(t, handler)
+
+		rec := sendWithUnreadableIndex(t, handler, http.MethodDelete,
+			"/api/v1/admin/devices/"+paired.device.ID, "", "Bearer "+testAdminToken)
+		assertInternalError(t, rec, recorded, "revokeDevice")
+
+		if next := doAs(t, handler, http.MethodGet, "/api/v1/movies",
+			"Bearer "+paired.deviceToken); next.Code != http.StatusOK {
+			t.Errorf("the device's next request after the failed revocation = %d, want %d (body: "+
+				"%s) — the 500 said the revocation did not happen, and it has to be true",
+				next.Code, http.StatusOK, next.Body)
+		}
+	})
+
+	t.Run("a device name is bounded in characters rather than in bytes", func(t *testing.T) {
+		// Attributes checked: the status code for a name of the maximum length in
+		// non-ASCII characters, and the status code and Error.Details for one
+		// character more.
+		t.Parallel()
+
+		// JSON Schema's maxLength counts characters, so this is what the contract
+		// promised every generated client. A byte count would refuse a
+		// sixty-four-character name in German or Japanese that the client's own
+		// validation had just approved — and would do it only for households that
+		// do not name their devices in ASCII.
+		handler := newHandler(t, api.Options{})
+
+		atBound := strings.Repeat("ü", deviceNameMaxLength)
+		if rec := startPairing(t, handler, atBound); rec.Code != http.StatusCreated {
+			t.Errorf("POST /api/v1/pairing with a %d-character name of %d bytes = %d, want %d "+
+				"(body: %s)", deviceNameMaxLength, len(atBound), rec.Code, http.StatusCreated, rec.Body)
+		}
+
+		rec := startPairing(t, handler, strings.Repeat("ü", deviceNameMaxLength+1))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/v1/pairing with a name one character past the bound = %d, want %d "+
+				"(body: %s)", rec.Code, http.StatusBadRequest, rec.Body)
+		}
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if body.Details == nil || *body.Details != "deviceName" {
+			t.Errorf("Error.Details = %v, want %q", body.Details, "deviceName")
+		}
+	})
+
+	t.Run("a claim from an address the pairing was not started from is refused", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of a claim from a second
+		// address, the absence of a deadline and a poll interval from that body, and
+		// the status code, DeviceToken.Token and Device.Id of the claim the starting
+		// address then makes.
+		t.Parallel()
+
+		// The replay window issue #83 closes, asserted at the only layer that can
+		// show it end to end: the device code leaves the server once, in
+		// startPairing's response, over the plain HTTP LAN ADR 0006 accepts. Whoever
+		// captures it waits for the household to approve and claims first; the real
+		// device gets a 404, follows the contract's advice and pairs again, and the
+		// theft passes for a glitch.
+		//
+		// internal/auth and internal/storage each pin their own half of the binding.
+		// What only this layer can pin is that the address reaching them is derived
+		// from the request at both ends — a handler that passed a constant, or
+		// derived the claim's address differently from the start's, would satisfy
+		// both of those suites and none of this.
+		const (
+			// The address the device pairs from, twice, on two connections: the port
+			// differs because a caller gets a new one per connection, and counting
+			// those would be counting nothing.
+			startedFrom = "192.0.2.44:51234"
+			claimedFrom = "192.0.2.44:51999"
+			// A different host on the same LAN. This is the captured-code replay.
+			elsewhere = "198.51.100.9:40000"
+		)
+
+		handler := newHandler(t, api.Options{})
+
+		started := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing",
+			`{"deviceName":"Hallway display"}`, startedFrom)
+		if started.Code != http.StatusCreated {
+			t.Fatalf("POST /api/v1/pairing = %d, want %d (body: %s)",
+				started.Code, http.StatusCreated, started.Body)
+		}
+		var session gen.PairingSession
+		decodeJSON(t, started, &session)
+
+		// Not address-bound before approval: polling from elsewhere still gets
+		// the pending answer, since the binding takes effect only where the
+		// token is handed over. This is what tells a captured code is live
+		// apart from claiming it — a pre-existing property this change leaves
+		// alone.
+		polled := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing/claim",
+			`{"deviceCode":`+quote(session.DeviceCode)+`}`, elsewhere)
+		if polled.Code != http.StatusAccepted {
+			t.Fatalf("POST /api/v1/pairing/claim from %s, before approval = %d, want %d (body: %s)",
+				elsewhere, polled.Code, http.StatusAccepted, polled.Body)
+		}
+
+		approval := approvePairing(t, handler, session.UserCode)
+		if approval.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/admin/pairing/approve = %d, want %d (body: %s)",
+				approval.Code, http.StatusOK, approval.Body)
+		}
+		var approved gen.Device
+		decodeJSON(t, approval, &approved)
+
+		stolen := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing/claim",
+			`{"deviceCode":`+quote(session.DeviceCode)+`}`, elsewhere)
+
+		// The same 404 an unknown or expired code gets, and for the same reason: a
+		// caller working through captured codes must not be able to tell which of
+		// them named a real attempt.
+		if stolen.Code != http.StatusNotFound {
+			t.Fatalf("POST /api/v1/pairing/claim from %s, against an attempt started at %s = %d, "+
+				"want %d (body: %s)", elsewhere, startedFrom, stolen.Code, http.StatusNotFound,
+				stolen.Body)
+		}
+		var refusal gen.Error
+		decodeJSON(t, stolen, &refusal)
+		if got, want := refusal.Code, "not_found"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+		// A 202 carries these two and a 404 carries neither. Asserting their absence
+		// is what says the refusal is not a "keep polling" wearing a 404: either
+		// would tell the holder of the code that it names a live attempt.
+		refused := decodeObject(t, stolen)
+		for _, field := range []string{"expiresAt", "pollIntervalSeconds"} {
+			if _, present := refused[field]; present {
+				t.Errorf("the refusal carries %q, want it absent — that field only exists on the "+
+					"202 a waiting device gets, and its presence would confirm the code names a "+
+					"real attempt", field)
+			}
+		}
+
+		// The device that actually started the pairing, back on a fresh connection
+		// and therefore a fresh port, completes it. This is both halves of the
+		// property in one request: the refusal above consumed nothing, and the
+		// address is compared on the host alone rather than on host and port — which
+		// would refuse every honest second request there is.
+		claimed := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing/claim",
+			`{"deviceCode":`+quote(session.DeviceCode)+`}`, claimedFrom)
+		if claimed.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/pairing/claim from %s, having started at %s = %d, want %d "+
+				"(body: %s) — the two differ only in the ephemeral port, and a device gets a new "+
+				"one per connection", claimedFrom, startedFrom, claimed.Code, http.StatusOK,
+				claimed.Body)
+		}
+		var issued gen.DeviceToken
+		decodeJSON(t, claimed, &issued)
+		if issued.Token == "" {
+			t.Error("DeviceToken.Token is empty on the claim that succeeded")
+		}
+		if got, want := issued.Device.Id, approved.Id; got != want {
+			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
 		}
 	})
 }

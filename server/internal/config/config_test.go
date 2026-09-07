@@ -15,8 +15,10 @@
 //
 // Scenarios:
 //  1. the defaults are a configuration the server can start on — checks:
-//     HTTP.Addr, Data.Dir, Log.Level, Log.Format, Scan.Extensions,
-//     Streaming.SigningKey, Runtime.MemoryLimitMiB, Libraries, and that
+//     HTTP.Addr, HTTP.MaxConnections, HTTP.MaxConnectionsPerAddress and that
+//     the second is below the first, Data.Dir, Log.Level, Log.Format,
+//     Scan.Extensions, Streaming.SigningKey, Streaming.Lifetime,
+//     Streaming.IdleTimeout, Runtime.MemoryLimitMiB, Libraries, and that
 //     Validate accepts the result
 //  2. IndexPath places the index inside the data directory — checks: the
 //     returned path for the default data directory and for a configured one
@@ -36,6 +38,9 @@
 //     not mentioned
 //  8. Validate reports every problem at once — checks: the count of joined
 //     problems and that all six expected substrings appear in one error
+//  9. the contract's cap on a signed URL's life is an hour — checks:
+//     streaming.MaxLifetime against the literal duration the contract states,
+//     which is the bound scenario 7's lifetime rows are written against
 //
 // Out of scope:
 //   - normalize, which is unexported and observable only through Load; its one
@@ -54,9 +59,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
 // movieRoot builds a library root that satisfies every rule, so a test case can
@@ -120,6 +127,26 @@ func TestConfig(t *testing.T) {
 		if got, want := cfg.HTTP.Addr, ":8080"; got != want {
 			t.Errorf("HTTP.Addr = %q, want %q", got, want)
 		}
+		// The two caps are stated as literals rather than derived, because the
+		// numbers are the policy: 256 is the low hundreds a household's
+		// browsers and players never come close to, and 16 keeps the number
+		// of distinct addresses a flood needs to exhaust it in the tens
+		// rather than the low single digits. Neither is zero, which would
+		// ship the server uncapped.
+		if got, want := cfg.HTTP.MaxConnections, 256; got != want {
+			t.Errorf("HTTP.MaxConnections = %d, want %d — a Pi's memory is finite and nothing "+
+				"upstream of the listener bounds how many connections one host may hold", got, want)
+		}
+		if got, want := cfg.HTTP.MaxConnectionsPerAddress, 16; got != want {
+			t.Errorf("HTTP.MaxConnectionsPerAddress = %d, want %d — the total cap alone would let "+
+				"one misbehaving host claim a disproportionate share of it", got, want)
+		}
+		if cfg.HTTP.MaxConnectionsPerAddress >= cfg.HTTP.MaxConnections {
+			t.Errorf("HTTP.MaxConnectionsPerAddress = %d is not below HTTP.MaxConnections = %d; "+
+				"a per-address cap at or above the total never binds, so one address could "+
+				"still starve the rest of the household",
+				cfg.HTTP.MaxConnectionsPerAddress, cfg.HTTP.MaxConnections)
+		}
 		if got, want := cfg.Data.Dir, "data"; got != want {
 			t.Errorf("Data.Dir = %q, want %q", got, want)
 		}
@@ -137,6 +164,21 @@ func TestConfig(t *testing.T) {
 		// signing key.
 		if got := cfg.Streaming.SigningKey.Reveal(); got != "" {
 			t.Errorf("Streaming.SigningKey is set by default; a shipped default key signs nothing")
+		}
+		// Zero for both streaming durations, and zero is the meaningful value
+		// rather than a placeholder waiting for a real one — which is what
+		// makes this assertion different from the two connection caps above.
+		// internal/streaming reads a zero Lifetime as streaming.DefaultLifetime
+		// and a zero IdleTimeout as its own, so naming either number here would
+		// be declaring streaming's policy from a second place, where the two
+		// copies could drift with nothing to notice.
+		if got := cfg.Streaming.Lifetime; got != 0 {
+			t.Errorf("Streaming.Lifetime = %s, want 0 — a value here overrides "+
+				"streaming.DefaultLifetime rather than restating it", got)
+		}
+		if got := cfg.Streaming.IdleTimeout; got != 0 {
+			t.Errorf("Streaming.IdleTimeout = %s, want 0 — a value here overrides streaming's "+
+				"own idle timeout rather than restating it", got)
 		}
 		if got := len(cfg.Libraries); got != 0 {
 			t.Errorf("len(Libraries) = %d, want 0", got)
@@ -300,6 +342,181 @@ func TestConfig(t *testing.T) {
 				mutate:       func(c *config.Config) { c.HTTP.Addr = "" },
 				wantProblems: 1,
 				want:         []string{"http.addr"},
+			},
+			{
+				// "http.maxConnections" is a prefix of
+				// "http.maxConnectionsPerAddress", so both halves of this pair
+				// assert on the message with its colon attached: a bare
+				// substring would be satisfied by a complaint about the other
+				// cap, and the unwanted list would then never fire.
+				name:         "a negative total connection cap, which no listener could enforce",
+				mutate:       func(c *config.Config) { c.HTTP.MaxConnections = -1 },
+				wantProblems: 1,
+				want:         []string{"http.maxConnections: must not be negative"},
+				unwanted:     []string{"http.maxConnectionsPerAddress"},
+			},
+			{
+				name:         "a negative per-address connection cap",
+				mutate:       func(c *config.Config) { c.HTTP.MaxConnectionsPerAddress = -1 },
+				wantProblems: 1,
+				want:         []string{"http.maxConnectionsPerAddress: must not be negative"},
+				unwanted:     []string{"http.maxConnections: "},
+			},
+			{
+				// Both at once, because the two checks are separate ifs over
+				// separate fields: a validator that reported one and returned,
+				// or that read one field twice, still passes each single-cap
+				// case above.
+				name: "both connection caps negative, each reported on its own",
+				mutate: func(c *config.Config) {
+					c.HTTP.MaxConnections = -1
+					c.HTTP.MaxConnectionsPerAddress = -8
+				},
+				wantProblems: 2,
+				want: []string{
+					"http.maxConnections: must not be negative",
+					"http.maxConnectionsPerAddress: must not be negative",
+				},
+			},
+			{
+				// Zero is not a malformed cap but the documented way to turn
+				// one off: cmd/mediaserver wraps the listener only when the
+				// value is positive, so a validator that refused zero would
+				// make "no cap" unreachable.
+				name: "connection caps of zero, which mean no cap at all",
+				mutate: func(c *config.Config) {
+					c.HTTP.MaxConnections = 0
+					c.HTTP.MaxConnectionsPerAddress = 0
+				},
+				wantProblems: 0,
+			},
+			{
+				// The boundary between "off" and "on", the same one the
+				// smallest memory limit covers below: 1 is the smallest value
+				// that makes cmd/mediaserver wrap the listener at all.
+				name: "the smallest enabled connection caps are accepted",
+				mutate: func(c *config.Config) {
+					c.HTTP.MaxConnections = 1
+					c.HTTP.MaxConnectionsPerAddress = 1
+				},
+				wantProblems: 0,
+			},
+			{
+				// Nothing bounds either cap from above: unlike the memory
+				// limit, neither value is ever converted into bytes, so there
+				// is no overflow for a ceiling to guard against.
+				name: "the largest int either connection cap can hold is accepted",
+				mutate: func(c *config.Config) {
+					c.HTTP.MaxConnections = math.MaxInt
+					c.HTTP.MaxConnectionsPerAddress = math.MaxInt
+				},
+				wantProblems: 0,
+			},
+			{
+				// A per-address cap above the total is legal and harmless: the
+				// total is enforced by the outer listener regardless, so the
+				// per-address one simply never binds. Refusing it would mean
+				// the two settings could not be edited one at a time.
+				name: "a per-address cap larger than the total, which simply never binds",
+				mutate: func(c *config.Config) {
+					c.HTTP.MaxConnections = 4
+					c.HTTP.MaxConnectionsPerAddress = 64
+				},
+				wantProblems: 0,
+			},
+			{
+				// A negative lifetime would reach streaming.New, which refuses
+				// it — and refusing at the constructor is a boot loop under the
+				// add-on supervisor rather than a problem an operator is shown
+				// alongside their other typos. The "exceeds" half of the same
+				// switch must not fire as collateral: a negative number is not
+				// also too large, and reporting both would send the reader
+				// looking for a second mistake they did not make.
+				name:         "a negative stream-URL lifetime",
+				mutate:       func(c *config.Config) { c.Streaming.Lifetime = -time.Second },
+				wantProblems: 1,
+				want:         []string{"streaming.lifetime: must not be negative"},
+				unwanted:     []string{"streaming.idleTimeout", "exceeds"},
+			},
+			{
+				// Zero is not a malformed lifetime but the documented way to
+				// ask for streaming.DefaultLifetime, so a validator that
+				// refused it would make the default unreachable — the same
+				// reading zero has for both connection caps above, for a
+				// different downstream reason.
+				name:         "a stream-URL lifetime of zero, which asks for streaming's own default",
+				mutate:       func(c *config.Config) { c.Streaming.Lifetime = 0 },
+				wantProblems: 0,
+			},
+			{
+				// The boundary between "use the package default" and "use my
+				// number": one nanosecond is the smallest lifetime that is not
+				// zero, and it is accepted rather than rounded or refused.
+				// Absurd as a setting, and that is the point — nothing here
+				// judges plausibility, only the two bounds the contract states.
+				name:         "the smallest lifetime that is not the default is accepted",
+				mutate:       func(c *config.Config) { c.Streaming.Lifetime = time.Nanosecond },
+				wantProblems: 0,
+			},
+			{
+				// Exactly the contract's cap. Asserted as accepted rather than
+				// refused because streaming.New applies the same bound with the
+				// same comparison, so a boundary that disagreed between the two
+				// would be a configuration this package passes and that one
+				// rejects — which is the boot loop the check here exists to
+				// prevent.
+				name:         "a lifetime of exactly the contract's cap is accepted",
+				mutate:       func(c *config.Config) { c.Streaming.Lifetime = streaming.MaxLifetime },
+				wantProblems: 0,
+			},
+			{
+				name: "a lifetime one nanosecond past the contract's cap",
+				mutate: func(c *config.Config) {
+					c.Streaming.Lifetime = streaming.MaxLifetime + time.Nanosecond
+				},
+				wantProblems: 1,
+				want:         []string{"streaming.lifetime", "exceeds"},
+				unwanted:     []string{"must not be negative"},
+			},
+			{
+				name:         "a negative idle timeout",
+				mutate:       func(c *config.Config) { c.Streaming.IdleTimeout = -time.Second },
+				wantProblems: 1,
+				want:         []string{"streaming.idleTimeout: must not be negative"},
+				unwanted:     []string{"streaming.lifetime"},
+			},
+			{
+				name:         "an idle timeout of zero, which asks for streaming's own default",
+				mutate:       func(c *config.Config) { c.Streaming.IdleTimeout = 0 },
+				wantProblems: 0,
+			},
+			{
+				// Nothing bounds the idle timeout from above, unlike the
+				// lifetime: the contract caps how long a signed URL may live
+				// because that is the window an observed URL keeps working,
+				// and says nothing about how long a stalled connection may sit.
+				// A year is legal and useless, which is the operator's business
+				// rather than this validator's.
+				name:         "an idle timeout of a year, which nothing caps",
+				mutate:       func(c *config.Config) { c.Streaming.IdleTimeout = 365 * 24 * time.Hour },
+				wantProblems: 0,
+			},
+			{
+				// Both at once, for the reason the paired connection-cap case
+				// above gives: the lifetime is checked by a switch and the idle
+				// timeout by a separate if, so a validator that fell out of the
+				// switch early or read one field twice still passes each
+				// single-setting case.
+				name: "both streaming durations negative, each reported on its own",
+				mutate: func(c *config.Config) {
+					c.Streaming.Lifetime = -time.Second
+					c.Streaming.IdleTimeout = -time.Minute
+				},
+				wantProblems: 2,
+				want: []string{
+					"streaming.lifetime: must not be negative",
+					"streaming.idleTimeout: must not be negative",
+				},
 			},
 			{
 				name:         "an empty data directory",
@@ -741,6 +958,25 @@ func TestConfig(t *testing.T) {
 		if errors.Unwrap(err) != nil {
 			t.Error("errors.Unwrap returned a single error; a joined error unwraps to a slice, " +
 				"and code that assumes otherwise would see only one problem")
+		}
+	})
+
+	t.Run("the contract's cap on a signed URL's life is an hour", func(t *testing.T) {
+		// Attributes checked: streaming.MaxLifetime against the literal the
+		// contract states.
+		t.Parallel()
+
+		// The lifetime rows above are written against streaming.MaxLifetime
+		// rather than against a number, so that config and streaming can never
+		// disagree about where the boundary is. That symbolic form has one gap
+		// this closes: widening MaxLifetime would silently widen what this
+		// package accepts, with every one of those rows still passing. The
+		// contract says a server "must not extend it beyond an hour", so the
+		// hour is pinned once, here, as the policy it is.
+		if got, want := streaming.MaxLifetime, time.Hour; got != want {
+			t.Errorf("streaming.MaxLifetime = %s, want %s — this server runs on plain HTTP per "+
+				"ADR 0006, so the cap is the window an observed URL keeps working, and the "+
+				"contract states it as an hour", got, want)
 		}
 	})
 }

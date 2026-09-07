@@ -18,6 +18,16 @@ const streamPrefix = "/stream/"
 // matches the contract's own spelling of the route.
 const redactedStreamPath = "/stream/{token}"
 
+// imagePrefix is the path prefix of the thumbnail-serving route. Unlike
+// streamPrefix it affects only redaction: an image is small enough that
+// jsonWriteTimeout already suits it, so nothing here skips the write deadline
+// for it the way isStreamPath does.
+const imagePrefix = "/api/v1/images/"
+
+// redactedImagePath is what an image request's path is logged as. It matches
+// the contract's own spelling of the route.
+const redactedImagePath = "/api/v1/images/{id}"
+
 // jsonWriteTimeout bounds how long a JSON handler may take to write its
 // response. It is generous for a query against a local SQLite file, and short
 // enough that a client which stops reading cannot hold a connection open
@@ -44,11 +54,24 @@ const jsonWriteTimeout = 30 * time.Second
 //
 // Identifiers elsewhere in a path are opaque but not secret, and are logged as
 // they are; without them a log line cannot say which title a request was for.
+//
+// An image id is the one exception, and redacted the same way a stream token
+// is despite being the weaker credential. A first pass over this reasoned that
+// weaker meant safer to log — an image id never expires, so the log cannot
+// outlive it the way it outlives a stream token — but that has the direction
+// backwards: never expiring is exactly why a copy sitting in an unrotated log
+// is worse, not better, since nothing will ever make that copy stop working.
+// ADR 0010 states plainly that this value is getImage's whole authentication;
+// a log line is not a place to keep repeating it.
 func redactPath(r *http.Request) string {
-	if isStreamPath(r) {
+	switch {
+	case isStreamPath(r):
 		return redactedStreamPath
+	case isImagePath(r):
+		return redactedImagePath
+	default:
+		return r.URL.Path
 	}
-	return r.URL.Path
 }
 
 // isStreamPath reports whether a request will be routed to the streaming route,
@@ -69,8 +92,24 @@ func redactPath(r *http.Request) string {
 // base URL joined with a trailing slash — survive this test unchanged.
 func isStreamPath(r *http.Request) bool {
 	cleaned := path.Clean(r.URL.EscapedPath())
+	// The equality clause is not redundant with the prefix test: path.Clean
+	// strips the trailing slash, so a bare /stream/ arrives here as /stream.
 	return cleaned == strings.TrimSuffix(streamPrefix, "/") ||
 		strings.HasPrefix(cleaned, streamPrefix)
+}
+
+// isImagePath reports whether a request will be routed to the thumbnail
+// route, whatever spelling it arrived in.
+//
+// redactPath is this function's only caller, unlike isStreamPath's two: an
+// image is small enough that jsonWriteTimeout already suits it, so nothing
+// needs to skip the write deadline for it the way isStreamPath's second caller
+// does for a stream. The escaped-path comparison is for the identical reason
+// isStreamPath uses one — see that function's doc.
+func isImagePath(r *http.Request) bool {
+	cleaned := path.Clean(r.URL.EscapedPath())
+	return cleaned == strings.TrimSuffix(imagePrefix, "/") ||
+		strings.HasPrefix(cleaned, imagePrefix)
 }
 
 // recorder wraps a ResponseWriter to capture what was written, so the request

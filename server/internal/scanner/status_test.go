@@ -242,8 +242,9 @@
 //     have touched, and that the pruned-budget WARN was logged
 //
 // Out of scope:
-//   - The HTTP layer that will map these onto 202, 409 and 404. The operations
-//     still answer 501; issue #9 is where they stop.
+//   - The HTTP layer that maps these onto 202, 409 and 404. That mapping ships
+//     (#9) and is internal/api's subject; what is pinned here is the state and
+//     error a run produces, which the handlers only translate.
 //   - A root that becomes unreadable partway through a walk. Reproducing it
 //     needs the mount to go away mid-scan, which is an integration harness
 //     rather than a scenario; what is covered here is the whole-root case,
@@ -1417,13 +1418,16 @@ func TestStatus(t *testing.T) {
 					status.Report.Libraries[0].Name, got)
 			}
 
-			if _, err := db.MediaFiles().Get(t.Context(), stale.ID); !errors.Is(err, storage.ErrNotFound) {
-				t.Errorf("MediaFiles().Get() for the fork's row = %v, want ErrNotFound — skipping "+
-					"a name the walk used to index is only half the fix; the row that build "+
-					"already wrote has to go too", err)
-			}
-			if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "._Ghost.mp4"); !errors.Is(err, storage.ErrNotFound) {
-				t.Errorf("MediaFiles().GetByLocation(\"._Ghost.mp4\") = %v, want ErrNotFound", err)
+			// Tombstoned rather than deleted since #98 — the row survives so that
+			// a file the mount merely hid can come back — but the consequence
+			// the household sees is unchanged: the fork's tile is gone.
+			tombstonedFile(t, db, stale.ID)
+			if byPath, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "._Ghost.mp4"); err != nil {
+				t.Errorf("MediaFiles().GetByLocation(\"._Ghost.mp4\") = %v, want the marked row", err)
+			} else if byPath.DeletedAt == nil {
+				t.Errorf("the fork's row at %q is not marked gone — skipping a name the walk used "+
+					"to index is only half the fix; the row that build already wrote has to stop "+
+					"carrying a tile too", "._Ghost.mp4")
 			}
 			if _, err := db.Movies().Get(t.Context(), ghost.ID); !errors.Is(err, storage.ErrNotFound) {
 				t.Errorf("Movies().Get() for the tile the fork carried = %v, want ErrNotFound — "+
@@ -1474,8 +1478,9 @@ func TestStatus(t *testing.T) {
 		// len(Report.Unmatched), the number of unmatched_file rows under the
 		// root, the presence of one carrying ReasonWalkTruncated and its Path,
 		// that a media_file row seeded at a path the walk never visits on disk
-		// survives the run untouched, and the base names ffprobe was asked
-		// about.
+		// survives the run with a nil DeletedAt, that a second row tombstoned a
+		// year ago is reaped by the same run, and the base names ffprobe was
+		// asked about.
 		t.Parallel()
 
 		// The bound is written out as a literal for the same reason scenario 7's
@@ -1518,7 +1523,7 @@ func TestStatus(t *testing.T) {
 		// and on ffprobe never being invoked are what hold it to the other
 		// reading.
 
-		db := openIndex(t)
+		db, indexPath := openIndexAt(t)
 		fake := newFFprobe(t)
 		roots := seedRoots(t, db,
 			library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
@@ -1547,6 +1552,34 @@ func TestStatus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seeding the row an earlier, uncapped scan would have written: %v", err)
 		}
+
+		// A second row, tombstoned long enough ago to be well past the thirty-day
+		// reaping window, to pin the one pass a truncated walk deliberately does
+		// NOT skip (#98). removeVanished is withheld from such a root because
+		// its judgement depends on this walk having seen everything; the reap's
+		// does not — it acts only on a deleted_at some earlier, complete scan
+		// already committed, plus thirty days of nobody bringing the file back.
+		// Which is why scanRoot runs it before loadRoot rather than inside the
+		// completeness-gated switch, and why that ordering is worth an
+		// assertion: gate the reap on the walk and a root whose tombstones alone
+		// push it past maxIndexedFiles can never reach the pass that would
+		// relieve the count.
+		reapable, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:       roots[0].ID,
+			RelativePath:    "Filme/zzz-long-gone.mp4",
+			SizeBytes:       1024,
+			ModTime:         probedAt,
+			Container:       ptr("mp4"),
+			VideoCodec:      ptr("h264"),
+			AudioCodec:      ptr("aac"),
+			DurationSeconds: ptr(defaultDuration),
+			Playable:        true,
+			ProbedAt:        &probedAt,
+		})
+		if err != nil {
+			t.Fatalf("seeding the row a much earlier scan tombstoned: %v", err)
+		}
+		backdateTombstone(t, indexPath, reapable.ID, time.Now().Add(-365*24*time.Hour))
 
 		s := scannerFrom(t, scanner.Options{
 			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
@@ -1629,11 +1662,19 @@ func TestStatus(t *testing.T) {
 		// than by path, so the assertion fails loudly if the row were deleted
 		// and something else re-minted a row at the same path instead of
 		// leaving this one alone.
-		if got, err := db.MediaFiles().Get(t.Context(), survivor.ID); err != nil {
-			t.Errorf("MediaFiles().Get(%q) = %v, want the row an earlier scan wrote — a truncated "+
-				"walk must not delete what it never got far enough to see", survivor.ID, err)
-		} else if got.RelativePath != survivor.RelativePath {
+		if got := liveFileID(t, db, survivor.ID); got.RelativePath != survivor.RelativePath {
 			t.Errorf("the surviving row's RelativePath = %q, want %q", got.RelativePath, survivor.RelativePath)
+		}
+
+		// And the year-old tombstone is gone: the reap runs on this root even
+		// though the removal pass above did not. The two are asserted together
+		// deliberately — a change that folded the reap back into the switch
+		// beside removeVanished would leave the row above untouched, which is
+		// right, and this one standing, which is not.
+		if _, err := db.MediaFiles().Get(t.Context(), reapable.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a row tombstoned a year ago by some "+
+				"earlier, complete scan is owed no further resurrection window, and this walk "+
+				"being cut short says nothing about it", reapable.ID, err, storage.ErrNotFound)
 		}
 
 		// The claim the fixture's extension exists to make: ffprobe was never
@@ -1764,22 +1805,16 @@ func TestStatus(t *testing.T) {
 
 		// The row this scenario exists to pin: a subtree the walk could not
 		// open must not be read as having lost the file below it.
-		if got, err := db.MediaFiles().Get(t.Context(), shielded.ID); err != nil {
-			t.Errorf("MediaFiles().Get(%q) = %v, want the row under the unreadable subdirectory — "+
-				"a subtree the walk never opened must not be read as one that lost its files",
-				shielded.ID, err)
-		} else if got.RelativePath != shielded.RelativePath {
+		// Unmarked as well as present: a subtree the walk never opened must not
+		// be read as one that lost its files, and since #98 "read as lost" is a
+		// deleted_at rather than a missing row.
+		if got := liveFileID(t, db, shielded.ID); got.RelativePath != shielded.RelativePath {
 			t.Errorf("the shielded row's RelativePath = %q, want %q", got.RelativePath, shielded.RelativePath)
 		}
 
 		// The row this scenario exists to pin the other way: reconciliation
 		// still happens for the rest of the root in the same scan.
-		if _, err := db.MediaFiles().Get(t.Context(), vanished.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a file genuinely gone elsewhere in the "+
-				"root must still be reconciled during a scan that also skips an unreadable "+
-				"subtree, not just during one that completes cleanly",
-				vanished.ID, err, storage.ErrNotFound)
-		}
+		tombstonedFile(t, db, vanished.ID)
 
 		// ffprobe was asked about the two films it could still see and never
 		// about the one behind the unreadable directory.
@@ -1872,20 +1907,14 @@ func TestStatus(t *testing.T) {
 				stored[0].Path, tooDeep)
 		}
 
-		if got, err := db.MediaFiles().Get(t.Context(), shielded.ID); err != nil {
-			t.Errorf("MediaFiles().Get(%q) = %v, want the row below the over-deep directory — a "+
-				"subtree the walk never opened must not be read as one that lost its files",
-				shielded.ID, err)
-		} else if got.RelativePath != shielded.RelativePath {
+		if got := liveFileID(t, db, shielded.ID); got.RelativePath != shielded.RelativePath {
 			t.Errorf("the shielded row's RelativePath = %q, want %q",
 				got.RelativePath, shielded.RelativePath)
 		}
 
-		if _, err := db.MediaFiles().Get(t.Context(), vanished.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a film genuinely gone elsewhere in the "+
-				"root must still be reconciled during a scan that also skips an over-deep subtree",
-				vanished.ID, err, storage.ErrNotFound)
-		}
+		// A film genuinely gone elsewhere in the root must still be reconciled
+		// during a scan that also skips an over-deep subtree.
+		tombstonedFile(t, db, vanished.ID)
 
 		probed := fake.probedNames(t)
 		want := []string{"Casablanca (1942).mp4", "Metropolis (1927).mp4"}
@@ -1963,19 +1992,15 @@ func TestStatus(t *testing.T) {
 		}
 
 		for _, protected := range []library.MediaFile{unreadableRow, tooDeepRow} {
-			if got, err := db.MediaFiles().Get(t.Context(), protected.ID); err != nil {
-				t.Errorf("MediaFiles().Get(%q) = %v, want the row below the skipped subtree %q",
-					protected.ID, err, protected.RelativePath)
-			} else if got.RelativePath != protected.RelativePath {
+			if got := liveFileID(t, db, protected.ID); got.RelativePath != protected.RelativePath {
 				t.Errorf("the protected row's RelativePath = %q, want %q",
 					got.RelativePath, protected.RelativePath)
 			}
 		}
 
-		if _, err := db.MediaFiles().Get(t.Context(), vanished.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get(%q) = %v, want %v — two skips in one root must not switch "+
-				"the removal pass off for the rest of it", vanished.ID, err, storage.ErrNotFound)
-		}
+		// Two skips in one root must not switch the removal pass off for the
+		// rest of it.
+		tombstonedFile(t, db, vanished.ID)
 
 		probed := fake.probedNames(t)
 		want := []string{"Casablanca (1942).mp4"}
@@ -2061,7 +2086,7 @@ func TestStatus(t *testing.T) {
 				recovered.Error, scanner.StateCompleted)
 		}
 		// FilesRemoved is the whole point: the row the skip protected last run
-		// is deleted this run, because this run really did look.
+		// is tombstoned this run, because this run really did look.
 		checkCounts(t, recovered.Counts, counts{seen: 2, added: 0, updated: 0, removed: 1, unmatched: 0})
 		if rows := unmatchedFor(t, db, roots[0].ID); len(rows) != 0 {
 			t.Errorf("the index holds the unmatched rows %v after the subtree became readable, "+
@@ -2069,15 +2094,10 @@ func TestStatus(t *testing.T) {
 				unmatchedPairs(rows))
 		}
 
-		if _, err := db.MediaFiles().Get(t.Context(), gone.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get(%q) = %v, want %v — a file that left while its directory "+
-				"was unreadable is reconciled by the first run that can read it, or the row "+
-				"outlives the library", gone.ID, err, storage.ErrNotFound)
-		}
-		if got, err := db.MediaFiles().Get(t.Context(), dark.ID); err != nil {
-			t.Errorf("MediaFiles().Get(%q) = %v, want the row of the file that is still there",
-				dark.ID, err)
-		} else if got.RelativePath != dark.RelativePath {
+		// A file that left while its directory was unreadable is reconciled by
+		// the first run that can read it, or the row outlives the library.
+		tombstonedFile(t, db, gone.ID)
+		if got := liveFileID(t, db, dark.ID); got.RelativePath != dark.RelativePath {
 			t.Errorf("the surviving row's RelativePath = %q, want %q — the same row the first "+
 				"scan wrote, not one re-minted at the same path", got.RelativePath, dark.RelativePath)
 		}
@@ -2179,11 +2199,9 @@ func TestStatus(t *testing.T) {
 				stored[0].Path, stored[0].Reason, "Serien", scanner.ReasonSubtreeUnreadable)
 		}
 
-		if got, err := db.MediaFiles().Get(t.Context(), shielded.ID); err != nil {
-			t.Errorf("MediaFiles().Get(%q) = %v, want the row below the skipped subtree — "+
-				"completing the scan must not cost the row that refusing it protected",
-				shielded.ID, err)
-		} else if got.RelativePath != shielded.RelativePath {
+		// Completing the scan must not cost the row that refusing it protected —
+		// and since #98 that means unmarked, not merely present.
+		if got := liveFileID(t, db, shielded.ID); got.RelativePath != shielded.RelativePath {
 			t.Errorf("the shielded row's RelativePath = %q, want %q",
 				got.RelativePath, shielded.RelativePath)
 		}
@@ -3396,11 +3414,10 @@ func TestStatus(t *testing.T) {
 
 		checkCounts(t, status.Counts, counts{})
 
-		got, err := db.MediaFiles().Get(t.Context(), vanished.ID)
-		if err != nil {
-			t.Errorf("MediaFiles().Get(%q) = %v, want the row for %q — a refused root is left "+
-				"exactly as it was", vanished.ID, err, vanished.RelativePath)
-		} else if got.RelativePath != vanished.RelativePath {
+		// A refused root is left exactly as it was — the row is still there and
+		// still unmarked, which since #98 is the half a bare Get no longer
+		// covers.
+		if got := liveFileID(t, db, vanished.ID); got.RelativePath != vanished.RelativePath {
 			t.Errorf("the row's RelativePath = %q, want %q", got.RelativePath, vanished.RelativePath)
 		}
 

@@ -107,6 +107,7 @@ func scannerWithConcurrency(t *testing.T, db *storage.DB, fake *fakeFFprobe, con
 		Extensions:       indexedExtensions,
 		Logger:           discardLogger(),
 		ProbeConcurrency: concurrency,
+		ImageIDKey:       testImageIDKey,
 	})
 	if err != nil {
 		t.Fatalf("scanner.New() = %v, want a Scanner", err)

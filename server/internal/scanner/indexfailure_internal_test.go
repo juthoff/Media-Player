@@ -1,0 +1,478 @@
+// Tests for what each reconciliation pass does when the index will not answer,
+// and for the two skips that only a caller inside this package can stage.
+//
+// Package scanner, not scanner_test, and this file is the reason the split
+// exists at all: every subject below is an unexported pass whose failure is
+// invisible from outside. A scan whose season write failed and a scan whose
+// episode write failed both surface as one failed library with one sentence
+// against it, so a test driven through Start could not tell a pass that
+// propagated its failure from one that swallowed it and carried on writing
+// against an index that had stopped answering.
+//
+// The index is real and then closed, rather than stubbed. SQLite is embedded, so
+// a closed *storage.DB is the genuine article failing the genuine way — the same
+// judgement newBlockingFixture makes for its foreign-key violation, one layer
+// blunter: what is under test here is not which error comes back but that it
+// comes back at all, and that nothing downstream of it runs.
+//
+// The staging in TestReconcileSeriesPropagatesEachPassFailure is the interesting
+// part. reconcileSeries makes four database calls in sequence, and a closed
+// index fails the first one it reaches — so reaching the second, third and
+// fourth means arranging for the ones before them to make no call at all. Each
+// of upsertSeries, upsertSeason and pendingEpisodes returns early when the index
+// already agrees with what the scan would write, and the rows that make them
+// agree are built from naming.ParseSeries' own output rather than hand-spelled,
+// so the fixture cannot drift away from what the parser actually resolves.
+//
+// Scenarios:
+//  1. a film whose row will not write fails the pass — checks: the returned
+//     error is non-nil and no findings come back with it
+//  2. a removal the index refuses is not counted as done — checks: the returned
+//     error, that both returned slices are nil, and that
+//     LibrarySummary.FilesRemoved was not incremented
+//  3. a path the walk retained without stat-ing counts as present — checks:
+//     membership of the retained path in the returned present set, that it is
+//     absent from the returned current map, and that no report entry was
+//     written for it
+//  4. each of reconcileSeries' four database passes propagates its own failure
+//     — checks: the returned error and findings, with the index staged so that
+//     the series write, the season write, the episode write and the prune are
+//     each in turn the first call the pass actually makes
+//  5. a scan request cannot be resolved against an index that will not answer —
+//     checks: the returned error, the roots slice and the every-root flag
+//  6. an episode whose file is not in the scan's own file map is skipped rather
+//     than queued — checks: the length of the queue pendingEpisodes returns
+//  7. a series whose episodes are all absent from the file map carries no image
+//     — checks: the pointer seriesImage returns
+//
+// Out of scope:
+//   - loadRoot's four later reads (reconcile.go:849, :863, :874, :887 and :903).
+//     Reaching one means failing the second, third, fourth or fifth query of a
+//     function whose first query has already succeeded, and internal/storage
+//     exposes no per-repository fault injection: a closed *storage.DB and a
+//     cancelled context both fail at CountByLibrary, which is the branch
+//     already covered. Named rather than left silent.
+//   - prune's second delete (series.go:907), unreachable for the same reason:
+//     scenario 4's closed index fails DeleteEmptyForLibrary on the season table
+//     first.
+//   - series.go:399, the Series().Touch failure. touched is only ever populated
+//     by a pass that already wrote successfully, so an index that fails Touch
+//     has to have answered every write before it.
+package scanner
+
+import (
+	"io"
+	"log/slog"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// discardingLogger is the logger every fixture here uses.
+//
+// Named for what it does rather than shortened, and separate from the one
+// scanner_test.go's discardLogger returns, which is in the other test package.
+func discardingLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// closedIndex opens a real, migrated index and closes it, so that every call
+// against it fails the way a scan running into a closed handle would.
+//
+// The close is the fixture rather than an accident of teardown: no Cleanup is
+// registered, because closing twice is what would be the accident.
+func closedIndex(t *testing.T) *storage.DB {
+	t.Helper()
+
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Logger: discardingLogger(),
+	})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("closing the index the scenario needs closed: %v", err)
+	}
+	return db
+}
+
+// deadScanner builds a Scanner over an index that will not answer.
+//
+// A struct literal rather than New, the same choice reconciler and
+// newBlockingFixture make: the passes below read s.db and s.logger and nothing
+// else, and New would demand a prober and an extension list no scenario here
+// consults.
+func deadScanner(t *testing.T) *Scanner {
+	t.Helper()
+
+	return &Scanner{db: closedIndex(t), logger: discardingLogger()}
+}
+
+// seriesLibrary is a library value for a series root that has no row anywhere.
+//
+// Nothing here reaches an index that would mind: the scenarios using it are
+// about a pass failing before, or instead of, any write that a foreign key
+// could refuse.
+func seriesLibrary() library.Library {
+	return library.Library{
+		ID:   unregisteredLibraryID,
+		Name: "Serien",
+		Type: library.TypeSeries,
+		Path: "/mnt/media/Serien",
+	}
+}
+
+func TestReconcileMoviesPropagatesAWriteFailure(t *testing.T) {
+	// Attributes checked: the returned error and the returned findings.
+	t.Parallel()
+
+	s := deadScanner(t)
+	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie}
+
+	const relPath = "Casablanca (1942).mp4"
+	current := map[string]library.MediaFile{
+		relPath: {ID: "mf_one", LibraryID: lib.ID, RelativePath: relPath},
+	}
+
+	findings, err := s.reconcileMovies(t.Context(), lib, current, rootIndex{}, nil)
+	if err == nil {
+		t.Fatal("reconcileMovies() = nil error against a closed index, want the write failure — " +
+			"swallowing it would report a scan as complete over a library nothing was written to")
+	}
+	if findings != nil {
+		t.Errorf("reconcileMovies() returned %v alongside its error, want nil findings: a failed "+
+			"pass has nothing true to say about what could not be placed", findings)
+	}
+}
+
+func TestRemoveVanishedDoesNotCountARefusedDeletion(t *testing.T) {
+	// Attributes checked: the returned error, both returned slices, and
+	// LibrarySummary.FilesRemoved.
+	t.Parallel()
+
+	s := deadScanner(t)
+
+	// One stored row the walk did not find: absent from present, under no
+	// skipped prefix, therefore a row this pass would delete.
+	index := rootIndex{files: []library.MediaFile{{ID: "mf_gone", RelativePath: "Metropolis (1927).mp4"}}}
+
+	var summary LibrarySummary
+	removed, survivors, err := s.removeVanished(t.Context(), index, presentPaths{}, skippedPrefixes{}, &summary)
+	if err == nil {
+		t.Fatal("removeVanished() = nil error against a closed index, want the delete failure")
+	}
+	if removed != nil || survivors != nil {
+		t.Errorf("removeVanished() returned removed=%v survivors=%v alongside its error, want both "+
+			"nil — protectSurvivors reads survivors as the rows that are still there and stops "+
+			"pinning the frames of anything in removed, and neither is true of a batch that did "+
+			"not commit", removed, survivors)
+	}
+	if summary.FilesRemoved != 0 {
+		t.Errorf("LibrarySummary.FilesRemoved = %d after a refused deletion, want 0 — the count is "+
+			"what the household is shown, and a deletion that did not happen must not appear in it",
+			summary.FilesRemoved)
+	}
+}
+
+func TestApplyProbesMarksARetainedPathPresent(t *testing.T) {
+	// Attributes checked: membership of the retained path in the returned
+	// present set, its absence from the returned current map, and the returned
+	// findings.
+	//
+	// A real index rather than a closed one: this scenario is about the pass
+	// succeeding. The one write it makes is an UpsertMany over an empty batch,
+	// since the walk produced no files at all — only a name it could not stat.
+	t.Parallel()
+
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(t.TempDir(), "index.db"),
+		Logger: discardingLogger(),
+	})
+	if err != nil {
+		t.Fatalf("opening the index: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the index: %v", err)
+		}
+	})
+	s := &Scanner{db: db, logger: discardingLogger()}
+
+	// The state a walk leaves for a file it listed but could not examine: the
+	// name is retained, no walkedFile is produced for it, and its stored row —
+	// if it has one — must survive the removal pass that follows.
+	const retained = "Tatort/Staffel 03/Über allen Gipfeln.mp4"
+	walked := walkResult{retained: []string{retained}}
+
+	var summary LibrarySummary
+	current, present, findings, err := s.applyProbes(t.Context(),
+		library.Library{ID: unregisteredLibraryID, Name: "Serien", Type: library.TypeSeries},
+		walked, rootIndex{}, nil, &summary)
+	if err != nil {
+		t.Fatalf("applyProbes() = %v, want nil: a retained path is not a failure", err)
+	}
+	if _, still := present[retained]; !still {
+		t.Errorf("the retained path is missing from present (%v) — absence from present is what "+
+			"removeVanished reads as \"this file has gone\", so a permission blip on one file "+
+			"would delete the title", present)
+	}
+	if _, indexed := current[retained]; indexed {
+		t.Errorf("the retained path reached current, want it absent: nothing was probed for it, " +
+			"so there is no row to build a title from")
+	}
+	if findings != nil {
+		t.Errorf("applyProbes() returned %v, want no findings: the walk already reported why it "+
+			"could not examine the file, and reporting it twice is what dedupeFindings exists "+
+			"to make unnecessary", findings)
+	}
+}
+
+// TestReconcileSeriesPropagatesEachPassFailure covers scenario 4: the four
+// database calls reconcileSeries makes in order, each one reached by making
+// every call before it a no-op.
+func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
+	t.Parallel()
+
+	const (
+		folder  = "Der Pate"
+		below   = "Staffel 01/01 - Die Hochzeit.mp4"
+		relPath = folder + "/" + below
+	)
+
+	// The parse the pass will make, made here too, so the rows below say what
+	// the parser resolves rather than what this file guesses it resolves. A
+	// season's numbering mode in particular is decided by rules this test has
+	// no business restating.
+	parsed, unmatched := naming.ParseSeries(folder, []string{below}, false, naming.Override{})
+	if len(unmatched) != 0 || len(parsed.Seasons) != 1 || len(parsed.Seasons[0].Episodes) != 1 {
+		t.Fatalf("naming.ParseSeries(%q, [%q]) resolved %d seasons and %d unmatched entries; the "+
+			"staging below assumes exactly one season holding exactly one episode",
+			folder, below, len(parsed.Seasons), len(unmatched))
+	}
+	season := parsed.Seasons[0]
+	episode := season.Episodes[0]
+
+	const (
+		seriesID = "se_staged"
+		seasonID = "sn_staged"
+		fileID   = "mf_staged"
+	)
+	file := library.MediaFile{ID: fileID, RelativePath: relPath}
+	current := map[string]library.MediaFile{relPath: file}
+
+	// The three rows that make a pass agree with what the scan would write, in
+	// the order the passes run. Each scenario below takes a prefix of them.
+	storedSeries := map[string]library.Series{
+		parsed.FolderName: {ID: seriesID, FolderName: parsed.FolderName, Title: parsed.Title, Year: parsed.Year},
+	}
+	storedSeasons := map[string]map[int]library.Season{
+		seriesID: {season.Number: {
+			ID:            seasonID,
+			SeriesID:      seriesID,
+			Number:        season.Number,
+			FolderName:    season.FolderName,
+			Title:         season.Title,
+			NumberingMode: season.NumberingMode,
+		}},
+	}
+	storedEpisodes := map[string]library.Episode{
+		fileID: {
+			SeriesID:       seriesID,
+			SeasonID:       seasonID,
+			MediaFileID:    fileID,
+			SeasonNumber:   episode.SeasonNumber,
+			EpisodeNumber:  episode.EpisodeNumber,
+			AbsoluteNumber: episode.AbsoluteNumber,
+			Title:          episode.Title,
+		},
+	}
+
+	tests := []struct {
+		name  string
+		index rootIndex
+		// pass names the database call the scenario expects to be the first one
+		// reconcileSeries actually reaches, for a failure message that says
+		// which of the four propagations is broken.
+		pass string
+	}{
+		{
+			// Nothing stored at all, so the series row is written first.
+			name:  "the series row will not write",
+			index: rootIndex{},
+			pass:  "Series().Upsert",
+		},
+		{
+			// The series already says what the scan would write, so upsertSeries
+			// returns without a call and the season row is the first write.
+			name:  "the season row will not write",
+			index: rootIndex{series: storedSeries},
+			pass:  "Seasons().Upsert",
+		},
+		{
+			// Series and season both agree; the episode is new, so the queue is
+			// non-empty and writeEpisodes makes the first call.
+			name:  "the episode rows will not write",
+			index: rootIndex{series: storedSeries, seasons: storedSeasons},
+			pass:  "Episodes().UpsertMany",
+		},
+		{
+			// Everything the scan would write is already stored, which is the
+			// no-op rescan: the only call left is the prune that collects
+			// seasons and series nothing points at any more.
+			name:  "the prune will not run",
+			index: rootIndex{series: storedSeries, seasons: storedSeasons, episodes: storedEpisodes},
+			pass:  "Seasons().DeleteEmptyForLibrary",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned error and the returned findings.
+			t.Parallel()
+
+			s := deadScanner(t)
+			var summary LibrarySummary
+
+			findings, err := s.reconcileSeries(t.Context(), seriesLibrary(), current, nil,
+				false, false, nil, tc.index, nil, &summary)
+			if err == nil {
+				t.Fatalf("reconcileSeries() = nil error against a closed index, want the failure "+
+					"from %s — the staging makes that the first call this pass reaches, and a "+
+					"pass that carries on past it writes the rest of the series against a handle "+
+					"that has gone", tc.pass)
+			}
+			if findings != nil {
+				t.Errorf("reconcileSeries() returned %v alongside its error, want nil findings: "+
+					"scanRoot discards them either way, and returning half a report invites a "+
+					"caller to store one", findings)
+			}
+		})
+	}
+}
+
+func TestResolveRootsPropagatesAnIndexFailure(t *testing.T) {
+	// Attributes checked: the returned error, the returned roots and the
+	// every-root flag.
+	t.Parallel()
+
+	s := deadScanner(t)
+
+	roots, everyRoot, err := s.resolveRoots(t.Context(), nil)
+	if err == nil {
+		t.Fatal("resolveRoots() = nil error against a closed index, want the read failure — a scan " +
+			"that cannot list the libraries must be refused rather than run over none of them")
+	}
+	if roots != nil {
+		t.Errorf("resolveRoots() returned %d roots alongside its error, want nil", len(roots))
+	}
+	if everyRoot {
+		t.Error("resolveRoots() reported everyRoot = true alongside its error — that flag is what " +
+			"licences the thumbnail sweep to delete every frame no row names, and a failed read " +
+			"has seen no rows at all")
+	}
+}
+
+func TestPendingEpisodesSkipsAnEpisodeWithNoIndexedFile(t *testing.T) {
+	// Attributes checked: the length of the queue pendingEpisodes returns.
+	//
+	// Only indexed paths reach the parser in a real scan, so this is the
+	// defensive arm rather than an observed state — and what it defends against
+	// is the one thing an episode row must never be: a row with no file to play
+	// from. Asserted directly because no scan can produce it.
+	t.Parallel()
+
+	parsed, unmatched := naming.ParseSeries("Der Pate",
+		[]string{"Staffel 01/01 - Die Hochzeit.mp4"}, false, naming.Override{})
+	if len(unmatched) != 0 || len(parsed.Seasons) != 1 {
+		t.Fatalf("naming.ParseSeries resolved %d seasons and %d unmatched entries, want one season "+
+			"and nothing unmatched", len(parsed.Seasons), len(unmatched))
+	}
+
+	// An empty file map: the parser placed the episode, and the scan holds no
+	// row for the path it placed.
+	queue := pendingEpisodes("se_one", "sn_one", parsed.Seasons[0],
+		map[string]library.MediaFile{}, rootIndex{}, nil)
+	if len(queue) != 0 {
+		t.Errorf("pendingEpisodes() queued %d episodes for a path with no media_file row, want 0 — "+
+			"an episode row references a file, and writing one for a path this scan holds nothing "+
+			"for would put a title in the library that nothing can play", len(queue))
+	}
+}
+
+func TestSeriesImageIgnoresAnEpisodeWithNoIndexedFile(t *testing.T) {
+	// Attributes checked: the pointer seriesImage returns.
+	t.Parallel()
+
+	parsed, unmatched := naming.ParseSeries("Der Pate",
+		[]string{"Staffel 01/01 - Die Hochzeit.mp4"}, false, naming.Override{})
+	if len(unmatched) != 0 || len(parsed.Seasons) != 1 {
+		t.Fatalf("naming.ParseSeries resolved %d seasons and %d unmatched entries, want one season "+
+			"and nothing unmatched", len(parsed.Seasons), len(unmatched))
+	}
+
+	// The stored value names a frame no episode of this series can still be
+	// shown to own, because no episode of it has a row at all. Letting go is
+	// what releases the frame for the sweep to collect.
+	stored := "im_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if got := seriesImage(parsed, map[string]library.MediaFile{}, rootIndex{}, nil, &stored); got != nil {
+		t.Errorf("seriesImage() = %q for a series none of whose episodes this scan holds a row "+
+			"for, want nil — keeping it would leave the series pointing at a frame nothing else "+
+			"refers to, which the sweep is then obliged to preserve for ever", *got)
+	}
+}
+
+// mediaFileWithRuntime is a stored row carrying the fields a thumbnail pass
+// reads, for the scenarios that need one without a probe behind it.
+//
+// Declared here rather than in the thumbnail file because both use it, and kept
+// minimal on purpose: only what runtimeOf, media.ExtractableContainer and
+// media.DecodableGeometry actually consult.
+func mediaFileWithRuntime(id, relPath string) library.MediaFile {
+	seconds := 1500.0
+	// The normalised container internal/media stores, not the raw
+	// "mov,mp4,m4a,3gp,3g2,mj2" list ffprobe prints: ExtractableContainer
+	// compares against the former.
+	container := "mp4"
+	width, height := 320, 240
+	streamIndex := 0
+	return library.MediaFile{
+		ID:               id,
+		RelativePath:     relPath,
+		SizeBytes:        112,
+		ModTime:          time.Unix(0, 0).UTC(),
+		DurationSeconds:  &seconds,
+		Container:        &container,
+		Width:            &width,
+		Height:           &height,
+		VideoStreamIndex: &streamIndex,
+	}
+}
+
+// assertExtractable fails the test if the row mediaFileWithRuntime builds would
+// be skipped before an extraction is ever attempted.
+//
+// The thumbnail pass has four separate reasons to pass over a file, and a
+// fixture that trips one of them would make a scenario about cancellation
+// quietly assert nothing. Checked against internal/media's own predicates
+// rather than restated here.
+func assertExtractable(t *testing.T, file library.MediaFile) {
+	t.Helper()
+
+	if _, usable := runtimeOf(file.DurationSeconds); !usable {
+		t.Fatalf("the fixture row carries no usable runtime, so nothing would be extracted from it")
+	}
+	if !media.ExtractableContainer(file.Container) {
+		t.Fatalf("the fixture row's container is one internal/media will not demux, so nothing " +
+			"would be extracted from it")
+	}
+	if !media.DecodableGeometry(file.Width, file.Height, file.PixFmt, file.BitsPerRawSample) {
+		t.Fatalf("the fixture row's geometry is one internal/media will not decode, so nothing " +
+			"would be extracted from it")
+	}
+}

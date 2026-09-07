@@ -201,11 +201,18 @@ func dropsFromTitle(r rune) bool {
 // thing behind, and a name of nothing but replacement characters is treated
 // as a title, not as empty.
 //
-// Exported because internal/scanner's attribute (reconcile.go) applies it to
-// library.UnmatchedFile.Path and .Reason too — the same attacker-influenced
+// Exported because two packages outside this one have text of their own to
+// put through it. internal/scanner's attribute (reconcile.go) applies it to
+// library.UnmatchedFile.Path and .Reason — the same attacker-influenced
 // filename content a title is built from, populated from a different set of
-// call sites this package does not own (#310). Every caller inside this
-// package keeps using it unqualified.
+// call sites this package does not own (#310). internal/api's StartPairing
+// applies it to a pairing device's deviceName, which is not filename content
+// at all: it is untrusted display text an approver decides from (#79), and
+// unlike reconcile.go's use it is on its own for the strings.Fields collapse
+// the U+2028/tab paragraphs above assume a caller takes — nothing here does
+// that step for it. reconcile.go's own Reason is display text too, read off
+// a scan-status screen rather than an approval one, and does not take that
+// step either; #371 tracks that residual.
 func StripControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
 		if dropsFromTitle(r) {

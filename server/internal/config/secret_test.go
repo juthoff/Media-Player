@@ -16,11 +16,12 @@
 // secret — the second half being the one that actually matters, since a
 // rendering could carry both.
 //
-// Four rendering paths are covered because four different mechanisms are
+// Five rendering paths are covered because five different mechanisms are
 // involved, and covering one proves nothing about the others: fmt's Stringer
 // for %v/%s/%q, fmt's GoStringer for %#v, encoding.TextMarshaler for
-// encoding/json, and slog.LogValuer for log/slog. A type implementing only
-// String is redacted under fmt and leaks under all three of the rest.
+// encoding/json, slog.LogValuer for log/slog, and yaml.Marshaler for
+// gopkg.in/yaml.v3. A type implementing only String is redacted under fmt and
+// leaks under all four of the rest.
 //
 // Scenarios:
 //  1. every fmt verb renders the placeholder — checks: the output of %v, %s,
@@ -33,6 +34,8 @@
 //  4. Reveal returns the value unchanged — checks: the returned string
 //  5. the zero value is redacted too — checks: the rendering of Secret("") and
 //     that Reveal still reports it as empty
+//  6. gopkg.in/yaml.v3 marshals the placeholder — checks: the YAML of the value,
+//     of the Streaming group that holds it, and of a Config holding both
 //
 // Out of scope:
 //   - Whether callers use Reveal responsibly. That is what makes Reveal a
@@ -47,6 +50,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 )
@@ -130,6 +135,51 @@ func TestSecret(t *testing.T) {
 			t.Fatalf("json.Marshal(cfg) = %v, want nil", err)
 		}
 		assertRedacted(t, "json.Marshal(cfg)", string(body))
+	})
+
+	t.Run("gopkg.in/yaml.v3 marshals the placeholder", func(t *testing.T) {
+		// Attributes checked: the YAML produced for the value, for the Streaming
+		// group that holds it, and for a Config holding both credentials.
+		t.Parallel()
+
+		// yaml.v3 consults none of the four mechanisms above — not String, not
+		// GoString, and, unlike encoding/json, not encoding.TextMarshaler either.
+		// MarshalYAML is the only thing between a marshalled configuration and the
+		// key, and YAML is the serializer this package itself imports, which makes
+		// it the likeliest one reached for when dumping configuration.
+		body, err := yaml.Marshal(secret)
+		if err != nil {
+			t.Fatalf("yaml.Marshal(secret) = %v, want nil", err)
+		}
+		assertRedacted(t, "yaml.Marshal(secret)", string(body))
+
+		cfg := config.Defaults()
+		cfg.Streaming.SigningKey = secret
+		cfg.Admin.Token = secret
+
+		body, err = yaml.Marshal(cfg.Streaming)
+		if err != nil {
+			t.Fatalf("yaml.Marshal(cfg.Streaming) = %v, want nil", err)
+		}
+		assertRedacted(t, "yaml.Marshal(cfg.Streaming)", string(body))
+
+		// The whole document is the realistic case: a diagnostic dump or a fixture
+		// written out by hand, where the key is nested two levels down and nobody
+		// is thinking about it.
+		body, err = yaml.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("yaml.Marshal(cfg) = %v, want nil", err)
+		}
+		assertRedacted(t, "yaml.Marshal(cfg)", string(body))
+
+		// Both credentials carry the same value, so the assertion above cannot tell
+		// which field leaked. Marshalling the admin token on its own is what makes
+		// each of the two independently accountable.
+		body, err = yaml.Marshal(cfg.Admin)
+		if err != nil {
+			t.Fatalf("yaml.Marshal(cfg.Admin) = %v, want nil", err)
+		}
+		assertRedacted(t, "yaml.Marshal(cfg.Admin)", string(body))
 	})
 
 	t.Run("slog records the placeholder", func(t *testing.T) {

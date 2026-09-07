@@ -23,8 +23,25 @@ export interface paths {
          *     The body is `status` and nothing else, for the same reason. Anything this
          *     operation reports is reported to whoever can reach the port, and an exact
          *     build string is the first step in matching a published advisory to a
-         *     host. What build is running and how long it has been up are read from
-         *     `getServerInfo` instead, behind the admin token.
+         *     host. What build is running, how long it has been up, and whether it
+         *     can currently sign a stream URL are read from `getServerInfo` instead,
+         *     behind the admin token.
+         *
+         *     A coarser fingerprint is knowingly left standing rather than closed:
+         *     probing every route in this contract with no credential sorts each
+         *     one into 401 (registered) or 404 (unregistered) — with no credential
+         *     at all, an admin route and a device route answer the identical 401,
+         *     so this recovers the route table itself, not which routes are
+         *     admin-guarded, and is closer to a contract version than a capability
+         *     set: every route here is registered whether or not the operation
+         *     behind it is actually implemented. Closing it means answering 404
+         *     instead of 401 to a credential-less request on a registered path,
+         *     which makes a right path with no token indistinguishable from a
+         *     wrong path entirely — weighed against a reachability boundary this
+         *     server enforces nowhere else, since nothing here validates `Host` or
+         *     `Origin`, so the boundary is only as good as DNS rebinding is hard to
+         *     pull off against whoever is browsing the same LAN (ADR 0006, as
+         *     corrected for #31).
          */
         get: operations["getHealth"];
         put?: never;
@@ -79,8 +96,18 @@ export interface paths {
          *     merely clone an existing device, they can claim the attempt first and
          *     enrol one the household never held. The single-use rule then makes the
          *     theft look to the victim like a glitch worth retrying. Short expiry and
-         *     the caps above are what bound the window; an attempt should be bound to
-         *     the transport that opened it, and a claim arriving for an attempt already
+         *     the caps above bound the window further, and `claimPairing` requires
+         *     the address that calls it to match the one that opened the attempt, so
+         *     a captured code presented from anywhere else answers the same `404` an
+         *     unknown or expired one would. That closes the window for an observer
+         *     with no way to put themselves on-path — a passive tap, or any capture
+         *     of the code replayed later from elsewhere — but not for one already
+         *     capable of ARP or NDP spoofing on the same segment, who can complete a
+         *     claim using the victim's own address; nothing here distinguishes that
+         *     from the device it is impersonating. A device that changes address
+         *     between `startPairing` and `claimPairing` has to start over rather
+         *     than complete pairing — the accepted cost of narrowing the window as
+         *     far as an address check can. A claim arriving for an attempt already
          *     consumed is worth a warning in the log rather than a silent `404`.
          *
          *     `400` is a body that is not a `PairingRequest`, including a `deviceName`
@@ -119,12 +146,16 @@ export interface paths {
          *     endpoint, because the server keeps only a hash.
          *
          *     `404` covers every refusal — a `deviceCode` that never existed, one that
-         *     expired before anyone approved it, and one already claimed. They are one
-         *     answer on purpose. Telling them apart tells someone working through
-         *     guesses which of them was close, and the whole value of the long code is
-         *     that a wrong guess yields nothing. An attempt that is merely still
-         *     waiting is not a refusal and is the `202` above; answering `404` to it
-         *     would end the polling loop before approval could ever arrive.
+         *     expired before anyone approved it, one approved but claimed from an
+         *     address other than the one that opened it (see `startPairing`), and one
+         *     already claimed. They are one answer on purpose. Telling them apart
+         *     tells someone working through guesses which of them was close, and the
+         *     whole value of the long code is that a wrong guess yields nothing. The
+         *     address check applies only once an attempt is approved — claimed
+         *     before that from any address, it still answers the `202` below, since
+         *     an attempt that is merely still waiting is not a refusal, and answering
+         *     `404` to it would end the polling loop before approval could ever
+         *     arrive.
          *
          *     `400` is a body that is not a `PairingClaim`. `429` is polling faster
          *     than `pollIntervalSeconds`, or working through candidate codes, which
@@ -135,6 +166,42 @@ export interface paths {
          *     request body rather than the path or the query so it cannot be left
          *     behind in an access log, which on a plain-HTTP LAN would outlive the
          *     attempt's own expiry.
+         *
+         *     A header-borne `pairingCode` security scheme was evaluated as an
+         *     alternative to the body-carried shape above (issue #81) and kept as
+         *     it is, on the balance of three considerations rather than a breaking-
+         *     change cost — no client of any kind exists yet in this repo to break,
+         *     so the real cost would only have been regenerating `packages/api-client/`
+         *     alongside the server changes.
+         *
+         *     The two considerations #81 named for switching turned out to buy
+         *     nothing. Shrinking the unauthenticated set from five operations to
+         *     four is notational: `claimPairing` stays reachable by any caller with
+         *     no prior credential either way, since the `deviceCode` a header would
+         *     carry is itself minted by the immediately preceding unauthenticated
+         *     `startPairing` call — moving it to a header would make this API read
+         *     as more locked down than it is. And keeping the code further from a
+         *     logged body buys nothing this server does not already have: no
+         *     request-body logging exists anywhere in internal/api, on this path or
+         *     any other; the one log line that comes anywhere near the body — the
+         *     decode rejection — records the decoder's error, at most a field name
+         *     it did not recognise, never a value from the body.
+         *
+         *     The third consideration #81 named, and the one that actually decides
+         *     this, argues the other way. A future rate limiter keyed on the
+         *     credential rather than the source address sounds like it would
+         *     strengthen `claimPairing` against guessing — and internal/api's
+         *     pairing rate limiter exists and keys on `clientAddr`, sharing one
+         *     budget across all three pairing operations by explicit invariant.
+         *     Keying that budget on `deviceCode` instead would break it: a caller
+         *     guessing codes presents a different one on every request, so a
+         *     limiter keyed on the presented credential would hand every guess its
+         *     own fresh bucket — reintroducing, through a different door, the same
+         *     reset-by-varying-the-key failure the invariant exists to forbid —
+         *     while turning every guess into a new key in a table capped at
+         *     limiterCapacity, so each one pays the eviction sweep and, once
+         *     nothing in that table is stale any longer, evicts a real device's
+         *     live window to make room for the next guess.
          */
         post: operations["claimPairing"];
         delete?: never;
@@ -382,6 +449,20 @@ export interface paths {
          *     Thumbnails are cached on the server's own SSD rather than beside the
          *     media, because the NAS mount is read-only. The image for a given
          *     identifier never changes, so responses are safe to cache indefinitely.
+         *
+         *     Unauthenticated by design — see `security` below — because an
+         *     `<img src>` cannot carry the bearer header every other read requires.
+         *     `id` is the capability: 128 bits of an HMAC keyed on a server-side
+         *     secret that no response ever discloses, so *producing* a valid id for
+         *     a file — one a caller has been shown or one it has not — takes that
+         *     secret rather than knowledge of the file. That is not the same as
+         *     saying an id is hard to obtain: this server runs on plain HTTP by
+         *     design, so an id already minted is observable on the wire the same
+         *     way a stream URL is, with no expiry bounding how long that observation
+         *     stays useful. See
+         *     [ADR 0010](../docs/decisions/0010-image-ids-are-the-capability.md) for
+         *     the full trade-off, including why — unlike a stream token — an image
+         *     id neither expires nor can be revoked individually.
          */
         get: operations["getImage"];
         put?: never;
@@ -400,16 +481,33 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read which build is running and how long it has been up
-         * @description Reports the build's version string and the process uptime. Like
-         *     `getHealth` it reads both from the process itself, touching neither the
-         *     index nor the NAS mount.
+         * Read which build is running, how long it has been up, and whether it can stream
+         * @description Reports the build's version string, the process uptime, and whether the
+         *     server currently has a usable signing key. All three read from the
+         *     process itself, touching neither the index nor the NAS mount.
          *
          *     Behind the admin token rather than on `/healthz`, which anyone who can
          *     reach the port may read: an exact build string is the first step in
          *     matching a published advisory to a host, and uptime says how long that
          *     build has been sitting there unpatched. The operator already holds a
          *     credential, so nothing is lost by asking for it here.
+         *
+         *     `/healthz` answers `200` whether or not the signing key is usable — a
+         *     server with no usable key still boots, deliberately, rather than
+         *     turning a misconfiguration into a restart loop — so `streamingUnsigned`
+         *     on this operation is the only signal that distinguishes a server that
+         *     can serve nothing from one that is merely idle, short of a client
+         *     attempting to stream and reaching one of the failures that state
+         *     produces.
+         *
+         *     For occasional operator use rather than a polling target: the admin
+         *     token this requires travels in the clear on the plain-HTTP LAN ADR
+         *     0006 accepts, and it is the same credential that reaches `startScan`,
+         *     `approvePairing` and `revokeDevice`. Checking `streamingUnsigned` on
+         *     an interval trades an occasional exposure of that credential for a
+         *     repeated one. A future diagnostics or monitoring client should carry
+         *     a scoped, read-only credential of its own rather than reuse the
+         *     bootstrap admin token to poll this.
          */
         get: operations["getServerInfo"];
         put?: never;
@@ -702,9 +800,10 @@ export interface components {
             status: "ok";
         };
         /**
-         * @description Which build is running and how long it has been up — what an operator
-         *     needs to tell two deployments apart, or to see that a container has been
-         *     restarting.
+         * @description Which build is running, how long it has been up, and whether it can
+         *     currently sign a stream URL — what an operator needs to tell two
+         *     deployments apart, to see that a container has been restarting, or to
+         *     catch a bad signing key that `/healthz` alone would not show.
          */
         ServerInfo: {
             /**
@@ -715,11 +814,38 @@ export interface components {
             version?: string;
             /**
              * Format: int64
-             * @description How long this process has been running, in seconds. Always present
-             *     once the server is answering at all.
+             * @description How long this process has been running, in seconds, measured from
+             *     the instant its listener began accepting connections — not from
+             *     when the process started, which can differ by as long as index
+             *     migration takes. Always present once the server is answering at
+             *     all, and never negative: the server floors the value at zero
+             *     rather than reporting one, on the off chance its own clock read
+             *     loses the ordering guarantee it normally has.
              * @example 86400
              */
             uptimeSeconds: number;
+            /**
+             * @description `true` when the server has no usable signing key, so no
+             *     `createStreamUrl` call that reaches the signing step can succeed
+             *     — it fails closed with a `500`, regardless of whether the title
+             *     it names would otherwise play — and every `streamMedia` request
+             *     answers `403` instead, including one carrying a token minted by
+             *     an earlier boot that had a usable key: this server has none to
+             *     verify it against.
+             *
+             *     A misconfigured or too-short signing key does not stop the server
+             *     from starting or from answering `/healthz` with `200` — the
+             *     alternative would turn a bad key into a restart loop — so this is
+             *     the only place that state is visible before a client actually
+             *     tries to stream and gets a failure with no explanation. An
+             *     operator or a monitoring tool should treat `true` here as
+             *     equivalent to the server being down for playback, whatever
+             *     `/healthz` says — but see `getServerInfo`'s own description for
+             *     why that monitoring should use a scoped credential rather than
+             *     poll this operation with the bootstrap admin token.
+             * @example false
+             */
+            streamingUnsigned: boolean;
         };
         /**
          * @description The body of every failed request. The same shape for all status codes, so
@@ -733,8 +859,9 @@ export interface components {
         Error: {
             /**
              * @description A short, stable, machine-readable reason — `not_found`,
-             *     `unauthorized`, `invalid_request`, `not_playable`, `scan_in_progress`.
-             *     Safe to branch on, unlike the message.
+             *     `unauthorized`, `invalid_request`, `not_playable`,
+             *     `scan_in_progress`, and `internal_error`, which every operation can
+             *     answer with. Safe to branch on, unlike the message.
              *
              *     The set is open: it grows as the server does, so a client must treat
              *     an unrecognised code as a generic failure rather than assuming the
@@ -1195,18 +1322,25 @@ export interface components {
              *     library somebody emptied, and from the server the two are
              *     indistinguishable.
              *
-             *     This is the destructive override, and what it costs cannot be undone by
-             *     scanning again. Every indexed file under that root is deleted, except
-             *     one the scan itself found reason to leave standing — a subtree it
-             *     could not finish looking at, or a directory it found renamed to a
-             *     hidden name rather than genuinely gone; the response's `unmatched`
-             *     array names those. For everything else, the film or episode that
-             *     played from each deleted file goes with it. Titles are identified by
-             *     a value the server mints rather than by their path, so when the files
-             *     return they return as different titles — while every saved playback
-             *     position still refers to the old ones. Nothing rejoins the two
-             *     afterwards: continue-watching for that library is empty from then on,
-             *     permanently.
+             *     This is the destructive override. Every indexed file under that root
+             *     is marked as no longer found, except one the scan itself found reason
+             *     to leave standing — a subtree it could not finish looking at, or a
+             *     directory it found renamed to a hidden name rather than genuinely
+             *     gone; the response's `unmatched` array names those. For everything
+             *     else, the film or episode that played from each marked file
+             *     disappears from every listing exactly as if it had been deleted, and
+             *     a scan run again while it stays absent leaves it that way — but the
+             *     row itself is not deleted yet, and if the file returns before it is,
+             *     a later scan finds it, restores the same title under the same
+             *     identifier, and every saved playback position for it is exactly as
+             *     it was. Only once a marked file has stayed absent for a retention
+             *     window measured in weeks is its row actually removed: past that
+             *     point the film or episode is really gone, a file returning at that
+             *     path afterwards is indexed as a new title with a new identifier, and
+             *     continue-watching for the old one is empty from then on, permanently.
+             *     Send this flag only once that outcome is acceptable if the root
+             *     turns out not to be as empty as it looked — not on the assumption
+             *     that the window offers a safe way to find out.
              *
              *     Those exceptions are permanent, not a gap this flag will one day
              *     close: it cannot reach a subtree the walk could not finish looking
@@ -1223,6 +1357,17 @@ export interface components {
              *
              *     Send it only for a root confirmed by hand to be genuinely empty. It is
              *     independent of `full`, and neither implies the other.
+             *
+             *     The server matches this field's name case-insensitively, along with
+             *     every other field in a closed request body (`libraryIds` and `full`
+             *     above included): `allowemptyroot` and `ALLOWEMPTYROOT` both bind here
+             *     exactly as `allowEmptyRoot` does. That follows from how a closed body
+             *     is enforced — a name is rejected only once it matches no declared
+             *     field at all, and Go's JSON decoder considers a case-insensitive
+             *     match a match — and is accepted rather than tightened because every
+             *     route a body this shape reaches has already vouched for the caller;
+             *     send the name as shown regardless, since that is what every other
+             *     client and every example on this page does.
              * @default false
              * @example false
              */
@@ -1255,7 +1400,12 @@ export interface components {
              */
             filesUpdated: number;
             /**
-             * @description How many entries were dropped because their file had disappeared.
+             * @description How many entries this library's run newly marked as no longer
+             *     found, because the walk stopped finding their file. Their titles
+             *     leave every listing at that point. An entry an earlier run already
+             *     marked this way, and that is still missing, is not counted again —
+             *     otherwise a mount that is merely offline would report the same
+             *     absence on every scan.
              * @example 0
              */
             filesRemoved: number;
@@ -1421,7 +1571,12 @@ export interface components {
              */
             filesUpdated?: number;
             /**
-             * @description How many entries the run has dropped because their file had disappeared. Omitted while `state` is `idle`.
+             * @description How many entries the run has newly marked as no longer found,
+             *     because the walk stopped finding their file. Their titles leave
+             *     every listing at that point. An entry an earlier run already marked
+             *     this way, and that is still missing, is not counted again —
+             *     otherwise a mount that is merely offline would report the same
+             *     absence on every scan. Omitted while `state` is `idle`.
              * @example 0
              */
             filesRemoved?: number;
@@ -1462,9 +1617,19 @@ export interface components {
              *
              *     It is the only thing an approver knows about what they are letting
              *     in, so a server strips control and bidirectional-override characters
-             *     before storing it. A name free to reorder its own display can claim
-             *     to be a device it is not at the one moment that judgement is being
-             *     made.
+             *     before storing it, and collapses whatever whitespace remains to a
+             *     single space between words with none at either end — a forced line
+             *     break inside the name is exactly as able to misrepresent the
+             *     approval screen as a reordering character is. A name free to
+             *     reorder or reshape its own display can claim to be a device it is
+             *     not at the one moment that judgement is being made.
+             *
+             *     minLength and maxLength are measured on the name after this, not
+             *     on the string sent. Both operations only ever remove or merge
+             *     characters, so a name over 64 characters as sent can still be
+             *     accepted once the removed or merged ones are no longer counted,
+             *     and a name that reads as non-empty as sent can still be refused as
+             *     missing if nothing survives.
              * @example Living room iPad
              */
             deviceName: string;
@@ -1548,7 +1713,9 @@ export interface components {
             pollIntervalSeconds: number;
         };
         /**
-         * @description The device's proof that it is the one that started this pairing attempt.
+         * @description The device's proof that it is the one that started this pairing attempt
+         *     — the code is necessary but not sufficient, since the request must also
+         *     come from the address that opened the attempt (see `startPairing`).
          *     Closed to unknown fields — a body that also names a user code is rejected
          *     rather than ignored, since accepting both would let a caller redeem an
          *     attempt using only the code that was displayed.
@@ -1704,7 +1871,20 @@ export interface components {
         };
     };
     responses: {
-        /** @description The request was malformed — a bad path parameter or an invalid body. */
+        /**
+         * @description The request was malformed — a body the server could not decode or that
+         *     breaks a rule the contract states, a path parameter outside the values
+         *     the contract allows (`upsertProgress`'s `type`), or a header parameter
+         *     sent more than once.
+         *
+         *     That last case is the only one `streamMedia` and `getImage` answer:
+         *     neither reads a body, and a repeated `Range`, `If-Range` or
+         *     `If-None-Match` is refused while the request is still being bound,
+         *     before the operation runs. What the path names never produces it on
+         *     those two — a token that does not verify is `403` and an image id
+         *     matching nothing is `404`, so that neither answer tells a caller
+         *     working through guesses whether the value they tried was well-formed.
+         */
         BadRequest: {
             headers: {
                 [name: string]: unknown;
@@ -1751,8 +1931,11 @@ export interface components {
         };
         /**
          * @description Too many attempts from this caller. `startPairing` and `claimPairing`
-         *     answer it because they are the two operations reachable with no token, so
-         *     they are where guessing costs an attacker nothing but time.
+         *     answer it because they are the only unauthenticated operations that mint
+         *     a credential rather than merely check one already held — `getHealth`,
+         *     `streamMedia` and `getImage` are open too, and none of them hands
+         *     anything out — so they are where guessing costs an attacker nothing but
+         *     time.
          *     `approvePairing` answers it too: it is admin-authenticated, which makes
          *     repeated failures against it guesses at the admin token rather than at a
          *     pairing code.
@@ -1760,6 +1943,39 @@ export interface components {
         TooManyRequests: {
             headers: {
                 "Retry-After": components["headers"]["RetryAfter"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /**
+         * @description The request could not be completed, for a reason this server does not
+         *     attribute to the caller — a database fault, an unreadable mount, a
+         *     deployment missing its signing key, or a bug. Every operation declares
+         *     it, including `getHealth`, which reads neither the index nor the mount:
+         *     a panic in any handler is recovered and answered this way, so no
+         *     operation is exempt.
+         *
+         *     `code` is `internal_error`, and it is the only part of this body worth
+         *     branching on. `message` is always one of a small number of fixed
+         *     sentences that name no cause, never a rendering of the failure itself —
+         *     the ordinary request-handling path and the panic-recovery path each
+         *     write their own, and neither is a promise a client should match
+         *     against. The actual cause is never in the body, on the same rule
+         *     `Error` states for every field: it is logged instead, where an operator
+         *     can read it and a caller cannot use it to learn something about the
+         *     server's internals.
+         *
+         *     Not in itself a signal to retry. Nothing here says whether the failure
+         *     is transient, nor whether the request had already taken effect before
+         *     it failed. On `/stream/{token}` this body replaces the media bytes
+         *     rather than interrupting them: every reportable failure is raised
+         *     before the first byte, and one arising after that ends the transfer as
+         *     a dropped connection instead of as a status.
+         */
+        InternalError: {
+            headers: {
                 [name: string]: unknown;
             };
             content: {
@@ -1780,6 +1996,11 @@ export interface components {
          * @description The image identifier carried by a movie, series or episode as its
          *     `imageId`. Content-addressed, so it changes only when the underlying
          *     frame does.
+         *
+         *     This is also the only credential `getImage` checks — see that
+         *     operation's description and ADR 0010 — so it should be handled with
+         *     the same care as a bearer token even though the contract does not
+         *     require one to fetch it.
          */
         ImageId: components["schemas"]["Id"];
         /** @description The movie or episode identifier, matching the preceding `type`. */
@@ -1841,13 +2062,40 @@ export interface components {
          *     The length bound below describes the contract; it is not self-enforcing.
          *     Nothing in an HTTP server applies an OpenAPI constraint to a header, so
          *     the server rejects an over-long or multi-range value itself.
+         *
+         *     This is a different case from sending the header itself more than
+         *     once, which is a malformed request rather than a range to satisfy: it
+         *     is answered `400`, before any value is looked at.
          */
         RangeHeader: string;
         /**
          * @description An `ETag` from an earlier response. The server answers `304 Not Modified`
          *     when the resource still matches.
+         *
+         *     Sent more than once, the header is malformed rather than a validator to
+         *     check: the request is answered `400` without any value being matched.
          */
         IfNoneMatchHeader: string;
+        /**
+         * @description An `ETag` or an HTTP-date from an earlier response, sent alongside
+         *     `Range` to make a resumed download safe against a file that changed in
+         *     between. When the validator no longer matches, the `Range` header is
+         *     ignored and the whole file is sent with `200` instead of `206` — never
+         *     a `416` — so a stale resume falls back to a full re-download rather
+         *     than failing outright.
+         *
+         *     The match is strong, per RFC 7232 section 2.3.2: a weak entity tag
+         *     (one prefixed `W/`) never satisfies it. A date
+         *     form must match the file's last-modified time exactly — one merely
+         *     older than the file's does not satisfy it — and a value that is
+         *     neither a quoted entity tag nor an HTTP-date is treated as a
+         *     non-match rather than as a bad request.
+         *
+         *     Sending the header more than once is the one case here that is: a
+         *     repeated `If-Range` is malformed rather than a validator to check, and
+         *     is answered `400` without any value being matched.
+         */
+        IfRangeHeader: string;
     };
     requestBodies: never;
     headers: {
@@ -1890,6 +2138,7 @@ export interface operations {
                     "application/json": components["schemas"]["HealthStatus"];
                 };
             };
+            500: components["responses"]["InternalError"];
         };
     };
     startPairing: {
@@ -1917,6 +2166,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
         };
     };
     claimPairing: {
@@ -1959,10 +2209,12 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             /**
-             * @description The `deviceCode` is unknown, expired or already claimed. One answer
-             *     for all three, so a caller working through guesses learns nothing
-             *     from which refusal they got. An attempt still awaiting approval is
-             *     the `202` above, not this.
+             * @description The `deviceCode` is unknown, expired, already claimed, or names an
+             *     approved attempt claimed from an address other than the one that
+             *     opened it. One answer for all four, so a caller working through
+             *     guesses learns nothing from which refusal they got. An attempt
+             *     still awaiting approval is the `202` above, not this, regardless
+             *     of which address asks.
              */
             404: {
                 headers: {
@@ -1973,6 +2225,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
         };
     };
     listMovies: {
@@ -1994,6 +2247,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalError"];
         };
     };
     getMovie: {
@@ -2019,6 +2273,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
         };
     };
     listSeries: {
@@ -2040,6 +2295,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalError"];
         };
     };
     getSeries: {
@@ -2065,6 +2321,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
         };
     };
     getEpisode: {
@@ -2090,6 +2347,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
         };
     };
     listContinueWatching: {
@@ -2111,6 +2369,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalError"];
         };
     };
     upsertProgress: {
@@ -2144,6 +2403,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
         };
     };
     createStreamUrl: {
@@ -2184,6 +2444,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            500: components["responses"]["InternalError"];
         };
     };
     streamMedia: {
@@ -2202,11 +2463,38 @@ export interface operations {
                  *     The length bound below describes the contract; it is not self-enforcing.
                  *     Nothing in an HTTP server applies an OpenAPI constraint to a header, so
                  *     the server rejects an over-long or multi-range value itself.
+                 *
+                 *     This is a different case from sending the header itself more than
+                 *     once, which is a malformed request rather than a range to satisfy: it
+                 *     is answered `400`, before any value is looked at.
                  */
                 Range?: components["parameters"]["RangeHeader"];
                 /**
+                 * @description An `ETag` or an HTTP-date from an earlier response, sent alongside
+                 *     `Range` to make a resumed download safe against a file that changed in
+                 *     between. When the validator no longer matches, the `Range` header is
+                 *     ignored and the whole file is sent with `200` instead of `206` — never
+                 *     a `416` — so a stale resume falls back to a full re-download rather
+                 *     than failing outright.
+                 *
+                 *     The match is strong, per RFC 7232 section 2.3.2: a weak entity tag
+                 *     (one prefixed `W/`) never satisfies it. A date
+                 *     form must match the file's last-modified time exactly — one merely
+                 *     older than the file's does not satisfy it — and a value that is
+                 *     neither a quoted entity tag nor an HTTP-date is treated as a
+                 *     non-match rather than as a bad request.
+                 *
+                 *     Sending the header more than once is the one case here that is: a
+                 *     repeated `If-Range` is malformed rather than a validator to check, and
+                 *     is answered `400` without any value being matched.
+                 */
+                "If-Range"?: components["parameters"]["IfRangeHeader"];
+                /**
                  * @description An `ETag` from an earlier response. The server answers `304 Not Modified`
                  *     when the resource still matches.
+                 *
+                 *     Sent more than once, the header is malformed rather than a validator to
+                 *     check: the request is answered `400` without any value being matched.
                  */
                 "If-None-Match"?: components["parameters"]["IfNoneMatchHeader"];
             };
@@ -2259,7 +2547,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The complete file, when the request carried no `Range` header. */
+            /**
+             * @description The complete file: the request carried no `Range` header, or it
+             *     carried one whose `If-Range` validator no longer matches.
+             */
             200: {
                 headers: {
                     "Accept-Ranges": components["headers"]["AcceptRanges"];
@@ -2302,9 +2593,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             /**
-             * @description The token's signature is invalid or its expiry has passed. Request a
-             *     fresh URL rather than retrying this one.
+             * @description The token's signature is invalid, its expiry has passed, or this
+             *     server has no usable signing key at all and refuses every token
+             *     regardless of who minted it — see `streamingUnsigned` on
+             *     `getServerInfo`. Request a fresh URL rather than retrying this
+             *     one.
              */
             403: {
                 headers: {
@@ -2339,6 +2634,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            500: components["responses"]["InternalError"];
         };
     };
     getImage: {
@@ -2348,6 +2644,9 @@ export interface operations {
                 /**
                  * @description An `ETag` from an earlier response. The server answers `304 Not Modified`
                  *     when the resource still matches.
+                 *
+                 *     Sent more than once, the header is malformed rather than a validator to
+                 *     check: the request is answered `400` without any value being matched.
                  */
                 "If-None-Match"?: components["parameters"]["IfNoneMatchHeader"];
             };
@@ -2356,6 +2655,11 @@ export interface operations {
                  * @description The image identifier carried by a movie, series or episode as its
                  *     `imageId`. Content-addressed, so it changes only when the underlying
                  *     frame does.
+                 *
+                 *     This is also the only credential `getImage` checks — see that
+                 *     operation's description and ADR 0010 — so it should be handled with
+                 *     the same care as a bearer token even though the contract does not
+                 *     require one to fetch it.
                  */
                 id: components["parameters"]["ImageId"];
             };
@@ -2385,8 +2689,9 @@ export interface operations {
                 };
                 content?: never;
             };
-            401: components["responses"]["Unauthorized"];
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
         };
     };
     getServerInfo: {
@@ -2398,7 +2703,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The build and uptime of the process answering. */
+            /** @description The build, uptime and streaming capability of the process answering. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2409,6 +2714,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
         };
     };
     startScan: {
@@ -2464,6 +2770,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            500: components["responses"]["InternalError"];
         };
     };
     getScanStatus: {
@@ -2486,6 +2793,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
         };
     };
     approvePairing: {
@@ -2540,6 +2848,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
         };
     };
     listDevices: {
@@ -2562,6 +2871,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
         };
     };
     revokeDevice: {
@@ -2586,6 +2896,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
         };
     };
 }

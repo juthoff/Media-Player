@@ -89,4 +89,14 @@ type MediaFile struct {
 	CreatedAt time.Time
 	// UpdatedAt is when its stat fields or probe results last changed.
 	UpdatedAt time.Time
+	// DeletedAt is nil for a file the last scan found, and set to the instant
+	// a scan stopped finding it otherwise — not to when the file was actually
+	// removed from the mount, which nothing here can observe, only that a
+	// walk stopped seeing the path. Cleared the moment a later scan finds the
+	// same (LibraryID, RelativePath) again: the row is reused rather than
+	// replaced, so its ID and CreatedAt survive the round trip and whatever
+	// progress named the title stays joinable. See storage's
+	// media_file.deleted_at and MediaFileRepo.ReapTombstoned for how long a
+	// row may stay tombstoned before it is finally removed.
+	DeletedAt *time.Time
 }

@@ -50,6 +50,26 @@ type Options struct {
 	// ThumbnailConcurrency is how many frames may be extracted at once. Zero or
 	// negative selects defaultThumbnailConcurrency.
 	ThumbnailConcurrency int
+	// ImageIDKey is what library.ImageID computes every thumbnail id with, as
+	// library.DeriveImageIDKey supplies it. Required even when Thumbnailer is
+	// nil: a scan with no ffmpeg still computes ids to protect a prior scan's
+	// cached frames from the sweep, over the identical code path a scan with
+	// one takes. Since ADR 0010, a thumbnail's id is getImage's only
+	// credential, so a Scanner minting ids under a zero-value key would mint
+	// ids anyone could reproduce — see DeriveImageIDKey for why this is
+	// derived from the same configured secret streaming.NewSigner derives its
+	// own key from, rather than configured separately.
+	//
+	// It must also be the key the previous scan of this deployment used, which
+	// deriving it from the configured secret is what makes true across a
+	// restart: every id moves when the key does, so a Scanner built over a
+	// different one re-extracts the entire thumbnail cache and strands what the
+	// last one wrote. See library.ImageID for the whole of that cost.
+	//
+	// INVARIANT: the slice is retained, not copied. A caller that reuses or
+	// zeroes it after New returns changes what this Scanner mints, silently and
+	// for every id after the change.
+	ImageIDKey []byte
 	// NumberingOverrides forces the numbering mode internal/naming would
 	// otherwise detect, for named series and seasons, as
 	// config.Library.NumberingOverrides supplies it — keyed by library name,
@@ -88,6 +108,13 @@ type Scanner struct {
 	thumbnailDir string
 	// thumbnailConcurrency bounds how many ffmpegs run at once.
 	thumbnailConcurrency int
+	// imageIDKey is Options.ImageIDKey, unchanged and uncopied — the caller's
+	// own slice. Passed to library.ImageID for every thumbnail id this Scanner
+	// computes, since ADR 0010 makes that value getImage's entire
+	// authentication — see Options.ImageIDKey for what keying it buys over the
+	// plain content hash issue #8 originally used, and for the obligation
+	// sharing the slice puts on whoever supplied it.
+	imageIDKey []byte
 	// numberingOverrides is Options.NumberingOverrides, unchanged. Reads
 	// against a nil map are safe, so reconcileSeries needs no separate check
 	// for a Scanner with none configured.
@@ -129,16 +156,18 @@ type Scanner struct {
 
 // New builds a Scanner over an open index.
 //
-// It refuses five things, all of them programming faults rather than
+// It refuses six things, all of them programming faults rather than
 // deployment ones: a nil index, a nil logger, an empty extension list — a
 // scanner that indexes nothing would report a whole library as unmatched —
-// a Thumbnailer with no ThumbnailDir to put its output in, and a
-// NumberingOverrides entry naming a mode outside the two this package's own
-// numbering logic resolves to. The Thumbnailer/ThumbnailDir pair is a
-// pairing rather than a requirement of either alone: a nil Thumbnailer is
-// legal and means this deployment generates no thumbnails, but one that
-// exists with nowhere to write would fail per file, at scan time, having
-// already forked ffmpeg.
+// a Thumbnailer with no ThumbnailDir to put its output in, an empty
+// ImageIDKey, and a NumberingOverrides entry naming a mode outside the two
+// this package's own numbering logic resolves to. The Thumbnailer/ThumbnailDir
+// pair is a pairing rather than a requirement of either alone: a nil
+// Thumbnailer is legal and means this deployment generates no thumbnails, but
+// one that exists with nowhere to write would fail per file, at scan time,
+// having already forked ffmpeg. ImageIDKey, by contrast, is required
+// unconditionally rather than paired with Thumbnailer — see its own field
+// doc for why a Scanner with no thumbnailer still needs one.
 //
 // The NumberingOverrides check exists because config.Validate's own
 // allowlist (config.overridableMode) is one layer away from here: a
@@ -164,6 +193,8 @@ func New(opts Options) (*Scanner, error) {
 		return nil, errors.New("scanner: at least one file extension is required")
 	case opts.Thumbnailer != nil && opts.ThumbnailDir == "":
 		return nil, errors.New("scanner: a thumbnail cache directory is required alongside a thumbnailer")
+	case len(opts.ImageIDKey) == 0:
+		return nil, errors.New("scanner: an image-id key is required")
 	}
 
 	if err := validateNumberingOverrides(opts.NumberingOverrides); err != nil {
@@ -197,6 +228,7 @@ func New(opts Options) (*Scanner, error) {
 		thumbnailer:          opts.Thumbnailer,
 		thumbnailDir:         opts.ThumbnailDir,
 		thumbnailConcurrency: thumbnailConcurrency,
+		imageIDKey:           opts.ImageIDKey,
 		numberingOverrides:   opts.NumberingOverrides,
 
 		ctx:    ctx,

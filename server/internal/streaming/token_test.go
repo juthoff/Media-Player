@@ -67,6 +67,15 @@
 //     is not the other sentinel, and that a key of exactly MinSigningKeyBytes
 //     wrapped in whitespace mints a token the signer over its trimmed form
 //     verifies, and the other way round
+//  15. a payload that runs out mid-field is refused rather than read past —
+//     checks, per truncated payload: that Verify returns ErrTokenMalformed and
+//     that no claims came back. Every one of them is correctly signed, so the
+//     parser is the only thing that can refuse them
+//  16. a payload spelling one of its varints the long way is refused — checks:
+//     that the canonical payload verifies to every claim, and then, per padded
+//     payload: that the token differs from the canonical one byte for byte,
+//     that binary.Uvarint alone still reads the padding as the same number, and
+//     that Verify returns ErrTokenMalformed and no claims
 //
 // Out of scope:
 //   - The device field as authorisation. Nothing branches on it: the stream
@@ -190,6 +199,29 @@ func signRaw(key []byte, version, payloadSection string) string {
 // empty one and one below the minimum.
 func rawToken(key []byte, c streaming.Claims) string {
 	return signRaw(key, wireVersion, base64.RawURLEncoding.EncodeToString(encodePayload(c)))
+}
+
+// padUvarint spells v as a varint of exactly size bytes, which for any size
+// beyond the value's own is a padded encoding.
+//
+// It is what an attacker with the signing key — or a second implementation of
+// this format that was careless about it — would produce: the low seven bits
+// of v go in the first byte, the next seven in the second and so on, with the
+// continuation bit set on every byte but the last. A value needing fewer
+// groups than size simply contributes zero bits to the extra ones, which is
+// exactly why binary.Uvarint reads it back as v and why refusing it takes a
+// deliberate check.
+//
+// Written out here rather than borrowed, for the reason encodePayload records.
+// Nothing in the package produces these bytes, so there is nothing to borrow
+// from in any case.
+func padUvarint(v uint64, size int) []byte {
+	b := make([]byte, size)
+	for i := range b {
+		b[i] = byte(v>>(7*uint(i)))&0x7f | 0x80
+	}
+	b[size-1] &^= 0x80
+	return b
 }
 
 // sections splits a token into its three parts, failing the test if it does not
@@ -1065,6 +1097,257 @@ func TestSigner(t *testing.T) {
 						t.Errorf("Claims.ItemID = %q for a token %s, want %q",
 							got.ItemID, crossing.name, claims.ItemID)
 					}
+				}
+			})
+		}
+	})
+
+	t.Run("a payload that runs out mid-field is refused rather than read past", func(t *testing.T) {
+		t.Parallel()
+
+		// Every payload below is correctly signed with this server's own derived
+		// key, which is what makes the parser the only thing left that can refuse
+		// them. That is not a hypothetical shape: a payload is only parsed after the
+		// MAC has verified, so the reader is never looking at anything an outsider
+		// composed — but a key holder is, and this server signs whatever encodeClaims
+		// produced. A length prefix that overruns its own payload must come back as
+		// a refusal rather than as a slice out of range, which would be a panic in
+		// the goroutine serving a request.
+		//
+		// field renders one length-prefixed field the way the wire format defines
+		// it, written out here rather than borrowed for the reason encodePayload is.
+		field := func(s string) []byte {
+			return append(binary.AppendUvarint(nil, uint64(len(s))), s...)
+		}
+		concat := func(parts ...[]byte) []byte {
+			var b []byte
+			for _, part := range parts {
+				b = append(b, part...)
+			}
+			return b
+		}
+
+		tests := []struct {
+			name    string
+			payload []byte
+		}{
+			{
+				name:    "an empty payload, which has not even a first length",
+				payload: nil,
+			},
+			{
+				name:    "an item type and nothing after it",
+				payload: field("movie"),
+			},
+			{
+				name:    "an item id with no device after it",
+				payload: concat(field("movie"), field("mv_dfx3hg2qk7")),
+			},
+			{
+				name:    "three fields and no expiry",
+				payload: concat(field("movie"), field("mv_dfx3hg2qk7"), field(streaming.UnpairedDevice)),
+			},
+			{
+				// The length says nine bytes follow and five do. Read without the
+				// check, this is a slice past the end of the payload.
+				name:    "a field claiming to be longer than the payload carrying it",
+				payload: append(binary.AppendUvarint(nil, 9), "movie"...),
+			},
+		}
+
+		signer := newSigner(t, testSigningKey, func() time.Time { return testExpiry.Add(-time.Hour) })
+		key := derivedKey(t, testSigningKey)
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that Verify returns ErrTokenMalformed, and that
+				// no claims came back with it.
+				t.Parallel()
+
+				token := signRaw(key, wireVersion, base64.RawURLEncoding.EncodeToString(tc.payload))
+				claims, err := signer.Verify(token)
+				if !errors.Is(err, streaming.ErrTokenMalformed) {
+					t.Fatalf("Verify() = %v, want ErrTokenMalformed", err)
+				}
+				if claims != (streaming.Claims{}) {
+					t.Errorf("Verify() returned %+v alongside the error", claims)
+				}
+			})
+		}
+	})
+
+	t.Run("a payload spelling one of its varints the long way is refused", func(t *testing.T) {
+		t.Parallel()
+
+		// The regression for issue #72, at the layer a token actually arrives
+		// at. Every payload below is correctly signed with this server's own
+		// derived key and decodes — under a plain binary.Uvarint — to claims
+		// identical to the canonical payload beside it, differing only in how
+		// many bytes one of its varints takes to say the same number. Before
+		// the minimality check they verified, which meant a set of claims had
+		// as many spellings as it had varints to pad: a key holder could mint
+		// two byte-distinct tokens asserting exactly the same thing. Nothing
+		// in this package counts tokens by value today, so nothing here would
+		// have noticed — a replay cache, a revocation list or a per-token
+		// limiter would have, by under-counting.
+		//
+		// field renders one length-prefixed field the way the wire format
+		// defines it, written out here rather than borrowed for the reason
+		// encodePayload is.
+		field := func(s string) []byte {
+			return append(binary.AppendUvarint(nil, uint64(len(s))), s...)
+		}
+		concat := func(parts ...[]byte) []byte {
+			var b []byte
+			for _, part := range parts {
+				b = append(b, part...)
+			}
+			return b
+		}
+
+		const itemID = "mv_dfx3hg2qk7"
+		expiry := uint64(testExpiry.Unix())
+		expiryBytes := binary.AppendUvarint(nil, expiry)
+
+		tests := []struct {
+			name string
+			// claims is what both spellings assert. The canonical encoding of
+			// it is built in the loop and has to verify, which is what makes
+			// the padded payload beside it a second spelling of these claims
+			// rather than merely a payload that fails to parse.
+			claims streaming.Claims
+			// payload is the same claims with one varint padded.
+			payload []byte
+			// varint is that padded varint on its own, and value the number it
+			// spells, so a row can prove the padding is an encoding the
+			// standard decoder accepts rather than a corruption.
+			varint []byte
+			value  uint64
+		}{
+			{
+				name: "the item type's length padded to two bytes",
+				claims: streaming.Claims{
+					ItemType: library.ItemMovie, ItemID: itemID,
+					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+				},
+				payload: concat(padUvarint(5, 2), []byte("movie"),
+					field(itemID), field(streaming.UnpairedDevice), expiryBytes),
+				varint: padUvarint(5, 2),
+				value:  5,
+			},
+			{
+				name: "the item id's length padded to two bytes",
+				claims: streaming.Claims{
+					ItemType: library.ItemMovie, ItemID: itemID,
+					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+				},
+				payload: concat(field("movie"), padUvarint(uint64(len(itemID)), 2), []byte(itemID),
+					field(streaming.UnpairedDevice), expiryBytes),
+				varint: padUvarint(uint64(len(itemID)), 2),
+				value:  uint64(len(itemID)),
+			},
+			{
+				name: "the device's length padded to three bytes",
+				claims: streaming.Claims{
+					ItemType: library.ItemMovie, ItemID: itemID,
+					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+				},
+				payload: concat(field("movie"), field(itemID),
+					padUvarint(uint64(len(streaming.UnpairedDevice)), 3),
+					[]byte(streaming.UnpairedDevice), expiryBytes),
+				varint: padUvarint(uint64(len(streaming.UnpairedDevice)), 3),
+				value:  uint64(len(streaming.UnpairedDevice)),
+			},
+			{
+				// The issue's own example, in situ: an empty device is a
+				// length of zero, and 0x80 0x00 is the two-byte spelling of
+				// it. Scenario 1 already proves the empty device is a value
+				// the payload can carry, so this row is padding and nothing
+				// else.
+				name: "an empty device's zero length padded to two bytes",
+				claims: streaming.Claims{
+					ItemType: library.ItemMovie, ItemID: itemID,
+					Device: "", ExpiresAt: testExpiry,
+				},
+				payload: concat(field("movie"), field(itemID), padUvarint(0, 2), expiryBytes),
+				varint:  padUvarint(0, 2),
+				value:   0,
+			},
+			{
+				// The expiry is the one varint carrying no length prefix, so
+				// it is read by decodeClaims directly rather than through
+				// readField — a separate call site, and one a fix applied to
+				// only the field reader would have missed.
+				name: "the expiry padded by one byte",
+				claims: streaming.Claims{
+					ItemType: library.ItemMovie, ItemID: itemID,
+					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+				},
+				payload: concat(field("movie"), field(itemID), field(streaming.UnpairedDevice),
+					padUvarint(expiry, len(expiryBytes)+1)),
+				varint: padUvarint(expiry, len(expiryBytes)+1),
+				value:  expiry,
+			},
+			{
+				name: "the expiry padded to ten bytes, the longest a varint may be",
+				claims: streaming.Claims{
+					ItemType: library.ItemMovie, ItemID: itemID,
+					Device: streaming.UnpairedDevice, ExpiresAt: testExpiry,
+				},
+				payload: concat(field("movie"), field(itemID), field(streaming.UnpairedDevice),
+					padUvarint(expiry, 10)),
+				varint: padUvarint(expiry, 10),
+				value:  expiry,
+			},
+		}
+
+		signer := newSigner(t, testSigningKey, func() time.Time { return testExpiry.Add(-time.Hour) })
+		key := derivedKey(t, testSigningKey)
+		encode := base64.RawURLEncoding.EncodeToString
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the claims Verify returns for the
+				// canonical payload, the two payloads against each other, what
+				// binary.Uvarint reads out of the padded varint, and the
+				// sentinel and claims Verify returns for the padded payload.
+				t.Parallel()
+
+				// The canonical spelling first. Without it a row could pass
+				// because the payload it built was malformed in some way that
+				// has nothing to do with the padding.
+				canonical := encodePayload(tc.claims)
+				got, err := signer.Verify(signRaw(key, wireVersion, encode(canonical)))
+				if err != nil {
+					t.Fatalf("Verify() = %v for the canonical spelling of these claims, want them back",
+						err)
+				}
+				if got.ItemType != tc.claims.ItemType || got.ItemID != tc.claims.ItemID ||
+					got.Device != tc.claims.Device || !got.ExpiresAt.Equal(tc.claims.ExpiresAt) {
+					t.Fatalf("Verify() = %+v for the canonical spelling, want %+v", got, tc.claims)
+				}
+
+				// The padding is a longer way of writing the same number, not
+				// a corruption: this is what the pre-fix decoder read out of
+				// it, and it is why the two payloads carry identical claims.
+				if v, n := binary.Uvarint(tc.varint); v != tc.value || n != len(tc.varint) {
+					t.Fatalf("binary.Uvarint(%x) = (%d, %d), want (%d, %d) — the padded varint is "+
+						"meant to be a second spelling the standard decoder accepts",
+						tc.varint, v, n, tc.value, len(tc.varint))
+				}
+				if string(tc.payload) == string(canonical) {
+					t.Fatal("the padded payload is byte-identical to the canonical one, so this row " +
+						"pads nothing")
+				}
+
+				padded, err := signer.Verify(signRaw(key, wireVersion, encode(tc.payload)))
+				if !errors.Is(err, streaming.ErrTokenMalformed) {
+					t.Errorf("Verify() = %v for a correctly signed payload spelling one varint in "+
+						"%d bytes instead of %d, want ErrTokenMalformed — one set of claims must "+
+						"have one encoding", err, len(tc.payload), len(canonical))
+				}
+				if padded != (streaming.Claims{}) {
+					t.Errorf("Verify() returned %+v alongside the error", padded)
 				}
 			})
 		}

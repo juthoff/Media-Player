@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -22,6 +23,14 @@ const (
 	EnvConfig = "MEDIAPLAYER_CONFIG"
 	// EnvHTTPAddr overrides http.addr.
 	EnvHTTPAddr = "MEDIAPLAYER_HTTP_ADDR"
+	// EnvHTTPMaxConnections overrides http.maxConnections. No flag
+	// counterpart, for Runtime.MemoryLimitMiB's reason: this is a deployment
+	// tuning value rather than something worth passing per invocation. Parsed
+	// and blank-tolerant the same way — see EnvRuntimeMemoryLimitMiB's doc.
+	EnvHTTPMaxConnections = "MEDIAPLAYER_HTTP_MAX_CONNECTIONS"
+	// EnvHTTPMaxConnectionsPerAddress overrides http.maxConnectionsPerAddress,
+	// on EnvHTTPMaxConnections' own terms.
+	EnvHTTPMaxConnectionsPerAddress = "MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS"
 	// EnvDataDir overrides data.dir.
 	EnvDataDir = "MEDIAPLAYER_DATA_DIR"
 	// EnvLogLevel overrides log.level.
@@ -31,15 +40,36 @@ const (
 	// EnvSigningKey overrides streaming.signingKey. It has no flag counterpart:
 	// a command line is readable by every user on the machine.
 	EnvSigningKey = "MEDIAPLAYER_STREAMING_SIGNING_KEY"
+	// EnvStreamingLifetime overrides streaming.lifetime. No flag counterpart,
+	// for Runtime.MemoryLimitMiB's reason: a deployment tuning value, not a
+	// per-invocation override. Parsed with time.ParseDuration rather than
+	// passed through, and blank-tolerant the same way — see
+	// EnvRuntimeMemoryLimitMiB's doc.
+	//
+	// Blank-tolerant is as far as that goes. A value that parses but exceeds
+	// maxStreamLifetime is refused rather than clamped, and so fails the boot
+	// the blank case exists to protect — the same treatment
+	// runtime.memoryLimitMiB's own upper bound gets, and the reason
+	// Streaming.Lifetime states the cap where an operator will read it.
+	EnvStreamingLifetime = "MEDIAPLAYER_STREAMING_LIFETIME"
+	// EnvStreamingIdleTimeout overrides streaming.idleTimeout, on
+	// EnvStreamingLifetime's own terms except the cap: an idle timeout has no
+	// upper bound to exceed. What still fails the boot is text
+	// time.ParseDuration cannot read, and a negative duration, which Validate
+	// refuses for the reason Streaming.IdleTimeout gives.
+	EnvStreamingIdleTimeout = "MEDIAPLAYER_STREAMING_IDLE_TIMEOUT"
 	// EnvAdminToken overrides admin.token. It has no flag counterpart either,
 	// and for the same reason.
 	EnvAdminToken = "MEDIAPLAYER_ADMIN_TOKEN"
 	// EnvRuntimeMemoryLimitMiB overrides runtime.memoryLimitMiB. It has no flag
 	// counterpart: it is a once-per-deployment hardware tuning value, not a
-	// per-invocation override. Unlike every other setting here, its value is
-	// parsed rather than passed through — it has to be a whole number of MiB —
-	// and Load fails rather than ignoring a value that is not, once whitespace
-	// is trimmed off.
+	// per-invocation override. Its value is parsed rather than passed through —
+	// it has to be a whole number of MiB — and Load fails rather than ignoring a
+	// value that is not, once whitespace is trimmed off. The two connection caps
+	// and the two streaming durations are the only others parsed this way. Of
+	// what is left, only MEDIAPLAYER_LOG_LEVEL is converted at all, and not on
+	// these terms — see the end of this comment; every other variable here
+	// reaches Config as the string it arrived as.
 	//
 	// A value that is blank, or blank once trimmed, is treated as though the
 	// variable were unset rather than as a parse failure: it falls through to
@@ -79,6 +109,10 @@ type file struct {
 	HTTP *struct {
 		// Addr overrides HTTP.Addr.
 		Addr *string `yaml:"addr"`
+		// MaxConnections overrides HTTP.MaxConnections.
+		MaxConnections *int `yaml:"maxConnections"`
+		// MaxConnectionsPerAddress overrides HTTP.MaxConnectionsPerAddress.
+		MaxConnectionsPerAddress *int `yaml:"maxConnectionsPerAddress"`
 	} `yaml:"http"`
 	// Data is the data: block, nil when the document has none.
 	Data *struct {
@@ -109,6 +143,16 @@ type file struct {
 		// file should not normally carry: the environment is where a
 		// credential belongs.
 		SigningKey *string `yaml:"signingKey"`
+		// Lifetime overrides Streaming.Lifetime. A Go duration string
+		// ("30s", "5m", "1h") rather than a bare number, so a value written
+		// into a form or a file states its own unit. Whether the duration is
+		// one this server will accept is decided by Config.Validate, which
+		// holds it to the contract's cap; applyFile only refuses text
+		// time.ParseDuration cannot read.
+		Lifetime *string `yaml:"lifetime"`
+		// IdleTimeout overrides Streaming.IdleTimeout, on Lifetime's own
+		// terms except the cap: nothing bounds an idle timeout from above.
+		IdleTimeout *string `yaml:"idleTimeout"`
 	} `yaml:"streaming"`
 	// Admin is the admin: block, nil when the document has none.
 	Admin *struct {
@@ -304,6 +348,12 @@ func applyFile(cfg *Config, path string) error {
 	if doc.HTTP != nil && doc.HTTP.Addr != nil {
 		cfg.HTTP.Addr = *doc.HTTP.Addr
 	}
+	if doc.HTTP != nil && doc.HTTP.MaxConnections != nil {
+		cfg.HTTP.MaxConnections = *doc.HTTP.MaxConnections
+	}
+	if doc.HTTP != nil && doc.HTTP.MaxConnectionsPerAddress != nil {
+		cfg.HTTP.MaxConnectionsPerAddress = *doc.HTTP.MaxConnectionsPerAddress
+	}
 	if doc.Data != nil && doc.Data.Dir != nil {
 		cfg.Data.Dir = *doc.Data.Dir
 	}
@@ -322,6 +372,24 @@ func applyFile(cfg *Config, path string) error {
 	}
 	if doc.Streaming != nil && doc.Streaming.SigningKey != nil {
 		cfg.Streaming.SigningKey = Secret(*doc.Streaming.SigningKey)
+	}
+	if doc.Streaming != nil && doc.Streaming.Lifetime != nil {
+		// Not blank-tolerant the way applyEnv is: the pointer already expresses
+		// "absent", and no options form can leave this one set-but-empty by accident.
+		lifetime, err := time.ParseDuration(*doc.Streaming.Lifetime)
+		if err != nil {
+			return fmt.Errorf("%s: streaming.lifetime: not a duration such as \"5m\" or \"1h\": %w",
+				path, err)
+		}
+		cfg.Streaming.Lifetime = lifetime
+	}
+	if doc.Streaming != nil && doc.Streaming.IdleTimeout != nil {
+		idleTimeout, err := time.ParseDuration(*doc.Streaming.IdleTimeout)
+		if err != nil {
+			return fmt.Errorf("%s: streaming.idleTimeout: not a duration such as \"5m\" or \"1h30m\": %w",
+				path, err)
+		}
+		cfg.Streaming.IdleTimeout = idleTimeout
 	}
 	if doc.Admin != nil && doc.Admin.Token != nil {
 		cfg.Admin.Token = Secret(*doc.Admin.Token)
@@ -358,12 +426,44 @@ func applyFile(cfg *Config, path string) error {
 
 // applyEnv applies the environment variables that are present. An unset
 // variable is left alone rather than read as an empty string, so exporting
-// nothing is the same as saying nothing. EnvRuntimeMemoryLimitMiB goes
-// further, treating a variable that is exported but blank the same as one
-// that was never exported at all — see its doc comment for why.
+// nothing is the same as saying nothing. The five parsed variables —
+// EnvRuntimeMemoryLimitMiB, the two connection caps and the two streaming
+// durations — go further, treating one that is exported but blank the same as
+// one that was never exported at all; see EnvRuntimeMemoryLimitMiB's doc
+// comment for why, which the other four follow.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
+	}
+	if v, ok := lookupEnv(EnvHTTPMaxConnections); ok {
+		// Blank once trimmed falls through to the file or default, on
+		// EnvRuntimeMemoryLimitMiB's own reasoning: this variable's own
+		// zero-value default already means "unset", so there is nothing a
+		// blank export would usefully change.
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			max, err := strconv.Atoi(trimmed)
+			if errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("%s: %q is too large a number", EnvHTTPMaxConnections, v)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %q is not a whole number", EnvHTTPMaxConnections, v)
+			}
+			cfg.HTTP.MaxConnections = max
+		}
+	}
+	if v, ok := lookupEnv(EnvHTTPMaxConnectionsPerAddress); ok {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			max, err := strconv.Atoi(trimmed)
+			if errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("%s: %q is too large a number", EnvHTTPMaxConnectionsPerAddress, v)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %q is not a whole number", EnvHTTPMaxConnectionsPerAddress, v)
+			}
+			cfg.HTTP.MaxConnectionsPerAddress = max
+		}
 	}
 	if v, ok := lookupEnv(EnvDataDir); ok {
 		cfg.Data.Dir = v
@@ -380,6 +480,31 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	}
 	if v, ok := lookupEnv(EnvSigningKey); ok {
 		cfg.Streaming.SigningKey = Secret(v)
+	}
+	if v, ok := lookupEnv(EnvStreamingLifetime); ok {
+		// Blank once trimmed falls through, on EnvRuntimeMemoryLimitMiB's own
+		// reasoning: this variable's own zero-value default already means
+		// "unset", so there is nothing a blank export would usefully change.
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			lifetime, err := time.ParseDuration(trimmed)
+			if err != nil {
+				return fmt.Errorf("%s: %q is not a duration such as \"5m\" or \"1h\": %w",
+					EnvStreamingLifetime, v, err)
+			}
+			cfg.Streaming.Lifetime = lifetime
+		}
+	}
+	if v, ok := lookupEnv(EnvStreamingIdleTimeout); ok {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			idleTimeout, err := time.ParseDuration(trimmed)
+			if err != nil {
+				return fmt.Errorf("%s: %q is not a duration such as \"5m\" or \"1h30m\": %w",
+					EnvStreamingIdleTimeout, v, err)
+			}
+			cfg.Streaming.IdleTimeout = idleTimeout
+		}
 	}
 	if v, ok := lookupEnv(EnvAdminToken); ok {
 		cfg.Admin.Token = Secret(v)

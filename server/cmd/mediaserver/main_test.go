@@ -55,6 +55,43 @@
 //     debug.SetMemoryLimit reflects the configured ceiling once the server is
 //     up, and the line recording it on the stderr stream. Not parallel; see
 //     the subtest's own comment for why
+//  12. an index that cannot be opened stops the boot after the configuration is
+//     reported — checks: run's returned error and the step it names, that ready
+//     was never called, and that the configuration warnings had already been
+//     issued by then
+//  13. two library roots that swap names are refused rather than half-applied —
+//     checks: run's returned error and the sentinel it unwraps to, that ready
+//     was never called, and that both rows in the index still hold the names the
+//     boot before gave them
+//  14. a drain that runs out of time is reported rather than waited out —
+//     checks: that nothing answers a request whose body never arrives, run's
+//     returned error after the budget expires, and that the connection the drain
+//     gave up on was closed rather than left attached to an index about to go
+//     away
+//  15. a per-address connection cap refuses the connection past it and serves
+//     the rest — checks: the status of a health probe on each connection inside
+//     the cap, that the one past it is closed without completing a round trip,
+//     that the refusal reached the log without the client's address in it, that
+//     the admitted connections still serve afterwards, that a connection
+//     dialled after one of them closes is admitted, and run's return value
+//  16. a total connection cap holds the connection past it until a slot frees —
+//     checks: the status of a health probe on each connection inside the total
+//     cap, that a request on the connection past it goes unanswered while they
+//     are held, that it is answered once one of them closes, that nothing was
+//     logged as refused, and run's return value
+//  17. a configured stream-URL lifetime reaches the streamer that issues them —
+//     checks: the status of each of the three pairing steps, the status of
+//     GET /api/v1/items/movie/{id}/stream-url, that StreamUrl.Url is non-empty,
+//     and that StreamUrl.ExpiresAt falls inside the window the configured
+//     lifetime allows rather than the one streaming.DefaultLifetime or the
+//     configured idle timeout would produce
+//  18. a configured admin token reaches an administration route — checks: the
+//     status of GET /api/v1/admin/info presenting the configured token, no
+//     credential at all, and a token the configuration never named; the
+//     decoded ServerInfo.UptimeSeconds and .StreamingUnsigned and the raw
+//     `streamingUnsigned` key of the body the first of those answers; that the
+//     configured token appears nowhere on the stderr stream; and run's return
+//     value
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -66,8 +103,9 @@
 // Out of scope:
 //   - main itself, which wraps run in a call to os.Exit and, before it, the one
 //     thing it does that run does not: installing the process umask. The floor
-//     is umask_test.go's subject; the wrapping and the exit are what no test in
-//     this binary can observe, because nothing here runs main.
+//     is umask_test.go's subject, and mainentry_test.go drives main for the one
+//     argument list that lets it return; the exit is what no test in this binary
+//     can observe, because a process that calls it reports nothing afterwards.
 //   - Signal handling. run registers SIGINT and SIGTERM through
 //     signal.NotifyContext; delivering a real signal to the test process would
 //     be delivering it to the test runner, and the cancellation path it feeds
@@ -77,13 +115,49 @@
 //     resolveSigningKey directly for those; the two scenarios here are about
 //     the wiring, which is that the file the server writes is the key the
 //     server signs with.
+//   - The four constructors run can only fail on with an argument it does not
+//     take from configuration — scanner.New, streaming.New, auth.New and
+//     api.New. Each refuses a nil index, logger or collaborator, or a value
+//     config.Config.Validate has already rejected: scanner.New's own
+//     numbering-override check is a deliberate copy of config's, kept in step
+//     and documented as such at config.go's overridableMode, and streaming.New's
+//     two lifetime refusals — negative, and past streaming.MaxLifetime — are
+//     the same two bounds Validate applies to config.Streaming.Lifetime before
+//     run ever reaches the constructor. So although run does now pass
+//     streaming.New a configured lifetime (scenario 17), no configuration this
+//     binary accepts can carry one those branches would reject. No scenario can
+//     enter them without a seam this package does not have.
+//   - The `case err := <-serveErr:` arm at main.go:450-454, both halves. Serve
+//     returns only when the listener fails permanently or when the server is
+//     closed, and run closes it in a deferred call that cannot execute before
+//     this select — so the arm is reachable only from a listener a caller could
+//     close, and ready is handed a net.Addr rather than the net.Listener.
+//   - streaming.Options.IdleTimeout's own effect on a stalled stream. Observing
+//     it means holding a range request open past the configured bound and
+//     racing a deadline against a copy, which internal/streaming's
+//     deadline_test.go already drives against the Streamer directly. Scenario
+//     17 covers what this package is responsible for instead: that the
+//     configured value is not misrouted into Lifetime, which it asserts by
+//     configuring the two to different durations and pinning the expiry to the
+//     lifetime's.
+//   - The db.Close() failure log at main.go:318-319 and the scan.Shutdown()
+//     failure log at main.go:371-372, both in run's deferred teardown. The
+//     first needs the write-ahead checkpoint to fail on a handle this process
+//     opened successfully; the second needs a scan still running when the drain
+//     budget expires, which internal/scanner's own Shutdown already records as
+//     untested for the reason that applies here too — forcing that ordering
+//     races a deadline against goroutines unwinding, so a test would be flaky
+//     rather than reliable.
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -97,8 +171,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/memlimit"
+	"github.com/juthoff/Media-Player/server/internal/storage"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
 
 	// The pure-Go SQLite driver, so a scenario can read the index run left
@@ -263,6 +339,283 @@ func get(t *testing.T, addr net.Addr, path string) (*http.Response, []byte) {
 	}
 	return resp, body
 }
+
+// waitForLog returns the first log line containing want, waiting until one
+// arrives.
+//
+// The server logs from its own goroutines, so a record about something the test
+// has already observed — a connection it saw closed — may not have been written
+// yet when the test looks. Polling turns that into a wait rather than a flake,
+// and a failure here still says which record never came.
+func (s started) waitForLog(t *testing.T, want string) string {
+	t.Helper()
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		for line := range strings.SplitSeq(s.stderr.String(), "\n") {
+			if strings.Contains(line, want) {
+				return line
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no log record containing %q arrived within 20s; the log is %s",
+				want, s.stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// rawConn is one client connection held open by hand, which is what the two
+// connection-cap scenarios count in. The reader is kept alongside it because a
+// bufio.Reader buffers past the response it was asked for, so a second request
+// on the same connection has to read through the same one.
+type rawConn struct {
+	// conn is the connection itself.
+	conn net.Conn
+	// reader is buffered over conn, for http.ReadResponse.
+	reader *bufio.Reader
+}
+
+// dialServer opens a raw connection to the running server.
+//
+// Raw rather than through http.Client, because the caps count connections and
+// a client's own pool decides how many of those there are — the thing under
+// test would be the client's, not the server's.
+func dialServer(t *testing.T, addr net.Addr) *rawConn {
+	t.Helper()
+
+	conn, err := net.Dial("tcp", addr.String())
+	if err != nil {
+		t.Fatalf("dialling the running server: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+
+	return &rawConn{conn: conn, reader: bufio.NewReader(conn)}
+}
+
+// healthz sends one GET /healthz over c and returns the response, or the error
+// that stopped it. Keep-alive is left on, so the connection is still counted
+// afterwards.
+func (c *rawConn) healthz(addr net.Addr) (*http.Response, error) {
+	if _, err := c.conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: " +
+		addr.String() + "\r\n\r\n")); err != nil {
+		return nil, err
+	}
+	resp, err := http.ReadResponse(c.reader, nil)
+	if err != nil {
+		return nil, err
+	}
+	// Drained and closed so the connection is idle rather than half-read: an
+	// unread body would leave net/http waiting on this connection instead of
+	// keeping it for the next request.
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	return resp, nil
+}
+
+// mustServe asserts that c completes a health probe, which is what says the
+// server admitted this connection rather than merely letting the kernel accept
+// it.
+func (c *rawConn) mustServe(t *testing.T, addr net.Addr, why string) {
+	t.Helper()
+
+	resp, err := c.healthz(addr)
+	if err != nil {
+		t.Fatalf("GET /healthz on a connection that should have been served: %v — %s", err, why)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /healthz = %d, want %d — %s", resp.StatusCode, http.StatusOK, why)
+	}
+}
+
+// ptr returns a pointer to v, for the optional fields on a library row that a
+// seeded index has to carry.
+func ptr[T any](v T) *T { return &v }
+
+// request performs one HTTP request against the running server, optionally
+// carrying a bearer credential and a JSON body, and returns the response and
+// its body.
+//
+// The credential is passed through and never rendered: nothing here logs
+// bearer, so a failure in a caller reports a status and never the token that
+// earned it. body is encoded as JSON when non-nil and omitted when nil, which
+// is what lets one helper serve both the pairing posts and the authenticated
+// get below.
+func request(t *testing.T, addr net.Addr, method, path, bearer string, body any) (*http.Response, []byte) {
+	t.Helper()
+
+	var payload io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encoding the request body for %s %s: %v", method, path, err)
+		}
+		payload = bytes.NewReader(encoded)
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+addr.String()+path, payload)
+	if err != nil {
+		t.Fatalf("building %s %s: %v", method, path, err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+
+	// A client of its own with a timeout, for the reason get gives: the default
+	// client has none, so a wedged server would hang the test until the package
+	// timeout killed the whole run with a stack dump instead of a failure.
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading the response body of %s %s: %v", method, path, err)
+	}
+	return resp, responseBody
+}
+
+// seedPlayableMovie writes one playable film into the index at dataDir, under a
+// library root at libRoot holding relPath, and returns the film's identifier.
+//
+// It exists because a stream URL cannot be issued for a title that is not
+// there: internal/streaming resolves the identifier to a media file, refuses one
+// that is not marked playable, and stats the file under a root this boot was
+// actually configured with. Seeding the rows directly rather than running a scan
+// keeps the scenario off ffprobe, which CI is not obliged to have, and off a
+// real media file, which this repository does not commit.
+//
+// The library row is written through the same LibraryRepo.Sync the server calls
+// at startup, so the identifier and the path the server reconciles are the ones
+// these rows already reference — a root written some other way would resolve to
+// a different row, or to a path outside the set streaming trusts.
+//
+// Deliberately deferred rather than registered with t.Cleanup, which is the
+// opposite of this package's usual rule for a helper: the index has to be closed
+// before the helper returns, because the server this seeds for opens the same
+// file next.
+func seedPlayableMovie(t *testing.T, dataDir, libRoot, relPath string) string {
+	t.Helper()
+
+	db, err := storage.Open(t.Context(), storage.Options{
+		Path:   filepath.Join(dataDir, "index.db"),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("opening an index to seed at %s: %v", dataDir, err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("closing the seeded index: %v", err)
+		}
+	}()
+
+	roots, err := db.Libraries().Sync(t.Context(), []library.Library{{
+		Name: "Filme",
+		Type: library.TypeMovie,
+		Path: libRoot,
+	}})
+	if err != nil {
+		t.Fatalf("reconciling the library root to seed under: %v", err)
+	}
+
+	// Playable is the field that matters: internal/streaming answers a 409
+	// rather than a grant for a file a probe has not cleared, so a row left at
+	// the walked-but-unprobed default would never reach the signing this
+	// scenario is about. The codec fields are what a probe would have recorded
+	// alongside it.
+	file, err := db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    roots[0].ID,
+		RelativePath: relPath,
+		SizeBytes:    int64(len(seededFilmBytes)),
+		ModTime:      time.Now().UTC().Truncate(time.Second),
+		Container:    ptr("mp4"),
+		VideoCodec:   ptr("h264"),
+		AudioCodec:   ptr("aac"),
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding the media file row: %v", err)
+	}
+
+	movie, err := db.Movies().Upsert(t.Context(), library.Movie{
+		LibraryID:   roots[0].ID,
+		MediaFileID: file.ID,
+		Title:       "Ein Film",
+	})
+	if err != nil {
+		t.Fatalf("seeding the movie row: %v", err)
+	}
+	return movie.ID
+}
+
+// pairDevice runs the contract's whole pairing flow against the running server
+// and returns the device token it issued.
+//
+// Three requests, because there is no shorter route from no credential to one:
+// startPairing opens an attempt, approvePairing admits it behind the admin
+// token, and claimPairing exchanges the device code for the token. Driving them
+// over HTTP rather than reaching into internal/auth is deliberate — the token
+// has to be one this server will actually accept on a later request, and the
+// server stores only a hash of it.
+//
+// The claim's response body is never rendered, even on failure: it is the one
+// body in this API that carries a device token, and a failing test must not put
+// a working credential in the run log. The two steps before it carry no secret
+// the log needs to withhold — the user code is meant to be read off a screen —
+// but the device code is not printed either, on the same principle.
+func pairDevice(t *testing.T, addr net.Addr, adminToken string) string {
+	t.Helper()
+
+	resp, body := request(t, addr, http.MethodPost, "/api/v1/pairing", "",
+		gen.PairingRequest{DeviceName: "the test"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/pairing = %d, want %d", resp.StatusCode, http.StatusCreated)
+	}
+	var session gen.PairingSession
+	if err := json.Unmarshal(body, &session); err != nil {
+		t.Fatalf("decoding the pairing session: %v", err)
+	}
+
+	resp, body = request(t, addr, http.MethodPost, "/api/v1/admin/pairing/approve", adminToken,
+		gen.PairingApproval{UserCode: session.UserCode})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/admin/pairing/approve = %d, want %d (body: %s)",
+			resp.StatusCode, http.StatusOK, body)
+	}
+
+	resp, body = request(t, addr, http.MethodPost, "/api/v1/pairing/claim", "",
+		gen.PairingClaim{DeviceCode: session.DeviceCode})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/pairing/claim = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	var issued gen.DeviceToken
+	if err := json.Unmarshal(body, &issued); err != nil {
+		t.Fatalf("decoding the issued device token: %v", err)
+	}
+	if issued.Token == "" {
+		t.Fatal("claimPairing answered 200 with no token; every authenticated request below " +
+			"would be indistinguishable from an unauthenticated one")
+	}
+	return issued.Token
+}
+
+// seededFilmBytes stands in for a film on the mount.
+//
+// internal/streaming stats the file before it will sign a URL for it, so
+// something has to be there — but nothing in this scenario reads a byte of it,
+// because a grant is issued without opening the file. A handful of bytes is
+// therefore the whole fixture, and it is deliberately not a valid MP4: a real
+// one would suggest a probe runs here, and none does.
+var seededFilmBytes = []byte("not a film, just bytes on the mount")
 
 // TestRun drives the server end to end. See the file header for the scenario
 // list and for why this test is in package main.
@@ -865,6 +1218,655 @@ func TestRun(t *testing.T) {
 			}
 		case <-time.After(shutdownTimeout + 10*time.Second):
 			t.Fatalf("run() did not return within the shutdown budget (stderr: %s)", server.stderr.String())
+		}
+	})
+
+	t.Run("an index that cannot be opened stops the boot after the configuration is reported", func(t *testing.T) {
+		// Attributes checked: run's returned error and the step it names, that
+		// ready was never called, and that the configuration warnings were
+		// already on the stderr stream by then.
+		t.Parallel()
+
+		// A regular file where the data directory should be. storage.Open's
+		// MkdirAll is the first thing that touches it, so this is the earliest
+		// failure the boot has after the configuration has been read — which is
+		// what makes the ordering assertion below worth making.
+		dataDir := filepath.Join(t.TempDir(), "data")
+		if err := os.WriteFile(dataDir, []byte("not a directory"), 0o600); err != nil {
+			t.Fatalf("staging a file where the data directory should be: %v", err)
+		}
+
+		var stdout, stderr syncBuffer
+		err := run(t.Context(),
+			[]string{"--http-addr", "127.0.0.1:0", "--data-dir", dataDir},
+			noEnv, &stdout, &stderr, func(net.Addr) {
+				t.Error("the listener was bound despite the index never being opened")
+			})
+
+		if err == nil {
+			t.Fatal("run() = nil, want the index refused: every library operation reads it, so a " +
+				"server that answered without one would answer nothing")
+		}
+		if want := "creating the data directory"; !strings.Contains(err.Error(), want) {
+			t.Errorf("run() = %v, want it to name the step that failed (%q)", err, want)
+		}
+		// warnAboutConfiguration runs before the index is opened on purpose: a
+		// household whose boot fails here still gets told what else is wrong with
+		// the configuration, rather than one problem per restart.
+		if want := "no library roots"; !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr is %s, want the configuration warnings to have been issued before the "+
+				"index was opened (%q)", stderr.String(), want)
+		}
+	})
+
+	t.Run("two library roots that swap names are refused rather than half-applied", func(t *testing.T) {
+		// Attributes checked: run's returned error, that it names the root it
+		// stopped on, that ready was never called, and that both rows in the
+		// index still hold the names the first boot gave them.
+		t.Parallel()
+
+		// Reconciliation matches a root by path first and by name second, and
+		// updates in place. Two roots exchanging names is therefore an update
+		// that collides with the other root's row before the other root has been
+		// reached — library_name_unique refuses it, and the whole transaction is
+		// rolled back. findRoot's own doc names this class of failure; this is
+		// the shape of it that the two-step lookup does not rescue, and the
+		// guarantee worth pinning is that it is refused whole rather than
+		// applied halfway.
+		dataDir := filepath.Join(t.TempDir(), "data")
+		filme, serien := t.TempDir(), t.TempDir()
+		configFor := func(t *testing.T, firstName, secondName string) string {
+			t.Helper()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			body := "libraries:\n" +
+				"  - name: " + firstName + "\n    type: movie\n    path: " + filme + "\n" +
+				"  - name: " + secondName + "\n    type: movie\n    path: " + serien + "\n"
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatalf("writing the configuration file: %v", err)
+			}
+			return path
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configFor(t, "Filme", "Serien"),
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Fatalf("the first boot returned %v, want nil", err)
+		}
+
+		var stdout, stderr syncBuffer
+		err := run(t.Context(),
+			[]string{"--config", configFor(t, "Serien", "Filme"),
+				"--http-addr", "127.0.0.1:0", "--data-dir", dataDir},
+			noEnv, &stdout, &stderr, func(net.Addr) {
+				t.Error("the listener was bound despite the roots never being reconciled")
+			})
+
+		if err == nil {
+			t.Fatal("run() = nil, want the reconciliation refused")
+		}
+		// LibraryRepo.Sync wraps each root's failure as `library %q: %w` and
+		// says in its own comment that a bare constraint violation "with three
+		// roots configured says nothing about which one to go and look at" —
+		// storage's writeTx passes every error through translate, which wraps
+		// rather than replaces on a constraint violation, so that name survives
+		// all the way to this boot-level error. See internal/storage/tx_test.go
+		// for the unit-level pinning of the same guarantee.
+		if !errors.Is(err, storage.ErrConflict) {
+			t.Errorf("run() = %v, want an error unwrapping to storage.ErrConflict", err)
+		}
+		if want := "reconciling library roots"; !strings.Contains(err.Error(), want) {
+			t.Errorf("run() = %v, want it to mention %q — the step is what tells an operator that "+
+				"the configuration, rather than the index itself, is what stopped the boot", err, want)
+		}
+		if want := `"Serien"`; !strings.Contains(err.Error(), want) {
+			t.Errorf("run() = %v, want it to name the root that failed (%s) — otherwise an operator "+
+				"with more than two roots configured has no way to tell which one to go and fix", err, want)
+		}
+
+		// The half-applied state is the one worth ruling out: a row renamed and
+		// its partner left alone would leave an index whose names no
+		// configuration produces, and the next boot would fail on it too.
+		db, openErr := sql.Open("sqlite", "file:"+filepath.Join(dataDir, "index.db"))
+		if openErr != nil {
+			t.Fatalf("opening the index directly: %v", openErr)
+		}
+		defer db.Close()
+		for path, want := range map[string]string{filme: "Filme", serien: "Serien"} {
+			var name string
+			if err := db.QueryRow(`SELECT name FROM library WHERE path = ?`, path).Scan(&name); err != nil {
+				t.Errorf("reading the root at %s back: %v", path, err)
+				continue
+			}
+			if name != want {
+				t.Errorf("the root at %s is named %q, want %q: a refused reconciliation must leave "+
+					"the index exactly as the boot before it did", path, name, want)
+			}
+		}
+	})
+
+	t.Run("a drain that runs out of time is reported rather than waited out", func(t *testing.T) {
+		// Attributes checked: run's returned error, that it names the shutdown,
+		// and that the connection the drain gave up on was closed rather than
+		// left open.
+		t.Parallel()
+
+		// The drain is bounded rather than open-ended because an in-flight
+		// request will one day be a film somebody is halfway through, and
+		// waiting for it would hang until the supervisor sends SIGKILL — which
+		// is exactly the state where SQLite skips its WAL checkpoint. This
+		// scenario is the boundary: a request that outlives the budget.
+		dataDir := filepath.Join(t.TempDir(), "data")
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx, "--http-addr", "127.0.0.1:0", "--data-dir", dataDir)
+
+		conn, err := net.Dial("tcp", server.addr.String())
+		if err != nil {
+			t.Fatalf("dialling the running server: %v", err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		buffered := bufio.NewReader(conn)
+
+		// One complete request first, answered and read to the end. It is not
+		// the subject: it is what makes the connection one net/http has accepted
+		// and is tracking, so that the partial request below cannot race the
+		// shutdown by still sitting in the accept backlog — where Shutdown would
+		// simply drop it and return cleanly.
+		if _, err := conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: " +
+			server.addr.String() + "\r\n\r\n")); err != nil {
+			t.Fatalf("writing the warm-up request: %v", err)
+		}
+		warmUp, err := http.ReadResponse(buffered, nil)
+		if err != nil {
+			t.Fatalf("reading the warm-up response: %v", err)
+		}
+		if _, err := io.Copy(io.Discard, warmUp.Body); err != nil {
+			t.Fatalf("draining the warm-up response: %v", err)
+		}
+		warmUp.Body.Close()
+
+		// Headers complete, body promised and never sent. The pairing route
+		// takes no credential — a device with no token cannot present one to ask
+		// for one — and reads a JSON body, so the handler parks in its decoder
+		// until the server's own 30s ReadTimeout. That is three times the drain
+		// budget, so the drain is what expires first, and the connection is
+		// active rather than idle for all of it.
+		request := "POST /api/v1/pairing HTTP/1.1\r\n" +
+			"Host: " + server.addr.String() + "\r\n" +
+			"Content-Type: application/json\r\n" +
+			"Content-Length: 64\r\n\r\n"
+		if _, err := conn.Write([]byte(request)); err != nil {
+			t.Fatalf("writing a request that never finishes: %v", err)
+		}
+
+		// An assertion rather than a wait dressed up as one: nothing may come
+		// back, because the handler cannot answer a body that has not arrived.
+		// Reaching the deadline is what says the request is in flight and the
+		// connection is not idle, which is the state the shutdown has to meet.
+		if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatalf("setting a read deadline on the in-flight request: %v", err)
+		}
+		if n, err := buffered.Read(make([]byte, 1)); err == nil {
+			t.Fatalf("the server answered %d byte(s) to a request whose body never arrived; the "+
+				"drain has nothing to run out of time on", n)
+		}
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			t.Fatalf("clearing the read deadline: %v", err)
+		}
+
+		cancel()
+		select {
+		case err := <-server.done:
+			if err == nil {
+				t.Fatalf("run() = nil, want the drain reported as having run out of time "+
+					"(stderr: %s)", server.stderr.String())
+			}
+			if want := "shutting down"; !strings.Contains(err.Error(), want) {
+				t.Errorf("run() = %v, want it to say %q — an operator reading the supervisor's log "+
+					"needs to know the stop was not clean", err, want)
+			}
+		case <-time.After(shutdownTimeout + 20*time.Second):
+			t.Fatalf("run() did not return after the drain budget expired (stderr: %s)",
+				server.stderr.String())
+		}
+
+		// Closed rather than left open: run calls srv.Close on this path
+		// precisely so it does not return with connections still attached to an
+		// index its deferred Close is about to pull away.
+		if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatalf("setting a read deadline on the abandoned connection: %v", err)
+		}
+		if _, err := buffered.Read(make([]byte, 1)); err == nil {
+			t.Error("the abandoned connection is still readable after run returned; a handler still " +
+				"holding it would be reading an index that has already been closed")
+		}
+	})
+
+	t.Run("a per-address connection cap refuses the connection past it and serves the rest", func(t *testing.T) {
+		// Attributes checked: the status of a health probe on each of the
+		// first max connections, that the one past the cap is closed without
+		// completing a round trip, that the refusal reached the log without
+		// the client's address in it, that the admitted connections still
+		// serve afterwards, that a connection dialled after one of them closes
+		// is admitted, and run's return value.
+		t.Parallel()
+
+		// Configured through a file rather than a flag because there is no
+		// flag: both caps are deployment tuning values, delivered by the
+		// add-on as a setting or a variable, the same treatment
+		// runtime.memoryLimitMiB gets. Two is the smallest cap with an inside
+		// — one connection below it, one at it, one past it — and every
+		// connection here is from 127.0.0.1, which is exactly the bucket the
+		// wrapper counts.
+		const maxPerAddress = 2
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(configPath, []byte(
+			"http:\n  maxConnectionsPerAddress: 2\n"), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+			"--log-format", "json",
+		)
+
+		held := make([]*rawConn, 0, maxPerAddress)
+		for i := range maxPerAddress {
+			conn := dialServer(t, server.addr)
+			conn.mustServe(t, server.addr, fmt.Sprintf(
+				"connection %d of %d is inside the per-address cap", i+1, maxPerAddress))
+			held = append(held, conn)
+		}
+
+		// The dial itself succeeds — the kernel completes the handshake before
+		// the server sees the connection at all — so what a refused client
+		// observes is the close, either on its write or on the read after it.
+		past := dialServer(t, server.addr)
+		if err := past.conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Fatalf("setting a deadline on the connection past the cap: %v", err)
+		}
+		if resp, err := past.healthz(server.addr); err == nil {
+			t.Fatalf("the connection past the cap was answered %d; it must be closed before a "+
+				"request on it is ever read", resp.StatusCode)
+		}
+
+		// The refusal is recorded, and the record names no address: on a home
+		// LAN that would identify which household member's device was turned
+		// away. The whole stream cannot be searched for the address — the
+		// "listening" line carries the bound one — so the assertion is scoped
+		// to the record that reports the refusal.
+		//
+		// Waited for rather than read once: the server closes the connection
+		// before it writes the record, so the client learns it was refused
+		// fractionally before the log says so.
+		refusal := server.waitForLog(t, "refused a connection")
+		if strings.Contains(refusal, "127.0.0.1") {
+			t.Errorf("the refusal record carries the client's address: %s", refusal)
+		}
+
+		// The connections inside the cap are untouched by the refusal, which
+		// is the point of counting per address rather than in aggregate.
+		for i, conn := range held {
+			conn.mustServe(t, server.addr, fmt.Sprintf(
+				"connection %d was already admitted and must keep serving through a refusal", i+1))
+		}
+
+		// One departure, one slot. Retried rather than dialled once: the
+		// server releases the slot when its own side of the closed connection
+		// finishes, which is not synchronous with the client's Close.
+		held[0].conn.Close()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			replacement := dialServer(t, server.addr)
+			if err := replacement.conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatalf("setting a deadline on the replacement connection: %v", err)
+			}
+			resp, err := replacement.healthz(server.addr)
+			if err == nil {
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("GET /healthz on the replacement connection = %d, want %d",
+						resp.StatusCode, http.StatusOK)
+				}
+				replacement.conn.Close()
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no connection was admitted within 20s of a slot being freed: %v", err)
+			}
+			replacement.conn.Close()
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a total connection cap holds the connection past it until a slot frees", func(t *testing.T) {
+		// Attributes checked: the status of a health probe on each connection
+		// inside the total cap, that a request on the connection past it goes
+		// unanswered while they are held, that it is answered once one of them
+		// closes, that nothing was logged as refused, and run's return value.
+		t.Parallel()
+
+		// The two caps answer differently on purpose, and this is the half a
+		// per-address test cannot show: a connection past the shared total
+		// waits in the kernel's own accept backlog, so a brief burst above the
+		// cap drains rather than failing. The per-address cap is set well
+		// above the total here precisely so it never binds — every connection
+		// in this scenario comes from 127.0.0.1, so a per-address cap at or
+		// below the total would be the constraint doing the work.
+		const maxTotal = 2
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(configPath, []byte(
+			"http:\n  maxConnections: 2\n  maxConnectionsPerAddress: 8\n"), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+			"--log-format", "json",
+		)
+
+		held := make([]*rawConn, 0, maxTotal)
+		for i := range maxTotal {
+			conn := dialServer(t, server.addr)
+			conn.mustServe(t, server.addr, fmt.Sprintf(
+				"connection %d of %d is inside the total cap", i+1, maxTotal))
+			held = append(held, conn)
+		}
+
+		// Written and left unanswered: the listener is not accepting while
+		// every slot is held, so nothing has read a byte of this request.
+		waiting := dialServer(t, server.addr)
+		if _, err := waiting.conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: " +
+			server.addr.String() + "\r\n\r\n")); err != nil {
+			t.Fatalf("writing a request on the connection past the total cap: %v", err)
+		}
+		if err := waiting.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatalf("setting a read deadline on the waiting connection: %v", err)
+		}
+		if n, err := waiting.reader.Read(make([]byte, 1)); err == nil {
+			t.Fatalf("the connection past the total cap was answered %d byte(s) while every slot "+
+				"was held; the total cap has to hold it, not serve it", n)
+		}
+
+		// And held rather than refused: closing one of the admitted
+		// connections is what lets this one through, where the per-address cap
+		// would have closed it on arrival.
+		if err := waiting.conn.SetReadDeadline(time.Time{}); err != nil {
+			t.Fatalf("clearing the read deadline: %v", err)
+		}
+		held[0].conn.Close()
+
+		if err := waiting.conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Fatalf("setting a read deadline on the connection behind a freed slot: %v", err)
+		}
+		resp, err := http.ReadResponse(waiting.reader, nil)
+		if err != nil {
+			t.Fatalf("the connection past the total cap was never answered after a slot freed: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET /healthz on the connection behind a freed slot = %d, want %d",
+				resp.StatusCode, http.StatusOK)
+		}
+		resp.Body.Close()
+
+		// Nothing was refused: the per-address wrapper is the only thing that
+		// logs, and no address came near its cap of 8 here. A refusal in this
+		// log would mean the total cap had been enforced by closing rather
+		// than by waiting.
+		if logged := server.stderr.String(); strings.Contains(logged, "refused a connection") {
+			t.Errorf("the log records a refusal: %s — a connection past the total cap waits for a "+
+				"slot, and only a per-address flood is turned away", logged)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a configured stream-URL lifetime reaches the streamer that issues them", func(t *testing.T) {
+		// Attributes checked: the status of each pairing step, the status of
+		// GET /api/v1/items/movie/{id}/stream-url, that StreamUrl.Url is
+		// non-empty, StreamUrl.ExpiresAt against the window the configured
+		// lifetime allows, and run's return value.
+		t.Parallel()
+
+		// A lifetime is only observable through a grant, and a grant needs a
+		// paired device and a playable title on a root this boot trusts — so
+		// this scenario builds all three rather than asserting on a value
+		// nothing consumes.
+		//
+		// The three durations in play are deliberately all different, which is
+		// what makes the expiry below discriminating rather than merely
+		// plausible. An expiry five minutes out would mean run passes
+		// streaming.New no lifetime at all and streaming.DefaultLifetime
+		// applied; one 90 seconds out would mean the idle timeout was passed in
+		// the lifetime's place. Only the configured 30 seconds is consistent
+		// with both fields being wired to the settings they name.
+		const lifetime = 30 * time.Second
+		const idleTimeout = 90 * time.Second
+
+		// Thirty-two characters, so warnAboutConfiguration has nothing to say
+		// about a short admin token and the log this scenario does not read
+		// stays honest for the next reader of it.
+		const adminToken = "0123456789abcdef0123456789abcdef"
+		const relPath = "Ein Film (2020).mp4"
+
+		libRoot := filepath.Join(t.TempDir(), "filme")
+		if err := os.MkdirAll(libRoot, 0o750); err != nil {
+			t.Fatalf("creating the library root: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(libRoot, relPath), seededFilmBytes, 0o600); err != nil {
+			t.Fatalf("writing the film on the mount: %v", err)
+		}
+
+		dataDir := filepath.Join(t.TempDir(), "data")
+		movieID := seedPlayableMovie(t, dataDir, libRoot, relPath)
+
+		// The two durations are written as Go duration strings, which is the
+		// form the setting takes precisely so a value in a file states its own
+		// unit. The path is quoted because it comes from t.TempDir().
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		document := fmt.Sprintf(
+			"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
+				"streaming:\n  lifetime: %s\n  idleTimeout: %s\n"+
+				"admin:\n  token: %s\n",
+			libRoot, lifetime, idleTimeout, adminToken)
+		if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		deviceToken := pairDevice(t, server.addr, adminToken)
+
+		// Bracketed rather than compared against a single instant: the server
+		// mints the expiry from its own clock somewhere between these two reads,
+		// and Issue truncates it to the second, which can take it up to a second
+		// below whatever that clock said.
+		before := time.Now()
+		resp, body := request(t, server.addr, http.MethodGet,
+			"/api/v1/items/movie/"+movieID+"/stream-url", deviceToken, nil)
+		after := time.Now()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/items/movie/{id}/stream-url = %d, want %d (body: %s)",
+				resp.StatusCode, http.StatusOK, body)
+		}
+
+		// Decoded into the contract's own generated type rather than a local
+		// struct, so a field renamed in contracts/openapi.yaml stops compiling
+		// here rather than silently decoding to a zero time.
+		var grant gen.StreamUrl
+		if err := json.Unmarshal(body, &grant); err != nil {
+			t.Fatalf("decoding the stream URL response: %v", err)
+		}
+		// Checked for presence and never rendered: the URL is a bearer
+		// credential for that file until it expires.
+		if grant.Url == "" {
+			t.Error("createStreamUrl answered 200 with no url; an expiry on its own plays nothing")
+		}
+
+		earliest := before.Add(lifetime).Add(-time.Second)
+		latest := after.Add(lifetime)
+		if grant.ExpiresAt.Before(earliest) || grant.ExpiresAt.After(latest) {
+			t.Errorf("StreamUrl.ExpiresAt = %s, want it inside [%s, %s] — the %s this "+
+				"deployment configured. An expiry near %s would mean run passes streaming.New "+
+				"no lifetime and streaming.DefaultLifetime (%s) applied; one near %s would mean "+
+				"the configured idle timeout was passed in the lifetime's place",
+				grant.ExpiresAt.UTC(), earliest.UTC(), latest.UTC(), lifetime,
+				before.Add(streaming.DefaultLifetime).UTC(), streaming.DefaultLifetime,
+				before.Add(idleTimeout).UTC())
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a configured admin token reaches an administration route", func(t *testing.T) {
+		// Attributes checked: the status of GET /api/v1/admin/info for the
+		// configured token, for no credential and for a token the configuration
+		// never named; the decoded ServerInfo.UptimeSeconds and
+		// .StreamingUnsigned and the raw `streamingUnsigned` key of the first
+		// body; the absence of the token from the stderr stream; and run's
+		// return value.
+		t.Parallel()
+
+		// The whole chain in one request: the configuration file is read, its
+		// admin token reaches auth.New, the middleware compares a presented
+		// credential against it, and an administration handler runs. Every
+		// piece of that is covered somewhere on its own, and until this
+		// scenario nothing joined them — scenario 17 approves a pairing with
+		// the admin token, but only as a step towards a stream URL, so an
+		// administration route answering an operator was never the assertion.
+		//
+		// getServerInfo is the cheapest probe there is for it: no index rows,
+		// no mount, no ffprobe, and a body whose three fields are all read from
+		// the process. What it proves beyond the middleware's own tests is the
+		// wiring — that the token in the file is the token the server accepts.
+		//
+		// Thirty-two characters, so warnAboutConfiguration has nothing to say
+		// about a short admin token.
+		const adminToken = "0123456789abcdef0123456789abcdef"
+
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(configPath,
+			[]byte("admin:\n  token: "+adminToken+"\n"), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		resp, body := request(t, server.addr, http.MethodGet, "/api/v1/admin/info", adminToken, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/admin/info with the configured admin token = %d, want %d "+
+				"(body: %s) — the token in the configuration file is the one this server is "+
+				"supposed to accept", resp.StatusCode, http.StatusOK, body)
+		}
+
+		// Decoded into the contract's own generated type, so a field renamed in
+		// contracts/openapi.yaml stops compiling here rather than silently
+		// decoding to a zero value.
+		var info gen.ServerInfo
+		if err := json.Unmarshal(body, &info); err != nil {
+			t.Fatalf("decoding the server info: %v", err)
+		}
+		// A real reading rather than a plausible one: run measures uptime from
+		// the instant its listener bound and began accepting connections (#92),
+		// so a process this test started moments ago reports a small number.
+		// The zero time would report something around 1.7 billion.
+		if info.UptimeSeconds < 0 || info.UptimeSeconds > 60 {
+			t.Errorf("ServerInfo.UptimeSeconds = %d, want a small non-negative number — this "+
+				"process started seconds ago, and a huge value would mean the uptime is "+
+				"measured from the zero time rather than from the boot", info.UptimeSeconds)
+		}
+		// This boot was given no signing key and generated one into the data
+		// directory, so the server it assembled can sign. False here is
+		// therefore a statement about that provisioning as well as about the
+		// field.
+		if info.StreamingUnsigned {
+			t.Errorf("ServerInfo.StreamingUnsigned = true on a boot that generated its own "+
+				"signing key into %s, want false", dataDir)
+		}
+		// Present rather than merely false, checked against the raw object
+		// because the decoded struct reads a missing boolean as false too. The
+		// contract makes the field required.
+		var raw map[string]any
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("decoding the server info as an object: %v", err)
+		}
+		if _, present := raw["streamingUnsigned"]; !present {
+			t.Errorf("the info body is %v, want a streamingUnsigned key; the contract makes it "+
+				"required, so an absent one is not an answer", raw)
+		}
+
+		// And the route is genuinely behind that token rather than open. Both
+		// refusals matter: the first says a credential is demanded at all, and
+		// the second says the demand is for the configured value rather than
+		// for any bearer token that parses.
+		if resp, body := request(t, server.addr, http.MethodGet, "/api/v1/admin/info", "", nil); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET /api/v1/admin/info with no credential = %d, want %d (body: %s)",
+				resp.StatusCode, http.StatusUnauthorized, body)
+		}
+		// One character different from the configured token, so a comparison
+		// that had degenerated into a length or a prefix test would still fail
+		// here. Kept in step with adminToken by hand: an unrelated value here
+		// still earns a 401, so drift would retire this check silently.
+		if resp, body := request(t, server.addr, http.MethodGet, "/api/v1/admin/info",
+			"0123456789abcdef0123456789abcdeF", nil); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET /api/v1/admin/info with a token the configuration never named = %d, "+
+				"want %d (body: %s)", resp.StatusCode, http.StatusUnauthorized, body)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+
+		// After shutdown, not before: the requests above carried the token on
+		// every call through logRequest's Authorization header, which is the
+		// leak vector this actually exercises — warnAboutConfiguration never
+		// renders the token on any branch, and the short-token warning is not
+		// even reached here (adminToken is 32 bytes, at minAdminTokenBytes).
+		// The token travels in the clear on this LAN already (ADR 0006); a log
+		// file it also reached would outlive every request that carried it.
+		// Checked on both streams, since a future config dump could land on
+		// either.
+		if strings.Contains(server.stderr.String(), adminToken) {
+			t.Error("the configured admin token appears on the stderr stream; the request log " +
+				"must not record an Authorization header's value")
+		}
+		if strings.Contains(server.stdout.String(), adminToken) {
+			t.Error("the configured admin token appears on the stdout stream; the request log " +
+				"must not record an Authorization header's value")
 		}
 	})
 }

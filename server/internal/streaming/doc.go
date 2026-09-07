@@ -32,8 +32,14 @@
 // someone else's choosing, and the only defence would be remembering to reject
 // the byte everywhere a field is set; the length prefix removes the class
 // instead of guarding against it. Decoding rejects trailing bytes, so a payload
-// cannot carry a field this version does not read — see decodeClaims for why
-// that is unambiguity rather than a canonical form.
+// cannot carry a field this version does not read, and it refuses a padded
+// varint, so neither a length prefix nor the expiry can be widened. Together
+// those make the payload a canonical form: one payload has exactly one reading,
+// and one set of claims has exactly one payload. Nothing here depends on that
+// yet — a token is verified by recomputing its MAC, never looked up by its
+// bytes — but a replay cache, a revocation list or a per-token limiter keyed on
+// the string would, and readUvarint carries why it was closed before one of
+// those arrived rather than after.
 //
 // Base64url without padding, so every byte of a token is legal in a URL path
 // segment and it survives r.PathValue unescaped.
@@ -110,11 +116,10 @@
 // # The device field
 //
 // The payload names the device the URL was issued to, which internal/api takes
-// from the credential that authenticated the createStreamUrl request. The
-// contract requires the field and states plainly that this is attribution rather
-// than authorisation — the stream endpoint carries no device credential to check
-// a token against, so Verify returns the device and Serve never branches on it.
-// A token minted for no identified device carries UnpairedDevice instead.
+// from the credential that authenticated the createStreamUrl request. It is
+// attribution and not authorisation; UnpairedDevice carries what the contract
+// requires of the field, why nothing at stream time branches on it, and what a
+// token minted for no identified device holds instead.
 //
 // That is the thing to hold in mind about revocation, and internal/auth says the
 // same from its side. Revoking a device stops its next API request; the stream
@@ -125,27 +130,17 @@
 // # Ranges
 //
 // http.ServeContent does the range serving, and does it well, but it cannot
-// produce the responses the contract describes for a refusal. It writes a
-// text/plain body carrying its own parse error, and it answers a multi-range
-// request with a multipart/byteranges 206 rather than a 416 at all. So the Range
-// header is judged here first and ServeContent only ever sees one it will agree
-// with.
+// produce the responses the contract describes for a refusal. So the Range
+// header is judged here first, and ServeContent only ever sees one it will agree
+// with. checkRange and checkSpec hold that policy: what is accepted, where this
+// package is deliberately stricter than net/http, and the rule the whole
+// arrangement rests on — nothing accepted here may be refused by ServeContent's
+// own re-parse afterwards.
 //
-// That makes one rule load-bearing: everything checkRange accepts must be
-// accepted by net/http's parseRange too, because ServeContent re-parses the
-// header and is what sets Content-Range and copies the bytes. The clamping cases
-// are where that is easy to get wrong — a range reaching past the end of the
-// file is clamped, not refused — and ranges_test.go is the guard. The reverse
-// does not have to hold, and in four places this package is deliberately
-// stricter: a header past the contract's length cap, a multi-range request, a
-// range unit with no range after it, and a zero-length suffix.
-//
-// Two headers are stripped rather than judged. An If-Range validator that does
-// not match means the range is disregarded entirely and the whole file is sent,
-// which is both what RFC 7233 section 3.2 says and what ServeContent concludes
-// on its own; stripping keeps the two verdicts the same one. And a zero-byte
-// file has no satisfiable range at all, while net/http's answers for one
-// disagree with each other, so the header goes.
+// A Range header this server will not act on is stripped rather than refused,
+// each for its own reason: ifRangeMatches so its verdict and ServeContent's own
+// can never disagree, and checkRange's zero-byte case because net/http's two
+// answers for one disagree with each other.
 //
 // The alternative considered and rejected was wrapping the ResponseWriter to
 // intercept a 416 from ServeContent and swap its plain-text body for JSON. It
@@ -162,88 +157,60 @@
 // already keeps the entity tag while dropping the content headers, which is
 // exactly the shape the contract asks for.
 //
-// It also decides two things ServeContent would otherwise decide badly.
-// If-Match and If-Unmodified-Since are stripped, because the contract declares
-// neither and ServeContent answers both with a bare 412 that nothing here can
-// shape into the contract's error body. And the length is pinned, because
-// ServeContent measures the content by seeking to the end rather than taking a
-// size — a second measurement, on a mount anyone on the share can write to,
-// which if it disagreed with the one checkRange was given would produce exactly
-// the plain-text 416 this package exists to prevent. See pinnedFile.
-//
-// The entity tag is strong, and that is not cosmetic: net/http compares If-Range
-// with a strong comparison, which requires a leading quote. A W/-prefixed tag
-// would make every conditional seek fall back to a full 200. Size and
-// modification time come from a stat of the open descriptor rather than from the
-// index, so the tag describes the bytes about to be served rather than the ones
-// the last scan saw; a stale row would otherwise produce a Content-Range whose
-// total disagrees with the body.
-//
-// Content-Type is set from the extension rather than left to ServeContent, which
-// would consult mime.TypeByExtension — whose answer for .m4v depends on
-// /etc/mime.types existing in the add-on image — or sniff, costing a 512-byte
-// read and a seek back over SMB on every request.
+// Where this package overrides rather than defers, ServeContent would otherwise
+// decide badly, and the reason sits where the override happens: Serve strips the
+// request's If-Match and If-Unmodified-Since, pinnedFile fixes the length so the
+// file cannot be measured twice, and entityTag and contentTypeFor say what a
+// weak tag and a derived media type would each cost here.
 //
 // # Errors belong to the caller
 //
-// This package writes only responses that succeed. Every refusal is returned,
-// for internal/api to render in the contract's error shape, so that shape stays
-// defined in one place and nothing here imports the generated types.
+// Every refusal is returned rather than written, for internal/api to render in
+// the contract's error shape, so that shape stays defined in one place and
+// nothing here imports the generated types. The division survives a failure
+// mid-copy because http.ServeContent discards its own copy error, so there is
+// no error to report after the handoff even in principle; Serve carries the
+// two qualifications on "writes only what succeeds" that remain — headers set
+// before a refusal is still possible, and the request itself modified.
 //
-// The division survives a failure mid-copy for a stronger reason than tidiness:
-// http.ServeContent returns nothing and discards the copy error itself, so there
-// is no error to report after the handoff even in principle. Every error Serve
-// can return is therefore raised before a byte is written.
+// # Which root is trusted
+//
+// The index is not evidence of configuration. A library row can name a root
+// this boot was never given, so locate tests every row it resolves against the
+// set in Options.Roots before anything is opened; those two declarations carry
+// why such a row exists, how membership is decided and what a refusal returns.
+//
+// The half worth stating here is that the check and the open must be the same
+// path. locate hands back the form it tested rather than the row's own text,
+// and every file this package opens is reached through that return value — a
+// root tested in one spelling and then opened in another is a root nothing
+// checked.
 //
 // # Opening a file
 //
-// os.Root, not a filepath.Join and a check afterwards. The mount is writable by
-// anyone on the share, and a join validates the path this process composed while
-// the kernel resolves the one on disk — every component of which could have
-// become a symlink since the scan. os.Root refuses an escape at each component
-// as it resolves. A fresh root per request, because a cached one survives an SMB
-// remount as a handle to the old filesystem, and serving stale bytes off an
-// unmounted share is worse than one extra openat per playback.
-//
-// A non-regular file is refused, which is stricter than os.Root itself: what the
-// scanner indexed and probed was a regular file, and anything else in its place
-// is a substitution. The lstat that says so is the only thing refusing a symlink
-// pointing back inside the root, which os.Root would follow — it refuses only an
-// escape.
-//
-// That lstat is advisory, because the entry can change before the open. So the
-// open carries O_NONBLOCK, which is what keeps a named pipe substituted into that
-// window from waiting for a writer forever — no context reaches here, the write
-// deadline is not armed until Serve holds the descriptor, and there is no
-// Server.WriteTimeout by design, so one such request would otherwise hold a
-// goroutine, a descriptor and an SMB handle until the process restarts. What the
-// verdict is then taken on is the descriptor rather than the name, which closes
-// the window rather than narrowing it. internal/media opens the files it probes
-// the same way, for the same reasons.
+// The mount is writable by anyone on the share, so what the scan indexed and
+// what a request opens are two different questions, and every open here answers
+// the second one: through os.Root rather than a composed path, against a root
+// opened fresh per request, and refused unless what it lands on is a regular
+// file. openInRoot holds that policy and the reasoning behind each part of it;
+// statInRoot applies it advisorily, and internal/media opens the files it probes
+// the same way for the same reasons. enterRoot supplies only the opened root and
+// the IsLocal-checked name beneath it — the root itself is checked and opened
+// per request rather than held open, and #351 tracks the residual window that
+// leaves.
 //
 // No context reaches the open or the copy: a wedged mount blocks for the mount's
-// own timeout. That is the exposure internal/scanner already carries. Issue's
-// existence check stays a stat rather than an open because it needs no bytes, not
-// because an open would be unsafe.
+// own timeout. That is the exposure internal/scanner already carries.
 //
 // # The write deadline
 //
-// The api package's write-deadline middleware skips /stream/ entirely, because
-// no single deadline suits both a JSON response and a feature film, and leaves
-// this package to set its own as it copies. deadlineWriter is that deadline: an
-// idle bound, re-armed on every write, so a two-hour film and a twenty-minute
-// episode need the same number and only a client that has stopped reading trips
-// it. Without it nothing bounds a stream at all — there is no Server.WriteTimeout
-// by design — and one dead client would hold a goroutine, a descriptor and an SMB
-// handle until the process restarts.
-//
-// Its ReadFrom chunks rather than forwarding the whole copy, because
-// ServeContent copies a range with a single io.CopyN and the deadline would
-// otherwise be armed once for the entire film. The chunking peels the caller's
-// io.LimitedReader and re-applies the limit one chunk at a time, because
-// net.sendFile unwraps exactly one LimitedReader before requiring a syscall.Conn
-// — nesting a second one makes sendfile decline and copies every byte through
-// userspace, which is what the api package's recorder.ReadFrom exists to prevent.
+// Nothing outside this package bounds a stream. The api package's write-deadline
+// middleware skips /stream/ entirely — no single deadline suits both a JSON
+// response and a feature film — and there is no Server.WriteTimeout by design,
+// so this package sets its own as it copies. deadlineWriter is that deadline;
+// defaultIdleTimeout records why the bound is measured against idleness rather
+// than total time, and ReadFrom why the copy is chunked instead of forwarded
+// whole.
 //
 // # Nothing here may name a secret
 //

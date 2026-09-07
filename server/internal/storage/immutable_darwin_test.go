@@ -58,9 +58,13 @@
 //   - A filesystem that accepts the chmod and changes nothing — the exFAT and
 //     CIFS case ErrDataDirWritable's own documentation names. It reaches the same
 //     read-back with the same answer, and a test cannot mount one.
-//   - The immutable flag anywhere but on the data directory. On the index it would
-//     stage the failing-chmod branch of tightenIndexFile, which is a warning on
-//     every platform and is out of scope in tighten_unix_test.go for that reason.
+//   - The immutable flag on the index rather than on the data directory. That
+//     stages the failing-chmod branch of tightenIndexFile, and it is scenario 67 in
+//     tighten_immutable_darwin_test.go rather than here: reaching that function
+//     from this external package means going through Open, which would have to open
+//     an immutable database file for writing and would fail at the driver instead
+//     of at the branch. In-package and calling it directly is what makes it a
+//     scenario at all.
 package storage_test
 
 import (

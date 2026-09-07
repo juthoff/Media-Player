@@ -3,10 +3,16 @@
 // from, the playback progress recorded against them, and the devices the
 // household has paired in order to watch any of it.
 //
-// It holds no credential. Device and PairingAttempt carry identifiers,
+// Its types hold no credential. Device and PairingAttempt carry identifiers,
 // names and timestamps; the token hash a request is authenticated against and
 // the two code hashes a pairing is resolved by never leave internal/storage, so
 // nothing that renders one of these types can disclose one by accident.
+//
+// Two functions are the exception, and only since ADR 0010: a thumbnail's
+// identifier is the whole of getImage's authentication, so ImageID mints a
+// capability rather than a name and DeriveImageIDKey returns the secret it is
+// minted under. An identifier may be shown to whoever may see the title it
+// belongs to; the key is shown to nobody, and neither is ever logged.
 //
 // It performs no I/O. Nothing here opens a file, queries a database or touches
 // the network, and nothing here imports another package of this server. That is

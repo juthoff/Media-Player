@@ -98,6 +98,11 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
+// testImageIDKey is the key every scenario in this file computes a thumbnail
+// identifier under. Fixed, because these scenarios are about which files get
+// protected, not about the key itself.
+var testImageIDKey = []byte("a fixed key these scenarios all sign with")
+
 // skippedPrefixSet builds the set removeVanished is given, so that a row can be
 // written as the list of prefixes it is.
 func skippedPrefixSet(prefixes ...string) skippedPrefixes {
@@ -374,11 +379,11 @@ func TestProtectSurvivors(t *testing.T) {
 			t.Parallel()
 
 			produced := make(map[string]struct{})
-			protectSurvivors(produced, tc.survivors, tc.current)
+			protectSurvivors(testImageIDKey, produced, tc.survivors, tc.current)
 
 			want := make(map[string]struct{}, len(tc.want))
 			for _, file := range tc.want {
-				want[thumbnailID(file)] = struct{}{}
+				want[thumbnailID(testImageIDKey, file)] = struct{}{}
 			}
 			if !maps.Equal(produced, want) {
 				t.Errorf("protectSurvivors left produced holding %v, want %v",
@@ -396,15 +401,15 @@ func TestProtectSurvivors(t *testing.T) {
 		t.Parallel()
 
 		produced := map[string]struct{}{"already-there": {}}
-		protectSurvivors(produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
+		protectSurvivors(testImageIDKey, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
 
 		if _, ok := produced["already-there"]; !ok {
 			t.Error(`produced lost "already-there" — protectSurvivors must only ever add to the map, ` +
 				"never replace or prune it")
 		}
-		if _, ok := produced[thumbnailID(survivor)]; !ok {
+		if _, ok := produced[thumbnailID(testImageIDKey, survivor)]; !ok {
 			t.Errorf("produced does not hold %q, the survivor's own identifier — the call protected "+
-				"nothing", thumbnailID(survivor))
+				"nothing", thumbnailID(testImageIDKey, survivor))
 		}
 	})
 }

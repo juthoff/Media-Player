@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -16,7 +17,9 @@ import (
 // Both hash columns are absent, for the reason token_hash is absent from
 // deviceColumns: each is what a credential is matched against, the matching
 // happens in this package by looking a presented hash up, and nothing above has
-// any use for the stored value.
+// any use for the stored value. open_addr is absent for the same reason: Claim
+// matches it against the claiming request's own address and nothing above ever
+// needs to read it back.
 const pairingColumns = `id, device_name, device_id, created_at, expires_at`
 
 // NewPairingAttempt is what opening an attempt records.
@@ -34,6 +37,20 @@ type NewPairingAttempt struct {
 	DeviceCodeHash string
 	// ExpiresAt is when both codes stop being accepted.
 	ExpiresAt time.Time
+	// OpenAddr is the address the opening request came from, api.clientAddr's
+	// answer with the port already stripped. Claim requires an exact match
+	// against this before it will hand over a token — see 0005's migration
+	// comment and issue #83 for why.
+	//
+	// Stored in clear where both codes beside it are hashed, and deliberately
+	// so: it is a predicate, not a credential, and hashing it would buy
+	// nothing an attacker cares about. A home LAN's address space is a few
+	// thousand values at most, so a hash of one is reversible by exhaustion in
+	// a way sha256(deviceCode) — 128 bits of real entropy — is not; the
+	// hashing this package does elsewhere works because the input is
+	// unguessable, not because hashing itself hides anything. The row is
+	// purged or deleted within minutes either way.
+	OpenAddr string
 }
 
 // ErrCodeTaken reports that a generated user code collided with one an open
@@ -44,6 +61,17 @@ type NewPairingAttempt struct {
 // requires generation to retry on collision, and retrying is only correct for
 // this one constraint. Every other violation on this table is a fault.
 var ErrCodeTaken = errors.New("storage: user code already in use")
+
+// errEmptyOpenAddr reports that Open was asked to record an attempt with no
+// opening address.
+//
+// Unexported: nothing above this package is meant to branch on it. A caller
+// reaching this has a bug — auth.Service.Start derives addr from a live
+// request and never has an empty one to offer — so the right response is
+// whatever internalError already does with an unrecognised error, not a new
+// case threaded through two more layers for a condition neither should see in
+// practice.
+var errEmptyOpenAddr = errors.New("storage: pairing attempt has no opening address")
 
 // PairingRepo reads and writes pairing attempts, and owns the two writes that
 // span this table and device.
@@ -59,28 +87,114 @@ type PairingRepo struct {
 	db *DB
 }
 
+// OpenLimits bounds how many pairing attempts Open will allow at once.
+//
+// Two counts rather than one, because bounding Global alone — issue #84's
+// original design — leaves a single LAN host able to reach it unassisted: a
+// SLAAC /64 hands out an effectively unlimited number of source addresses to
+// whoever already has the block, no spoofing required, so a flood from one
+// machine could hold every Global slot indefinitely and deny pairing to the
+// rest of the household. PerAddressGroup bounds how many open attempts one
+// caller — one address, or one IPv6 /64, see addrGroup — may hold regardless
+// of how far Global is from being reached, which raises the cost of that
+// flood fourfold for a literal address (IPv4, or an IPv6 caller that never
+// varies it) and, on a LAN with more than one independently-delegated /64,
+// requires several such blocks rather than one to reach Global at all.
+//
+// What it does not close is the case named above: on the ordinary home LAN,
+// where the whole household shares one delegated /64, the flooding host and
+// every honest device group together. PerAddressGroup then bounds the
+// household's own collective ceiling rather than isolating the attacker from
+// it, so a flood still denies pairing — cheaper to sustain than reaching
+// Global alone would have been, since fewer attempts need refreshing, not
+// more expensive. What the grouping does buy is real wherever a flooding host
+// is not on the household's own segment — a compromised device already
+// isolated onto its own VLAN or guest network, which is a materially
+// different attacker than the one sharing the pairing LAN. See #84's closing
+// discussion for why this is shipped as a partial mitigation rather than held
+// for a design that tells the two apart, which needs a signal address
+// grouping alone cannot supply.
+//
+// A named struct rather than two bare ints on Open's signature is deliberate:
+// two same-typed limits are exactly the shape a future transposition would
+// compile and silently swap, the risk #358 named for Claim's own
+// three-string signature. A named field cannot be swapped by accident the
+// way a positional int can. Both fields non-positive disables the count
+// entirely and skips the query.
+type OpenLimits struct {
+	// Global bounds how many attempts may be open across the whole server.
+	// Zero or negative is unbounded.
+	Global int
+	// PerAddressGroup bounds how many of those may share one caller's address
+	// group. Zero or negative is unbounded, which is for tests exercising
+	// Global in isolation.
+	PerAddressGroup int
+}
+
 // Open records a new pairing attempt and returns it as stored.
 //
 // It purges expired attempts first, in the same transaction. The contract says
 // expired attempts are deleted rather than merely refused, and this is where
 // that happens: an abandoned pairing would otherwise hold its user code against
-// the uniqueness rule for ever, and the set the global cap counts would only
-// grow.
+// the uniqueness rule for ever, and the set both limits count would only grow.
 //
-// maxOpen bounds how many attempts may be open at once across the whole server,
-// counted after the purge. Reaching it is ErrTooManyAttempts and evicts nothing:
-// evicting the oldest would let a flood push out the pairing a person is
-// standing in front of, which is the attack the cap exists to stop. A maxOpen of
-// zero or less is unbounded.
+// Reaching either limit is ErrTooManyAttempts, the same sentinel and the same
+// answer either way — a caller is never told which bound it hit, for the same
+// reason a claim never says which of several refusals applies. Neither count
+// evicts anything: evicting the oldest would let a flood push out the pairing
+// a person is standing in front of, which is the attack these limits exist to
+// stop.
 //
 // A user code that collides with an open attempt's is ErrCodeTaken, which the
 // caller answers by generating another and calling again.
 func (r *PairingRepo) Open(
 	ctx context.Context,
 	opening NewPairingAttempt,
-	maxOpen int,
+	limits OpenLimits,
 	now time.Time,
 ) (library.PairingAttempt, error) {
+	// Refused rather than stored as given: '' is the default 0005 left on every
+	// row from before that migration, specifically so such a row can never be
+	// claimed. Storing a fresh '' here would open a new attempt into that same
+	// unclaimable state, silently, and Claim's own '' guard exists to make sure
+	// that can never happen from its side either — this is the side where it
+	// would otherwise originate. Ahead of purgeExpired too, so this bug path
+	// costs one call's worth of an unpurged expired row rather than a
+	// transaction; the next successful Open purges it same as any other.
+	if opening.OpenAddr == "" {
+		return library.PairingAttempt{}, fmt.Errorf("opening a pairing attempt: %w", errEmptyOpenAddr)
+	}
+
+	// A cheap refusal on the reader pool, ahead of the writer. Nothing here is
+	// authoritative — this call and the one inside writeTx take the same now
+	// and the same expires_at filter, so expiry is not what can make them
+	// disagree; a transaction committing between the two can, by inserting or
+	// deleting a row this one already read. Either way a flood already past
+	// either limit is refused without ever taking the single writer connection
+	// or opening a transaction for it. The check inside writeTx is the one
+	// that decides; this one only decides early when it can decide the same
+	// way for free.
+	//
+	// A sustained flood therefore also suspends purgeExpired: every Open it
+	// causes refuses here and writeTx never runs. This is drift against the
+	// contract's "expired attempts are deleted rather than merely refused"
+	// rather than a hole — an unpurged expired row still fails Claim's own
+	// expires_at check and Approve's own purge, and this check's own filter
+	// already excludes it from every count, so nothing it does or does not
+	// delete changes an answer.
+	if err := checkOpenLimits(ctx, r.db.reader, opening.OpenAddr, limits, now); err != nil {
+		// ErrTooManyAttempts is returned bare, matching the shape the switch
+		// below gives it when the same sentinel comes back from writeTx — a
+		// caller matching on it with errors.Is sees one answer regardless of
+		// which of the two checks caught it. Anything else here is a reader
+		// failure with no context of its own yet, so it gets the same prefix
+		// every other exit of this function does.
+		if errors.Is(err, ErrTooManyAttempts) {
+			return library.PairingAttempt{}, err
+		}
+		return library.PairingAttempt{}, fmt.Errorf("opening a pairing attempt: %w", err)
+	}
+
 	attempt := library.PairingAttempt{
 		ID:         library.NewID(library.PrefixPairing),
 		DeviceName: opening.DeviceName,
@@ -94,30 +208,27 @@ func (r *PairingRepo) Open(
 
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// INVARIANT: ahead of the count and the insert. Behind either, a dead
-		// attempt charges the cap or collides with a freshly minted user code.
+		// attempt charges either limit or collides with a freshly minted user
+		// code.
 		if err := purgeExpired(ctx, tx, now); err != nil {
 			return err
 		}
 
-		if maxOpen > 0 {
-			var open int
-			// Approved-but-unclaimed attempts count too: the purge took the expired
-			// rows and a claim deletes its own, so every row left is in flight.
-			if err := tx.QueryRowContext(ctx,
-				`SELECT count(*) FROM pairing_attempt`).Scan(&open); err != nil {
-				return err
-			}
-			if open >= maxOpen {
-				return ErrTooManyAttempts
-			}
+		// Approved-but-unclaimed attempts count too: the purge above took the
+		// expired rows and a claim deletes its own, so every row left is in
+		// flight, against either limit. This is the authoritative check — the
+		// one above ran on the reader pool before the purge and could have
+		// missed an attempt that has since expired out of its own count.
+		if err := checkOpenLimits(ctx, tx, opening.OpenAddr, limits, now); err != nil {
+			return err
 		}
 
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO pairing_attempt
-			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at)
-			 VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at, open_addr)
+			 VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
 			attempt.ID, attempt.DeviceName, opening.UserCodeHash, opening.DeviceCodeHash,
-			formatTime(now), formatTime(attempt.ExpiresAt))
+			formatTime(now), formatTime(attempt.ExpiresAt), opening.OpenAddr)
 		return err
 	})
 	switch {
@@ -136,8 +247,11 @@ func (r *PairingRepo) Open(
 	return attempt, nil
 }
 
-// ErrTooManyAttempts reports that the server already holds as many open pairing
-// attempts as it will.
+// ErrTooManyAttempts reports that opening this attempt would put OpenLimits.Global
+// or OpenLimits.PerAddressGroup over its bound — the server as a whole already
+// holds as many open attempts as it will, or this caller's address group
+// already holds as many as its own smaller share allows. One sentinel for
+// both, so a caller cannot tell which was hit.
 //
 // A sentinel rather than a count, because the number is a policy the caller
 // chose and repeating it back says nothing the caller does not know.
@@ -225,33 +339,61 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 // device it names with tokenHash, returning that device.
 //
 // The attempt is consumed by one conditional write. The DELETE names the hash,
-// requires an approval and requires the attempt to be unexpired, and whether it
-// returned a row is the whole answer: a read, a check and a later write would
-// let two concurrent claims both succeed, which is exactly the outcome that
-// leaves a stolen device code working while the real device also works and
-// nothing looks wrong.
+// requires an approval, requires the attempt to be unexpired, requires addr to
+// match the one Open recorded, and whether it returned a row is the whole
+// answer: a read, a check and a later write would let two concurrent claims
+// both succeed, which is exactly the outcome that leaves a stolen device code
+// working while the real device also works and nothing looks wrong.
+//
+// The address check is folded into that same conditional rather than tested
+// separately, for the same race-freedom reason and for what it does to a miss:
+// addr is a predicate on the delete only, and claimMiss never reads it. Because
+// claimMiss only ever matches an unapproved attempt (device_id IS NULL), a
+// wrong address presented against an approved one matches neither query and
+// falls straight through to ErrNotFound, with no branch of its own that a
+// caller — or a timing difference in the response — could tell apart from an
+// unknown or expired code.
+//
+// That indistinguishability starts at approval, not before: an unapproved
+// attempt polled from any non-empty address still answers ErrPendingApproval,
+// since the binding is enforced where the token is handed over rather than on
+// every read of the row. (An empty address never reaches that far — see the
+// guard below.) A captured code can still be polled to confirm it is live;
+// what this closes is claiming it once it is live.
 //
 // A miss is then told apart inside the same transaction, and only there, so the
 // distinction cannot be raced either. An attempt still waiting for approval is
 // ErrPendingApproval, which is not a refusal — answering it as one would end the
 // device's polling loop before approval could ever arrive. Everything else is
-// ErrNotFound: unknown, expired, and already claimed are one answer on purpose,
-// because telling them apart tells a caller working through guesses which of
-// them was close.
+// ErrNotFound: unknown, expired, an approved attempt claimed from the wrong
+// address, and already claimed are one answer on purpose, because telling them
+// apart tells a caller working through guesses which of them was close.
 func (r *PairingRepo) Claim(
 	ctx context.Context,
-	deviceCodeHash, tokenHash string,
+	deviceCodeHash, tokenHash, addr string,
 	now time.Time,
 ) (library.Device, error) {
 	var device library.Device
 
+	// An empty addr can never be an attempt's own: Open refuses one for the
+	// same reason. Rejected here rather than left to the equality check below
+	// so that a pre-0005 row's '' default can never be a live match, whatever
+	// a future caller passes.
+	if addr == "" {
+		return library.Device{}, fmt.Errorf("claiming a pairing attempt: %w", ErrNotFound)
+	}
+
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var deviceID string
+		// INVARIANT: never widen this to also match a stored '' — that is
+		// 0005's default for an attempt opened before the migration, kept
+		// deliberately unclaimable, and the addr == "" guard above only closes
+		// the other half of the same invariant (issue #83).
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM pairing_attempt
-			 WHERE device_code_hash = ? AND device_id IS NOT NULL AND expires_at > ?
+			 WHERE device_code_hash = ? AND device_id IS NOT NULL AND expires_at > ? AND open_addr = ?
 			 RETURNING device_id`,
-			deviceCodeHash, formatTime(now)).Scan(&deviceID)
+			deviceCodeHash, formatTime(now), addr).Scan(&deviceID)
 
 		if errors.Is(err, sql.ErrNoRows) {
 			return claimMiss(ctx, tx, deviceCodeHash, now)
@@ -307,8 +449,19 @@ var ErrAmbiguousCode = errors.New("storage: user code matches more than one atte
 // trustworthy: on the single-writer pool nothing can change the row between the
 // delete and this read, so "still pending" cannot be reported for an attempt
 // that has just been claimed by someone else.
+//
+// It does not consider the opening address: that check lives only on the
+// delete above, and this query's own device_id IS NULL filter is what keeps
+// the two in step — an approved attempt never appears here, so a delete that
+// missed because the address was wrong for an approved attempt still ends up
+// at ErrNotFound below rather than at a pending answer this function was never
+// asked whether the address agreed with.
 func claimMiss(ctx context.Context, tx *sql.Tx, deviceCodeHash string, now time.Time) error {
 	var expiresAt string
+	// INVARIANT: device_id IS NULL is why this needs no open_addr predicate of
+	// its own — it keeps an approved attempt out of this query's result
+	// entirely, which is what makes a wrong-address claim on one fall through
+	// to ErrNotFound below rather than being told apart here (issue #83).
 	err := tx.QueryRowContext(ctx,
 		`SELECT expires_at FROM pairing_attempt WHERE device_code_hash = ? AND device_id IS NULL`,
 		deviceCodeHash).Scan(&expiresAt)
@@ -329,6 +482,9 @@ func claimMiss(ctx context.Context, tx *sql.Tx, deviceCodeHash string, now time.
 	if !now.Before(deadline) {
 		return ErrNotFound
 	}
+	// Reached from any address: only the token-issuing delete above is bound to
+	// open_addr, so a poll for an attempt still awaiting approval is told to
+	// keep waiting whoever asks (issue #83).
 	return ErrPendingApproval
 }
 
@@ -361,6 +517,99 @@ func purgeExpired(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	_, err := tx.ExecContext(ctx,
 		`DELETE FROM pairing_attempt WHERE expires_at <= ?`, formatTime(now))
 	return err
+}
+
+// queryer is the part of *sql.DB and *sql.Tx checkOpenLimits needs, so the
+// same function can run the identical query against the reader pool before a
+// transaction opens and against the transaction that will actually decide.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// addrGroup returns the key OpenLimits.PerAddressGroup counts an address by.
+//
+// An IPv6 address's own /64 rather than the address itself, because that
+// block is what a single host on the LAN can already hand itself an
+// effectively unlimited number of addresses from via SLAAC — no spoofing
+// needed, every one of them a real address a TCP handshake completes on.
+// Bounding by the literal address would bound nothing: a flood simply moves
+// to its next address once one is capped. An IPv4-mapped IPv6 address
+// (Is4In6) is deliberately excluded from that grouping and treated as its
+// literal instead, the same as a plain IPv4 address — mapping is a
+// representation of one address, not a block a host can multiply.
+//
+// Anything that fails to parse as an IP at all — the raw RemoteAddr a Unix
+// socket or a malformed request leaves clientAddr with — is returned as
+// given. There is no block to group a string by, and grouping it with itself
+// is the same as not grouping it, which is the correct answer for a value
+// this function cannot interpret as an address.
+func addrGroup(addr string) string {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil || !ip.Is6() || ip.Is4In6() {
+		return addr
+	}
+	prefix, err := ip.Prefix(64)
+	if err != nil {
+		return addr
+	}
+	return prefix.String()
+}
+
+// checkOpenLimits reports ErrTooManyAttempts once as many attempts already
+// exist as either of limits allows — so at most limits.Global coexist, and at
+// most limits.PerAddressGroup share addr's group — counted against every row
+// q can currently see as of now.
+//
+// Called twice, against two different queriers, and only one of them is
+// trusted. Both take the caller's one now and the same expires_at filter, so
+// expiry is never what makes them disagree — purgeExpired deletes exactly the
+// rows this predicate already excludes, and the reader-pool call excludes
+// them itself since it has no purge of its own to run. What can make them
+// disagree is a transaction committing between the two: another Open
+// inserting a row, or a Claim deleting one, after the first call has already
+// read. Called first against the reader pool, ahead of Open's transaction,
+// that gap can only produce a false refusal, never a false acceptance — the
+// reader pool sees a snapshot that is at most one commit stale, so a count it
+// reports is never lower than what the transaction below will find, only
+// possibly higher. That costs availability rather than the invariant the
+// limits exist for. Called again inside that transaction, on the
+// single-writer connection, where nothing else can be committing at the same
+// time, the same query is exact and is what actually decides.
+func checkOpenLimits(ctx context.Context, q queryer, addr string, limits OpenLimits, now time.Time) error {
+	if limits.Global <= 0 && limits.PerAddressGroup <= 0 {
+		return nil
+	}
+
+	rows, err := q.QueryContext(ctx,
+		`SELECT open_addr FROM pairing_attempt WHERE expires_at > ?`, formatTime(now))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	group := addrGroup(addr)
+	var total, inGroup int
+	for rows.Next() {
+		var openAddr string
+		if err := rows.Scan(&openAddr); err != nil {
+			return err
+		}
+		total++
+		if addrGroup(openAddr) == group {
+			inGroup++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if limits.Global > 0 && total >= limits.Global {
+		return ErrTooManyAttempts
+	}
+	if limits.PerAddressGroup > 0 && inGroup >= limits.PerAddressGroup {
+		return ErrTooManyAttempts
+	}
+	return nil
 }
 
 // attemptsByUserCode reads every attempt holding a user code.

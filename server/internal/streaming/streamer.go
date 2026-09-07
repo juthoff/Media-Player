@@ -41,14 +41,45 @@ type Options struct {
 	// cmd/mediaserver does, will not reach the empty case.
 	SigningKey []byte
 	// Lifetime is how long an issued URL lives. Zero means DefaultLifetime;
-	// longer than MaxLifetime is an error.
+	// negative, or longer than MaxLifetime, is an error rather than a value
+	// clamped into range — a caller asking for a window this package will not
+	// honour has misconfigured something, and a silent clamp would hide it.
+	// cmd/mediaserver fills this from config.Streaming.Lifetime, which
+	// Config.Validate has already held to the same two bounds, so in the
+	// server these refusals are a second line rather than the first.
 	Lifetime time.Duration
 	// IdleTimeout bounds how long a stream may make no progress. Zero means
-	// defaultIdleTimeout.
+	// defaultIdleTimeout, and so does a negative value: unlike Lifetime this
+	// is not range-checked here, it is resolved per response by
+	// newDeadlineWriter, which treats anything at or below zero as the
+	// default. A caller that wants a nonsense value reported rather than
+	// absorbed has to check it itself, as config.Config.Validate does.
 	IdleTimeout time.Duration
 	// Now is the clock expiry is minted and checked against. Nil means
 	// time.Now.
+	//
+	// It is a seam for a test that needs to pin or advance time, not a
+	// setting: nothing in the server's configuration reaches it, and
+	// cmd/mediaserver leaves it nil deliberately.
 	Now func() time.Time
+	// Roots is the set of library root paths cmd/mediaserver was actually
+	// configured with this boot. A library row locate resolves to a path
+	// outside this set is refused rather than opened, because the index is not
+	// evidence of configuration: LibraryRepo.Sync never deletes a row, so a
+	// root an earlier boot configured still resolves out of the index for as
+	// long as that index survives.
+	//
+	// Membership is exact after filepath.Clean — not a prefix test, and no
+	// symlink is resolved on either side. A root spelled here differently from
+	// the way it was spelled when its row was written therefore refuses every
+	// title beneath it, which is why a caller should pass the same values it
+	// hands LibraryRepo.Sync rather than a separately derived list. Duplicate
+	// entries are harmless.
+	//
+	// Nil or empty means no root is trusted and nothing plays. That is not an
+	// error and New does not treat it as one: it is the correct state for a
+	// caller that configures no libraries at all, which has nothing to serve.
+	Roots []string
 }
 
 // Streamer issues signed URLs for titles and serves the bytes behind them.
@@ -69,13 +100,22 @@ type Streamer struct {
 	// configured — absent or below MinSigningKeyBytes — which is the one state
 	// both operations check for first.
 	signer *Signer
-	// lifetime is how long an issued URL lives.
+	// lifetime is how long an issued URL lives, already resolved by New: never
+	// zero, and never past MaxLifetime.
 	lifetime time.Duration
-	// idleTimeout bounds how long a stream may stall.
+	// idleTimeout bounds how long a stream may stall. Unresolved, unlike
+	// lifetime — Options.IdleTimeout is stored as given, and zero or less
+	// becomes defaultIdleTimeout in newDeadlineWriter, where every response
+	// passes anyway.
 	idleTimeout time.Duration
 	// now is the clock, kept alongside the signer's copy so that Issue can
 	// compute the expiry it reports without asking the signer to.
 	now func() time.Time
+	// roots is Options.Roots as a set, each entry filepath.Clean'd once here so
+	// locate's membership check normalises only the stored row it is testing.
+	// Never nil, and empty when no library was configured — in which state
+	// locate trusts no root and no title resolves.
+	roots map[string]struct{}
 }
 
 // New returns a Streamer ready to use.
@@ -108,6 +148,10 @@ func New(opts Options) (*Streamer, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("streaming: a logger is required")
 	}
+	// The cap is applied here, where a lifetime is chosen, rather than in
+	// Verify. The same key only ever signs this server's own tokens, so a
+	// verify-side cap would guard against nothing and would turn a clock
+	// adjustment into a run of unexplained 403s.
 	if opts.Lifetime > MaxLifetime {
 		return nil, fmt.Errorf("streaming: a URL lifetime of %s exceeds the %s cap", opts.Lifetime, MaxLifetime)
 	}
@@ -124,16 +168,26 @@ func New(opts Options) (*Streamer, error) {
 		lifetime = DefaultLifetime
 	}
 
-	// The cap is applied here, where a lifetime is chosen, rather than in
-	// Verify. The same key only ever signs this server's own tokens, so a
-	// verify-side cap would guard against nothing and would turn a clock
-	// adjustment into a run of unexplained 403s.
+	// Cleaned on both sides (see locate) because membership is a lexical string
+	// match: a symlink or bind mount naming a configured root is a different key.
+	// Empty entries are skipped rather than cleaned: filepath.Clean("") is ".",
+	// and keying that in would trust the process's working directory, which is
+	// not a library root under any configuration this package accepts.
+	roots := make(map[string]struct{}, len(opts.Roots))
+	for _, r := range opts.Roots {
+		if r == "" {
+			continue
+		}
+		roots[filepath.Clean(r)] = struct{}{}
+	}
+
 	s := &Streamer{
 		db:          opts.DB,
 		logger:      opts.Logger,
 		lifetime:    lifetime,
 		idleTimeout: opts.IdleTimeout,
 		now:         now,
+		roots:       roots,
 	}
 
 	// Both refusals NewSigner can reach over a key alone collapse to the same
@@ -161,6 +215,26 @@ type Grant struct {
 	URL string
 	// ExpiresAt is the expiry inside the token, to the second.
 	ExpiresAt time.Time
+}
+
+// Unsigned reports whether s has no usable signing key configured, the same
+// condition Issue and Serve both refuse on.
+//
+// This is the one piece of that state anything outside the package is meant
+// to read, and it exists for a monitor rather than for a request: the server
+// boots and /healthz answers 200 either way — a bad signing key costs a
+// deployment its playback and not its boot, the judgement New's own doc
+// records, so nothing before this method let an operator or a monitoring
+// tool tell "up and can stream" from "up and cannot" short of trying to
+// stream and reaching one of the failures that state produces.
+// getServerInfo is what surfaces it; see issue #105.
+//
+// signer is set once by New and never written again, so this is a
+// configuration fact rather than a transient one: it cannot flip from true
+// to false without a restart, even once the configured key has been fixed —
+// on disk, or in MEDIAPLAYER_STREAMING_SIGNING_KEY.
+func (s *Streamer) Unsigned() bool {
+	return s.signer == nil
 }
 
 // Issue returns a signed URL that plays one title.
@@ -370,7 +444,26 @@ func (f pinnedFile) Seek(offset int64, whence int) (int64, error) {
 	return f.File.Seek(offset, whence)
 }
 
-// locate resolves a title to its file and the root that file lives under.
+// locate resolves a title to its file and the root that file lives under, and
+// refuses the title unless that root is one this boot was configured with.
+//
+// The root check is what keeps a stored path from outliving its own
+// configuration. LibraryRepo.Sync never deletes a row, so a root removed from
+// the configuration still resolves here, unaltered, for as long as the index
+// survives; trusting the row would go on serving bytes from a path nobody has
+// configured since. It is checked against Options.Roots rather than against
+// the table for that reason. Unlike the inconsistencies below, though, this one
+// is an ordinary operator action rather than corruption, so it reports
+// ErrTitleNotFound — the same outcome an unknown identifier gets — rather than
+// the internal fault the other two checks are.
+//
+// The root it returns carries the cleaned path, not the row's own text, and a
+// caller must open through that value rather than reading a root out of the
+// index for itself: a membership test on one spelling of a path followed by an
+// open of another decides nothing. filepath.Clean is lexical, so a row reading
+// "<configured root>/link/.." passes the check on the cleaned string while
+// os.OpenRoot, handed the original, would follow link wherever it points. Only
+// the returned copy is normalised; the index row keeps its own text.
 //
 // storage.ErrNotFound is deliberately not passed through. Only the title lookup
 // can legitimately miss; a media file or a library row that a title still
@@ -380,6 +473,12 @@ func (f pinnedFile) Seek(offset int64, whence int) (int64, error) {
 // out of the chain: errors.Is against storage.ErrNotFound is false by the time
 // the api package sees them, so they fall through to internalError and are
 // logged as the faults they are.
+//
+// ErrTitleNotFound is thus the only sentinel it returns, and the only outcome
+// a caller may report as a missing title — now reached either because the
+// title itself is unknown or because the library it named is no longer
+// configured. ctx bounds the index queries; no path is touched here, so
+// nothing waits on the mount.
 func (s *Streamer) locate(ctx context.Context, itemType library.ItemType, itemID string) (library.MediaFile, library.Library, error) {
 	fileID, err := s.mediaFileID(ctx, itemType, itemID)
 	if err != nil {
@@ -401,6 +500,37 @@ func (s *Streamer) locate(ctx context.Context, itemType library.ItemType, itemID
 	if err != nil {
 		return library.MediaFile{}, library.Library{}, fmt.Errorf("streaming: reading the root a file lives under: %v", err)
 	}
+
+	// LibraryRepo.Sync never deletes a row, so a library a previous boot
+	// configured and this one no longer does still resolves here, unaltered,
+	// for as long as the index survives. Trusting it anyway would let a stored
+	// path outlive its own configuration indefinitely.
+	//
+	// Unlike the two lookups above, this is not corruption: removing a library
+	// from the configuration is an ordinary operator edit, not a broken foreign
+	// key, so it is reported to the caller the same way an unknown identifier
+	// is rather than as an internal fault. It still reaches the log, at info
+	// rather than error, because a household with a title that lists but never
+	// plays has no other way to learn the cause; the line names the library, as
+	// every other line in this package names an identifier and never a path.
+	//
+	// INVARIANT: openInRoot and statInRoot are only ever called with the root
+	// this returns, so this is the single gate between a row and the mount.
+	cleaned := filepath.Clean(root.Path)
+	if _, ok := s.roots[cleaned]; !ok {
+		s.logger.InfoContext(ctx, "refused a title under a library root this boot was not configured with",
+			"library", root.ID)
+		return library.MediaFile{}, library.Library{}, ErrTitleNotFound
+	}
+	// The cleaned form is what gets used from here, not the row's own text.
+	// Clean resolves ".." lexically, without touching the filesystem; the kernel
+	// does not — it follows a symlink and resolves the next ".." from the target,
+	// so ".../link/.." planted inside a configured root passes the check above
+	// while os.OpenRoot on the row's own text lands in the link target's parent
+	// (path_resolution(7)). Opening the string that was actually checked, rather
+	// than one that merely cleans to the same thing, is what keeps this the same
+	// path in both places (#126).
+	root.Path = cleaned
 	return file, root, nil
 }
 
@@ -463,6 +593,13 @@ func playabilityReason(file library.MediaFile) string {
 // filesystem — serving a household stale bytes from an unmounted share is a far
 // worse outcome than one extra openat per playback.
 //
+// Nothing but a regular file is served, which is stricter than os.Root itself:
+// os.Root refuses an escape and follows a symlink that lands back inside the
+// root, while what the scanner indexed and probed was a regular file, so
+// anything else standing in its place is a substitution. The verdict is taken
+// twice, the second time on the descriptor rather than on the name, which closes
+// the window between the two rather than narrowing it.
+//
 // The open cannot be made to wait for a writer. A named pipe standing where the
 // indexed file was would otherwise park the request in open(2): no context
 // reaches here, the write deadline is not armed until Serve holds the
@@ -484,15 +621,11 @@ func openInRoot(rootPath, relPath string) (*os.File, fs.FileInfo, error) {
 	}
 	defer root.Close()
 
-	// Lstat rather than Stat, and IsRegular rather than !IsDir: this states the
-	// policy, refusing a directory, a device node, a socket, a named pipe, and a
-	// symlink as the final component even one that stays inside the root. It is
-	// the only thing that refuses that last case — os.Root follows a link landing
-	// back inside itself and refuses only an escape — and what the scanner
-	// indexed and probed was a regular file, so anything else in its place is a
-	// substitution. The O_NOFOLLOW os.Root adds does not do it either: it catches
-	// its own ELOOP and retries against the target (os/root_unix.go,
-	// rootOpenFileNolog).
+	// Lstat rather than Stat, and IsRegular rather than !IsDir: this is the
+	// regular-file policy the doc comment states, applied to refuse a directory,
+	// a device node, a socket, a named pipe, and a symlink as the final
+	// component. The O_NOFOLLOW os.Root adds does not do it: it catches its own
+	// ELOOP and retries against the target (os/root_unix.go, rootOpenFileNolog).
 	info, err := root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, nil, ErrFileGone

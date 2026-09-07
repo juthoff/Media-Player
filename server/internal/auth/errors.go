@@ -47,12 +47,16 @@ var (
 	// would otherwise turn this into a silent choice between two devices.
 	ErrAmbiguousCode = errors.New("auth: user code matches more than one attempt")
 
-	// ErrTooManyAttempts reports that the server is already holding as many open
-	// pairing attempts as it will.
+	// ErrTooManyAttempts reports that opening this attempt would exceed one of
+	// two caps: the server's own ceiling on attempts open at once, or the
+	// smaller ceiling on how many of those may share this caller's address
+	// group — see storage.OpenLimits. The two are one answer on purpose,
+	// which is what "the server" here stands for rather than always meaning
+	// the whole server is full.
 	//
-	// Reaching the cap is refused rather than answered by evicting an older
-	// attempt, so that flooding cannot push out the pairing a person is standing
-	// in front of.
+	// Reaching either cap is refused rather than answered by evicting an
+	// older attempt, so that flooding cannot push out the pairing a person is
+	// standing in front of.
 	ErrTooManyAttempts = errors.New("auth: too many open pairing attempts")
 
 	// ErrUnknownDevice reports that no device holds the identifier a revocation

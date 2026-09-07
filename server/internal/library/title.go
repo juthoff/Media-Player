@@ -43,7 +43,15 @@ type Movie struct {
 	// LibraryID is the root this film was found under.
 	LibraryID string
 	// MediaFileID is the file it plays from. A movie without a file cannot
-	// exist, and deleting the file deletes the movie.
+	// exist, and deleting the file's row deletes the movie with it.
+	//
+	// A scan that stops finding the file no longer does that, though (#98): it
+	// tombstones the file's row rather than deleting it, and the cascade only
+	// fires on a real DELETE, so this row and its ID survive the file's
+	// absence — hidden from every read path meanwhile, so that the progress
+	// recorded against this identifier is still joinable if the file comes
+	// back. The delete lands only once MediaFileRepo.ReapTombstoned takes the
+	// file, a retention window later.
 	MediaFileID string
 	// Title is the display title parsed from the filename.
 	Title string
@@ -93,7 +101,10 @@ type Series struct {
 	// scanner path that adds, removes or re-parents an episode.
 	SeasonCount int
 	// EpisodeCount is how many episodes this series has, counted at read time
-	// for the same reason as SeasonCount.
+	// for the same reason as SeasonCount. Counts only an episode whose media
+	// file is not currently tombstoned — one whose file has vanished is not
+	// offered for playback, so it does not count as an episode a household
+	// can watch (#98).
 	EpisodeCount int
 }
 
@@ -114,7 +125,9 @@ type Season struct {
 	// NumberingMode is how this folder's episode numbers are read. Every season
 	// has a resolved mode; ambiguous is a value, not an absence.
 	NumberingMode NumberingMode
-	// EpisodeCount is how many episodes this season has, counted at read time.
+	// EpisodeCount is how many episodes this season has, counted at read
+	// time. Counts only an episode whose media file is not currently
+	// tombstoned — see Series.EpisodeCount's own doc for why.
 	EpisodeCount int
 	// AddedAt is when the scanner first indexed this season.
 	AddedAt time.Time
@@ -133,8 +146,11 @@ type Episode struct {
 	SeriesID string
 	// SeasonID is the season this episode belongs to.
 	SeasonID string
-	// MediaFileID is the file it plays from. Deleting the file deletes the
-	// episode.
+	// MediaFileID is the file it plays from. Deleting the file's row deletes
+	// the episode with it; a scan that merely stops finding the file does not,
+	// for the reason Movie.MediaFileID sets out. This row outliving a
+	// tombstoned file is also what keeps the season's (SeasonNumber,
+	// EpisodeNumber) slot occupied meanwhile — see ADR 0011's Consequences.
 	MediaFileID string
 	// SeasonNumber is the number of the containing season, denormalised for the
 	// same reasons as SeriesID.

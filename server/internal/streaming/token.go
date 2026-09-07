@@ -38,7 +38,9 @@ const (
 	MaxTokenLength = 1024
 
 	// MaxLifetime is the longest a signed URL may live, the cap the contract
-	// puts on it.
+	// puts on it. internal/config keeps its own copy, maxStreamLifetime,
+	// rather than importing this package for one constant; the two move
+	// together by convention, not by the compiler.
 	MaxLifetime = time.Hour
 
 	// DefaultLifetime is how long a URL lives when Options names no lifetime.
@@ -348,7 +350,11 @@ func (s *Signer) mac(signed string) []byte {
 //
 // The expiry is whole Unix seconds. The contract's expiresAt is a timestamp a
 // client displays and compares, not a duration anything measures, so a second
-// is finer than it needs to be and keeps the payload short.
+// is finer than it needs to be and keeps the payload short. It is written as
+// binary.AppendUvarint's minimal encoding and must stay that way, because
+// decodeClaims refuses a padded one: widening it would make this function emit
+// payloads its own reader rejects. That pairing is the point — one set of
+// claims, one payload.
 func encodeClaims(c Claims) []byte {
 	var b []byte
 	b = appendField(b, string(c.ItemType))
@@ -357,7 +363,9 @@ func encodeClaims(c Claims) []byte {
 	return binary.AppendUvarint(b, uint64(c.ExpiresAt.Unix()))
 }
 
-// appendField appends s as a uvarint length followed by its bytes.
+// appendField appends s as a uvarint length followed by its bytes. The prefix
+// is binary.AppendUvarint's minimal encoding, which readField requires: a
+// padded prefix is refused rather than read.
 func appendField(b []byte, s string) []byte {
 	b = binary.AppendUvarint(b, uint64(len(s)))
 	return append(b, s...)
@@ -369,11 +377,15 @@ func appendField(b []byte, s string) []byte {
 // does not read: an appended field would otherwise be signed, ignored, and
 // invisible to everything that looks at the token.
 //
-// That is unambiguity, not canonicality. binary.Uvarint accepts a non-minimal
-// encoding — 0x80 0x00 reads as zero in two bytes — so a key holder can pad any
-// length prefix or the expiry and mint two distinct tokens for identical
-// claims. Nothing depends on token equality today; anything that starts to, a
-// replay cache or a count, needs a minimality check here first.
+// Every varint in a payload goes through readUvarint rather than
+// binary.Uvarint directly — the expiry below, and each field's length prefix
+// inside readField — which is what makes the encoding canonical rather than
+// merely unambiguous. Refusing trailing bytes gives each payload exactly one
+// reading; refusing a padded varint is the other direction, and gives each set
+// of claims exactly one payload. Without it a key holder could widen any length
+// prefix or the expiry and mint two byte-distinct tokens asserting identical
+// claims. See readUvarint's own doc for why that was worth closing now rather
+// than deferring to whichever feature first depends on token-byte identity.
 //
 // The item type is validated here rather than by the caller. It arrives from a
 // signed payload, so an invalid one means this server minted it, but a switch
@@ -395,7 +407,10 @@ func decodeClaims(payload []byte) (Claims, error) {
 		return Claims{}, err
 	}
 
-	expires, n := binary.Uvarint(rest)
+	expires, n := readUvarint(rest)
+	// n <= 0 covers an expiry that would not decode and one that decoded but was
+	// padded alike — readUvarint folds the second into the first, so "unreadable"
+	// here also means non-minimal.
 	if n <= 0 {
 		return Claims{}, fmt.Errorf("streaming: unreadable expiry: %w", ErrTokenMalformed)
 	}
@@ -423,8 +438,16 @@ func decodeClaims(payload []byte) (Claims, error) {
 // The length is checked against what is actually there before it is used to
 // slice, so a payload claiming a field longer than itself is refused rather
 // than panicking.
+//
+// A padded length prefix is refused as well, and reported as unreadable rather
+// than under a reason of its own: readUvarint reports both as n <= 0, and no
+// caller acts on the difference. See readUvarint for why a padded prefix is
+// refused at all.
 func readField(b []byte) (string, []byte, error) {
-	length, n := binary.Uvarint(b)
+	length, n := readUvarint(b)
+	// n <= 0 covers a length prefix that would not decode and one that decoded but
+	// was padded alike — readUvarint folds the second into the first, so
+	// "unreadable" here also means non-minimal.
 	if n <= 0 {
 		return "", nil, fmt.Errorf("streaming: unreadable field length: %w", ErrTokenMalformed)
 	}
@@ -433,6 +456,50 @@ func readField(b []byte) (string, []byte, error) {
 		return "", nil, fmt.Errorf("streaming: field length beyond the payload: %w", ErrTokenMalformed)
 	}
 	return string(b[:length]), b[length:], nil
+}
+
+// readUvarint decodes a uvarint from the start of b, refusing a non-minimal
+// (padded) encoding — issue #72.
+//
+// binary.Uvarint alone accepts one: 0x80 0x00 reads as the same zero a bare
+// 0x00 does, just in two bytes instead of one. Left unchecked, that lets a key
+// holder pad any field's length prefix or the expiry and mint two
+// byte-distinct tokens that decode to identical claims. Nothing in this
+// package depends on token-byte identity today, so the padding changes
+// nothing here — but decodeClaims' callers cannot tell a padded token from an
+// unpadded one apart from its bytes, so a future replay cache, revocation
+// list or per-token limiter keyed on those bytes would under-count or
+// under-block a caller who simply re-encodes the same claims padded. Closed
+// here, once, rather than left for whichever of those a household's growth
+// happens to add first.
+//
+// Re-encoding the decoded value with binary.PutUvarint and comparing the byte
+// count it took against n is what catches every padding without a second
+// hand-rolled decoder, and without depending on where in the encoding the
+// padding sits: the minimal encoding of a value has exactly one length, so any
+// longer encoding that still decodes to that value is padded by definition.
+//
+// The return shape matches binary.Uvarint's own, so every caller here checks
+// n <= 0 and nothing more: zero for a buffer that ends mid-varint, negative
+// for bytes this decoder will not accept. binary.Uvarint's own negative — it
+// returns minus the number of bytes read on a 64-bit overflow, which cannot be
+// fewer than ten — passes through unchanged, and a non-minimal encoding is
+// reported as -1. The two therefore stay distinguishable for anyone who ever
+// needs to, though nothing here does: both mean refuse the token. The value
+// returned alongside a non-positive n is always zero and carries nothing.
+func readUvarint(b []byte) (uint64, int) {
+	v, n := binary.Uvarint(b)
+	if n <= 0 {
+		return 0, n
+	}
+	// Sized for the widest encoding of any uint64 rather than for the small values
+	// this format expects: PutUvarint panics on a buffer too short for v, and v is
+	// whatever the payload decoded to.
+	var buf [binary.MaxVarintLen64]byte
+	if binary.PutUvarint(buf[:], v) != n {
+		return 0, -1
+	}
+	return v, n
 }
 
 // rejected reports whether err is one of the three reasons a token does not

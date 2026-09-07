@@ -231,7 +231,21 @@
 //     scanner_internal_test.go drives that arm against a root whose identifier
 //     names no library row, so its very first write is a foreign-key violation;
 //     sweepable's own table covers the rule it is judged by.
-//   - A thumbnail served over HTTP: getImage still answers 501.
+//   - A thumbnail served over HTTP. getImage reads these files back off disk
+//     (#196), but what it needs from this package is only the name a frame was
+//     written under, which thumbnailPath fixes and internal/api restates; the
+//     serving half is internal/api's subject.
+//   - Whether a file resurrected through walkResult.retained (#98's
+//     retained/present asymmetry, see reconcile.go's toResurrect pass and
+//     internal/scanner's own TestScanRootResurrectsATombstonedRowWhoseWalkedPathIsOnlyRetained)
+//     keeps its cached frame through the sweep. It does, but not for a reason
+//     this package's own resurrection fix has anything to do with: a retained
+//     path never gets a current entry at all (applyProbes only ever populates
+//     current from walked.files), so protectSurvivors already protects its
+//     frame as an ordinary survivor never confirmed present in current — the
+//     same protection an unresurrected, still-tombstoned retained row would
+//     get. A scenario asserting the frame survives would pass whether or not
+//     the resurrection itself ever ran, which is not a scenario worth having.
 package scanner_test
 
 import (
@@ -936,7 +950,7 @@ func derivedImageID(t *testing.T, db *storage.DB, libraryID, relPath string) str
 	t.Helper()
 
 	file := mediaFileAt(t, db, libraryID, relPath)
-	return library.ImageID(media.ThumbnailRecipe, libraryID, relPath,
+	return library.ImageID(testImageIDKey, media.ThumbnailRecipe, libraryID, relPath,
 		file.SizeBytes, file.ModTime.UnixNano())
 }
 
@@ -2402,8 +2416,9 @@ func TestThumbnails(t *testing.T) {
 		})
 	})
 
-	t.Run("an episode that left releases its frame, and one two rows name does not", func(t *testing.T) {
-		// Attributes checked: whether each episode's cached frame is still there,
+	t.Run("an episode that left releases its frame once its row is reaped, and one two rows name does not", func(t *testing.T) {
+		// Attributes checked: whether each episode's cached frame is still there
+		// while its file is only tombstoned and again after the row is reaped,
 		// Series.ImageID, and the episode count.
 		t.Parallel()
 
@@ -2415,6 +2430,17 @@ func TestThumbnails(t *testing.T) {
 		// episode column were the one it missed, which is why the departed
 		// episode's frame is asserted to be gone as well: the two together say
 		// the union is over the rows that actually carry an identifier.
+		//
+		// Since issue #98 that release is deferred rather than immediate, and
+		// this scenario pins both halves of the deferral. Tombstoning a file
+		// leaves the episode row standing, image_id and all, so the sweep still
+		// finds the frame spoken for — the documented cost in
+		// docs/decisions/0011, tracked as #374. Only once
+		// MediaFileRepo.ReapTombstoned fires the cascade does the episode row go
+		// and the frame stop being named. The reap is driven directly here, with
+		// a cutoff in the future, because mediaFileReapAfter is thirty days and
+		// unexported: a scan-driven reap would need a fake clock this package
+		// does not have.
 		db := openIndex(t)
 		probe := newFFprobe(t)
 		ffmpeg := newFFmpeg(t)
@@ -2445,11 +2471,39 @@ func TestThumbnails(t *testing.T) {
 		if episodes := episodesOf(t, db, dark.ID); len(episodes) != 1 {
 			t.Fatalf("Dark holds %d episodes after one was removed, want 1", len(episodes))
 		}
+		// Still cached, on purpose: the episode row survived the tombstone and
+		// still names this frame, so the sweep has no grounds to take it yet.
+		if !cachedFrameExists(t, cacheDir, second) {
+			t.Errorf("the frame at %q was swept while the episode row that names it is still "+
+				"there — a tombstoned file's title keeps its image_id, and a sweep that ignored "+
+				"that would delete a picture a live row points at", second)
+		}
+
+		// The retention window elapses. A cutoff in the future reaps every
+		// tombstoned row under the root, firing the cascade onto the episode.
+		reaped, err := db.MediaFiles().ReapTombstoned(t.Context(), roots[0].ID, time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatalf("ReapTombstoned() = %v, want nil", err)
+		}
+		if reaped != 1 {
+			t.Fatalf("ReapTombstoned() reaped %d rows, want the one tombstoned file — the rest "+
+				"of this scenario turns on the cascade it fires", reaped)
+		}
+
+		// The scan that follows the reap is the one whose sweep can finally
+		// collect the frame: nothing names it any more.
+		status = runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the post-reap scan ended %q (%s), want %q",
+				status.State, status.Error, scanner.StateCompleted)
+		}
 		if cachedFrameExists(t, cacheDir, second) {
 			t.Errorf("the frame at %q is still cached though the episode it was taken from has "+
-				"left the library; nothing will ever name it again", second)
+				"been reaped out of the index; nothing will ever name it again", second)
 		}
+
 		// Named by two rows, and it only takes one of them to keep it.
+		dark = seriesNamed(t, db, roots[0].ID, "Dark")
 		checkImageID(t, "Series{Dark}", dark.ImageID, first)
 		if !cachedFrameExists(t, cacheDir, first) {
 			t.Errorf("the sweep took %q, which both Series{Dark}.ImageID and the surviving "+

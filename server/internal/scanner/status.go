@@ -110,11 +110,18 @@ type Counts struct {
 	// FilesUpdated is how many existing entries were re-probed because the file
 	// had changed, or because the run was asked for a full one.
 	FilesUpdated int
-	// FilesRemoved is how many entries were dropped because their file had
-	// disappeared.
+	// FilesRemoved is how many entries this run newly tombstoned because the
+	// walk stopped finding their file — marked as no longer found, which takes
+	// their title out of every listing, rather than deleted (#98).
+	//
+	// Newly is the whole of it: an entry an earlier scan already tombstoned and
+	// this one still cannot find is deliberately not counted again. Counting it
+	// would re-inflate this figure on every scan of a mount that is simply
+	// still offline, for a file whose state has not moved since the scan
+	// before. See removeVanished, which is the only pass that adds to this.
 	//
 	// A file ffprobe read and refused is counted here too, because its entry is
-	// dropped the same way. The contract words this field as disappearance
+	// tombstoned the same way. The contract words this field as disappearance
 	// alone; the wider reading is deliberate, since the alternative is an entry
 	// that has silently gone from the index without appearing in any count.
 	FilesRemoved int
@@ -632,8 +639,12 @@ type LibrarySummary struct {
 	FilesAdded int
 	// FilesUpdated is how many existing entries were re-probed.
 	FilesUpdated int
-	// FilesRemoved is how many entries were dropped because their file had
-	// disappeared.
+	// FilesRemoved is how many entries under this root the run newly
+	// tombstoned because the walk stopped finding their file — the row is
+	// marked as no longer found, not deleted, so a later scan can resurrect it
+	// (#98). One an earlier scan already tombstoned and this one still cannot
+	// find is not counted again; see Counts.FilesRemoved and removeVanished for
+	// why re-counting it would be wrong rather than merely redundant.
 	FilesRemoved int
 	// AmbiguousSeasons is how many seasons under this root could not be
 	// classified as season-relative or absolute. They are indexed anyway; a

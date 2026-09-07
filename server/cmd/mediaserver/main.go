@@ -320,7 +320,8 @@ func run(
 		}
 	}()
 
-	if _, err := db.Libraries().Sync(ctx, configuredLibraries(cfg)); err != nil {
+	libraries, err := db.Libraries().Sync(ctx, configuredLibraries(cfg))
+	if err != nil {
 		return err
 	}
 
@@ -347,6 +348,27 @@ func run(
 			"files", litter)
 	}
 
+	// Resolved once, ahead of both consumers that need it: streaming derives its
+	// own signing key from this text, and the scanner derives an independent
+	// image-id key from the same text below. Its position is free of storage.Open
+	// above — writeSigningKey creates the data directory itself. Nothing here can
+	// fail the boot — see resolveSigningKey.
+	signingKey := resolveSigningKey(ctx, logger, cfg)
+
+	// Rotating this key rotates every image id, so the next scan re-extracts the
+	// whole thumbnail cache — including on resolveSigningKey's in-memory fallback.
+	imageIDKey, err := library.DeriveImageIDKey(signingKey)
+	if err != nil {
+		// Unlike streaming's own deriveKey, this is not structurally
+		// unreachable: DeriveImageIDKey applies no floor to a short configured
+		// key, so a build running under GODEBUG=fips140=only against a
+		// signing key under 14 bytes can reach it — see that function's own
+		// doc. Surfaced as a boot failure rather than ignored because a build
+		// where it started failing would otherwise mint unkeyed image ids
+		// with nothing to say why.
+		return err
+	}
+
 	scan, err := scanner.New(scanner.Options{
 		DB:                 db,
 		Prober:             prober,
@@ -355,6 +377,7 @@ func run(
 		Extensions:         cfg.Scan.Extensions,
 		Logger:             logger,
 		NumberingOverrides: numberingOverrides(cfg),
+		ImageIDKey:         imageIDKey,
 	})
 	if err != nil {
 		return err
@@ -373,14 +396,21 @@ func run(
 		}
 	}()
 
-	// Placed next to its only consumer, not because anything requires it: the
-	// ordinary case writes into the data directory, and writeSigningKey creates
-	// that directory itself rather than depending on storage.Open having gone
-	// first. Nothing here can fail the boot — see resolveSigningKey.
+	// signingKey is resolved above rather than here, since streaming stopped
+	// being its only consumer. A key too short to sign with still costs this
+	// deployment its playback and never its boot — see streaming.ErrKeyTooShort.
 	stream, err := streaming.New(streaming.Options{
-		DB:         db,
-		Logger:     logger,
-		SigningKey: resolveSigningKey(ctx, logger, cfg),
+		DB:          db,
+		Logger:      logger,
+		SigningKey:  signingKey,
+		Roots:       libraryPaths(libraries),
+		Lifetime:    cfg.Streaming.Lifetime,
+		IdleTimeout: cfg.Streaming.IdleTimeout,
+		// Now is left unset. It exists on Options for a test to inject a
+		// clock, not for an operator to configure one — nothing sensible
+		// goes in a settings form for "which function tells the time" — so
+		// nil here reaches streaming.New's own default of time.Now, the same
+		// as leaving Lifetime or IdleTimeout at their own zero value does.
 	})
 	if err != nil {
 		return err
@@ -398,14 +428,41 @@ func run(
 		return err
 	}
 
+	// Listening explicitly rather than through ListenAndServe means a port
+	// already in use is an error returned from here, before anything has
+	// announced that the server is up. Bound ahead of api.New for the same
+	// reason it is bound ahead of Serve: startedAt is what getServerInfo
+	// reports as uptime, and "began serving" is this instant, not the one
+	// construction happened to reach — everything above is setup a client
+	// cannot see, and everything below is answering requests.
+	listener, err := net.Listen("tcp", cfg.HTTP.Addr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", cfg.HTTP.Addr, err)
+	}
+	// Closed on every return from here until srv.Serve takes ownership of it
+	// below, via the same srv.Close deferred there — a second Close on an
+	// already-closed listener is a no-op error this discards. Binding ahead of
+	// api.New opens exactly one early-return window that did not exist before
+	// this instant moved earlier; nothing api.New currently checks can fail
+	// against a valid Options struct, but the fix costs nothing and outlives
+	// today's preconditions.
+	listenerOwned := false
+	defer func() {
+		if !listenerOwned {
+			_ = listener.Close()
+		}
+	}()
+	startedAt := time.Now()
+
 	server, err := api.New(api.Options{
-		Logger:    logger,
-		DB:        db,
-		Scanner:   scan,
-		Streamer:  stream,
-		Auth:      credentials,
-		Version:   version,
-		StartedAt: time.Now(),
+		Logger:       logger,
+		DB:           db,
+		Scanner:      scan,
+		Streamer:     stream,
+		Auth:         credentials,
+		Version:      version,
+		StartedAt:    startedAt,
+		ThumbnailDir: cfg.ThumbnailDir(),
 	})
 	if err != nil {
 		return err
@@ -423,13 +480,15 @@ func run(
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 
-	// Listening explicitly rather than through ListenAndServe means a port
-	// already in use is an error returned from here, before anything has
-	// announced that the server is up.
-	listener, err := net.Listen("tcp", cfg.HTTP.Addr)
-	if err != nil {
-		return fmt.Errorf("listening on %s: %w", cfg.HTTP.Addr, err)
-	}
+	// See api.LimitConnections' doc for why both caps live in one wrapper in
+	// internal/api rather than here, why the per-address cap is checked
+	// ahead of the total one, and why this is not built on
+	// golang.org/x/net/netutil.LimitListener despite copying its shape. Zero
+	// disables either cap, matching every other numeric setting
+	// internal/config exposes; LimitConnections itself treats both-zero as
+	// "return the listener unwrapped" rather than a no-op wrapper.
+	listener = api.LimitConnections(listener, cfg.HTTP.MaxConnections, cfg.HTTP.MaxConnectionsPerAddress, logger)
+
 	if ready != nil {
 		ready(listener.Addr())
 	}
@@ -440,6 +499,9 @@ func run(
 	// out from under them. Every library operation reads the index, so this is
 	// load-bearing rather than a precaution.
 	defer srv.Close()
+	// From here, srv.Close above owns closing listener; the earlier defer backs
+	// off rather than closing it out from under Serve.
+	listenerOwned = true
 
 	// Buffered so the goroutine can send and exit even on the shutdown path
 	// below, where nothing ever receives from this channel.
@@ -592,6 +654,31 @@ func configuredLibraries(cfg config.Config) []library.Library {
 	return libraries
 }
 
+// libraryPaths extracts the configured root paths, for streaming.Options.Roots
+// — the set a stored library row's path is checked against before the streamer
+// will open anything beneath it.
+//
+// It exists because the index is not evidence of configuration. Library
+// reconciliation never deletes a row, so a root an operator has since removed
+// from the configuration still resolves out of the index on every later boot,
+// and without this list the streamer would go on serving files under it. What
+// this boot was actually given has to travel there separately, and this is the
+// carrier.
+//
+// Takes the slice Sync itself returned, not a second pass over cfg: streaming
+// matches these paths against a stored row exactly, so a value read back from
+// storage is structurally guaranteed to agree with it, where re-deriving from
+// cfg would only coincidentally agree for as long as syncOne keeps writing a
+// root's path back unchanged. Empty when nothing is configured, which
+// correctly leaves the streamer trusting no root at all.
+func libraryPaths(libraries []library.Library) []string {
+	paths := make([]string, len(libraries))
+	for i, lib := range libraries {
+		paths[i] = lib.Path
+	}
+	return paths
+}
+
 // numberingOverrides converts cfg's per-library numbering-mode override
 // configuration into the shape internal/scanner consumes: keyed by library
 // name, then by series folder name.
@@ -650,13 +737,55 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 			"no admin token is configured; the administration routes will refuse every request, "+
 				"so no device can be approved and nothing can pair")
 	case len(token) < minAdminTokenBytes:
+		// The token's own length is not logged, unlike the signing key's
+		// equivalent warning in resolveSigningKey: that key is refused and
+		// signs nothing once it is too short, while this token is still
+		// accepted and still authenticates every admin request, so its
+		// length is exactly the fact an online guesser benefits from reading
+		// in a log. recommended is a fixed constant and discloses nothing
+		// about the configured value.
 		logger.WarnContext(ctx,
 			"the admin token is shorter than recommended; it is the credential that approves every device",
-			"bytes", len(token), "recommended", minAdminTokenBytes)
+			"recommended", minAdminTokenBytes)
 	}
 	if len(cfg.Libraries) == 0 {
 		logger.WarnContext(ctx,
 			"no library roots are configured; there is nothing to index")
+	}
+
+	// Unlike the settings above, a zero cap is not a typo this server can
+	// tell apart from a deliberate choice — internal/config.Defaults ships
+	// both positive, so reaching zero here took an explicit override. It is
+	// still worth a line: every route including /healthz is unauthenticated
+	// to a connection, so a cap left at zero is the one setting standing
+	// between an unauthenticated LAN host and the process running out of
+	// memory one connection at a time.
+	if cfg.HTTP.MaxConnections == 0 {
+		logger.WarnContext(ctx,
+			"no total connection cap is configured; a single LAN host can hold open "+
+				"connections without limit")
+	}
+	if cfg.HTTP.MaxConnectionsPerAddress == 0 {
+		logger.WarnContext(ctx,
+			"no per-address connection cap is configured; a single LAN host can claim "+
+				"every connection the total cap allows")
+	}
+	// Legal and never refused by Config.Validate, because nothing about it is
+	// harmful — a household that set both probably meant the smaller one to
+	// add protection beyond the total, and at this setting it does not: one
+	// address can still reach the per-address cap and, since that equals or
+	// exceeds the total, still ends up holding every connection the total
+	// allows. The per-address check does still fire at exact equality — it
+	// refuses that address's next connection before the total's own check
+	// would — but by then the outcome is the same as if only the total cap
+	// existed, which is what this warns about rather than whether the check
+	// technically runs.
+	if cfg.HTTP.MaxConnections > 0 && cfg.HTTP.MaxConnectionsPerAddress >= cfg.HTTP.MaxConnections {
+		logger.WarnContext(ctx,
+			"the per-address connection cap is not below the total; "+
+				"one address can still claim every connection the total allows",
+			"maxConnections", cfg.HTTP.MaxConnections,
+			"maxConnectionsPerAddress", cfg.HTTP.MaxConnectionsPerAddress)
 	}
 
 	for _, lib := range cfg.Libraries {

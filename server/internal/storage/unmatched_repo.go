@@ -65,31 +65,43 @@ func (r *UnmatchedFileRepo) ListByLibrary(ctx context.Context, libraryID string)
 		`SELECT id, library_id, path, reason, seen_at FROM unmatched_file
 		 WHERE library_id = ? ORDER BY seen_at DESC, path`, libraryID)
 	if err != nil {
-		return nil, fmt.Errorf("listing unmatched files: %w", err)
+		return nil, fmt.Errorf("listing unmatched files: %w", translate(err))
 	}
 	defer rows.Close()
 
 	var files []library.UnmatchedFile
 	for rows.Next() {
-		var (
-			file      library.UnmatchedFile
-			libID     sql.NullString
-			seenAt    string
-			parseErr  error
-			seenValue time.Time
-		)
-		if err := rows.Scan(&file.ID, &libID, &file.Path, &file.Reason, &seenAt); err != nil {
-			return nil, fmt.Errorf("listing unmatched files: %w", err)
+		file, err := scanUnmatchedFile(rows)
+		if err != nil {
+			return nil, fmt.Errorf("listing unmatched files: %w", translate(err))
 		}
-		file.LibraryID = stringPtr(libID)
-		if seenValue, parseErr = parseTime(seenAt); parseErr != nil {
-			return nil, fmt.Errorf("listing unmatched files: %w", parseErr)
-		}
-		file.SeenAt = seenValue
 		files = append(files, file)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing unmatched files: %w", err)
+		return nil, fmt.Errorf("listing unmatched files: %w", translate(err))
 	}
 	return files, nil
+}
+
+// scanUnmatchedFile reads one unmatched-file row, in the column order
+// ListByLibrary's SELECT selects them — there is no unmatchedColumns const to
+// check that order against, because ListByLibrary is the table's only query.
+func scanUnmatchedFile(row rowScanner) (library.UnmatchedFile, error) {
+	var (
+		file   library.UnmatchedFile
+		libID  sql.NullString
+		seenAt string
+	)
+	// path and reason are both NOT NULL TEXT, so transposing them scans without
+	// error and silently swaps the values. Order must match the SELECT above.
+	if err := row.Scan(&file.ID, &libID, &file.Path, &file.Reason, &seenAt); err != nil {
+		return library.UnmatchedFile{}, err
+	}
+	file.LibraryID = stringPtr(libID)
+
+	var err error
+	if file.SeenAt, err = parseTime(seenAt); err != nil {
+		return library.UnmatchedFile{}, err
+	}
+	return file, nil
 }

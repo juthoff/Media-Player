@@ -115,10 +115,10 @@ import (
 func TestRescan(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a removed file drops its row and the title that played from it", func(t *testing.T) {
-		// Attributes checked: Counts.FilesRemoved and FilesSeen; ErrNotFound from
-		// MediaFiles().Get, Movies().Get and Episodes().Get; and the surviving
-		// film's and episode's ID and UpdatedAt.
+	t.Run("a removed file tombstones its row and hides the title that played from it", func(t *testing.T) {
+		// Attributes checked: Counts.FilesRemoved and FilesSeen; MediaFile.DeletedAt
+		// for the vanished file; ErrNotFound from Movies().Get and Episodes().Get;
+		// and the surviving film's and episode's ID and UpdatedAt.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -158,18 +158,18 @@ func TestRescan(t *testing.T) {
 		status := runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 2, removed: 2})
 
-		// Deleting the media_file row is the whole of the removal: the schema
-		// cascades from it to the movie or episode that played from it, in one
-		// statement, with no reconciliation pass to get wrong.
-		if _, err := db.MediaFiles().Get(t.Context(), gone.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get() for the deleted file = %v, want ErrNotFound — a row "+
-				"for a file that is not there is a tile that plays nothing", err)
-		}
+		// Tombstoning the media_file row is the whole of the removal since issue
+		// #98: the row and the title that played from it both survive, and every
+		// read a household reaches them by filters on deleted_at instead. What
+		// the household sees is identical to the cascade this replaced — the
+		// title is gone from every listing — but the identifier is still there
+		// for a later scan to resurrect.
+		tombstonedFile(t, db, gone.ID)
 		if _, err := db.Movies().Get(t.Context(), goneFilm.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("Movies().Get() after its file was deleted = %v, want ErrNotFound", err)
+			t.Errorf("Movies().Get() after its file was tombstoned = %v, want ErrNotFound", err)
 		}
 		if _, err := db.Episodes().Get(t.Context(), episodesBefore[0].ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("Episodes().Get() after its file was deleted = %v, want ErrNotFound", err)
+			t.Errorf("Episodes().Get() after its file was tombstoned = %v, want ErrNotFound", err)
 		}
 
 		// A removal that reached the neighbours would be the worst kind of bug
@@ -234,11 +234,11 @@ func TestRescan(t *testing.T) {
 		status := runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1})
 
-		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file at "+
-				"that path is not there any more", err)
-		}
-		after := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/03 - Geheimnisse.mp4")
+		// Tombstoned rather than deleted since #98, but the consequence for a
+		// rename is unchanged: the old path's row is marked gone and plays
+		// nothing, and the new path is a row of its own.
+		tombstonedFile(t, db, before.ID)
+		after := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/03 - Geheimnisse.mp4")
 		if after.ID == before.ID {
 			t.Errorf("the renamed file kept the identifier %q; a path is what this index keys "+
 				"a file by, so a rename mints a new one", after.ID)
@@ -294,12 +294,9 @@ func TestRescan(t *testing.T) {
 		status := runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 1, added: 1, removed: 1, unmatched: 1})
 
-		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file "+
-				"at that path is not there any more", err)
-		}
+		tombstonedFile(t, db, before.ID)
 
-		after := mediaFileAt(t, db, roots[0].ID, "- -.mp4")
+		after := liveFile(t, db, roots[0].ID, "- -.mp4")
 		if after.ID == before.ID {
 			t.Errorf("the renamed file kept the identifier %q; a path is what this index "+
 				"keys a file by, so a rename mints a new one", after.ID)
@@ -365,11 +362,8 @@ func TestRescan(t *testing.T) {
 		status := runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1, unmatched: 1})
 
-		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file "+
-				"at that path is not there any more", err)
-		}
-		after := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/Lügen ohne Nummer.mp4")
+		tombstonedFile(t, db, before.ID)
+		after := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/Lügen ohne Nummer.mp4")
 		if after.ID == before.ID {
 			t.Errorf("the renamed file kept the identifier %q; a rename mints a new one", after.ID)
 		}
@@ -400,10 +394,11 @@ func TestRescan(t *testing.T) {
 
 	t.Run("a file renamed back to a parseable name recovers its title and clears its report entry", func(t *testing.T) {
 		// Attributes checked: the Unmatched report before and after the
-		// recovery; that the episode is rebuilt under the new path; and that
-		// the recovered file's MediaFile.ID and DurationSeconds carry over
-		// from the row the unparseable rename already indexed, rather than a
-		// fresh probe minting a new one.
+		// recovery; the five counters on the recovering scan; that the episode
+		// is rebuilt under the recovered path; that the
+		// recovered file's MediaFile.ID is the tombstoned row's own identifier
+		// rather than the unparsed path's or a freshly minted one; and its
+		// DeletedAt and DurationSeconds.
 		t.Parallel()
 
 		// #62 established that a file can be both indexed and reported at
@@ -423,6 +418,10 @@ func TestRescan(t *testing.T) {
 
 		runScan(t, s, scanner.Request{})
 		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		// Taken before the rename that hides it: since #98 the row at this path
+		// is tombstoned rather than deleted, so this identifier is the one the
+		// recovery below has to hand back.
+		original := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
 
 		renameUnder(t, series,
 			"Dark/Staffel 01/02 - Lügen.mp4",
@@ -430,6 +429,7 @@ func TestRescan(t *testing.T) {
 		runScan(t, s, scanner.Request{})
 
 		unparsed := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/Lügen ohne Nummer.mp4")
+		tombstonedFile(t, db, original.ID)
 		report := unmatchedFor(t, db, roots[0].ID)
 		if len(report) != 1 || report[0].Path != "Dark/Staffel 01/Lügen ohne Nummer.mp4" {
 			t.Fatalf("the root reports %v after the unparseable rename, want the one file under "+
@@ -443,21 +443,39 @@ func TestRescan(t *testing.T) {
 			"Dark/Staffel 01/Lügen ohne Nummer.mp4",
 			"Dark/Staffel 01/02 - Lügen.mp4")
 		status := runScan(t, s, scanner.Request{})
-		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1})
+		// Neither an addition nor an update since #98, which is worth stating
+		// rather than leaving as a blank: the recovered path still holds the
+		// tombstoned row the first rename left behind, and the file it now names
+		// is byte-for-byte the one that row was written from — same size, same
+		// mtime — so needsProbe says no, nothing is re-probed, and neither
+		// counter moves. The resurrection happens through applyProbes'
+		// ClearTombstones pass instead, which is deliberately not a probe and so
+		// deliberately not counted as one. FilesRemoved is the unparsed name
+		// going away in the same pass. The recovery is observable in the rows
+		// below, not in the counters.
+		checkCounts(t, status.Counts, counts{seen: 2, removed: 1})
 
 		if report := unmatchedFor(t, db, roots[0].ID); len(report) != 0 {
 			t.Errorf("UnmatchedFile report = %v, want none — the recovered name is parseable "+
 				"again, so nothing should still read as unmatched", report)
 		}
 
-		// A path is what this index keys a file by, the same as every other
-		// rename in this file — so the recovery re-probes rather than
-		// carrying the unparsed row's identifier over, which is this index's
-		// established, intentional behavior rather than a gap of its own.
-		recovered := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
+		// A path is what this index keys a file by, so the recovery does not
+		// inherit anything from the unparsed name it came back from. What it
+		// does inherit is the row that was already sitting at the recovered
+		// path, tombstoned: same identifier, deleted_at cleared (#98). That is
+		// what keeps a progress row recorded before the mis-rename joinable
+		// afterwards.
+		recovered := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/02 - Lügen.mp4")
 		if recovered.ID == unparsed.ID {
-			t.Errorf("MediaFile.ID = %q after recovery, want a new identifier — a rename mints "+
-				"one, whether the file was reported at its old name or not", recovered.ID)
+			t.Errorf("MediaFile.ID = %q after recovery, want the recovered path's own row — a "+
+				"rename never carries the identifier of the name it came from", recovered.ID)
+		}
+		if recovered.ID != original.ID {
+			t.Errorf("MediaFile.ID = %q after recovery, want %q — the tombstoned row at this "+
+				"path is resurrected rather than replaced, which is the whole of #98's promise "+
+				"that a file coming back keeps the identifier progress was recorded against",
+				recovered.ID, original.ID)
 		}
 		if !equal(recovered.DurationSeconds, unparsed.DurationSeconds) {
 			t.Errorf("DurationSeconds = %s after recovery, want %s — the fake probe is "+
@@ -565,14 +583,17 @@ func TestRescan(t *testing.T) {
 		status := runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, added: 1, removed: 1, unmatched: 1})
 
-		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get() for the old path = %v, want ErrNotFound — the file "+
-				"at that path is not there any more", err)
-		}
+		// Tombstoned rather than deleted (#98) — and this is the case that shows
+		// why SeasonRepo.DeleteEmptyForLibrary had to change with it: the
+		// episode row that played from this file survives the tombstone, so
+		// "the season holds no episode rows" would never again be true and
+		// Staffel 01 would stand forever. "No episode with a live media file"
+		// is what prunes it, and the assertion below is what pins that.
+		tombstonedFile(t, db, before.ID)
 		// The renamed file keeps a media_file row even though it lost its
 		// episode slot: ffprobe reads it before ParseSeries ever sees the
 		// name, the same as the movie and no-leading-number cases above.
-		mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/Ohne Nummer.mp4")
+		liveFile(t, db, roots[0].ID, "Dark/Staffel 01/Ohne Nummer.mp4")
 
 		seasons := seasonsOf(t, db, dark.ID)
 		if len(seasons) != 1 || seasons[0].Number != 2 {
@@ -1192,10 +1213,18 @@ func TestRescan(t *testing.T) {
 				scanner.ReasonNotRegularFile)
 		}
 
-		if _, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Casablanca.mp4"); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().GetByLocation(%q) = %v, want ErrNotFound — the walk classified "+
-				"the replacement before any probe ran, which withdraws the row on the same rule a "+
-				"vanished file's row is withdrawn", "Casablanca.mp4", err)
+		// GetByLocation is deliberately unfiltered on deleted_at — the scanner
+		// reads it to decide whether to resurrect a row — so the withdrawal is
+		// visible as the tombstone rather than as ErrNotFound.
+		withdrawn, err := db.MediaFiles().GetByLocation(t.Context(), roots[0].ID, "Casablanca.mp4")
+		if err != nil {
+			t.Fatalf("MediaFiles().GetByLocation(%q) = %v, want the row still there and marked",
+				"Casablanca.mp4", err)
+		}
+		if withdrawn.DeletedAt == nil {
+			t.Errorf("MediaFile{%s}.DeletedAt is nil — the walk classified the replacement before "+
+				"any probe ran, which withdraws the row on the same rule a vanished file's row is "+
+				"withdrawn", withdrawn.ID)
 		}
 		if films := moviesUnder(t, db, roots[0].ID); len(films) != 1 || films[0].Title != "Metropolis" {
 			t.Errorf("the root holds %v, want the one untouched film — the title that played from "+

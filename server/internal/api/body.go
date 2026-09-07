@@ -35,6 +35,22 @@ var errTrailingContent = errors.New("api: trailing content after the request bod
 // to — and the last is worth refusing for the same reason, since a client
 // sending two positions has a bug that silently discarding one would hide.
 //
+// "The target type does not declare" is encoding/json's own notion of unknown,
+// which is case-insensitive: DisallowUnknownFields only rejects a name with no
+// case-insensitive match, so `allowemptyroot` binds to a field tagged
+// `json:"allowEmptyRoot"` exactly as the correctly-cased name would (#99). A
+// decoder that compared exactly would make that a rejection instead, but every
+// closed body in this API sits behind a route this project already trusts to
+// have vouched for the caller — decodeBody's admin- or device-token-checked
+// caller for everything but the two pairing routes, and those two take no field
+// this loose a match could arm anything with — so the fix would tighten a
+// binding contract_test.go already pins as case-sensitive on the wire (every
+// example in contracts/openapi.yaml is written in the declared casing) without
+// closing a reachable gap. Accepted rather than fixed for that reason, not
+// because it was overlooked; ScanRequest.allowEmptyRoot's own description
+// carries the sharpest instance of it, since it is the one field here that
+// authorises deleting data.
+//
 // It writes nothing to w. The writer is taken so that http.MaxBytesReader can
 // tell net/http to stop reading a body it has already refused; the response to a
 // refusal belongs to the caller, which is what decodeBody does with it. That

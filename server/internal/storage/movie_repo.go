@@ -11,9 +11,19 @@ import (
 )
 
 // movieColumns is the column list every movie query selects, in the order
-// scanMovie reads them.
+// scanMovie reads them. Unqualified: used both as Upsert's INSERT column
+// list, where a table-qualified name would not parse, and by
+// ListIncludingTombstoned's query, which joins nothing and so has no
+// ambiguity to resolve.
 const movieColumns = `id, library_id, media_file_id, title, year, duration_seconds,
 	image_id, added_at, updated_at`
+
+// movieSelectColumns is movieColumns qualified against the m alias, for a
+// query that joins media_file — movie and media_file both have an id and a
+// library_id column, so an unqualified select through that join would be
+// ambiguous.
+const movieSelectColumns = `m.id, m.library_id, m.media_file_id, m.title, m.year,
+	m.duration_seconds, m.image_id, m.added_at, m.updated_at`
 
 // MovieRepo reads and writes films.
 type MovieRepo struct {
@@ -76,10 +86,17 @@ func (r *MovieRepo) Upsert(ctx context.Context, movie library.Movie) (library.Mo
 	return stored, nil
 }
 
-// Get returns one film by identifier, or ErrNotFound.
+// Get returns one film by identifier, or ErrNotFound — including for one
+// whose file is currently tombstoned, which reads as unknown rather than as
+// found-but-unplayable: a household should not be able to open a title for a
+// file the mount no longer has, any more than it could before issue #98, when
+// the row would already have been gone.
 func (r *MovieRepo) Get(ctx context.Context, id string) (library.Movie, error) {
-	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT `+movieColumns+` FROM movie WHERE id = ?`, id)
+	row := r.db.reader.QueryRowContext(ctx, `
+		SELECT `+movieSelectColumns+`
+		FROM movie m
+		JOIN media_file mf ON mf.id = m.media_file_id AND mf.deleted_at IS NULL
+		WHERE m.id = ?`, id)
 
 	movie, err := scanMovie(row)
 	if err != nil {
@@ -88,13 +105,49 @@ func (r *MovieRepo) Get(ctx context.Context, id string) (library.Movie, error) {
 	return movie, nil
 }
 
-// List returns films ordered by title.
-//
-// libraryID is optional: an empty one lists every film in the collection, which
-// is what the API's movie listing asks for. The ordering is by title across all
-// roots rather than within each, which is why the supporting index is not
-// scoped to a library.
+// List returns films ordered by title, excluding one whose file is currently
+// tombstoned — see Get's own doc for why. libraryID is optional: an empty one
+// lists every film in the collection, which is what the API's movie listing
+// asks for. The ordering is by title across all roots rather than within
+// each, which is why the supporting index is not scoped to a library.
 func (r *MovieRepo) List(ctx context.Context, libraryID string) ([]library.Movie, error) {
+	query := `SELECT ` + movieSelectColumns + `
+		FROM movie m
+		JOIN media_file mf ON mf.id = m.media_file_id AND mf.deleted_at IS NULL`
+	var args []any
+	if libraryID != "" {
+		query += ` WHERE m.library_id = ?`
+		args = append(args, libraryID)
+	}
+	query += ` ORDER BY m.title, m.id`
+
+	rows, err := r.db.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing movies: %w", translate(err))
+	}
+	defer rows.Close()
+
+	var movies []library.Movie
+	for rows.Next() {
+		movie, err := scanMovie(rows)
+		if err != nil {
+			return nil, fmt.Errorf("listing movies: %w", translate(err))
+		}
+		movies = append(movies, movie)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing movies: %w", translate(err))
+	}
+	return movies, nil
+}
+
+// ListIncludingTombstoned is List without the tombstone filter, for
+// scanner.loadRoot's own pre-removal snapshot, which must see a
+// tombstone-backed row to resurrect it correctly — carrying its cached
+// ImageID forward rather than clearing it, and skipping a redundant write —
+// the same reason MediaFileRepo.ListByLibrary stays unfiltered. Nothing
+// outside the scanner should call this: an API caller wants List.
+func (r *MovieRepo) ListIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Movie, error) {
 	query := `SELECT ` + movieColumns + ` FROM movie`
 	var args []any
 	if libraryID != "" {
@@ -105,7 +158,7 @@ func (r *MovieRepo) List(ctx context.Context, libraryID string) ([]library.Movie
 
 	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing movies: %w", err)
+		return nil, fmt.Errorf("listing movies: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -113,12 +166,12 @@ func (r *MovieRepo) List(ctx context.Context, libraryID string) ([]library.Movie
 	for rows.Next() {
 		movie, err := scanMovie(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing movies: %w", err)
+			return nil, fmt.Errorf("listing movies: %w", translate(err))
 		}
 		movies = append(movies, movie)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing movies: %w", err)
+		return nil, fmt.Errorf("listing movies: %w", translate(err))
 	}
 	return movies, nil
 }

@@ -68,9 +68,12 @@
 // than against the device and keep working until they expire, which is why that
 // lifetime is capped at an hour.
 //
-// It does not rate-limit. The per-address bound belongs where the address is,
-// which is internal/api; the global cap on open attempts is here, because it is
-// a fact about the index rather than about a caller.
+// It does not rate-limit — how fast one caller may ask belongs where the
+// address is, which is internal/api. What is here is how many attempts may
+// exist at once, whether bounded across the whole server or bounded per
+// caller: both are facts about the index rather than about a request in
+// flight, which is what makes them this package's rather than the rate
+// limiter's. See OpenLimits in internal/storage for why there are two.
 //
 // [ADR 0006]: https://github.com/juthoff/Media-Player/blob/main/docs/decisions/0006-lan-only-plain-http.md
 package auth

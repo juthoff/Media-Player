@@ -1,0 +1,78 @@
+-- 0006_media_file_deleted_at.sql
+--
+-- What this changes: adds media_file.deleted_at, a nullable tombstone
+-- timestamp. Nothing existing is altered.
+--
+-- Why now: issue #98. A vanished file used to mean a real DELETE FROM
+-- media_file, which 0001's ON DELETE CASCADE turns into a DELETE of the
+-- movie or episode that played from it in the same statement — and,
+-- because progress.item_id carries no foreign key (0001's own progress
+-- comment), a title that comes back after that cascade fired gets a freshly
+-- minted movie/episode id with no way to reattach the position recorded
+-- against the old one. A mount taken offline for maintenance and remounted
+-- days later reads, to the scanner, exactly like a deletion — there is no
+-- signal at the walk that tells "gone for good" from "gone for now" — so
+-- reconcile.go's removeVanished can no longer be allowed to fire the
+-- cascade the moment a walk fails to find a file. This column is what lets
+-- it record "not currently found" without destroying the row that makes a
+-- later resurrection cheap: reconcile.go's removeVanished now writes this
+-- column instead of deleting the row, and upsertMediaFileOne's existing
+-- by-location lookup — already unconditional on this column — clears it
+-- the moment the same (library_id, relative_path) is walked again, on the
+-- same row, with the same id.
+--
+-- Ordering constraints: none — the column is added to the existing
+-- media_file table.
+--
+-- No backfill: nullable, and every existing row reads null, meaning live —
+-- exactly the state every row was already in before this migration, since
+-- nothing before it could tombstone a row at all.
+--
+-- media_file_location_unique is deliberately left unchanged. A tombstoned
+-- row still occupies its (library_id, relative_path) slot, and that is the
+-- point: upsertMediaFileOne's lookup by that pair is already unconditional
+-- on deleted_at, so a file reappearing at the same path always finds and
+-- resurrects the existing row rather than colliding with it. Nothing in
+-- this tree ever attempts a fresh INSERT at an occupied path instead of
+-- going through that lookup — the scanner is the only writer of this
+-- table, and both Upsert and UpsertMany route through it — so there is no
+-- call path a partial or relaxed unique index would need to accommodate.
+-- Loosening the index to allow two rows at one path, one live and one
+-- tombstoned, would reintroduce exactly the double-indexing 0001's own
+-- comment on this index exists to prevent, in exchange for guarding
+-- against a write this package cannot issue.
+--
+-- media_file_tombstoned is partial rather than a plain (library_id,
+-- deleted_at) index: it exists solely for MediaFileRepo.ReapTombstoned's own
+-- predicate (library_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?),
+-- which media_file_location_unique cannot serve since deleted_at is not in
+-- it. Without this index that query walks every row under a root to test
+-- deleted_at, on the single writer connection, on every scan — ReapTombstoned
+-- now runs unconditionally (reconcile.go), not only when something is
+-- actually tombstoned. Partial on deleted_at IS NOT NULL so a live row, the
+-- overwhelming majority, costs this index nothing to maintain and the common
+-- nothing-to-reap case is an empty index probe rather than a full scan.
+--
+-- The conventions of 0001 apply unchanged: STRICT, opaque TEXT identifiers,
+-- RFC 3339 UTC text timestamps, named unique indexes, and no triggers.
+
+-- deleted_at is null for a file the last scan found, and the instant a scan
+-- stopped finding it otherwise. It is not "when the file was deleted on the
+-- mount" — the scanner cannot observe that, only that a walk did not see
+-- the path — so it is better read as "since when has this row been
+-- unconfirmed", which is exactly what a reaping policy needs to bound how
+-- long a tombstoned row is kept: see MediaFileRepo.ReapTombstoned.
+--
+-- Set only on a row's own transition from live to tombstoned, never
+-- refreshed by a later scan that still does not find the path: a mount
+-- offline for ten days must read as ten days unconfirmed, not as reset to
+-- zero on every scan that runs against it while it stays offline. Cleared
+-- unconditionally the moment the same (library_id, relative_path) is
+-- walked again — upsertMediaFileOne's ON CONFLICT SET clause writes
+-- excluded.deleted_at on every upsert, and a freshly-walked file's
+-- library.MediaFile value never sets it, so resurrection is a side effect
+-- of the write every probed file already goes through, not a special case.
+ALTER TABLE media_file ADD COLUMN deleted_at TEXT;
+
+CREATE INDEX media_file_tombstoned ON media_file (library_id, deleted_at)
+    WHERE deleted_at IS NOT NULL;

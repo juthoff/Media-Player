@@ -37,7 +37,7 @@
 //     locations, behind a floor that fails if the walk found nothing to walk
 //  4. every operation carries the security it is supposed to — checks: each
 //     operation's `security` override against a closed allowlist, in both
-//     directions: that only getHealth, streamMedia, startPairing and
+//     directions: that only getHealth, streamMedia, getImage, startPairing and
 //     claimPairing are unauthenticated, and that the six operations under
 //     /api/v1/admin name adminAuth rather than inheriting the device token
 //  5. an operation that declares the admin token sits where the middleware looks
@@ -58,14 +58,30 @@
 //  9. the two unauthenticated pairing operations declare a rate limit — checks:
 //     the `'429'` entry under the responses of startPairing and claimPairing,
 //     and that the response component it references exists
-//  10. every request body is closed to unknown fields — checks, for every
+//  10. every operation declares a 500 referencing InternalError — checks: the
+//     `'500'` entry under every operation's responses, that its `$ref` is
+//     exactly `#/components/responses/InternalError` rather than an inline
+//     response, and that the component resolves to the `Error` schema
+//  11. every request body is closed to unknown fields — checks, for every
 //     requestBody in the document: the `$ref` on its media-type schema, the
 //     existence of the component it names, and that component's
 //     `additionalProperties`, behind a floor that fails if the walk found no
 //     request bodies
-//  11. the approval and claim bodies cannot carry each other's code — checks: the
+//  12. the approval and claim bodies cannot carry each other's code — checks: the
 //     property set of PairingClaim and of PairingApproval, and the named
 //     forbidden property on each
+//  13. the conditional and range headers a media operation accepts are declared —
+//     checks, for streamMedia and getImage: that a parameter of each named
+//     header is declared at all, its `in`, its `required`, and that every
+//     reference among their parameters names a component that exists — over the
+//     operation's own `parameters` merged with the ones hoisted onto its path
+//     item
+//  14. the operator-only build detail declares exactly the fields its clients
+//     read — checks: the `$ref` on getServerInfo's 200 application/json schema,
+//     and the `properties` and `required` key sets of the ServerInfo component.
+//     The other half of scenario 6: that one pins what the unauthenticated
+//     probe may say, this one pins what the operation the detail moved to must
+//     go on saying
 //
 // Out of scope:
 //   - Structural validity of the document (`redocly lint` in CI owns that) and
@@ -76,6 +92,17 @@
 //   - Handler-to-operation parity. The generated ServerInterface makes the
 //     compiler enforce it: internal/api asserts it implements that interface,
 //     so an operation added here fails the build until a handler exists.
+//   - Whether an operation's parameter list is *exactly* what is expected, the
+//     way scenario 12 pins a property set. Scenario 13 states a required subset
+//     instead: a dropped declaration takes a header out of three generated
+//     clients while the server goes on honouring it, whereas an optional one
+//     added later is documented and additive, so pinning the whole list would
+//     fail on benign edits without guarding anything more.
+//   - The `schema` of those header parameters, `maxLength` included. The
+//     contract says of RangeHeader's bound that it "describes the contract; it
+//     is not self-enforcing" — the server applies its own limit
+//     (streaming.MaxRangeLength), so a number asserted here would be one no code
+//     reads.
 //   - The prose itself. That every description exists is checkable; that it is
 //     any good is a review question.
 package server_test
@@ -376,6 +403,79 @@ func requestBodies(root *yaml.Node) []requestBody {
 				entry.schema = field(schemas, name)
 			}
 			found = append(found, entry)
+		}
+	}
+	return found
+}
+
+// declaredParameter is one parameter that applies to an operation, resolved to
+// whatever a `$ref` pointed at.
+type declaredParameter struct {
+	// name is the parameter's `name` — the header, path or query key as it goes
+	// on the wire, and what both generators derive their field and property
+	// names from. Empty when ref resolved to nothing.
+	name string
+	// in is the parameter's location: `header`, `path` or `query`.
+	in string
+	// required is `required` as the document spells it, and "" when the key is
+	// absent. Kept as text rather than as a bool so "absent" and "false" — which
+	// mean the same thing to every generator — stay distinguishable from a value
+	// that is neither.
+	required string
+	// ref is the raw `$ref` text, or "" for an inline parameter. Kept so a
+	// reference into nothing is reported as the dangling reference it is rather
+	// than as a parameter nobody declared.
+	ref string
+	// resolved is false only for a ref naming no component. An inline parameter
+	// is resolved by definition.
+	resolved bool
+}
+
+// declaredParameters collects every parameter that applies to an operation: the
+// ones on the operation object and the ones hoisted onto its path item.
+//
+// Both, because OpenAPI merges the two and a request carries the result. A
+// parameter moved up to the path item still reaches every generated client, so a
+// check that read only the operation would report a routine refactor as a
+// removed header — the opposite mistake to the one scenario 8 guards against,
+// which reads the path item because a parameter hoisted there is on the wire
+// exactly like an operation's own.
+//
+// References are resolved so that a parameter written as a `$ref` and one
+// written inline are reported the same way; the contract uses the first spelling
+// throughout today, and neither is what any rule here is about.
+func declaredParameters(root *yaml.Node, op operation) []declaredParameter {
+	const prefix = "#/components/parameters/"
+	defined := field(field(root, "components"), "parameters")
+
+	var found []declaredParameter
+	// Path item first, operation second: callers de-duplicate by name keeping
+	// the last, which is the override precedence OpenAPI 3.0 gives the
+	// operation over the path item it sits under.
+	for _, list := range []*yaml.Node{
+		field(field(field(root, "paths"), op.path), "parameters"),
+		field(op.node, "parameters"),
+	} {
+		if list == nil || list.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, entry := range list.Content {
+			parameter := declaredParameter{ref: text(field(entry, "$ref"))}
+
+			node := entry
+			if parameter.ref != "" {
+				name, isComponent := strings.CutPrefix(parameter.ref, prefix)
+				if node = field(defined, name); !isComponent || node == nil {
+					found = append(found, parameter)
+					continue
+				}
+			}
+
+			parameter.resolved = true
+			parameter.name = text(field(node, "name"))
+			parameter.in = text(field(node, "in"))
+			parameter.required = text(field(node, "required"))
+			found = append(found, parameter)
 		}
 	}
 	return found
@@ -744,19 +844,21 @@ func TestContract(t *testing.T) {
 		t.Parallel()
 
 		// The document sets a global requirement and an operation overrides it.
-		// Four are entitled to be open: the health probe, which a supervisor
+		// Five are entitled to be open: the health probe, which a supervisor
 		// calls without a token; the stream endpoint, which authenticates on its
-		// token's signature instead; and the two pairing operations a device
-		// reaches before it has a token, which cannot require the credential
-		// they exist to hand out. The admin operations must name adminAuth
-		// rather than inherit the device token, because a device token must not
-		// be able to trigger a full rescan, read the scan report, learn which
-		// build is running, approve another device or revoke one.
+		// token's signature instead; the image endpoint, whose content-addressed
+		// id is the only capability an <img src> can carry (ADR 0010); and the
+		// two pairing operations a device reaches before it has a token, which
+		// cannot require the credential they exist to hand out. The admin
+		// operations must name adminAuth rather than inherit the device token,
+		// because a device token must not be able to trigger a full rescan, read
+		// the scan report, learn which build is running, approve another device
+		// or revoke one.
 		//
 		// Without this scenario, an operation added with a stray `security: []`
 		// passes every other check in this file: it would have a route, an
 		// operationId and a description, and it would be wide open. The list is
-		// closed for that reason — a fifth open operation is a failure here
+		// closed for that reason — a sixth open operation is a failure here
 		// until someone writes down why it is entitled to be one.
 		const (
 			open      = "" // no authentication at all
@@ -766,6 +868,7 @@ func TestContract(t *testing.T) {
 		want := map[string]string{
 			"getHealth":      open,
 			"streamMedia":    open,
+			"getImage":       open,
 			"startPairing":   open,
 			"claimPairing":   open,
 			"getServerInfo":  adminTok,
@@ -829,7 +932,7 @@ func TestContract(t *testing.T) {
 			}
 			switch {
 			case got == open:
-				t.Errorf("%s (%s) is unauthenticated; only getHealth, streamMedia, "+
+				t.Errorf("%s (%s) is unauthenticated; only getHealth, streamMedia, getImage, "+
 					"startPairing and claimPairing may be",
 					op.route(), op.id)
 			case expected == open:
@@ -949,7 +1052,7 @@ func TestContract(t *testing.T) {
 		// schema, and the `properties` and `required` key sets of HealthStatus.
 		t.Parallel()
 
-		// getHealth is one of the four operations entitled to answer without a
+		// getHealth is one of the five operations entitled to answer without a
 		// credential, so whatever it returns is returned to anything that can
 		// reach the port. That is why issue #30 moved the build string and the
 		// uptime out of it and behind the admin token in ServerInfo: an exact
@@ -1003,8 +1106,8 @@ func TestContract(t *testing.T) {
 		// membership test.
 		if !slices.Equal(properties, []string{"status"}) {
 			t.Errorf("%s declares %v, want exactly [status] — a field added here is disclosed to "+
-				"every unauthenticated caller, and `version` and `uptimeSeconds` were moved to "+
-				"ServerInfo for that reason", want, properties)
+				"every unauthenticated caller, and `version`, `uptimeSeconds` and "+
+				"`streamingUnsigned` all belong in ServerInfo for that reason", want, properties)
 		}
 
 		// Checked alongside the property set because the two say different things
@@ -1202,6 +1305,77 @@ func TestContract(t *testing.T) {
 		}
 	})
 
+	t.Run("every operation declares a 500 referencing InternalError", func(t *testing.T) {
+		// Attributes checked: the `'500'` entry under every operation's
+		// `responses`, that its `$ref` is exactly the InternalError component
+		// rather than an inline response, that the component exists, and that
+		// it resolves to the Error schema.
+		t.Parallel()
+
+		// Universally quantified over every operation rather than over a named
+		// list, unlike the 429 scenario above: every operation can answer this
+		// one, including getHealth, since a panic recovered from any handler at
+		// all renders through it. A floor first, on the same defence every
+		// other universally-quantified scenario in this file takes: without it,
+		// a `paths:` key renamed out from under `operations` would make this
+		// loop run zero times and report nothing wrong.
+		ops := operations(root)
+		if len(ops) == 0 {
+			t.Fatal("the document declares no operations, so this scenario would pass vacuously")
+		}
+
+		const ref500 = "#/components/responses/InternalError"
+
+		for _, op := range ops {
+			t.Run(op.id, func(t *testing.T) {
+				t.Parallel()
+
+				internal := field(field(op.node, "responses"), "500")
+				if internal == nil {
+					var declared []string
+					for _, response := range entries(field(op.node, "responses")) {
+						declared = append(declared, response.key)
+					}
+					t.Fatalf("%s (%s) declares no 500 response (it has %s); a client generated "+
+						"from this document would have no branch for an unexpected failure",
+						op.route(), op.id, strings.Join(declared, ", "))
+				}
+
+				// An inline response is rejected here, unlike the 429 scenario's
+				// tolerance for one: the whole point of a shared component is
+				// that one sentence is inherited by all three generated clients,
+				// and an inline 500 would silently opt one operation out of that.
+				ref := text(field(internal, "$ref"))
+				if ref != ref500 {
+					t.Fatalf("%s (%s): the 500 is %q, want a $ref to %s",
+						op.route(), op.id, ref, ref500)
+				}
+			})
+		}
+
+		t.Run("InternalError resolves to the Error schema", func(t *testing.T) {
+			// Without this, every operation above could point at a component
+			// whose body drifted to something no generated client can decode as
+			// the shared Error type.
+			t.Parallel()
+
+			defined := field(field(root, "components"), "responses")
+			internalError := field(defined, "InternalError")
+			if internalError == nil {
+				t.Fatal("components.responses.InternalError is not defined, though every operation references it")
+			}
+			schemaRef := text(field(field(field(field(internalError, "content"), "application/json"), "schema"), "$ref"))
+			const wantSchema = "#/components/schemas/Error"
+			if schemaRef != wantSchema {
+				t.Fatalf("InternalError's application/json schema is %q, want %q", schemaRef, wantSchema)
+			}
+			if field(field(root, "components"), "schemas") == nil ||
+				field(field(field(root, "components"), "schemas"), "Error") == nil {
+				t.Fatal("components.schemas.Error is not defined, though InternalError references it")
+			}
+		})
+	})
+
 	t.Run("every request body is closed to unknown fields", func(t *testing.T) {
 		// Attributes checked, per request body in the document: the `$ref` on its
 		// media-type schema, the existence of the component it names, and that
@@ -1332,6 +1506,222 @@ func TestContract(t *testing.T) {
 						tc.schema, properties, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("the conditional and range headers a media operation accepts are declared", func(t *testing.T) {
+		t.Parallel()
+
+		// The two operations that serve bytes rather than JSON, and the request
+		// headers each is specified to honour: seeking on streamMedia is the
+		// client varying `Range`, `If-Range` is what makes a resumed transfer safe
+		// against a file that changed underneath it, and `If-None-Match` is what
+		// earns the `304` both operations declare.
+		//
+		// Nothing else in this file asserts that an operation declares a
+		// parameter at all — scenario 8 asserts the opposite, that three
+		// operations declare none. That gap is silent in a particular way:
+		// dropping the `$ref` from an operation leaves the component defined and
+		// described, so the description walk stays green, the document still
+		// lints, and `make generate` reproduces both trees cleanly. What changes
+		// is only that the header vanishes from StreamMediaParams and from the
+		// TypeScript operation's `parameters.header`, while internal/streaming
+		// goes on honouring it — a client losing the typed way to send a header
+		// the server still reads, with nothing failing anywhere.
+		//
+		// A required subset rather than the exact list: see the file header for
+		// why an added parameter is not the failure this guards against.
+		tests := []struct {
+			id string
+			// want names the headers as they travel on the wire, which is also how
+			// the contract must spell them. Compared case-sensitively for that
+			// reason — both generators key a field off `name`, so `if-range` is a
+			// different field in gen.go and a different property in schema.ts, and
+			// a client written against one spelling sends nothing under the other.
+			want []string
+		}{
+			{id: "streamMedia", want: []string{"Range", "If-Range", "If-None-Match"}},
+			{id: "getImage", want: []string{"If-None-Match"}},
+		}
+
+		byId := make(map[string]operation)
+		for _, op := range operations(root) {
+			byId[op.id] = op
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.id, func(t *testing.T) {
+				// Attributes checked: the `name`, `in` and `required` of each
+				// parameter the operation declares — its own and its path item's,
+				// resolved through `$ref` — and the existence of the component each
+				// reference names.
+				t.Parallel()
+
+				op, ok := byId[tc.id]
+				if !ok {
+					t.Fatalf("no operation with operationId %q in the contract", tc.id)
+				}
+
+				declared := declaredParameters(root, op)
+				// A floor, on the same defence the walking scenarios above take: an
+				// operation whose `parameters` key was renamed or removed whole
+				// would otherwise fail below with "declares no Range" three times
+				// over, which reads as three findings rather than the one that
+				// happened.
+				if len(declared) == 0 {
+					t.Fatalf("%s (%s) declares no parameters at all, though it is specified to accept "+
+						"%s; the whole list is gone rather than one entry of it",
+						op.route(), tc.id, strings.Join(tc.want, ", "))
+				}
+
+				// Keyed on name alone rather than on (name, in) as OpenAPI itself
+				// identifies a parameter: every header this scenario checks for is
+				// unique by name across every location on these two operations, and
+				// the in check below still catches one moved to the wrong location.
+				byName := make(map[string]declaredParameter, len(declared))
+				var names []string
+				for _, parameter := range declared {
+					// A reference into nothing is not a parameter with a missing
+					// field, it is a parameter that reaches no generated client at
+					// all — the same outcome as never declaring one, arrived at by a
+					// typo the document still lints past.
+					if !parameter.resolved {
+						t.Errorf("%s (%s) declares a parameter as %q, which is not defined in "+
+							"components.parameters; a dangling reference generates no parameter in "+
+							"any client", op.route(), tc.id, parameter.ref)
+						continue
+					}
+					byName[parameter.name] = parameter
+					names = append(names, parameter.name)
+				}
+
+				for _, header := range tc.want {
+					parameter, declaredHere := byName[header]
+					if !declaredHere {
+						t.Errorf("%s (%s) declares no %q parameter (it declares %s); the server honours "+
+							"the header regardless, so dropping it here removes it from every generated "+
+							"client while changing nothing about what is served",
+							op.route(), tc.id, header, strings.Join(names, ", "))
+						continue
+					}
+
+					// Where it travels, not merely that it is named. `In: query`
+					// would still generate a parameter of that name in all three
+					// clients, and would put a conditional-request validator in a URL
+					// that every proxy on the way writes to a log.
+					if parameter.in != "header" {
+						t.Errorf("%s (%s) declares %q in %q, want `header`",
+							op.route(), tc.id, header, parameter.in)
+					}
+
+					// Absent and false are the same thing to every generator;
+					// anything else is not. A required conditional header would make
+					// the field non-pointer in gen.go and mandatory in schema.ts,
+					// obliging a client to send a validator on a first request that
+					// has none to send.
+					if parameter.required != "" && parameter.required != "false" {
+						t.Errorf("%s (%s) declares %q with `required: %s`, want false or absent — "+
+							"a conditional request header is optional by definition, and requiring one "+
+							"makes every generated client demand a validator on a first request",
+							op.route(), tc.id, header, parameter.required)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("the operator-only build detail declares exactly the fields its clients read", func(t *testing.T) {
+		// Attributes checked: the `$ref` on getServerInfo's 200 application/json
+		// schema, and the `properties` and `required` key sets of ServerInfo.
+		t.Parallel()
+
+		// The other half of scenario 6. That one pins what the unauthenticated
+		// probe may disclose; this one pins what the operation issue #30 moved
+		// the disclosure *to* must go on saying, and it is checked here rather
+		// than left to the server for two reasons the Go build cannot cover.
+		//
+		// A property added to this schema does not break the Go build at all:
+		// internal/api constructs gen.ServerInfo field by field, so a fourth
+		// field is simply never set, and the operation answers a body the
+		// document promises a key the server never sends. And the
+		// required/optional split reaches the other two generators as a type
+		// obligation Go has no equivalent of — `version` optional is a *string
+		// here and `string | undefined` in schema.ts, while a required
+		// `uptimeSeconds` is what lets a client read the field without a
+		// presence check. Moving either across that line changes the type in
+		// every generated client, and today nothing but a compile error in a
+		// language that happens to notice would say so.
+		const (
+			id     = "getServerInfo"
+			want   = "ServerInfo"
+			prefix = "#/components/schemas/"
+		)
+
+		byId := make(map[string]operation)
+		for _, op := range operations(root) {
+			byId[op.id] = op
+		}
+
+		op, ok := byId[id]
+		if !ok {
+			t.Fatalf("no operation with operationId %q in the contract", id)
+		}
+
+		schema := field(field(field(field(op.node, "responses"), "200"), "content"), "application/json")
+		schema = field(schema, "schema")
+		if schema == nil {
+			t.Fatalf("%s: no 200 application/json schema", id)
+		}
+		if ref := text(field(schema, "$ref")); ref != prefix+want {
+			t.Fatalf("%s answers with %q, want %q — the build detail lives in one named "+
+				"component so that all three generators emit one type for it, and so that the "+
+				"rules below can be stated about it at all", id, ref, prefix+want)
+		}
+
+		component := field(field(field(root, "components"), "schemas"), want)
+		if component == nil {
+			t.Fatalf("%s references %s, which is not defined in components.schemas", id, prefix+want)
+		}
+
+		var properties []string
+		for _, property := range entries(field(component, "properties")) {
+			properties = append(properties, property.key)
+		}
+		// slices.Equal is order-sensitive and entries() preserves document order,
+		// so this is the property set *and* the order the document declares it
+		// in, which is what the health body is pinned to as well.
+		if wantProperties := []string{"version", "uptimeSeconds", "streamingUnsigned"}; !slices.Equal(properties, wantProperties) {
+			t.Errorf("%s declares %v, want exactly %v — the server sets these three field by "+
+				"field, so a fourth property here is a key the document promises and no build "+
+				"of this server sends", want, properties, wantProperties)
+		}
+
+		var required []string
+		if list := field(component, "required"); list != nil && list.Kind == yaml.SequenceNode {
+			for _, entry := range list.Content {
+				required = append(required, entry.Value)
+			}
+		}
+		// The split is the assertion, not the count. `version` is absent from a
+		// build made outside the release pipeline and the server omits the key
+		// entirely, so requiring it would make every generated client demand a
+		// field the ordinary build does not send; the other two are answered on
+		// every response, and leaving either optional would oblige a monitor to
+		// treat "cannot stream" and "did not say" as the same thing.
+		//
+		// Sorted before comparing, unlike properties above: `required` is a set
+		// to OpenAPI, and every generator treats it as one, so a reorder of it
+		// in the document changes nothing any of the three emits — comparing by
+		// document order here would fail on an edit that is not actually a
+		// regression.
+		wantRequired := []string{"uptimeSeconds", "streamingUnsigned"}
+		gotSorted, wantSorted := slices.Clone(required), slices.Clone(wantRequired)
+		slices.Sort(gotSorted)
+		slices.Sort(wantSorted)
+		if !slices.Equal(gotSorted, wantSorted) {
+			t.Errorf("%s requires %v, want exactly %v — `version` is omitted by a build with "+
+				"none to report, and the other two are on every response a client branches on",
+				want, required, wantRequired)
 		}
 	})
 }

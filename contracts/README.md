@@ -51,10 +51,12 @@ tests rather than guidelines because each one is invisible until a client is bei
 - **Every list response is a named component** — `MovieList`, `SeriesList`, `ContinueWatchingList` —
   never an inline object. An inline list gives each generator an anonymous type that consumers
   cannot name.
-- **Exactly four operations are unauthenticated.** The document sets `security: [bearerAuth]`
-  globally; only `getHealth`, `streamMedia`, `startPairing` and `claimPairing` override it with
-  `security: []`. A fifth one appearing is a test failure, which is the point. The list grew once,
-  for pairing, and the reason is recorded below rather than left to the diff.
+- **Exactly five operations are unauthenticated.** The document sets `security: [bearerAuth]`
+  globally; only `getHealth`, `streamMedia`, `getImage`, `startPairing` and `claimPairing` override
+  it with `security: []`. A sixth one appearing is a test failure, which is the point. The list has
+  grown twice — for pairing, and for `getImage` in
+  [ADR 0010](../docs/decisions/0010-image-ids-are-the-capability.md) — and each reason is recorded
+  below rather than left to the diff.
 
 A companion test, `server/generated_output_test.go`, checks the other direction offline: every
 `operationId` here appears in both generated trees, and neither tree is stale. It never runs a
@@ -74,8 +76,13 @@ Pairing sharpens that split rather than blurring it: `approvePairing` is what tu
 unauthenticated request into a device token, so it sits behind `adminAuth` with the scan operations.
 `getServerInfo` is there for a third reason: `getHealth` answers to anyone who can reach the port,
 and an exact build string is the first step in matching a published advisory to a host, so what
-build is running and how long it has been up are read from an admin operation rather than from the
-liveness probe.
+build is running, how long it has been up, and whether the signing key it started with is still
+usable are read from an admin operation rather than from the liveness probe — a bad key does not
+stop the server from starting or from answering `getHealth` with `200`, so this is the only place
+that state is visible before a client tries to stream and fails. It is meant for occasional
+operator use rather than a polling target, since the admin token it costs travels in the clear on
+this LAN and the signing-key state it reports cannot change without a restart — nothing is learned
+by asking twice.
 
 **The pairing flow issues two codes, not one.** A device with no token cannot present one to ask for
 one, so `startPairing` and `claimPairing` are unauthenticated and are therefore the only route from
@@ -86,17 +93,24 @@ make the string being read aloud across a room the same string that mints the cr
 contract states the rest as server requirements, in the same spirit as `StreamToken`: 128 bits of
 entropy in `deviceCode` and 40 in `userCode`, a user-code alphabet with no visually confusable
 characters, a `userCode` unique across every open attempt, constant-time comparison, single-use
-consumption by one conditional write, a minutes-long expiry on the server's own clock, a global cap
-on open attempts, and `429`. Both codes travel in request bodies, never in a path or query, so
-neither can be left behind in an access log — on plain HTTP that log outlives the attempt many times
-over.
+consumption by one conditional write, a minutes-long expiry on the server's own clock, a cap on open
+attempts — both across the whole server and per caller's own address group — and `429`. Both codes
+travel in request bodies, never in a path or query, so neither can be left behind in an access log —
+on plain HTTP that log outlives the attempt many times over.
 
 Two of those bounds exist for reasons worth stating, because both are the kind of thing that looks
 optional. The `userCode` must be unique among open attempts because `approvePairing` names an
 attempt by that code alone — without uniqueness, flooding the server with attempts eventually lands
 one that collides with the code a household is about to approve. And the per-address rate limit is
 not sufficient by itself on a LAN, where one machine can help itself to as many source addresses as
-it wants, which is why there is a global cap as well.
+it wants — a SLAAC-delegated /64 hands out an effectively unlimited number, no spoofing required —
+which is why the global cap is joined by a third bound on how many attempts one address, or one
+IPv6 /64, may hold at once. That third bound has a known limit of its own: on the ordinary home LAN,
+where every device shares one delegated /64, it bounds the household's own ceiling rather than
+isolating a flooding device from it, so a host already on the pairing LAN can still deny pairing —
+more cheaply than exhausting the global cap alone would have required, not less. What it stops
+outright is a flooding device reachable from a different address block, such as one already isolated
+onto its own VLAN or guest network.
 
 Device tokens do not expire; `revokeDevice` is what ends one, and `listDevices` exists so a lost
 device can be named in order to be revoked. Revocation does not reach a stream URL already signed —
@@ -105,7 +119,7 @@ see `StreamToken` — which is why that lifetime is capped at an hour.
 All of this is enforced as of [#13](https://github.com/juthoff/Media-Player/issues/13).
 `server/internal/auth` runs the flow and keeps a hash of every code and every token; `server/internal/api`
 decides which credential a route needs by asking its own router which route a request will reach, so
-the four unauthenticated operations above are the four it exempts and everything else is refused by
+the five unauthenticated operations above are the five it exempts and everything else is refused by
 default.
 
 **A scan's expensive flag and its destructive one are two fields, not one.** `ScanRequest.full`
@@ -130,6 +144,30 @@ that value rather than used as configured, no signing at all below a minimum key
 than a signature that only looks strong, the URI redacted wherever requests are logged, and a
 lifetime capped at one hour. Revocation cannot reach a signature already issued, so the device
 recorded in the payload is for attribution only.
+
+**`getImage` is unauthenticated too, and not in the same way.** `<img src>` has the identical
+limitation to `<video>` — no bearer header — but the answer is not a second signed-URL flow. An
+`imageId` appears inline on every summary a list operation returns, so an issuance step would cost
+one extra request per poster tile on screen, and an expiring URL would defeat the caching a
+content-addressed identifier otherwise offers. So the id *is* the capability: 128 bits of an HMAC
+keyed on a server-side secret no API response ever discloses — not, as an earlier draft of ADR 0010
+tried, a plain hash salted by `library_id`, which turned out to be public to every paired device and
+therefore no secret at all. The consequence is stated in
+[ADR 0010](../docs/decisions/0010-image-ids-are-the-capability.md) and repeated in the operation's
+own description — unlike a stream token, an image id does not expire and cannot be revoked short of
+the frame changing, and it is observable on the wire the same way a stream URL is, so it is
+unguessable rather than unshareable.
+
+**Every operation declares a `500`.** Nothing about a database fault, an unreachable mount or a bug
+is specific to the operation that tripped over it, so the one `InternalError` response hangs off all
+19 rather than off whichever ones happen to touch storage —
+[#29](https://github.com/juthoff/Media-Player/issues/29). `getHealth` included, which reads neither
+the index nor the mount: a panic in any handler is recovered and answered that way, so an operation
+that declared no `500` would be describing a guarantee the server cannot make. A new operation gets
+one too, and because the response is shared that is a single `$ref`. `server/contract_test.go`
+enforces it, quantified over every operation, and refuses an inline `500` in place of the `$ref` —
+unlike the `429` rule above, which tolerates one — since the whole point of the shared component is
+that one sentence reaches all three generated clients.
 
 **`servers: [{url: /}]` is relative on purpose.** The PWA is embedded in the server binary and served
 same-origin, so responses carry no CORS headers and none should be added

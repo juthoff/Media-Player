@@ -16,11 +16,12 @@ needs one, with the admin token kept separate from a device's. `config/`, `libra
 `media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, and grabs a
 frame with `ffmpeg` for the thumbnail a scan caches. `scanner/` collects those frames again once a
 scan has covered every root and nothing about the index is left unaccounted for — a root whose
-failure is known to have changed nothing does not by itself stop that. One operation still answers
-`501` — `getImage`,
-which now waits not on the pictures but on how a request for one is to be authenticated, since an
-`<img>` tag cannot send the bearer header the contract asks for (issue #26) — and `webui/` is still
-empty.
+failure is known to have changed nothing does not by itself stop that. `api/` serves those frames
+back: `getImage` reads the cached file for an image id and serves it whole, unauthenticated
+because issue #26 settled in
+[ADR 0010](../docs/decisions/0010-image-ids-are-the-capability.md) that the content-addressed id is
+itself the capability (issue #196). Every operation the contract declares now has a real handler —
+`webui/` is still empty.
 
 ## What's in here
 
@@ -72,7 +73,7 @@ without the surrounding repository.
 
 | File | Checks |
 |---|---|
-| `contract_test.go` | The contract describes *this* API: every v1 endpoint present, `operationId`s unique, prose on every node, exactly four unauthenticated operations, list responses resolve to named components. Parses into generic `yaml.Node`s on purpose — typed structs would silently drop the very fields a missing-description check is looking for. |
+| `contract_test.go` | The contract describes *this* API: every v1 endpoint present, `operationId`s unique, prose on every node, exactly five unauthenticated operations, list responses resolve to named components. Parses into generic `yaml.Node`s on purpose — typed structs would silently drop the very fields a missing-description check is looking for. |
 | `generated_output_test.go` | Drift. Every `operationId` appears in `ServerInterface` and in `schema.ts`'s `operations`, and the generator versions in both banners match what `go.mod` pins. Fully offline; it never runs a generator. |
 | `generate_script_test.go` | `tools/generate.sh`'s exit contract, by removing each prerequisite in turn from a stubbed `PATH` in a `t.TempDir()` copy. |
 

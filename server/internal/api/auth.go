@@ -24,23 +24,27 @@ const adminPrefix = "/api/v1/admin"
 // openPatterns are the routes reachable with no credential at all, spelled as
 // the mux registers them.
 //
-// It is a closed set of four, and each is here for a reason the contract
+// It is a closed set of five, and each is here for a reason the contract
 // records. /healthz, so the add-on supervisor can probe a container without
-// being handed a credential to hold. /stream/{token}, because it authenticates
-// itself with an HMAC signature — a video element will not attach a header, so
-// the credential is in the URL and internal/streaming checks it. And the two
-// pairing routes, because a device with no token cannot present one to ask for
-// one; they are the only route this API has from no credential to a credential,
+// being handed a credential to hold. /stream/{token} and /images/{id}, because
+// neither a video element nor an <img> tag will attach a header, so each
+// authenticates itself a different way in the URL instead — an HMAC signature
+// internal/streaming checks for the first, and the id's own 128 bits of a
+// keyed HMAC for the second (see ADR 0010). And the two pairing
+// routes, because a device with no token cannot present one to ask for one;
+// they are the only route this API has from no credential to a credential,
 // which is why they are also the only routes under a rate limit.
 //
-// A fifth entry appearing here is a change to what an unauthenticated caller can
-// reach. Two independent lists guard that: server/contract_test.go holds the
-// four operations the specification marks `security: []`, and auth_test.go holds
-// the four routes this server actually leaves open and drives each one. Neither
-// can see this map, which is the point — an edit here has to survive both.
+// A sixth entry appearing here is a change to what an unauthenticated caller
+// can reach. Two independent lists guard that: server/contract_test.go holds
+// the five operations the specification marks `security: []`, and
+// auth_test.go holds the five routes this server actually leaves open and
+// drives each one. Neither can see this map, which is the point — an edit here
+// has to survive both.
 var openPatterns = map[string]bool{
 	"GET /healthz":               true,
 	"GET /stream/{token}":        true,
+	"GET /api/v1/images/{id}":    true,
 	"POST /api/v1/pairing":       true,
 	"POST /api/v1/pairing/claim": true,
 }
@@ -90,7 +94,7 @@ type deviceKey struct{}
 // deviceFromContext returns the device that authenticated the request, and
 // whether there was one.
 //
-// There is not, on the four open routes. A handler that needs a device is
+// There is not, on the five open routes. A handler that needs a device is
 // therefore behind requireDevice by construction, and the boolean is the
 // compiler-visible reminder of that rather than a case anyone expects to hit.
 func deviceFromContext(ctx context.Context) (library.Device, bool) {
@@ -125,7 +129,7 @@ func deviceFromContext(ctx context.Context) (library.Device, bool) {
 // either way: Handler and ServeHTTP run the same matcher over the same
 // unmutated request, so whatever one decides the other decides too, and in the
 // redirect case the handler that runs is the redirect. Classification cannot
-// disagree with routing, which is the whole property, and it is what a fifth
+// disagree with routing, which is the whole property, and it is what a sixth
 // entry in openPatterns would have to preserve.
 func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +202,12 @@ func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 // It costs one indexed read on a request that has already been refused, and it
 // discloses nothing a device does not already know: the caller learns that the
 // token it sent is its own, which it sent.
+//
+// It does disclose one thing a *credential-less* prober cannot otherwise
+// learn: this 403 exists only on a requireAdmin route, so a caller already
+// holding a valid device token can use it to tell an admin route from a
+// device one — the split requirementFor's own doc says an unauthenticated
+// probe cannot make (#88).
 func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request) {
 	_, err := s.auth.Device(r.Context(), bearerToken(r))
 	switch {
@@ -224,6 +234,52 @@ func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request) {
 // credential: refusing an unknown path for want of a token would tell an
 // unauthenticated caller nothing useful and would make every mistyped URL look
 // like an authentication problem.
+//
+// That choice has a cost knowingly accepted rather than overlooked (#88): with
+// no credential at all, requireAdmin and requireDevice both answer the same
+// 401 refuseAdmin and unauthorized already share, so probing cannot tell an
+// admin route from a device one. What it does recover is the route table
+// itself — a registered path answers 401 or 200 and an unregistered one
+// answers 404 — a coarser version of the version/uptime fingerprint #30
+// already moved behind the admin token, out of getHealth's unauthenticated
+// response.
+//
+// The recovered route table is closer to a contract version than a
+// capability set: every route the contract declares is registered
+// unconditionally by HandlerWithOptions whether or not the operation is
+// actually implemented (log.go's own doc still remembers a build where every
+// unimplemented one answered 501), so probing today learns little beyond
+// what contracts/openapi.yaml already discloses at rest. What it buys is a
+// future oracle, once two shipped builds first diverge in the route set.
+//
+// A cheaper close than answering 404 to every credential-less admin request
+// exists and was not taken: answer 404 only when no Authorization header was
+// sent at all, keeping 401/403 the moment any bearer token is presented, so
+// a mistyped path stays distinguishable from a right one with a stale token.
+// bearerToken already gives that discriminator for free. Left unadopted
+// because it is a second classification axis — status depends on whether a
+// header was sent, not only on which route matched — that the contract does
+// not describe and contract_test.go's route table cannot express, for a
+// residual (above) that is mostly a contract restatement rather than new
+// information.
+//
+// Closing the residual by answering 404 to any credential-less admin request
+// was weighed and rejected on the same conflation in the other direction
+// from the empty-pattern case above: a caller with a right path and no token
+// would look identical to one with a wrong path entirely. Rejected in part
+// on a reachability boundary of a direct TCP connection to this port, which
+// today is the LAN (ADR 0006, as corrected for #31) — a boundary this server
+// enforces nowhere else: nothing here validates Host or Origin, so a browser
+// a household member has open on any internet page can be made to treat a
+// LAN address as same-origin by DNS rebinding, and would recover this same
+// fingerprint from outside it — see #372, which tracks that boundary itself
+// rather than this one residual of it. Both halves of the decision as it
+// stands are pinned by auth_test.go: an unmatched path answering 404 rather
+// than 401 ("a path that matches no route"), and every registered route
+// answering 401 with no credential regardless of tier ("every generated
+// route requires a credential"). Which tier a route is in is a separate
+// disclosure refuseAdmin's own 403 makes to a caller already holding a
+// valid device token; see its doc.
 func requirementFor(pattern string) requirement {
 	switch {
 	case pattern == "" || pattern == "/":

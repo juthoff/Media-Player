@@ -480,8 +480,9 @@ type EpisodeSummary struct {
 // passing an internal error through untouched.
 type Error struct {
 	// Code A short, stable, machine-readable reason — `not_found`,
-	// `unauthorized`, `invalid_request`, `not_playable`, `scan_in_progress`.
-	// Safe to branch on, unlike the message.
+	// `unauthorized`, `invalid_request`, `not_playable`,
+	// `scan_in_progress`, and `internal_error`, which every operation can
+	// answer with. Safe to branch on, unlike the message.
 	//
 	// The set is open: it grows as the server does, so a client must treat
 	// an unrecognised code as a generic failure rather than assuming the
@@ -562,7 +563,13 @@ type LibraryScanSummary struct {
 	// Example: 3
 	FilesAdded int `json:"filesAdded"`
 
-	// FilesRemoved How many entries were dropped because their file had disappeared.
+	// FilesRemoved How many entries this library's run newly marked as no longer
+	// found, because the walk stopped finding their file. Their titles
+	// leave every listing at that point. An entry an earlier run already
+	// marked this way, and that is still missing, is not counted again —
+	// otherwise a mount that is merely offline would report the same
+	// absence on every scan.
+	//
 	//
 	// Example: 0
 	FilesRemoved int `json:"filesRemoved"`
@@ -873,7 +880,9 @@ type PairingApproval struct {
 	UserCode string `json:"userCode"`
 }
 
-// PairingClaim The device's proof that it is the one that started this pairing attempt.
+// PairingClaim The device's proof that it is the one that started this pairing attempt
+// — the code is necessary but not sufficient, since the request must also
+// come from the address that opened the attempt (see `startPairing`).
 // Closed to unknown fields — a body that also names a user code is rejected
 // rather than ignored, since accepting both would let a caller redeem an
 // attempt using only the code that was displayed.
@@ -914,9 +923,19 @@ type PairingRequest struct {
 	//
 	// It is the only thing an approver knows about what they are letting
 	// in, so a server strips control and bidirectional-override characters
-	// before storing it. A name free to reorder its own display can claim
-	// to be a device it is not at the one moment that judgement is being
-	// made.
+	// before storing it, and collapses whatever whitespace remains to a
+	// single space between words with none at either end — a forced line
+	// break inside the name is exactly as able to misrepresent the
+	// approval screen as a reordering character is. A name free to
+	// reorder or reshape its own display can claim to be a device it is
+	// not at the one moment that judgement is being made.
+	//
+	// minLength and maxLength are measured on the name after this, not
+	// on the string sent. Both operations only ever remove or merge
+	// characters, so a name over 64 characters as sent can still be
+	// accepted once the removed or merged ones are no longer counted,
+	// and a name that reads as non-empty as sent can still be refused as
+	// missing if nothing survives.
 	//
 	//
 	// Example: Living room iPad
@@ -1129,18 +1148,25 @@ type ScanRequest struct {
 	// library somebody emptied, and from the server the two are
 	// indistinguishable.
 	//
-	// This is the destructive override, and what it costs cannot be undone by
-	// scanning again. Every indexed file under that root is deleted, except
-	// one the scan itself found reason to leave standing — a subtree it
-	// could not finish looking at, or a directory it found renamed to a
-	// hidden name rather than genuinely gone; the response's `unmatched`
-	// array names those. For everything else, the film or episode that
-	// played from each deleted file goes with it. Titles are identified by
-	// a value the server mints rather than by their path, so when the files
-	// return they return as different titles — while every saved playback
-	// position still refers to the old ones. Nothing rejoins the two
-	// afterwards: continue-watching for that library is empty from then on,
-	// permanently.
+	// This is the destructive override. Every indexed file under that root
+	// is marked as no longer found, except one the scan itself found reason
+	// to leave standing — a subtree it could not finish looking at, or a
+	// directory it found renamed to a hidden name rather than genuinely
+	// gone; the response's `unmatched` array names those. For everything
+	// else, the film or episode that played from each marked file
+	// disappears from every listing exactly as if it had been deleted, and
+	// a scan run again while it stays absent leaves it that way — but the
+	// row itself is not deleted yet, and if the file returns before it is,
+	// a later scan finds it, restores the same title under the same
+	// identifier, and every saved playback position for it is exactly as
+	// it was. Only once a marked file has stayed absent for a retention
+	// window measured in weeks is its row actually removed: past that
+	// point the film or episode is really gone, a file returning at that
+	// path afterwards is indexed as a new title with a new identifier, and
+	// continue-watching for the old one is empty from then on, permanently.
+	// Send this flag only once that outcome is acceptable if the root
+	// turns out not to be as empty as it looked — not on the assumption
+	// that the window offers a safe way to find out.
 	//
 	// Those exceptions are permanent, not a gap this flag will one day
 	// close: it cannot reach a subtree the walk could not finish looking
@@ -1157,6 +1183,17 @@ type ScanRequest struct {
 	//
 	// Send it only for a root confirmed by hand to be genuinely empty. It is
 	// independent of `full`, and neither implies the other.
+	//
+	// The server matches this field's name case-insensitively, along with
+	// every other field in a closed request body (`libraryIds` and `full`
+	// above included): `allowemptyroot` and `ALLOWEMPTYROOT` both bind here
+	// exactly as `allowEmptyRoot` does. That follows from how a closed body
+	// is enforced — a name is rejected only once it matches no declared
+	// field at all, and Go's JSON decoder considers a case-insensitive
+	// match a match — and is accepted rather than tightened because every
+	// route a body this shape reaches has already vouched for the caller;
+	// send the name as shown regardless, since that is what every other
+	// client and every example on this page does.
 	//
 	//
 	// Example: false
@@ -1217,7 +1254,13 @@ type ScanStatus struct {
 	// Example: 3
 	FilesAdded *int `json:"filesAdded,omitempty"`
 
-	// FilesRemoved How many entries the run has dropped because their file had disappeared. Omitted while `state` is `idle`.
+	// FilesRemoved How many entries the run has newly marked as no longer found,
+	// because the walk stopped finding their file. Their titles leave
+	// every listing at that point. An entry an earlier run already marked
+	// this way, and that is still missing, is not counted again —
+	// otherwise a mount that is merely offline would report the same
+	// absence on every scan. Omitted while `state` is `idle`.
+	//
 	//
 	// Example: 0
 	FilesRemoved *int `json:"filesRemoved,omitempty"`
@@ -1504,12 +1547,41 @@ type SeriesSummary struct {
 	Year *int `json:"year,omitempty"`
 }
 
-// ServerInfo Which build is running and how long it has been up — what an operator
-// needs to tell two deployments apart, or to see that a container has been
-// restarting.
+// ServerInfo Which build is running, how long it has been up, and whether it can
+// currently sign a stream URL — what an operator needs to tell two
+// deployments apart, to see that a container has been restarting, or to
+// catch a bad signing key that `/healthz` alone would not show.
 type ServerInfo struct {
-	// UptimeSeconds How long this process has been running, in seconds. Always present
-	// once the server is answering at all.
+	// StreamingUnsigned `true` when the server has no usable signing key, so no
+	// `createStreamUrl` call that reaches the signing step can succeed
+	// — it fails closed with a `500`, regardless of whether the title
+	// it names would otherwise play — and every `streamMedia` request
+	// answers `403` instead, including one carrying a token minted by
+	// an earlier boot that had a usable key: this server has none to
+	// verify it against.
+	//
+	// A misconfigured or too-short signing key does not stop the server
+	// from starting or from answering `/healthz` with `200` — the
+	// alternative would turn a bad key into a restart loop — so this is
+	// the only place that state is visible before a client actually
+	// tries to stream and gets a failure with no explanation. An
+	// operator or a monitoring tool should treat `true` here as
+	// equivalent to the server being down for playback, whatever
+	// `/healthz` says — but see `getServerInfo`'s own description for
+	// why that monitoring should use a scoped credential rather than
+	// poll this operation with the bootstrap admin token.
+	//
+	//
+	// Example: false
+	StreamingUnsigned bool `json:"streamingUnsigned"`
+
+	// UptimeSeconds How long this process has been running, in seconds, measured from
+	// the instant its listener began accepting connections — not from
+	// when the process started, which can differ by as long as index
+	// migration takes. Always present once the server is answering at
+	// all, and never negative: the server floors the value at zero
+	// rather than reporting one, on the off chance its own clock read
+	// loses the ordering guarantee it normally has.
 	//
 	//
 	// Example: 86400
@@ -1643,6 +1715,9 @@ type EpisodeId = Id
 // IfNoneMatchHeader A previously returned entity tag.
 type IfNoneMatchHeader = string
 
+// IfRangeHeader A previously returned entity tag, or an HTTP-date.
+type IfRangeHeader = string
+
 // ImageId An opaque, stable identifier. Clients should treat it as an unparsed
 // string: a library identifier survives rescans of an unchanged file and a
 // device identifier lasts as long as the pairing does, but nothing about
@@ -1734,6 +1809,15 @@ type BadRequest = Error
 // passing an internal error through untouched.
 type Forbidden = Error
 
+// InternalError The body of every failed request. The same shape for all status codes, so
+// a client has one error path rather than one per endpoint.
+//
+// Neither `message` nor `details` may carry an absolute filesystem path, a
+// token, a signed URL, or a database identifier. The mount layout is not a
+// client's business, and an error body is the easiest place to leak it by
+// passing an internal error through untouched.
+type InternalError = Error
+
 // NotFound The body of every failed request. The same shape for all status codes, so
 // a client has one error path rather than one per endpoint.
 //
@@ -1765,6 +1849,9 @@ type Unauthorized = Error
 type GetImageParams struct {
 	// IfNoneMatch An `ETag` from an earlier response. The server answers `304 Not Modified`
 	// when the resource still matches.
+	//
+	// Sent more than once, the header is malformed rather than a validator to
+	// check: the request is answered `400` without any value being matched.
 	IfNoneMatch *IfNoneMatchHeader `json:"If-None-Match,omitempty"`
 }
 
@@ -1781,10 +1868,36 @@ type StreamMediaParams struct {
 	// The length bound below describes the contract; it is not self-enforcing.
 	// Nothing in an HTTP server applies an OpenAPI constraint to a header, so
 	// the server rejects an over-long or multi-range value itself.
+	//
+	// This is a different case from sending the header itself more than
+	// once, which is a malformed request rather than a range to satisfy: it
+	// is answered `400`, before any value is looked at.
 	Range *RangeHeader `json:"Range,omitempty"`
+
+	// IfRange An `ETag` or an HTTP-date from an earlier response, sent alongside
+	// `Range` to make a resumed download safe against a file that changed in
+	// between. When the validator no longer matches, the `Range` header is
+	// ignored and the whole file is sent with `200` instead of `206` — never
+	// a `416` — so a stale resume falls back to a full re-download rather
+	// than failing outright.
+	//
+	// The match is strong, per RFC 7232 section 2.3.2: a weak entity tag
+	// (one prefixed `W/`) never satisfies it. A date
+	// form must match the file's last-modified time exactly — one merely
+	// older than the file's does not satisfy it — and a value that is
+	// neither a quoted entity tag nor an HTTP-date is treated as a
+	// non-match rather than as a bad request.
+	//
+	// Sending the header more than once is the one case here that is: a
+	// repeated `If-Range` is malformed rather than a validator to check, and
+	// is answered `400` without any value being matched.
+	IfRange *IfRangeHeader `json:"If-Range,omitempty"`
 
 	// IfNoneMatch An `ETag` from an earlier response. The server answers `304 Not Modified`
 	// when the resource still matches.
+	//
+	// Sent more than once, the header is malformed rather than a validator to
+	// check: the request is answered `400` without any value being matched.
 	IfNoneMatch *IfNoneMatchHeader `json:"If-None-Match,omitempty"`
 }
 
@@ -1811,7 +1924,7 @@ type ServerInterface interface {
 	// RevokeDevice Revoke a device's token
 	// (DELETE /api/v1/admin/devices/{id})
 	RevokeDevice(w http.ResponseWriter, r *http.Request, id DeviceId)
-	// GetServerInfo Read which build is running and how long it has been up
+	// GetServerInfo Read which build is running, how long it has been up, and whether it can stream
 	// (GET /api/v1/admin/info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
 	// ApprovePairing Approve a pairing attempt by its user code
@@ -2287,6 +2400,25 @@ func (siw *ServerInterfaceWrapper) StreamMedia(w http.ResponseWriter, r *http.Re
 		}
 
 		params.Range = &Range
+
+	}
+
+	// ------------- Optional header parameter "If-Range" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Range")]; found {
+		var IfRange IfRangeHeader
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Range", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Range", valueList[0], &IfRange, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Range", Err: err})
+			return
+		}
+
+		params.IfRange = &IfRange
 
 	}
 

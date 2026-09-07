@@ -33,8 +33,8 @@ const (
 	// The map is keyed by something a caller chooses, so it needs a ceiling: on a
 	// LAN one machine can help itself to as many source addresses as it likes,
 	// and a limiter that grew a bucket for each would be a way to exhaust a Pi's
-	// memory through the very endpoint it protects. Reaching the ceiling drops
-	// the whole table rather than evicting cleverly — see reserve.
+	// memory through the very endpoint it protects. Reaching the ceiling makes
+	// room rather than dropping the whole table — see evictOldest.
 	limiterCapacity = 1024
 )
 
@@ -49,7 +49,12 @@ const (
 //
 // It is not a general-purpose limiter and is not applied to any other route. A
 // connection cap and a per-address limit on the listener as a whole is a
-// separate concern, tracked as issue #41.
+// separate concern and sits a layer below this one, bounding connections at
+// accept time rather than requests at a route: LimitConnections in
+// connlimit.go, which cmd/mediaserver hands both caps to in one call (issue
+// #41). Nothing here consults that count, or the other way round — a caller
+// within its connection allowance is still rate limited on these three
+// routes.
 //
 // It is safe for concurrent use.
 type limiter struct {
@@ -89,15 +94,11 @@ func (l *limiter) reserve(key string) (retryAfter time.Duration) {
 
 	bucket, tracked := l.buckets[key]
 	if !tracked || now.Sub(bucket.startedAt) >= pairingWindow {
-		// Dropping the whole table rather than evicting the least recently used
-		// one: an LRU here would be a data structure to maintain, and the only
-		// cost of forgetting everything is that a handful of addresses get a
-		// fresh window early. Reaching this at all takes a thousand distinct
-		// addresses, which on a home LAN is an attack rather than a Sunday
-		// evening — and an attacker who forces it gains one window's worth of
-		// attempts against a code they still cannot guess.
-		if len(l.buckets) >= limiterCapacity {
-			clear(l.buckets)
+		// Only a genuinely new key can grow the map past its ceiling — an
+		// expiring window is replacing its own entry, not adding one — so the
+		// check and the eviction it can trigger are gated on !tracked.
+		if !tracked && len(l.buckets) >= limiterCapacity {
+			l.evictOldest()
 		}
 		l.buckets[key] = &window{startedAt: now, count: 1}
 		return 0
@@ -108,6 +109,51 @@ func (l *limiter) reserve(key string) (retryAfter time.Duration) {
 	}
 	bucket.count++
 	return 0
+}
+
+// evictOldest makes room for one more key at the capacity ceiling.
+//
+// It reclaims every bucket whose window has already elapsed first, rather
+// than the single oldest: reaching the ceiling at all means a burst of new
+// keys arrived recently, and under that burst most of the table is usually
+// stale rather than merely old, so a full sweep both frees this call's one
+// slot and stops the very next several calls from paying the same O(n) scan
+// again. A caller still being rate limited gets a fresh startedAt every
+// pairingWindow, so nothing live is ever reclaimed this way. Only when
+// nothing is stale — every tracked key opened its window within the last
+// pairingWindow, so the flood is sustained rather than merely bursty — does
+// it fall back to evicting the single oldest bucket: a window still being
+// rate limited gets replaced wholesale when it reopens (above) rather than
+// incrementally, so there is no separate last-access timestamp to track, and
+// startedAt is already the correct proxy for how stale a live bucket is.
+//
+// That fallback is the worst case this leaves: a sustained flood of distinct
+// live addresses, none of them ever stale, pays two full O(n) passes per
+// admitted key rather than one. At limiterCapacity's size that is still a
+// fraction of a millisecond under the one mutex every pairing request
+// serializes on, which is the trade this function makes — it costs more per
+// call than dropping the whole table did, in exchange for never dropping a
+// caller's live window for a reason unrelated to it.
+func (l *limiter) evictOldest() {
+	now := l.now()
+	for key, bucket := range l.buckets {
+		if now.Sub(bucket.startedAt) >= pairingWindow {
+			delete(l.buckets, key)
+		}
+	}
+	if len(l.buckets) < limiterCapacity {
+		return
+	}
+
+	var oldestKey string
+	var oldestAt time.Time
+	first := true
+	for key, bucket := range l.buckets {
+		if first || bucket.startedAt.Before(oldestAt) {
+			oldestKey, oldestAt, first = key, bucket.startedAt, false
+		}
+	}
+	delete(l.buckets, oldestKey)
 }
 
 // limitPairing admits one pairing request, or answers 429 and reports that it
@@ -151,7 +197,12 @@ func (s *Server) limitPairing(w http.ResponseWriter, r *http.Request) bool {
 // way.
 const tooManyPairings = "too many pairing attempts; wait before trying again"
 
-// clientAddr is what the pairing limit counts against.
+// clientAddr is the address a pairing request is attributed to: what the
+// pairing limit counts against, and, since issue #83, what a pairing attempt
+// is bound to — startPairing records it and claimPairing must match it. Both
+// uses need the same derivation, so a change made for one has to hold for the
+// other: narrowing it for the limiter's sake would also narrow who may claim
+// an attempt.
 //
 // The host alone, without the ephemeral port, since a caller gets a new port per
 // connection and counting those would be counting nothing. There is no
@@ -160,9 +211,12 @@ const tooManyPairings = "too many pairing attempts; wait before trying again"
 // proxy vouches for, and honouring it would hand every address in the limiter to
 // whoever wanted one.
 //
-// A RemoteAddr with no port — which httptest and a Unix socket both produce — is
-// used as it stands rather than dropped, so a limit still applies where the
-// split fails.
+// A RemoteAddr with no port — which a Unix socket produces — is used as it
+// stands rather than dropped, so a limit still applies where the split fails.
+// That fallback value is also what gets persisted and compared for pairing:
+// an empty RemoteAddr would produce "", which storage.PairingRepo refuses on
+// both sides of the comparison rather than letting it become a wildcard match
+// against a pre-migration row — see 0005's migration comment.
 func clientAddr(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

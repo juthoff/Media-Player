@@ -64,11 +64,14 @@
 //     `umask 000` leaves identical modes with and without the floor. What the
 //     floor alone covers is what is created after that pass, which no test can
 //     produce on demand.
-//   - That main calls applyUmask before run. No test process runs main — the
-//     test binary supplies its own — so nothing behavioural can observe the
-//     order, and an assertion on main's first statement would be a claim about
-//     the syntax tree rather than about what the server does. Recorded here as
-//     unverified rather than left to look tested.
+//   - That main calls applyUmask before run rather than after it. Both orders
+//     leave the same mask installed once main has returned, so nothing
+//     behavioural can observe the difference, and an assertion on main's first
+//     statement would be a claim about the syntax tree rather than about what
+//     the server does. Recorded here as unverified rather than left to look
+//     tested. That main installs the floor at all is verified —
+//     mainentry_test.go runs main for the one argument list that lets it return
+//     and reads the mask back afterwards.
 package main
 
 import (

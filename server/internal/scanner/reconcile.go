@@ -168,9 +168,19 @@ type rootIndex struct {
 //     the two cases this whole check is skipped for: the removal pass is
 //     skipped for both too, so the rows it would protect are already safe
 //     without it.
-//   - The removal pass runs before the titles are written. A file that has gone
-//     frees the episode slot it held, so removing first turns most of what
-//     would otherwise be a unique-index collision into an ordinary insert.
+//   - The removal pass runs before the titles are written, so that a file this
+//     scan found gone is already settled by the time anything below claims a
+//     slot. What that ordering buys is narrower since #98 than it was: the
+//     pass tombstones rather than deletes, and a tombstoned episode row goes
+//     on holding episode_number_unique (season_id, episode_number), so a file
+//     that moved to a new path while keeping its number can now meet its own
+//     stale slot and be reported through the existing ReasonEpisodeSlotHeld
+//     machinery rather than replacing it — an accepted outcome, not a crash,
+//     and one that can persist until MediaFileRepo.ReapTombstoned takes the
+//     old row. See ADR 0011's Consequences, the bullet beginning "A renamed or
+//     moved file can collide with its own stale slot for up to thirty days",
+//     for the mechanics and the tracking issue (#375); nothing about the pass
+//     order changes it either way, which is why it is not re-derived here.
 //   - Thumbnails are extracted after the removal and before the titles. After,
 //     so that no frame is grabbed from a file that has gone; before, because the
 //     title rows are what carry the identifiers the extraction produces.
@@ -224,7 +234,7 @@ func (s *Scanner) scanRoot(
 		// rootUntouchedError.
 		files, listErr := s.db.MediaFiles().ListByLibrary(ctx, lib.ID)
 		if listErr == nil {
-			return summary, nil, untouched(produced, files, err)
+			return summary, nil, untouched(s.imageIDKey, produced, files, err)
 		}
 		// The read will not answer either, so there is nothing to protect by
 		// and nothing distinguishes this root's untitled frames from ones a
@@ -241,6 +251,33 @@ func (s *Scanner) scanRoot(
 	// Retained entries count too: a file the walk could not stat is still a file
 	// on the mount, and the empty-root guard below turns on this being zero.
 	summary.FilesSeen = len(walked.files) + len(walked.retained)
+
+	// Ahead of loadRoot's own count check, not gated behind this scan's own
+	// completeness the way removeVanished is. Reaping acts only on a
+	// deleted_at this root's own prior, already-vetted scans committed —
+	// nothing about whether *this* walk was truncated bears on whether a row
+	// tombstoned a month ago is still owed a resurrection window — so
+	// deferring it to the completeness-gated switch below, as a first cut of
+	// this change did, meant CountByLibrary (unfiltered on deleted_at, since
+	// loadRoot has to see what it is about to read) could hold a root above
+	// maxIndexedFiles on tombstones alone, loadRoot would refuse the read
+	// every scan needs to reach that switch, and the reap that would relieve
+	// it would never run: the one thing meant to bound the count could not be
+	// reached because the count was already too high. Run first, the ceiling
+	// is measured against what a scan can still resurrect rather than
+	// against everything this root has ever tombstoned.
+	//
+	// Running first also means a file this very walk is about to find present
+	// can still lose to the reap if its tombstone happens to be old enough: the
+	// row is gone before applyProbes' resurrection pass below ever sees its
+	// path again, so it comes back as a freshly-minted row rather than a
+	// resurrected one. ADR 0011 accepts this as the cost of the retention
+	// window closing mid-scan, not a bug in the ordering here.
+	if reaped, err := s.db.MediaFiles().ReapTombstoned(ctx, lib.ID, time.Now().Add(-mediaFileReapAfter)); err != nil {
+		return summary, nil, err
+	} else if reaped > 0 {
+		s.logger.InfoContext(ctx, "reaped tombstoned files", "library", lib.ID, "count", reaped)
+	}
 
 	// INVARIANT: taken before removeVanished deletes anything. reconcileSeries
 	// maps a removed file back to the series it belonged to through this
@@ -435,8 +472,17 @@ func (s *Scanner) scanRoot(
 	// compute it here. Moving this check to run where FilesSeen could be
 	// nonzero, or reusing it outside the guard below, would need present
 	// added back into the condition.
+	// Tombstoned rows are skipped here: they are not live titles a mount
+	// coming back would resurrect the appearance of, so a root every one of
+	// whose rows is already tombstoned carries no risk this guard exists to
+	// catch, and reading it as risk would re-trip this refusal on every
+	// ordinary scan of a root an operator already confirmed empty once with
+	// AllowEmptyRoot, for as long as those rows sit out their reap window.
 	emptyRootRisk := false
 	for _, stored := range index.files {
+		if stored.DeletedAt != nil {
+			continue
+		}
 		if !underSkippedSubtree(stored.RelativePath, skippedSet) {
 			emptyRootRisk = true
 			break
@@ -481,7 +527,7 @@ func (s *Scanner) scanRoot(
 			// Fires before removeVanished ever runs, so nothing has been
 			// deleted yet; see rootUntouchedError. index.files is already in
 			// hand, so untouched spares this root's untitled frames too.
-			return summary, nil, untouched(produced, index.files, errRootEmptied)
+			return summary, nil, untouched(s.imageIDKey, produced, index.files, errRootEmptied)
 		}
 		// Logged before anything is deleted rather than after, so that a run
 		// interrupted partway through the removal still left the record of what
@@ -521,7 +567,7 @@ func (s *Scanner) scanRoot(
 		// in applyProbes, which an error here means was never reached. See
 		// rootUntouchedError. index.files is already in hand, so untouched
 		// spares this root's untitled frames too.
-		return summary, nil, untouched(produced, index.files, err)
+		return summary, nil, untouched(s.imageIDKey, produced, index.files, err)
 	}
 
 	current, present, probeFindings, err := s.applyProbes(ctx, lib, walked, index, probes, &summary)
@@ -603,7 +649,7 @@ func (s *Scanner) scanRoot(
 	// survivors, not index.files: see removeVanished's own doc for why nothing
 	// here reads index.files as current any more, or needs removed to
 	// compensate for it.
-	protectSurvivors(produced, survivors, current)
+	protectSurvivors(s.imageIDKey, produced, survivors, current)
 
 	// After the removal so that a file which has gone is not extracted for, and
 	// before the titles because they are what write the identifiers it returns.
@@ -696,8 +742,8 @@ func (s *Scanner) scanRoot(
 // Requiring files here instead makes that easy to get wrong loudly rather
 // than silently: a wrap site with nothing to protect by has to say so by
 // skipping this function, not by forgetting a line next to it.
-func untouched(produced map[string]struct{}, files []library.MediaFile, err error) error {
-	protectIndexed(produced, files)
+func untouched(key []byte, produced map[string]struct{}, files []library.MediaFile, err error) error {
+	protectIndexed(key, produced, files)
 	return &rootUntouchedError{err}
 }
 
@@ -735,9 +781,9 @@ func untouched(produced map[string]struct{}, files []library.MediaFile, err erro
 // Every file gets an entry whether or not it ever had a frame cached, since
 // nothing here stats the cache directory — harmless, because produced only
 // ever spares an id, never requires one to exist.
-func protectIndexed(produced map[string]struct{}, files []library.MediaFile) {
+func protectIndexed(key []byte, produced map[string]struct{}, files []library.MediaFile) {
 	for _, file := range files {
-		produced[thumbnailID(file)] = struct{}{}
+		produced[thumbnailID(key, file)] = struct{}{}
 	}
 }
 
@@ -785,6 +831,7 @@ func protectIndexed(produced map[string]struct{}, files []library.MediaFile) {
 // this far, and a successful root still has files thumbnailAll never sees
 // this run.
 func protectSurvivors(
+	key []byte,
 	produced map[string]struct{},
 	survivors []library.MediaFile,
 	current map[string]library.MediaFile,
@@ -793,7 +840,7 @@ func protectSurvivors(
 		if _, kept := current[file.RelativePath]; kept {
 			continue
 		}
-		produced[thumbnailID(file)] = struct{}{}
+		produced[thumbnailID(key, file)] = struct{}{}
 	}
 }
 
@@ -813,12 +860,38 @@ func protectSurvivors(
 // already prices grow unremarked past what that arithmetic assumes.
 //
 // An ordinary root never approaches it. media_file holds roughly one row per
-// file worth indexing, which maxWalkedFiles already bounds for a single scan,
-// and removeVanished prunes what a clean scan finds gone — so reaching this
-// bound takes the same repeated, walk-level-truncated condition
-// errRootIndexTooLarge's own doc describes, not an ordinary library's
-// ordinary growth.
+// file worth indexing, which maxWalkedFiles already bounds for a single scan;
+// removeVanished no longer shrinks the count the instant a file goes missing
+// — it tombstones the row rather than deleting it (#98) — but
+// MediaFileRepo.ReapTombstoned does, once mediaFileReapAfter has passed for a
+// row nothing resurrected. So reaching this bound still takes the same
+// repeated, walk-level-truncated condition errRootIndexTooLarge's own doc
+// describes, not an ordinary library's ordinary growth, plus at most
+// mediaFileReapAfter's own window of tombstoned rows still waiting to be
+// reaped.
 const maxIndexedFiles = maxWalkedFiles
+
+// mediaFileReapAfter is how long a tombstoned media_file row is kept before
+// MediaFileRepo.ReapTombstoned removes it for good, firing the cascade
+// removeVanished's own tombstone deliberately defers.
+//
+// Thirty days, chosen against what this project already designs around: a
+// home NAS is legitimately offline for a firmware update, a house move, or a
+// household on holiday with the server itself left running against an
+// unreachable mount, and none of that is evidence the files are gone.
+// removeVanished's own doc makes the identical argument for why an
+// incomplete walk must not be read as removal; this is the same argument
+// applied to how long an absence is given before it stops being provisional.
+// Thirty days is long enough to absorb an ordinary interruption without
+// being so long that a title genuinely deleted keeps occupying a row, and a
+// stray tombstoned one, indefinitely — see docs/decisions/0011 for the
+// alternatives this was weighed against, including why it is a constant here
+// rather than a setting a household has no way to reason correctly about.
+//
+// An unexported constant rather than a config.Streaming-shaped field for the
+// same reason maxWalkedFiles and maxIndexedFiles are: it bounds an internal
+// mechanism, not a choice this project asks an operator to make.
+const mediaFileReapAfter = 30 * 24 * time.Hour
 
 // loadRoot reads what the index already holds for a root, before anything is
 // written to it.
@@ -859,7 +932,7 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex,
 	}
 
 	if lib.Type != library.TypeSeries {
-		movies, err := s.db.Movies().List(ctx, lib.ID)
+		movies, err := s.db.Movies().ListIncludingTombstoned(ctx, lib.ID)
 		if err != nil {
 			return rootIndex{}, err
 		}
@@ -870,7 +943,7 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex,
 		return index, nil
 	}
 
-	all, err := s.db.Series().List(ctx, lib.ID)
+	all, err := s.db.Series().ListIncludingTombstoned(ctx, lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
@@ -899,7 +972,7 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex,
 		byNumber[season.Number] = season
 	}
 
-	episodes, err := s.db.Episodes().ListByLibrary(ctx, lib.ID)
+	episodes, err := s.db.Episodes().ListByLibraryIncludingTombstoned(ctx, lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
@@ -1018,28 +1091,87 @@ func (s *Scanner) applyProbes(
 			summary.FilesAdded++
 		}
 	}
+
+	// A present file whose stored row is still tombstoned needed no probe to
+	// prove it is back. needsProbe only asks whether size or mtime changed, so
+	// a file that returns byte-for-byte identical to what was last indexed
+	// never enters targets above, upsertMediaFileOne's own deleted_at-clearing
+	// write never runs for it, and the same is true of a targeted file whose
+	// probe failed benignly (the !result.indexed branch above copies the old,
+	// still-tombstoned stored row into current verbatim). Both leave
+	// deleted_at set on a file the walk just confirmed present, which is
+	// exactly the scenario #98 exists to fix, so this pass resurrects the
+	// residue directly rather than depending on a probe that may never run.
+	//
+	// A third case reads from index.byPath rather than current: a path in
+	// walked.retained is present (the loop above this one marks it so) but is
+	// never probed and so never gets a current entry at all. Falling back to
+	// the pre-walk snapshot is what stops a file the walk could see but not
+	// lstat from staying tombstoned indefinitely — and, eventually, reaped —
+	// on nothing worse than a permission blip, the same failure applyProbes'
+	// own !probed branch above already protects a *known* file's row against.
+	var toResurrect []string
+	for relPath := range present {
+		file, ok := current[relPath]
+		if !ok {
+			file, ok = index.byPath[relPath]
+		}
+		if !ok || file.DeletedAt == nil {
+			continue
+		}
+		toResurrect = append(toResurrect, file.ID)
+	}
+	if len(toResurrect) > 0 {
+		if err := s.db.MediaFiles().ClearTombstones(ctx, toResurrect); err != nil {
+			return nil, nil, nil, err
+		}
+		// Deliberately no index.byPath fallback here, unlike the loop above: this
+		// one only clears deleted_at on rows current already carries, so a
+		// walked.retained path stays out of current even after ClearTombstones has
+		// committed for it. That absence is load-bearing, not a gap to close —
+		// protectSurvivors reads a survivor missing from current as "this pass
+		// confirmed nothing about this row" and protects its cached thumbnail on
+		// that basis. Adding the same fallback here would pull a still-unconfirmed
+		// retained file into current and silently stop protecting its frame.
+		for relPath := range present {
+			file, ok := current[relPath]
+			if !ok || file.DeletedAt == nil {
+				continue
+			}
+			file.DeletedAt = nil
+			current[relPath] = file
+		}
+	}
 	return current, present, findings, nil
 }
 
-// removeVanished deletes the index entry of every file the walk did not find,
-// and returns both halves of the partition it made of index.files while
-// deciding that: removed, the rows it deleted, and survivors, every other row
-// — the ones present's own membership or a skipped prefix left standing. The
-// two are computed in the same range over index.files below and never
-// anywhere else, so a row can never end up in both or in neither: they are
-// exactly complementary by construction, not by a caller reasoning about the
-// difference afterwards.
+// removeVanished tombstones the index entry of every file the walk did not
+// find for the first time this scan, and returns both halves of the
+// partition it made of index.files while deciding that: removed, the rows it
+// tombstoned just now, and survivors, every other row — the ones present's
+// own membership, a skipped prefix, or an already-tombstoned deleted_at left
+// standing. The two are computed in the same range over index.files below and
+// never anywhere else, so a row can never end up in both or in neither: they
+// are exactly complementary by construction, not by a caller reasoning about
+// the difference afterwards.
 //
-// Deleting the media_file row is the whole of the removal: the schema cascades
-// from it to the movie or episode that played from it, in one statement, with no
-// reconciliation pass to get wrong. The rows are walked in path order so that
-// two scans of the same change log the same sequence.
+// Tombstoning the media_file row — setting deleted_at rather than deleting it
+// — is deliberate, and the schema's cascade from media_file to the movie or
+// episode that played from it does not fire: ON DELETE CASCADE only fires on
+// a real DELETE, and this issues an UPDATE (#98). A walk cannot tell a file
+// gone for good from a mount that is merely offline, so the row that lets a
+// later scan resurrect it — same identifier, same progress still joinable —
+// has to survive this pass. What eventually reaps a tombstoned row nobody
+// resurrects is MediaFileRepo.ReapTombstoned, called separately, well after a
+// retention window has passed rather than here. The rows are walked in path
+// order so that two scans of the same change log the same sequence.
 //
-// The whole root's vanished rows go in a single DeleteMany, so the removal is
-// all-or-nothing: either every one of them is gone by the time this returns,
-// or none is and the error comes back with no rows at all. Nothing downstream
-// has to reason about a root emptied partway, and the returned slices never
-// account for fewer deletions, nor fewer survivors, than actually happened.
+// The whole root's newly-vanished rows go in a single TombstoneMany, so the
+// tombstoning is all-or-nothing: either every one of them is marked by the
+// time this returns, or none is and the error comes back with no rows at
+// all. Nothing downstream has to reason about a root half-tombstoned, and the
+// returned slices never account for fewer tombstones, nor fewer survivors,
+// than actually happened.
 //
 // It is also where rootIndex's snapshot stops being a description of the
 // index: nothing below this point may consult index.files expecting it to be
@@ -1049,27 +1181,34 @@ func (s *Scanner) applyProbes(
 // checked. protectSurvivors now takes survivors directly and never touches
 // index.files at all, so there is no snapshot left for a caller to read as
 // current by mistake. The one obligation this cannot discharge on the type
-// system's behalf: a second media_file-deleting pass added below this call,
-// outside this function, still has to route its own deletions through here —
-// or through a call of its own that folds them into what this function
-// returns — rather than deleting rows this partition already called
-// survivors, since neither removed nor survivors can retroactively learn
-// about a deletion this function was never asked to make.
+// system's behalf: a second media_file-tombstoning pass added below this
+// call, outside this function, still has to route its own writes through
+// here — or through a call of its own that folds them into what this
+// function returns — rather than tombstoning rows this partition already
+// called survivors, since neither removed nor survivors can retroactively
+// learn about a tombstone this function was never asked to place.
 //
 // removed comes back because the caller cannot reconstruct it afterwards: the
-// series that lost an episode has to be stamped as changed, and by then the
-// episode row that named it is gone.
+// series that lost an episode has to be stamped as changed, and this is the
+// one pass that knows which episode that was. It is exactly this scan's own
+// newly-tombstoned rows, never a row a prior scan already tombstoned and
+// still cannot find: re-reporting the same absent file as removed on every
+// subsequent scan of an offline mount would re-stamp its series as changed
+// and re-inflate summary.FilesRemoved indefinitely, for a file whose state
+// has not actually changed since the scan before. A row already tombstoned
+// and still absent goes to survivors instead, for the identical reason a row
+// under a skipped prefix does: nothing about this scan says its state moved.
 //
 // skipped is scanRoot's skippedSet, shared with the emptyRootRisk check
 // above it rather than rebuilt here: a row under one of those prefixes is
-// left standing rather than deleted, whether or not this scan is truncated
-// overall. It carries two kinds of entry, for two different reasons a row
-// under them is left standing. Most come from walkResult.skipped: nothing
-// below one of those paths was confirmed still there or confirmed gone by
-// the walk's end (see walkResult.skipped for the one case where part of it
-// was enumerated before the failure that skipped the rest), so a row under
-// one is not a row the walk found absent — it is a row the walk never
-// finished looking for — and reading that as vanished would delete every
+// left standing rather than tombstoned, whether or not this scan is
+// truncated overall. It carries two kinds of entry, for two different reasons
+// a row under them is left standing. Most come from walkResult.skipped:
+// nothing below one of those paths was confirmed still there or confirmed
+// gone by the walk's end (see walkResult.skipped for the one case where part
+// of it was enumerated before the failure that skipped the rest), so a row
+// under one is not a row the walk found absent — it is a row the walk never
+// finished looking for — and reading that as vanished would tombstone every
 // title an unreadable or over-deep interior directory happens to hold, on
 // the strength of a permission bit or a directory's own depth rather than
 // anything about the files themselves. The rest come from scanRoot's own
@@ -1079,15 +1218,16 @@ func (s *Scanner) applyProbes(
 //
 // It must not be called for a root whose walk was truncated or whose
 // pruned-byte budget ran out. Its whole judgement — absent from present, not
-// under a skipped prefix, therefore gone — holds only against a complete
-// account of what was never looked at, and both of those leave one that is
-// incomplete with nothing to say where. scanRoot discharges that by skipping
-// this pass for those roots rather than by passing a flag in, so the
-// obligation lives at the call site: calling it anyway deletes rows for files
-// that are still on the mount, and their titles' playback progress with them,
-// which is the one thing this package cannot put back. scanRoot passes
-// index.files itself as survivors for those two roots instead: nothing was
-// deleted, so nothing needs partitioning out of it.
+// under a skipped prefix, not already tombstoned, therefore newly vanished —
+// holds only against a complete account of what was never looked at, and
+// both of those leave one that is incomplete with nothing to say where.
+// scanRoot discharges that by skipping this pass for those roots rather than
+// by passing a flag in, so the obligation lives at the call site: calling it
+// anyway tombstones rows for files that are still on the mount, which stops
+// them being served until a later scan clears the mistake — recoverable, per
+// #98, but still not something to do on an incomplete account. scanRoot
+// passes index.files itself as survivors for those two roots instead:
+// nothing was tombstoned, so nothing needs partitioning out of it.
 func (s *Scanner) removeVanished(
 	ctx context.Context,
 	index rootIndex,
@@ -1104,6 +1244,16 @@ func (s *Scanner) removeVanished(
 			survivors = append(survivors, stored)
 			continue
 		}
+		// Already tombstoned by an earlier scan, still absent: nothing about
+		// this pass changed for it. Counting it into removed again would
+		// re-stamp its series as changed and re-inflate summary.FilesRemoved
+		// on every subsequent scan of a mount that is simply still offline —
+		// see this function's own doc for why that is wrong rather than
+		// merely redundant.
+		if stored.DeletedAt != nil {
+			survivors = append(survivors, stored)
+			continue
+		}
 		removed = append(removed, stored)
 	}
 
@@ -1111,12 +1261,13 @@ func (s *Scanner) removeVanished(
 	for i, stored := range removed {
 		ids[i] = stored.ID
 	}
-	if err := s.db.MediaFiles().DeleteMany(ctx, ids); err != nil {
+	if err := s.db.MediaFiles().TombstoneMany(ctx, ids); err != nil {
 		return nil, nil, err
 	}
 	// Counted and returned only once the batch commits: a caller reading
-	// removed treats every entry as gone, and protectSurvivors in particular
-	// stops pinning a row's cached frame on the strength of it appearing here.
+	// removed treats every entry as newly gone, and protectSurvivors in
+	// particular stops pinning a row's cached frame on the strength of it
+	// appearing here.
 	summary.FilesRemoved += len(removed)
 	return removed, survivors, nil
 }

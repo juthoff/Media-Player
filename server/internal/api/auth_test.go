@@ -20,7 +20,7 @@
 // lives in api_test.go and handlers_test.go.
 //
 // Scenarios:
-//  1. every generated route requires a credential unless it is one of the four
+//  1. every generated route requires a credential unless it is one of the five
 //     that may not — checks, per route: the status code for a request carrying
 //     no Authorization header at all, and the number of routes that answer
 //     something other than 401
@@ -48,24 +48,36 @@
 //  10. a refusal carries the contract's error shape and no credential challenge
 //     — checks: the Content-Type, Error.Code, Error.Message, the absence of
 //     Error.Details, and the absence of a WWW-Authenticate header
+//  11. an index that cannot answer is a 500 and never a refusal — checks: the
+//     status code for a good device token the index could not resolve, the
+//     Error.Code, the absence of the underlying cause from the body, and the
+//     operation the log names
+//  12. an index that cannot answer while an administration request is being
+//     refused still refuses it — checks: the status code, the Error.Code, the
+//     absence of Error.Details, and the logged record
 //
 // Out of scope:
 //   - Which credential the contract declares per operation. That is
-//     server/contract_test.go's subject, and it asserts the same four open
+//     server/contract_test.go's subject, and it asserts the same five open
 //     operations against the document so the two statements cannot drift apart
 //     quietly.
 //   - What a valid credential then reaches. The nine index operations are
 //     handlers_test.go's subject and the five pairing ones are
 //     pairing_test.go's; this file stops at the point a request is let through.
-//   - The stream endpoint's own credential. It carries an HMAC signature in the
-//     URL rather than a header, and stream_test.go covers it; here it is only
-//     one of the four routes that must not demand a bearer token.
+//   - The stream and image endpoints' own credentials. Each carries its
+//     capability in the URL rather than a header — stream_test.go covers the
+//     signed token, and the image id itself needs no test here because it is
+//     not compared against anything this middleware holds — here they are only
+//     two of the five routes that must not demand a bearer token.
 package api_test
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -80,12 +92,13 @@ import (
 //
 // Restated here rather than read from the package, which is the point: the
 // server's own list is unexported, and a test that borrowed it would agree with
-// whatever it said. A fifth entry appearing in the server without appearing here
+// whatever it said. A sixth entry appearing in the server without appearing here
 // is a widening of what an unauthenticated caller can reach, and scenario 1 is
 // what refuses to let that happen quietly.
 var openRoutes = map[string]bool{
 	"GET /healthz":               true,
 	"GET /stream/{token}":        true,
+	"GET /api/v1/images/{id}":    true,
 	"POST /api/v1/pairing":       true,
 	"POST /api/v1/pairing/claim": true,
 }
@@ -155,12 +168,46 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+// capturingLogger returns a logger writing JSON into a buffer the caller can
+// read, for the two scenarios that assert on what was recorded rather than only
+// on what was answered.
+func capturingLogger() (*slog.Logger, *bytes.Buffer) {
+	var recorded bytes.Buffer
+	return slog.New(slog.NewJSONHandler(&recorded, &slog.HandlerOptions{Level: slog.LevelDebug})), &recorded
+}
+
+// doWithUnreadableIndex sends one request whose context is already cancelled,
+// which is how the two scenarios below make an index read fail.
+//
+// A cancelled context rather than a closed database, and the difference matters
+// for the fixture as much as for the assertion. Closing the index would leave
+// the handler's own t.Cleanup closing it a second time, and would break every
+// later request through the same handler; cancelling reaches exactly one
+// request. It also produces the error these branches are actually written for —
+// the index could not answer — rather than a sentinel the credential check has
+// its own case for, which is the only thing that distinguishes this from a
+// refusal.
+func doWithUnreadableIndex(t *testing.T, handler http.Handler, method, target, authorization string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	r := httptest.NewRequest(method, target, nil).WithContext(ctx)
+	if authorization != "" {
+		r.Header.Set("Authorization", authorization)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	return rec
+}
+
 // TestAuthentication checks the credential check in front of the routing table.
 // See the file header for the scenario list.
 func TestAuthentication(t *testing.T) {
 	t.Parallel()
 
-	t.Run("every generated route requires a credential unless it is one of the four that may not", func(t *testing.T) {
+	t.Run("every generated route requires a credential unless it is one of the five that may not", func(t *testing.T) {
 		// Attributes checked: the status code of each generated route for a request
 		// carrying no Authorization header, and the number of routes that answer
 		// anything other than 401.
@@ -552,6 +599,108 @@ func TestAuthentication(t *testing.T) {
 		// own credential dialog over an application that has its own pairing screen.
 		if challenge := rec.Header().Get("WWW-Authenticate"); challenge != "" {
 			t.Errorf("the refusal carries WWW-Authenticate: %q, want no challenge header", challenge)
+		}
+	})
+
+	t.Run("an index that cannot answer is a 500 and never a refusal", func(t *testing.T) {
+		// Attributes checked: the status code for a good device token the index
+		// could not resolve, the Error.Code, the absence of the underlying cause
+		// and the token from the body, and the operation the log names.
+		t.Parallel()
+
+		// The credential presented here is the real one the harness paired in, so
+		// the only thing standing between it and a 200 is an index that would not
+		// answer. That is the whole scenario: a server that reported this as 401
+		// would be telling a household whose disk had gone that their devices need
+		// re-pairing, and a device that believed it would throw away a token that
+		// was never revoked.
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+		token := harness(t, handler).deviceToken
+
+		rec := doWithUnreadableIndex(t, handler, http.MethodGet, "/api/v1/movies", "Bearer "+token)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("GET /api/v1/movies against an unreadable index = %d, want %d (body: %s) — a "+
+				"failure to read is not a failure to authenticate, and telling them apart is the "+
+				"difference between a device that retries and one that re-pairs",
+				rec.Code, http.StatusInternalServerError, rec.Body)
+		}
+
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if got, want := body.Code, "internal_error"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+		// Everything reaching internalError is a wrapped storage error, and those
+		// name tables, columns and identifiers — all of which the contract forbids
+		// in an error body.
+		if body.Details != nil {
+			t.Errorf("Error.Details = %q, want it omitted: the cause belongs in the log", *body.Details)
+		}
+		if strings.Contains(rec.Body.String(), "context canceled") {
+			t.Errorf("the response body carries the underlying cause: %s", rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), token) {
+			t.Errorf("the response body echoes the credential it was sent: %s", rec.Body)
+		}
+
+		// The cause has to be somewhere, or a 500 on the credential check is
+		// indistinguishable from a 500 anywhere else in the chain.
+		record := recorded.String()
+		if !strings.Contains(record, `"operation":"authenticate"`) {
+			t.Errorf("the log is %s, want it to name the operation that failed as the credential "+
+				"check", record)
+		}
+		if strings.Contains(record, token) {
+			t.Errorf("the log carries the device token: %s", record)
+		}
+	})
+
+	t.Run("an index that cannot answer while an administration request is being refused still refuses it", func(t *testing.T) {
+		// Attributes checked: the status code, the Error.Code, the absence of
+		// Error.Details, and the logged record.
+		t.Parallel()
+
+		// The 401/403 split costs one indexed read on a request that has already
+		// been refused, and this is the third answer that read can give. The
+		// caller is told 401 rather than 500: the credential they sent was not the
+		// admin one and that much was settled before the index was asked, so the
+		// refusal stands whatever the index says. What must not happen is 403,
+		// which would tell a caller holding an unknown token that it is a real
+		// device's — from a lookup that never resolved it.
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+
+		rec := doWithUnreadableIndex(t, handler, http.MethodGet, "/api/v1/admin/devices",
+			"Bearer not-the-admin-token")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /api/v1/admin/devices with a non-admin token against an unreadable "+
+				"index = %d, want %d (body: %s) — 403 here would tell a forger that the token "+
+				"they guessed was a real device's, on the strength of a lookup that failed",
+				rec.Code, http.StatusUnauthorized, rec.Body)
+		}
+
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if got, want := body.Code, "unauthorized"; got != want {
+			t.Errorf("Error.Code = %q, want %q — the same answer a wrong token gets, because the "+
+				"caller's next step is the same", got, want)
+		}
+		if body.Details != nil {
+			t.Errorf("Error.Details = %q, want it omitted", *body.Details)
+		}
+
+		// An index that cannot be read is an operator's problem, and it would
+		// otherwise be indistinguishable here from a wrong token.
+		record := recorded.String()
+		if !strings.Contains(record, "could not tell a device token from an unknown one") {
+			t.Errorf("the log is %s, want it to record that the index could not be read", record)
+		}
+		if !strings.Contains(record, "/api/v1/admin/devices") {
+			t.Errorf("the log is %s, want it to name the request that was refused", record)
+		}
+		if strings.Contains(record, "not-the-admin-token") {
+			t.Errorf("the log carries the credential that was presented: %s", record)
 		}
 	})
 }

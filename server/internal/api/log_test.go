@@ -58,8 +58,8 @@ func TestLog(t *testing.T) {
 			{name: "a handler that failed", status: http.StatusInternalServerError, want: "ERROR"},
 			{
 				// 501 is the exception among the 5xx codes: it is not a failure but
-				// a known state of this build, and twelve stubbed operations would
-				// otherwise fill the log with errors nothing can be done about.
+				// a known state of this build. No handler produces one today — see
+				// levelFor's doc comment for why the mapping stays regardless.
 				name:   "an operation this build does not serve",
 				status: http.StatusNotImplemented,
 				want:   "WARN",

@@ -11,9 +11,18 @@ import (
 )
 
 // episodeColumns is the column list every episode query selects, in the order
-// scanEpisode reads them.
+// scanEpisode reads them. Unqualified: used both as upsertOne's INSERT column
+// list, where a table-qualified name would not parse, and by
+// ListByLibraryIncludingTombstoned's query, which joins nothing and so has no
+// ambiguity to resolve.
 const episodeColumns = `id, series_id, season_id, media_file_id, season_number,
 	episode_number, absolute_number, title, duration_seconds, image_id, added_at, updated_at`
+
+// episodeSelectColumns is episodeColumns qualified against the e alias, for a
+// query that joins media_file — episode and media_file both have an id
+// column, so an unqualified select through that join would be ambiguous.
+const episodeSelectColumns = `e.id, e.series_id, e.season_id, e.media_file_id, e.season_number,
+	e.episode_number, e.absolute_number, e.title, e.duration_seconds, e.image_id, e.added_at, e.updated_at`
 
 // EpisodeRepo reads and writes episodes.
 type EpisodeRepo struct {
@@ -34,6 +43,12 @@ type EpisodeRepo struct {
 // transaction rolls back and nothing is written. A pass with a series' worth
 // of rows in hand wants UpsertMany instead, which reports a conflict against
 // the row that caused it and keeps the rest of the batch.
+//
+// Nothing outside a test calls this, and the all-or-nothing conflict behaviour
+// above is why: scanner.writeEpisodes has to know which row lost a slot in
+// order to report it, which only UpsertMany's per-row outcomes give it. Kept as
+// the single-row half of the pair — both run upsertOne — for a caller writing
+// one episode with no batch to salvage.
 func (r *EpisodeRepo) Upsert(ctx context.Context, episode library.Episode) (library.Episode, error) {
 	var stored library.Episode
 
@@ -109,10 +124,7 @@ func (r *EpisodeRepo) UpsertMany(ctx context.Context, episodes []library.Episode
 				// swallowed below instead of returned from the closure, so
 				// writeTx's own translate on the closure's return never sees it.
 				if translated := translate(err); errors.Is(translated, ErrConflict) {
-					// Wrapped rather than the bare sentinel: translate already
-					// discarded which constraint fired, and this is the last point
-					// that still has the driver's own message to keep alongside it.
-					results[i] = EpisodeUpsertResult{Err: fmt.Errorf("%w: %v", ErrConflict, err)}
+					results[i] = EpisodeUpsertResult{Err: translated}
 					continue
 				}
 				return err
@@ -185,10 +197,15 @@ func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now tim
 	return stored, nil
 }
 
-// Get returns one episode by identifier, or ErrNotFound.
+// Get returns one episode by identifier, or ErrNotFound — including for one
+// whose file is currently tombstoned, which reads as unknown rather than as
+// found-but-unplayable. See MovieRepo.Get's own doc for why.
 func (r *EpisodeRepo) Get(ctx context.Context, id string) (library.Episode, error) {
-	row := r.db.reader.QueryRowContext(ctx,
-		`SELECT `+episodeColumns+` FROM episode WHERE id = ?`, id)
+	row := r.db.reader.QueryRowContext(ctx, `
+		SELECT `+episodeSelectColumns+`
+		FROM episode e
+		JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
+		WHERE e.id = ?`, id)
 
 	episode, err := scanEpisode(row)
 	if err != nil {
@@ -197,27 +214,47 @@ func (r *EpisodeRepo) Get(ctx context.Context, id string) (library.Episode, erro
 	return episode, nil
 }
 
-// ListBySeason returns a season's episodes, ordered by resolved episode number
-// rather than by filename.
+// ListBySeason returns a season's episodes, ordered by resolved episode
+// number rather than by filename, excluding one whose file is currently
+// tombstoned — see Get's own doc for why.
+//
+// Nothing outside a test calls this. The contract serves a series and its
+// seasons in one response, so internal/api reads the whole series through
+// ListBySeries and groups by season itself rather than issuing a query per
+// season; the scanner reads a root through ListByLibraryIncludingTombstoned.
+// Kept as the per-season slice of ListBySeries, filtered on the same terms, for
+// a caller that has a season identifier and nothing above it.
 func (r *EpisodeRepo) ListBySeason(ctx context.Context, seasonID string) ([]library.Episode, error) {
-	return r.list(ctx,
-		`SELECT `+episodeColumns+` FROM episode WHERE season_id = ? ORDER BY episode_number`,
+	return r.list(ctx, `
+		SELECT `+episodeSelectColumns+`
+		FROM episode e
+		JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
+		WHERE e.season_id = ?
+		ORDER BY e.episode_number`,
 		seasonID)
 }
 
-// ListBySeries returns every episode of a series, ordered by season and then by
-// resolved episode number. This is the order the supporting index is built for,
-// so the whole listing comes back without a sort.
+// ListBySeries returns every episode of a series, ordered by season and then
+// by resolved episode number, excluding one whose file is currently
+// tombstoned — see Get's own doc for why. This is the order the supporting
+// index is built for, so the whole listing comes back without a sort.
 func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]library.Episode, error) {
-	return r.list(ctx,
-		`SELECT `+episodeColumns+` FROM episode WHERE series_id = ? ORDER BY season_number, episode_number`,
+	return r.list(ctx, `
+		SELECT `+episodeSelectColumns+`
+		FROM episode e
+		JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
+		WHERE e.series_id = ?
+		ORDER BY e.season_number, e.episode_number`,
 		seriesID)
 }
 
-// ListByLibrary returns every episode under a root, grouped by series and
-// ordered by season and then by resolved episode number within each — the
-// whole-root counterpart to ListBySeries, for a caller that would otherwise
-// ask once per series.
+// ListByLibraryIncludingTombstoned returns every episode under a root,
+// tombstoned ones included, grouped by series and ordered by season and then
+// by resolved episode number within each — the whole-root counterpart to
+// ListBySeries, for scanner.loadRoot's own pre-removal snapshot, which must
+// see a tombstone-backed row to resurrect it correctly. See
+// MovieRepo.ListIncludingTombstoned's own doc for why; nothing outside the
+// scanner should call this.
 //
 // The series come back in identifier order, and an identifier is minted rather
 // than derived, so nothing may be read into which series comes first: the
@@ -229,7 +266,7 @@ func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]libr
 // through season — only the series-scoped subquery SeasonRepo.ListByLibrary
 // and SeasonRepo.DeleteEmptyForLibrary already use, since neither table
 // carries a library_id of its own.
-func (r *EpisodeRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.Episode, error) {
+func (r *EpisodeRepo) ListByLibraryIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Episode, error) {
 	return r.list(ctx,
 		`SELECT `+episodeColumns+` FROM episode
 		  WHERE series_id IN (SELECT id FROM series WHERE library_id = ?)
@@ -242,7 +279,7 @@ func (r *EpisodeRepo) ListByLibrary(ctx context.Context, libraryID string) ([]li
 func (r *EpisodeRepo) list(ctx context.Context, query string, args ...any) ([]library.Episode, error) {
 	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing episodes: %w", err)
+		return nil, fmt.Errorf("listing episodes: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -250,12 +287,12 @@ func (r *EpisodeRepo) list(ctx context.Context, query string, args ...any) ([]li
 	for rows.Next() {
 		episode, err := scanEpisode(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing episodes: %w", err)
+			return nil, fmt.Errorf("listing episodes: %w", translate(err))
 		}
 		episodes = append(episodes, episode)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing episodes: %w", err)
+		return nil, fmt.Errorf("listing episodes: %w", translate(err))
 	}
 	return episodes, nil
 }

@@ -33,21 +33,23 @@
 //     that CountByLibrary agrees with ListByLibrary's own length for the root
 //  4. a file under a root that does not exist is refused — checks: that the
 //     write returns ErrConflict, which is the foreign key being enforced
-//  5. removing a file removes the title that played from it — checks: that
-//     Movies().Get returns ErrNotFound afterwards, and that removing a file
-//     twice is not an error
-//  44. a batch of files is removed in one call — checks: ErrNotFound from
-//     MediaFiles().Get for every identifier in the batch, ErrNotFound from
-//     Movies().Get and Episodes().Get for the titles that played from them,
-//     that a file left out of the batch and its movie are untouched, and the
+//  5. tombstoning a file hides the title that played from it — checks:
+//     MediaFile.DeletedAt afterwards, that MediaFiles().Get still answers with
+//     the row, that Movies().Get returns ErrNotFound, and that tombstoning a
+//     file twice is not an error
+//  44. a batch of files is tombstoned in one call — checks: MediaFile.DeletedAt
+//     for every identifier in the batch, ErrNotFound from Movies().Get and
+//     Episodes().Get for the titles that played from them, that a file left out
+//     of the batch keeps a nil DeletedAt and its movie stays readable, and the
 //     error from a second call naming the same identifiers and one the index
 //     never held
-//  45. removing an empty set of files does nothing — checks: the error a nil and
-//     an empty slice each return, and that the seeded file and its movie are
-//     still readable afterwards
-//  48. a removal batch spanning more than one chunk still commits as one call
-//     — checks: that a batch past deleteManyChunkSize succeeds and removes
-//     every named file, and that a file left out of the batch is untouched
+//  45. tombstoning an empty set of files does nothing — checks: the error a nil
+//     and an empty slice each return, that the seeded file's DeletedAt is still
+//     nil, and that its movie is still readable afterwards
+//  48. a tombstone batch spanning more than one chunk still commits as one call
+//     — checks: that a batch past tombstoneManyChunkSize succeeds and sets
+//     DeletedAt on every named file, and that a file left out of the batch
+//     keeps a nil DeletedAt
 //  52. a root's size is counted without listing its rows — checks:
 //     CountByLibrary against an unscanned root, a populated one, a second
 //     root's own count, and an identifier no root ever had
@@ -78,10 +80,11 @@
 //     ListByLibraryLean returns the identical rows and order with
 //     EpisodeCount always zero
 //  50. every episode under a root comes back grouped by its series — checks: the
-//     (Episode.SeriesID, SeasonNumber, EpisodeNumber) triples ListByLibrary
-//     returns and their order, the Title, SeasonID and MediaFileID on each row,
-//     that a season holding no episodes contributes nothing, and that no
-//     episode under a second root appears while that root still lists its own
+//     (Episode.SeriesID, SeasonNumber, EpisodeNumber) triples
+//     ListByLibraryIncludingTombstoned returns and their order, the Title,
+//     SeasonID and MediaFileID on each row, that a season holding no episodes
+//     contributes nothing, and that no episode under a second root appears
+//     while that root still lists its own
 //  51. a root holding no series at all lists nothing — checks: the rows and the
 //     error both ListByLibrary calls return for such a root and for an
 //     identifier no root ever had, against a second root whose rows are
@@ -91,9 +94,10 @@
 //  11. playback progress is idempotent — checks: the row count after two
 //     writes, and the position, duration and completed flag read back
 //  12. playback progress outlives the title it points at — checks: that
-//     deleting the media file leaves the progress row untouched, that it is
-//     still listed for continue-watching, and that re-indexing the file does
-//     not disturb it
+//     tombstoning the media file leaves the progress row untouched, that it is
+//     still listed by ListUnfinished, and that re-indexing the file resurrects
+//     the same MediaFile.ID with a nil DeletedAt and does not disturb the
+//     position
 //  13. a position the schema cannot accept is refused — checks: ErrConflict for
 //     a negative position, an item type that is not playable, and a profile
 //     that does not exist
@@ -675,9 +679,10 @@ func TestRepositories(t *testing.T) {
 		}
 	})
 
-	t.Run("removing a file removes the title that played from it", func(t *testing.T) {
-		// Attributes checked: ErrNotFound from Movies().Get and MediaFiles().Get
-		// after the delete, and the error from a second delete.
+	t.Run("tombstoning a file hides the title that played from it", func(t *testing.T) {
+		// Attributes checked: MediaFile.DeletedAt after the tombstone, ErrNotFound
+		// from Movies().Get, that MediaFiles().Get still answers, and the error
+		// from a second tombstone.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -685,30 +690,42 @@ func TestRepositories(t *testing.T) {
 		file := seedFile(t, db, root.ID, "Manitu.mp4")
 		movie := seedMovie(t, db, root.ID, file.ID, "Der Schuh des Manitu")
 
-		// This cascade is how a scan removes titles for files that have
-		// disappeared: delete the file rows and the movies go with them, in one
-		// statement, with no reconciliation pass to get wrong.
-		if err := db.MediaFiles().Delete(t.Context(), file.ID); err != nil {
-			t.Fatalf("Delete() = %v, want nil", err)
+		// This is how a scan stops serving a title whose file has disappeared since
+		// issue #98: mark the file rows and the movie stops being listed, without a
+		// cascade that would take the row a later resurrection needs.
+		if err := db.MediaFiles().Tombstone(t.Context(), file.ID); err != nil {
+			t.Fatalf("Tombstone() = %v, want nil", err)
 		}
-		if _, err := db.MediaFiles().Get(t.Context(), file.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("MediaFiles().Get() after the delete = %v, want ErrNotFound", err)
+		marked, err := db.MediaFiles().Get(t.Context(), file.ID)
+		if err != nil {
+			t.Fatalf("MediaFiles().Get() after the tombstone = %v, want the row still readable: "+
+				"the scanner reads it to decide whether to resurrect or re-tombstone it", err)
+		}
+		if marked.DeletedAt == nil {
+			t.Error("MediaFile.DeletedAt is nil after Tombstone(); nothing marks the row as gone")
 		}
 		if _, err := db.Movies().Get(t.Context(), movie.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("Movies().Get() after the file was deleted = %v, want ErrNotFound", err)
+			t.Errorf("Movies().Get() after the file was tombstoned = %v, want ErrNotFound — the "+
+				"household must not be able to open a title whose file the mount no longer has", err)
 		}
 
-		// A scan removing a file it has already removed has nothing to report.
-		if err := db.MediaFiles().Delete(t.Context(), file.ID); err != nil {
-			t.Errorf("the second Delete() = %v, want nil", err)
+		// A scan tombstoning a file it has already tombstoned has nothing to report.
+		// That the second call also leaves deleted_at where it was is asserted in
+		// mediafile_soft_delete_test.go, which can back-date the first stamp and so
+		// tell "unchanged" from "rewritten inside the same second".
+		if err := db.MediaFiles().Tombstone(t.Context(), file.ID); err != nil {
+			t.Errorf("the second Tombstone() = %v, want nil", err)
+		}
+		if _, err := db.MediaFiles().Get(t.Context(), file.ID); err != nil {
+			t.Errorf("MediaFiles().Get() after the second tombstone = %v, want the row", err)
 		}
 	})
 
-	t.Run("a batch of files is removed in one call", func(t *testing.T) {
-		// Attributes checked: ErrNotFound from MediaFiles().Get for every
-		// identifier in the batch, ErrNotFound from Movies().Get and
-		// Episodes().Get for the titles that played from them, the file left out
-		// of the batch and its movie still reading back, and the error from a
+	t.Run("a batch of files is tombstoned in one call", func(t *testing.T) {
+		// Attributes checked: MediaFile.DeletedAt for every identifier in the
+		// batch, ErrNotFound from Movies().Get and Episodes().Get for the titles
+		// that played from them, the file left out of the batch reading back with
+		// a nil DeletedAt and its movie still readable, and the error from a
 		// second call.
 		t.Parallel()
 
@@ -716,9 +733,9 @@ func TestRepositories(t *testing.T) {
 		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
 		shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
 
-		// Both title kinds hang off the batch, because the cascade this leans on
-		// is declared once per table: a DELETE that reached the movies and left
-		// the episodes would still look right from the film side alone.
+		// Both title kinds hang off the batch, because the filter this leans on is
+		// written once per repository: a join added to MovieRepo and forgotten on
+		// EpisodeRepo would still look right from the film side alone.
 		manitu := seedFile(t, db, films.ID, "Manitu.mp4")
 		manituFilm := seedMovie(t, db, films.ID, manitu.ID, "Der Schuh des Manitu")
 		casablanca := seedFile(t, db, films.ID, "Casablanca.mp4")
@@ -729,20 +746,27 @@ func TestRepositories(t *testing.T) {
 		episode := seedEpisode(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse")
 
 		// Named but never batched: a statement whose IN list came out wrong would
-		// otherwise be indistinguishable from one that emptied the table.
+		// otherwise be indistinguishable from one that marked the whole table.
 		kept := seedFile(t, db, films.ID, "Bleibt.mp4")
 		keptFilm := seedMovie(t, db, films.ID, kept.ID, "Bleibt liegen")
 
-		// One call rather than one per row is the point: a scan that removed a
-		// folder's worth of files opens a transaction per file otherwise.
+		// One call rather than one per row is the point: a scan whose folder's
+		// worth of files vanished opens a transaction per file otherwise.
 		removed := []string{manitu.ID, casablanca.ID, episode.MediaFileID}
-		if err := db.MediaFiles().DeleteMany(t.Context(), removed); err != nil {
-			t.Fatalf("DeleteMany() = %v, want nil", err)
+		if err := db.MediaFiles().TombstoneMany(t.Context(), removed); err != nil {
+			t.Fatalf("TombstoneMany() = %v, want nil", err)
 		}
 
 		for _, id := range removed {
-			if err := errOf(db.MediaFiles().Get(t.Context(), id)); !errors.Is(err, storage.ErrNotFound) {
-				t.Errorf("MediaFiles().Get(%q) after DeleteMany() = %v, want ErrNotFound", id, err)
+			file, err := db.MediaFiles().Get(t.Context(), id)
+			if err != nil {
+				t.Errorf("MediaFiles().Get(%q) after TombstoneMany() = %v, want the row still "+
+					"readable — tombstoning never deletes one", id, err)
+				continue
+			}
+			if file.DeletedAt == nil {
+				t.Errorf("MediaFile{%s}.DeletedAt is nil after TombstoneMany(); the row was not "+
+					"marked at all", id)
 			}
 		}
 		for _, id := range []string{manituFilm.ID, casablancaFilm.ID} {
@@ -754,25 +778,30 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("Episodes().Get() after its file was batched away = %v, want ErrNotFound", err)
 		}
 
-		if err := errOf(db.MediaFiles().Get(t.Context(), kept.ID)); err != nil {
+		untouched, err := db.MediaFiles().Get(t.Context(), kept.ID)
+		if err != nil {
 			t.Errorf("MediaFiles().Get() for the file nobody named = %v, want it untouched — the "+
-				"batch deletes the identifiers it was given and no others", err)
+				"batch marks the identifiers it was given and no others", err)
+		} else if untouched.DeletedAt != nil {
+			t.Errorf("MediaFile{%s}.DeletedAt = %v for a file left out of the batch, want nil",
+				kept.ID, untouched.DeletedAt)
 		}
 		if err := errOf(db.Movies().Get(t.Context(), keptFilm.ID)); err != nil {
 			t.Errorf("Movies().Get() for the film nobody named = %v, want it untouched", err)
 		}
 
-		// Same absence-tolerance as Delete, for the same reason: a scan removing
-		// files it has already removed has nothing to report, and neither has one
-		// whose batch carries an identifier another pass took out first.
-		if err := db.MediaFiles().DeleteMany(t.Context(), append(removed, "mf_never_indexed")); err != nil {
-			t.Errorf("the second DeleteMany() = %v, want nil", err)
+		// Same absence-tolerance as Tombstone, for the same reason: a scan marking
+		// files it has already marked has nothing to report, and neither has one
+		// whose batch carries an identifier the index never held.
+		if err := db.MediaFiles().TombstoneMany(t.Context(), append(removed, "mf_never_indexed")); err != nil {
+			t.Errorf("the second TombstoneMany() = %v, want nil", err)
 		}
 	})
 
-	t.Run("removing an empty set of files does nothing", func(t *testing.T) {
+	t.Run("tombstoning an empty set of files does nothing", func(t *testing.T) {
 		// Attributes checked: the error a nil and an empty slice each return, and
-		// that the seeded file and its movie are still readable afterwards.
+		// that the seeded file still reads back with a nil DeletedAt and its movie
+		// is still listed afterwards.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -781,7 +810,7 @@ func TestRepositories(t *testing.T) {
 		movie := seedMovie(t, db, root.ID, file.ID, "Der Schuh des Manitu")
 
 		// A scan where nothing vanished reaches this with an empty set, which is
-		// the common case rather than the edge one — and a DELETE built from an
+		// the common case rather than the edge one — and an UPDATE built from an
 		// empty IN list is a syntax error, so the guard has to come before the SQL.
 		for _, tc := range []struct {
 			name string
@@ -790,47 +819,61 @@ func TestRepositories(t *testing.T) {
 			{name: "a nil slice", ids: nil},
 			{name: "an empty slice", ids: []string{}},
 		} {
-			if err := db.MediaFiles().DeleteMany(t.Context(), tc.ids); err != nil {
-				t.Errorf("DeleteMany() with %s = %v, want nil", tc.name, err)
+			if err := db.MediaFiles().TombstoneMany(t.Context(), tc.ids); err != nil {
+				t.Errorf("TombstoneMany() with %s = %v, want nil", tc.name, err)
 			}
 		}
 
-		if err := errOf(db.MediaFiles().Get(t.Context(), file.ID)); err != nil {
-			t.Errorf("MediaFiles().Get() after an empty DeleteMany() = %v, want the file still "+
+		stored, err := db.MediaFiles().Get(t.Context(), file.ID)
+		if err != nil {
+			t.Errorf("MediaFiles().Get() after an empty TombstoneMany() = %v, want the file still "+
 				"indexed", err)
+		} else if stored.DeletedAt != nil {
+			t.Errorf("MediaFile.DeletedAt = %v after an empty TombstoneMany(), want nil — an empty "+
+				"batch that marked anything would mark every row under the root", stored.DeletedAt)
 		}
 		if err := errOf(db.Movies().Get(t.Context(), movie.ID)); err != nil {
-			t.Errorf("Movies().Get() after an empty DeleteMany() = %v, want the film still there", err)
+			t.Errorf("Movies().Get() after an empty TombstoneMany() = %v, want the film still there", err)
 		}
 	})
 
-	t.Run("a removal batch spanning more than one chunk still commits as one call", func(t *testing.T) {
-		// Attributes checked: a batch past deleteManyChunkSize (500, unexported —
-		// this seeds two chunks plus one row) succeeds in one call and removes
-		// every named file, and a file left out of the batch is untouched.
+	t.Run("a tombstone batch spanning more than one chunk still commits as one call", func(t *testing.T) {
+		// Attributes checked: a batch past tombstoneManyChunkSize (500, unexported
+		// — this seeds two chunks plus one row) succeeds in one call and sets
+		// DeletedAt on every named file, and a file left out of the batch keeps a
+		// nil DeletedAt.
 		t.Parallel()
 
 		db := openIndex(t)
 		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
 
-		const batchSize = 1001 // > 2 * deleteManyChunkSize, so DeleteMany issues 3 DELETEs
+		const batchSize = 1001 // > 2 * tombstoneManyChunkSize, so it issues 3 UPDATEs
 		ids := make([]string, batchSize)
 		for i := range ids {
 			ids[i] = seedFile(t, db, root.ID, "Film-"+strconv.Itoa(i)+".mp4").ID
 		}
 		kept := seedFile(t, db, root.ID, "Bleibt.mp4")
 
-		if err := db.MediaFiles().DeleteMany(t.Context(), ids); err != nil {
-			t.Fatalf("DeleteMany() with a %d-id batch = %v, want nil", batchSize, err)
+		if err := db.MediaFiles().TombstoneMany(t.Context(), ids); err != nil {
+			t.Fatalf("TombstoneMany() with a %d-id batch = %v, want nil", batchSize, err)
 		}
 
 		for _, id := range ids {
-			if err := errOf(db.MediaFiles().Get(t.Context(), id)); !errors.Is(err, storage.ErrNotFound) {
-				t.Fatalf("MediaFiles().Get(%q) after the chunked DeleteMany() = %v, want ErrNotFound", id, err)
+			file, err := db.MediaFiles().Get(t.Context(), id)
+			if err != nil {
+				t.Fatalf("MediaFiles().Get(%q) after the chunked TombstoneMany() = %v, want the row", id, err)
+			}
+			if file.DeletedAt == nil {
+				t.Fatalf("MediaFile{%s}.DeletedAt is nil after the chunked TombstoneMany(); a chunk "+
+					"boundary the placeholder list got wrong would leave a whole group unmarked", id)
 			}
 		}
-		if err := errOf(db.MediaFiles().Get(t.Context(), kept.ID)); err != nil {
+		untouched, err := db.MediaFiles().Get(t.Context(), kept.ID)
+		if err != nil {
 			t.Errorf("MediaFiles().Get() for the file left out of the batch = %v, want it untouched", err)
+		} else if untouched.DeletedAt != nil {
+			t.Errorf("MediaFile.DeletedAt = %v for the file left out of the batch, want nil",
+				untouched.DeletedAt)
 		}
 	})
 
@@ -1106,11 +1149,22 @@ func TestRepositories(t *testing.T) {
 
 		// The counts are subqueries rather than stored columns, so a fresh series
 		// reports zero without anything having to initialise a counter.
-		fresh, err := db.Series().Get(t.Context(), series.ID)
+		//
+		// Read through ListIncludingTombstoned rather than Get: not because a
+		// series with nothing under it at all would be excluded there — a
+		// series with no episode row at all is kept, exactly as it always was
+		// (see liveEpisodeExists); only one whose episode rows are all
+		// tombstoned is what issue #98 taught Get and List to exclude — but
+		// because this is the unfiltered read the scanner itself relies on,
+		// and the one this scenario means to check the fresh counts through.
+		all, err := db.Series().ListIncludingTombstoned(t.Context(), root.ID)
 		if err != nil {
-			t.Fatalf("Get() = %v, want the series", err)
+			t.Fatalf("ListIncludingTombstoned() = %v, want the series", err)
 		}
-		if fresh.SeasonCount != 0 || fresh.EpisodeCount != 0 {
+		if len(all) != 1 || all[0].ID != series.ID {
+			t.Fatalf("the root holds %v, want the one series just written", all)
+		}
+		if fresh := all[0]; fresh.SeasonCount != 0 || fresh.EpisodeCount != 0 {
 			t.Errorf("a series with nothing under it reports %d seasons and %d episodes, want 0 and 0",
 				fresh.SeasonCount, fresh.EpisodeCount)
 		}
@@ -1687,9 +1741,9 @@ func TestRepositories(t *testing.T) {
 		sandmannSeason := seedSeason(t, db, sandmann.ID, 1)
 		elsewhere := seedEpisode(t, db, other.ID, sandmann.ID, sandmannSeason.ID, 1, 1, "Abendgruß")
 
-		listed, err := db.Episodes().ListByLibrary(t.Context(), root.ID)
+		listed, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), root.ID)
 		if err != nil {
-			t.Fatalf("ListByLibrary() = %v, want nil", err)
+			t.Fatalf("ListByLibraryIncludingTombstoned() = %v, want nil", err)
 		}
 
 		// Sorted the way the query claims to order rather than written out, for
@@ -1704,15 +1758,15 @@ func TestRepositories(t *testing.T) {
 			)
 		})
 		if len(listed) != len(want) {
-			t.Fatalf("ListByLibrary() returned %d episodes, want %d — every episode under the root "+
-				"and nothing else: %+v", len(listed), len(want), listed)
+			t.Fatalf("ListByLibraryIncludingTombstoned() returned %d episodes, want %d — every "+
+				"episode under the root and nothing else: %+v", len(listed), len(want), listed)
 		}
 
 		for i, wantEpisode := range want {
 			got := listed[i]
 			if got.SeriesID != wantEpisode.seriesID || got.SeasonNumber != wantEpisode.season ||
 				got.EpisodeNumber != wantEpisode.episode {
-				t.Errorf("ListByLibrary()[%d] is S%02dE%02d of series %q, want S%02dE%02d of %q — "+
+				t.Errorf("the listing[%d] is S%02dE%02d of series %q, want S%02dE%02d of %q — "+
 					"one series' episodes arrive together and ascending, which is what lets a "+
 					"caller group the flat answer without sorting it", i, got.SeasonNumber,
 					got.EpisodeNumber, got.SeriesID, wantEpisode.season, wantEpisode.episode,
@@ -1720,26 +1774,26 @@ func TestRepositories(t *testing.T) {
 				continue
 			}
 			if got.Title != wantEpisode.title {
-				t.Errorf("ListByLibrary()[%d].Title = %q, want %q", i, got.Title, wantEpisode.title)
+				t.Errorf("the listing[%d].Title = %q, want %q", i, got.Title, wantEpisode.title)
 			}
 			if got.SeasonID != wantEpisode.seasonID {
-				t.Errorf("ListByLibrary()[%d].SeasonID = %q, want %q — the season a row hangs from "+
+				t.Errorf("the listing[%d].SeasonID = %q, want %q — the season a row hangs from "+
 					"is what a rescan compares its folders against", i, got.SeasonID, wantEpisode.seasonID)
 			}
 			if got.MediaFileID == "" {
-				t.Errorf("ListByLibrary()[%d] plays from no file; the scanner keys this whole "+
+				t.Errorf("the listing[%d] plays from no file; the scanner keys this whole "+
 					"listing on MediaFileID, and an empty one collapses every row onto itself", i)
 			}
 		}
 
 		for _, episode := range listed {
 			if episode.SeriesID == sandmann.ID || episode.ID == elsewhere.ID {
-				t.Errorf("ListByLibrary(%q) returned episode %q from the other root — episode "+
-					"carries no library_id either, so the subquery is the whole of the scoping",
-					root.ID, episode.ID)
+				t.Errorf("ListByLibraryIncludingTombstoned(%q) returned episode %q from the other "+
+					"root — episode carries no library_id either, so the subquery is the whole of "+
+					"the scoping", root.ID, episode.ID)
 			}
 		}
-		if episodes, err := db.Episodes().ListByLibrary(t.Context(), other.ID); err != nil ||
+		if episodes, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), other.ID); err != nil ||
 			len(episodes) != 1 || episodes[0].ID != elsewhere.ID {
 			t.Errorf("the other root lists %v, %v; want the one episode seeded under it", episodes, err)
 		}
@@ -1775,9 +1829,9 @@ func TestRepositories(t *testing.T) {
 				t.Errorf("Seasons().ListByLibrary() for %s = %v, %v; want no rows and no error",
 					tc.name, seasons, err)
 			}
-			if episodes, err := db.Episodes().ListByLibrary(t.Context(), tc.libraryID); err != nil ||
+			if episodes, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), tc.libraryID); err != nil ||
 				len(episodes) != 0 {
-				t.Errorf("Episodes().ListByLibrary() for %s = %v, %v; want no rows and no error",
+				t.Errorf("Episodes().ListByLibraryIncludingTombstoned() for %s = %v, %v; want no rows and no error",
 					tc.name, episodes, err)
 			}
 		}
@@ -1789,7 +1843,7 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("the populated root lists %v, %v; want its one season — otherwise the empty "+
 				"answers above prove nothing", seasons, err)
 		}
-		if episodes, err := db.Episodes().ListByLibrary(t.Context(), other.ID); err != nil ||
+		if episodes, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), other.ID); err != nil ||
 			len(episodes) != 1 {
 			t.Errorf("the populated root lists %v, %v; want its one episode", episodes, err)
 		}
@@ -1878,10 +1932,11 @@ func TestRepositories(t *testing.T) {
 
 		// This is the scenario the whole schema is arranged around. Nothing on
 		// disk records how far into a film somebody watched, so progress is the
-		// one thing a rescan cannot rebuild — and a rescan deletes and re-creates
-		// the movie row it points at as a matter of course. item_id therefore
-		// carries no foreign key: a cascade would destroy the household's viewing
-		// history the moment a scan touched the title.
+		// one thing a rescan cannot rebuild — and a rescan can still delete and
+		// re-create the movie row it points at, once a tombstoned file is finally
+		// reaped. item_id therefore carries no foreign key: a cascade would
+		// destroy the household's viewing history the moment a scan touched the
+		// title.
 		db := openIndex(t)
 		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
 		file := seedFile(t, db, root.ID, "Manitu.mp4")
@@ -1889,13 +1944,15 @@ func TestRepositories(t *testing.T) {
 
 		recorded := seedProgress(t, db, library.ItemMovie, movie.ID, 1800.25, false)
 
-		// A rescan: the file is removed from the index, taking the movie with it.
-		if err := db.MediaFiles().Delete(t.Context(), file.ID); err != nil {
-			t.Fatalf("removing the indexed file: %v", err)
+		// A rescan that stops finding the file: the row is tombstoned, and the
+		// movie stops being readable through the filtered lookups an API caller
+		// reaches it by.
+		if err := db.MediaFiles().Tombstone(t.Context(), file.ID); err != nil {
+			t.Fatalf("tombstoning the indexed file: %v", err)
 		}
 		if _, err := db.Movies().Get(t.Context(), movie.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Fatalf("the movie survived its media file: %v — the rest of this scenario would "+
-				"prove nothing", err)
+			t.Fatalf("the movie is still readable with its media file tombstoned: %v — the rest "+
+				"of this scenario would prove nothing", err)
 		}
 
 		survivor, err := db.Progress().Get(t.Context(), library.HouseholdUserID, library.ItemMovie, movie.ID)
@@ -1920,13 +1977,20 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("ListUnfinished() returned %v, want the orphaned position", unfinished)
 		}
 
-		// The scan finds the file again and re-indexes it. The file keeps its
-		// identifier, so the movie does too — which is what makes the position
-		// point back at a title that exists.
+		// The scan finds the file again and re-indexes it. The tombstoned row is
+		// resurrected rather than replaced, so the file keeps its identifier and
+		// the movie does too — which is what makes the position point back at a
+		// title that exists.
 		reindexed := seedFile(t, db, root.ID, "Manitu.mp4")
 		if reindexed.ID != file.ID {
-			t.Logf("the re-indexed file was minted a new identifier (%q, was %q); progress "+
-				"stays put either way", reindexed.ID, file.ID)
+			t.Errorf("the re-indexed file was minted a new identifier (%q, was %q); the by-location "+
+				"lookup is supposed to find the tombstoned row and reuse its id (#98)",
+				reindexed.ID, file.ID)
+		}
+		if reindexed.DeletedAt != nil {
+			t.Errorf("MediaFile.DeletedAt = %v after the file was walked again, want nil — a row "+
+				"still marked gone leaves its title excluded from every listing",
+				reindexed.DeletedAt)
 		}
 		recreated := seedMovie(t, db, root.ID, reindexed.ID, "Der Schuh des Manitu")
 
@@ -2107,13 +2171,13 @@ func TestRepositories(t *testing.T) {
 		seedProgress(t, db, library.ItemEpisode, episode.ID, 600, false)
 
 		// Neither of these may come back, for different reasons: one is finished,
-		// and the other's title has gone from the index. The position itself is
-		// still there and still correct — progress outlives a rescan that removes
-		// and re-creates a title — but there is nothing to render for it.
+		// and the other's file has been tombstoned. The position itself is still
+		// there and still correct — progress outlives a rescan that stops finding
+		// a title's file — but there is nothing to render for it.
 		seedProgress(t, db, library.ItemMovie, finished.ID, 5400, true)
 		seedProgress(t, db, library.ItemMovie, removed.ID, 90, false)
-		if err := db.MediaFiles().Delete(t.Context(), removed.MediaFileID); err != nil {
-			t.Fatalf("removing the file behind a watched title: %v", err)
+		if err := db.MediaFiles().Tombstone(t.Context(), removed.MediaFileID); err != nil {
+			t.Fatalf("tombstoning the file behind a watched title: %v", err)
 		}
 
 		watching, err := db.Progress().ListContinueWatching(t.Context(), library.HouseholdUserID, 10)
@@ -2377,11 +2441,17 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("Get() for the pruned season = %v, want ErrNotFound", err)
 		}
 
-		elsewhere, err := db.Seasons().ListBySeries(t.Context(), sandmann.ID)
+		// ListByLibrary rather than ListBySeries, since issue #98: the
+		// series-scoped listing now hides a season with no live episode under
+		// it, which is exactly what this row is, so it would report the season
+		// gone whether the prune took it or not. The whole-root listing is
+		// unfiltered and answers the question actually being asked — whether the
+		// row still exists.
+		elsewhere, err := db.Seasons().ListByLibrary(t.Context(), other.ID)
 		if err != nil {
-			t.Fatalf("ListBySeries() for the other root = %v, want nil", err)
+			t.Fatalf("ListByLibrary() for the other root = %v, want nil", err)
 		}
-		if len(elsewhere) != 1 {
+		if len(elsewhere) != 1 || elsewhere[0].SeriesID != sandmann.ID {
 			t.Errorf("the other root holds %d seasons, want its empty one untouched — pruning "+
 				"a root whose walk never ran would delete what nobody looked at", len(elsewhere))
 		}
@@ -2410,15 +2480,18 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("DeleteEmptyForLibrary() removed %d series, want 1 — only the one with no "+
 				"seasons at all", removed)
 		}
-		listed, err := db.Series().List(t.Context(), root.ID)
+		// ListIncludingTombstoned rather than List, since issue #98: the
+		// household-facing listing now hides a series with no live episode, and
+		// neither series here has one — the fixture is about season rows, not
+		// about files. The unfiltered listing is what answers whether the prune
+		// took the right row.
+		listed, err := db.Series().ListIncludingTombstoned(t.Context(), root.ID)
 		if err != nil {
-			t.Fatalf("List() = %v, want nil", err)
+			t.Fatalf("ListIncludingTombstoned() = %v, want nil", err)
 		}
 		if len(listed) != 1 || listed[0].ID != dark.ID {
-			t.Errorf("the root holds %v, want the series whose season is still there", listed)
-		}
-		if _, err := db.Series().Get(t.Context(), empty.ID); !errors.Is(err, storage.ErrNotFound) {
-			t.Errorf("Get() for the pruned series = %v, want ErrNotFound", err)
+			t.Errorf("the root holds %v, want the series whose season is still there — and not "+
+				"%q, which had no season at all", listed, empty.ID)
 		}
 
 		// Now the seasons go, which is what makes the remaining series empty.
@@ -2433,8 +2506,11 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("DeleteEmptyForLibrary() removed %d series after its seasons were pruned, "+
 				"want 1 — a series left behind is a tile the household cannot open", removed)
 		}
-		if listed, err = db.Series().List(t.Context(), root.ID); err != nil || len(listed) != 0 {
-			t.Errorf("List() = %v, %v; want the root empty once nothing is left below it", listed, err)
+		if listed, err = db.Series().ListIncludingTombstoned(t.Context(), root.ID); err != nil ||
+			len(listed) != 0 {
+			t.Errorf("ListIncludingTombstoned() = %v, %v; want the root empty once nothing is "+
+				"left below it — the unfiltered listing, so that a row that survived the prune "+
+				"cannot hide behind the live-episode filter", listed, err)
 		}
 	})
 
@@ -2461,6 +2537,15 @@ func TestRepositories(t *testing.T) {
 		if err != nil {
 			t.Fatalf("writing the series: %v", err)
 		}
+		// A season and one live episode, so the row this scenario checks the
+		// stamp through looks like an ordinary populated series rather than
+		// the one case Series().Get's filter treats specially — a series with
+		// no episode row at all is kept, exactly as it always was (see
+		// liveEpisodeExists); only one whose episode rows are all tombstoned
+		// is what issue #98 taught Get to exclude, and a bare series row would
+		// let the stamp be observed here just as well.
+		season := seedSeason(t, db, before.ID, 1)
+		seedEpisode(t, db, root.ID, before.ID, season.ID, 1, 1, "Geheimnisse")
 
 		// An explicit time rather than a slept-through one: the column stores
 		// whole seconds, so a value the test chose is the only way to tell a stamp

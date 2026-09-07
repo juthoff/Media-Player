@@ -4,6 +4,9 @@
 
 Accepted, 2026-08-14. Taken during planning and first recorded in the project
 README; transcribed here in full.
+Corrected 2026-09-06 for
+[#31](https://github.com/juthoff/Media-Player/issues/31): the decision stands,
+but two statements of fact in it do not — see **Corrections** at the end.
 
 ## Context
 
@@ -51,3 +54,40 @@ stream URLs are signed with an HMAC so a URL cannot be shared or guessed.
   the mechanism instead, and the signing key never reaches the client.
 - Signed stream URLs must expire, because a plain-HTTP URL is trivially
   observable on the network it travels over.
+
+## Corrections
+
+Corrected 2026-09-06 for
+[#31](https://github.com/juthoff/Media-Player/issues/31). The decision above
+stands: the server is still LAN-only, plain HTTP, with device tokens and
+HMAC-signed stream URLs as the mechanism the lack of TLS forces. Two
+statements of fact in it do not hold as written.
+
+- **"stream URLs are signed with an HMAC so a URL cannot be shared or
+  guessed."** The signature makes a URL unguessable; nothing makes it
+  unshareable. `contracts/openapi.yaml`'s `StreamToken` parameter — the
+  description `streamMedia` inherits, and the specification the server is
+  written against — states the actual guarantee directly: a signed URL is
+  "a bearer credential for one file until it expires", and revocation cannot
+  reach one that has already been issued and shared, so `revokeDevice` stops
+  a device obtaining new URLs without invalidating any it already holds. What
+  this record's decision buys is that a URL cannot be forged and cannot
+  outlive its signed lifetime — not that it cannot be handed to someone else.
+- **"Traffic is unencrypted on the local network. Accepted: the threat model
+  is a home LAN, and the content is a personal video collection."** Written
+  when credential issuance was explicitly out of band — the v1 contract had
+  no pairing endpoint. [#28](https://github.com/juthoff/Media-Player/issues/28)
+  moved pairing onto the wire, which widens what an on-path observer gets:
+  sniffing an `Authorization` header only clones a device already approved,
+  but sniffing a pairing exchange lets an attacker enrol an *additional*
+  device the household never held, and the pairing flow's single-use rule
+  makes that theft look to the real device like a glitch worth retrying
+  rather than an intrusion. `contracts/openapi.yaml`'s `startPairing`
+  description states this consequence directly, along with the mitigations
+  that bound it: short expiry, a per-address rate limit, a global cap on
+  open attempts, and binding a claim to the address that opened it. Those
+  narrow the window rather than close it — the address check answers a
+  captured code replayed from anywhere else with the same `404` an unknown
+  one gets, but an observer already able to spoof an address on the segment
+  can claim from the victim's own. This record's original acceptance did not
+  have that exposure in view.

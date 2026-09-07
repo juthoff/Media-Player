@@ -20,13 +20,16 @@ func formatTime(t time.Time) string {
 	return t.UTC().Truncate(time.Second).Format(timeLayout)
 }
 
-// parseTime reads a stored timestamp back.
+// parseTime reads a stored timestamp back. Its failure means the index row is
+// damaged, never that a caller passed something bad, which is what tells a
+// caller this is a fault to report rather than a request to refuse.
 func parseTime(s string) (time.Time, error) {
 	t, err := time.Parse(timeLayout, s)
 	if err != nil {
-		// The value is never echoed: it came out of the database, and an error
-		// from this package can reach an HTTP response, which may not carry a
-		// database value.
+		// *time.ParseError's own text includes s, so this does carry the stored
+		// value out of the package despite coming from the database rather than
+		// from a caller. Harmless in practice — internalError never renders an
+		// error it receives, only logs it — but not a guarantee to claim here.
 		return time.Time{}, fmt.Errorf("reading a stored timestamp: %w", err)
 	}
 	return t, nil

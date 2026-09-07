@@ -57,7 +57,7 @@ func (r *DeviceRepo) List(ctx context.Context) ([]library.Device, error) {
 	rows, err := r.db.reader.QueryContext(ctx,
 		`SELECT `+deviceColumns+` FROM device ORDER BY created_at DESC, id DESC`)
 	if err != nil {
-		return nil, fmt.Errorf("listing devices: %w", err)
+		return nil, fmt.Errorf("listing devices: %w", translate(err))
 	}
 	defer rows.Close()
 
@@ -65,12 +65,12 @@ func (r *DeviceRepo) List(ctx context.Context) ([]library.Device, error) {
 	for rows.Next() {
 		device, err := scanDevice(rows)
 		if err != nil {
-			return nil, fmt.Errorf("listing devices: %w", err)
+			return nil, fmt.Errorf("listing devices: %w", translate(err))
 		}
 		devices = append(devices, device)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing devices: %w", err)
+		return nil, fmt.Errorf("listing devices: %w", translate(err))
 	}
 	return devices, nil
 }

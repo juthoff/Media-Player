@@ -21,9 +21,6 @@ const (
 	// on: a parameter it could not bind, a body it could not decode, or a value
 	// that breaks a rule the contract states and no schema check covers.
 	codeInvalidRequest = "invalid_request"
-	// codeNotImplemented is an operation the contract declares that this build
-	// does not serve yet.
-	codeNotImplemented = "not_implemented"
 	// codeNotPlayable is a title the index holds whose file cannot be played as
 	// it is — an unsupported container or codec, or a file that has left the
 	// mount since the last scan. Named by the contract.
@@ -50,7 +47,9 @@ const (
 	// codeRateLimited is a caller making attempts faster than the server will
 	// take them. It is answered with a Retry-After header.
 	codeRateLimited = "rate_limited"
-	// codeInternal is an unexpected failure. The detail stays in the log.
+	// codeInternal is an unexpected failure. The detail stays in the log. Named
+	// by the contract, which declares the response carrying it on every
+	// operation.
 	codeInternal = "internal_error"
 	// codeScanInProgress is a second scan asked for while one is running.
 	codeScanInProgress = "scan_in_progress"
@@ -160,10 +159,15 @@ func (s *Server) tooManyRequests(w http.ResponseWriter, r *http.Request, retryAf
 // internalError logs a failure and answers with a body that says nothing about
 // it.
 //
-// Everything reaching here is a wrapped storage error, and those name tables,
-// columns and identifiers — all of which the contract forbids in an error body.
-// So the cause goes to the log and the caller gets a fixed sentence: the
+// Everything reaching here is a failure the caller is not answerable for:
+// mostly a wrapped storage error, which names tables, columns and identifiers,
+// and occasionally a deployment fault such as internal/streaming refusing to
+// sign without a usable key. The contract forbids all of that in an error body,
+// so the cause goes to the log and the caller gets a fixed sentence: the
 // alternative is one careless %w away from serving the schema.
+//
+// This is the contract's InternalError response, which every operation
+// declares — so no handler has to decide whether a 500 is in its own list.
 func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error, operation string) {
 	s.logger.ErrorContext(r.Context(), "an operation failed",
 		"operation", operation, "path", redactPath(r), "error", err)
@@ -181,11 +185,20 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 // from the caller, and reflecting it back is how an error body becomes a way to
 // probe the server.
 //
-// Nothing can reach it today: every parameter the contract declares binds to a
-// string, and a string cannot fail to parse. It is wired now rather than later
-// because the first typed parameter added to the contract would otherwise
-// silently inherit the generated default, and a plain-text body from one
-// endpoint among all the others is not a difference anyone notices in review.
+// The value-echoing case above cannot reach it today: every parameter the
+// contract declares binds to a string, and a string cannot fail to parse. It
+// is wired now rather than later because the first typed parameter added to
+// the contract would otherwise silently inherit the generated default, and a
+// plain-text body from one endpoint among all the others is not a difference
+// anyone notices in review.
+//
+// A duplicate header does reach it, though, on any operation that declares a
+// header parameter at all — streamMedia's Range, If-Range and If-None-Match,
+// and getImage's If-None-Match — and that error names only the parameter and
+// a count, never a value. Both operations declare the 400 this answers with
+// in their own responses (#71); the RangeHeader, IfRangeHeader and
+// IfNoneMatchHeader parameter descriptions are where a repeated header is
+// named as its cause.
 //
 // A malformed percent-escape in a URL does not arrive here either — net/http
 // rejects it while parsing the request line, before any handler runs.

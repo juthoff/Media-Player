@@ -36,7 +36,9 @@
 //     that won it, Unmatched.Path and Unmatched.Reason for the ones that did
 //     not, ParsedSeason.Episodes length
 //  6. two folders claiming one season number — checks: ParsedSeason.FolderName,
-//     ParsedSeason.Title, Unmatched.Reason, and that the number appears once
+//     ParsedSeason.Title, Unmatched.Reason, and that the number appears once,
+//     with the plain-form rule driven from both sort positions rather than
+//     only the one where the titled folder happens to sort first
 //  7. the answer does not depend on the order the paths arrived in — checks: the
 //     season order, the episode order, the unmatched order, the whole tree
 //     against a run over permuted input, and that the caller's slice is not
@@ -938,6 +940,36 @@ func TestParseSeriesNumbering(t *testing.T) {
 				}},
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// The other half of the case above, and the reason it is a
+				// separate one: there, the titled folder claimed the number
+				// first and was beaten by the plain one; here the plain folder
+				// claims it first and has to hold it against a titled challenger
+				// arriving second. Both directions run through the same
+				// comparison, and a rule that only asked "does the challenger
+				// have a title" rather than comparing the two would pass the
+				// case above and hand the number to "Staffel 01–Bonus" here.
+				// The en dash is what puts the titled folder second: it sorts
+				// after the "/" that ends the plain folder's own path segment,
+				// where a space or a dash — the separators the case above uses —
+				// sorts before it.
+				name: "the plain form of the season claiming the number first",
+				files: []string{
+					"Staffel 01/01 - Die Nacht.mp4",
+					"Staffel 01–Bonus/01 - Der Wald.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Staffel 01",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Staffel 01/01 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01–Bonus/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
 			},
 			{

@@ -1,0 +1,57 @@
+-- 0005_pairing_attempt_open_address.sql
+--
+-- What this changes: adds pairing_attempt.open_addr, the address Claim now
+-- requires to match the one that opened the attempt.
+--
+-- Why now: issue #83. deviceCode exists in the clear exactly once, in
+-- startPairing's response body, on the plain HTTP LAN ADR 0006 accepts. An
+-- observer with no way to spoof the address that opened the attempt — a
+-- passive tap, or any out-of-band capture of the code replayed later — can
+-- otherwise wait for the household to approve it and claim it before the
+-- real device's next poll, leaving the real device a 404 that, following the
+-- contract's own advice, it answers by re-pairing, so the theft looks like a
+-- glitch worth retrying. Recording the address Open saw and requiring Claim
+-- to see the same one closes that window: a captured code presented from
+-- anywhere else now answers the same indistinguishable 404 an unknown or
+-- expired one already does.
+--
+-- What this does not close: an attacker already capable of ARP or NDP
+-- spoofing on the LAN segment can complete a TCP handshake using the victim's
+-- own address, which is exactly the profile #83 names first and this
+-- migration cannot distinguish from the real device. Closing that residual
+-- needs an out-of-band confirmation on the claim itself (#81) or transport
+-- security ADR 0006 declines; this migration narrows who can steal a pairing
+-- to who can also spoof on-path, which is a materially smaller set on most
+-- home networks but not an empty one.
+--
+-- Ordering constraints: none — the column is added to the existing
+-- pairing_attempt table.
+--
+-- Default of '' rather than NULL, and NOT NULL rather than nullable: an
+-- attempt already open across this migration recorded no address, and '' is
+-- meant to be a value nothing can ever be claimed with. That is enforced
+-- twice over rather than left to api.clientAddr never happening to produce
+-- one: PairingRepo.Open refuses to record a fresh '' and PairingRepo.Claim
+-- refuses to match against an incoming '', so a pre-migration row cannot be
+-- claimed even if some future caller of either method got an empty address
+-- from somewhere clientAddr does not reach. Pairing attempts live minutes;
+-- what this costs a restart mid-upgrade is having a handful of in-flight
+-- attempts re-opened, not a standing weakness.
+--
+-- The conventions of 0001 apply unchanged: STRICT, opaque TEXT identifiers,
+-- RFC 3339 UTC text timestamps, named unique indexes, and no triggers.
+
+-- open_addr is the address Open recorded the opening request as coming from
+-- — the host half of RemoteAddr, with the port stripped the same way
+-- api.clientAddr already strips it for the pairing rate limit. Claim requires
+-- an exact match against the claiming request's own address, matched here
+-- rather than read back and compared above, so the check rides the same
+-- single conditional write Claim already relies on for its race-freedom.
+--
+-- A device that changes address between Open and Claim — WiFi to Ethernet, a
+-- DHCP lease renewal — has to restart pairing rather than complete it. Issue
+-- #83 accepts that trade-off deliberately: ADR 0006's plain-HTTP LAN threat
+-- model treats a captured code replayed from elsewhere as the realistic risk,
+-- and a device changing its own address mid-pairing as the rarer and cheaper
+-- failure to ask a person to retry.
+ALTER TABLE pairing_attempt ADD COLUMN open_addr TEXT NOT NULL DEFAULT '';
