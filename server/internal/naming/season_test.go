@@ -23,10 +23,14 @@
 //     including for the two fallbacks a folder that parses to nothing takes,
 //     for the two space characters the second of those fallbacks marks
 //     nothing on, because it recognises neither, and for the two kept
-//     zero-width joiners (#342), which no scrub removes: a folder named in
-//     one alone reaches the first fallback and keeps it as its title, and a
+//     zero-width joiners (#342, #382), which no scrub removes: a folder named
+//     in one alone comes out of the first fallback non-empty but rendering as
+//     nothing, so it reaches the marking fallback and is titled U+FFFD, a
 //     folder that is one beside a bracketed year keeps the year in the title
-//     rather than lifting it into Year and rendering as nothing
+//     rather than lifting it into Year and rendering as nothing, and a folder
+//     that puts one between two letters keeps it as the content it is, because
+//     what decides the fallback is whether anything renders and not whether a
+//     joiner is there
 //  2. a series folder that is not a single directory below the root is refused
 //     outright — checks: ParsedSeries.FolderName, ParsedSeries.Seasons,
 //     Unmatched.Reason and Unmatched.Path for every path handed in, and that
@@ -35,7 +39,11 @@
 //     ParsedSeason.Number, ParsedSeason.FolderName, ParsedSeason.Title, and
 //     Unmatched.Reason for the declined ones, including a season title carrying
 //     a control or bidi-formatting character at the boundary the title is
-//     trimmed from
+//     trimmed from, a season title of nothing but a kept zero-width joiner,
+//     which is nil the same as one of nothing but an override, one of two
+//     joiners either side of a whitespace control, which collapses to the same
+//     nothing, and one that puts a joiner between two letters, which is a
+//     title like any other (#382)
 //  4. a file that is not exactly one season folder below the series — checks:
 //     Unmatched.Reason, Unmatched.Path relative to the library root
 //  5. a path that is not below the library root — checks: Unmatched.Reason,
@@ -44,7 +52,9 @@
 //  7. the leading digits that are an episode number and the ones that are not —
 //     checks: ParsedEpisode.EpisodeNumber, Unmatched.Reason
 //  8. an episode title is what follows the digits, tidied the way a film's is
-//     and scrubbed the same way — checks: ParsedEpisode.Title,
+//     and scrubbed the same way, including a title of nothing but a kept
+//     zero-width joiner, which is empty the same as one of nothing but an
+//     override (#382) — checks: ParsedEpisode.Title,
 //     ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
@@ -226,29 +236,55 @@ func TestParseSeriesTitle(t *testing.T) {
 			year:       nil,
 		},
 		{
-			// The two kept joiners survive by design: StripControlAndBidi
-			// carves them out of its otherwise-blanket Cf removal because
-			// they are real content in the scripts that rely on them, so
-			// unlike the override above, nothing here removes or marks them.
-			// What did change with #342 is which path this folder takes to
-			// the same answer: parseTitleAndYear now refuses a title that
-			// renders as nothing, so this folder falls back to the folder
-			// name scrubbed — a scrub that keeps the joiner — instead of
-			// being titled by the parser directly. The stored title is the
-			// same either way, which is what this row pins.
-			//
-			// That the title still renders as an empty tile is a residual of
-			// how a series with nothing else in its folder name is shown, not
-			// of the parse: a series always has its folder to show and there
-			// is nothing else here to show it as, so the film half's
-			// ReasonNoTitle has no counterpart to use. It is a filed
-			// follow-up (#382) rather than this fix's to close — pinned here
-			// so that changing it later is a deliberate act rather than an
-			// accident of a neighbouring edit.
+			// The two kept joiners survive both scrubbing fallbacks by design:
+			// StripControlAndBidi carves them out of its otherwise-blanket Cf
+			// removal because they are real content in the scripts that rely
+			// on them, and strings.Fields does not treat them as whitespace.
+			// parseTitleAndYear refuses a title that renders as nothing
+			// (#342), and the folder-name fallback hands on what still
+			// renders as nothing (#382), so this folder reaches the marking
+			// fallback — the same end of the chain as the overrides above —
+			// and is titled U+FFFD. Nothing is corrupted by that: there is
+			// no letter here for the joiner to join, and the tile that used
+			// to be pinned here as invisible now draws as something.
 			name:       "a folder named in a zero-width joiner alone",
 			folder:     zeroWidthJoiner,
 			wantFolder: zeroWidthJoiner,
-			want:       zeroWidthJoiner,
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// Both halves of the carve-out take the same path: a check that
+			// only knew U+200D would pass the row above and still index a
+			// folder named in U+200C under an invisible title.
+			name:       "a folder named in a zero-width non-joiner alone",
+			folder:     zeroWidthNonJoiner,
+			wantFolder: zeroWidthNonJoiner,
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// The scrub drops the override and keeps the joiner, so both
+			// scrubbing fallbacks come back rendering as nothing, and one
+			// pass over the folder marks the two of them alike — the joiner
+			// is not carved out of the marking by its neighbourhood any more
+			// than by its own value.
+			name:       "a folder that is a zero-width joiner beside a directional override",
+			folder:     zeroWidthJoiner + bidiOverride,
+			wantFolder: zeroWidthJoiner + bidiOverride,
+			want:       replacementChar + replacementChar,
+			year:       nil,
+		},
+		{
+			// What reaches the second fallback's test is "joiner space
+			// joiner" — non-empty, and not only joiners — which is why that
+			// test asks visiblyEmpty rather than == "". The space is neither
+			// a control character nor category Cf, so the marking leaves it
+			// standing between the two marks.
+			name:       "a folder named in two zero-width joiners with a space between them",
+			folder:     zeroWidthJoiner + " " + zeroWidthNonJoiner,
+			wantFolder: zeroWidthJoiner + " " + zeroWidthNonJoiner,
+			want:       replacementChar + " " + replacementChar,
 			year:       nil,
 		},
 		{
@@ -261,13 +297,30 @@ func TestParseSeriesTitle(t *testing.T) {
 			// Before that rule was measured by what renders, this folder came
 			// back titled with the bare joiner and carrying Year 1982: an
 			// invisible title beside a year the folder really did have in it,
-			// with nothing left to render it as. Unlike the row above there is no
-			// rendering residual left here — "(1982)" is a title a client can
-			// draw — which is the point of pinning the two together.
+			// with nothing left to render it as. Unlike the joiner-only rows
+			// above, this one never needs the marking fallback — "(1982)" is
+			// a title a client can draw — which is the point of pinning the
+			// two shapes together.
 			name:       "a folder that is a zero-width joiner beside a bracketed year",
 			folder:     zeroWidthJoiner + " (1982)",
 			wantFolder: zeroWidthJoiner + " (1982)",
 			want:       zeroWidthJoiner + " (1982)",
+			year:       nil,
+		},
+		{
+			// The guard the rows above are only safe behind: what sends a
+			// folder down the fallback chain is that nothing renders, never
+			// that a joiner is in the name. Here a letter sits either side of
+			// one — which is how Persian and several Indic scripts write a
+			// word — so parseTitleAndYear yields a title, neither fallback
+			// runs, and the joiner is stored as the content it is. A test that
+			// asked "is there a joiner in this" rather than "is this nothing
+			// but joiners" would pass every row above and index this series
+			// under two marks and a corrupted word.
+			name:       "a folder whose title is a zero-width joiner between two letters",
+			folder:     "Der" + zeroWidthJoiner + "Wald",
+			wantFolder: "Der" + zeroWidthJoiner + "Wald",
+			want:       "Der" + zeroWidthJoiner + "Wald",
 			year:       nil,
 		},
 		{
@@ -545,6 +598,57 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			folder:     "Season 05 - " + bidiOverride,
 			wantSeason: true,
 			wantNumber: 5,
+		},
+		{
+			// The same answer, measured the same way. The scrub keeps the
+			// joiner, so what is left past the number is non-empty — but it
+			// renders as nothing, and a folder whose title shows nothing is
+			// the plain form of the season, not a sibling carrying a name.
+			// Load-bearing for the contest between two folders over one
+			// number, which numbering_test.go drives (#382).
+			name:       "a folder whose title is nothing but a zero-width joiner",
+			folder:     "Season 05 - " + zeroWidthJoiner,
+			wantSeason: true,
+			wantNumber: 5,
+		},
+		{
+			// "joiner space joiner" past the number: non-empty and not only
+			// joiners, the shape that tells a visiblyEmpty test from a test
+			// for the joiners alone.
+			name:       "a folder whose title is two zero-width joiners with a space between them",
+			folder:     "Season 05 - " + zeroWidthJoiner + " " + zeroWidthNonJoiner,
+			wantSeason: true,
+			wantNumber: 5,
+		},
+		{
+			// The same shape with a tab where the space was, and it reaches
+			// the title test the same way for a different reason: the scrub
+			// keeps a control character that is also whitespace — dropping it
+			// would weld the words either side of it together — so it is the
+			// strings.Fields collapse this title only recently gained that
+			// turns the tab into the single space, rather than the folder
+			// having been written with one. Still nothing that renders, so
+			// this is the plain form of season 5 too.
+			name:       "a folder whose title is two zero-width joiners with a tab between them",
+			folder:     "Season 05 - " + zeroWidthJoiner + controlTab + zeroWidthNonJoiner,
+			wantSeason: true,
+			wantNumber: 5,
+		},
+		{
+			// The other side of the same rule, and what stops it swallowing a
+			// name a household meant: a joiner between two letters is a word
+			// in the scripts that write one, so this folder does carry a
+			// title. The difference is load-bearing beyond display — a titled
+			// folder is the sibling that loses a contested season number to
+			// the plain form beside it (beatsClaim, numbering_test.go) — so a
+			// test measuring the title by whether a joiner is present rather
+			// than by whether anything renders would hand the contest the
+			// other way on a folder that shows a perfectly ordinary name.
+			name:       "a season title with a zero-width joiner between two letters",
+			folder:     "Season 04 - Der" + zeroWidthJoiner + "Wald",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Der" + zeroWidthJoiner + "Wald"),
 		},
 		{
 			// Only the title is scrubbed, and deliberately so: the word and
@@ -1046,6 +1150,26 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// characters no client can show.
 				name:      "a title that is nothing but a directional override",
 				file:      "07" + bidiOverride + ".mp4",
+				wantTitle: "",
+			},
+			{
+				// The joiner sits in the stem, not the dot-segment, so the
+				// extension boundary's own scrub (#338) never sees it: ".mp4"
+				// comes off as usual and the joiner survives StripControlAndBidi
+				// into what would be the title. It is refused for what it shows,
+				// the same as the override above — unlike "Der" + joiner +
+				// "Wald" further down, where a letter is there to be joined and
+				// the joiner rightly stays (#382).
+				name:      "a title that is nothing but a zero-width joiner",
+				file:      "07" + zeroWidthJoiner + ".mp4",
+				wantTitle: "",
+			},
+			{
+				// "joiner space joiner" past the number, once the leading space
+				// is trimmed and the run collapsed: non-empty, not only joiners,
+				// and still nothing that renders.
+				name:      "a title that is two zero-width joiners with a space between them",
+				file:      "07 " + zeroWidthJoiner + " " + zeroWidthNonJoiner + ".mp4",
 				wantTitle: "",
 			},
 			{

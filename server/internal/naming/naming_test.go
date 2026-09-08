@@ -150,7 +150,7 @@ const (
 	// answers both alike (#339).
 	controlCarriageReturn = string(rune(0x000D))
 	// replacementChar is U+FFFD: what ParseSeries' last-resort title fallback
-	// marks a control or bidi character as, what StripControlAndBidi
+	// marks a control, bidi or joiner character as, what StripControlAndBidi
 	// substitutes for an invalid UTF-8 byte, and — used as a case's input
 	// rather than only its expected output — a validly-encoded U+FFFD a
 	// filename can carry on its own, indistinguishable from either of those

@@ -106,10 +106,12 @@
 // instead of stripping or keeping them: an unterminated directional override
 // reorders whatever renders after it, not only the text it sat in, so this is
 // the one place in the package that never carries one through intact. A
-// series folder that is nothing but the kept joiners is the other such name,
-// and the one this package does not yet answer: the fallback keeps the
-// joiners as every title does, so the folder is shown under a title that
-// renders as nothing (#382).
+// series folder that is nothing but the kept joiners takes the same answer,
+// and it is the one place the joiners are marked rather than kept: with no
+// letter to join they are only an invisible title, and marking them corrupts
+// no word (#382). A season or episode title left with nothing but joiners has
+// no folder it must show, and is simply absent, the same as one left with
+// nothing at all.
 //
 // # Season folders
 //
@@ -311,8 +313,10 @@
 // defeat the same bound with no invalid byte involved — is closed instead
 // (#338), by a carve-out scoped to the boundary scrub alone rather than to
 // StripControlAndBidi itself, since the two runes are genuine title content
-// everywhere else. See stripExtension's own doc for the full reasoning
-// behind both.
+// wherever something visible is still standing beside them. The
+// series-folder marking above is the only other place they are not carried
+// through, and it marks them rather than dropping them (#382). See
+// stripExtension's own doc for the full reasoning behind both.
 //
 // The scrubbed suffix's length is bounded; the raw suffix behind it is not
 // (#340). A run of characters the boundary scrub drops at zero cost, ahead

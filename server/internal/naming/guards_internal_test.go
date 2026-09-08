@@ -1,9 +1,10 @@
-// Tests for the three guards in this package that no exported entry point can
-// reach: boundedNumber's conversion failure, markControlAndBidi's zero-width
-// joiner carve-out, and seasonGroup.resolve's empty-folder answer. Each is a
+// Tests for the unexported rules in this package that no exported entry point
+// can reach — boundedNumber's conversion failure and seasonGroup.resolve's
+// empty-folder answer — and for one that, until #382, could not be:
+// markControlAndBidi's treatment of the two zero-width joiners. Each is a
 // documented rule its own source comment states outright, and each is asserted
 // here rather than through ParseMovie or ParseSeries because no input to either
-// arrives at it.
+// arrives at it, or because the input that does arrives at one shape at a time.
 //
 // Package naming, not naming_test, and deliberately so: naming_test.go's header
 // says nothing unexported is reached for, and that stays true of the three
@@ -19,11 +20,14 @@
 //     of that, so this file says why the branch is dormant instead of only
 //     that it exists.
 //   - markControlAndBidi is only ever called on a series folder whose name
-//     yielded nothing through either earlier fallback, and StripControlAndBidi
-//     — which the second of those runs first — keeps U+200C and U+200D. A
-//     joiner is not whitespace, so it survives strings.Fields too: any folder
-//     name carrying one produces a non-empty title before this function is
-//     ever called. Its carve-out is therefore only assertable directly.
+//     yielded nothing that renders through either earlier fallback. Since
+//     #382 that includes a folder of nothing but U+200C and U+200D, which
+//     StripControlAndBidi keeps and strings.Fields does not collapse, so
+//     season_test.go drives the joiner rows end to end. The table here stays
+//     because it is the one place the rune-for-rune rule — joiners, an
+//     override, both ends of the control range, a non-joiner format
+//     character, an ordinary rune and a space — is pinned together, where
+//     the end-to-end rows cover one shape at a time.
 //   - seasonGroup.resolve's empty-folder answer needs a group with no files,
 //     and groupBySeason creates a group only in the statement immediately
 //     before it appends the file that caused it (naming.go's bySeason map), so
@@ -36,11 +40,12 @@
 //  2. the two bounds this package actually passes leave that branch dormant —
 //     checks: boundedNumber's returned number and ok for a full-width run at
 //     maxEpisodeDigits and at maxSeasonDigits
-//  3. the marking fallback keeps the two zero-width joiners and marks
-//     everything else it recognises — checks: markControlAndBidi's returned
-//     string, rune for rune, over the joiners, a directional override, the C0
-//     and C1 ends of the control range, a non-bidi format character, an
-//     ordinary rune and a space
+//  3. the marking fallback marks the two zero-width joiners along with
+//     everything else it recognises, with no carve-out — checks:
+//     markControlAndBidi's returned string, rune for rune, over the joiners,
+//     a directional override, the C0 and C1 ends of the control range, a
+//     whitespace control character, a non-bidi format character, an ordinary
+//     rune and a space
 //  4. a season folder that collected no file yields no season — checks: the
 //     *ParsedSeason and the []Unmatched seasonGroup.resolve returns, with and
 //     without an anchor and a forced mode
@@ -48,12 +53,14 @@
 // Out of scope, and unreachable rather than untested — the two blocks this
 // package cannot cover from any call site, exported or not:
 //
-//   - naming.go:481-483, seasonGroup.resolve's "no episode survived" return.
-//     taken is a local map created empty on every call, so the first file in
-//     g.files can never collide with it and episodes is never empty while
-//     g.files is not. Reaching it needs a second per-file rejection rule,
-//     which is exactly what its own comment says it is kept for.
-//   - naming.go:198-199, ParseSeries' "this group produced no season" skip.
+//   - seasonGroup.resolve's final "no episode survived" return, the
+//     len(episodes) == 0 test after its per-file loop (naming.go). taken is a
+//     local map created empty on every call, so the first file in g.files can
+//     never collide with it and episodes is never empty while g.files is not.
+//     Reaching it needs a second per-file rejection rule, which is exactly
+//     what its own comment says it is kept for.
+//   - ParseSeries' "this group produced no season" skip, the season == nil
+//     test in its loop over groups (naming.go).
 //     resolve returns nil in exactly the two places above: for an empty group,
 //     which ParseSeries never builds, and for the block above it, which nothing
 //     reaches. Both are the contract of a function whose caller must not assume
@@ -170,14 +177,17 @@ func TestBoundedNumberAtItsRealBounds(t *testing.T) {
 	}
 }
 
-// TestMarkControlAndBidiKeepsJoiners drives the last-resort title fallback
+// TestMarkControlAndBidiMarksJoiners drives the last-resort title fallback
 // directly. ParseSeries reaches it only for a folder name that yielded nothing
-// through both earlier fallbacks, and a folder carrying a joiner never does —
-// StripControlAndBidi keeps the joiner and strings.Fields does not treat it as
-// whitespace, so something always survives to be the title. The carve-out is
-// still the rule this function documents, and a fallback that dropped it would
-// disagree with StripControlAndBidi about what a joiner is.
-func TestMarkControlAndBidiKeepsJoiners(t *testing.T) {
+// that renders through both earlier fallbacks, and since #382 a folder of
+// nothing but joiners is one of those: StripControlAndBidi keeps the joiner
+// and strings.Fields does not treat it as whitespace, so it arrives here
+// intact and is marked along with everything else, there being no letter
+// left for it to join. season_test.go pins that end to end; this table pins
+// the rune-for-rune rule in one place, so that a carve-out reintroduced here
+// — by value or by neighbourhood — fails beside the shapes it would not
+// affect rather than only in the one it would.
+func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 	t.Parallel()
 
 	// Named the same way naming_test.go names its own, and separately from it:
@@ -190,6 +200,7 @@ func TestMarkControlAndBidiKeepsJoiners(t *testing.T) {
 		formatZeroWidthSpace      = string(rune(0x200B))
 		controlStartOfHeading     = string(rune(0x0001))
 		controlSequenceIntroducer = string(rune(0x009B))
+		controlTab                = string(rune(0x0009))
 		replacementChar           = string(rune(0xFFFD))
 	)
 
@@ -201,20 +212,20 @@ func TestMarkControlAndBidiKeepsJoiners(t *testing.T) {
 		{
 			name: "a zero-width non-joiner on its own",
 			in:   zeroWidthNonJoiner,
-			want: zeroWidthNonJoiner,
+			want: replacementChar,
 		},
 		{
 			name: "a zero-width joiner on its own",
 			in:   zeroWidthJoiner,
-			want: zeroWidthJoiner,
+			want: replacementChar,
 		},
 		{
-			// The carve-out is by rune and not by neighbourhood: the override
-			// beside it is marked, and the joiner is not, in one pass over one
+			// No carve-out by rune and none by neighbourhood: the override and
+			// the two joiners around it are marked alike, in one pass over one
 			// string.
 			name: "a joiner beside a directional override",
 			in:   zeroWidthJoiner + bidiOverride + zeroWidthNonJoiner,
-			want: zeroWidthJoiner + replacementChar + zeroWidthNonJoiner,
+			want: replacementChar + replacementChar + replacementChar,
 		},
 		{
 			name: "both ends of the control range",
@@ -222,9 +233,19 @@ func TestMarkControlAndBidiKeepsJoiners(t *testing.T) {
 			want: replacementChar + replacementChar,
 		},
 		{
+			// The one rune class where this function and dropsFromTitle part
+			// ways for a reason older than the joiners: a control character
+			// that is also whitespace is kept by the scrub, since it is how two
+			// words end up separated, and marked here, since by the time this
+			// runs there are no words left for it to separate.
+			name: "a whitespace control character",
+			in:   controlTab,
+			want: replacementChar,
+		},
+		{
 			// Category Cf without being a bidi control, the same as the two
-			// joiners are — which is what makes the carve-out a list of two
-			// runes rather than a category boundary.
+			// joiners are — marked the same way they are, now that this
+			// function draws no line inside the category.
 			name: "a format character that is not a joiner",
 			in:   formatZeroWidthSpace,
 			want: replacementChar,

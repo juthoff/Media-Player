@@ -31,9 +31,11 @@ const numberSeparators = " \t-–—_."
 //
 // The title is whatever the name carried past the digits, trimmed of separators
 // and scrubbed of control and bidi-formatting characters. It is nil when
-// nothing survives that, and the difference is load-bearing beyond display:
-// beatsClaim reads a folder with no title of its own as the plain form of the
-// season, so it is the one that keeps the number when two folders claim it.
+// nothing survives that, or nothing that renders — a title of nothing but the
+// kept zero-width joiners is nil too (visiblyEmpty, #382) — and the difference
+// is load-bearing beyond display: beatsClaim reads a folder with no title of
+// its own as the plain form of the season, so it is the one that keeps the
+// number when two folders claim it.
 //
 // ok is false for any name that is not one of the season words followed by
 // digits, which is the whole of what this package recognises as a season
@@ -69,7 +71,11 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 	// one skipped before: without it a line or paragraph separator survives
 	// into the title unchanged, unlike a plain space or tab.
 	title := strings.Trim(strings.Join(strings.Fields(StripControlAndBidi(rest[len(digits):])), " "), titleSeparators)
-	if title == "" {
+	// visiblyEmpty rather than == "": the scrub keeps the two zero-width
+	// joiners, so a folder titled in one alone would otherwise count as a
+	// titled sibling — and lose a contested season number, through beatsClaim,
+	// on a name that shows nothing (#382).
+	if visiblyEmpty(title) {
 		return number, nil, true
 	}
 

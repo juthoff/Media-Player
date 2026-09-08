@@ -39,10 +39,15 @@ const maxEpisodeDigits = 4
 // title gets: control and bidi-formatting characters removed, the punctuation
 // that joined it to the number trimmed off, separators normalised. No year is
 // lifted out of it, because an episode has nowhere to put one. It is empty for
-// a file named nothing but its number, and nothing is invented to fill it.
+// a file named nothing but its number, or its number and characters that
+// render as nothing — the ones scrubbed out, or the two kept zero-width
+// joiners with no letter to join (visiblyEmpty, #382) — and nothing is
+// invented to fill it.
 //
 // When ok is false the returned reason says why, and is one of this package's
-// Reason constants.
+// Reason constants. The title is built the same way on every return, so it is
+// the same well-defined value — empty, or something that renders — beside a
+// refused number as beside an accepted one (#382).
 func leadingNumber(name string) (number int, title string, reason string, ok bool) {
 	digits := leadingDigits(name)
 	if digits == "" {
@@ -57,6 +62,15 @@ func leadingNumber(name string) (number int, title string, reason string, ok boo
 	// sitting in front of them yield a number, where the rule is that a name
 	// not beginning with digits is reported rather than quietly numbered.
 	title = normalizeSeparators(strings.Trim(StripControlAndBidi(name[len(digits):]), titleSeparators))
+	// The scrub keeps the two zero-width joiners, so a remainder of nothing
+	// but joiners comes through non-empty and renders as nothing. Emptied
+	// here, ahead of every return rather than on the successful one alone,
+	// so the title beside a refused number is the same well-defined value —
+	// "" or something that renders — as the one beside an accepted one
+	// (#382).
+	if visiblyEmpty(title) {
+		title = ""
+	}
 
 	number, ok = boundedNumber(digits, maxEpisodeDigits)
 	if !ok {

@@ -115,6 +115,18 @@ type Override struct {
 // makes the containment promise a property of this package rather than an
 // obligation on its callers.
 //
+// The series title is never empty, and never made only of characters this
+// package recognises as invisible. A folder name that parses to no title falls
+// back to the folder name itself, and one that is nothing but characters this
+// package would elsewhere strip — the two kept zero-width joiners among them —
+// falls back to it with those marked rather than removed (#382). What the
+// marking leaves alone is whitespace: a folder named in a no-break space or a
+// line separator alone still comes back as that character, a blank tile
+// rather than an unclickable one, accepted for now as the cost of the folder
+// being the only thing there is to show (#386). ParsedSeries.Title carries the
+// full chain, and
+// why a series, unlike a film, cannot simply be reported instead.
+//
 // Every path handed in comes back exactly once, either as an episode or as an
 // unmatched file — counting a path handed in twice as two paths.
 //
@@ -144,6 +156,9 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	}
 
 	title, year := parseTitleAndYear(folder)
+	// == "" rather than visiblyEmpty, and not an oversight beside the guard
+	// below: parseTitleAndYear already returns "" for a title that renders as
+	// nothing (#342), so the two tests are the same test here.
 	if title == "" {
 		// A folder named only in separators — "..." or "---" — normalises away
 		// to nothing, and one named only in control or bidi-formatting
@@ -156,17 +171,17 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// the same as every other title in this package: a folder of nothing but
 		// whitespace-control characters leaves nothing behind once those are
 		// recognised as the separators they are, which is exactly the blank tile
-		// this fallback exists to avoid. A folder of nothing but kept joiners is
-		// the one shape this fallback does not rescue: the scrub keeps them by
-		// design, so the title it yields is non-empty and still renders as
-		// nothing — a residual #382 tracks, since the marking fallback below
-		// carves the joiners out too and could not help even if reached.
+		// this fallback exists to avoid. A folder of nothing but kept joiners
+		// comes out of this scrub non-empty by design and still renders as
+		// nothing, which is why the test below asks visiblyEmpty rather than
+		// == "" and routes such a folder to the marking fallback (#382).
 		title = strings.Join(strings.Fields(StripControlAndBidi(folder)), " ")
 	}
-	if title == "" {
-		// Nothing survived even that: the folder is nothing but control or
-		// bidi-formatting characters, or characters that are only whitespace
-		// once collapsed. There is no title left to scrub, so this is the one
+	if visiblyEmpty(title) {
+		// Nothing survived even that, or nothing that renders: the folder is
+		// nothing but control or bidi-formatting characters, characters that
+		// are only whitespace once collapsed, or the kept joiners with no
+		// letter to join. There is no title left to scrub, so this is the one
 		// case that falls back to the folder name with those characters
 		// marked rather than removed — every caller elsewhere in this package
 		// can afford to drop them because something else in the name survives
@@ -174,7 +189,16 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// verbatim: an unterminated directional override reorders whatever
 		// renders after it, not just the characters inside the string it came
 		// from, so a folder that is a bidi override alone would still spoof
-		// its own surroundings if it reached a client unmarked.
+		// its own surroundings if it reached a client unmarked. The joiners
+		// are marked here too, the one place in the package they are not
+		// carried through: a title of one joiner is the same invisible tile an
+		// empty one would be, and with nothing visible beside it there is no
+		// word for the marking to corrupt (#382).
+		//
+		// folder rather than title, and only safe because this line is
+		// reachable only through the fallback above: title is folder scrubbed
+		// and collapsed, so nothing rendering in it means nothing rendering in
+		// folder either.
 		title = markControlAndBidi(folder)
 	}
 

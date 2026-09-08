@@ -135,7 +135,10 @@ func normalizeSeparators(name string) string {
 // function is the title-preserving rule every caller but
 // scrubExtensionBoundary needs unchanged; scrubExtensionBoundary drops them
 // itself, on top of what this reports, rather than this function ever doing
-// so (#338).
+// so (#338). markControlAndBidi is a third scrub and shares neither this
+// function nor its rule: it marks every control and Cf rune, joiners
+// included, because its one caller reaches it only once nothing visible
+// survived, leaving no title for the carve-out here to preserve (#382).
 func dropsFromTitle(r rune) bool {
 	if unicode.IsControl(r) && unicode.IsSpace(r) {
 		return false
@@ -222,8 +225,8 @@ func dropsFromTitle(r rune) bool {
 // Each of the three already has an answer further down. An empty result is
 // what a name of nothing but separators leaves behind anyway; a run of U+FFFD
 // is treated as a title rather than as empty; and a name of nothing but
-// joiners is parseTitleAndYear's to refuse, through visiblyEmpty, rather than
-// this function's to drop (#342).
+// joiners is each title-building caller's to refuse, through visiblyEmpty,
+// rather than this function's to drop (#342, #382).
 //
 // Exported because two packages outside this one have text of their own to
 // put through it. internal/scanner's attribute (reconcile.go) applies it to
@@ -253,14 +256,16 @@ func StripControlAndBidi(s string) string {
 // isKeptJoiner reports whether r is one of the two zero-width joiners this
 // package treats specially: U+200C ZERO WIDTH NON-JOINER and U+200D ZERO
 // WIDTH JOINER, ordinary content in the scripts that use them rather than
-// formatting noise. dropsFromTitle and markControlAndBidi both carve them out
-// of their otherwise-blanket category Cf removal, so a title keeps them; only
-// scrubExtensionBoundary goes the other way and drops them, since its scrub
-// has no title to preserve (#338). visiblyEmpty reads the carve-out for a
-// third purpose, neither keeping nor dropping: it asks of a finished title,
-// and of what a bracketed year would leave behind, whether a joiner is all
-// that is left (#342). See StripControlAndBidi's own doc for why the joiners
-// are kept in the first place.
+// formatting noise. dropsFromTitle carves them out of its otherwise-blanket
+// category Cf removal, so a title keeps them; scrubExtensionBoundary goes the
+// other way and drops them, since its scrub has no title to preserve (#338);
+// and markControlAndBidi marks them along with the rest of Cf, because by the
+// time it runs nothing visible is left for them to join (#382). visiblyEmpty
+// reads the carve-out for a fourth purpose, neither keeping, dropping nor
+// marking: it asks of a finished title, of what a bracketed year would leave
+// behind, and of what each series-side site built, whether a joiner is all
+// that is left (#342, #382). See StripControlAndBidi's own doc for why the
+// joiners are kept in the first place.
 func isKeptJoiner(r rune) bool {
 	return r == '\u200C' || r == '\u200D'
 }
@@ -268,24 +273,28 @@ func isKeptJoiner(r rune) bool {
 // visiblyEmpty reports whether s renders as nothing: every rune in it is
 // either whitespace or one of the two kept joiners.
 //
-// It is asked twice, both times of text that has already been through
-// StripControlAndBidi and normalizeSeparators: by parseTitleAndYear of the
-// title it has finished with, and by extractYear of what lifting a bracketed
-// year would leave behind. Its narrowness is what makes it an exact test at
-// both sites rather than a heuristic. Every rune this package knows to be
-// invisible is gone by then: StripControlAndBidi drops the control and
-// format characters outright, and the whitespace collapse and the separator
-// trim take the rest. So the only things that can still be in such a string
-// without showing are the two joiners StripControlAndBidi keeps, and the
-// single spaces the whitespace collapse leaves standing between them.
+// It is asked at every site that turns a scrubbed remainder into a title,
+// always of text that has already been through StripControlAndBidi and a
+// whitespace collapse: by parseTitleAndYear of the title it has finished
+// with, by extractYear of what lifting a bracketed year would leave behind,
+// by ParseSeries of what its folder-name fallback rebuilt, by
+// parseSeasonFolder of what followed the season number, and by leadingNumber
+// of what followed the episode number. Its narrowness is what makes it an
+// exact test at each of them rather than a heuristic. Every rune this package
+// knows to be invisible is gone by then: StripControlAndBidi drops the
+// control and format characters outright, and the whitespace collapse and
+// the separator trim take the rest. So the only things that can still be in
+// such a string without showing are the two joiners StripControlAndBidi
+// keeps, and the single spaces the whitespace collapse leaves standing
+// between them.
 //
 // "Knows to be invisible" is the honest limit. A rune outside the control
 // and format categories that a font nevertheless draws as blank — U+3164
 // HANGUL FILLER, U+2800 BRAILLE PATTERN BLANK — is a glyph as far as this
 // package can tell, and a title of nothing but one still goes through. That
 // is the same line StripControlAndBidi draws in refusing to be a general
-// Unicode sanitiser, and #369 and #382 carry the wider class rather than
-// this predicate widening on its own.
+// Unicode sanitiser, and #369 carries the wider class rather than this
+// predicate widening on its own.
 //
 // The joiners are kept as content beside a letter, not as a title on their
 // own: a Persian or Indic word carries them between its letters, and losing
@@ -293,10 +302,12 @@ func isKeptJoiner(r rune) bool {
 // them. A name that is nothing but joiners has no letter for them to join,
 // and would be indexed under a title that sorts first and renders as an
 // unclickable tile, which is the outcome ReasonNoTitle already refuses for a
-// name of nothing but separators (#342).
+// name of nothing but separators (#342). What a caller does with a true
+// answer is its own: a film is reported, a series folder is marked instead,
+// a season or episode title is simply absent (#382).
 //
-// The empty string is visibly empty too, trivially, which is what lets
-// parseTitleAndYear ask this once rather than test for "" beside it.
+// The empty string is visibly empty too, trivially, which is what lets every
+// caller ask this in place of a test for "" rather than beside one.
 func visiblyEmpty(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool {
 		return !isKeptJoiner(r) && !unicode.IsSpace(r)
@@ -304,9 +315,9 @@ func visiblyEmpty(s string) bool {
 }
 
 // markControlAndBidi replaces every C0/C1 control character and Unicode
-// category Cf character in s with U+FFFD, rather than removing it — the same
-// set StripControlAndBidi drops, including the same U+200C/U+200D carve-out;
-// see its own doc for both.
+// category Cf character in s with U+FFFD, rather than removing it. Every one,
+// with no carve-out: the set StripControlAndBidi drops, plus the whitespace
+// controls it leaves alone, plus the two zero-width joiners it keeps.
 //
 // StripControlAndBidi is what every title is built from, and dropping is
 // right there: something else in the name always survives to be the title.
@@ -320,11 +331,21 @@ func visiblyEmpty(s string) bool {
 // decoding rather than anything below marking it — so a folder name mixing a
 // dropped format character with genuinely invalid bytes cannot be told apart
 // from one carrying only the latter, by this function or by its caller.
+//
+// The joiners are marked here where everywhere else they are kept, and the
+// reason is when this runs rather than what it is: ParseSeries reaches it
+// only once nothing that renders survived the scrub-and-collapse fallback
+// before it, so a joiner still in s has no letter to join and is exactly the
+// invisible title this fallback exists to avoid. Marking it corrupts no word
+// and costs no word (#382). That is a precondition, not a property of the
+// function — pointed at text that still renders, it would mark the joiners
+// inside a Persian or Indic word — which is why it stays unexported with the
+// one caller that meets it, and asks nothing of s itself.
 func markControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
-		if isKeptJoiner(r) {
-			return r
-		}
+		// Open-coded rather than dropsFromTitle: that one keeps the whitespace
+		// controls and the two joiners, and this last-resort fallback marks
+		// all three — there is nothing rendering left to protect (#382).
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return utf8.RuneError
 		}

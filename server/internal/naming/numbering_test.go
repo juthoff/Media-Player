@@ -38,7 +38,9 @@
 //  6. two folders claiming one season number — checks: ParsedSeason.FolderName,
 //     ParsedSeason.Title, Unmatched.Reason, and that the number appears once,
 //     with the plain-form rule driven from both sort positions rather than
-//     only the one where the titled folder happens to sort first
+//     only the one where the titled folder happens to sort first, and with a
+//     folder titled in nothing but a kept zero-width joiner counting as a
+//     plain form rather than a titled one (#382)
 //  7. the answer does not depend on the order the paths arrived in — checks: the
 //     season order, the episode order, the unmatched order, the whole tree
 //     against a run over permuted input, and that the caller's slice is not
@@ -970,6 +972,32 @@ func TestParseSeriesNumbering(t *testing.T) {
 				}},
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Staffel 01–Bonus/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// A folder whose title is nothing but a kept zero-width joiner
+				// is a plain form too: the scrub keeps the joiner, but it
+				// renders as nothing, and parseSeasonFolder measures a title by
+				// what renders (#382). So this is two plain forms, not a titled
+				// challenger beside a plain one, and the tie falls to the
+				// earlier name — "Season 01 - " sorts before "Staffel 01" —
+				// where a title-by-byte-count reading would have handed the
+				// number to "Staffel 01" as the only untitled folder.
+				name: "a folder titled in nothing but a zero-width joiner, beside the plain form of the season",
+				files: []string{
+					"Season 01 - " + zeroWidthJoiner + "/01 - Der Wald.mp4",
+					"Staffel 01/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01 - " + zeroWidthJoiner,
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01 - " + zeroWidthJoiner + "/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
 			},
 			{

@@ -9,15 +9,17 @@ import "github.com/juthoff/Media-Player/server/internal/library"
 // those are minted by the scanner, stamped by its clock, or read out of the
 // file by internal/media.
 type ParsedMovie struct {
-	// Title is the display title. It is never empty — a name that leaves
-	// nothing behind, whether it was nothing but separators or nothing but
-	// control and bidi-formatting characters, is reported as unmatched
-	// instead, so that no movie row is ever built under a blank title. There
-	// is no fallback to the name on disk the way ParsedSeries.Title has one:
-	// a series folder is the series and has to show something, while an
-	// unplaceable film is simply reported. The file itself is a separate
-	// question: it stays indexed if ffprobe could already read it, the same
-	// as any other file this package cannot place.
+	// Title is the display title. It is never empty, and never a string that
+	// renders as nothing — a name that leaves nothing behind, whether it was
+	// nothing but separators, nothing but control and bidi-formatting
+	// characters, or nothing but the two zero-width joiners the scrub keeps,
+	// which have no letter to join and so show as nothing (#342), is reported
+	// as unmatched instead, so that no movie row is ever built under a blank
+	// or an invisible title. There is no fallback to the name on disk the way
+	// ParsedSeries.Title has one: a series folder is the series and has to
+	// show something, while an unplaceable film is simply reported. The file
+	// itself is a separate question: it stays indexed if ffprobe could already
+	// read it, the same as any other file this package cannot place.
 	Title string
 	// Year is the release year, and only when the name carried it in brackets.
 	// Nil is the ordinary case rather than the exception: most names have no
@@ -36,14 +38,15 @@ type ParsedSeries struct {
 	// empty, and the fallback that keeps it that way has two stages: a folder
 	// whose name is nothing but separators parses to nothing and falls back to
 	// the folder name with its control and bidi-formatting characters
-	// stripped; a folder whose name is nothing but those characters leaves
-	// even that empty and falls back to the folder name with them marked as
-	// U+FFFD rather than stripped, since a title may not be empty here the
-	// way it may be for a film. Marked rather than kept as they were: an
-	// unterminated directional override reorders whatever renders after it,
-	// not just this field's own text, so this is the one field in the
-	// package where a control or bidi-formatting character is never carried
-	// through unchanged.
+	// stripped; a folder whose name is nothing but those characters, or
+	// nothing but the two zero-width joiners the stripping keeps, leaves
+	// even that visibly empty and falls back to the folder name with them
+	// marked as U+FFFD rather than stripped, joiners included, since a title
+	// may not be empty here the way it may be for a film (#382). Marked
+	// rather than kept as they were: an unterminated directional override
+	// reorders whatever renders after it, not just this field's own text, so
+	// this is the one field in the package where a control or bidi-formatting
+	// character is never carried through unchanged.
 	Title string
 	// Year is the first-broadcast year, when the folder name carried one in
 	// brackets.
@@ -67,8 +70,10 @@ type ParsedSeason struct {
 	FolderName string
 	// Title is whatever the folder name carried beyond the number, scrubbed of
 	// control and bidi-formatting characters, so that "Season 04 - The Final
-	// Cases" keeps its second half. Nil when it carried nothing else, or
-	// nothing else that survived the scrub.
+	// Cases" keeps its second half. Nil when it carried nothing else, nothing
+	// else that survived the scrub, or nothing else that renders — a title of
+	// nothing but the two zero-width joiners the scrub keeps is nil too
+	// (#382).
 	Title *string
 	// NumberingMode is how this folder's numbers were read. It is always one of
 	// the three resolved modes and never the zero value: ambiguous is an
@@ -106,9 +111,10 @@ type ParsedEpisode struct {
 	// Title is what followed the leading digits and their separator, tidied the
 	// way a film title is and scrubbed of control and bidi-formatting
 	// characters. It may be empty, for a file named nothing but its number, or
-	// nothing but its number and characters that were scrubbed out — nothing is
-	// synthesised from the number, because "Episode 7" is a label this package
-	// invented rather than anything the household wrote.
+	// nothing but its number and characters that were scrubbed out or render
+	// as nothing (#382) — nothing is synthesised from the number, because
+	// "Episode 7" is a label this package invented rather than anything the
+	// household wrote.
 	Title string
 }
 
