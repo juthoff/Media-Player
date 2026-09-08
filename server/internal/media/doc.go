@@ -413,10 +413,25 @@
 // scanner/probe.go's classifyProbeFailure) rather than about the file that
 // never actually reached ffprobe.
 //
-// This narrows what #204 first raised for the extraction child and what
-// #206's -max_streams could only narrow, in turn, for the probe child — it
-// does not close either completely. A file whose real memory need is genuinely
-// at the ceiling still fails, and where it fails decides what the failure costs.
+// A nonzero Options.MemoryLimit or ThumbnailOptions.MemoryLimit is a request
+// for that ceiling, not a guarantee of it. The trampoline execs this
+// process's own binary, and New and NewThumbnailer resolve that path once at
+// construction; when it cannot be resolved — a linux host with no /proc
+// mounted, or a platform where os.Executable is unsupported; a binary
+// replaced under a live process is not this case, since /proc/self/exe is
+// preferred precisely to survive it — the ceiling is withdrawn rather than the
+// constructor refused: the limit the Prober or Thumbnailer carries is zeroed
+// together with the path, every later probe or extraction runs under a
+// direct exec with no aggregate bound, and the only signal is one ERROR line
+// written at construction, since nothing on getServerInfo or getHealth
+// reports the degraded state. resolveTrampolineSelf is the mechanism and says
+// why it degrades instead of failing.
+//
+// internal/memlimit's ceiling narrows what #204 first raised for the
+// extraction child and what #206's -max_streams could only narrow, in turn,
+// for the probe child — it does not close either completely. A file whose real
+// memory need is genuinely at the ceiling still fails, and where it fails
+// decides what the failure costs.
 // The ceiling is not an event of its own: an allocation simply cannot be
 // satisfied inside libav*, and a build whose allocator reports that the way a
 // malloc failure is meant to be reported exits non-zero — which arrives here as

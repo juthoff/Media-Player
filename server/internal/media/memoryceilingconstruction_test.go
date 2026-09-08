@@ -21,6 +21,15 @@
 // would fail this test with the wrong sentinel rather than silently, which is
 // the point of naming the sentinel in the assertion.
 //
+// The gate has a second half the limit alone does not describe:
+// SkipArgvSelfCheck exempts the ceiling check along with the other two, while
+// the resolution of this process's own executable that the trampoline execs
+// through sits deliberately outside that gate — the Prober and the Thumbnailer
+// need self and memoryLimit whether or not any check ran, and a build that
+// moved the resolution inside the gate would leave every skipped-check caller
+// with a configured limit it silently never applies. Scenarios 4 and 8 below
+// pin both halves at once, against a fake that fails however it is invoked.
+//
 // Package media, not media_test: the fakes, discardLogger and the argv builders
 // are selfcheck_test.go's and memoryceilingselfcheck_test.go's, and the ordering
 // this depends on is an internal one. The trampoline reaches the fake because
@@ -37,19 +46,38 @@
 //  3. New accepts a binary that starts cleanly under the ceiling — checks: that
 //     the error is nil and a Prober came back, so that scenario 1's refusal is
 //     not merely the trampoline failing for every binary
-//  4. NewThumbnailer does all three of the above for ffmpeg — checks: the same
-//     attributes against ErrExtractMemoryCeilingUnusable
+//  4. New skips the ceiling check under SkipArgvSelfCheck yet still arms the
+//     trampoline — checks: that construction succeeds against a binary failing
+//     from its first invocation, that the fake's invocation file was never
+//     written, Prober.self, that what it names exists, and Prober.memoryLimit
+//  5. NewThumbnailer runs the ceiling check when a limit is configured — checks:
+//     the same attributes as scenario 1 against ErrExtractMemoryCeilingUnusable
+//  6. NewThumbnailer skips the ceiling check when no limit is configured —
+//     checks: the same attributes as scenario 2
+//  7. NewThumbnailer accepts a binary that starts cleanly under the ceiling —
+//     checks: the same attributes as scenario 3
+//  8. NewThumbnailer skips the ceiling check under SkipArgvSelfCheck yet still
+//     arms the trampoline — checks: the same attributes as scenario 4, against
+//     Thumbnailer.self and Thumbnailer.memoryLimit
 //
 // Out of scope:
 //   - Real RLIMIT_AS enforcement, which memorylimit_test.go's linux-gated
 //     scenarios own against real ffprobe and ffmpeg.
 //   - What each check runs, which memoryceilingselfcheck_test.go's scenario 6
 //     pins argument by argument.
+//   - That a failed resolution of this process's own executable degrades to no
+//     ceiling and says so at ERROR (resolveTrampolineSelf's os.Executable
+//     branch). Nothing injects a resolver, and neither /proc/self/exe on linux
+//     nor os.Executable elsewhere can be made to fail for a live test binary,
+//     so the branch — and with it the "no ERROR line when an earlier check
+//     fails" property the resolution's position after the argv and descriptor
+//     checks buys — is unreachable from here.
 package media
 
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,22 +91,25 @@ const ceilingLimit = 64 << 20
 
 // countingBinary writes a #!/bin/sh script that exits cleanly until its
 // failFrom'th invocation and fails from there on, printing diagnostic to
-// stderr.
+// stderr. It returns the script's path and the path it keeps its count at.
 //
 // The count lives in a file beside the script rather than in the shell, because
 // the invocations it has to span are separate processes — and the third of them
 // is not even a direct child of this one, being exec'd by memlimit's trampoline
-// after it has replaced its own process image.
+// after it has replaced its own process image. That file not existing is how
+// scenarios 4 and 8 state "never invoked at all": a check that ran and had its
+// error swallowed is indistinguishable from one that never ran, if the only
+// evidence read back is what the constructor returned.
 //
 // diagnostic is interpolated into a single-quoted sh string with no escaping,
 // on the same rule exitingBinary states: a value containing an apostrophe
 // breaks the script rather than failing an assertion.
-func countingBinary(t *testing.T, name string, failFrom int, diagnostic string) string {
+func countingBinary(t *testing.T, name string, failFrom int, diagnostic string) (binary, countPath string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	countPath := filepath.Join(dir, "invocations")
-	binary := filepath.Join(dir, name)
+	countPath = filepath.Join(dir, "invocations")
+	binary = filepath.Join(dir, name)
 
 	script := fmt.Sprintf(`#!/bin/sh
 runs=$(cat '%[1]s' 2>/dev/null || echo 0)
@@ -94,7 +125,44 @@ exit 0
 	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
 		t.Fatalf("staging the counting fake %s: %v", name, err)
 	}
-	return binary
+	return binary, countPath
+}
+
+// assertNeverInvoked fails the test unless countPath does not exist, which for
+// a countingBinary means its script never ran: the count file is written on
+// every invocation, including the first.
+func assertNeverInvoked(t *testing.T, countPath, what string) {
+	t.Helper()
+
+	if _, err := os.Stat(countPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("os.Stat(%s) = %v, want it not to exist: %s, so the binary must never have "+
+			"been started at all", countPath, err, what)
+	}
+}
+
+// assertTrampolineArmed fails the test unless self names an existing file and
+// limit is the configured ceiling.
+//
+// The two are asserted together because resolveTrampolineSelf zeroes them
+// together: a degraded resolution returns "" and 0, and Prober.run and
+// Thumbnailer.run gate on the limit alone, so a self that survived with a
+// zeroed limit — or a limit that survived with an empty self — is a
+// half-applied bound rather than either of the two states this package has.
+func assertTrampolineArmed(t *testing.T, self string, limit uint64, constructor string) {
+	t.Helper()
+
+	if self == "" {
+		t.Errorf("%s left self empty, want this process's own executable: the resolution sits "+
+			"outside the SkipArgvSelfCheck gate precisely because the trampoline execs through "+
+			"it whether or not the construction-time checks ran", constructor)
+	} else if _, err := os.Stat(self); err != nil {
+		t.Errorf("%s resolved self to %q, which os.Stat reports as %v — the trampoline execs "+
+			"this path on every run under a limit", constructor, self, err)
+	}
+	if limit != ceilingLimit {
+		t.Errorf("%s carried a memory limit of %d, want %d: skipping the self-checks must not "+
+			"also withdraw the bound the caller configured", constructor, limit, uint64(ceilingLimit))
+	}
 }
 
 // ceilingDiagnostic is what a binary that cannot start under a tight RLIMIT_AS
@@ -102,7 +170,7 @@ exit 0
 // shape #216 named as the risk and #329 turned into a startup check.
 const ceilingDiagnostic = "ffmpeg: error while loading shared libraries: libavcodec.so: failed to map segment"
 
-// TestNewRunsTheMemoryCeilingSelfCheck covers scenarios 1 to 3 in the file
+// TestNewRunsTheMemoryCeilingSelfCheck covers scenarios 1 to 4 in the file
 // header.
 func TestNewRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 	t.Parallel()
@@ -113,7 +181,7 @@ func TestNewRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 		// diagnostic, and that no Prober came back with it.
 		t.Parallel()
 
-		binary := countingBinary(t, "ffprobe", 3, ceilingDiagnostic)
+		binary, _ := countingBinary(t, "ffprobe", 3, ceilingDiagnostic)
 
 		prober, err := New(Options{Binary: binary, Logger: discardLogger(), MemoryLimit: ceilingLimit})
 
@@ -143,7 +211,7 @@ func TestNewRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 		// the check would prove.
 		t.Parallel()
 
-		binary := countingBinary(t, "ffprobe", 3, ceilingDiagnostic)
+		binary, _ := countingBinary(t, "ffprobe", 3, ceilingDiagnostic)
 
 		prober, err := New(Options{Binary: binary, Logger: discardLogger()})
 
@@ -175,10 +243,40 @@ func TestNewRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 			t.Error("New() = nil, nil, want a Prober")
 		}
 	})
+
+	t.Run("skipping the self-checks skips the ceiling check but still arms the trampoline", func(t *testing.T) {
+		// Attributes checked: the error and Prober New returned, that the fake's
+		// invocation file was never written, Prober.self, that what it names
+		// exists, and Prober.memoryLimit.
+		//
+		// failFrom 1 rather than 3: this fake fails however it is invoked, so
+		// no check of any kind can have run against it if construction
+		// succeeded. The scenarios above cannot say this — their fake answers
+		// the first two checks cleanly by design, so "the ceiling check was
+		// skipped" is all they can distinguish.
+		t.Parallel()
+
+		binary, countPath := countingBinary(t, "ffprobe", 1, ceilingDiagnostic)
+
+		prober, err := NewForTest(Options{
+			Binary: binary, Logger: discardLogger(), MemoryLimit: ceilingLimit,
+		})
+
+		if err != nil {
+			t.Fatalf("NewForTest() = %v, want nil: Options.SkipArgvSelfCheck exempts the ceiling "+
+				"check along with the argv and descriptor checks, and this fake fails every "+
+				"invocation there is", err)
+		}
+		if prober == nil {
+			t.Fatal("NewForTest() = nil, nil, want a Prober")
+		}
+		assertNeverInvoked(t, countPath, "Options.SkipArgvSelfCheck was set")
+		assertTrampolineArmed(t, prober.self, prober.memoryLimit, "NewForTest()")
+	})
 }
 
-// TestNewThumbnailerRunsTheMemoryCeilingSelfCheck covers scenario 4 in the file
-// header.
+// TestNewThumbnailerRunsTheMemoryCeilingSelfCheck covers scenarios 5 to 8 in
+// the file header.
 func TestNewThumbnailerRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 	t.Parallel()
 
@@ -188,7 +286,7 @@ func TestNewThumbnailerRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 		// diagnostic, and that no Thumbnailer came back with it.
 		t.Parallel()
 
-		binary := countingBinary(t, "ffmpeg", 3, ceilingDiagnostic)
+		binary, _ := countingBinary(t, "ffmpeg", 3, ceilingDiagnostic)
 
 		thumbnailer, err := NewThumbnailer(ThumbnailOptions{
 			Binary: binary, Logger: discardLogger(), MemoryLimit: ceilingLimit,
@@ -212,7 +310,7 @@ func TestNewThumbnailerRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 		// binary with MemoryLimit left at zero.
 		t.Parallel()
 
-		binary := countingBinary(t, "ffmpeg", 3, ceilingDiagnostic)
+		binary, _ := countingBinary(t, "ffmpeg", 3, ceilingDiagnostic)
 
 		thumbnailer, err := NewThumbnailer(ThumbnailOptions{Binary: binary, Logger: discardLogger()})
 
@@ -242,5 +340,31 @@ func TestNewThumbnailerRunsTheMemoryCeilingSelfCheck(t *testing.T) {
 		if thumbnailer == nil {
 			t.Error("NewThumbnailer() = nil, nil, want a Thumbnailer")
 		}
+	})
+
+	t.Run("skipping the self-checks skips the ceiling check but still arms the trampoline", func(t *testing.T) {
+		// Attributes checked: the error and Thumbnailer NewThumbnailer
+		// returned, that the fake's invocation file was never written,
+		// Thumbnailer.self, that what it names exists, and
+		// Thumbnailer.memoryLimit. See the probe-side scenario for why the fake
+		// fails from its first invocation here.
+		t.Parallel()
+
+		binary, countPath := countingBinary(t, "ffmpeg", 1, ceilingDiagnostic)
+
+		thumbnailer, err := NewThumbnailerForTest(ThumbnailOptions{
+			Binary: binary, Logger: discardLogger(), MemoryLimit: ceilingLimit,
+		})
+
+		if err != nil {
+			t.Fatalf("NewThumbnailerForTest() = %v, want nil: ThumbnailOptions.SkipArgvSelfCheck "+
+				"exempts the ceiling check along with the argv and descriptor checks, and this "+
+				"fake fails every invocation there is", err)
+		}
+		if thumbnailer == nil {
+			t.Fatal("NewThumbnailerForTest() = nil, nil, want a Thumbnailer")
+		}
+		assertNeverInvoked(t, countPath, "ThumbnailOptions.SkipArgvSelfCheck was set")
+		assertTrampolineArmed(t, thumbnailer.self, thumbnailer.memoryLimit, "NewThumbnailerForTest()")
 	})
 }

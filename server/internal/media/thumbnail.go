@@ -492,7 +492,12 @@ type Thumbnailer struct {
 // ErrExtractMemoryCeilingUnusable (issue #329).
 //
 // All three checks are gated by the same ThumbnailOptions.SkipArgvSelfCheck.
-// See verifyExtractMemoryCeiling for what it runs.
+// See verifyExtractMemoryCeiling for what it runs. This process's own
+// executable is resolved on the same terms New states for its own: after
+// the first two checks, outside their gate, and degrading to no ceiling
+// rather than refusing construction when it fails — which leaves this third
+// check nothing to prove, so it does not run either
+// (resolveTrampolineSelf).
 func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("media: a logger is required")
@@ -509,8 +514,6 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		// execute bit.
 		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrExtractUnavailable, err)
 	}
-	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, "extractions")
-
 	if !opts.SkipArgvSelfCheck {
 		if err := verifyExtractArgv(context.Background(), binary); err != nil {
 			return nil, err
@@ -518,10 +521,20 @@ func NewThumbnailer(opts ThumbnailOptions) (*Thumbnailer, error) {
 		if err := verifyExtractDescriptor(context.Background(), binary, opts.Logger); err != nil {
 			return nil, err
 		}
-		if memoryLimit > 0 {
-			if err := verifyExtractMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
-				return nil, err
-			}
+	}
+
+	// After the two checks above, not before, for the reason New gives at
+	// the same step: a degraded-ceiling ERROR line belongs only to a
+	// constructor that is going to succeed. Outside the SkipArgvSelfCheck
+	// gate for the same reason too — the Thumbnailer below needs self and
+	// memoryLimit either way.
+	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemExtractions)
+
+	// memoryLimit, not opts.MemoryLimit, for the reason New gives at the same
+	// step: a degraded resolution zeroes both returns and leaves no self to exec.
+	if !opts.SkipArgvSelfCheck && memoryLimit > 0 {
+		if err := verifyExtractMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
+			return nil, err
 		}
 	}
 
@@ -644,7 +657,7 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	// first line, because a library of broken files would otherwise fill the
 	// add-on's journal.
 	if diagnostics := firstLine(string(stderr.Bytes())); diagnostics != "" {
-		t.logger.Warn("ffmpeg reported a problem", "path", path, "output", diagnostics)
+		t.logger.WarnContext(ctx, "ffmpeg reported a problem", "path", path, "output", diagnostics)
 	}
 
 	if runErr != nil {
@@ -690,15 +703,15 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 		// for two different problems that want opposite responses — raising
 		// maxDecodeAlloc fixes one and does nothing for the other.
 		if isAllocCeilingRefusal(stderr.Bytes()) {
-			t.logger.Warn("ffmpeg produced no frame because of an allocation-ceiling refusal",
+			t.logger.WarnContext(ctx, "ffmpeg produced no frame because of an allocation-ceiling refusal",
 				"path", path, "maxDecodeAlloc", maxDecodeAlloc)
 			return nil, fmt.Errorf("%w: %w", ErrNoFrame, ErrExtractAllocCeiling)
 		}
 		return nil, ErrNoFrame
 	}
-	// Copied out of the buffer, which the caller has no reason to know is shared
-	// with anything, and which is the whole retained cost of this call.
-	return append([]byte(nil), image...), nil
+	// Cloned so the frame is all the caller retains: stdout's own slice would
+	// pin a backing array grown toward maxImage for tens of kilobytes.
+	return bytes.Clone(image), nil
 }
 
 // thumbnailOffset returns how far into a file the frame is taken from.

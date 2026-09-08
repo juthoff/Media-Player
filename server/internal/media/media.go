@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -259,6 +258,14 @@ type Prober struct {
 // All three checks are gated by the same Options.SkipArgvSelfCheck, and all
 // three run once here rather than per file, on the same argument New
 // resolves the binary once. See verifyProbeMemoryCeiling for what it runs.
+//
+// This process's own executable — what the third check, and every later
+// probe under a limit, execs through — is resolved once the first two checks
+// have passed and before the third runs, but outside their gate: the Prober
+// needs the answer whether or not the checks ran. A resolution that fails
+// degrades to no ceiling rather than refusing construction and says so at
+// ERROR, which also leaves the third check with no ceiling left to prove, so
+// it does not run; see resolveTrampolineSelf for why it degrades.
 func New(opts Options) (*Prober, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("media: a logger is required")
@@ -274,8 +281,6 @@ func New(opts Options) (*Prober, error) {
 		// missing ffmpeg package from one installed without an execute bit.
 		return nil, fmt.Errorf("locating %q: %w: %w", name, ErrProbeUnavailable, err)
 	}
-	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, "probes")
-
 	if !opts.SkipArgvSelfCheck {
 		if err := verifyProbeArgv(context.Background(), binary); err != nil {
 			return nil, err
@@ -283,10 +288,21 @@ func New(opts Options) (*Prober, error) {
 		if err := verifyProbeDescriptor(context.Background(), binary, opts.Logger); err != nil {
 			return nil, err
 		}
-		if memoryLimit > 0 {
-			if err := verifyProbeMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
-				return nil, err
-			}
+	}
+
+	// After the two checks above rather than before them: resolving can
+	// write an ERROR line about a withdrawn memory ceiling, and a constructor
+	// about to fail on its argv or descriptor check has no business
+	// announcing a degraded ceiling it will never apply. Outside the
+	// SkipArgvSelfCheck gate, because the Prober below needs self and
+	// memoryLimit whether or not the checks ran.
+	self, memoryLimit := resolveTrampolineSelf(opts.MemoryLimit, opts.Logger, subsystemProbes)
+
+	// memoryLimit, not opts.MemoryLimit: a degraded resolution zeroes both
+	// returns above, and gating on what was asked for would exec an empty self.
+	if !opts.SkipArgvSelfCheck && memoryLimit > 0 {
+		if err := verifyProbeMemoryCeiling(context.Background(), self, binary, memoryLimit); err != nil {
+			return nil, err
 		}
 	}
 
@@ -302,53 +318,6 @@ func New(opts Options) (*Prober, error) {
 		self:        self,
 		memoryLimit: memoryLimit,
 	}, nil
-}
-
-// resolveTrampolineSelf resolves this process's own executable for
-// internal/memlimit's trampoline, when limitBytes is nonzero, for both New
-// and NewThumbnailer.
-//
-// It degrades rather than fails: an os.Executable() error here is a fact
-// about the container (no /proc, or a binary deleted out from under a live
-// process) rather than a programming fault, and New/NewThumbnailer must not
-// turn "the trampoline's own path could not be resolved" into a boot refusal
-// the same way they already decline to over a missing ffprobe or ffmpeg —
-// what's returned instead disables the trampoline for this instance (a zero
-// memoryLimit, same as an Options.MemoryLimit of zero), and the logger is
-// told why. what names the caller in that log line, e.g. "probes" or
-// "extractions".
-//
-// /proc/self/exe rather than os.Executable()'s own resolution, on linux
-// specifically: an add-on upgrade that replaces the binary in place while
-// this process is still running leaves os.Executable()'s answer — already
-// resolved to a path — pointing at a deleted inode, and every subsequent
-// exec of that cached path fails. /proc/self/exe is a magic symlink the
-// kernel re-resolves on every open, immune to the rename-and-replace an
-// upgrade performs. Every other platform, and a linux host with no /proc
-// mounted, falls back to os.Executable().
-func resolveTrampolineSelf(limitBytes uint64, logger *slog.Logger, what string) (self string, memoryLimit uint64) {
-	if limitBytes == 0 {
-		return "", 0
-	}
-	if runtime.GOOS == "linux" {
-		if _, err := os.Lstat("/proc/self/exe"); err == nil {
-			return "/proc/self/exe", limitBytes
-		}
-	}
-	resolved, err := os.Executable()
-	if err != nil {
-		// Error, not Warn: this degrades a bound #212 exists to enforce, and
-		// nothing on getServerInfo or getHealth surfaces the degraded state
-		// today, so the log line is the only signal an operator gets.
-		logger.Error(
-			"resolving this process's own executable for the memory-limit trampoline failed; "+
-				"will run without #212's aggregate memory bound",
-			"subsystem", what, "error", err)
-		// INVARIANT: self and memoryLimit are zeroed together. Prober.run and
-		// Thumbnailer.run gate on memoryLimit alone, and would exec "" otherwise.
-		return "", 0
-	}
-	return resolved, limitBytes
 }
 
 // Binary returns the resolved ffprobe path, so that a startup log line can
