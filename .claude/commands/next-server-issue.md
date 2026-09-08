@@ -157,12 +157,13 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - Documentation-type issues (label `documentation`) are themselves the deliverable — make sure the doc output is correct.
 
 ## 6. Review the change
-- Run three **read-only** reviewers **in parallel** over the changed `.go` files — issue all three in a single message so they run concurrently:
+- **Every agent in this flow runs at most once per issue.** The `Stop` hook recognises agents already dispatched in this session and will not ask for them again, so do not re-run one on the same change.
+- Run two **read-only** reviewers **in parallel** over the changed `.go` files — issue both in a single message so they run concurrently:
   - **`go-best-practices`** — audit error wrapping, resource lifetime, context plumbing, concurrency, HTTP/streaming correctness, path handling, SQL, and the no-cgo/arm64 constraint.
-  - **`maintenance-reviewer`** — surface maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants).
   - **`security-review`** — the server owns every security-bearing surface in this project: path confinement, stream-token signing, device-token auth, `ffprobe`/`ffmpeg` argument construction, SQL, and range/resource abuse. Run it on every server change, not only on ones that look security-shaped.
-- After they return, apply the confirmed findings. For any maintenance edits the reviewer proposes, instruct it to implement directly (skip its plan-approval pause).
+- After they return, apply the confirmed findings.
 - **Treat unresolved high-severity `security-review` findings as a hard blocker.** Fix them before committing; if one cannot be resolved within this flow, stop and report it.
+- Then run **`maintenance-reviewer`** **once**, over the final changed files, instructed to implement directly (skip its plan-approval pause). It surfaces maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants), writes the inline comments itself, and hands back renames/extractions as suggestions for you to apply. It runs after the read-only reviewers, not alongside them, because it is the only reviewer that writes. Do not call it a second time.
 - If you change code here, re-run the affected tests/build before continuing.
 
 ## 7. Prepare a commit
