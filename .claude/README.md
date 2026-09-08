@@ -24,13 +24,24 @@ Two things under here are per-machine and must never be committed — see **Loca
 |---|---|---|
 | `PreToolUse(Bash)`, only when the command matches `git *` | `guard-local-only-staging.sh` | **Only ever denies.** Blocks staging the two local-only files, blocks credential-shaped paths, and blocks broad adds (`git add .`, `-A`, `--all`) that would sweep in whatever happens to be dirty. |
 | `PreToolUse(Edit\|Write)` | `allow-tracked-source-edits.sh` | **Only ever allows.** Auto-approves an edit when the target is a recognised source or config type *and* is already tracked by git. New files and unrecognised types fall through to the normal permission flow. |
-| `Stop` | `review-nudge.sh` | Inspects the working tree when a task finishes and, if reviewable source changed, blocks the stop to tell the main agent which review subagents to dispatch. |
+| `Stop` | `review-nudge.sh` | Inspects the working tree when a task finishes and, if reviewable source changed, blocks the stop to tell the main agent which review subagents to dispatch. Each agent is asked for **at most once per session**: the hook reads the session transcript to see which have already run. |
 
 `review-nudge.sh` is the consequential one. It filters out generated trees, `node_modules`, build
 output, `.d.ts`/`.min.js`/`.map`, `.claude/*` and test files, works out which languages were touched,
 and then asks for `go-best-practices` (only if `.go` changed), `typescript-best-practices` (only if
 `.ts`/`.tsx` changed), `security-review`, `test-author`, `doc-author` and `maintenance-reviewer`
 **in parallel** — and only afterwards, sequentially, `followup-tracker`.
+
+It asks for each of those **once per session, not once per stop**. The hook fires on every turn end
+while the tree is dirty, and its `stop_hook_active` guard only covers the one continuation the block
+itself triggers — the next turn, whether a user reply or a task notification from a background
+subagent finishing, arrives against a tree that is still uncommitted. Keyed on the tree alone, the
+hook re-armed on every completion and the same batch was dispatched over and over; the batch's own
+edits were what kept the tree dirty. So the hook now scans the session transcript (the
+`transcript_path` in its input) for `Agent` tool calls and drops every `subagent_type` that has
+already been dispatched — by an earlier nudge or by a slash command's own review step. When nothing
+is left to ask for it stays silent; a missing transcript degrades to nudging everything, never to
+silence.
 
 The parallelism rests on two invariants stated in the hook's own header, and both must be
 re-validated before that list is changed:
@@ -77,6 +88,11 @@ read before writing doc comments.
 one skeleton: enter plan mode as the very first action, pick and investigate the issue, write a plan,
 get it approved, then solve → test → document → review → commit → push → PR → close → file
 follow-ups.
+
+Every agent in a command run is invoked **at most once per issue**. The review step runs the
+read-only reviewers in parallel, applies their findings, and only then runs `maintenance-reviewer`
+once, in implement mode — it is the one reviewer that writes, so it goes after the batch rather than
+in it, and it is never called a second time to apply what it proposed.
 
 Scope routing is explicit in the two narrow ones: if an issue needs a contract change it is **not**
 server-only and **not** frontend-only, because the other client's types regenerate with it. That is

@@ -139,13 +139,14 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - Documentation-type issues (label `documentation`) are themselves the deliverable — make sure the doc output is correct.
 
 ## 6. Review the change
+- **Every agent in this flow runs at most once per issue.** The `Stop` hook recognises agents already dispatched in this session and will not ask for them again, so do not re-run one on the same change.
 - Run the **read-only** reviewers **in parallel** over the changed files — issue them in a single message so they run concurrently. Pick by what actually changed:
   - **`go-best-practices`** — if any `.go` file changed. Audits error wrapping, resource lifetime, context plumbing, concurrency, HTTP/streaming correctness, path handling, SQL, and the no-cgo/arm64 constraint.
   - **`typescript-best-practices`** — if any `.ts`/`.tsx` file changed. Audits typing rigor, null/undefined handling, async correctness, hook rules, module boundaries and media-playback handling.
-  - **`maintenance-reviewer`** — always. Surfaces maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants), in whichever language changed.
   - **`security-review`** — always. Audits for attacker-exploitable vulnerabilities: path traversal out of a library root, HMAC stream-token forgery or leakage, device-token auth bypass, command injection into `ffprobe`/`ffmpeg`, SQL injection, range-header and resource-exhaustion abuse, XSS in the PWA, and secrets in deployment config. Returns an exploitability-ranked findings report.
-- After they return, apply the confirmed findings. For any maintenance edits the reviewer proposes, instruct it to implement directly (skip its plan-approval pause).
+- After they return, apply the confirmed findings.
 - **Treat unresolved high-severity `security-review` findings as a hard blocker.** Fix them before continuing; if one cannot be resolved within this flow, stop and report it rather than proceeding to commit/merge.
+- Then run **`maintenance-reviewer`** **once**, over the final changed files, instructed to implement directly (skip its plan-approval pause). It surfaces maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants) in whichever language changed, writes the inline comments itself, and hands back renames/extractions as suggestions for you to apply. It runs after the read-only reviewers, not alongside them, because it is the only reviewer that writes. Do not call it a second time.
 - If you change code here, re-run the affected tests/build before continuing.
 
 ## 7. Prepare a commit

@@ -144,11 +144,12 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - Documentation-type issues (label `documentation`) are themselves the deliverable — make sure the doc output is correct.
 
 ## 6. Review the change
-- Run two **read-only** reviewers **in parallel** over the changed `.ts`/`.tsx` files — issue both in a single message so they run concurrently:
+- **Every agent in this flow runs at most once per issue.** The `Stop` hook recognises agents already dispatched in this session and will not ask for them again, so do not re-run one on the same change.
+- Run the **read-only** reviewers over the changed `.ts`/`.tsx` files — in a single message so they run concurrently:
   - **`typescript-best-practices`** — audit typing rigor, null/undefined handling, async correctness, hook rules, module boundaries and media-playback handling.
-  - **`maintenance-reviewer`** — surface maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants).
-- After both return, apply the confirmed findings. For any maintenance edits the reviewer proposes, instruct it to implement directly (skip its plan-approval pause).
-- If the change touches how media titles or filenames are rendered, or where a token or stream URL is stored, also run **`security-review`** — those are the PWA's XSS and credential-handling surfaces.
+  - **`security-review`** — only if the change touches how media titles or filenames are rendered, or where a token or stream URL is stored; those are the PWA's XSS and credential-handling surfaces.
+- After they return, apply the confirmed findings.
+- Then run **`maintenance-reviewer`** **once**, over the final changed files, instructed to implement directly (skip its plan-approval pause). It surfaces maintenance gaps in internals (unclear code, magic numbers, hidden couplings, buried invariants), writes the inline comments itself, and hands back renames/extractions as suggestions for you to apply. It runs after the read-only reviewers, not alongside them, because it is the only reviewer that writes. Do not call it a second time.
 - If you change code here, re-run the affected tests/build before continuing.
 
 ## 7. Prepare a commit
