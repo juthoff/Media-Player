@@ -22,7 +22,11 @@ package naming
 const (
 	// ReasonNoTitle is a file whose name leaves nothing behind once its
 	// extension and its punctuation are taken off — ".mp4", or "- -.mp4" — so
-	// there is no title to index it under.
+	// there is no title to index it under. "Nothing" is measured by what would
+	// render rather than by the byte count: a name of nothing but the
+	// zero-width joiners the title rules keep as content beside a letter is
+	// reported the same way, since with no letter to join they leave a title
+	// that shows as nothing (#342).
 	ReasonNoTitle = "no title in the filename"
 
 	// ReasonNoSeasonFolder is a file that is not exactly one season folder

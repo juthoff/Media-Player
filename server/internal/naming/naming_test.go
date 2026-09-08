@@ -28,8 +28,9 @@
 //  4. a bracketed year lifted out of the middle of a name leaves no gap behind —
 //     checks: ParsedMovie.Title, ParsedMovie.Year
 //  5. a name that leaves no title behind, including one made of nothing but
-//     bidi-formatting characters — checks: Unmatched.Reason, Unmatched.Path,
-//     ParsedMovie.Title
+//     bidi-formatting characters and one made of nothing but the two kept
+//     zero-width joiners, which survive stripping but render as nothing
+//     (#342) — checks: Unmatched.Reason, Unmatched.Path, ParsedMovie.Title
 //  6. a path that is not below the library root — checks: Unmatched.Reason,
 //     Unmatched.Path being empty rather than a piece of a mount point,
 //     ParsedMovie.Title
@@ -573,6 +574,19 @@ func TestParseMovie(t *testing.T) {
 				want: "(1982)",
 				year: nil,
 			},
+			{
+				// The same rule measured by what renders rather than by what
+				// is left (#342): a kept joiner beside the bracket survives the
+				// stripping, but lifting the year out would leave a title that
+				// shows as nothing, so the year stays in the title exactly as
+				// it does for "(1982)" on its own. The joiner is kept in the
+				// title as it is everywhere else — this is a rule about the
+				// year, not a second scrub.
+				name: "a zero-width joiner beside a bracketed year, which keeps the year as the title",
+				path: zeroWidthJoiner + " (1982).mp4",
+				want: zeroWidthJoiner + " (1982)",
+				year: nil,
+			},
 		}
 
 		for _, tc := range tests {
@@ -589,6 +603,9 @@ func TestParseMovie(t *testing.T) {
 						"film renamed to something its own household would not recognise",
 						movie.Title, tc.want)
 				}
+				// A row that does carry a bracketed year wants nil for the other
+				// reason: a year is only lifted when something visible survives
+				// removing it (#342), not because the digits are trailing.
 				if movie.Year != nil {
 					t.Errorf("ParsedMovie.Year = %s, want nil — only a bracketed year counts, "+
 						"because a trailing four-digit token is as likely part of the title",
@@ -784,6 +801,39 @@ func TestParseMovie(t *testing.T) {
 				name:     "a name that is nothing but invalid UTF-8 bytes after the dot",
 				path:     "." + invalidUTF8Byte + invalidUTF8Byte,
 				wantPath: "." + invalidUTF8Byte + invalidUTF8Byte,
+			},
+			{
+				// #342: the one invisible character the title rules keep. The
+				// joiner is real content beside a letter, so StripControlAndBidi
+				// leaves it alone and ".mp4" is stripped as an ordinary
+				// extension — which used to leave a title of one joiner: a
+				// non-empty string that renders as nothing, indexed as though
+				// it were a film. The dot sits at byte 3 here, past the joiner,
+				// so this is not the dot == 0 floor the case above pins; the
+				// stem survives every scrub and has to be refused for what it
+				// shows rather than for what it holds.
+				name:     "a name that is nothing but a zero-width joiner",
+				path:     zeroWidthJoiner + ".mp4",
+				wantPath: zeroWidthJoiner + ".mp4",
+			},
+			{
+				// The other half of the same carve-out, by the same route: a fix
+				// naming only U+200D would pass the case above and still index
+				// this one under nothing.
+				name:     "a name that is nothing but a zero-width non-joiner",
+				path:     zeroWidthNonJoiner + ".mp4",
+				wantPath: zeroWidthNonJoiner + ".mp4",
+			},
+			{
+				// The dot-segment is only a joiner, which scrubs to nothing at
+				// the extension boundary and so is not an extension; the dot is
+				// then read as a separator and becomes a space between two
+				// joiners. What reaches the refusal is "joiner space joiner" —
+				// a title with a real space in it that still shows nothing, and
+				// the reason the test asks about whitespace as well as joiners.
+				name:     "two joiners with a dot between them",
+				path:     zeroWidthJoiner + "." + zeroWidthNonJoiner,
+				wantPath: zeroWidthJoiner + "." + zeroWidthNonJoiner,
 			},
 		}
 

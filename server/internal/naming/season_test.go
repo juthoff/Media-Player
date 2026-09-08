@@ -21,8 +21,12 @@
 //     the control and bidi-formatting characters a folder name can carry —
 //     checks: ParsedSeries.FolderName, ParsedSeries.Title, ParsedSeries.Year,
 //     including for the two fallbacks a folder that parses to nothing takes,
-//     and for the two space characters the second of those fallbacks marks
-//     nothing on, because it recognises neither
+//     for the two space characters the second of those fallbacks marks
+//     nothing on, because it recognises neither, and for the two kept
+//     zero-width joiners (#342), which no scrub removes: a folder named in
+//     one alone reaches the first fallback and keeps it as its title, and a
+//     folder that is one beside a bracketed year keeps the year in the title
+//     rather than lifting it into Year and rendering as nothing
 //  2. a series folder that is not a single directory below the root is refused
 //     outright — checks: ParsedSeries.FolderName, ParsedSeries.Seasons,
 //     Unmatched.Reason and Unmatched.Path for every path handed in, and that
@@ -219,6 +223,51 @@ func TestParseSeriesTitle(t *testing.T) {
 			folder:     lineSeparator,
 			wantFolder: lineSeparator,
 			want:       lineSeparator,
+			year:       nil,
+		},
+		{
+			// The two kept joiners survive by design: StripControlAndBidi
+			// carves them out of its otherwise-blanket Cf removal because
+			// they are real content in the scripts that rely on them, so
+			// unlike the override above, nothing here removes or marks them.
+			// What did change with #342 is which path this folder takes to
+			// the same answer: parseTitleAndYear now refuses a title that
+			// renders as nothing, so this folder falls back to the folder
+			// name scrubbed — a scrub that keeps the joiner — instead of
+			// being titled by the parser directly. The stored title is the
+			// same either way, which is what this row pins.
+			//
+			// That the title still renders as an empty tile is a residual of
+			// how a series with nothing else in its folder name is shown, not
+			// of the parse: a series always has its folder to show and there
+			// is nothing else here to show it as, so the film half's
+			// ReasonNoTitle has no counterpart to use. It is a filed
+			// follow-up (#382) rather than this fix's to close — pinned here
+			// so that changing it later is a deliberate act rather than an
+			// accident of a neighbouring edit.
+			name:       "a folder named in a zero-width joiner alone",
+			folder:     zeroWidthJoiner,
+			wantFolder: zeroWidthJoiner,
+			want:       zeroWidthJoiner,
+			year:       nil,
+		},
+		{
+			// The other half of #342 on this side: a bracketed year is only
+			// lifted out when something that renders survives it, and a kept
+			// joiner counts for as little there as a separator does. So the
+			// year stays in the title exactly as it does for a folder named
+			// "(1982)" alone, and Year stays nil.
+			//
+			// Before that rule was measured by what renders, this folder came
+			// back titled with the bare joiner and carrying Year 1982: an
+			// invisible title beside a year the folder really did have in it,
+			// with nothing left to render it as. Unlike the row above there is no
+			// rendering residual left here — "(1982)" is a title a client can
+			// draw — which is the point of pinning the two together.
+			name:       "a folder that is a zero-width joiner beside a bracketed year",
+			folder:     zeroWidthJoiner + " (1982)",
+			wantFolder: zeroWidthJoiner + " (1982)",
+			want:       zeroWidthJoiner + " (1982)",
 			year:       nil,
 		},
 		{

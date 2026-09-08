@@ -96,11 +96,20 @@
 // A name left with nothing at all is a name that parsed to nothing, and takes
 // the answer that already exists for one — a film is reported rather than
 // indexed under a blank, a series falls back to its folder name with the same
-// characters stripped from that too. A series folder that is nothing but those
-// characters is the one name this package cannot leave with a real title, so it
-// marks them instead of stripping or keeping them: an unterminated directional
-// override reorders whatever renders after it, not only the text it sat in, so
-// this is the one place in the package that never carries one through intact.
+// characters stripped from that too. "Nothing at all" is judged by what would
+// render rather than by what is left in the string: the two zero-width joiners
+// are kept as content beside a letter, but a name that is only joiners has no
+// letter for them to join and counts as nothing too (#342).
+//
+// A series folder that is nothing but control or bidi-formatting characters is
+// a name this package cannot leave with a real title, so it marks them
+// instead of stripping or keeping them: an unterminated directional override
+// reorders whatever renders after it, not only the text it sat in, so this is
+// the one place in the package that never carries one through intact. A
+// series folder that is nothing but the kept joiners is the other such name,
+// and the one this package does not yet answer: the fallback keeps the
+// joiners as every title does, so the folder is shown under a title that
+// renders as nothing (#382).
 //
 // # Season folders
 //

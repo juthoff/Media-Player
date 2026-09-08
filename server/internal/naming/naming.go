@@ -147,14 +147,20 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	if title == "" {
 		// A folder named only in separators — "..." or "---" — normalises away
 		// to nothing, and one named only in control or bidi-formatting
-		// characters does too. A series always has a folder to show, so it
-		// falls back to the folder name scrubbed of those same characters
-		// rather than indexed under a blank, which would sort first in the
-		// title index and render as an unclickable tile. Collapsed through
-		// strings.Fields the same as every other title in this package: a
-		// folder of nothing but whitespace-control characters leaves nothing
-		// behind once those are recognised as the separators they are, which
-		// is exactly the blank tile this fallback exists to avoid.
+		// characters does too, as does one named only in the zero-width joiners
+		// the title rules keep, since parseTitleAndYear refuses a title that
+		// renders as nothing (#342). A series always has a folder to show, so it
+		// falls back to the folder name scrubbed of those same characters rather
+		// than indexed under a blank, which would sort first in the title index
+		// and render as an unclickable tile. Collapsed through strings.Fields
+		// the same as every other title in this package: a folder of nothing but
+		// whitespace-control characters leaves nothing behind once those are
+		// recognised as the separators they are, which is exactly the blank tile
+		// this fallback exists to avoid. A folder of nothing but kept joiners is
+		// the one shape this fallback does not rescue: the scrub keeps them by
+		// design, so the title it yields is non-empty and still renders as
+		// nothing — a residual #382 tracks, since the marking fallback below
+		// carves the joiners out too and could not help even if reached.
 		title = strings.Join(strings.Fields(StripControlAndBidi(folder)), " ")
 	}
 	if title == "" {
