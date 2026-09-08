@@ -25,8 +25,9 @@
 // on any CI runner without that capability and skipping there would leave a
 // scenario that only ever skips. Unlike storage's, this is the only coverage
 // this arm has anywhere — stated plainly rather than glossed: on a Linux CI
-// runner thumbnail.go:421-424 goes unexercised, and what stands behind it there
-// is the assertion below having been run on a developer machine.
+// runner tightenThumbnailDir's failed-chmod arm goes unexercised, and what
+// stands behind it there is the assertion below having been run on a developer
+// machine.
 //
 // Package scanner, not scanner_test: tightenThumbnailDir is unexported and
 // reports nothing to its caller, so the whole of what a scenario can observe is
@@ -140,9 +141,9 @@ func TestTightenThumbnailDirReportsAChmodItCannotMake(t *testing.T) {
 	tightenThumbnailDir(t.Context(), slog.New(handler), dir)
 
 	if !handler.wrote("the thumbnail cache directory is open to the rest of this machine") {
-		t.Errorf("the exposure warning was never written; without it a household is never told "+
-			"that a writer with access to the cache could have replaced a frame under its "+
-			"derivable name. Captured: %v", handler.messages)
+		t.Errorf("the exposure warning was never written; without it a household is never warned "+
+			"at all that a cache the rest of the machine could reach is to be treated as exposed. "+
+			"Captured: %v", handler.messages)
 	}
 	if !handler.wrote("tightening the thumbnail cache directory failed") {
 		t.Errorf("the failed-tightening warning was never written, so a directory this server "+

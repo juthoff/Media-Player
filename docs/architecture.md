@@ -229,8 +229,14 @@ reconciled every root without failing collects the frames a changed or removed
 file left behind, so the cache tracks the library instead of growing with it.
 The signing key is not: nothing rebuilds it, and wiping the data directory
 invalidates every stream URL outstanding at that moment, bounded by the one-hour
-lifetime cap. It is also the one thing in there that is a credential rather than
-a cache, which is what a backup of that directory is copying.
+lifetime cap. It is the one thing in there nothing can regenerate, but it is not
+the only credential a backup of that directory copies: since
+[0010](decisions/0010-image-ids-are-the-capability.md) an image id is the
+capability that fetches its thumbnail, and the directory holds every id twice —
+in the index's rows and as the cache's own filenames.
+[0012](decisions/0012-keep-the-image-id-as-the-cache-filename.md) records why the
+second copy is accepted rather than renamed away: whoever can read the names can
+already read the frames they name, or holds the key that mints them.
 
 Because of what that directory holds, the server narrows it on every start
 rather than trusting how it arrived: the directory loses group-write and

@@ -28,6 +28,7 @@ is postdate it silently, which is why its **Status** carries both dates.
 | [0009](0009-refuse-to-start-rather-than-boot-a-doubtful-index.md) | Refuse to start rather than boot a doubtful index |
 | [0010](0010-image-ids-are-the-capability.md) | A thumbnail's own id is its capability |
 | [0011](0011-tombstone-and-reap-vanished-media-files.md) | Tombstone a vanished file and reap it after 30 days |
+| [0012](0012-keep-the-image-id-as-the-cache-filename.md) | Keep the image id as the cached frame's filename |
 
 ## Writing a new one
 
@@ -46,11 +47,18 @@ Copy the section headings from any existing record:
 Number sequentially and never renumber. Nothing already written in an accepted
 record is rewritten or deleted; a record only grows, and only in two places —
 its **Status** section, which may gain a sentence, and a `## Corrections`
-section at the end. Everything between them stays as it was accepted. Two
-things can happen to a record afterwards, and both add rather than replace:
+section at the end. Everything between them stays as it was accepted. Three
+things can happen to a record afterwards, and all of them add rather than
+replace:
 
 - **The decision no longer holds.** It gets a new record that supersedes it;
   both then carry a line in their **Status** section pointing at the other.
+- **The decision holds, and a later question turns on what it settled.** It
+  gets a new record that extends it — the older one keeps its argument intact
+  and gains one sentence in **Status** naming the extension, and the newer one
+  says what it is extending and that the older still stands.
+  [0010](0010-image-ids-are-the-capability.md) and
+  [0012](0012-keep-the-image-id-as-the-cache-filename.md) are the worked pair.
 - **The decision holds, but something the record states as fact turned out not
   to be true.** It keeps its number and its text and gains a `## Corrections`
   section at the end.

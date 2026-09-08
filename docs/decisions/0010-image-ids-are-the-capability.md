@@ -3,6 +3,10 @@
 ## Status
 
 Accepted, 2026-09-05. Settles [#26](https://github.com/juthoff/Media-Player/issues/26).
+Extended 2026-09-08 by [0012](0012-keep-the-image-id-as-the-cache-filename.md)
+for [#354](https://github.com/juthoff/Media-Player/issues/354): the id is also
+the cached frame's filename on disk, and 0012 records why that exposure is
+accepted rather than renamed away.
 
 ## Context
 

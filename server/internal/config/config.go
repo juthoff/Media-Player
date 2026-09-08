@@ -109,7 +109,10 @@ const signingKeyFileName = "stream-signing.key"
 // contents are named by the image identifier the index carries, which is derived
 // from the source file rather than minted — so the scanner decides whether a
 // thumbnail already exists with a stat, and a rescan of a library nothing has
-// touched runs no ffmpeg at all.
+// touched runs no ffmpeg at all. Since ADR 0010 that identifier is also the
+// capability getImage accepts, so the names in this directory are credentials
+// as much as the key beside it is; ADR 0012 records why they are kept as the
+// names all the same.
 const thumbnailDirName = "thumbnails"
 
 // Format is how log records are rendered.
@@ -218,7 +221,10 @@ type HTTP struct {
 // Not everything in there is derived, though, and the difference matters to
 // whoever backs the directory up or wipes it: the stream-URL signing key is
 // generated once and kept, so the directory holds a credential as well as a
-// cache. A rescan rebuilds the index; nothing rebuilds the key.
+// cache. A rescan rebuilds the index; nothing rebuilds the key. The cache is
+// not free of credentials either — each frame's name is the image id that
+// fetches it (ADR 0010), which a backup copies alongside the key that mints
+// them; ADR 0012 records why that is accepted.
 type Data struct {
 	// Dir is the directory holding the SQLite index, the generated stream-URL
 	// signing key and the thumbnail cache. It is created at startup if it does

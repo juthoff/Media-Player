@@ -199,8 +199,11 @@
 //     "no break once a pick is found" load-bearing rather than decorative
 //     (#197, flagged in review of #8)
 //  42. a thumbnail cache directory restored group- or other-writable is warned
-//     about and tightened — checks: the warning the scan logs, and the cache
-//     directory's mode afterwards (#202)
+//     about and tightened — checks: the warning the scan logs, that the warning
+//     names the read half as well as the write half (a reader could have listed
+//     every image id, each of which fetches its thumbnail with no other
+//     credential — ADR 0012), and the cache directory's mode afterwards (#202,
+//     #354)
 //  43. every frame past a truncated walk's cut survives the scan — checks:
 //     Status.State, Report.Truncated, the presence of a row seeded past the
 //     cut and of its cached frame, all after one scan of a root large enough
@@ -1967,6 +1970,12 @@ func TestThumbnails(t *testing.T) {
 		// Exactly 0640, because writeThumbnail chmods the file explicitly rather
 		// than leaving it to the umask — which would only ever subtract, and would
 		// make this assertion depend on whoever ran the test.
+		//
+		// The group-read bit is load-bearing beyond the mode itself: ADR 0012
+		// accepts that the frame's name is an image id the same group can list
+		// on the strength of that group being able to read the frame too. A
+		// narrowing to 0600 is therefore not a tightening but a reopening of
+		// #354, and this is where it should fail with that said.
 		info, err := os.Stat(filepath.Join(cacheDir, entries[0]))
 		if err != nil {
 			t.Fatalf("stat on the cached frame: %v", err)
@@ -1974,7 +1983,8 @@ func TestThumbnails(t *testing.T) {
 		if got := info.Mode().Perm(); got != 0o640 {
 			t.Errorf("the cached frame is mode %o, want 640 — os.CreateTemp makes it 600, which "+
 				"is narrower than the group internal/storage deliberately admits to the data "+
-				"directory", got)
+				"directory, and ADR 0012 accepts the frame's name being a listable image id only "+
+				"because that group can read the frame as well", got)
 		}
 
 		// The directory is created with MkdirAll, whose mode the umask does mask, so
@@ -3785,8 +3795,9 @@ func TestThumbnails(t *testing.T) {
 	})
 
 	t.Run("a thumbnail cache directory restored group- or other-writable is warned about and tightened", func(t *testing.T) {
-		// Attributes checked: the warning the scan logs, and the cache directory's
-		// mode afterwards.
+		// Attributes checked: the warning the scan logs, that the warning names
+		// the read half as well as the write half (ADR 0012, #354), and the cache
+		// directory's mode afterwards.
 		t.Parallel()
 
 		db := openIndex(t)
@@ -3816,17 +3827,42 @@ func TestThumbnails(t *testing.T) {
 		}
 
 		warnings := recorder.warnings(t)
-		var found bool
+		// Selected on Message rather than Raw, so an attribute that happened to
+		// carry the opening clause could not pick the wrong record.
+		var exposure string
 		for _, w := range warnings {
-			if strings.Contains(w.Raw, "the thumbnail cache directory is open to the rest of this "+
+			if strings.Contains(w.Message, "the thumbnail cache directory is open to the rest of this "+
 				"machine") {
-				found = true
+				exposure = w.Message
 				break
 			}
 		}
-		if !found {
+		if exposure == "" {
 			t.Errorf("the scan's warnings are %v, want one naming the thumbnail cache directory as "+
 				"open to the rest of this machine", warnings)
+		} else {
+			// The opening clause above only says which branch ran. These say what
+			// the household is told it lost, which is the half ADR 0012 rests on:
+			// since ADR 0010 every name in this directory is an image id, and an
+			// image id is getImage's whole authentication, so a cache the rest of
+			// the machine could read was a listing of live capabilities rather
+			// than only a place a frame could be swapped. A warning naming just
+			// the writer would let an operator read "tightening it now" as the end
+			// of the incident (#354).
+			//
+			// Two substrings rather than the sentence, so rewording the prose
+			// around them is not a failure while dropping either half is.
+			for _, phrase := range []string{
+				"a reader could have listed every image id",
+				"no other credential",
+			} {
+				if !strings.Contains(exposure, phrase) {
+					t.Errorf("the exposure warning is %q, want it to say %q as well — the frames' "+
+						"names are the ids that fetch them, so an operator who is told only that "+
+						"a writer could have swapped a frame is never told to treat the ids "+
+						"themselves as disclosed", exposure, phrase)
+				}
+			}
 		}
 
 		// The same floor scenario 16 asserts on a freshly created directory: no

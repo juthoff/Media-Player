@@ -221,7 +221,11 @@ func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId
 
 	// Restates scanner.thumbnailPath's layout: a flat directory, the id as the
 	// whole basename plus thumbnailExtension. Re-laying that cache out is half
-	// a change without this line.
+	// a change without this line — and that layout is a recorded decision
+	// rather than a convention, since the basename is the capability itself:
+	// ADR 0012 keeps the id as the on-disk name rather than storing frames
+	// under a second, undisclosed one this handler would then need a key to
+	// derive.
 	name := string(id) + thumbnailExtension
 
 	f, info, err := openThumbnail(s.thumbnailDir, name)

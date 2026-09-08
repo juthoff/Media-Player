@@ -483,7 +483,10 @@
 // A frame is grabbed from each file with ffmpeg and cached on the server's own
 // disk, because the mount is read-only. Which frame is internal/media's
 // business; what this package decides is which files are worth asking about and
-// what a failure costs.
+// what a failure costs. The cached file is named by the image id itself, which
+// since ADR 0010 is the capability that fetches it — so a listing of the cache
+// is a listing of live capabilities, and ADR 0012 records why that is accepted
+// rather than hidden behind a second name.
 //
 // The identifier is derived rather than minted — from the library, the relative
 // path, the size, the modification time and the extraction recipe — so it is

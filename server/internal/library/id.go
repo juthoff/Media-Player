@@ -91,7 +91,10 @@ func NewID(prefix string) string {
 // What it also carries, since ADR 0010, is the whole of getImage's
 // authentication. That operation is declared security: [], because an <img> tag
 // cannot send a bearer header, so this value is the only thing between an
-// unauthenticated caller on the LAN and a thumbnail.
+// unauthenticated caller on the LAN and a thumbnail. It is also the name the
+// cached frame is stored under, so a listing of the cache directory yields
+// every live one — ADR 0012 records why that is accepted rather than hidden
+// behind a second derived name.
 //
 // That is why the hash is keyed rather than plain. An earlier version of this
 // function hashed libraryID on the theory that a value minted by crypto/rand

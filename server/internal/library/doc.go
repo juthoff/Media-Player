@@ -12,7 +12,9 @@
 // identifier is the whole of getImage's authentication, so ImageID mints a
 // capability rather than a name and DeriveImageIDKey returns the secret it is
 // minted under. An identifier may be shown to whoever may see the title it
-// belongs to; the key is shown to nobody, and neither is ever logged.
+// belongs to, and it is also the cached frame's filename, so whoever can list
+// the cache directory holds it too — ADR 0012 records why that is accepted;
+// the key is shown to nobody, and neither is ever logged.
 //
 // It performs no I/O. Nothing here opens a file, queries a database or touches
 // the network, and nothing here imports another package of this server. That is

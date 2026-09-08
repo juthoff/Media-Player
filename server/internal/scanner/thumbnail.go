@@ -45,8 +45,16 @@ const thumbnailExtension = ".jpg"
 //
 // 0640 rather than the 0600 the signing key takes: this is a cache of frames out
 // of files the household can already read, so the group that internal/storage
-// deliberately admits to the data directory may read these too. Nothing here is
-// a credential.
+// deliberately admits to the data directory may read these too. The bytes are
+// not a credential. The name is, since ADR 0010 — it is the image id, which is
+// the whole of getImage's authentication — and thumbnailDirMode already lets
+// that same group list every name. Withholding the frame from a reader who can
+// list its name would withhold nothing, because the id is a capability to
+// exactly this file and no other; ADR 0012 accepts the listing on that
+// argument. The argument runs one way only: this mode may stay group-readable
+// while thumbnailDirMode admits the group, and narrowing it to 0600 without
+// narrowing the directory to match would make the group a reader of names who
+// is not a reader of frames, which reopens #354.
 const thumbnailFileMode = 0o640
 
 // thumbnailDirMode is the permission on the cache directory, and matches the
@@ -378,9 +386,16 @@ const thumbnailDirTightenMask fs.FileMode = 0o027
 // server ever opens them; a thumbnail cache anyone can write to only lets a
 // household member with share access overwrite a frame under its own
 // derivable name (see #202), which is content a later request would render
-// rather than a path this process is about to follow. Warning and narrowing
-// what it can is the whole of the response a scan owes that risk; stopping
-// the library from being indexed over it is not.
+// rather than a path this process is about to follow. A cache anyone can
+// read is the other half of the same exposure, and the newer finding (#354):
+// since ADR 0010 each name in it is an image id, and an image id is
+// getImage's whole authentication, so a listing is a list of live
+// capabilities. ADR 0012 accepts that for the group the directory admits on
+// purpose, because that group can read the frames the names fetch anyway; for
+// anyone else the other-bits this function clears are what keeps the listing
+// closed. Warning and narrowing what it can is the whole of the response a
+// scan owes either risk; stopping the library from being indexed over them is
+// not.
 //
 // Bits are cleared rather than the mode being forced to thumbnailDirMode, for
 // the same reason tightenDataDir clears rather than forces: a directory an
@@ -415,9 +430,13 @@ func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) {
 	if perm&thumbnailDirTightenMask == 0 {
 		return
 	}
+	// The prose is pinned by two tests: both select this record on its opening
+	// clause, and thumbnail_test.go asserts the read half still contains "a reader
+	// could have listed every image id" and "no other credential" (ADR 0012, #354).
 	logger.WarnContext(ctx, "the thumbnail cache directory is open to the rest of this machine; "+
 		"tightening it now, but treat what is in it as exposed — a writer with access to it could "+
-		"have replaced a cached frame under its derivable name",
+		"have replaced a cached frame under its derivable name, and a reader could have listed "+
+		"every image id, each of which fetches its thumbnail with no other credential",
 		"path", dir, "mode", fmt.Sprintf("%#o", perm))
 	// The setuid, setgid and sticky bits are carried across rather than dropped,
 	// matching tightenDataDir: Perm() masks them off, so narrowing the
@@ -516,9 +535,18 @@ func thumbnailID(key []byte, file library.MediaFile) string {
 //
 // A flat directory rather than a sharded one. The identifier is the whole
 // filename, so a household's few thousand titles are a few thousand entries —
-// which every filesystem this could run on indexes, and which nothing in this
-// server ever lists. Sharding would buy a directory level to reason about and
-// nothing else.
+// which every filesystem this could run on indexes, and which only the sweep
+// ever lists. Sharding would buy a directory level to reason about and nothing
+// else.
+//
+// The name is the capability ADR 0010 describes, not merely a name: since that
+// record an image id is the whole of getImage's authentication, so a listing
+// of this directory is a listing of every live capability in the library.
+// ADR 0012 keeps it that way rather than storing frames under a second,
+// undisclosed name, because everyone who can list the directory can already
+// read the frames the names fetch — thumbnailFileMode says which way that
+// coupling runs — or holds the key that mints the ids. That record also names
+// the second derived name as the change to make if the coupling ever breaks.
 //
 // The join is safe by construction rather than by checking, but only for this
 // caller: every id reaching this function was minted by thumbnailID, so it is
