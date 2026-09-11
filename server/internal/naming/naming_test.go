@@ -150,11 +150,11 @@ const (
 	// answers both alike (#339).
 	controlCarriageReturn = string(rune(0x000D))
 	// replacementChar is U+FFFD: what ParseSeries' last-resort title fallback
-	// marks a control, bidi or joiner character as, what StripControlAndBidi
-	// substitutes for an invalid UTF-8 byte, and — used as a case's input
-	// rather than only its expected output — a validly-encoded U+FFFD a
-	// filename can carry on its own, indistinguishable from either of those
-	// once decoded.
+	// marks a control, bidi, joiner or whitespace character as, what
+	// StripControlAndBidi substitutes for an invalid UTF-8 byte, and — used as
+	// a case's input rather than only its expected output — a validly-encoded
+	// U+FFFD a filename can carry on its own, indistinguishable from either of
+	// those once decoded.
 	replacementChar = string(rune(0xFFFD))
 	// formatZeroWidthSpace is U+200B ZERO WIDTH SPACE: category Cf like the
 	// bidi-formatting characters above, but not itself a bidi control — it
@@ -175,16 +175,27 @@ const (
 	// unicode.IsControl, so outside what StripControlAndBidi itself removes —
 	// but unicode.IsSpace all the same, so every title-producing path already
 	// collapses it via the ordinary whitespace rules, with no carve-out of
-	// its own needed.
+	// its own needed. Collapsing needs something beside it to collapse into,
+	// which a series folder named in nothing else does not have: the marking
+	// fallback marks it there, one U+FFFD for the one rune, rather than handing
+	// back the blank it renders as (#386).
 	lineSeparator = string(rune(0x2028))
 	// noBreakSpace is U+00A0 NO-BREAK SPACE: like lineSeparator a space by
-	// unicode.IsSpace and removed by neither rule, but unlike every control*
-	// constant above not a control character at all. It is what separates a
-	// boundary test that asks unicode.IsSpace from one that merely widened a
-	// literal list to cover the whitespace controls: the latter answers the
-	// newline and carriage-return cases correctly and still misreads this one
-	// (#339).
+	// unicode.IsSpace and removed by neither rule — and marked by the series
+	// folder's last-resort fallback for the same reason lineSeparator is, when
+	// nothing else is in the name (#386) — but unlike every control* constant
+	// above not a control character at all. It is what separates a boundary
+	// test that asks unicode.IsSpace from one that merely widened a literal
+	// list to cover the whitespace controls: the latter answers the newline
+	// and carriage-return cases correctly and still misreads this one (#339).
 	noBreakSpace = string(rune(0x00A0))
+	// ideographicSpace is U+3000 IDEOGRAPHIC SPACE: category Zs like
+	// noBreakSpace, but outside Latin-1 rather than in it. It exists so the
+	// series folder's marking fallback is shown to ask unicode.IsSpace rather
+	// than a literal list of the spaces that happen to sit low in the code
+	// space — a list widened only as far as U+00A0 answers noBreakSpace and
+	// still hands back a blank tile here (#386).
+	ideographicSpace = string(rune(0x3000))
 	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
 	// unlike every constant above, it is not a rune StripControlAndBidi
 	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for

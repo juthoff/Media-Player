@@ -25,9 +25,10 @@
 //     StripControlAndBidi keeps and strings.Fields does not collapse, so
 //     season_test.go drives the joiner rows end to end. The table here stays
 //     because it is the one place the rune-for-rune rule — joiners, an
-//     override, both ends of the control range, a non-joiner format
-//     character, an ordinary rune and a space — is pinned together, where
-//     the end-to-end rows cover one shape at a time.
+//     override, both ends of the control range, whitespace of every kind
+//     whether it is a control character or not, a non-joiner format
+//     character, an ordinary rune and a space beside ordinary text — is
+//     pinned together, where the end-to-end rows cover one shape at a time.
 //   - seasonGroup.resolve's empty-folder answer needs a group with no files,
 //     and groupBySeason creates a group only in the statement immediately
 //     before it appends the file that caused it (naming.go's bySeason map), so
@@ -44,11 +45,18 @@
 //     everything else it recognises, with no carve-out — checks:
 //     markControlAndBidi's returned string, rune for rune, over the joiners,
 //     a directional override, the C0 and C1 ends of the control range, a
-//     whitespace control character, a non-bidi format character, an ordinary
-//     rune and a space
+//     whitespace control character, a non-control space, an ideographic
+//     space, a non-bidi format character, and ordinary runes with a space
+//     between them
 //  4. a season folder that collected no file yields no season — checks: the
 //     *ParsedSeason and the []Unmatched seasonGroup.resolve returns, with and
 //     without an anchor and a forced mode
+//  5. the two predicates ParseSeries' fallback chain rests on stay in step:
+//     every rune visiblyEmpty discounts, and every rune StripControlAndBidi
+//     drops, is one markControlAndBidi marks — checks: markControlAndBidi's
+//     returned string for every single-rune string across the whole code
+//     space that either predicate counts as invisible, so that widening one
+//     predicate without the other fails here rather than in a blank tile (#386)
 //
 // Out of scope, and unreachable rather than untested — the two blocks this
 // package cannot cover from any call site, exported or not:
@@ -73,6 +81,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
@@ -201,6 +210,8 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 		controlStartOfHeading     = string(rune(0x0001))
 		controlSequenceIntroducer = string(rune(0x009B))
 		controlTab                = string(rune(0x0009))
+		noBreakSpace              = string(rune(0x00A0))
+		ideographicSpace          = string(rune(0x3000))
 		replacementChar           = string(rune(0xFFFD))
 	)
 
@@ -233,13 +244,34 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 			want: replacementChar + replacementChar,
 		},
 		{
-			// The one rune class where this function and dropsFromTitle part
-			// ways for a reason older than the joiners: a control character
-			// that is also whitespace is kept by the scrub, since it is how two
-			// words end up separated, and marked here, since by the time this
-			// runs there are no words left for it to separate.
+			// The tab parts company with dropsFromTitle for a reason older than
+			// the joiners — the scrub keeps it, since it is how two words end up
+			// separated, and this marks it, since by the time this runs there
+			// are no words left for it to separate — but it is no longer the one
+			// class where the two rules differ, nor a class of its own: since
+			// #386 every whitespace rune is marked, and the tab is marked as one
+			// of them rather than for being a control character that happens
+			// also to be a space.
 			name: "a whitespace control character",
 			in:   controlTab,
+			want: replacementChar,
+		},
+		{
+			// Neither a control character nor category Cf, so nothing else in
+			// this package removes it and nothing here would mark it but the
+			// unicode.IsSpace test (#386). A folder named in one alone is the
+			// blank tile the fallback exists to avoid.
+			name: "a non-control space",
+			in:   noBreakSpace,
+			want: replacementChar,
+		},
+		{
+			// The same, one Unicode block out: Zs, neither control nor Cf, and
+			// marked because the predicate asks unicode.IsSpace rather than
+			// carrying a list of the spaces that sit low in the code space
+			// (#386).
+			name: "an ideographic space",
+			in:   ideographicSpace,
 			want: replacementChar,
 		},
 		{
@@ -251,12 +283,17 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 			want: replacementChar,
 		},
 		{
-			// Nothing else is touched: this marks what it recognises and passes
-			// everything else through, including the space that made the
-			// caller's earlier fallbacks come back empty in the first place.
+			// The predicate on its own, both ways at once: an ordinary rune
+			// passes through untouched and the space between two of them does
+			// not. This is not a shape ParseSeries ever produces — the function
+			// is only ever handed a folder in which nothing renders, which its
+			// own doc states as a precondition rather than a property, so it is
+			// never given text with words in it to separate. The row exists so
+			// that a carve-out reintroduced for a space beside a letter fails
+			// here, where the folder-shaped rows above could not catch it (#386).
 			name: "ordinary text and a space",
 			in:   "Dark 2017",
-			want: "Dark 2017",
+			want: "Dark" + replacementChar + "2017",
 		},
 	}
 
@@ -271,6 +308,49 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 					"whole of the rule", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestMarkingCoversEverythingInvisible pins the relation the fallback chain in
+// ParseSeries rests on rather than any one rune: the guard that routes a folder
+// to markControlAndBidi asks visiblyEmpty of the folder scrubbed and collapsed,
+// so a rune has to be markable if visiblyEmpty discounts it, or if
+// StripControlAndBidi drops it — those are the only two ways a rune of the
+// folder can be absent from what the guard looks at. The two predicates are
+// kept in step by hand, as visiblyEmpty's doc admits, and the table in
+// TestMarkControlAndBidiMarksJoiners pins named runes only; this is what turns
+// the hand-sync into a failing test when someone widens visiblyEmpty for a new
+// class of blank rune (#369 is the standing candidate) and forgets the marking.
+//
+// The whole code space is swept rather than a sample, because the cost is a
+// few million cheap calls and the alternative is guessing which block the next
+// invisible rune lives in. Surrogates are skipped: string(rune) turns them into
+// U+FFFD, which is a different question and one StripControlAndBidi's own doc
+// already answers.
+func TestMarkingCoversEverythingInvisible(t *testing.T) {
+	t.Parallel()
+
+	const replacementChar = string(rune(0xFFFD))
+
+	// Attributes checked: markControlAndBidi's returned string for every
+	// single-rune string that visiblyEmpty discounts or StripControlAndBidi
+	// drops.
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+
+		s := string(r)
+		if !visiblyEmpty(s) && StripControlAndBidi(s) != "" {
+			continue
+		}
+
+		if got := markControlAndBidi(s); got != replacementChar {
+			t.Errorf("markControlAndBidi(%U) = %q, want %q — the fallback guard already counts "+
+				"this rune as invisible, so a series folder named in it alone would pass the "+
+				"guard and come back from the marking still rendering as nothing", r, got,
+				replacementChar)
+		}
 	}
 }
 

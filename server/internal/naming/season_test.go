@@ -21,8 +21,9 @@
 //     the control and bidi-formatting characters a folder name can carry —
 //     checks: ParsedSeries.FolderName, ParsedSeries.Title, ParsedSeries.Year,
 //     including for the two fallbacks a folder that parses to nothing takes,
-//     for the two space characters the second of those fallbacks marks
-//     nothing on, because it recognises neither, and for the two kept
+//     for the non-control whitespace the second of those fallbacks marks one
+//     for one, the same as a tab — a no-break space, a line separator, an
+//     ideographic space, a bare ASCII space (#386) — and for the two kept
 //     zero-width joiners (#342, #382), which no scrub removes: a folder named
 //     in one alone comes out of the first fallback non-empty but rendering as
 //     nothing, so it reaches the marking fallback and is titled U+FFFD, a
@@ -208,19 +209,18 @@ func TestParseSeriesTitle(t *testing.T) {
 			year:       nil,
 		},
 		{
-			// The same fallback reached for a character it marks nothing on.
-			// U+00A0 is unicode.IsSpace, so strings.Fields empties the folder
-			// the way the tabs above do and the marked fallback is the one that
-			// answers — but it is neither a control character nor category Cf,
-			// so it comes back exactly as it was written rather than as U+FFFD.
-			// A title that renders as blank, which is the cost of the folder
-			// being the only thing there is to show; not a title that can
-			// reorder what renders around it, which is the whole reason the
-			// fallback marks anything at all.
+			// The same fallback, reached by a space rather than by a control
+			// character. U+00A0 is unicode.IsSpace, so strings.Fields empties
+			// the folder the way the tabs above do and the marking fallback is
+			// the one that answers — and it is neither a control character nor
+			// category Cf, so until #386 it came back exactly as it was
+			// written: a blank tile, the very thing this chain of fallbacks
+			// exists to avoid. It is marked now because with nothing beside it
+			// there is nothing for a space to keep apart.
 			name:       "a folder named in a no-break space alone",
 			folder:     noBreakSpace,
 			wantFolder: noBreakSpace,
-			want:       noBreakSpace,
+			want:       replacementChar,
 			year:       nil,
 		},
 		{
@@ -228,11 +228,50 @@ func TestParseSeriesTitle(t *testing.T) {
 			// than Zs — and the rune StripControlAndBidi's own doc names as
 			// needing no carve-out of its own, because unicode.IsSpace already
 			// covers it everywhere a title is built. This is that claim asserted
-			// through the one path where nothing else survives to be the title.
+			// through the one path where nothing else survives to be the title,
+			// and where "covered by the whitespace rules" cannot mean collapsed:
+			// the collapse leaves an empty folder, so it is neither control nor
+			// Cf and was handed back as written until #386, and is marked now
+			// for the same reason the no-break space above is.
 			name:       "a folder named in a line separator alone",
 			folder:     lineSeparator,
 			wantFolder: lineSeparator,
-			want:       lineSeparator,
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// The plainest shape of all, and the one easiest to leave out of a
+			// rule written about exotic spaces: path.Clean(" ") == " ", so
+			// cleanSegment admits a folder named in a single ASCII space and
+			// every fallback above runs on it. This is the character
+			// strings.Fields collapses between words everywhere else in the
+			// package — here there are no words, so it is marked (#386).
+			name:       "a folder named in a bare space alone",
+			folder:     " ",
+			wantFolder: " ",
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// Zs like the no-break space, and outside Latin-1: the marking asks
+			// unicode.IsSpace rather than carrying a literal list of the spaces
+			// that sit low in the code space, and a list is what this row would
+			// catch being written (#386).
+			name:       "a folder named in an ideographic space alone",
+			folder:     ideographicSpace,
+			wantFolder: ideographicSpace,
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// One mark per rune, across two different whitespace runes: the
+			// marking is a predicate applied rune by rune, not a rule about
+			// what a whole folder of spaces collapses to, so two spaces of two
+			// kinds come back as two marks rather than as one.
+			name:       "a folder named in a no-break space and a bare space",
+			folder:     noBreakSpace + " ",
+			wantFolder: noBreakSpace + " ",
+			want:       replacementChar + replacementChar,
 			year:       nil,
 		},
 		{
@@ -278,13 +317,15 @@ func TestParseSeriesTitle(t *testing.T) {
 		{
 			// What reaches the second fallback's test is "joiner space
 			// joiner" — non-empty, and not only joiners — which is why that
-			// test asks visiblyEmpty rather than == "". The space is neither
-			// a control character nor category Cf, so the marking leaves it
-			// standing between the two marks.
+			// test asks visiblyEmpty rather than == "". The space between the
+			// two marks is marked too rather than left standing: it is as
+			// invisible on its own as they are, and a title of two marks with a
+			// blank wedged between them is not what the fallback owes a
+			// household (#386).
 			name:       "a folder named in two zero-width joiners with a space between them",
 			folder:     zeroWidthJoiner + " " + zeroWidthNonJoiner,
 			wantFolder: zeroWidthJoiner + " " + zeroWidthNonJoiner,
-			want:       replacementChar + " " + replacementChar,
+			want:       replacementChar + replacementChar + replacementChar,
 			year:       nil,
 		},
 		{

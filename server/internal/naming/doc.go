@@ -99,7 +99,9 @@
 // characters stripped from that too. "Nothing at all" is judged by what would
 // render rather than by what is left in the string: the two zero-width joiners
 // are kept as content beside a letter, but a name that is only joiners has no
-// letter for them to join and counts as nothing too (#342).
+// letter for them to join and counts as nothing too (#342), and so does one
+// that is only whitespace, a no-break or an ideographic space as much as a
+// plain one.
 //
 // A series folder that is nothing but control or bidi-formatting characters is
 // a name this package cannot leave with a real title, so it marks them
@@ -109,9 +111,14 @@
 // series folder that is nothing but the kept joiners takes the same answer,
 // and it is the one place the joiners are marked rather than kept: with no
 // letter to join they are only an invisible title, and marking them corrupts
-// no word (#382). A season or episode title left with nothing but joiners has
-// no folder it must show, and is simply absent, the same as one left with
-// nothing at all.
+// no word (#382). So does a series folder that is nothing but whitespace — a
+// lone space, a no-break space, a line separator — and it is the one place
+// whitespace is marked rather than collapsed: with no words to keep apart a
+// space is only a blank tile, and collapsing it would leave exactly the
+// nothing the fallback exists to avoid (#386). Whatever the mix, the folder
+// comes back as one U+FFFD per rune. A season or episode title left with
+// nothing but joiners or whitespace has no folder it must show, and is simply
+// absent, the same as one left with nothing at all.
 //
 // # Season folders
 //

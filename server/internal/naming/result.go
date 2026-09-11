@@ -11,15 +11,17 @@ import "github.com/juthoff/Media-Player/server/internal/library"
 type ParsedMovie struct {
 	// Title is the display title. It is never empty, and never a string that
 	// renders as nothing — a name that leaves nothing behind, whether it was
-	// nothing but separators, nothing but control and bidi-formatting
-	// characters, or nothing but the two zero-width joiners the scrub keeps,
-	// which have no letter to join and so show as nothing (#342), is reported
-	// as unmatched instead, so that no movie row is ever built under a blank
-	// or an invisible title. There is no fallback to the name on disk the way
-	// ParsedSeries.Title has one: a series folder is the series and has to
-	// show something, while an unplaceable film is simply reported. The file
-	// itself is a separate question: it stays indexed if ffprobe could already
-	// read it, the same as any other file this package cannot place.
+	// nothing but separators or whitespace, nothing but control and
+	// bidi-formatting characters, or nothing but the two zero-width joiners
+	// the scrub keeps, which have no letter to join and so show as nothing
+	// (#342), is reported as unmatched instead, so that no movie row is ever
+	// built under a blank or an invisible title. There is no fallback to the
+	// name on disk the way ParsedSeries.Title has one: a series folder is the
+	// series and has to show something, while an unplaceable film is simply
+	// reported — a film named in a lone no-break space among them, where a
+	// series folder named that way is marked instead (#386). The file itself
+	// is a separate question: it stays indexed if ffprobe could already read
+	// it, the same as any other file this package cannot place.
 	Title string
 	// Year is the release year, and only when the name carried it in brackets.
 	// Nil is the ordinary case rather than the exception: most names have no
@@ -35,18 +37,23 @@ type ParsedSeries struct {
 	// without anything moving.
 	FolderName string
 	// Title is the display title parsed from the folder name. It is never
-	// empty, and the fallback that keeps it that way has two stages: a folder
-	// whose name is nothing but separators parses to nothing and falls back to
-	// the folder name with its control and bidi-formatting characters
-	// stripped; a folder whose name is nothing but those characters, or
-	// nothing but the two zero-width joiners the stripping keeps, leaves
-	// even that visibly empty and falls back to the folder name with them
-	// marked as U+FFFD rather than stripped, joiners included, since a title
-	// may not be empty here the way it may be for a film (#382). Marked
-	// rather than kept as they were: an unterminated directional override
-	// reorders whatever renders after it, not just this field's own text, so
-	// this is the one field in the package where a control or bidi-formatting
-	// character is never carried through unchanged.
+	// empty and never a string this package recognises as rendering as nothing
+	// (a blank-drawing glyph outside that recognition, U+3164 or U+2800, still
+	// goes through — #369 carries that class), and the fallback that keeps it
+	// that way has two stages: a folder whose name is nothing but separators
+	// parses to nothing and falls back to the folder name with its control and
+	// bidi-formatting characters stripped and its whitespace collapsed; a
+	// folder whose name is nothing but those characters, nothing but
+	// whitespace, or nothing but the two zero-width joiners the stripping
+	// keeps, leaves even that visibly empty and falls back to the folder name
+	// marked rather than stripped or collapsed — one U+FFFD per rune, joiners
+	// and spaces included — since a title may not be empty here the way it may
+	// be for a film (#382, #386). Marked rather than kept as they were: an
+	// unterminated directional override reorders whatever renders after it,
+	// not just this field's own text, and a lone space kept as it was is the
+	// blank tile the fallback exists to avoid, so this is the one field in the
+	// package where a control or bidi-formatting character is never carried
+	// through unchanged and whitespace is never left standing on its own.
 	Title string
 	// Year is the first-broadcast year, when the folder name carried one in
 	// brackets.

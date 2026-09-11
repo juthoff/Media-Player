@@ -55,11 +55,11 @@ var separatorReplacer = strings.NewReplacer(".", " ", "_", " ")
 // why a bare trailing number is not enough.
 //
 // The title comes back empty for a name that had nothing else in it — nothing
-// but separators, nothing but the characters StripControlAndBidi removes, or
-// nothing but the two zero-width joiners it keeps, which survive every step
-// below and render as nothing (visiblyEmpty, #342). What that means is the
-// caller's to decide: ParseMovie reports the file as unmatched, ParseSeries
-// falls back to the folder name.
+// but separators or whitespace, nothing but the characters StripControlAndBidi
+// removes, or nothing but the two zero-width joiners it keeps, which survive
+// every step below and render as nothing (visiblyEmpty, #342). What that means
+// is the caller's to decide: ParseMovie reports the file as unmatched,
+// ParseSeries falls back to the folder name.
 func parseTitleAndYear(name string) (string, *int) {
 	// Stripped before anything else runs, not after: extractYear's bracketed-
 	// year probe is a fixed-width scan from the bracket, and a bidi character
@@ -136,9 +136,10 @@ func normalizeSeparators(name string) string {
 // scrubExtensionBoundary needs unchanged; scrubExtensionBoundary drops them
 // itself, on top of what this reports, rather than this function ever doing
 // so (#338). markControlAndBidi is a third scrub and shares neither this
-// function nor its rule: it marks every control and Cf rune, joiners
-// included, because its one caller reaches it only once nothing visible
-// survived, leaving no title for the carve-out here to preserve (#382).
+// function nor its rule: it marks every control, Cf and whitespace rune,
+// joiners and spaces included, because its one caller reaches it only once
+// nothing visible survived, leaving no title for the carve-out here to
+// preserve and no words for a space to keep apart (#382, #386).
 func dropsFromTitle(r rune) bool {
 	if unicode.IsControl(r) && unicode.IsSpace(r) {
 		return false
@@ -186,7 +187,11 @@ func dropsFromTitle(r rune) bool {
 // caught by unicode.IsControl, but need no carve-out of their own: both are
 // unicode.IsSpace, so every title-producing path in this package already
 // collapses them via normalizeSeparators/strings.Fields, the same as an
-// ordinary space.
+// ordinary space. The one path that does not collapse them is not this
+// function's: ParseSeries' last-resort fallback is reached only once that
+// collapse has left nothing rendering, and marks every space in the folder
+// name, these two among them, rather than collapsing them away a second time
+// to the same nothing (markControlAndBidi, #386).
 //
 // A tab or newline is left alone rather than dropped or rewritten, for two
 // reasons at once. Dropping it would weld the two words either side of it
@@ -259,13 +264,14 @@ func StripControlAndBidi(s string) string {
 // formatting noise. dropsFromTitle carves them out of its otherwise-blanket
 // category Cf removal, so a title keeps them; scrubExtensionBoundary goes the
 // other way and drops them, since its scrub has no title to preserve (#338);
-// and markControlAndBidi marks them along with the rest of Cf, because by the
-// time it runs nothing visible is left for them to join (#382). visiblyEmpty
-// reads the carve-out for a fourth purpose, neither keeping, dropping nor
-// marking: it asks of a finished title, of what a bracketed year would leave
-// behind, and of what each series-side site built, whether a joiner is all
-// that is left (#342, #382). See StripControlAndBidi's own doc for why the
-// joiners are kept in the first place.
+// and markControlAndBidi marks them along with everything else it is handed —
+// the rest of Cf, the controls, and whitespace of every kind — because by the
+// time it runs nothing visible is left for them to join (#382, #386).
+// visiblyEmpty reads the carve-out for a fourth purpose, neither keeping,
+// dropping nor marking: it asks of a finished title, of what a bracketed year
+// would leave behind, and of what each series-side site built, whether a
+// joiner is all that is left (#342, #382). See StripControlAndBidi's own doc
+// for why the joiners are kept in the first place.
 func isKeptJoiner(r rune) bool {
 	return r == '\u200C' || r == '\u200D'
 }
@@ -308,45 +314,70 @@ func isKeptJoiner(r rune) bool {
 //
 // The empty string is visibly empty too, trivially, which is what lets every
 // caller ask this in place of a test for "" rather than beside one.
+//
+// markControlAndBidi's predicate is deliberately the union of what this one
+// discounts and what StripControlAndBidi drops, and no shared code holds the
+// two together: a rune added here as invisible has to be added there as
+// markable, or a series folder made only of it passes this test and comes back
+// from the marking still rendering as nothing. What holds them together
+// instead is a sweep of the whole code space in guards_internal_test.go, which
+// fails the moment they drift (#386).
 func visiblyEmpty(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool {
 		return !isKeptJoiner(r) && !unicode.IsSpace(r)
 	})
 }
 
-// markControlAndBidi replaces every C0/C1 control character and Unicode
-// category Cf character in s with U+FFFD, rather than removing it. Every one,
-// with no carve-out: the set StripControlAndBidi drops, plus the whitespace
-// controls it leaves alone, plus the two zero-width joiners it keeps.
+// markControlAndBidi replaces every rune in s this package treats as
+// invisible with U+FFFD, rather than removing it: every C0/C1 control
+// character, every Unicode category Cf character, and every unicode.IsSpace
+// rune. No carve-out anywhere in that: the set StripControlAndBidi drops, plus
+// the whitespace controls it leaves alone, plus the two zero-width joiners it
+// keeps, plus the ordinary and not-so-ordinary spaces — U+0020, U+00A0,
+// U+2028, U+3000 — that no scrub touches and strings.Fields collapses
+// everywhere else. It is the union of what StripControlAndBidi removes and
+// what visiblyEmpty discounts, on purpose: widen either of those and this
+// predicate has to follow, or a folder made only of the new rune comes back
+// from here still rendering as nothing — which a sweep of the whole code
+// space in guards_internal_test.go is there to catch (#386).
 //
 // StripControlAndBidi is what every title is built from, and dropping is
 // right there: something else in the name always survives to be the title.
 // This exists for the one place that is not true — a series folder named in
-// nothing else — where the result may not come back empty, so there is
-// nothing to drop these into. U+FFFD is not this package inventing text: it
-// is the same "this could not be represented" marker Go's own UTF-8 decoding
-// already substitutes, and it carries no direction of its own, so nothing
-// wrapped around it can be reordered by what used to be there. An invalid
-// UTF-8 byte in s arrives at U+FFFD the same way, via strings.Map's own
-// decoding rather than anything below marking it — so a folder name mixing a
-// dropped format character with genuinely invalid bytes cannot be told apart
-// from one carrying only the latter, by this function or by its caller.
+// nothing but the runes above — where the result may not come back empty, so
+// there is nothing to drop these into. U+FFFD is not this package inventing
+// text: it is the same "this could not be represented" marker Go's own UTF-8
+// decoding already substitutes, and it carries no direction of its own, so
+// nothing wrapped around it can be reordered by what used to be there. An
+// invalid UTF-8 byte in s arrives at U+FFFD the same way, via strings.Map's
+// own decoding rather than anything below marking it — so a folder name
+// mixing a dropped format character with genuinely invalid bytes cannot be
+// told apart from one carrying only the latter, by this function or by its
+// caller.
 //
-// The joiners are marked here where everywhere else they are kept, and the
-// reason is when this runs rather than what it is: ParseSeries reaches it
-// only once nothing that renders survived the scrub-and-collapse fallback
-// before it, so a joiner still in s has no letter to join and is exactly the
-// invisible title this fallback exists to avoid. Marking it corrupts no word
-// and costs no word (#382). That is a precondition, not a property of the
-// function — pointed at text that still renders, it would mark the joiners
-// inside a Persian or Indic word — which is why it stays unexported with the
-// one caller that meets it, and asks nothing of s itself.
+// The joiners are marked here where everywhere else they are kept, and
+// whitespace is marked here where everywhere else it is collapsed, and the
+// reason is the same for both — when this runs rather than what it is:
+// ParseSeries reaches it only once nothing that renders survived the
+// scrub-and-collapse fallback before it, so a joiner still in s has no letter
+// to join, a space still in s has no words to keep apart, and either on its
+// own is exactly the invisible title this fallback exists to avoid. Marking
+// the joiner corrupts no word and costs no word (#382); marking the space
+// rather than collapsing it is what keeps a folder named in a lone space from
+// coming back as that same blank (#386). On the one path that reaches this,
+// every rune of s meets one of the three tests above — that is what the
+// caller's visiblyEmpty guard establishes — so what comes back is one U+FFFD
+// per rune of the folder, spaces and all. That is a precondition, not a
+// property of the function — pointed at text that still renders, it would
+// mark the joiners inside a Persian or Indic word and the spaces between any
+// two words — which is why it stays unexported beside the one caller that
+// meets it, and why it checks nothing of s for itself.
 func markControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
-		// Open-coded rather than dropsFromTitle: that one keeps the whitespace
-		// controls and the two joiners, and this last-resort fallback marks
-		// all three — there is nothing rendering left to protect (#382).
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		// Deliberately not dropsFromTitle: that rule keeps the whitespace
+		// controls and the two joiners, and this one has to mark them
+		// (#382, #386).
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) {
 			return utf8.RuneError
 		}
 

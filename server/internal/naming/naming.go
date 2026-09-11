@@ -117,15 +117,15 @@ type Override struct {
 //
 // The series title is never empty, and never made only of characters this
 // package recognises as invisible. A folder name that parses to no title falls
-// back to the folder name itself, and one that is nothing but characters this
-// package would elsewhere strip — the two kept zero-width joiners among them —
-// falls back to it with those marked rather than removed (#382). What the
-// marking leaves alone is whitespace: a folder named in a no-break space or a
-// line separator alone still comes back as that character, a blank tile
-// rather than an unclickable one, accepted for now as the cost of the folder
-// being the only thing there is to show (#386). ParsedSeries.Title carries the
-// full chain, and
-// why a series, unlike a film, cannot simply be reported instead.
+// back to the folder name scrubbed and collapsed, and one that is nothing but
+// characters this package would elsewhere strip or collapse — the two kept
+// zero-width joiners among them, and whitespace of every kind — leaves even
+// that rendering as nothing and falls back to the folder name marked instead
+// of stripped or collapsed, one U+FFFD per rune (#382, #386). A folder named
+// in a no-break space or a bare space alone therefore comes back as a mark
+// that draws as something, not as a blank tile. ParsedSeries.Title's doc
+// carries the full chain, and ParsedMovie.Title's says why a series, unlike a
+// film, cannot simply be reported instead.
 //
 // Every path handed in comes back exactly once, either as an episode or as an
 // unmatched file — counting a path handed in twice as two paths.
@@ -193,12 +193,18 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// are marked here too, the one place in the package they are not
 		// carried through: a title of one joiner is the same invisible tile an
 		// empty one would be, and with nothing visible beside it there is no
-		// word for the marking to corrupt (#382).
+		// word for the marking to corrupt (#382). So is whitespace, control
+		// or not, the one place in the package it is marked rather than
+		// collapsed: a folder named in a lone space, no-break or otherwise,
+		// has nothing for that space to keep apart, and left standing it is
+		// the blank tile this fallback exists to avoid (#386). What comes back
+		// is one U+FFFD per rune of the folder.
 		//
 		// folder rather than title, and only safe because this line is
 		// reachable only through the fallback above: title is folder scrubbed
 		// and collapsed, so nothing rendering in it means nothing rendering in
-		// folder either.
+		// folder either — which is also what lets the marking mark every rune
+		// it finds without asking what each one is next to.
 		title = markControlAndBidi(folder)
 	}
 
