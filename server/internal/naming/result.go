@@ -36,24 +36,24 @@ type ParsedSeries struct {
 	// folder — and is kept apart from Title so that a parsed title can change
 	// without anything moving.
 	FolderName string
-	// Title is the display title parsed from the folder name. It is never
-	// empty and never a string this package recognises as rendering as nothing
-	// (a blank-drawing glyph outside that recognition, U+3164 or U+2800, still
-	// goes through — #369 carries that class), and the fallback that keeps it
-	// that way has two stages: a folder whose name is nothing but separators
+	// Title is the display title parsed from the folder name. It is never empty
+	// and never a string this package recognises as rendering as nothing (a
+	// blank-drawing glyph outside that recognition, U+3164 or U+2800, still goes
+	// through — #369 carries that class), and the fallback that keeps it that way
+	// (seriesTitle) has two stages: a folder whose name is nothing but separators
 	// parses to nothing and falls back to the folder name with its control and
-	// bidi-formatting characters stripped and its whitespace collapsed; a
-	// folder whose name is nothing but those characters, nothing but
-	// whitespace, or nothing but the two zero-width joiners the stripping
-	// keeps, leaves even that visibly empty and falls back to the folder name
-	// marked rather than stripped or collapsed — one U+FFFD per rune, joiners
-	// and spaces included — since a title may not be empty here the way it may
-	// be for a film (#382, #386). Marked rather than kept as they were: an
-	// unterminated directional override reorders whatever renders after it,
-	// not just this field's own text, and a lone space kept as it was is the
-	// blank tile the fallback exists to avoid, so this is the one field in the
-	// package where a control or bidi-formatting character is never carried
-	// through unchanged and whitespace is never left standing on its own.
+	// bidi-formatting characters stripped and its whitespace collapsed; a folder
+	// whose name is nothing but those characters, nothing but whitespace, or
+	// nothing but the two zero-width joiners the stripping keeps, leaves even
+	// that visibly empty and falls back to the folder name marked rather than
+	// stripped or collapsed — one U+FFFD per rune, joiners and spaces included —
+	// since a title may not be empty here the way it may be for a film (#382,
+	// #386). Marked rather than kept as they were: an unterminated directional
+	// override reorders whatever renders after it, not just this field's own
+	// text, and a lone space kept as it was is the blank tile the fallback exists
+	// to avoid, so this is the one field in the package where a control or
+	// bidi-formatting character is never carried through unchanged and whitespace
+	// is never left standing on its own.
 	Title string
 	// Year is the first-broadcast year, when the folder name carried one in
 	// brackets.

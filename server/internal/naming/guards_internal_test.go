@@ -19,16 +19,16 @@
 //     no filename or folder name reaches it. Scenario 2 is the standing proof
 //     of that, so this file says why the branch is dormant instead of only
 //     that it exists.
-//   - markControlAndBidi is only ever called on a series folder whose name
-//     yielded nothing that renders through either earlier fallback. Since
-//     #382 that includes a folder of nothing but U+200C and U+200D, which
-//     StripControlAndBidi keeps and strings.Fields does not collapse, so
-//     season_test.go drives the joiner rows end to end. The table here stays
-//     because it is the one place the rune-for-rune rule — joiners, an
-//     override, both ends of the control range, whitespace of every kind
-//     whether it is a control character or not, a non-joiner format
-//     character, an ordinary rune and a space beside ordinary text — is
-//     pinned together, where the end-to-end rows cover one shape at a time.
+//   - markControlAndBidi is only ever called, from seriesTitle, on a series
+//     folder whose name yielded nothing that renders through either earlier
+//     stage. Since #382 that includes a folder of nothing but U+200C and
+//     U+200D, which StripControlAndBidi keeps and strings.Fields does not
+//     collapse, so season_test.go drives the joiner rows end to end. The table
+//     here stays because it is the one place the rune-for-rune rule — joiners,
+//     an override, both ends of the control range, whitespace of every kind
+//     whether it is a control character or not, a non-joiner format character,
+//     an ordinary rune and a space beside ordinary text — is pinned together,
+//     where the end-to-end rows cover one shape at a time.
 //   - seasonGroup.resolve's empty-folder answer needs a group with no files,
 //     and groupBySeason creates a group only in the statement immediately
 //     before it appends the file that caused it (naming.go's bySeason map), so
@@ -51,7 +51,7 @@
 //  4. a season folder that collected no file yields no season — checks: the
 //     *ParsedSeason and the []Unmatched seasonGroup.resolve returns, with and
 //     without an anchor and a forced mode
-//  5. the two predicates ParseSeries' fallback chain rests on stay in step:
+//  5. the two predicates seriesTitle's fallback chain rests on stay in step:
 //     every rune visiblyEmpty discounts, and every rune StripControlAndBidi
 //     drops, is one markControlAndBidi marks — checks: markControlAndBidi's
 //     returned string for every single-rune string across the whole code
@@ -187,7 +187,7 @@ func TestBoundedNumberAtItsRealBounds(t *testing.T) {
 }
 
 // TestMarkControlAndBidiMarksJoiners drives the last-resort title fallback
-// directly. ParseSeries reaches it only for a folder name that yielded nothing
+// directly. seriesTitle reaches it only for a folder name that yielded nothing
 // that renders through both earlier fallbacks, and since #382 a folder of
 // nothing but joiners is one of those: StripControlAndBidi keeps the joiner
 // and strings.Fields does not treat it as whitespace, so it arrives here
@@ -312,7 +312,7 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 }
 
 // TestMarkingCoversEverythingInvisible pins the relation the fallback chain in
-// ParseSeries rests on rather than any one rune: the guard that routes a folder
+// seriesTitle rests on rather than any one rune: the guard that routes a folder
 // to markControlAndBidi asks visiblyEmpty of the folder scrubbed and collapsed,
 // so a rune has to be markable if visiblyEmpty discounts it, or if
 // StripControlAndBidi drops it — those are the only two ways a rune of the

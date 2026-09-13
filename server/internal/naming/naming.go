@@ -116,16 +116,9 @@ type Override struct {
 // obligation on its callers.
 //
 // The series title is never empty, and never made only of characters this
-// package recognises as invisible. A folder name that parses to no title falls
-// back to the folder name scrubbed and collapsed, and one that is nothing but
-// characters this package would elsewhere strip, trim or collapse — the two
-// kept zero-width joiners among them, and whitespace of every kind — leaves even
-// that rendering as nothing and falls back to the folder name marked instead
-// of stripped or collapsed, one U+FFFD per rune (#382, #386). A folder named
-// in a no-break space or a bare space alone therefore comes back as a mark
-// that draws as something, not as a blank tile. ParsedSeries.Title's doc
-// carries the full chain, and ParsedMovie.Title's says why a series, unlike a
-// film, cannot simply be reported instead.
+// package recognises as invisible: a folder name that parses to no title falls
+// back through the two further stages seriesTitle holds, whose doc has the
+// chain and the reasons for it.
 //
 // Every path handed in comes back exactly once, either as an episode or as an
 // unmatched file — counting a path handed in twice as two paths.
@@ -155,62 +148,12 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		return ParsedSeries{}, rejectAll(filePaths)
 	}
 
-	title, year := parseTitleAndYear(folder)
-	// == "" rather than visiblyEmpty, and not an oversight beside the guard
-	// below: parseTitleAndYear already returns "" for a title that renders as
-	// nothing (#342), so the two tests are the same test here.
-	if title == "" {
-		// A folder named only in separators — "..." or "---" — normalises away
-		// to nothing, and one named only in control or bidi-formatting
-		// characters does too, as does one named only in the zero-width joiners
-		// the title rules keep elsewhere, which the title trim takes off at
-		// either edge (#387) and which parseTitleAndYear refuses whatever is
-		// left of (#342). A series always has a folder to show, so it falls
-		// back to the folder name scrubbed of those same characters rather
-		// than indexed under a blank, which would sort first in the title index
-		// and render as an unclickable tile. Collapsed through strings.Fields
-		// the same as every other title in this package: a folder of nothing but
-		// whitespace-control characters leaves nothing behind once those are
-		// recognised as the separators they are, which is exactly the blank tile
-		// this fallback exists to avoid. A folder of nothing but kept joiners
-		// comes out of this scrub non-empty by design and still renders as
-		// nothing, which is why the test below asks visiblyEmpty rather than
-		// == "" and routes such a folder to the marking fallback (#382).
-		title = strings.Join(strings.Fields(StripControlAndBidi(folder)), " ")
-	}
-	if visiblyEmpty(title) {
-		// Nothing survived even that, or nothing that renders: the folder is
-		// nothing but control or bidi-formatting characters, characters that
-		// are only whitespace once collapsed, or the kept joiners with no
-		// letter to join. There is no title left to scrub, so this is the one
-		// case that falls back to the folder name with those characters
-		// marked rather than removed — every caller elsewhere in this package
-		// can afford to drop them because something else in the name survives
-		// to be the title, and here nothing does. Marked rather than kept
-		// verbatim: an unterminated directional override reorders whatever
-		// renders after it, not just the characters inside the string it came
-		// from, so a folder that is a bidi override alone would still spoof
-		// its own surroundings if it reached a client unmarked. The joiners
-		// are marked here too, the one place in the package they are marked
-		// rather than kept as content or trimmed off an edge (#387): a title
-		// of one joiner is the same invisible tile an empty one would be, and
-		// with nothing visible beside it there is no word for the marking to
-		// corrupt (#382). So is whitespace, control or not, the one place in
-		// the package it is marked rather than collapsed: a folder named in a
-		// lone space, no-break or otherwise, has nothing for that space to
-		// keep apart, and left standing it is the blank tile this fallback
-		// exists to avoid (#386). What comes back is one U+FFFD per rune of
-		// the folder.
-		//
-		// folder rather than title, and only safe because this line is
-		// reachable only through the fallback above: title is folder scrubbed
-		// and collapsed, so nothing rendering in it means nothing rendering in
-		// folder either — which is also what lets the marking mark every rune
-		// it finds without asking what each one is next to.
-		title = markControlAndBidi(folder)
-	}
-
-	parsed := ParsedSeries{FolderName: folder, Title: title, Year: year}
+	// year rides beside whichever title seriesTitle settles on, and never
+	// twice: parseTitleAndYear returns a nil year with an empty title, so a
+	// folder-name fallback that still spells "(1982)" carries no year of its
+	// own to double it.
+	parsedTitle, year := parseTitleAndYear(folder)
+	parsed := ParsedSeries{FolderName: folder, Title: seriesTitle(folder, parsedTitle), Year: year}
 
 	groups, unmatched := groupBySeason(folder, filePaths)
 
@@ -255,6 +198,83 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	slices.SortFunc(unmatched, func(a, b Unmatched) int { return cmp.Compare(a.Path, b.Path) })
 
 	return parsed, unmatched
+}
+
+// seriesTitle is the title ParseSeries stores for a series folder: parsed when
+// parseTitleAndYear made something of the folder name, else the folder name
+// scrubbed and collapsed, else the folder name marked. folder is the cleaned
+// segment and parsedTitle is what parseTitleAndYear returned for it.
+//
+// The result is never empty, and never made only of characters this package
+// recognises as invisible. A pass-through and two fallback stages, each
+// reached only when the one before it yielded nothing that renders: a folder name that parses to no title falls
+// back to itself scrubbed and collapsed, and one that is nothing but characters
+// this package would elsewhere strip, trim or collapse — the two kept zero-width
+// joiners among them, and whitespace of every kind — leaves even that rendering
+// as nothing and falls back to itself marked instead of stripped or collapsed,
+// one U+FFFD per rune (#382, #386). A folder named in a no-break space or a bare
+// space alone therefore comes back as a mark that draws as something, not as a
+// blank tile. ParsedSeries.Title's doc carries the same chain from the field's
+// side, and ParsedMovie.Title's says why a series, unlike a film, cannot simply
+// be reported instead.
+//
+// Its own function rather than three assignments inline in ParseSeries, so that
+// the stages nest structurally — each return is the guard the next stage stands
+// behind — and the precondition the marking relies on is a property of the
+// function below rather than a claim about its caller (#389).
+func seriesTitle(folder, parsedTitle string) string {
+	// != "" rather than !visiblyEmpty, and not an oversight beside the guard
+	// below: parseTitleAndYear already returns "" for a title that renders as
+	// nothing (#342), so the two tests are the same test here.
+	if parsedTitle != "" {
+		return parsedTitle
+	}
+
+	// A folder named only in separators — "..." or "---" — normalises away to
+	// nothing, and one named only in control or bidi-formatting characters
+	// does too, as does one named only in the zero-width joiners the title
+	// rules keep elsewhere, which the title trim takes off at either edge
+	// (#387) and which parseTitleAndYear refuses whatever is left of (#342). A
+	// series always has a folder to show, so it falls back to the folder name
+	// scrubbed of those same characters rather than indexed under a blank,
+	// which would sort first in the title index and render as an unclickable
+	// tile. Collapsed through strings.Fields the same as every other title in
+	// this package: a folder of nothing but whitespace-control characters
+	// leaves nothing behind once those are recognised as the separators they
+	// are, which is exactly the blank tile this fallback exists to avoid. A
+	// folder of nothing but kept joiners comes out of this scrub non-empty by
+	// design and still renders as nothing, which is why the test below asks
+	// visiblyEmpty rather than != "" and routes such a folder on to the
+	// marking (#382).
+	title := strings.Join(strings.Fields(StripControlAndBidi(folder)), " ")
+	if !visiblyEmpty(title) {
+		return title
+	}
+
+	// Nothing that renders survived the scrub, so there is no title left to
+	// scrub and this is the one fallback that marks rather than removes —
+	// every caller elsewhere in this package can afford to drop these
+	// characters because something else in the name survives to be the
+	// title, and here nothing does. Marked rather than kept verbatim: an unterminated
+	// directional override reorders whatever renders after it, not just the
+	// characters inside the string it came from, so a folder that is a bidi
+	// override alone would still spoof its own surroundings if it reached a
+	// client unmarked. The joiners are marked here too, the one place in the
+	// package they are marked rather than kept as content or trimmed off an
+	// edge (#387): a title of one joiner is the same invisible tile an empty
+	// one would be, and with nothing visible beside it there is no word for
+	// the marking to corrupt (#382). So is whitespace, control or not, the one
+	// place in the package it is marked rather than collapsed: a folder named
+	// in a lone space, no-break or otherwise, has nothing for that space to
+	// keep apart, and left standing it is the blank tile this fallback exists
+	// to avoid (#386).
+	//
+	// folder rather than title, and only safe because this line stands behind
+	// the return above: title is folder scrubbed and collapsed, so nothing
+	// rendering in it means nothing rendering in folder either — which is
+	// also what lets the marking mark every rune it finds without asking what
+	// each one is next to.
+	return markControlAndBidi(folder)
 }
 
 // seasonGroup is one season folder's files, collected before any of them are

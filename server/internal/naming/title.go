@@ -92,7 +92,8 @@ var separatorReplacer = strings.NewReplacer(".", " ", "_", " ")
 // below takes off alongside the separators (trimTitle, #387) and which
 // visiblyEmpty is the backstop for rather than the thing that catches them
 // here (#342). What that means is the caller's to decide: ParseMovie reports
-// the file as unmatched, ParseSeries falls back to the folder name.
+// the file as unmatched, ParseSeries falls back to the folder name through
+// seriesTitle.
 func parseTitleAndYear(name string) (string, *int) {
 	// Stripped before anything else runs, not after: extractYear's bracketed-
 	// year probe is a fixed-width scan from the bracket, and a bidi character
@@ -125,7 +126,7 @@ func parseTitleAndYear(name string) (string, *int) {
 	// the same test to what a bracketed year leaves behind, so year is
 	// already nil whenever this branch is taken — but that is an invariant
 	// held in another function, and a caller that took a year beside an
-	// empty title (ParseSeries, whose folder-name fallback rebuilds the title
+	// empty title (ParseSeries, whose seriesTitle fallback rebuilds the title
 	// with the bracketed year still in it) would report the same year twice.
 	// Returning nil here keeps that from depending on extractYear staying as
 	// it is.
@@ -224,10 +225,10 @@ func dropsFromTitle(r rune) bool {
 // unicode.IsSpace, so every title-producing path in this package already
 // collapses them via normalizeSeparators/strings.Fields, the same as an
 // ordinary space. The one path that does not collapse them is not this
-// function's: ParseSeries' last-resort fallback is reached only once that
-// collapse has left nothing rendering, and marks every space in the folder
-// name, these two among them, rather than collapsing them away a second time
-// to the same nothing (markControlAndBidi, #386).
+// function's: seriesTitle's last resort, behind ParseSeries, is reached only
+// once that collapse has left nothing rendering, and marks every space in the
+// folder name, these two among them, rather than collapsing them away a
+// second time to the same nothing (markControlAndBidi, #386).
 //
 // A tab or newline is left alone rather than dropped or rewritten, for two
 // reasons at once. Dropping it would weld the two words either side of it
@@ -327,7 +328,7 @@ func isKeptJoiner(r rune) bool {
 // always of text that has already been through StripControlAndBidi and
 // whatever tidying that site does: by parseTitleAndYear of the title it has
 // finished with, by extractYear of what lifting a bracketed year would leave
-// behind, by ParseSeries of what its folder-name fallback rebuilt, by
+// behind, by seriesTitle of what its scrub-and-collapse stage rebuilt, by
 // parseSeasonFolder of what followed the season number, and by leadingNumber
 // of what followed the episode number. Its narrowness is what makes it an
 // exact test at each of them rather than a heuristic. Every rune this package
@@ -346,7 +347,7 @@ func isKeptJoiner(r rune) bool {
 // remainder it splices together itself and never collapses, where a no-break
 // space between two joiners stops the trim at the first of them; leadingNumber
 // trims before normalizeSeparators collapses, so the same shape reaches it;
-// and ParseSeries' folder-name fallback trims nothing at all. Every call
+// and seriesTitle's folder-name fallback trims nothing at all. Every call
 // stays, because what changed is the callers rather than this predicate.
 //
 // "Knows to be invisible" is the honest limit. A rune outside the control
@@ -417,7 +418,7 @@ func visiblyEmpty(s string) bool {
 // or trimmed off an edge (#387), and whitespace is marked here where
 // everywhere else it is collapsed, and the reason is the same for both — when
 // this runs rather than what it is:
-// ParseSeries reaches it only once nothing that renders survived the
+// seriesTitle reaches it only once nothing that renders survived the
 // scrub-and-collapse fallback before it, so a joiner still in s has no letter
 // to join, a space still in s has no words to keep apart, and either on its
 // own is exactly the invisible title this fallback exists to avoid. Marking
@@ -516,8 +517,8 @@ func extractYear(name string) (string, *int) {
 		// way — parseTitleAndYear returns a nil year beside a title that
 		// renders as nothing, whatever this loop decided — so dropping this
 		// would not report a year twice; it would make ParseMovie refuse such
-		// a name outright, and leave ParseSeries titling it through its
-		// folder-name fallback rather than through the parser.
+		// a name outright, and leave ParseSeries titling it through
+		// seriesTitle's fallback rather than through the parser.
 		if visiblyEmpty(rest) {
 			continue
 		}
