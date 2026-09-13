@@ -34,7 +34,39 @@ const (
 // everything else has been taken out of it. They are what is left dangling by
 // removing a year or a leading episode number — "01 - " leaves the dash, and
 // "Blade Runner ()" leaves nothing but punctuation.
+//
+// Never the whole cutset, though: every title-building site trims through
+// trimTitle, which takes these and the two kept zero-width joiners off
+// together, since a joiner at an edge would otherwise shield the separators
+// behind it from the trim (#387).
 const titleSeparators = " -–—_.:"
+
+// trimTitle trims titleSeparators and the two kept zero-width joiners from
+// either end of s, and is the one trim every title-building site uses.
+//
+// The joiners are in the cutset because StripControlAndBidi keeps them and
+// strings.Trim stops at the first rune outside its set: a joiner standing
+// between the dangling separators and the words would otherwise shield those
+// separators from the trim, so "07 - ‍ - Der Wald" stored a title beginning
+// " - " while the same name with a bidi override in the joiner's place — which
+// the scrub drops — stored "Der Wald" (#387). A joiner at the edge of a title
+// has a neighbour on one side only, joins nothing and renders as nothing, so
+// trimming it costs no word; a joiner between two letters is never at an edge
+// and is left exactly as StripControlAndBidi kept it.
+//
+// A cutset rather than a neighbourhood test — "a joiner beside a separator" —
+// because the two rules give the same answer for a title and only differ on
+// a joiner directly at the edge next to a letter, which renders identically
+// with and without it. TrimFunc rather than Trim so that any interleaving of
+// the three classes (" - ‍ - ", "‍ ‌", "‍-‍") comes off in one pass. The one
+// thing lost is a trailing U+200D used to force a contextual letter form at
+// the very end of an Arabic-script title, a typographic device no media title
+// plausibly ends with.
+func trimTitle(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool {
+		return strings.ContainsRune(titleSeparators, r) || isKeptJoiner(r)
+	})
+}
 
 // separatorReplacer rewrites the two characters a dotted or underscored name
 // uses in place of spaces. It is built once rather than per call: a scan of a
@@ -56,10 +88,11 @@ var separatorReplacer = strings.NewReplacer(".", " ", "_", " ")
 //
 // The title comes back empty for a name that had nothing else in it — nothing
 // but separators or whitespace, nothing but the characters StripControlAndBidi
-// removes, or nothing but the two zero-width joiners it keeps, which survive
-// every step below and render as nothing (visiblyEmpty, #342). What that means
-// is the caller's to decide: ParseMovie reports the file as unmatched,
-// ParseSeries falls back to the folder name.
+// removes, or nothing but the two zero-width joiners it keeps, which the trim
+// below takes off alongside the separators (trimTitle, #387) and which
+// visiblyEmpty is the backstop for rather than the thing that catches them
+// here (#342). What that means is the caller's to decide: ParseMovie reports
+// the file as unmatched, ParseSeries falls back to the folder name.
 func parseTitleAndYear(name string) (string, *int) {
 	// Stripped before anything else runs, not after: extractYear's bracketed-
 	// year probe is a fixed-width scan from the bracket, and a bidi character
@@ -77,13 +110,16 @@ func parseTitleAndYear(name string) (string, *int) {
 	// it was welded with plus the ones that surrounded it, which the trim below
 	// only reaches at the ends.
 	title = strings.Join(strings.Fields(title), " ")
-	title = strings.Trim(title, titleSeparators)
+	title = trimTitle(title)
 
-	// Asked last, over the finished title, because it is the one test the
-	// steps above cannot make for themselves: a kept joiner is neither a
-	// separator to trim nor whitespace to collapse, so a name of nothing but
-	// joiners comes through them all as a non-empty string that renders as
-	// nothing — the invisible tile ReasonNoTitle exists to refuse (#342).
+	// A backstop here rather than the test that catches an invisible title.
+	// The collapse above runs before the trim, so every rune this discounts is
+	// either gone into a single space or taken off an end: a name of nothing
+	// but joiners is emptied by the trim itself (#387), and one of nothing but
+	// whitespace by the collapse. Kept regardless, because refusing the
+	// invisible tile ReasonNoTitle exists to refuse (#342) is this function's
+	// own contract, not something to leave resting on trimTitle's cutset
+	// happening to cover both classes.
 	//
 	// nil rather than year, and not only for tidiness. extractYear applies
 	// the same test to what a bracketed year leaves behind, so year is
@@ -180,7 +216,7 @@ func dropsFromTitle(r rune) bool {
 // scripts that rely on them — Persian, several Indic scripts — where
 // stripping one corrupts a genuine title rather than defending it. Excluded
 // by rune value rather than by narrowing the category check, so the
-// exclusion reads as what it is: two specific runes this package declines to
+// exclusion reads as what it is: two specific runes this scrub declines to
 // touch, not a second category boundary to keep in sync with the first.
 //
 // U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR are neither Cf nor
@@ -230,8 +266,12 @@ func dropsFromTitle(r rune) bool {
 // Each of the three already has an answer further down. An empty result is
 // what a name of nothing but separators leaves behind anyway; a run of U+FFFD
 // is treated as a title rather than as empty; and a name of nothing but
-// joiners is each title-building caller's to refuse, through visiblyEmpty,
-// rather than this function's to drop (#342, #382).
+// joiners is each title-building caller's to refuse rather than this
+// function's to drop. At a title's two edges that refusal is the trim's: a
+// joiner there comes off with the dangling separators (trimTitle, #387), so a
+// joiner-only remainder is emptied outright wherever a whitespace collapse ran
+// first. visiblyEmpty is the guard everywhere else — a remainder that was
+// never collapsed, or one collapsed only after the trim (#342, #382).
 //
 // Exported because two packages outside this one have text of their own to
 // put through it. internal/scanner's attribute (reconcile.go) applies it to
@@ -270,8 +310,12 @@ func StripControlAndBidi(s string) string {
 // visiblyEmpty reads the carve-out for a fourth purpose, neither keeping,
 // dropping nor marking: it asks of a finished title, of what a bracketed year
 // would leave behind, and of what each series-side site built, whether a
-// joiner is all that is left (#342, #382). See StripControlAndBidi's own doc
-// for why the joiners are kept in the first place.
+// joiner is all that is left (#342, #382). trimTitle reads it for a fifth and
+// trims: at either edge of a title a joiner has a neighbour on one side only,
+// so it joins nothing and comes off with the dangling separators it would
+// otherwise shield from the trim (#387) — one between two letters is never at
+// an edge and no trim reaches it. See StripControlAndBidi's own doc for why
+// the joiners are kept in the first place.
 func isKeptJoiner(r rune) bool {
 	return r == '\u200C' || r == '\u200D'
 }
@@ -280,19 +324,30 @@ func isKeptJoiner(r rune) bool {
 // either whitespace or one of the two kept joiners.
 //
 // It is asked at every site that turns a scrubbed remainder into a title,
-// always of text that has already been through StripControlAndBidi and a
-// whitespace collapse: by parseTitleAndYear of the title it has finished
-// with, by extractYear of what lifting a bracketed year would leave behind,
-// by ParseSeries of what its folder-name fallback rebuilt, by
+// always of text that has already been through StripControlAndBidi and
+// whatever tidying that site does: by parseTitleAndYear of the title it has
+// finished with, by extractYear of what lifting a bracketed year would leave
+// behind, by ParseSeries of what its folder-name fallback rebuilt, by
 // parseSeasonFolder of what followed the season number, and by leadingNumber
 // of what followed the episode number. Its narrowness is what makes it an
 // exact test at each of them rather than a heuristic. Every rune this package
 // knows to be invisible is gone by then: StripControlAndBidi drops the
 // control and format characters outright, and the whitespace collapse and
-// the separator trim take the rest. So the only things that can still be in
-// such a string without showing are the two joiners StripControlAndBidi
-// keeps, and the single spaces the whitespace collapse leaves standing
-// between them.
+// the trim take the rest. So the only things that can still be in such a
+// string without showing are the two joiners StripControlAndBidi keeps, and
+// the spaces standing between them.
+//
+// How much of that is actually reachable differs by site, and the calls are
+// not all doing the same amount of work since trimTitle began taking an edge
+// joiner off with the separators (#387). Where a strings.Fields collapse runs
+// before that trim — parseTitleAndYear, parseSeasonFolder — nothing invisible
+// survives to be asked about, and the call is a backstop. Where it does not,
+// the call is still what catches an invisible title: extractYear asks of a
+// remainder it splices together itself and never collapses, where a no-break
+// space between two joiners stops the trim at the first of them; leadingNumber
+// trims before normalizeSeparators collapses, so the same shape reaches it;
+// and ParseSeries' folder-name fallback trims nothing at all. Every call
+// stays, because what changed is the callers rather than this predicate.
 //
 // "Knows to be invisible" is the honest limit. A rune outside the control
 // and format categories that a font nevertheless draws as blank — U+3164
@@ -308,9 +363,12 @@ func isKeptJoiner(r rune) bool {
 // them. A name that is nothing but joiners has no letter for them to join,
 // and would be indexed under a title that sorts first and renders as an
 // unclickable tile, which is the outcome ReasonNoTitle already refuses for a
-// name of nothing but separators (#342). What a caller does with a true
-// answer is its own: a film is reported, a series folder is marked instead,
-// a season or episode title is simply absent (#382).
+// name of nothing but separators (#342). trimTitle draws that same line at a
+// title's two edges, where a joiner also has nothing on one side to join
+// (#387); what is left for this predicate is a joiner held out of that trim's
+// reach by something it does not cover — a no-break space, say. What a caller
+// does with a true answer is its own: a film is reported, a series folder is
+// marked instead, a season or episode title is simply absent (#382).
 //
 // The empty string is visibly empty too, trivially, which is what lets every
 // caller ask this in place of a test for "" rather than beside one.
@@ -355,9 +413,10 @@ func visiblyEmpty(s string) bool {
 // told apart from one carrying only the latter, by this function or by its
 // caller.
 //
-// The joiners are marked here where everywhere else they are kept, and
-// whitespace is marked here where everywhere else it is collapsed, and the
-// reason is the same for both — when this runs rather than what it is:
+// The joiners are marked here where everywhere else they are kept as content
+// or trimmed off an edge (#387), and whitespace is marked here where
+// everywhere else it is collapsed, and the reason is the same for both — when
+// this runs rather than what it is:
 // ParseSeries reaches it only once nothing that renders survived the
 // scrub-and-collapse fallback before it, so a joiner still in s has no letter
 // to join, a space still in s has no words to keep apart, and either on its
@@ -399,10 +458,18 @@ func markControlAndBidi(s string) string {
 // A year is only lifted out when something visible survives it. "(1982).mp4"
 // is a film titled "(1982)" with no year rather than a film with no title,
 // which is what keeps a titleless result nearly unreachable — and a name
-// whose only other content is a kept joiner is held to the same rule
-// (visiblyEmpty, #342), so a joiner followed by "(1982)" keeps the bracketed
-// year as its title too, rather than lifting it out and leaving nothing that
-// renders behind.
+// whose only other content is a kept joiner is held to the same rule (#342),
+// so a joiner followed by "(1982)" keeps the bracketed year as its title too,
+// rather than lifting it out and leaving nothing that renders behind.
+//
+// "Survives" is measured after the trim, and that trim reaches through a
+// joiner to the separator behind it (trimTitle, #387). "‍-‍ (1982)" used to
+// lift its year, because the two joiners shielded the dash from the trim and
+// a dash is visible — leaving a film titled with a lone dash. The dash is
+// reached now, nothing visible is left, and the bracketed year stays in the
+// title, which is the answer "(1982)" on its own already got. What the
+// visiblyEmpty test below still catches for itself is the shape that trim
+// cannot reach; its own comment has that.
 func extractYear(name string) (string, *int) {
 	// Right to left, because the last bracketed year wins: the first candidate
 	// this finds is the answer.
@@ -428,14 +495,22 @@ func extractYear(name string) (string, *int) {
 
 		// The space keeps a year that sat between two words from welding them
 		// together; parseTitleAndYear collapses it back out.
-		rest := strings.Trim(name[:i]+" "+name[closeAt+1:], titleSeparators)
+		rest := trimTitle(name[:i] + " " + name[closeAt+1:])
 
 		// Nothing visible survived it, so it was not a year after all. Carrying
 		// on leftwards rather than giving up is what keeps the rule "the last
 		// bracket that still leaves a title". visiblyEmpty rather than a test
 		// for "", so that a kept joiner beside the bracket counts for as little
-		// as a separator does: a joiner before "(1982)" keeps the bracketed
-		// year as its title, exactly as "(1982)" on its own does (#342).
+		// as a separator does — which the trim above now makes literally true,
+		// taking an edge joiner off with the separators, so a joiner alone
+		// before "(1982)" is gone by here rather than caught here (#387). What
+		// this still catches is what that trim cannot reach: rest is spliced
+		// together here and never whitespace-collapsed, so a no-break space
+		// between two joiners stops the trim at the first of them, and the
+		// bracketed year stays the title exactly as "(1982)" on its own does
+		// (#342). The same space beside a visible dash shields the dash
+		// instead, and the year is lifted out over a title of that dash alone
+		// (#391).
 		//
 		// Only the title rides on this test. The year half is covered either
 		// way — parseTitleAndYear returns a nil year beside a title that

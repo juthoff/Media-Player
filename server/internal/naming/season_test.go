@@ -43,8 +43,10 @@
 //     trimmed from, a season title of nothing but a kept zero-width joiner,
 //     which is nil the same as one of nothing but an override, one of two
 //     joiners either side of a whitespace control, which collapses to the same
-//     nothing, and one that puts a joiner between two letters, which is a
-//     title like any other (#382)
+//     nothing, one that puts a joiner between two letters, which is a
+//     title like any other (#382), and one where a joiner stands at either end
+//     of the title, which is trimmed off with the separators it would
+//     otherwise shield from the trim (#387)
 //  4. a file that is not exactly one season folder below the series — checks:
 //     Unmatched.Reason, Unmatched.Path relative to the library root
 //  5. a path that is not below the library root — checks: Unmatched.Reason,
@@ -55,8 +57,12 @@
 //  8. an episode title is what follows the digits, tidied the way a film's is
 //     and scrubbed the same way, including a title of nothing but a kept
 //     zero-width joiner, which is empty the same as one of nothing but an
-//     override (#382) — checks: ParsedEpisode.Title,
-//     ParsedEpisode.EpisodeNumber
+//     override (#382), and one where a joiner stands at either end of the
+//     title — beside the separators the number left dangling, interleaved
+//     with them, or directly next to a letter — which is trimmed off with
+//     those separators rather than shielding them from the trim, so the name
+//     answers the same as it does with an override in the joiner's place
+//     (#387) — checks: ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
 //
@@ -332,8 +338,8 @@ func TestParseSeriesTitle(t *testing.T) {
 			// The other half of #342 on this side: a bracketed year is only
 			// lifted out when something that renders survives it, and a kept
 			// joiner counts for as little there as a separator does. So the
-			// year stays in the title exactly as it does for a folder named
-			// "(1982)" alone, and Year stays nil.
+			// year is declined and stays in the title, exactly as it does for
+			// a folder named "(1982)" alone, and Year stays nil.
 			//
 			// Before that rule was measured by what renders, this folder came
 			// back titled with the bare joiner and carrying Year 1982: an
@@ -341,11 +347,16 @@ func TestParseSeriesTitle(t *testing.T) {
 			// with nothing left to render it as. Unlike the joiner-only rows
 			// above, this one never needs the marking fallback — "(1982)" is
 			// a title a client can draw — which is the point of pinning the
-			// two shapes together.
+			// two shapes together, and #387 finishes that pinning: the joiner
+			// now comes off with the leading space the same way any dangling
+			// separator does, so the two folders are stored under one title
+			// rather than under two that render identically. The folder name
+			// itself is untouched by that, as it is by every title rule — it
+			// is the key a household renames on disk.
 			name:       "a folder that is a zero-width joiner beside a bracketed year",
 			folder:     zeroWidthJoiner + " (1982)",
 			wantFolder: zeroWidthJoiner + " (1982)",
-			want:       zeroWidthJoiner + " (1982)",
+			want:       "(1982)",
 			year:       nil,
 		},
 		{
@@ -690,6 +701,35 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantSeason: true,
 			wantNumber: 4,
 			wantTitle:  ptr("Der" + zeroWidthJoiner + "Wald"),
+		},
+		{
+			// The row above is kept as it is by the rule this one is about,
+			// which is why the two sit together. A joiner standing between the
+			// dangling separators and the words has a neighbour on one side
+			// only: it joins nothing, renders as nothing, and used to stop the
+			// trim dead — this folder came back titled " - Der Wald", a season
+			// named with the dash that was meant to go and a space in front of
+			// it (#387). Trimmed with the separators now, so the title is the
+			// one the folder shows. Nothing else about the folder changes: the
+			// number still comes from the digits and the folder name is still
+			// stored as it is on disk.
+			name:       "a season title behind a zero-width joiner and its separators",
+			folder:     "Season 04 - " + zeroWidthJoiner + " - Der Wald",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Der Wald"),
+		},
+		{
+			// The other end, which is the other end the trim works from, and
+			// not a free mirror image of the row above: a title is trimmed at
+			// both ends by one pass, so a cutset that reached only the left
+			// would pass that row and still store "Der Wald - " here — a
+			// season whose name trails a dash into nothing.
+			name:       "a season title with a zero-width joiner dangling after it",
+			folder:     "Season 04 - Der Wald - " + zeroWidthJoiner,
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Der Wald"),
 		},
 		{
 			// Only the title is scrubbed, and deliberately so: the word and
@@ -1214,6 +1254,67 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				wantTitle: "",
 			},
 			{
+				// The name #387 was reported for, and the one the rows below
+				// are variations on. The joiner stands between the separators
+				// the episode number left dangling and the words the household
+				// actually typed: strings.Trim stopped at it, so the stored
+				// title began " - " — an episode listed under a space and a
+				// dash before its own name, sorting away from its siblings in
+				// the same season. The joiner has a neighbour on one side only
+				// here, joins nothing and renders as nothing, so it comes off
+				// with the separators around it and the title is what the file
+				// shows.
+				name:      "a zero-width joiner between the number's separators and the title",
+				file:      "07 - " + zeroWidthJoiner + " - Der Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// Directly beside the row above on purpose: the same name with
+				// a directional override where the joiner was. The scrub drops
+				// the override outright, so this one always reached the
+				// separators behind it and always came back "Der Wald" — which
+				// is what made the row above a bug rather than a choice. The
+				// two names render alike and are now pinned to the same answer,
+				// where before only this one gave it.
+				name:      "a directional override in the same place, which always gave this answer",
+				file:      "07 - " + bidiOverride + " - Der Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// The other end, which is the other end the trim works from,
+				// and not a free mirror image: a cutset that reached only the
+				// front would pass the rows above and still store "Der Wald - "
+				// here, an episode whose name trails a dash into nothing.
+				name:      "a zero-width joiner dangling after the title",
+				file:      "07 - Der Wald - " + zeroWidthJoiner + ".mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// Why the trim is one cutset over the three classes rather
+				// than a pass per class: separators, joiners and the spaces
+				// between them interleave here, so anything trimming the
+				// separators first and the joiners after would leave whichever
+				// class it handled second standing at the front. Both halves of
+				// the carve-out are in the run, since a rule naming only U+200D
+				// would stop at the non-joiner and hand back the rest (#387).
+				name:      "joiners and spaces interleaved with the separators",
+				file:      "07 - " + zeroWidthNonJoiner + " " + zeroWidthJoiner + " - Der Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// How wide the rule is, pinned so nobody narrows it back to "a
+				// joiner beside a separator": the joiner here is at the edge of
+				// the title with a letter next to it and no separator in sight,
+				// and it still comes off. That costs no word — a joiner with
+				// one neighbour joins nothing — and the title renders the same
+				// either way, which is the whole argument for the simpler
+				// cutset (#387). The row further down that puts a joiner
+				// between two letters is what keeps this from going further.
+				name:      "a zero-width joiner at the edge of the title, next to a letter",
+				file:      "07 " + zeroWidthJoiner + "Der Wald.mp4",
+				wantTitle: "Der Wald",
+			},
+			{
 				// #334, the episode-path counterpart to #312's ParseMovie fix:
 				// stripExtension only recognises a trailing dot-segment as an
 				// extension when it is at most maxExtensionLength bytes, so a
@@ -1364,11 +1465,17 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// but "mpeg24" is already six bytes on its own, so dropping it
 				// cannot rescue the suffix. Scrubbing widens what counts as an
 				// extension and this says how far — it does not dissolve the
-				// bound. The joiner survives into the title, because only the
-				// boundary test drops it and this suffix never became one.
+				// bound. The suffix therefore never becomes an extension and
+				// reaches the title whole, which is where the second rule takes
+				// over: the joiner is now at the end of that title and comes off
+				// as a dangling edge (#387), while "mpeg24" stays exactly as it
+				// was written, because it is neither a separator nor a joiner.
+				// The two rules are still each doing only their own half — the
+				// boundary test decided the segment was title text, and the trim
+				// decided how that text ends.
 				name:      "a joiner suffix one valid byte past the extension-length bound",
 				file:      "01 - Der Wald.mpeg24" + zeroWidthJoiner,
-				wantTitle: "Der Wald.mpeg24" + zeroWidthJoiner,
+				wantTitle: "Der Wald.mpeg24",
 			},
 			{
 				// The charge is per rune and position-independent within the
@@ -1385,12 +1492,18 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// The opposite-facing side of the carve-out, and the case that
 				// says how narrow it is: a dot-segment of nothing but a joiner
 				// scrubs to empty, an empty suffix is not an extension (#336's
-				// non-empty requirement), so it survives as title content with
-				// the joiner still in it — the boundary test decides what
-				// counts as an extension, never what a title is spelled with.
-				name:      "a joiner alone as the only dot-segment, read as title text",
+				// non-empty requirement), so the segment survives INTO the title
+				// rather than being taken off it — the boundary test decides
+				// what counts as an extension, never what a title is spelled
+				// with. The trim is what decides that, and here it takes the
+				// joiner standing at the end of the title and the dot the
+				// joiner had been shielding from it (#387), leaving the title
+				// the file shows. Same two-rule sequence as the "one valid byte
+				// past the bound" row above, with nothing left of the segment
+				// this time because a lone dot is a separator.
+				name:      "a joiner alone as the only dot-segment, read as title text, then trimmed as a dangling edge",
 				file:      "01 - Der Wald." + zeroWidthJoiner,
-				wantTitle: "Der Wald." + zeroWidthJoiner,
+				wantTitle: "Der Wald",
 			},
 			{
 				// The guard on all of the above: away from the extension

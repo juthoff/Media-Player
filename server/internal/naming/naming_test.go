@@ -20,8 +20,12 @@
 // Scenarios:
 //  1. a film whose name carries a bracketed year — checks: ParsedMovie.Title,
 //     ParsedMovie.Year, and that no Unmatched came back with it
-//  2. a bare trailing number is never read as a year — checks:
-//     ParsedMovie.Title, ParsedMovie.Year
+//  2. a bare trailing number is never read as a year, and a bracketed one is
+//     only lifted out when something that renders survives it — checks:
+//     ParsedMovie.Title, ParsedMovie.Year, including for a name whose only
+//     other content is a kept joiner, or two of them either side of a dash,
+//     both of which keep the year as the title and store it with the edge
+//     joiners trimmed off (#342, #387)
 //  3. a name that is already spaced is left alone, nothing is stripped as a
 //     release tag, and a trailing dot-segment that is not an extension is kept —
 //     checks: ParsedMovie.Title, ParsedMovie.Year
@@ -43,8 +47,10 @@
 //     already has a space in it — checks: ParsedMovie.Title
 //  9. a Unicode format character is removed from a title the same way a bidi
 //     one is, the zero-width joiner and non-joiner are the one pair left
-//     alone, and a Unicode line separator collapses like ordinary
-//     whitespace without needing a carve-out — checks: ParsedMovie.Title
+//     alone between two letters but trimmed at either end of a title along
+//     with the separators they would otherwise shield (#387), and a Unicode
+//     line separator collapses like ordinary whitespace without needing a
+//     carve-out — checks: ParsedMovie.Title
 //  10. a trailing dot-segment counts as an extension on what it scrubs down to
 //     rather than on the bytes it arrived as — checks: ParsedMovie.Title,
 //     ParsedMovie.Year, over an invalid UTF-8 byte appended right after the
@@ -586,16 +592,35 @@ func TestParseMovie(t *testing.T) {
 				year: nil,
 			},
 			{
-				// The same rule measured by what renders rather than by what
-				// is left (#342): a kept joiner beside the bracket survives the
-				// stripping, but lifting the year out would leave a title that
-				// shows as nothing, so the year stays in the title exactly as
-				// it does for "(1982)" on its own. The joiner is kept in the
-				// title as it is everywhere else — this is a rule about the
-				// year, not a second scrub.
-				name: "a zero-width joiner beside a bracketed year, which keeps the year as the title",
+				// Two rules in sequence, and the row is worth reading as both.
+				// The year rule is unchanged and still measured by what renders
+				// rather than by what is left (#342): a kept joiner beside the
+				// bracket survives the stripping, but lifting the year out would
+				// leave a title that shows as nothing, so the year is declined
+				// and stays in the title. What follows it is the trim, which now
+				// takes a joiner standing at either end of a title along with
+				// the separators it was shielding (#387) — so the joiner and the
+				// space come off and what is stored is "(1982)", exactly what
+				// "(1982).mp4" on its own stores. Before that, the same name came
+				// back spelled with a leading joiner and a space no client could
+				// show, sorting apart from its own twin.
+				name: "a zero-width joiner beside a bracketed year, which keeps the year and loses the joiner",
 				path: zeroWidthJoiner + " (1982).mp4",
-				want: zeroWidthJoiner + " (1982)",
+				want: "(1982)",
+				year: nil,
+			},
+			{
+				// The row that says the trim reaches past the joiner rather
+				// than merely dropping one at the very edge: two joiners with a
+				// dash wedged between them. Before #387 the outer joiner stopped
+				// strings.Trim dead, the dash survived as something visible, and
+				// the year was lifted out of a title that then rendered as a
+				// lone dash beside Year 1982. Now the trim takes joiner, dash
+				// and joiner in one pass, nothing visible is left to keep, and
+				// the year stays in the title exactly as for "(1982).mp4".
+				name: "a bracketed year behind two joiners and a dash, which is still no title to keep",
+				path: zeroWidthJoiner + "-" + zeroWidthJoiner + " (1982).mp4",
+				want: "(1982)",
 				year: nil,
 			},
 		}
@@ -1103,6 +1128,35 @@ func TestParseMovie(t *testing.T) {
 				year: ptr(1982),
 			},
 			{
+				// Kept between two letters, trimmed at an edge (#387). The
+				// joiner here leads the whole name, with the separators a
+				// household typed behind it: strings.Trim stopped at the joiner
+				// and handed back a title beginning " - ", so the film sorted
+				// under a space and showed a dash before its own name. A joiner
+				// at the edge of a title has a neighbour on one side only, joins
+				// nothing and renders as nothing, so it comes off with the
+				// separators and no word is lost — which is exactly what the row
+				// above still proves for the joiner that does have a letter
+				// either side of it.
+				name: "a leading zero-width joiner shielding the separators behind it",
+				path: zeroWidthJoiner + " - Blade Runner (1982).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// The other end, which is the other end TrimFunc works from: a
+				// joiner trailing the title, between the dangling separator and
+				// the bracketed year that is about to be lifted out. The year
+				// half is what makes this more than a mirror image — the trim
+				// runs over what removing the year left behind, so a joiner that
+				// survived it would spell the film "Blade Runner -" while still
+				// reporting 1982.
+				name: "a trailing zero-width joiner between the separator and the year",
+				path: "Blade Runner - " + zeroWidthJoiner + " (1982).mkv",
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
 				// Not category Cf and not unicode.IsControl, so this is not
 				// StripControlAndBidi's doing at all — it is unicode.IsSpace,
 				// which normalizeSeparators/strings.Fields already collapse the
@@ -1269,15 +1323,21 @@ func TestParseMovie(t *testing.T) {
 				// that says how narrow it is: a dot-segment of nothing but a
 				// joiner scrubs to empty, an empty suffix is not an extension
 				// (stripExtension's non-empty requirement), so the segment
-				// survives as title text — where the joiner is still there,
-				// because the title is built by StripControlAndBidi and only
-				// the boundary test drops it. Same shape and same reason as
-				// #336's "invalid bytes as the only dot-segment" case above:
-				// the boundary carve-out decides what counts as an extension,
-				// never what a title is spelled with. No year to lift out here.
-				name: "a non-joiner as the only dot-segment, read as title text",
+				// survives as title text rather than being taken off as one.
+				// Same shape and same reason as #336's "invalid bytes as the
+				// only dot-segment" case above — the boundary carve-out decides
+				// what counts as an extension, never what a title is spelled
+				// with. What the title is then spelled with is the trim's to
+				// say, and it now has a second thing to do here: the joiner is
+				// at the end of the title, so it comes off with the dot it had
+				// been shielding from the separator trim (#387). Two rules, one
+				// row, and each is still doing only its own half — the segment
+				// reaches the title because it is not an extension, and leaves
+				// it again because it renders as nothing at an edge. No year to
+				// lift out here.
+				name: "a non-joiner as the only dot-segment, read as title text, then trimmed as a dangling edge",
 				path: "Der Räuber Hotzenplotz." + zeroWidthNonJoiner,
-				want: "Der Räuber Hotzenplotz." + zeroWidthNonJoiner,
+				want: "Der Räuber Hotzenplotz",
 				year: nil,
 			},
 			{

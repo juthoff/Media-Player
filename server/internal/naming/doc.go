@@ -101,7 +101,11 @@
 // are kept as content beside a letter, but a name that is only joiners has no
 // letter for them to join and counts as nothing too (#342), and so does one
 // that is only whitespace, a no-break or an ideographic space as much as a
-// plain one.
+// plain one. At either edge of a title the same reasoning trims a joiner
+// outright, along with the dangling separators it would otherwise shield from
+// the trim: an edge joiner has a neighbour on one side only, so it joins
+// nothing and renders as nothing (#387). One between two letters is never at
+// an edge and is left exactly as it was typed.
 //
 // A series folder that is nothing but control or bidi-formatting characters is
 // a name this package cannot leave with a real title, so it marks them
@@ -320,10 +324,13 @@
 // defeat the same bound with no invalid byte involved — is closed instead
 // (#338), by a carve-out scoped to the boundary scrub alone rather than to
 // StripControlAndBidi itself, since the two runes are genuine title content
-// wherever something visible is still standing beside them. The
-// series-folder marking above is the only other place they are not carried
-// through, and it marks them rather than dropping them (#382). See
-// stripExtension's own doc for the full reasoning behind both.
+// wherever something visible is still standing beside them. Two other places
+// do not carry them through either, each for that same reason read a
+// different way: the series-folder marking above marks them rather than
+// dropping them, since nothing visible is standing beside them there (#382),
+// and the trim at a title's two edges takes one off with the separators, since
+// what stands beside it there is on one side only (#387). See stripExtension's
+// own doc for the full reasoning behind the boundary carve-out.
 //
 // The scrubbed suffix's length is bounded; the raw suffix behind it is not
 // (#340). A run of characters the boundary scrub drops at zero cost, ahead

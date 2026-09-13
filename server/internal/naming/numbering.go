@@ -40,9 +40,11 @@ const maxEpisodeDigits = 4
 // that joined it to the number trimmed off, separators normalised. No year is
 // lifted out of it, because an episode has nowhere to put one. It is empty for
 // a file named nothing but its number, or its number and characters that
-// render as nothing — the ones scrubbed out, or the two kept zero-width
-// joiners with no letter to join (visiblyEmpty, #382) — and nothing is
-// invented to fill it.
+// render as nothing — the ones scrubbed out, the two kept zero-width joiners
+// the trim takes off either end (trimTitle, #387), and a joiner some other
+// space holds out of that trim's reach, which the collapse leaves standing and
+// visiblyEmpty is still what catches here (#382) — and nothing is invented to
+// fill it.
 //
 // When ok is false the returned reason says why, and is one of this package's
 // Reason constants. The title is built the same way on every return, so it is
@@ -57,17 +59,28 @@ func leadingNumber(name string) (number int, title string, reason string, ok boo
 	// Through the same tidy-up a film title gets, so that "01.Der.Tote.mp4" and
 	// "Der.Tote.mp4" do not come back spelled differently. Stripped before the
 	// trim, not after: a control or bidi character sitting right at either end
-	// would otherwise block Trim from reaching a real separator past it. Only
+	// would otherwise block the trim from reaching a real separator past it.
+	// That ordering only covers what the scrub drops, and the two joiners it
+	// keeps were the hole it left — one standing between the dangling
+	// separators and the words shielded them exactly the same way. Closed by
+	// the trim's cutset rather than by the ordering (trimTitle, #387). Only
 	// what follows the digits, though — scrubbing the whole name would let one
 	// sitting in front of them yield a number, where the rule is that a name
 	// not beginning with digits is reported rather than quietly numbered.
-	title = normalizeSeparators(strings.Trim(StripControlAndBidi(name[len(digits):]), titleSeparators))
-	// The scrub keeps the two zero-width joiners, so a remainder of nothing
-	// but joiners comes through non-empty and renders as nothing. Emptied
-	// here, ahead of every return rather than on the successful one alone,
-	// so the title beside a refused number is the same well-defined value —
-	// "" or something that renders — as the one beside an accepted one
-	// (#382).
+	// Trim first, collapse second: normalizeSeparators declines a name with a
+	// space in it, and the separator joining number to title is one until
+	// trimmed — "01 - Der.Tote" would otherwise keep its dots.
+	title = normalizeSeparators(trimTitle(StripControlAndBidi(name[len(digits):])))
+	// The trim empties a remainder of nothing but joiners on its own (#387),
+	// but it runs ahead of normalizeSeparators' collapse rather than after it:
+	// a joiner with a no-break space either side of it stops the trim at that
+	// space, comes through the collapse as the joiner alone, and renders as
+	// nothing. Only the ASCII space is in the trim's cutset, so that same
+	// no-break space at an edge still shields a visible separator here, which
+	// nothing below catches (#391). Emptied here, ahead of every return
+	// rather than on the successful one alone, so the title beside a refused
+	// number is the same well-defined value — "" or something that renders —
+	// as the one beside an accepted one (#382).
 	if visiblyEmpty(title) {
 		title = ""
 	}

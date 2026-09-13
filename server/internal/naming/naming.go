@@ -118,8 +118,8 @@ type Override struct {
 // The series title is never empty, and never made only of characters this
 // package recognises as invisible. A folder name that parses to no title falls
 // back to the folder name scrubbed and collapsed, and one that is nothing but
-// characters this package would elsewhere strip or collapse — the two kept
-// zero-width joiners among them, and whitespace of every kind — leaves even
+// characters this package would elsewhere strip, trim or collapse — the two
+// kept zero-width joiners among them, and whitespace of every kind — leaves even
 // that rendering as nothing and falls back to the folder name marked instead
 // of stripped or collapsed, one U+FFFD per rune (#382, #386). A folder named
 // in a no-break space or a bare space alone therefore comes back as a mark
@@ -163,9 +163,10 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// A folder named only in separators — "..." or "---" — normalises away
 		// to nothing, and one named only in control or bidi-formatting
 		// characters does too, as does one named only in the zero-width joiners
-		// the title rules keep, since parseTitleAndYear refuses a title that
-		// renders as nothing (#342). A series always has a folder to show, so it
-		// falls back to the folder name scrubbed of those same characters rather
+		// the title rules keep elsewhere, which the title trim takes off at
+		// either edge (#387) and which parseTitleAndYear refuses whatever is
+		// left of (#342). A series always has a folder to show, so it falls
+		// back to the folder name scrubbed of those same characters rather
 		// than indexed under a blank, which would sort first in the title index
 		// and render as an unclickable tile. Collapsed through strings.Fields
 		// the same as every other title in this package: a folder of nothing but
@@ -190,15 +191,16 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// renders after it, not just the characters inside the string it came
 		// from, so a folder that is a bidi override alone would still spoof
 		// its own surroundings if it reached a client unmarked. The joiners
-		// are marked here too, the one place in the package they are not
-		// carried through: a title of one joiner is the same invisible tile an
-		// empty one would be, and with nothing visible beside it there is no
-		// word for the marking to corrupt (#382). So is whitespace, control
-		// or not, the one place in the package it is marked rather than
-		// collapsed: a folder named in a lone space, no-break or otherwise,
-		// has nothing for that space to keep apart, and left standing it is
-		// the blank tile this fallback exists to avoid (#386). What comes back
-		// is one U+FFFD per rune of the folder.
+		// are marked here too, the one place in the package they are marked
+		// rather than kept as content or trimmed off an edge (#387): a title
+		// of one joiner is the same invisible tile an empty one would be, and
+		// with nothing visible beside it there is no word for the marking to
+		// corrupt (#382). So is whitespace, control or not, the one place in
+		// the package it is marked rather than collapsed: a folder named in a
+		// lone space, no-break or otherwise, has nothing for that space to
+		// keep apart, and left standing it is the blank tile this fallback
+		// exists to avoid (#386). What comes back is one U+FFFD per rune of
+		// the folder.
 		//
 		// folder rather than title, and only safe because this line is
 		// reachable only through the fallback above: title is folder scrubbed
