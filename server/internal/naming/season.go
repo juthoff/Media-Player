@@ -30,14 +30,15 @@ const numberSeparators = " \t-–—_."
 // which ParseSeries is where to see.
 //
 // The title is whatever the name carried past the digits, trimmed of
-// separators and the two kept zero-width joiners (trimTitle, #387) and
-// scrubbed of control and bidi-formatting characters. It is nil when nothing
-// survives that, or nothing that renders — a title of nothing but joiners is
-// nil too, emptied by the collapse and the trim between them with visiblyEmpty
-// behind both as the backstop (#382) — and the difference is load-bearing
-// beyond display: beatsClaim reads a folder with no title of
-// its own as the plain form of the season, so it is the one that keeps the
-// number when two folders claim it.
+// separators, the two kept zero-width joiners and whitespace of any kind
+// (trimTitle, #387, #391) and scrubbed of control and bidi-formatting
+// characters. It is nil when nothing survives that, or nothing that
+// renders — a title of nothing but joiners is nil too, emptied by the
+// collapse and the trim between them with visiblyEmpty behind both as the
+// backstop (#382) — and the difference is load-bearing beyond display:
+// beatsClaim reads a folder with no title of its own as the plain form of
+// the season, so it is the one that keeps the number when two folders
+// claim it.
 //
 // ok is false for any name that is not one of the season words followed by
 // digits, which is the whole of what this package recognises as a season

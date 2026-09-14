@@ -25,7 +25,9 @@
 //     ParsedMovie.Title, ParsedMovie.Year, including for a name whose only
 //     other content is a kept joiner, or two of them either side of a dash,
 //     both of which keep the year as the title and store it with the edge
-//     joiners trimmed off (#342, #387)
+//     joiners trimmed off (#342, #387), and for a no-break space in the
+//     joiner's place or between two of them, which the collapse ahead of the
+//     year rule takes care of before the trim ever sees it (#391)
 //  3. a name that is already spaced is left alone, nothing is stripped as a
 //     release tag, and a trailing dot-segment that is not an extension is kept —
 //     checks: ParsedMovie.Title, ParsedMovie.Year
@@ -620,6 +622,35 @@ func TestParseMovie(t *testing.T) {
 				// the year stays in the title exactly as for "(1982).mp4".
 				name: "a bracketed year behind two joiners and a dash, which is still no title to keep",
 				path: zeroWidthJoiner + "-" + zeroWidthJoiner + " (1982).mp4",
+				want: "(1982)",
+				year: nil,
+			},
+			{
+				// A pin rather than a regression, and worth reading as one. The
+				// episode-title counterpart of this row (#391) was a real hole:
+				// a no-break space at an edge shielded the dash behind it from
+				// a trim whose cutset held only the ASCII space. Here it never
+				// was, because parseTitleAndYear normalises the name before the
+				// year rule runs and normalizeSeparators ends in the whitespace
+				// collapse — so the space is already an ASCII one, or gone, by
+				// the time extractYear measures what survives the year. The row
+				// stays because that immunity is an ordering, and this is what
+				// fails if someone reorders it while the cutset no longer covers
+				// the class.
+				name: "a no-break space shielding a dash before a bracketed year, which is still no title to keep",
+				path: noBreakSpace + "- (1982).mp4",
+				want: "(1982)",
+				year: nil,
+			},
+			{
+				// The shape extractYear's comment once named as the one only
+				// visiblyEmpty caught there: a joiner with a no-break space
+				// between it and its twin, held out of the trim's reach by that
+				// space. It reached no further than the ordering above lets it,
+				// and the trim covers the space now regardless (#391); the year
+				// stays in the title exactly as for "(1982).mp4".
+				name: "a bracketed year behind two joiners and a no-break space, which is still no title to keep",
+				path: zeroWidthJoiner + noBreakSpace + zeroWidthJoiner + " (1982).mp4",
 				want: "(1982)",
 				year: nil,
 			},

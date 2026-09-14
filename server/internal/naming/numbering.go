@@ -40,11 +40,10 @@ const maxEpisodeDigits = 4
 // that joined it to the number trimmed off, separators normalised. No year is
 // lifted out of it, because an episode has nowhere to put one. It is empty for
 // a file named nothing but its number, or its number and characters that
-// render as nothing — the ones scrubbed out, the two kept zero-width joiners
-// the trim takes off either end (trimTitle, #387), and a joiner some other
-// space holds out of that trim's reach, which the collapse leaves standing and
-// visiblyEmpty is still what catches here (#382) — and nothing is invented to
-// fill it.
+// render as nothing — the ones scrubbed out, and the two kept zero-width
+// joiners and whitespace of any kind, which the trim takes off either end
+// together (trimTitle, #387, #391) with visiblyEmpty behind it as the
+// backstop (#382) — and nothing is invented to fill it.
 //
 // When ok is false the returned reason says why, and is one of this package's
 // Reason constants. The title is built the same way on every return, so it is
@@ -69,18 +68,18 @@ func leadingNumber(name string) (number int, title string, reason string, ok boo
 	// not beginning with digits is reported rather than quietly numbered.
 	// Trim first, collapse second: normalizeSeparators declines a name with a
 	// space in it, and the separator joining number to title is one until
-	// trimmed — "01 - Der.Tote" would otherwise keep its dots.
+	// trimmed — "01 - Der.Tote" would otherwise keep its dots. It also leaves
+	// this the one site with no collapse ahead of the trim, so an edge
+	// no-break space or whitespace control is reached by the cutset or not at
+	// all: it used to shield that dash, leaving a title beginning "- "
+	// (trimTitle, #391).
 	title = normalizeSeparators(trimTitle(StripControlAndBidi(name[len(digits):])))
-	// The trim empties a remainder of nothing but joiners on its own (#387),
-	// but it runs ahead of normalizeSeparators' collapse rather than after it:
-	// a joiner with a no-break space either side of it stops the trim at that
-	// space, comes through the collapse as the joiner alone, and renders as
-	// nothing. Only the ASCII space is in the trim's cutset, so that same
-	// no-break space at an edge still shields a visible separator here, which
-	// nothing below catches (#391). Emptied here, ahead of every return
-	// rather than on the successful one alone, so the title beside a refused
-	// number is the same well-defined value — "" or something that renders —
-	// as the one beside an accepted one (#382).
+	// A backstop: the trim empties a remainder of nothing but joiners and
+	// whitespace on its own, in any interleaving (#387, #391), and the collapse
+	// behind it cannot put an invisible rune back. Kept, and applied here
+	// ahead of every return rather than on the successful one alone, so the
+	// title beside a refused number is the same well-defined value — "" or
+	// something that renders — as the one beside an accepted one (#382).
 	if visiblyEmpty(title) {
 		title = ""
 	}

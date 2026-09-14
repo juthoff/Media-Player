@@ -46,7 +46,10 @@
 //     nothing, one that puts a joiner between two letters, which is a
 //     title like any other (#382), and one where a joiner stands at either end
 //     of the title, which is trimmed off with the separators it would
-//     otherwise shield from the trim (#387)
+//     otherwise shield from the trim (#387), and one where a no-break space
+//     stands in the joiner's place, which this site's collapse-before-trim
+//     order already answered the same way and which is pinned here so that
+//     order cannot change unnoticed (#391)
 //  4. a file that is not exactly one season folder below the series — checks:
 //     Unmatched.Reason, Unmatched.Path relative to the library root
 //  5. a path that is not below the library root — checks: Unmatched.Reason,
@@ -62,7 +65,12 @@
 //     with them, or directly next to a letter — which is trimmed off with
 //     those separators rather than shielding them from the trim, so the name
 //     answers the same as it does with an override in the joiner's place
-//     (#387) — checks: ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
+//     (#387), and one where a no-break, ideographic space or tab stands
+//     between the number and its separator or after a trailing one, which is
+//     trimmed the same way rather than shielding the separator, whether the
+//     scrub kept it by default or by its carve-out for a whitespace control
+//     (#391) — checks:
+//     ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
 //
@@ -732,6 +740,26 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantTitle:  ptr("Der Wald"),
 		},
 		{
+			// A pin rather than a regression, the season-folder counterpart of
+			// the episode rows #391 was actually reported for. A no-break space
+			// at the edge of what follows the number shields nothing here,
+			// because this site collapses before it trims: strings.Fields splits
+			// on every unicode.IsSpace rune, so the space is gone and the dash
+			// is at the edge by the time trimTitle sees the title, whatever the
+			// cutset holds. The row is here because that immunity is an
+			// ordering rather than a property of the folder — it is what fails
+			// if somebody swaps the collapse and the trim (leadingNumber's own
+			// order, for a reason that does not apply here) while the cutset no
+			// longer covers the class. The joiner rows above it are the same
+			// shape one class over, and those were a real bug at this site,
+			// since no collapse removes a joiner (#387).
+			name:       "a season title behind a no-break space and its separator",
+			folder:     "Season 04 -" + noBreakSpace + " Der Wald",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Der Wald"),
+		},
+		{
 			// Only the title is scrubbed, and deliberately so: the word and
 			// its number still have to meet. An override between them is not
 			// one of the separators skipped, so the folder is declined and
@@ -1313,6 +1341,72 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				name:      "a zero-width joiner at the edge of the title, next to a letter",
 				file:      "07 " + zeroWidthJoiner + "Der Wald.mp4",
 				wantTitle: "Der Wald",
+			},
+			{
+				// The same hole one class over (#391). U+00A0 is no control
+				// character and no format character, so StripControlAndBidi
+				// keeps it, and only the ASCII space was in the trim's cutset
+				// before the trim began taking every unicode.IsSpace rune off
+				// an edge: this file stored a title of "- Der.Tote", the
+				// no-break space shielding the dash the same way a joiner did
+				// before #387, and the space after that dash then making
+				// normalizeSeparators decline the dots. Nothing collapses
+				// ahead of the trim at this site — leadingNumber trims first
+				// so that the separator the number left behind is gone before
+				// normalizeSeparators asks whether the name is spaced — which
+				// is why this is the one place in the package the class was
+				// reachable. Trimmed now, and the dots repaired with it.
+				name:      "a no-break space between the number and the separator",
+				file:      "01" + noBreakSpace + "- Der.Tote.mp4",
+				wantTitle: "Der Tote",
+			},
+			{
+				// The other end, and not a free mirror of the row above: a
+				// cutset that reached only the left would pass that row and
+				// still store "Der Wald -" here, a title trailing a dash into
+				// nothing (#391).
+				name:      "a no-break space dangling after a trailing separator",
+				file:      "01 - Der Wald -" + noBreakSpace + ".mp4",
+				wantTitle: "Der Wald",
+			},
+			{
+				// Pins unicode.IsSpace rather than a Latin-1 list: U+3000 is
+				// whitespace to that predicate and to strings.Fields, and to
+				// nothing narrower (#391).
+				name:      "an ideographic space between the number and the separator",
+				file:      "01" + ideographicSpace + "- Der.Tote.mp4",
+				wantTitle: "Der Tote",
+			},
+			{
+				// The third class the widened cutset has to reach, and the one
+				// the two rows above do not stand for. U+00A0 and U+3000 survive
+				// the scrub because no rule touches them; a tab survives it
+				// because of an explicit carve-out — dropsFromTitle keeps every
+				// control character that is also whitespace, so that dropping it
+				// cannot weld the words either side together — which makes this
+				// the class most at risk if that carve-out is ever moved or
+				// narrowed. It failed differently before #391, too: the trim
+				// stopped at the tab and left "\t- Der.Tote", and
+				// normalizeSeparators' own guard literally looks for a space or
+				// a tab, so it then declined to repair the dots and the title
+				// came back "- Der.Tote". The no-break space row above reaches
+				// the same wrong answer by the other route — trimmed nothing,
+				// then declined the dots for the space after the dash. Both are
+				// the title the file shows now.
+				name:      "a tab between the number and the separator",
+				file:      "01" + controlTab + "- Der.Tote.mp4",
+				wantTitle: "Der Tote",
+			},
+			{
+				// The shape leadingNumber's comment once named as the one only
+				// visiblyEmpty caught: a joiner with a no-break space either
+				// side of it, held out of the trim's reach by that space. The
+				// trim reaches it now and empties the title itself; the
+				// backstop behind it answers the same, so the row passes on
+				// either side of #391 and pins that the two agree.
+				name:      "a joiner between two no-break spaces after the number",
+				file:      "07 " + zeroWidthJoiner + noBreakSpace + zeroWidthJoiner + ".mp4",
+				wantTitle: "",
 			},
 			{
 				// #334, the episode-path counterpart to #312's ParseMovie fix:

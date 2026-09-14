@@ -354,6 +354,48 @@ func TestMarkingCoversEverythingInvisible(t *testing.T) {
 	}
 }
 
+// TestTrimCoversEverythingVisiblyEmpty pins the second hand-synced relation
+// trimTitle's cutset rests on: every rune visiblyEmpty discounts — the two kept
+// zero-width joiners and every unicode.IsSpace rune — is also a rune trimTitle
+// removes, so a string of nothing but such runes trims to "" regardless of how
+// many there are or how they interleave (#387, #391). Five comments across this
+// package call a visiblyEmpty call downstream of trimTitle a pure backstop on
+// the strength of that inclusion holding; nothing but prose held it before this
+// test, which is exactly the hand-sync visiblyEmpty's own doc admits and the
+// shape TestMarkingCoversEverythingInvisible already guards for
+// markControlAndBidi. Widen visiblyEmpty for a new class of blank rune (#369 is
+// the standing candidate) without widening trimTitle to match, and this is what
+// fails rather than five stale comments going undetected.
+//
+// The whole code space is swept rather than a sample, for the same reason
+// TestMarkingCoversEverythingInvisible sweeps it: the cost is a few million
+// cheap calls, and the alternative is guessing which block the next discounted
+// rune lives in. Surrogates are skipped for the same reason too — string(rune)
+// turns them into U+FFFD, a different question already answered elsewhere.
+func TestTrimCoversEverythingVisiblyEmpty(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: trimTitle's returned string for every single-rune
+	// string that visiblyEmpty discounts.
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+
+		s := string(r)
+		if !visiblyEmpty(s) {
+			continue
+		}
+
+		if got := trimTitle(s); got != "" {
+			t.Errorf("trimTitle(%U) = %q, want %q — visiblyEmpty already counts this rune as "+
+				"invisible, so a title of nothing but it has to trim away to nothing, or the "+
+				"visiblyEmpty call downstream of every trimTitle site stops being the backstop "+
+				"its comment says it is", r, got, "")
+		}
+	}
+}
+
 // TestResolveEmptySeasonGroup drives seasonGroup.resolve on a folder that
 // collected no file. ParseSeries never builds one — groupBySeason creates a
 // group only to append the file that caused it — so this is the contract of a

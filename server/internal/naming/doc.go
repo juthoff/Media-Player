@@ -102,10 +102,12 @@
 // letter for them to join and counts as nothing too (#342), and so does one
 // that is only whitespace, a no-break or an ideographic space as much as a
 // plain one. At either edge of a title the same reasoning trims a joiner
-// outright, along with the dangling separators it would otherwise shield from
-// the trim: an edge joiner has a neighbour on one side only, so it joins
-// nothing and renders as nothing (#387). One between two letters is never at
-// an edge and is left exactly as it was typed.
+// outright, and whitespace of any kind with it, along with the dangling
+// separators either would otherwise shield from the trim: an edge joiner has
+// a neighbour on one side only, so it joins nothing and renders as nothing
+// (#387), and a no-break space there renders as nothing just the same (#391).
+// One between two letters is never at an edge and is left exactly as it was
+// typed.
 //
 // A series folder that is nothing but control or bidi-formatting characters is
 // a name this package cannot leave with a real title, so it marks them

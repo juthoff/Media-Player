@@ -36,13 +36,16 @@ const (
 // "Blade Runner ()" leaves nothing but punctuation.
 //
 // Never the whole cutset, though: every title-building site trims through
-// trimTitle, which takes these and the two kept zero-width joiners off
-// together, since a joiner at an edge would otherwise shield the separators
-// behind it from the trim (#387).
+// trimTitle, which takes these, the two kept zero-width joiners and every
+// rune unicode.IsSpace reports off together, since a joiner or a no-break
+// space at an edge would otherwise shield the separators behind it from the
+// trim (#387, #391). The ASCII space is listed here all the same, as the one
+// whitespace that is a separator in its own right.
 const titleSeparators = " -–—_.:"
 
-// trimTitle trims titleSeparators and the two kept zero-width joiners from
-// either end of s, and is the one trim every title-building site uses.
+// trimTitle trims titleSeparators, the two kept zero-width joiners and every
+// rune unicode.IsSpace reports from either end of s, and is the one trim every
+// title-building site uses.
 //
 // The joiners are in the cutset because StripControlAndBidi keeps them and
 // strings.Trim stops at the first rune outside its set: a joiner standing
@@ -54,17 +57,31 @@ const titleSeparators = " -–—_.:"
 // trimming it costs no word; a joiner between two letters is never at an edge
 // and is left exactly as StripControlAndBidi kept it.
 //
+// Whitespace is in it for the same reason, one class over. StripControlAndBidi
+// keeps a no-break space — U+00A0 is neither a control nor a format character
+// — and keeps the whitespace controls too, and titleSeparators holds only the
+// ASCII space among them, so a no-break space at an edge shielded the dash
+// behind it exactly as a joiner did: "01 - Der.Tote" with a no-break space
+// after the digits stored "- Der.Tote" (#391). That only bit where no
+// whitespace collapse ran ahead of the trim, which is leadingNumber alone —
+// every other site collapses through strings.Fields first, and Fields splits
+// on the same predicate — but the cutset is the right place to close it
+// rather than the ordering: what comes off an edge is now exactly what
+// visiblyEmpty discounts, plus the dangling punctuation, at every site alike.
+// Trimming edge whitespace costs no word either; the interior of a title is
+// never touched.
+//
 // A cutset rather than a neighbourhood test — "a joiner beside a separator" —
 // because the two rules give the same answer for a title and only differ on
 // a joiner directly at the edge next to a letter, which renders identically
 // with and without it. TrimFunc rather than Trim so that any interleaving of
-// the three classes (" - ‍ - ", "‍ ‌", "‍-‍") comes off in one pass. The one
-// thing lost is a trailing U+200D used to force a contextual letter form at
-// the very end of an Arabic-script title, a typographic device no media title
-// plausibly ends with.
+// the four classes (" - ‍ - ", "‍ ‌", "‍-‍", a no-break space between two
+// joiners) comes off in one pass. The one thing lost is a trailing U+200D
+// used to force a contextual letter form at the very end of an Arabic-script
+// title, a typographic device no media title plausibly ends with.
 func trimTitle(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool {
-		return strings.ContainsRune(titleSeparators, r) || isKeptJoiner(r)
+		return strings.ContainsRune(titleSeparators, r) || isKeptJoiner(r) || unicode.IsSpace(r)
 	})
 }
 
@@ -89,11 +106,11 @@ var separatorReplacer = strings.NewReplacer(".", " ", "_", " ")
 // The title comes back empty for a name that had nothing else in it — nothing
 // but separators or whitespace, nothing but the characters StripControlAndBidi
 // removes, or nothing but the two zero-width joiners it keeps, which the trim
-// below takes off alongside the separators (trimTitle, #387) and which
-// visiblyEmpty is the backstop for rather than the thing that catches them
-// here (#342). What that means is the caller's to decide: ParseMovie reports
-// the file as unmatched, ParseSeries falls back to the folder name through
-// seriesTitle.
+// below takes off alongside the separators and whitespace of any kind
+// (trimTitle, #387, #391) and which visiblyEmpty is the backstop for rather
+// than the thing that catches them here (#342). What that means is the
+// caller's to decide: ParseMovie reports the file as unmatched, ParseSeries
+// falls back to the folder name through seriesTitle.
 func parseTitleAndYear(name string) (string, *int) {
 	// Stripped before anything else runs, not after: extractYear's bracketed-
 	// year probe is a fixed-width scan from the bracket, and a bidi character
@@ -114,13 +131,12 @@ func parseTitleAndYear(name string) (string, *int) {
 	title = trimTitle(title)
 
 	// A backstop here rather than the test that catches an invisible title.
-	// The collapse above runs before the trim, so every rune this discounts is
-	// either gone into a single space or taken off an end: a name of nothing
-	// but joiners is emptied by the trim itself (#387), and one of nothing but
-	// whitespace by the collapse. Kept regardless, because refusing the
-	// invisible tile ReasonNoTitle exists to refuse (#342) is this function's
-	// own contract, not something to leave resting on trimTitle's cutset
-	// happening to cover both classes.
+	// The collapse above runs before the trim, and the trim's cutset is every
+	// rune this discounts plus the separators (#387, #391), so a name of
+	// nothing but joiners or whitespace is "" by here twice over. Kept
+	// regardless, because refusing the invisible tile ReasonNoTitle exists to
+	// refuse (#342) is this function's own contract, not something to leave
+	// resting on either of those staying as it is.
 	//
 	// nil rather than year, and not only for tidiness. extractYear applies
 	// the same test to what a bracketed year leaves behind, so year is
@@ -152,7 +168,10 @@ func parseTitleAndYear(name string) (string, *int) {
 // happens to carry a bare newline or another control-whitespace character —
 // a bigger change than the leak #339 closes, and not the same question:
 // this guard decides how a whole name's punctuation reads, not whether one
-// trailing dot-segment is an extension.
+// trailing dot-segment is an extension. leadingNumber reaches the same
+// outcome for a name with a control-whitespace character right at its edge,
+// but through trimTitle removing it first (#391), never through this guard
+// asking a wider question than it does.
 func normalizeSeparators(name string) string {
 	if !strings.ContainsAny(name, " \t") && strings.ContainsAny(name, "._") {
 		name = separatorReplacer.Replace(name)
@@ -269,10 +288,11 @@ func dropsFromTitle(r rune) bool {
 // is treated as a title rather than as empty; and a name of nothing but
 // joiners is each title-building caller's to refuse rather than this
 // function's to drop. At a title's two edges that refusal is the trim's: a
-// joiner there comes off with the dangling separators (trimTitle, #387), so a
-// joiner-only remainder is emptied outright wherever a whitespace collapse ran
-// first. visiblyEmpty is the guard everywhere else — a remainder that was
-// never collapsed, or one collapsed only after the trim (#342, #382).
+// joiner there comes off with the dangling separators and with whitespace of
+// any kind (trimTitle, #387, #391), so a remainder of nothing but joiners and
+// spaces is emptied outright whether or not a whitespace collapse ran first.
+// visiblyEmpty is the guard at seriesTitle, whose folder-name fallback trims
+// nothing at all, and the backstop everywhere else (#342, #382).
 //
 // Exported because two packages outside this one have text of their own to
 // put through it. internal/scanner's attribute (reconcile.go) applies it to
@@ -338,16 +358,17 @@ func isKeptJoiner(r rune) bool {
 // string without showing are the two joiners StripControlAndBidi keeps, and
 // the spaces standing between them.
 //
-// How much of that is actually reachable differs by site, and the calls are
-// not all doing the same amount of work since trimTitle began taking an edge
-// joiner off with the separators (#387). Where a strings.Fields collapse runs
-// before that trim — parseTitleAndYear, parseSeasonFolder — nothing invisible
-// survives to be asked about, and the call is a backstop. Where it does not,
-// the call is still what catches an invisible title: extractYear asks of a
-// remainder it splices together itself and never collapses, where a no-break
-// space between two joiners stops the trim at the first of them; leadingNumber
-// trims before normalizeSeparators collapses, so the same shape reaches it;
-// and seriesTitle's folder-name fallback trims nothing at all. Every call
+// How much of that is actually reachable differs by site. Since trimTitle's
+// cutset became exactly the two classes this predicate discounts plus the
+// separators (#387, #391), a trimmed remainder is either "" or has a rune
+// that renders at each end, so at the four sites that trim — parseTitleAndYear,
+// extractYear, leadingNumber, parseSeasonFolder — the call is a backstop
+// whether or not a strings.Fields collapse ran ahead of the trim. extractYear
+// was never the exception it was once described as here: its only caller
+// hands it a name normalizeSeparators has already collapsed, so the remainder
+// it splices carries no whitespace but the ASCII space, which the old cutset
+// held. The one site where this is still what catches an invisible title is
+// seriesTitle's folder-name fallback, which trims nothing at all. Every call
 // stays, because what changed is the callers rather than this predicate.
 //
 // "Knows to be invisible" is the honest limit. A rune outside the control
@@ -366,10 +387,11 @@ func isKeptJoiner(r rune) bool {
 // unclickable tile, which is the outcome ReasonNoTitle already refuses for a
 // name of nothing but separators (#342). trimTitle draws that same line at a
 // title's two edges, where a joiner also has nothing on one side to join
-// (#387); what is left for this predicate is a joiner held out of that trim's
-// reach by something it does not cover — a no-break space, say. What a caller
-// does with a true answer is its own: a film is reported, a series folder is
-// marked instead, a season or episode title is simply absent (#382).
+// (#387), and nothing at a trimmed edge is out of its reach any more, a
+// no-break space included (#391); what is left for this predicate is the
+// remainder nobody trimmed, seriesTitle's, and the empty string. What a
+// caller does with a true answer is its own: a film is reported, a series
+// folder is marked instead, a season or episode title is simply absent (#382).
 //
 // The empty string is visibly empty too, trivially, which is what lets every
 // caller ask this in place of a test for "" rather than beside one.
@@ -393,12 +415,13 @@ func visiblyEmpty(s string) bool {
 // rune. No carve-out anywhere in that: the set StripControlAndBidi drops, plus
 // the whitespace controls it leaves alone, plus the two zero-width joiners it
 // keeps, plus the ordinary and not-so-ordinary spaces — U+0020, U+00A0,
-// U+2028, U+3000 — that no scrub touches and strings.Fields collapses
-// everywhere else. It is the union of what StripControlAndBidi removes and
-// what visiblyEmpty discounts, on purpose: widen either of those and this
-// predicate has to follow, or a folder made only of the new rune comes back
-// from here still rendering as nothing — which a sweep of the whole code
-// space in guards_internal_test.go is there to catch (#386).
+// U+2028, U+3000 — that no scrub touches and every other site either
+// collapses through strings.Fields or trims off an edge (#391). It is the
+// union of what StripControlAndBidi removes and what visiblyEmpty discounts,
+// on purpose: widen either of those and this predicate has to follow, or a
+// folder made only of the new rune comes back from here still rendering as
+// nothing — which a sweep of the whole code space in guards_internal_test.go
+// is there to catch (#386).
 //
 // StripControlAndBidi is what every title is built from, and dropping is
 // right there: something else in the name always survives to be the title.
@@ -416,9 +439,9 @@ func visiblyEmpty(s string) bool {
 //
 // The joiners are marked here where everywhere else they are kept as content
 // or trimmed off an edge (#387), and whitespace is marked here where
-// everywhere else it is collapsed, and the reason is the same for both — when
-// this runs rather than what it is:
-// seriesTitle reaches it only once nothing that renders survived the
+// everywhere else it is collapsed, or trimmed off an edge with them (#391),
+// and the reason is the same for both — when this runs rather than what it
+// is: seriesTitle reaches it only once nothing that renders survived the
 // scrub-and-collapse fallback before it, so a joiner still in s has no letter
 // to join, a space still in s has no words to keep apart, and either on its
 // own is exactly the invisible title this fallback exists to avoid. Marking
@@ -468,9 +491,9 @@ func markControlAndBidi(s string) string {
 // lift its year, because the two joiners shielded the dash from the trim and
 // a dash is visible — leaving a film titled with a lone dash. The dash is
 // reached now, nothing visible is left, and the bracketed year stays in the
-// title, which is the answer "(1982)" on its own already got. What the
-// visiblyEmpty test below still catches for itself is the shape that trim
-// cannot reach; its own comment has that.
+// title, which is the answer "(1982)" on its own already got. The
+// visiblyEmpty test below backs that rule up rather than catching a shape of
+// its own; its own comment has why (#391).
 func extractYear(name string) (string, *int) {
 	// Right to left, because the last bracketed year wins: the first candidate
 	// this finds is the answer.
@@ -504,14 +527,14 @@ func extractYear(name string) (string, *int) {
 		// for "", so that a kept joiner beside the bracket counts for as little
 		// as a separator does — which the trim above now makes literally true,
 		// taking an edge joiner off with the separators, so a joiner alone
-		// before "(1982)" is gone by here rather than caught here (#387). What
-		// this still catches is what that trim cannot reach: rest is spliced
-		// together here and never whitespace-collapsed, so a no-break space
-		// between two joiners stops the trim at the first of them, and the
-		// bracketed year stays the title exactly as "(1982)" on its own does
-		// (#342). The same space beside a visible dash shields the dash
-		// instead, and the year is lifted out over a title of that dash alone
-		// (#391).
+		// before "(1982)" is gone by here rather than caught here (#387). A
+		// no-break space in the joiner's place never shielded one either:
+		// rest is spliced without a collapse, but parseTitleAndYear
+		// normalises before this runs, so only the ASCII space ever
+		// reached here — and the trim covers every whitespace rune
+		// regardless (#391). The bracketed year stays the title exactly as
+		// "(1982)" on its own does (#342), and this test is the backstop
+		// for that rather than what decides it.
 		//
 		// Only the title rides on this test. The year half is covered either
 		// way — parseTitleAndYear returns a nil year beside a title that
@@ -607,11 +630,11 @@ func scrubExtensionBoundary(s string) string {
 // dotted name's dots as separators wherever it carries a bare newline,
 // which is not this fix's problem to solve. Without the length bound, no
 // parser could tell an unspaced dotted extension from an unspaced dotted
-// title by position alone — "Blade.Runner" would lose "Runner" to it.
-// Without the non-empty
-// requirement, a suffix that evaporates entirely under scrubbing — dropped
-// control characters, dropped invalid bytes, or both — would count as "an
-// extension of nothing" and take the dot down with it; every caller trims
+// title by position alone — "Blade.Runner" would lose "Runner" to it. Without
+// the non-empty requirement, a suffix that evaporates entirely under
+// scrubbing — dropped control characters, dropped invalid bytes, or both —
+// would count as "an extension of nothing" and take the dot down with it;
+// every caller trims
 // titleSeparators from its result regardless, so in practice the requirement
 // only changes what happens to that dot, never to a character a household
 // actually typed.
