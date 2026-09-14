@@ -1,6 +1,9 @@
 package naming
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // seasonWords are the folder words that introduce a season number. The library
 // is bilingual, and these are the two words it uses.
@@ -10,6 +13,10 @@ import "strings"
 // misread — a directory named "1080p" would become season 1080. A folder this
 // package declines is reported rather than dropped, so the household finds out
 // and can rename it.
+//
+// Both entries are lowercase ASCII, and a third would have to be: cutSeasonWord
+// matches by slicing the folder name to a word's byte length, which stays exact
+// only while case-folding a word cannot change how many bytes it occupies.
 var seasonWords = []string{"season", "staffel"}
 
 // maxSeasonDigits bounds the run of digits after the word. Four is past any
@@ -19,6 +26,15 @@ const maxSeasonDigits = 4
 
 // numberSeparators are the characters skipped between the season word and its
 // number, so that "Season 4", "Season_04" and "Season.4" all read alike.
+//
+// The trim below runs this cutset and every rune unicode.IsSpace reports
+// together, the same widening trimTitle applies at a title's edge (#391): a
+// no-break space between the word and its digits would otherwise shield an
+// ASCII separator behind it, or stand there on its own, and leave
+// leadingDigits nothing to read — dropping the folder as a season entirely
+// rather than merely mis-trimming it (#395). The space and the tab stay
+// listed here regardless, as the two whitespace runes that are separators in
+// their own right.
 const numberSeparators = " \t-–—_."
 
 // parseSeasonFolder reads a season number, and any title beyond it, out of a
@@ -45,14 +61,25 @@ const numberSeparators = " \t-–—_."
 //
 // ok is false for any name that is not one of the season words followed by
 // digits, which is the whole of what this package recognises as a season
-// folder.
+// folder. What may stand between the word and the digits is anything in
+// numberSeparators, whitespace of any kind, any mixture of the two, or nothing
+// at all (#395) — and nothing else: a zero-width joiner wedged in there is not
+// skipped the way a title's edge would skip it, so the folder is declined
+// rather than read as a season it may not be. The name's own outer whitespace
+// is trimmed before the word is looked for, but the word must start what is
+// left; a name that carries it anywhere further in is a folder that mentions a
+// season rather than one that declares itself to be one.
 func parseSeasonFolder(name string) (int, *string, bool) {
 	rest, ok := cutSeasonWord(strings.TrimSpace(name))
 	if !ok {
 		return 0, nil, false
 	}
 
-	rest = strings.TrimLeft(rest, numberSeparators)
+	// Not trimTitle's predicate: no isKeptJoiner clause, so a joiner between
+	// the word and its digits declines the folder rather than being skipped.
+	rest = strings.TrimLeftFunc(rest, func(r rune) bool {
+		return strings.ContainsRune(numberSeparators, r) || unicode.IsSpace(r)
+	})
 
 	digits := leadingDigits(rest)
 	if digits == "" {
@@ -73,8 +100,9 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 	// the two joiners the scrub keeps shielded a separator the same way until
 	// the trim's own cutset took them on (trimTitle, #387). Only what follows
 	// the number, though — the season word and its digits still have to
-	// meet unscrubbed, so anything wedged between them declines the folder
-	// rather than making it parse as a season it may not be.
+	// meet unscrubbed, so anything wedged between them that the trim above
+	// does not skip declines the folder rather than making it parse as a
+	// season it may not be.
 	//
 	// Trimmed before normalizeSeparators runs, the same order leadingNumber
 	// uses and for the same reason: normalizeSeparators declines to touch a
@@ -101,7 +129,17 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 
 // cutSeasonWord removes a leading season word, comparing without case so that
 // "SEASON 01" and "staffel 01" read the same as the spellings a household
-// actually types.
+// actually types. What comes back is everything past the word, for the caller
+// to find a number in; it is empty rather than the name as given when ok is
+// false, so the remainder is only meaningful beside a true.
+//
+// The word has to start the name. The caller trims the folder name's outer
+// whitespace first, and nothing may stand in front of the word past that — a
+// name mentioning a season word further in is a folder describing a season
+// rather than one declaring itself to be one.
+//
+// The match slices name to the word's byte length, which is exact only while
+// seasonWords stays ASCII; see its doc.
 func cutSeasonWord(name string) (string, bool) {
 	for _, word := range seasonWords {
 		if len(name) >= len(word) && strings.EqualFold(name[:len(word)], word) {

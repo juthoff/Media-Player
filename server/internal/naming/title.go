@@ -63,10 +63,11 @@ const titleSeparators = " -–—_.:"
 // ASCII space among them, so a no-break space at an edge shielded the dash
 // behind it exactly as a joiner did: "01 - Der.Tote" with a no-break space
 // after the digits stored "- Der.Tote" (#391). That only bit where no
-// whitespace collapse ran ahead of the trim, which is leadingNumber alone —
-// every other site collapses through strings.Fields first, and Fields splits
-// on the same predicate — but the cutset is the right place to close it
-// rather than the ordering: what comes off an edge is now exactly what
+// whitespace collapse ran ahead of the trim, which is leadingNumber and
+// parseSeasonFolder — the other two sites have a strings.Fields collapse in
+// front of them, parseTitleAndYear its own and extractYear its caller's, and
+// Fields splits on the same predicate — but the cutset is the right place to
+// close it rather than the ordering: what comes off an edge is now exactly what
 // visiblyEmpty discounts, plus the dangling punctuation, at every site alike.
 // Trimming edge whitespace costs no word either; the interior of a title is
 // never touched.

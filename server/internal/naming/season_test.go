@@ -58,7 +58,15 @@
 //     carries past the trim keeps the dot the household typed, and the
 //     shape the same reordering hands to visiblyEmpty rather than to the
 //     trim — a joiner shielded at either end by a no-break space (#391,
-//     #392)
+//     #392) — and the other boundary the same widening reaches, between the
+//     season word and its digits, where a space of any kind is skipped the
+//     way an ASCII one is: one whitespace rune per class (a no-break space,
+//     an ideographic space, a tab), one behind an ASCII separator and one in
+//     front of one, two of them in a row, and the declines that bound it — a
+//     word whose whitespace runs out before any digit does, whether the outer
+//     trim or this one is what consumes it, and a zero-width space, which
+//     renders as a blank but is no unicode.IsSpace and so keeps the word and
+//     its number from meeting the same way a directional override does (#395)
 //  4. a file that is not exactly one season folder below the series — checks:
 //     Unmatched.Reason, Unmatched.Path relative to the library root
 //  5. a path that is not below the library root — checks: Unmatched.Reason,
@@ -584,6 +592,64 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantNumber: 4,
 		},
 		{
+			// The word→digit counterpart of #391: numberSeparators held only
+			// the ASCII space among whitespace, so a no-break space between
+			// the word and its digits left leadingDigits nothing to read and
+			// the folder was declined as a season entirely (#395).
+			name:       "a no-break space between the season word and its digits",
+			folder:     "Staffel" + noBreakSpace + "01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			name:       "an ideographic space between the season word and its digits",
+			folder:     "Staffel" + ideographicSpace + "01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			name:       "a control tab between the season word and its digits",
+			folder:     "Staffel" + controlTab + "01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			// A whitespace rune composes with an ASCII separator in the same
+			// trim pass, rather than merely substituting for one.
+			name:       "a no-break space stacked with an ASCII separator",
+			folder:     "Staffel -" + noBreakSpace + "01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			// The order the fix's own doc comment is written about, and not a
+			// free mirror of the row above: there the ASCII separators come
+			// first and only the last rune before the digits is exotic, which
+			// a trim that merely swapped in a wider cutset would already
+			// answer. Here the no-break space comes first and shields a dash
+			// and a space behind it — the trim has to carry on past the rune
+			// it just consumed, which is what "leaves leadingDigits nothing to
+			// read" meant when the narrow TrimLeft stopped dead at the space
+			// with two perfectly ordinary separators still standing in front
+			// of the digits (#395).
+			name:       "a no-break space shielding an ASCII separator behind it",
+			folder:     "Staffel" + noBreakSpace + "- 01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
+			// Two spaces of two classes in a row — Zs inside Latin-1 and Zs
+			// outside it — so the trim is shown to be a repeated one over the
+			// whole of what unicode.IsSpace answers for, rather than a single
+			// rune stepped over before leadingDigits is asked. A fix that
+			// skipped one exotic space would pass every row above it and
+			// decline this folder.
+			name:       "two different whitespace runes between the season word and its digits",
+			folder:     "Staffel" + noBreakSpace + ideographicSpace + "01",
+			wantSeason: true,
+			wantNumber: 1,
+		},
+		{
 			// The folder is authoritative and 0 is a number. What season 0 does
 			// not do is anchor the numbering chain, which numbering_test.go
 			// covers.
@@ -899,6 +965,41 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 		{
 			name:   "the word with a separator but still no number",
 			folder: "Season ",
+		},
+		{
+			// The same shape reached through the widened trim rather than past
+			// it: a trailing dash is no space, so strings.TrimSpace leaves it
+			// on the name and the trim at the word→digit boundary is what
+			// consumes both runes, handing leadingDigits the empty string. A
+			// trim that ran off the end of what it was given still has to
+			// decline the folder rather than read a season out of nothing
+			// (#395).
+			name:   "a non-ASCII space and a separator past the word, and still no number",
+			folder: "Staffel" + noBreakSpace + "-",
+		},
+		{
+			// The plainest whitespace-only shape, and the one that never
+			// reaches the widened trim at all: strings.TrimSpace runs on the
+			// whole name first and asks unicode.IsSpace too, so cutSeasonWord
+			// is handed "Staffel" and rest is already empty. Pinned beside the
+			// row above so both routes to "no digits" are named — a folder
+			// that says season and nothing else is declined either way, and a
+			// test that only drove one of them would not notice if the outer
+			// trim stopped covering the exotic spaces the inner one now does.
+			name:   "the word with a non-ASCII space and no number",
+			folder: "Staffel" + noBreakSpace,
+		},
+		{
+			// The bound on the widening, and the row that says what it was
+			// widened to: unicode.IsSpace, not "anything that renders as a
+			// blank" and not category Cf. U+200B is called a zero width space
+			// and shows as one, but IsSpace is false for it, so it stands
+			// between the word and its digits exactly as the directional
+			// override above does — the two still have to meet — and the
+			// folder is declined and reported rather than read as a season it
+			// may not be.
+			name:   "a zero-width space between the season word and its number",
+			folder: "Staffel" + formatZeroWidthSpace + "01",
 		},
 		{
 			name:   "a number written in Roman numerals",
