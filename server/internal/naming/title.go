@@ -63,14 +63,16 @@ const titleSeparators = " -–—_.:"
 // ASCII space among them, so a no-break space at an edge shielded the dash
 // behind it exactly as a joiner did: "01 - Der.Tote" with a no-break space
 // after the digits stored "- Der.Tote" (#391). That only bit where no
-// whitespace collapse ran ahead of the trim, which is leadingNumber and
-// parseSeasonFolder — the other two sites have a strings.Fields collapse in
+// whitespace collapse ran ahead of the trim, which is titleAfterNumber — the
+// one pipeline leadingNumber and parseSeasonFolder both build a title
+// through, and the one site that collapses after this trim rather than
+// before it (#392). The other two sites have a strings.Fields collapse in
 // front of them, parseTitleAndYear its own and extractYear its caller's, and
 // Fields splits on the same predicate — but the cutset is the right place to
-// close it rather than the ordering: what comes off an edge is now exactly what
-// visiblyEmpty discounts, plus the dangling punctuation, at every site alike.
-// Trimming edge whitespace costs no word either; the interior of a title is
-// never touched.
+// close it rather than the ordering: what comes off an edge is now exactly
+// what visiblyEmpty discounts, plus the dangling punctuation, at every site
+// alike. Trimming edge whitespace costs no word either; the interior of a
+// title is never touched.
 //
 // A cutset rather than a neighbourhood test — "a joiner beside a separator" —
 // because the two rules give the same answer for a title and only differ on
@@ -169,16 +171,75 @@ func parseTitleAndYear(name string) (string, *int) {
 // happens to carry a bare newline or another control-whitespace character —
 // a bigger change than the leak #339 closes, and not the same question:
 // this guard decides how a whole name's punctuation reads, not whether one
-// trailing dot-segment is an extension. leadingNumber reaches the same
-// outcome for a name with a control-whitespace character right at its edge,
-// but through trimTitle removing it first (#391), never through this guard
-// asking a wider question than it does.
+// trailing dot-segment is an extension. titleAfterNumber reaches the same
+// outcome for a name with a control-whitespace character right at its edge —
+// for leadingNumber and parseSeasonFolder alike, since both title through it —
+// but by trimming the character off before this runs (#391), never through
+// this guard asking a wider question than it does.
+//
+// The guard is also what pins titleAfterNumber's ordering rather than leaving
+// it a preference: the separator joining a number to its title is a space
+// until the trim takes it off, so an untrimmed remainder arrives here counting
+// as already spaced and keeps its dots (#392). A caller that stops trimming
+// first, or a guard widened to overlook that space, changes that answer.
 func normalizeSeparators(name string) string {
 	if !strings.ContainsAny(name, " \t") && strings.ContainsAny(name, "._") {
 		name = separatorReplacer.Replace(name)
 	}
 
 	return strings.Join(strings.Fields(name), " ")
+}
+
+// titleAfterNumber tidies whatever a filename or season-folder name carried
+// past its leading number into a title, and is the one pipeline both
+// leadingNumber and parseSeasonFolder use to build theirs: scrubbed of
+// control and bidi-formatting characters, trimmed of separators, the two
+// kept zero-width joiners and whitespace of any kind, and with dots and
+// underscores normalised to spaces. It returns "" for a remainder that
+// renders as nothing, never a string that looks empty but is not — trim
+// first, collapse second is why.
+//
+// Scrubbed before the trim, not after: a control or bidi character sitting
+// right at either end would otherwise block the trim from reaching a real
+// separator past it, and the two joiners the scrub keeps shielded a
+// separator the same way until the trim's own cutset took them on
+// (trimTitle, #387). Only rest is scrubbed, though, never what came before
+// it — a season word or the leading digits still have to meet the rest of
+// the name unscrubbed at each caller's own site, so anything wedged ahead of
+// this function's input is that caller's to decline rather than this
+// pipeline's to launder.
+//
+// Trim first, collapse second: normalizeSeparators declines to touch a name
+// that already has a space in it, and the separator joining the number to
+// its title is exactly that kind of space until the trim removes it —
+// "01 - Der.Tote" would otherwise look already spaced and keep its dots
+// (#392). Neither caller collapses through strings.Fields of its own ahead
+// of this, so an edge no-break space or whitespace control reaches the trim
+// here or nowhere at all — that used to shield the dash behind it, leaving a
+// title beginning "- " (trimTitle, #391).
+//
+// The visiblyEmpty guard is a backstop rather than what does the emptying:
+// the trim above empties a remainder of nothing but joiners and whitespace
+// on its own, in any interleaving (#387, #391), and the collapse behind it
+// cannot put an invisible rune back. Kept regardless, so what comes back is
+// always one of two well-defined values — "" or something that renders —
+// leaving each caller a single answer to route on rather than two shapes of
+// empty (#382). leadingNumber calls this ahead of both refusals that can still
+// carry a title, so an episode number refused for being too large or for being
+// zero reports the title an accepted one would have; parseSeasonFolder calls it
+// only once the name is a season at all, and turns the "" into a nil title,
+// which is the distinction beatsClaim reads.
+func titleAfterNumber(rest string) string {
+	// INVARIANT: scrub, then trim, then normalize. Trimming last leaves the
+	// number's separator to fool normalizeSeparators' "already spaced" guard (#392).
+	title := normalizeSeparators(trimTitle(StripControlAndBidi(rest)))
+	// Kept though the trim above already empties such a remainder: both callers
+	// route on "" alone — parseSeasonFolder's title == "" test (#382).
+	if visiblyEmpty(title) {
+		return ""
+	}
+
+	return title
 }
 
 // dropsFromTitle reports whether r is a rune StripControlAndBidi removes
@@ -349,9 +410,10 @@ func isKeptJoiner(r rune) bool {
 // always of text that has already been through StripControlAndBidi and
 // whatever tidying that site does: by parseTitleAndYear of the title it has
 // finished with, by extractYear of what lifting a bracketed year would leave
-// behind, by seriesTitle of what its scrub-and-collapse stage rebuilt, by
-// parseSeasonFolder of what followed the season number, and by leadingNumber
-// of what followed the episode number. Its narrowness is what makes it an
+// behind, by seriesTitle of what its scrub-and-collapse stage rebuilt, and by
+// titleAfterNumber of what followed a season or episode number, on behalf of
+// both parseSeasonFolder and leadingNumber, which share its one call rather
+// than each asking their own. Its narrowness is what makes it an
 // exact test at each of them rather than a heuristic. Every rune this package
 // knows to be invisible is gone by then: StripControlAndBidi drops the
 // control and format characters outright, and the whitespace collapse and
@@ -362,8 +424,8 @@ func isKeptJoiner(r rune) bool {
 // How much of that is actually reachable differs by site. Since trimTitle's
 // cutset became exactly the two classes this predicate discounts plus the
 // separators (#387, #391), a trimmed remainder is either "" or has a rune
-// that renders at each end, so at the four sites that trim — parseTitleAndYear,
-// extractYear, leadingNumber, parseSeasonFolder — the call is a backstop
+// that renders at each end, so at the three sites that trim —
+// parseTitleAndYear, extractYear, titleAfterNumber — the call is a backstop
 // whether or not a strings.Fields collapse ran ahead of the trim, and
 // regardless of which of those two runs first at a given site (#392).
 // extractYear was never the exception it was once described as here: its

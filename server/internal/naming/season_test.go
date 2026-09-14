@@ -733,7 +733,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			// be trimmed off before normalizeSeparators asks whether the name
 			// is "already spaced", or that space alone answers the question and
 			// the dots past it are left exactly as they were typed — the same
-			// hazard leadingNumber's own "trim first, collapse second" comment
+			// hazard titleAfterNumber's own "trim first, collapse second" doc
 			// names for an episode title.
 			name:       "a dash-separated title whose text is itself dotted",
 			folder:     "Season 01 - Die.Toten",
@@ -914,18 +914,14 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 		},
 		{
 			// A pin rather than a regression, the season-folder counterpart of
-			// the episode rows #391 was actually reported for. A no-break space
-			// at the edge of what follows the number shields nothing here,
-			// because this site collapses before it trims: strings.Fields splits
-			// on every unicode.IsSpace rune, so the space is gone and the dash
-			// is at the edge by the time trimTitle sees the title, whatever the
-			// cutset holds. The row is here because that immunity is an
-			// ordering rather than a property of the folder — it is what fails
-			// if somebody swaps the collapse and the trim (leadingNumber's own
-			// order, for a reason that does not apply here) while the cutset no
-			// longer covers the class. The joiner rows above it are the same
-			// shape one class over, and those were a real bug at this site,
-			// since no collapse removes a joiner (#387).
+			// the episode rows #391 was actually reported for. The dash and the
+			// no-break space beside it are each in trimTitle's reach on their
+			// own — the dash as a separator, the space via unicode.IsSpace
+			// (#391) — so titleAfterNumber's single trim pass removes the whole
+			// run regardless of which rune comes first; nothing here depends on
+			// a collapse running before or after the trim. The joiner rows
+			// above it are the same shape one class over, and those were a real
+			// bug at this site, since no collapse removes a joiner (#387).
 			name:       "a season title behind a no-break space and its separator",
 			folder:     "Season 04 -" + noBreakSpace + " Der Wald",
 			wantSeason: true,
@@ -1558,9 +1554,9 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// an edge: this file stored a title of "- Der.Tote", the
 				// no-break space shielding the dash the same way a joiner did
 				// before #387, and the space after that dash then making
-				// normalizeSeparators decline the dots. Nothing collapses
-				// ahead of the trim at this site — leadingNumber trims first
-				// so that the separator the number left behind is gone before
+				// normalizeSeparators decline the dots. Nothing collapses ahead
+				// of the trim at this site — titleAfterNumber trims first so
+				// that the separator the number left behind is gone before
 				// normalizeSeparators asks whether the name is spaced — which
 				// is why this is the one place in the package the class was
 				// reachable. Trimmed now, and the dots repaired with it.
@@ -1606,7 +1602,7 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				wantTitle: "Der Tote",
 			},
 			{
-				// The shape leadingNumber's comment once named as the one only
+				// The shape titleAfterNumber's doc once named as the one only
 				// visiblyEmpty caught: a joiner with a no-break space either
 				// side of it, held out of the trim's reach by that space. The
 				// trim reaches it now and empties the title itself; the

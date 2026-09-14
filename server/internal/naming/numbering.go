@@ -35,54 +35,33 @@ const maxEpisodeDigits = 4
 // knowing which convention wrote the file, and guessing it renumbers a series
 // silently.
 //
-// The title is what follows those digits, put through the same tidy-up a film
-// title gets: control and bidi-formatting characters removed, the punctuation
-// that joined it to the number trimmed off, separators normalised. No year is
-// lifted out of it, because an episode has nowhere to put one. It is empty for
-// a file named nothing but its number, or its number and characters that
-// render as nothing — the ones scrubbed out, and the two kept zero-width
-// joiners and whitespace of any kind, which the trim takes off either end
-// together (trimTitle, #387, #391) with visiblyEmpty behind it as the
-// backstop (#382) — and nothing is invented to fill it.
+// The title is whatever follows those digits, tidied by titleAfterNumber —
+// see its own doc for the pipeline and its ordering. No year is lifted out of
+// it, because an episode has nowhere to put one, and nothing is invented to
+// fill a title that comes back "".
 //
-// When ok is false the returned reason says why, and is one of this package's
-// Reason constants. The title is built the same way on every return, so it is
-// the same well-defined value — empty, or something that renders — beside a
-// refused number as beside an accepted one (#382).
+// When ok is false the number is 0 and the reason says why, as one of this
+// package's Reason constants: ReasonNoEpisodeNumber for a name that does not
+// begin with a digit at all, ReasonEpisodeNumberTooLarge for a run past
+// maxEpisodeDigits significant digits once padding is discounted — which is
+// what a date-named file produces — and ReasonEpisodeNumberZero for a run
+// that reads as zero, since episodes are counted from one. The reason is ""
+// when ok is true, and never carries any text copied out of the name.
+//
+// The title is built ahead of both refusals that can carry one rather than
+// only ahead of the successful return, so a refused number reports the title
+// an accepted one would have (#382). ReasonNoEpisodeNumber is the one refusal
+// whose title is always "": there are no digits for a title to stand past, so
+// there is no remainder to build one from.
 func leadingNumber(name string) (number int, title string, reason string, ok bool) {
 	digits := leadingDigits(name)
 	if digits == "" {
 		return 0, "", ReasonNoEpisodeNumber, false
 	}
 
-	// Through the same tidy-up a film title gets, so that "01.Der.Tote.mp4" and
-	// "Der.Tote.mp4" do not come back spelled differently. Stripped before the
-	// trim, not after: a control or bidi character sitting right at either end
-	// would otherwise block the trim from reaching a real separator past it.
-	// That ordering only covers what the scrub drops, and the two joiners it
-	// keeps were the hole it left — one standing between the dangling
-	// separators and the words shielded them exactly the same way. Closed by
-	// the trim's cutset rather than by the ordering (trimTitle, #387). Only
-	// what follows the digits, though — scrubbing the whole name would let one
-	// sitting in front of them yield a number, where the rule is that a name
-	// not beginning with digits is reported rather than quietly numbered.
-	// Trim first, collapse second: normalizeSeparators declines a name with a
-	// space in it, and the separator joining number to title is one until
-	// trimmed — "01 - Der.Tote" would otherwise keep its dots. It also leaves
-	// this the one site with no collapse ahead of the trim, so an edge
-	// no-break space or whitespace control is reached by the cutset or not at
-	// all: it used to shield that dash, leaving a title beginning "- "
-	// (trimTitle, #391).
-	title = normalizeSeparators(trimTitle(StripControlAndBidi(name[len(digits):])))
-	// A backstop: the trim empties a remainder of nothing but joiners and
-	// whitespace on its own, in any interleaving (#387, #391), and the collapse
-	// behind it cannot put an invisible rune back. Kept, and applied here
-	// ahead of every return rather than on the successful one alone, so the
-	// title beside a refused number is the same well-defined value — "" or
-	// something that renders — as the one beside an accepted one (#382).
-	if visiblyEmpty(title) {
-		title = ""
-	}
+	// Ahead of both refusals below rather than beside the successful return: a
+	// number refused as too large or as zero still reports its title (#382).
+	title = titleAfterNumber(name[len(digits):])
 
 	number, ok = boundedNumber(digits, maxEpisodeDigits)
 	if !ok {
