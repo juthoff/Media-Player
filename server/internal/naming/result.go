@@ -75,12 +75,14 @@ type ParsedSeason struct {
 	// folders: only one of them can own the number, and this is the one that
 	// did.
 	FolderName string
-	// Title is whatever the folder name carried beyond the number, scrubbed of
-	// control and bidi-formatting characters, so that "Season 04 - The Final
-	// Cases" keeps its second half. Nil when it carried nothing else, nothing
-	// else that survived the scrub, or nothing else that renders — a title of
-	// nothing but the two zero-width joiners the scrub keeps is nil too
-	// (#382).
+	// Title is whatever the folder name carried beyond the number, tidied the
+	// way an episode title is — scrubbed of control and bidi-formatting
+	// characters, with its dots and underscores turned to spaces the same way —
+	// so that "Season 04 - The Final Cases" and "Season.04.The.Final.Cases"
+	// both keep the same second half (#392). Nil when it carried nothing else,
+	// nothing else that survived the scrub, or nothing else that renders — a
+	// title of nothing but the two zero-width joiners the scrub keeps is nil
+	// too (#382).
 	Title *string
 	// NumberingMode is how this folder's numbers were read. It is always one of
 	// the three resolved modes and never the zero value: ambiguous is an

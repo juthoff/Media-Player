@@ -135,7 +135,10 @@
 // declines is reported rather than dropped, so the household finds out.
 //
 // Whatever follows the number becomes the season title, which is where
-// "Season 04 - The Final Cases" gets its second half.
+// "Season 04 - The Final Cases" gets its second half. That title is tidied
+// the same way an episode title is, dots and underscores included, so
+// "Season.04.The.Final.Cases" reads the same as the dash-separated spelling
+// above (#392).
 //
 // Season 0 is accepted, because the folder is authoritative and 0 is a number.
 // It is excluded from the anchor chain, though: specials are numbered

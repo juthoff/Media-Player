@@ -363,13 +363,15 @@ func isKeptJoiner(r rune) bool {
 // separators (#387, #391), a trimmed remainder is either "" or has a rune
 // that renders at each end, so at the four sites that trim — parseTitleAndYear,
 // extractYear, leadingNumber, parseSeasonFolder — the call is a backstop
-// whether or not a strings.Fields collapse ran ahead of the trim. extractYear
-// was never the exception it was once described as here: its only caller
-// hands it a name normalizeSeparators has already collapsed, so the remainder
-// it splices carries no whitespace but the ASCII space, which the old cutset
-// held. The one site where this is still what catches an invisible title is
-// seriesTitle's folder-name fallback, which trims nothing at all. Every call
-// stays, because what changed is the callers rather than this predicate.
+// whether or not a strings.Fields collapse ran ahead of the trim, and
+// regardless of which of those two runs first at a given site (#392).
+// extractYear was never the exception it was once described as here: its
+// only caller hands it a name normalizeSeparators has already collapsed, so
+// the remainder it splices carries no whitespace but the ASCII space, which
+// the old cutset held. The one site where this is still what catches an
+// invisible title is seriesTitle's folder-name fallback, which trims nothing
+// at all. Every call stays, because what changed is the callers rather than
+// this predicate.
 //
 // "Knows to be invisible" is the honest limit. A rune outside the control
 // and format categories that a font nevertheless draws as blank — U+3164

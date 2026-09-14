@@ -44,12 +44,21 @@
 //     which is nil the same as one of nothing but an override, one of two
 //     joiners either side of a whitespace control, which collapses to the same
 //     nothing, one that puts a joiner between two letters, which is a
-//     title like any other (#382), and one where a joiner stands at either end
+//     title like any other (#382), one where a joiner stands at either end
 //     of the title, which is trimmed off with the separators it would
-//     otherwise shield from the trim (#387), and one where a no-break space
+//     otherwise shield from the trim (#387), one where a no-break space
 //     stands in the joiner's place, which this site's collapse-before-trim
 //     order already answered the same way and which is pinned here so that
-//     order cannot change unnoticed (#391)
+//     order cannot change unnoticed (#391), and a season title separated
+//     from its number by a dot or underscore, which is repaired to spaces
+//     the same way an episode title's is, including when a real space or
+//     dash separator precedes a dotted remainder and has to be trimmed off
+//     first so normalizeSeparators' "already spaced" guard is not fooled by
+//     it, the other side of that guard, where a space the title itself
+//     carries past the trim keeps the dot the household typed, and the
+//     shape the same reordering hands to visiblyEmpty rather than to the
+//     trim — a joiner shielded at either end by a no-break space (#391,
+//     #392)
 //  4. a file that is not exactly one season folder below the series — checks:
 //     Unmatched.Reason, Unmatched.Path relative to the library root
 //  5. a path that is not below the library root — checks: Unmatched.Reason,
@@ -631,6 +640,76 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantTitle:  ptr("Extra"),
 		},
 		{
+			// The same tidy-up an episode title gets, so that this and the row
+			// above are not spelled differently in one library (#392).
+			name:       "a dotted title, whose dots become spaces",
+			folder:     "Season.04.The.Final.Cases",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("The Final Cases"),
+		},
+		{
+			name:       "an underscored title, whose underscores become spaces",
+			folder:     "Staffel_02_Die_zweite_Staffel",
+			wantSeason: true,
+			wantNumber: 2,
+			wantTitle:  ptr("Die zweite Staffel"),
+		},
+		{
+			name:       "a dotted title of several words",
+			folder:     "Season.04.Der.Wald.Teil.1",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Der Wald Teil 1"),
+		},
+		{
+			// The order-sensitive case (#392): the space around the dash has to
+			// be trimmed off before normalizeSeparators asks whether the name
+			// is "already spaced", or that space alone answers the question and
+			// the dots past it are left exactly as they were typed — the same
+			// hazard leadingNumber's own "trim first, collapse second" comment
+			// names for an episode title.
+			name:       "a dash-separated title whose text is itself dotted",
+			folder:     "Season 01 - Die.Toten",
+			wantSeason: true,
+			wantNumber: 1,
+			wantTitle:  ptr("Die Toten"),
+		},
+		{
+			// The other side of that same guard, and the bound on the repair
+			// the rows above pin (#392): they reach the dots only because the
+			// trim took the one space in front of them away first, and this
+			// title keeps a space of its own past that trim — so
+			// normalizeSeparators declines the name, exactly as it declines
+			// "Mr. Robot" in its own doc, and the dot stays the punctuation a
+			// household meant rather than becoming a separator. Worth pinning
+			// on this side rather than left to the film half: what #392
+			// changed is which text that guard is asked about, so a repair
+			// reaching one word too far here would store this season as "Mr
+			// Robot" while every dotted row above still passed.
+			name:       "a spaced title keeping a dot the household meant",
+			folder:     "Season 04 - Mr. Robot",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Mr. Robot"),
+		},
+		{
+			// The two fixes meeting at one name: a no-break space right
+			// after the digits used to shield the dash behind it from
+			// trimTitle's cutset (#391), which left normalizeSeparators
+			// looking at a remainder that still had a space in it — the
+			// dash's own — and declining to repair the dots past it. With
+			// #391's widened cutset the no-break space is trimmed along
+			// with the dash, so this site sees exactly what the plain
+			// dash-separated row above sees, and repairs "Die.Toten" the
+			// same way.
+			name:       "a no-break space beside the separator, both fixes together",
+			folder:     "Season 04 - " + noBreakSpace + "- Die.Toten",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Die Toten"),
+		},
+		{
 			// Scrubbed before the title is trimmed rather than after. An
 			// override sitting between the number and the separator that
 			// follows it is not a separator itself, so a trim reaching it
@@ -681,16 +760,44 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantNumber: 5,
 		},
 		{
-			// The same shape with a tab where the space was, and it reaches
-			// the title test the same way for a different reason: the scrub
-			// keeps a control character that is also whitespace — dropping it
-			// would weld the words either side of it together — so it is the
-			// strings.Fields collapse this title only recently gained that
-			// turns the tab into the single space, rather than the folder
-			// having been written with one. Still nothing that renders, so
-			// this is the plain form of season 5 too.
+			// The same shape with a tab where the space was, reaching the same
+			// answer by a route the reordering changed (#392). The scrub keeps
+			// a control character that is also whitespace — dropping it would
+			// weld the words either side of it together — and a tab is in
+			// neither the trim's cutset nor the joiner carve-out, so now that
+			// the trim runs first it stops dead at the tab from both ends and
+			// hands normalizeSeparators the lone tab, whose collapse is what
+			// empties it. It used to be that collapse that ran first, turning
+			// the tab into the single space the trim then took off with
+			// everything else. Either way nothing renders, which is why the
+			// expectation below is unchanged: this is the plain form of
+			// season 5.
 			name:       "a folder whose title is two zero-width joiners with a tab between them",
 			folder:     "Season 05 - " + zeroWidthJoiner + controlTab + zeroWidthNonJoiner,
+			wantSeason: true,
+			wantNumber: 5,
+		},
+		{
+			// What the same reordering hands to the visiblyEmpty test rather
+			// than to the trim, and the one shape on this path where that test
+			// is the catch instead of the backstop its own comment calls it
+			// (#391, #392). A no-break space is no control character and no
+			// category Cf one, so the scrub keeps it, and it is not in the
+			// trim's cutset either — only the ASCII space is. So it shields the
+			// joiner between the two of them from both ends of the trim: what
+			// comes out is "space joiner space" rather than nothing, and the
+			// collapse behind it drops the two spaces, which are whitespace to
+			// strings.Fields, and leaves the bare joiner standing. Under the
+			// old order that collapse ran first, so the trim was handed a dash
+			// and a joiner and emptied both, and the test below never saw a
+			// non-empty title on this path at all. The answer it
+			// has to keep giving is load-bearing past display: a folder whose
+			// title shows nothing is the plain form of season 5, and a titled
+			// sibling is the one that loses a contested number through
+			// beatsClaim (#382) — so a title of one invisible joiner would hand
+			// that contest the wrong way.
+			name:       "a folder whose title is a zero-width joiner shielded by no-break spaces",
+			folder:     "Season 05 - " + noBreakSpace + zeroWidthJoiner + noBreakSpace + "-",
 			wantSeason: true,
 			wantNumber: 5,
 		},
