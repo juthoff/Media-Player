@@ -698,6 +698,14 @@
 // rescan_test.go's own regression scenario for a folder rename that collides
 // with an already-indexed season (#333).
 //
+// That in-place update is exactly what a folder named to win the tie-break by
+// its choice of invisible bytes would exploit — "Season\r01" sorts before
+// "Season 01" — so when the winning name has a lookalike that renders the
+// same, naming withholds the season instead: every claimant's files are
+// reported naming.ReasonConfusableSeasonFolder and nothing is written for the
+// number, leaving the indexed FolderName and its episodes as the previous scan
+// left them (#399).
+//
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile
 // pass proceeds, and a whole series folder handed to the parser in one go

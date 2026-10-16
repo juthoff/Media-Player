@@ -1234,6 +1234,12 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:           3,
 	},
 	{
+		name:           "folders claiming a season number under lookalike names are ordinary junk",
+		namingConstant: "ReasonConfusableSeasonFolder",
+		reason:         naming.ReasonConfusableSeasonFolder,
+		want:           3,
+	},
+	{
 		// A reason from a build that classified something this one has never
 		// heard of, or a future constant nobody sorted. Ranking it as junk is
 		// the safe default: it can be pushed out of a full report, but only by

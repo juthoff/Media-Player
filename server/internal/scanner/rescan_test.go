@@ -82,6 +82,12 @@
 //  16. allowEmptyRoot naming no library is refused by the scanner itself —
 //     checks: the error Start returns, Status.State afterwards, and that the
 //     movie rows of a root that walked to nothing survive it
+//  17. a lookalike folder added beside an indexed season withholds the number
+//     rather than taking it (#399) — checks: the counters of three scans, the
+//     season row's ID, FolderName and EpisodeCount, every episode's ID and
+//     MediaFileID against the first scan's, every report entry's Path and
+//     Reason being ReasonConfusableSeasonFolder, the lookalike's media_file
+//     row, and that an unchanged rescan leaves all of it as it was
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -100,6 +106,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -908,6 +915,102 @@ func TestRescan(t *testing.T) {
 			t.Errorf("Dark's seasons are %v after an unchanged rescan, want still Season 1 alone "+
 				"with all three episodes", again)
 		}
+	})
+
+	t.Run("a lookalike folder beside an indexed season withholds the number and keeps what was indexed", func(t *testing.T) {
+		// Attributes checked: Counts after each of three scans; the season
+		// row's ID, FolderName and EpisodeCount; every episode's ID and
+		// MediaFileID against the first scan's; every report entry by path
+		// and Reason; that the lookalike's file has a media_file row; and
+		// that an unchanged rescan reports the same set again.
+		t.Parallel()
+
+		// The leading space is the lookalike that can be made on every
+		// filesystem the scanner runs on, unlike a carriage return, and it
+		// sorts before "Season 01" — so the byte tie-break alone would hand
+		// the number to the newcomer and renumber the indexed season out from
+		// under its own folder (#399). Unlike the duplicate scenario above,
+		// naming.ParseSeries withholds the number entirely here, so nothing
+		// is written for season 1 at all and the first scan's rows have to
+		// survive on their own.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		before := seasonsOf(t, db, dark.ID)
+		if len(before) != 1 || before[0].FolderName != "Season 01" || before[0].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %v, want Season 01 alone with its two episodes", before)
+		}
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %v, want the two under Season 01", episodesBefore)
+		}
+
+		writeMedia(t, series, "Dark/ Season 01/01 - Kopie.mp4", defaultFiller)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 3})
+
+		wantReport := []string{
+			"Dark/ Season 01/01 - Kopie.mp4: " + naming.ReasonConfusableSeasonFolder,
+			"Dark/Season 01/01 - Geheimnisse.mp4: " + naming.ReasonConfusableSeasonFolder,
+			"Dark/Season 01/02 - Lügen.mp4: " + naming.ReasonConfusableSeasonFolder,
+		}
+		// checkConfusableState asserts the state both later scans must leave:
+		// the first scan's season and episode rows intact, and all three
+		// files reported for the collision. scan names the run for the
+		// failure message.
+		checkConfusableState := func(t *testing.T, scan string) {
+			t.Helper()
+
+			seasons := seasonsOf(t, db, dark.ID)
+			if len(seasons) != 1 || seasons[0].ID != before[0].ID ||
+				seasons[0].FolderName != "Season 01" || seasons[0].EpisodeCount != 2 {
+				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
+					"untouched — FolderName Season 01, two episodes — since a withheld number "+
+					"writes nothing for the season", scan, seasons, before[0].ID)
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — a lookalike "+
+					"folder must not take a household's indexed episodes away", scan, episodes,
+					episodesBefore)
+			}
+			for i, episode := range episodes {
+				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
+					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
+						"same file", scan, i, episode, episodesBefore[i])
+				}
+			}
+
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — every file under every "+
+					"folder claiming the number, the plain folder's included", scan, got, wantReport)
+			}
+		}
+
+		checkConfusableState(t, "the rescan that added the lookalike")
+		// The lookalike's file is walked and probed like any other; it is
+		// reported rather than refused, so it has its row.
+		mediaFileAt(t, db, roots[0].ID, "Dark/ Season 01/01 - Kopie.mp4")
+
+		// Nothing changed on disk: the withheld state is stable rather than
+		// churning, and the indexed season stays exactly as the first scan
+		// left it.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 3})
+		checkConfusableState(t, "an unchanged rescan")
 	})
 
 	t.Run("two files claiming one episode slot are reported rather than resolved", func(t *testing.T) {

@@ -59,7 +59,8 @@ type ParsedSeries struct {
 	// brackets.
 	Year *int
 	// Seasons are the season folders that yielded at least one episode,
-	// ascending by Number. Empty means nothing below the folder could be
+	// ascending by Number. A season number withheld because folders claimed it
+	// under lookalike names is absent, whatever its files held. Empty means nothing below the folder could be
 	// placed, in which case every path is accounted for in the unmatched files
 	// ParseSeries returned alongside this.
 	Seasons []ParsedSeason

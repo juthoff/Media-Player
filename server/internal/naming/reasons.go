@@ -55,8 +55,18 @@ const (
 
 	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a
 	// season number another folder already took, which is what a series holding
-	// both "Season 1" and "Staffel 01" produces.
+	// both "Season 1" and "Staffel 01" produces. Never reported for a number
+	// whose winning folder has a lookalike: ReasonConfusableSeasonFolder takes
+	// its place there, for the winner's files as well as the losers'.
 	ReasonDuplicateSeasonFolder = "another folder in this series already has this season number"
+
+	// ReasonConfusableSeasonFolder is a file below any folder claiming a season
+	// number whose winning folder has a lookalike — another folder whose name
+	// renders the same, such as "Season\r01" beside "Season 01". Neither name
+	// can be trusted over the other, so every claimant's files are reported,
+	// including a third, plainly different folder's: nothing is written for the
+	// season, and what an earlier scan indexed for it stays as it was (#399).
+	ReasonConfusableSeasonFolder = "two folders in this series claim this season number under names that look the same"
 
 	// ReasonPathNotRelative is a path that is empty, absolute, or climbing out
 	// of the library root, or a series folder that is not a single directory

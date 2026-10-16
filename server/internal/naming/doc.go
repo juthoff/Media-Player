@@ -195,7 +195,10 @@
 //
 // Two seasons contribute no anchor: season 0, and any season whose files all
 // failed to yield a number. In both cases the next season compares against the
-// last season that did produce one.
+// last season that did produce one. A season withheld for a lookalike folder is
+// not among them: nothing is resolved for it, but the highest number written
+// under any of its claimants still anchors the next season, so withholding one
+// season never renumbers its neighbour (#399).
 //
 // A truncated call withholds every anchor rather than one. Told that its file
 // list may be incomplete, this package chains nothing at all and reads each
@@ -305,7 +308,12 @@
 // is what a series holding both "Season 1" and "Staffel 01" produces. There the
 // folder carrying no title of its own wins, so that a "Season 1 extras" beside
 // a "Season 1" cannot take the number and leave the real season reported; ties
-// beyond that go to the earlier name.
+// beyond that go to the earlier name. Unless the winner has a lookalike — a
+// second folder whose name renders the same, such as "Season\r01" beside
+// "Season 01", which wins the byte comparison by its choice of whitespace. Then
+// no folder is trusted with the number: every claimant's files are reported,
+// nothing is resolved for that season, and the next season's numbering still
+// reads it as the season before (#399).
 //
 // A path handed in twice counts as two files, so the second one is reported as
 // a duplicate of the first. A walk does not produce that, and de-duplicating
