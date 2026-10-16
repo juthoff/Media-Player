@@ -1412,14 +1412,41 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // and take the whole root's report down. Scrubbing after this point instead,
 // on the copy attribute builds, would leave that collision for the database
 // to discover.
+//
+// A lookalike finding — escapesPath's reasons — has its path escaped through
+// naming.EscapeLookalikePath instead of scrubbed (#424). The scrub would leave
+// two such claimants drawing alike, or, for a twin differing only by a removed
+// character, collapse them into the one row above; the escape writes every
+// such difference out in ASCII, which reorders nothing either and is
+// injective, so two claimants always keep two rows. Every other path has its
+// backslashes written as \u{5C} after the scrub, the one escape the two forms
+// share, so no ordinary row — a file literally named "Lügen\u{200B}.mp4", say —
+// can spell a lookalike row's escaped path and take its place.
+//
+// Findings are first reduced to one per raw path, before either form is
+// applied, so a file reported twice — a probe failure that kept its row, then
+// a lookalike claim on the same file — keeps its first reason and one row, as
+// it did before the escape existed, rather than one row per form.
 func dedupeFindings(findings []finding) []finding {
+	seenRaw := make(map[string]struct{}, len(findings))
 	seen := make(map[string]struct{}, len(findings))
 	unique := make([]finding, 0, len(findings))
 
 	for _, item := range findings {
-		item.path = naming.StripControlAndBidi(item.path)
+		if _, already := seenRaw[item.path]; already {
+			continue
+		}
+		seenRaw[item.path] = struct{}{}
+
+		if escapesPath(item.reason) {
+			item.path = naming.EscapeLookalikePath(item.path)
+		} else {
+			item.path = strings.ReplaceAll(naming.StripControlAndBidi(item.path), `\`, `\u{5C}`)
+		}
 		item.reason = naming.StripControlAndBidi(item.reason)
 
+		// Distinct raw paths can still meet here once the scrub has removed
+		// what told them apart; the first one wins, as for a repeated path.
 		if _, already := seen[item.path]; already {
 			continue
 		}
@@ -1431,11 +1458,26 @@ func dedupeFindings(findings []finding) []finding {
 	return unique
 }
 
+// escapesPath reports whether a finding with this reason has its path written
+// through naming.EscapeLookalikePath rather than scrubbed: the two lookalike
+// reasons naming withholds a slot under, and this package's variants of them
+// for the claimant the library already plays (#424).
+func escapesPath(reason string) bool {
+	switch reason {
+	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder,
+		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed:
+		return true
+	default:
+		return false
+	}
+}
+
 // attribute turns findings into the rows the index stores, adding the root they
 // were found under and the time the scan saw them.
 //
 // item.path and item.reason are stored verbatim — already scrubbed of control
-// and bidi-formatting characters by dedupeFindings, which every finding passes
+// and bidi-formatting characters, or for a lookalike path escaped, by
+// dedupeFindings, which every finding passes
 // through on its way here. See dedupeFindings' own doc for why the scrub has
 // to happen there rather than in this function.
 func attribute(libraryID string, seenAt time.Time, findings []finding) []library.UnmatchedFile {

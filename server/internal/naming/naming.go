@@ -5,8 +5,10 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -669,6 +671,12 @@ func renderedEpisodeName(name string) string {
 // Compatibility folding (NFKC) is deliberately not used: it merges characters
 // that look different, such as fullwidth letters or superscripts, and a
 // household can tell those apart — see the package comment.
+//
+// EscapeLookalikePath writes out exactly what this folds away, so that the
+// claimants it calls lookalikes read apart in the scan report. A rune newly
+// dropped or folded here must be escaped there as well;
+// escape_internal_test.go's TestEscapeCoversRenderedName sweeps the code space
+// to keep the two in step.
 func renderedName(name string) string {
 	// dropsFromTitle spares whitespace controls, so a carriage return survives
 	// this map for strings.Fields to turn into the space it draws as, rather
@@ -724,6 +732,156 @@ func isHangulFiller(r rune) bool {
 	default:
 		return false
 	}
+}
+
+// EscapeLookalikePath rewrites a path reported under ReasonConfusableEpisode or
+// ReasonConfusableSeasonFolder so that every difference renderedName folds away
+// is written out where a reader can see it (#424). Shown as they are, the
+// claimants of a withheld slot draw identically — that is why the slot was
+// withheld — and a household tidying up "the duplicate" by hand cannot tell
+// which file it is about to delete.
+//
+// A rune is written as \u{HEX}, in upper-case hexadecimal without padding, and a
+// byte that is not valid UTF-8 as \x{HEX}. A backslash in the path is always
+// written as \u{5C}, so every backslash in the result opens an escape and two
+// different paths can never produce the same result. The runes escaped are:
+//
+//   - every rune renderedName drops — controls, format characters, the two
+//     joiners, U+034F COMBINING GRAPHEME JOINER, the variation selectors and the
+//     Hangul fillers;
+//   - whitespace other than U+0020 SPACE, which renderedName reads as a space;
+//   - a U+0020 that renderedName or renderedFileName would collapse or trim: at
+//     either end of a segment, beside another space, or beside the dot before a
+//     file's extension;
+//   - within a stretch of text Unicode would recompose (an NFC segment) that is
+//     not already in NFC, every rune after the first, and the first too when it
+//     is not NFC on its own — so "a" plus U+0308 shows as a\u{308} while the
+//     precomposed "ä" of an ordinary path is left alone;
+//   - a combining mark directly after an escape, which would otherwise draw on
+//     the escape's closing brace.
+//
+// What is left of each segment is its own renderedName, so two claimants that
+// differ anywhere at all differ in something that is drawn. It is applied to
+// the lookalike reasons only, not to every reported path: a path a Mac wrote
+// decomposed, or a Persian name with a zero-width non-joiner in it, is an
+// ordinary name everywhere else, and escaping it would make every such row
+// harder to read for no gain.
+func EscapeLookalikePath(p string) string {
+	type token struct {
+		r       rune
+		start   int
+		width   int
+		invalid bool
+		escape  bool
+	}
+
+	tokens := make([]token, 0, utf8.RuneCountInString(p))
+	for i := 0; i < len(p); {
+		r, width := utf8.DecodeRuneInString(p[i:])
+		// Width 1 is what separates an undecodable byte from a genuine U+FFFD,
+		// which decodes three bytes wide and draws itself.
+		invalid := r == utf8.RuneError && width == 1
+		tokens = append(tokens, token{r: r, start: i, width: width, invalid: invalid, escape: invalid})
+		i += width
+	}
+
+	for k := range tokens {
+		r := tokens[k].r
+		// INVARIANT: covers renderedName's drop predicate (its Hangul fillers fall
+		// under ignorableBeyondFormat); TestEscapeCoversRenderedName fails on drift.
+		if r == '\\' || dropsFromTitle(r) || isKeptJoiner(r) || ignorableBeyondFormat(r) ||
+			(unicode.IsSpace(r) && r != ' ') {
+			tokens[k].escape = true
+		}
+	}
+
+	// Decomposed text: walk the NFC segments, the spans normalisation works on
+	// independently, and escape inside any that NFC would change.
+	k := 0
+	for i := 0; i < len(p); {
+		// With atEOF set, a non-empty input always yields a boundary at least
+		// one byte in, so n is never zero and the loop always advances.
+		n := norm.NFC.NextBoundaryInString(p[i:], true)
+		segment := p[i : i+n]
+		first := k
+		for k < len(tokens) && tokens[k].start < i+n {
+			k++
+		}
+		// A segment that opens on a combining mark past the start of the path is
+		// one norm cut short after 30 marks in a row, the stream-safe limit.
+		// Each half is NFC on its own, but NFC of the whole puts a U+034F at the
+		// cut, so the half after it is escaped outright.
+		forced := i > 0 && norm.NFC.PropertiesString(segment).CCC() != 0
+		if forced || !norm.NFC.IsNormalString(segment) {
+			// The whole tail, not just the runes NFC rewrites: twins can differ in
+			// mark order alone, which canonical reordering draws identically.
+			for j := first; j < k; j++ {
+				if forced || j > first || !norm.NFC.IsNormalString(p[tokens[j].start:tokens[j].start+tokens[j].width]) {
+					tokens[j].escape = true
+				}
+			}
+		}
+		i += n
+	}
+
+	// Spaces renderedName would trim or collapse, segment by segment. Only the
+	// last segment is a file name, so only there does the dot before the
+	// extension count as an edge, matching renderedFileName.
+	segmentStart := 0
+	for end := 0; end <= len(tokens); end++ {
+		if end < len(tokens) && tokens[end].r != '/' {
+			continue
+		}
+		dot := -1
+		if end == len(tokens) {
+			// Stops short of segmentStart: a leading dot is no extension dot,
+			// as renderedFileName renders a name whole when dot <= 0.
+			for j := end - 1; j > segmentStart; j-- {
+				if tokens[j].r == '.' {
+					dot = j
+					break
+				}
+			}
+		}
+		for j := segmentStart; j < end; j++ {
+			if tokens[j].r != ' ' {
+				continue
+			}
+			// The edge tests short-circuit first, so j-1 and j+1 are only read for
+			// an interior space and stay inside this segment.
+			if j == segmentStart || j == end-1 ||
+				tokens[j-1].r == ' ' || tokens[j+1].r == ' ' ||
+				(dot >= 0 && (j == dot-1 || j == dot+1)) {
+				tokens[j].escape = true
+			}
+		}
+		segmentStart = end + 1
+	}
+
+	var b strings.Builder
+	b.Grow(len(p))
+	for k, t := range tokens {
+		// Written back to tokens, not just to the copy t, so the next mark reads
+		// this one as escaped and a whole run of marks after an escape follows it.
+		if !t.escape && k > 0 && tokens[k-1].escape && unicode.Is(unicode.M, t.r) {
+			tokens[k].escape = true
+			t.escape = true
+		}
+		switch {
+		case t.invalid:
+			b.WriteString(`\x{`)
+			b.WriteString(strings.ToUpper(strconv.FormatUint(uint64(p[t.start]), 16)))
+			b.WriteByte('}')
+		case t.escape:
+			b.WriteString(`\u{`)
+			b.WriteString(strings.ToUpper(strconv.FormatUint(uint64(t.r), 16)))
+			b.WriteByte('}')
+		default:
+			b.WriteString(p[t.start : t.start+t.width])
+		}
+	}
+
+	return b.String()
 }
 
 // seasonSegments splits a path below a series folder into its season folder and

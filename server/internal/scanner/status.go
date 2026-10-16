@@ -267,6 +267,12 @@ const maxReportUnmatched = 500
 // small multiple of maxReportUnmatched's own 500, rather than to whatever the
 // mount was willing to spell.
 //
+// The bound counts the Path as stored, which for a lookalike row is the
+// escaped form naming.EscapeLookalikePath writes, up to ten runes for each
+// one it spells out, so a lookalike path reaches the cut sooner than the name
+// on disk would. A cut can then remove the very escape that told two claimants
+// apart; the Reason still names which of them the library plays (#424).
+//
 // It is deliberately not enforced any earlier than addUnmatched. The
 // (library_id, path) index unmatched_file relies on, and the ranking
 // addUnmatched itself does, both depend on dedupeFindings' guarantee that no
@@ -485,7 +491,11 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // case above rather than by an explicit list: those are the files a
 // household's own naming produced that simply did not parse, which is what
 // "ordinary junk" means for the purpose of this cap, and it is also the
-// correct tier for a reason this function has never heard of. Classifying
+// correct tier for a reason this function has never heard of.
+// ReasonConfusableEpisodeIndexed and ReasonConfusableSeasonFolderIndexed fall
+// there too, beside the naming reasons they are variants of: they mark which
+// lookalike claimant the library plays, which tells two rows apart without
+// making either worth more (#424, #425). Classifying
 // them this way, rather than importing internal/naming to spell each one
 // out, keeps this package's knowledge of naming's ordinary reasons — as
 // opposed to naming.ReasonPathNotRelative above, the one reason worth that

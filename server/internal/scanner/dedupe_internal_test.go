@@ -31,6 +31,21 @@
 //     checks: the returned slice's length and which reason survived. This is
 //     the collision the scrub itself introduces, and it is dedupeFindings'
 //     own job, not ReplaceForLibrary's, to absorb it.
+//  6. a lookalike pair differing only by a zero-width space keeps two rows,
+//     the twin's path escaped as \u{200B} rather than stripped (#424) —
+//     checks: the returned slice's length, each path and each reason.
+//  7. the same zero-width space under an ordinary reason is still stripped —
+//     checks: the returned finding's path.
+//  8. an ordinary finding whose raw name spells a lookalike finding's escaped
+//     path keeps a row of its own beside it, its backslash written as \u{5C},
+//     whichever comes first; one raw path under an ordinary and a lookalike
+//     reason keeps one row and the first reason; and a backslash in any
+//     ordinary path is escaped — checks: each returned path and reason.
+//  9. the scanner's own *Indexed lookalike reasons are escaped too, and a
+//     lookalike row with nothing to escape keeps its path as written —
+//     checks: each returned finding's path and reason.
+//  10. escapesPath answers true for the four lookalike reasons and false for
+//     every other — checks: the returned bool.
 package scanner
 
 import (
@@ -49,6 +64,50 @@ const bidiOverride = string(rune(0x202E))
 // display meaning of its own.
 const controlChar = string(rune(0x0007))
 
+// zeroWidthSpace is U+200B ZERO WIDTH SPACE, category Cf: it draws nothing, so
+// a file name carrying it looks like the one without, and the scrub removes it
+// (#424).
+const zeroWidthSpace = string(rune(0x200B))
+
+// combiningDiaeresis is U+0308 COMBINING DIAERESIS, which after a plain "u"
+// draws as the precomposed "ü" — the decomposed spelling a Mac writes.
+const combiningDiaeresis = string(rune(0x0308))
+
+// TestEscapesPath pins which reasons have their path escaped rather than
+// scrubbed. See scenario 10 in the file header.
+func TestEscapesPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		reason string
+		want   bool
+	}{
+		{reason: naming.ReasonConfusableEpisode, want: true},
+		{reason: naming.ReasonConfusableSeasonFolder, want: true},
+		{reason: ReasonConfusableEpisodeIndexed, want: true},
+		{reason: ReasonConfusableSeasonFolderIndexed, want: true},
+		{reason: naming.ReasonDuplicateEpisode, want: false},
+		{reason: naming.ReasonDuplicateSeasonFolder, want: false},
+		{reason: ReasonUnplayableExtension, want: false},
+		{reason: "", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.reason, func(t *testing.T) {
+			// Attributes checked: escapesPath's returned bool.
+			t.Parallel()
+
+			if got := escapesPath(tc.reason); got != tc.want {
+				t.Errorf("escapesPath(%q) = %t, want %t — a lookalike row scrubbed instead of "+
+					"escaped can collapse into its twin, and an ordinary row escaped becomes "+
+					"needlessly unreadable", tc.reason, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDedupeFindings pins the collapse, scrub, escape and lookalike precedence
+// table-wise. See scenarios 1 to 9 in the file header.
 func TestDedupeFindings(t *testing.T) {
 	// Attributes checked: the returned slice's length, order and which
 	// reason survived a collapse.
@@ -128,6 +187,95 @@ func TestDedupeFindings(t *testing.T) {
 				{path: "Filme/Bei" + bidiOverride + "spiel.mp4", reason: "second seen"},
 			},
 			want: []finding{{path: "Filme/Beispiel.mp4", reason: "first seen"}},
+		},
+		{
+			// The #424 case: the scrub would turn the twin's path into the
+			// original's and drop one row as a repeat. Escaped instead, the two
+			// keep a row each, and "." sorting below "\" puts the original first.
+			name: "a lookalike pair differing by a zero-width space keeps two rows",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4", reason: naming.ReasonConfusableEpisode},
+				{path: "Dark/Season 01/02 - Lügen.mp4", reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: "Dark/Season 01/02 - Lügen.mp4", reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{200B}.mp4`, reason: naming.ReasonConfusableEpisode},
+			},
+		},
+		{
+			// Escaping is for the lookalike rows only: anywhere else the same
+			// rune is the nuisance scenario 4 strips.
+			name: "a zero-width space under an ordinary reason is still stripped",
+			in: []finding{
+				{path: "Filme/Bei" + zeroWidthSpace + "spiel.mp4", reason: "first seen"},
+			},
+			want: []finding{{path: "Filme/Beispiel.mp4", reason: "first seen"}},
+		},
+		{
+			// An ordinary row listed first whose raw name literally spells the
+			// escape the lookalike row's path becomes. Its backslash is written
+			// as \u{5C}, so neither row can take the other's place — a symlink
+			// named this way can no longer hide the twin, nor the twin it.
+			name: "an ordinary row listed first cannot spell the lookalike row's escaped path",
+			in: []finding{
+				{path: `Dark/Season 01/02 - Lügen\u{200B}.mp4`, reason: "an ordinary reason"},
+				{path: "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4", reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: `Dark/Season 01/02 - Lügen\u{200B}.mp4`, reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{5C}u{200B}.mp4`, reason: "an ordinary reason"},
+			},
+		},
+		{
+			name: "an ordinary row listed second cannot spell the lookalike row's escaped path",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4", reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{200B}.mp4`, reason: "an ordinary reason"},
+			},
+			want: []finding{
+				{path: `Dark/Season 01/02 - Lügen\u{200B}.mp4`, reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{5C}u{200B}.mp4`, reason: "an ordinary reason"},
+			},
+		},
+		{
+			// One file reported twice — a probe failure that kept its row, then
+			// a lookalike claim on it — keeps one row and its first reason,
+			// even though the two forms would write different paths.
+			name: "one raw path under an ordinary and a lookalike reason keeps the first",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4", reason: ReasonProbeTimedOut},
+				{path: "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4", reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: "Dark/Season 01/02 - Lügen.mp4", reason: ReasonProbeTimedOut},
+			},
+		},
+		{
+			name: "a backslash in an ordinary path is written as an escape",
+			in: []finding{
+				{path: `Filme/Back\slash.mp4`, reason: "first seen"},
+			},
+			want: []finding{{path: `Filme/Back\u{5C}slash.mp4`, reason: "first seen"}},
+		},
+		{
+			// The Indexed variants are lookalike rows too, so their paths are
+			// escaped rather than stripped; and an extension twin, whose
+			// difference is drawn, has nothing to escape.
+			name: "the Indexed lookalike reasons are escaped too",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lu" + combiningDiaeresis + "gen.mp4", reason: ReasonConfusableEpisodeIndexed},
+				{path: "Dark/ Season 01/01 - Kopie.mp4", reason: ReasonConfusableSeasonFolderIndexed},
+				{path: "Dark/Season 01/02 - Lügen.m4v", reason: naming.ReasonConfusableEpisode},
+				{path: "Dark/ Season 02/01 - Kopie.mp4", reason: naming.ReasonConfusableSeasonFolder},
+			},
+			// Sorted on the escaped paths: a backslash (0x5C) sorts after "S", so
+			// both escaped-folder rows come last.
+			want: []finding{
+				{path: "Dark/Season 01/02 - Lu" + `\u{308}` + "gen.mp4", reason: ReasonConfusableEpisodeIndexed},
+				{path: "Dark/Season 01/02 - Lügen.m4v", reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/\u{20}Season 01/01 - Kopie.mp4`, reason: ReasonConfusableSeasonFolderIndexed},
+				{path: `Dark/\u{20}Season 02/01 - Kopie.mp4`, reason: naming.ReasonConfusableSeasonFolder},
+			},
 		},
 	}
 

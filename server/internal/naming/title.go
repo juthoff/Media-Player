@@ -346,8 +346,8 @@ func dropsFromTitle(r rune) bool {
 // general Unicode sanitiser: nothing is case-folded, normalised, or mapped
 // away as a confusable. renderedName is not an exception, for all that it
 // normalises and drops default-ignorable runes this keeps, a variation
-// selector among them: it exists only to compare two season-folder names, and
-// no title is built from it.
+// selector among them: it exists only to compare two names claiming one
+// season or one episode slot, and no title is built from it.
 //
 // The result is empty for a name that was nothing but the characters this
 // removes outright; it is not empty for a name that was nothing but invalid
@@ -365,10 +365,13 @@ func dropsFromTitle(r rune) bool {
 // nothing at all, and the backstop everywhere else (#342, #382).
 //
 // Exported because two packages outside this one have text of their own to
-// put through it. internal/scanner's attribute (reconcile.go) applies it to
-// library.UnmatchedFile.Path and .Reason — the same attacker-influenced
+// put through it. internal/scanner's dedupeFindings (reconcile.go) applies it
+// to library.UnmatchedFile.Path and .Reason — the same attacker-influenced
 // filename content a title is built from, populated from a different set of
-// call sites this package does not own (#310). internal/api's StartPairing
+// call sites this package does not own (#310). A lookalike row's Path is the
+// exception: it takes EscapeLookalikePath instead, since dropping what two
+// claimants differ by is exactly what would make their rows draw alike
+// (#424). internal/api's StartPairing
 // applies it to a pairing device's deviceName, which is not filename content
 // at all: it is untrusted display text an approver decides from (#79), and
 // unlike reconcile.go's use it is on its own for the strings.Fields collapse

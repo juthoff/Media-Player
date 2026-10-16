@@ -1249,6 +1249,22 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:           3,
 	},
 	{
+		// #424: the scanner's variant of naming.ReasonConfusableSeasonFolder for
+		// a claimant the library already plays. Same tier as its base reason —
+		// it marks which row is which, it does not make the row worth more.
+		name:     "a lookalike season folder's indexed claimant is ordinary junk like its base reason",
+		constant: "ReasonConfusableSeasonFolderIndexed",
+		reason:   ReasonConfusableSeasonFolderIndexed,
+		want:     3,
+	},
+	{
+		// #424: the same variant one level down, for the episode slot.
+		name:     "a lookalike episode slot's indexed claimant is ordinary junk like its base reason",
+		constant: "ReasonConfusableEpisodeIndexed",
+		reason:   ReasonConfusableEpisodeIndexed,
+		want:     3,
+	},
+	{
 		// A reason from a build that classified something this one has never
 		// heard of, or a future constant nobody sorted. Ranking it as junk is
 		// the safe default: it can be pushed out of a full report, but only by

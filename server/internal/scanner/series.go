@@ -325,7 +325,7 @@ func (s *Scanner) reconcileSeries(
 		}
 		parsed, unmatched := naming.ParseSeries(folder, folders[folder], truncated, override)
 		for _, item := range unmatched {
-			findings = append(findings, finding{item.Path, item.Reason})
+			findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
 		}
 		if len(parsed.Seasons) == 0 {
 			// Nothing below the folder could be placed, and every path is
@@ -661,6 +661,47 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 		}
 	}
 	return holders
+}
+
+// incumbentReason is the reason to report for one of naming.ParseSeries's
+// unmatched entries: its own, except that a lookalike claimant already backing
+// an episode in the index is reported under the matching *Indexed reason, so
+// the household can tell which of two identical-looking paths the library
+// plays (#424).
+//
+// index is the snapshot loadRoot took before this scan wrote anything, which is
+// still the truth here: a withheld slot or season is exactly the case
+// reconcileSeries writes nothing for. current supplies the file's identifier;
+// a media_file row keeps its identifier for as long as its path is indexed,
+// so this is the same identifier index.byPath holds, and a path new this scan
+// has a fresh one that backs nothing. Whether a file is indexed is asked of
+// the file, not of the slot: a claimant whose episode row sits in a different
+// slot after a renumbering is still marked, and is still a file whose
+// deletion would take something away from the library — so two claimants of
+// one slot can both be marked, which is why the reasons say "one the library
+// currently plays" rather than "the one". On a first scan nothing is indexed,
+// so nothing is marked.
+func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile, index rootIndex) string {
+	var indexed string
+	switch item.Reason {
+	case naming.ReasonConfusableEpisode:
+		indexed = ReasonConfusableEpisodeIndexed
+	case naming.ReasonConfusableSeasonFolder:
+		indexed = ReasonConfusableSeasonFolderIndexed
+	default:
+		return item.Reason
+	}
+
+	// INVARIANT: item.Path is still the raw on-disk path; dedupeFindings escapes it
+	// later. Escaping before this lookup would miss every time and mark nothing.
+	file, present := current[item.Path]
+	if !present {
+		return item.Reason
+	}
+	if _, plays := index.episodes[file.ID]; !plays {
+		return item.Reason
+	}
+	return indexed
 }
 
 // writeEpisodes writes a series' queued episodes, retrying the ones whose slot

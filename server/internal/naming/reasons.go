@@ -63,7 +63,9 @@ const (
 	// plainly different file: nothing is written for the slot, and what an
 	// earlier scan indexed for it stays as it was (#419). A name differing only
 	// by an extension or padding the app never shows is a lookalike too, such
-	// as "002 - Lügen.m4v" beside "02 - Lügen.mp4" (#423).
+	// as "002 - Lügen.m4v" beside "02 - Lügen.mp4" (#423). The scanner reports
+	// each claimant's path escaped through EscapeLookalikePath, and the one the
+	// index already plays under its own Indexed variant of this reason (#424).
 	ReasonConfusableEpisode = "two files in this season claim this episode number under names that look the same"
 
 	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a
@@ -79,6 +81,9 @@ const (
 	// can be trusted over the other, so every claimant's files are reported,
 	// including a third, plainly different folder's: nothing is written for the
 	// season, and what an earlier scan indexed for it stays as it was (#399).
+	// The scanner reports each file's path escaped through EscapeLookalikePath,
+	// and a file the index already plays under its own Indexed variant of this
+	// reason (#424).
 	ReasonConfusableSeasonFolder = "two folders in this series claim this season number under names that look the same"
 
 	// ReasonPathNotRelative is a path that is empty, absolute, or climbing out

@@ -353,6 +353,11 @@
 // episode slot exactly as it does to folder names claiming one season; only the
 // extension and padding fold above is for files alone.
 //
+// Reported as they are, the claimants would draw alike in the scan report too,
+// so EscapeLookalikePath writes out whatever this comparison folds away;
+// internal/scanner applies it to every lookalike row and marks the claimant the
+// index already plays (#424).
+//
 // Two kinds of near-twin are deliberately not folded, and such a pair stays an
 // ordinary duplicate decided as any other. A letter from another script that
 // merely looks the same, a Cyrillic "а" for a Latin "a", is a different

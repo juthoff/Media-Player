@@ -718,6 +718,15 @@
 // padding on its number — "02 - Lügen.m4v" or "002 - Lügen.mp4" — is withheld
 // the same way, and the indexed row stays just the same (#423).
 //
+// Withholding alone would leave the household with two report rows that draw
+// alike and no way to tell which file to keep. So the claimant whose file
+// already backs an episode — at either level — is reported under
+// ReasonConfusableEpisodeIndexed or ReasonConfusableSeasonFolderIndexed
+// instead of its base reason, and every lookalike row's path is escaped
+// through naming.EscapeLookalikePath rather than scrubbed, which writes out
+// whatever the two names differ by and keeps a row for each (#424; see
+// incumbentReason and dedupeFindings).
+//
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile
 // pass proceeds, and a whole series folder handed to the parser in one go

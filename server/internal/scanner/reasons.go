@@ -23,6 +23,10 @@ import "unicode/utf8"
 // and ReasonDirectoryRenamed below carry a directory's own relative path — the
 // one the walk skipped, or found dot-renamed, rather than any file inside it,
 // since nothing inside was ever enumerated to have a path of its own this run.
+// The file's own path is written as it is, scrubbed of control and bidi
+// characters, except under the two lookalike reasons and their *Indexed
+// variants below, where it is escaped through naming.EscapeLookalikePath so
+// the claimants of a withheld slot read apart (#424; see dedupeFindings).
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -310,6 +314,24 @@ const (
 	// gap is confirmed permanent, not a promise this reason will one day
 	// resolve on its own (#242; doc.go's "Known and accepted limits").
 	ReasonDirectoryRenamed = "this part of the library appears to have been renamed to a hidden name and was left as it was"
+
+	// ReasonConfusableEpisodeIndexed is naming.ReasonConfusableEpisode for a
+	// claimant of the withheld slot that already backs an episode in the index —
+	// a file the library plays today, which the withholding leaves in place
+	// (#419). Ordinarily that is exactly one claimant; after a renumbering both
+	// can be, see incumbentReason. The claimants' paths draw alike, so without this a household
+	// deleting "the duplicate" by hand could delete the real file and hand the
+	// slot to its twin on the next scan (#424). Chosen by incumbentReason; the
+	// text names no path, by this table's own rule, and must follow any rewording
+	// of naming.ReasonConfusableEpisode (#430).
+	ReasonConfusableEpisodeIndexed = "two files in this season claim this episode number under names that look the same; this file is one the library currently plays"
+
+	// ReasonConfusableSeasonFolderIndexed is naming.ReasonConfusableSeasonFolder
+	// for a file below a withheld season folder that already backs an episode in
+	// the index. The reason is reported per file, not per folder, so every
+	// indexed file below the folder the library plays from carries it; see
+	// ReasonConfusableEpisodeIndexed.
+	ReasonConfusableSeasonFolderIndexed = "two folders in this series claim this season number under names that look the same; this file is one the library currently plays"
 )
 
 // maxReasonRunes bounds a reason built from ffprobe's own diagnostic.

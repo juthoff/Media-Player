@@ -1448,6 +1448,17 @@ export interface components {
              *     outside its root, which is recorded rather than dropped
              *     precisely because there is nothing safe to name it with.
              *
+             *     When two files or season folders claim one slot under names that
+             *     look the same, so neither was given it, each claimant's path is
+             *     reported with every difference the eye would miss written out:
+             *     a character that draws nothing, draws as a space, or is part of a
+             *     decomposed spelling appears as `\u{HEX}`, a byte that is not valid
+             *     UTF-8 as `\x{HEX}`. Such a path is therefore not byte-for-byte the
+             *     name on disk; it is the name spelled so that two claimants never
+             *     read alike. A backslash in any path, not only these, is written as
+             *     `\u{5C}`, so a backslash in this value always opens an escape and
+             *     never comes from the name itself.
+             *
              *     The value is attacker-influenced: it is a filename off a shared drive,
              *     and whoever adds files chooses it. Render it as text. A UI that puts
              *     it into markup unescaped turns a filename into script.
@@ -1468,7 +1479,10 @@ export interface components {
              *     text is stable enough to show a household directly but is not an
              *     enumeration to switch on; treat an unrecognised value as
              *     displayable prose. It is the reason that says whether `path`
-             *     names a file, a directory, or nothing at all.
+             *     names a file, a directory, or nothing at all. Where two names that
+             *     look the same claim one episode or season number, the reason also
+             *     says which claimant the library currently plays, so the right one
+             *     is kept when the other is removed.
              * @example no season folder above the file
              */
             reason: string;

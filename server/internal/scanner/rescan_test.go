@@ -86,23 +86,38 @@
 //     rather than taking it (#399) — checks: the counters of three scans, the
 //     season row's ID, FolderName and EpisodeCount, every episode's ID and
 //     MediaFileID against the first scan's, every report entry's Path and
-//     Reason being ReasonConfusableSeasonFolder, the lookalike's media_file
-//     row, and that an unchanged rescan leaves all of it as it was
+//     Reason — the plain folder's files under
+//     ReasonConfusableSeasonFolderIndexed, the lookalike's under
+//     ReasonConfusableSeasonFolder with its leading space escaped as \u{20}
+//     (#424) — the lookalike's media_file row, and that an unchanged rescan
+//     leaves all of it as it was
 //  18. a lookalike file added beside an indexed episode withholds the slot
 //     rather than taking it (#419) — checks: the counters of four scans, an
 //     incremental, a full and an unchanged rescan among them; the season row's
 //     ID and EpisodeCount; every episode's ID and MediaFileID against the first
-//     scan's; every report entry's Path and Reason being
-//     ReasonConfusableEpisode; and the lookalike's media_file row. Alongside it,
-//     a lookalike pair already present at the first scan — checks: the
-//     counters, that neither claimant became episode 2, the report entries and
-//     both claimants' media_file rows
+//     scan's; every report entry's Path and Reason — the original under
+//     ReasonConfusableEpisodeIndexed, the twin under ReasonConfusableEpisode
+//     with its grapheme joiner and diaeresis escaped (#424); and the
+//     lookalike's media_file row. Alongside it, a lookalike pair already
+//     present at the first scan — checks: the counters, that neither claimant
+//     became episode 2, the report entries, both under ReasonConfusableEpisode
+//     since nothing is indexed yet, the twin's path escaped, and both
+//     claimants' media_file rows
 //  19. a twin under another extension added beside an indexed episode
 //     withholds the slot rather than taking it (#423) — checks: the counters
 //     of three scans, an incremental and an unchanged rescan among them; the
 //     season row's ID and EpisodeCount; every episode's ID and MediaFileID
-//     against the first scan's; every report entry's Path and Reason being
-//     ReasonConfusableEpisode; and the twin's media_file row
+//     against the first scan's; every report entry's Path and Reason — the
+//     original under ReasonConfusableEpisodeIndexed, the twin under
+//     ReasonConfusableEpisode with nothing to escape; and the twin's
+//     media_file row
+//  20. a zero-width-space twin added beside an indexed episode keeps two
+//     report rows a household can tell apart (#424) — checks: the counters of
+//     three scans, the index's report entries by Path and Reason (the twin's
+//     path with \u{200B} written out under ReasonConfusableEpisode, the
+//     original under ReasonConfusableEpisodeIndexed), the same pairs in the
+//     run's Status.Report.Unmatched, every episode's ID and MediaFileID against
+//     the first scan's, and the twin's media_file row
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -132,8 +147,9 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
-// The claimants of episode slot 2 in the lookalike-file scenarios (#419) and
-// the extension-twin scenario (#423). The non-ASCII runes are written as
+// The claimants of episode slot 2 in the lookalike-file scenarios (#419), the
+// extension-twin scenario (#423) and the zero-width-space scenario (#424). The
+// non-ASCII runes are written as
 // literals, so each constant's comment names them by code point: a diff or an
 // editor may not show them, and a reviewer has to be able to check them.
 const (
@@ -146,6 +162,30 @@ const (
 	// episodeTwoExtensionTwin is episodeTwo under .m4v (#423): the app shows
 	// the two identically, and it sorts first because "4" is below "p".
 	episodeTwoExtensionTwin = "02 - Lügen.m4v"
+	// episodeTwoZeroWidthTwin is episodeTwo with U+200B ZERO WIDTH SPACE
+	// spliced in before the dot. It draws the same and sorts after episodeTwo,
+	// and under the old scrub its report path would have been episodeTwo's own
+	// (#424).
+	episodeTwoZeroWidthTwin = "02 - Lügen​.mp4"
+)
+
+// The report paths of the twins above, as naming.EscapeLookalikePath writes
+// them into a lookalike row (#424): every difference renderedName folds away
+// spelled out as a literal backslash escape, so the two claimants of a
+// withheld slot are told apart on screen. Raw strings, so each backslash is
+// the one a household reads.
+const (
+	// episodeTwoTwinEscaped is episodeTwoTwin with its grapheme joiner and the
+	// combining diaeresis after it escaped; the diaeresis would otherwise draw
+	// on the joiner's escape.
+	episodeTwoTwinEscaped = `02 - Lu\u{34F}\u{308}gen.mp4`
+	// episodeTwoZeroWidthTwinEscaped is episodeTwoZeroWidthTwin with its zero
+	// width space escaped.
+	episodeTwoZeroWidthTwinEscaped = `02 - Lügen\u{200B}.mp4`
+	// lookalikeSeasonFolderEscaped is the " Season 01" folder of the
+	// lookalike-folder scenario with its leading space escaped, since
+	// renderedName trims it.
+	lookalikeSeasonFolderEscaped = `\u{20}Season 01`
 )
 
 // TestRescan checks how a scan reconciles a library that changed. See the file
@@ -992,10 +1032,13 @@ func TestRescan(t *testing.T) {
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 3})
 
+		// The plain folder's files back the indexed episodes, so they carry the
+		// Indexed variant; the lookalike's path is escaped, which also sorts it
+		// after them (#424).
 		wantReport := []string{
-			"Dark/ Season 01/01 - Kopie.mp4: " + naming.ReasonConfusableSeasonFolder,
-			"Dark/Season 01/01 - Geheimnisse.mp4: " + naming.ReasonConfusableSeasonFolder,
-			"Dark/Season 01/02 - Lügen.mp4: " + naming.ReasonConfusableSeasonFolder,
+			"Dark/Season 01/01 - Geheimnisse.mp4: " + scanner.ReasonConfusableSeasonFolderIndexed,
+			"Dark/Season 01/02 - Lügen.mp4: " + scanner.ReasonConfusableSeasonFolderIndexed,
+			"Dark/" + lookalikeSeasonFolderEscaped + "/01 - Kopie.mp4: " + naming.ReasonConfusableSeasonFolder,
 		}
 		// checkConfusableState asserts the state both later scans must leave:
 		// the first scan's season and episode rows intact, and all three
@@ -1089,9 +1132,11 @@ func TestRescan(t *testing.T) {
 		// filesystem keeps the two names apart.
 		writeMedia(t, series, "Dark/Season 01/"+episodeTwoTwin, defaultFiller)
 
+		// The twin's path escaped, the original's raw under the Indexed
+		// variant, since it is the file episode 2 still plays from (#424).
 		wantReport := []string{
-			"Dark/Season 01/" + episodeTwoTwin + ": " + naming.ReasonConfusableEpisode,
-			"Dark/Season 01/" + episodeTwo + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwoTwinEscaped + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
 		}
 		// checkWithheldSlot asserts the state every later scan must leave: the
 		// first scan's season and episode rows intact — episode 2 still on the
@@ -1189,9 +1234,11 @@ func TestRescan(t *testing.T) {
 
 		writeMedia(t, series, "Dark/Season 01/"+episodeTwoExtensionTwin, defaultFiller)
 
+		// An extension twin has nothing to escape — the difference is drawn —
+		// so only the original's reason changes, to the Indexed variant (#424).
 		wantReport := []string{
 			"Dark/Season 01/" + episodeTwoExtensionTwin + ": " + naming.ReasonConfusableEpisode,
-			"Dark/Season 01/" + episodeTwo + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
 		}
 		// checkWithheldSlot asserts the state both later scans must leave: the
 		// first scan's season and episode rows intact, episode 2 still on the
@@ -1243,6 +1290,89 @@ func TestRescan(t *testing.T) {
 		checkWithheldSlot(t, "an unchanged rescan")
 	})
 
+	t.Run("a zero-width twin beside an indexed episode is reported under a path that tells the two apart", func(t *testing.T) {
+		// Attributes checked: Counts after each of three scans; every report
+		// entry by Path and Reason in the index; the same pairs in the run's
+		// Status.Report.Unmatched; and every episode's ID and MediaFileID
+		// against the first scan's.
+		//
+		// The #424 case itself. The zero-width space is exactly what the old
+		// report scrub removed, so the twin's row used to land on the
+		// original's path and one of the two rows was dropped as a repeat —
+		// the household saw one entry and no way to know which file it meant.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %v, want the two under Season 01", episodesBefore)
+		}
+
+		writeMedia(t, series, "Dark/Season 01/"+episodeTwoZeroWidthTwin, defaultFiller)
+
+		// "." sorts below "\", so the original comes first.
+		wantReport := []string{
+			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
+			"Dark/Season 01/" + episodeTwoZeroWidthTwinEscaped + ": " + naming.ReasonConfusableEpisode,
+		}
+		// checkTwoRows asserts the index's report, the run's own report and the
+		// episode rows for one scan. scan names the run for the failure message.
+		checkTwoRows := func(t *testing.T, scan string, status scanner.Status) {
+			t.Helper()
+
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — two rows, one per claimant, the "+
+					"twin's zero-width space written out and the original marked as one that plays",
+					scan, got, wantReport)
+			}
+
+			// getScanStatus serves the run's Report rather than the index, so it
+			// has to carry the same escaped path.
+			if status.Report == nil {
+				t.Fatalf("after %s, Status.Report is nil, want the finished run's report", scan)
+			}
+			if got := unmatchedPairs(status.Report.Unmatched); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, Status.Report.Unmatched is %q, want %q — the report a household "+
+					"reads through getScanStatus must tell the two claimants apart too",
+					scan, got, wantReport)
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v", scan, episodes,
+					episodesBefore)
+			}
+			for i, episode := range episodes {
+				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
+					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v", scan, i,
+						episode, episodesBefore[i])
+				}
+			}
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 2})
+		checkTwoRows(t, "the rescan that added the twin", status)
+		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoZeroWidthTwin)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
+		checkTwoRows(t, "an unchanged rescan", status)
+	})
+
 	t.Run("a lookalike pair present at the first scan indexes neither as the episode", func(t *testing.T) {
 		// Attributes checked: Counts; the season's episodes, by number and
 		// title; every report entry by path and Reason; and that both
@@ -1273,8 +1403,10 @@ func TestRescan(t *testing.T) {
 				"look the same, so neither may take it", episodes)
 		}
 
+		// Nothing is indexed yet, so neither claimant is the incumbent and both
+		// keep the base reason; the twin's path is still escaped (#424).
 		wantReport := []string{
-			"Dark/Season 01/" + episodeTwoTwin + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwoTwinEscaped + ": " + naming.ReasonConfusableEpisode,
 			"Dark/Season 01/" + episodeTwo + ": " + naming.ReasonConfusableEpisode,
 		}
 		if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
