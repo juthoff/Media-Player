@@ -44,6 +44,13 @@ devDependency, not something the script installs.
 Bash commands use no shell variables, no loops and no quotes — literal paths and values, one call
 per item, a heredoc for text with spaces or newlines, or the Read/Grep/Glob tools.
 `.claude/hooks/deny-variables-and-loops.sh` and `.claude/hooks/deny-quotes.sh` enforce it.
+`permissions.blockReadsOutsideWorkingDirectories` prompts on any command it cannot analyze, so
+there is also no backslash-escaped whitespace, no glob character (`*`, `?`, `[`), no `sed` or `awk`,
+and no path outside the repository or the scratchpad. A search is
+`grep -n -e word -e two.words <literal paths>`, with `.` standing in for a space; a line range is
+the Read tool with an offset; a rename is the Edit tool; module source is `go -C server doc`.
+`deny-escaped-whitespace.sh`, `deny-globs.sh`, `deny-sed-awk.sh` and `deny-outside-paths.sh`
+enforce that.
 
 ## Status
 
