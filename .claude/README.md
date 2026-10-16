@@ -13,7 +13,7 @@ Two things under here are per-machine and must never be committed — see **Loca
 | `settings.json` | Permissions and hook registration. Tracked. |
 | `agents/` | Eight subagent definitions. Markdown with YAML frontmatter (`name`, `description`, `tools`, `model`). |
 | `commands/` | Five slash commands — the issue workflows. |
-| `hooks/` | Three shell hooks, wired up in `settings.json`. |
+| `hooks/` | Six shell hooks, wired up in `settings.json`. |
 | `bin/gh` | A `gh` wrapper that pins the GitHub account to the owner of `origin`. |
 | `settings.local.json` | **Local-only.** Per-machine tool approvals. Gitignored. |
 | `scheduled_tasks.lock` | **Local-only.** Runtime state. Gitignored. |
@@ -23,6 +23,9 @@ Two things under here are per-machine and must never be committed — see **Loca
 | Event | Hook | |
 |---|---|---|
 | `PreToolUse(Bash)`, only when the command matches `git *` | `guard-local-only-staging.sh` | **Only ever denies.** Blocks staging the two local-only files, blocks credential-shaped paths, and blocks broad adds (`git add .`, `-A`, `--all`) that would sweep in whatever happens to be dirty. |
+| `PreToolUse(Bash)` | `deny-cd.sh` | **Only ever denies.** Blocks `cd` and `pushd` in command position. Once a command changes directory, `blockReadsOutsideWorkingDirectories` can't check the relative paths after it and refuses the call, so commands use absolute paths, `go -C server`, `git -C`, or the Read/Grep/Glob tools. Quoting isn't parsed, so a `; cd` inside a quoted string is also denied. |
+| `PreToolUse(Bash)` | `deny-variables-and-loops.sh` | **Only ever denies.** Blocks shell variables and loops: any `$NAME` or `${…}` expansion (environment variables included), any assignment or `export`/`local`/`declare`/`read` in command position, and `for`/`while`/`until`/`select`. `blockReadsOutsideWorkingDirectories` can't resolve run-time values without running the command, so it refuses the call; commands use literal paths and values, one call per item, or the Read/Grep/Glob tools instead. Single-quoted strings and quoted-delimiter heredoc bodies (`<<'EOF'`) are never expanded by the shell, so they are skipped — `awk '{print $NF}'` passes — and `$(…)`, `$((…))`, `$?` and `$1` pass. Double quotes aren't parsed, so a `; for` inside a double-quoted string is also denied. Since `deny-quotes.sh` refuses quotes outright, the single-quote exemption now only matters inside heredoc bodies. |
+| `PreToolUse(Bash)` | `deny-quotes.sh` | **Only ever denies.** Blocks any `'` or `"` in a Bash command. A quoted string is where an inline `bash -c`/`python -c`/`perl -e` program or an awk/sed script hides, and neither the permission rules nor the other hooks parse quoting. Heredocs are the escape hatch: each heredoc's delimiter quoting and body are skipped (`<<'EOF'`, `<<"EOF"`, `<<EOF`, `<<-EOF`), so a commit message goes through `git commit -F - <<'EOF'`. Here-strings (`<<<`) get no exemption. |
 | `PreToolUse(Edit\|Write)` | `allow-tracked-source-edits.sh` | **Only ever allows.** Auto-approves an edit when the target is a recognised source or config type *and* is already tracked by git. New files and unrecognised types fall through to the normal permission flow. |
 | `Stop` | `review-nudge.sh` | Inspects the working tree when a task finishes and, if reviewable source changed, blocks the stop to tell the main agent which review subagents to dispatch. Each agent is asked for **at most once per session**: the hook reads the session transcript to see which have already run. |
 

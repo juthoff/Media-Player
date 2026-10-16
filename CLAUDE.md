@@ -41,6 +41,10 @@ basis so `go test -race` can run at all.
 `make generate` needs `npm ci` to have run first — the TypeScript generator is a workspace
 devDependency, not something the script installs.
 
+Bash commands use no shell variables, no loops and no quotes — literal paths and values, one call
+per item, a heredoc for text with spaces or newlines, or the Read/Grep/Glob tools.
+`.claude/hooks/deny-variables-and-loops.sh` and `.claude/hooks/deny-quotes.sh` enforce it.
+
 ## Status
 
 The library is indexed, served, playable and behind a credential. On top of the build tooling, the
