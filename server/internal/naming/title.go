@@ -230,11 +230,16 @@ func normalizeSeparators(name string) string {
 // only once the name is a season at all, and turns the "" into a nil title,
 // which is the distinction beatsClaim reads.
 func titleAfterNumber(rest string) string {
-	// INVARIANT: scrub, then trim, then normalize. Trimming last leaves the
-	// number's separator to fool normalizeSeparators' "already spaced" guard (#392).
-	title := normalizeSeparators(trimTitle(StripControlAndBidi(rest)))
-	// Kept though the trim above already empties such a remainder: both callers
-	// route on "" alone — parseSeasonFolder's title == "" test (#382).
+	// INVARIANT: scrub, trim, collapse, in that order; the doc comment says
+	// why (#387, #392).
+	scrubbed := StripControlAndBidi(rest)
+	trimmed := trimTitle(scrubbed)
+	title := normalizeSeparators(trimmed)
+
+	// Kept though the trim above already empties a remainder that renders as
+	// nothing: parseSeasonFolder tests title == "" rather than asking
+	// visiblyEmpty itself, and relies on this guard to make that the same
+	// test (#382).
 	if visiblyEmpty(title) {
 		return ""
 	}
