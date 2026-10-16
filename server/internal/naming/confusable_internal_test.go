@@ -2,9 +2,10 @@
 // ReasonConfusableEpisode (#419): renderedName, which says what a folder or
 // file name looks like on screen, ignorableBeyondFormat, the extra set of
 // invisible runes it drops (#413), isHangulFiller, the part of that set it
-// reads as a space instead, and confusableCollision, which asks whether a
-// season number's winning folder, or an episode slot's winning file, has a
-// lookalike among the other names claiming it.
+// reads as a space instead, renderedFileName and renderedEpisodeName, its two
+// renderings of an episode file name (#419, #423), and confusableCollision,
+// which asks whether a season number's winning folder, or an episode slot's
+// winning file, has a lookalike among the other names claiming it.
 //
 // Package naming, not naming_test. numbering_test.go drives both end to end
 // through ParseSeries, one folder shape per row, and that is where the
@@ -48,8 +49,14 @@
 //     homoglyph that is not counted, episode file names carrying their
 //     extension — a decomposed, a grapheme-joiner and a tab twin and a tab or
 //     space before the extension that collide under renderedFileName, though
-//     not when the name is rendered whole, and one name under .mkv and .mp4
-//     that does not (#419) — and an empty and
+//     not when the name is rendered whole (#419); one name under .mkv and
+//     .mp4, under .m4v, under .MP4, padded to three digits, to two beside
+//     none, and padded differently under another extension, all colliding
+//     under renderedEpisodeName, the .mkv pair not under renderedFileName,
+//     and a case difference in the title, a separator difference, a space
+//     after the number or not, a Cyrillic homoglyph and "Dr. No" beside
+//     "Dr. Who" that do not (#423); a trailing space after the extension
+//     that only renderedFileName catches — and an empty and
 //     a nil list, each asked of the list as given and reversed so that the
 //     answer is shown not to depend on where in the list the lookalike sits
 //  3. ignorableBeyondFormat holds for the Default_Ignorable_Code_Points that
@@ -68,6 +75,13 @@
 //     the stem, which render away (#419), a doubled space inside it, a dot
 //     inside the stem, and a name with no dot, nothing before it, or nothing
 //     at all, which are rendered whole
+//  6. renderedEpisodeName sets aside an episode file name's extension and
+//     its number's padding (#423) — checks: the returned string for a plain
+//     name, an upper-case and another extension, a three-digit padding, a
+//     zero inside the number that is kept, a tab ending the stem, which
+//     renders away, a dot in the title and a suffix too long to be an
+//     extension, which are kept, and a trailing space after the extension,
+//     which keeps the extension too
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -571,13 +585,124 @@ func TestConfusableCollision(t *testing.T) {
 			want:   false,
 		},
 		{
-			// The extension is part of the rendered name, and a household can
-			// read it, so the two files stay an ordinary duplicate.
+			// The #423 case. The app shows neither file's extension, and nor
+			// does a default Finder or Explorer view, so the .mkv twin that
+			// sorts first ("k" below "p") would take the slot under the very
+			// title the household expects.
 			name:   "one episode name under two extensions",
+			winner: "01 - Der Wald.mkv",
+			names:  []string{"01 - Der Wald.mkv", "01 - Der Wald.mp4"},
+			render: renderedEpisodeName,
+			want:   true,
+		},
+		{
+			// The same pair under the whole-file-name rendering, which keeps the
+			// extension: this is why resolve asks renderedEpisodeName as well.
+			name:   "one episode name under two extensions rendered as a file name",
 			winner: "01 - Der Wald.mkv",
 			names:  []string{"01 - Der Wald.mkv", "01 - Der Wald.mp4"},
 			render: renderedFileName,
 			want:   false,
+		},
+		{
+			// "m4v" sorts below "mp4", so the twin wins by bytes.
+			name:   "an episode file name under .m4v beside the same name under .mp4",
+			winner: "02 - Lügen.m4v",
+			names:  []string{"02 - Lügen.m4v", "02 - Lügen.mp4"},
+			render: renderedEpisodeName,
+			want:   true,
+		},
+		{
+			// An upper-case extension sorts below a lower-case one, and a
+			// case-insensitive share is the only place the two cannot coexist.
+			name:   "an episode file name under .MP4 beside the same name under .mp4",
+			winner: "02 - Lügen.MP4",
+			names:  []string{"02 - Lügen.MP4", "02 - Lügen.mp4"},
+			render: renderedEpisodeName,
+			want:   true,
+		},
+		{
+			// A zero sorts below every other digit, so the more heavily padded
+			// spelling of one number wins by bytes.
+			name:   "an episode number padded to three digits beside two",
+			winner: "002 - Lügen.mp4",
+			names:  []string{"002 - Lügen.mp4", "02 - Lügen.mp4"},
+			render: renderedEpisodeName,
+			want:   true,
+		},
+		{
+			name:   "an episode number padded to two digits beside none",
+			winner: "02 - Lügen.mp4",
+			names:  []string{"02 - Lügen.mp4", "2 - Lügen.mp4"},
+			render: renderedEpisodeName,
+			want:   true,
+		},
+		{
+			// Both differences at once still render as one "2 - Lügen".
+			name:   "an episode number padded differently under another extension",
+			winner: "002 - Lügen.mkv",
+			names:  []string{"002 - Lügen.mkv", "02 - Lügen.mp4"},
+			render: renderedEpisodeName,
+			want:   true,
+		},
+		{
+			// Case inside the title is on screen, unlike the extension's.
+			name:   "an episode title differing only in case",
+			winner: "01 - Der Wald.mp4",
+			names:  []string{"01 - Der Wald.mp4", "01 - der wald.mp4"},
+			render: renderedEpisodeName,
+			want:   false,
+		},
+		{
+			// The separator is on screen: the padding is trimmed, not the space
+			// after the number, so "1- " and "1 - " stay apart.
+			name:   "an episode file name differing only in its separator",
+			winner: "01- Der Wald.mp4",
+			names:  []string{"01- Der Wald.mp4", "01 - Der Wald.mp4"},
+			render: renderedEpisodeName,
+			want:   false,
+		},
+		{
+			name:   "an episode file name with and without a space after the number",
+			winner: "01 X.mp4",
+			names:  []string{"01 X.mp4", "01X.mp4"},
+			render: renderedEpisodeName,
+			want:   false,
+		},
+		{
+			name:   "an episode file name beside its Cyrillic homoglyph twin",
+			winner: "01 - Der Wald.mp4",
+			names:  []string{"01 - Der Wald.mp4", "01 - Der W" + cyrillicSmallA + "ld.mp4"},
+			render: renderedEpisodeName,
+			want:   false,
+		},
+		{
+			// stripExtension refuses a suffix with a space in it, so neither
+			// name is cut at its dot. Cut at the last dot instead, both would
+			// render "1 - Dr" and two different episodes would collide.
+			name:   "a title with a dot in it beside another sharing its first word",
+			winner: "01 - Dr. No",
+			names:  []string{"01 - Dr. No", "01 - Dr. Who"},
+			render: renderedEpisodeName,
+			want:   false,
+		},
+		{
+			// The trailing-space twin is the one renderedEpisodeName misses:
+			// stripExtension keeps "mp4 " because of its space, so the stem is
+			// compared with ".mp4" still on it. renderedFileName catches it,
+			// which is why resolve asks both.
+			name:   "a trailing space after the extension under the episode rendering",
+			winner: "01 - Pilot.mp4",
+			names:  []string{"01 - Pilot.mp4", "01 - Pilot.mp4 "},
+			render: renderedEpisodeName,
+			want:   false,
+		},
+		{
+			name:   "a trailing space after the extension under the file-name rendering",
+			winner: "01 - Pilot.mp4",
+			names:  []string{"01 - Pilot.mp4", "01 - Pilot.mp4 "},
+			render: renderedFileName,
+			want:   true,
 		},
 		{
 			name:   "an empty list",
@@ -647,6 +772,49 @@ func TestRenderedFileName(t *testing.T) {
 			if got := renderedFileName(tc.in); got != tc.want {
 				t.Errorf("renderedFileName(%q) = %q, want %q — whitespace ending the stem must "+
 					"render away, or a twin spelled with it sorts first and takes the episode slot",
+					tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRenderedEpisodeName pins what of an episode file name is compared once
+// its extension and its number's padding are set aside (#423). See scenario 6
+// in the file header.
+func TestRenderedEpisodeName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "a plain name", in: "01 - Der Wald.mp4", want: "1 - Der Wald"},
+		{name: "an upper-case extension", in: "01 - Der Wald.MP4", want: "1 - Der Wald"},
+		{name: "another extension", in: "01 - Der Wald.m4v", want: "1 - Der Wald"},
+		{name: "a number padded to three digits", in: "002 - X.mp4", want: "2 - X"},
+		// Only the leading zeros go: a zero inside the number is part of it.
+		{name: "a zero inside the number", in: "10 - X.mp4", want: "10 - X"},
+		{name: "a tab ending the stem", in: "01 - X\t.mp4", want: "1 - X"},
+		// stripExtension refuses a suffix with a space in it, so the dot in
+		// the title does not cut it short.
+		{name: "a dot inside the title", in: "01 - Dr. No", want: "1 - Dr. No"},
+		// A suffix longer than any extension stripExtension accepts is kept.
+		{name: "a suffix too long to be an extension", in: "01 - X.backup", want: "1 - X.backup"},
+		// The gap renderedFileName covers: the space keeps "mp4 " from being
+		// read as an extension, so it stays in the rendered name, trimmed.
+		{name: "a trailing space after the extension", in: "01 - X.mp4 ", want: "1 - X.mp4"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: renderedEpisodeName's returned string.
+			t.Parallel()
+
+			if got := renderedEpisodeName(tc.in); got != tc.want {
+				t.Errorf("renderedEpisodeName(%q) = %q, want %q — an extension or padding left in "+
+					"lets a twin the app shows identically take the episode slot, and a title cut "+
+					"short makes two different episodes collide",
 					tc.in, got, tc.want)
 			}
 		})

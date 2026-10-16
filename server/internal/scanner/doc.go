@@ -714,7 +714,9 @@
 // slot, and the indexed episode's row — its ID, its MediaFileID and its title
 // — stays as the previous scan left it. An incremental and a full rescan reach
 // the same answer, so pressing "rescan everything" never hands the slot to the
-// lookalike either (#419).
+// lookalike either (#419). A twin differing only by its extension or by the
+// padding on its number — "02 - Lügen.m4v" or "002 - Lügen.mp4" — is withheld
+// the same way, and the indexed row stays just the same (#423).
 //
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile

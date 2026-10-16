@@ -311,9 +311,16 @@
 // the extension are compared apart, so whitespace hidden just before the dot
 // counts too. Then no file is trusted with the slot: every claimant is
 // reported, a third plainly different one included, nothing is written for it,
-// and an episode an earlier scan indexed there keeps its row (#419). A different extension, padding or
-// case is visible on screen, so "01 - Pilot.mkv" beside "01 - Pilot.mp4" or
-// "1 - Pilot.mp4" stays an ordinary duplicate.
+// and an episode an earlier scan indexed there keeps its row (#419). The
+// extension and the padding on the number count as hidden as well, because the
+// app shows only the title after the number and a default Finder or Explorer
+// view hides the extension: "02 - Lügen.m4v", "02 - Lügen.MP4" or
+// "002 - Lügen.mp4" beside "02 - Lügen.mp4" withholds the slot just the same,
+// and removing one copy settles it (#423). Case within the name is on screen,
+// so "01 - pilot.mp4" beside "01 - Pilot.mp4" stays an ordinary duplicate. So,
+// for now, does "01- Pilot.mp4" or "01. Pilot.mp4": the separator after the
+// number is not folded, although the app trims it from the title just as it
+// hides the padding, so such a twin still wins on bytes alone (#429).
 //
 // Two folders claiming one season number are the same problem a level up, which
 // is what a series holding both "Season 1" and "Staffel 01" produces. There the
@@ -343,7 +350,8 @@
 // too and withhold the season rather than being an ordinary duplicate. Titles
 // keep their variation selectors either way; only the comparison drops them.
 // Every rule in this paragraph and the next applies to file names claiming one
-// episode slot exactly as it does to folder names claiming one season.
+// episode slot exactly as it does to folder names claiming one season; only the
+// extension and padding fold above is for files alone.
 //
 // Two kinds of near-twin are deliberately not folded, and such a pair stays an
 // ordinary duplicate decided as any other. A letter from another script that

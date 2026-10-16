@@ -35,16 +35,20 @@
 //  5. two files resolving to one slot — checks: ParsedEpisode.Path of the file
 //     that won it, Unmatched.Path and Unmatched.Reason for the ones that did
 //     not, ParsedSeason.Episodes length
-//  6. files that render the same claiming one episode slot (#419) — checks:
-//     ParsedSeason.Number, ParsedSeason.NumberingMode, ParsedEpisode.Path,
-//     ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber,
-//     Unmatched.Path and Unmatched.Reason: when the slot's byte-first file has
-//     a lookalike — a decomposed letter, a combining grapheme joiner before the
-//     mark, a tab for a space, a doubled space, or one that sorts after it —
-//     every claimant, a third plainly different file included, is reported
-//     ReasonConfusableEpisode and the slot is left empty, while a plain winner
-//     beside a lookalike pair, a different extension, a case-only difference,
-//     padding and a Cyrillic homoglyph stay ordinary duplicates; an absolute
+//  6. files that render the same claiming one episode slot (#419, #423) —
+//     checks: ParsedSeason.Number, ParsedSeason.NumberingMode,
+//     ParsedEpisode.Path, ParsedEpisode.EpisodeNumber,
+//     ParsedEpisode.AbsoluteNumber, Unmatched.Path and Unmatched.Reason: when
+//     the slot's byte-first file has a lookalike — a decomposed letter, a
+//     combining grapheme joiner before the mark, a tab for a space, a tab
+//     before the extension, a doubled space, one that sorts after it, a
+//     trailing space after the extension, or a twin the app shows identically
+//     because it differs only by its extension (.mkv, .m4v, .MP4) or the
+//     padding on its number (#423) — every claimant, a third plainly
+//     different file included, is reported ReasonConfusableEpisode and the
+//     slot is left empty, while a plain winner beside a lookalike pair, a
+//     case-only difference in the title, a separator difference and a
+//     Cyrillic homoglyph stay ordinary duplicates; an absolute
 //     season with one withheld slot keeps its mode, and a season whose every
 //     slot is withheld yields no season yet still anchors the next one — except
 //     on a truncated call or for season zero — and a series whose only season
@@ -1092,27 +1096,119 @@ func TestParseSeriesNumbering(t *testing.T) {
 				},
 			},
 			{
-				// The extension is part of the name compared, and a household can
-				// read it: this is the ordinary duplicate it always was, the .mkv
-				// winning because "k" sorts below "p".
-				name: "the same name under two extensions stays an ordinary duplicate",
+				// The app shows neither extension, and nor does a default Finder or
+				// Explorer view, so the .mkv — winning on bytes because "k" sorts
+				// below "p" — would take the slot under the very title the
+				// household expects. Neither is trusted (#423).
+				name: "the same name under two extensions is withheld",
 				files: []string{
 					"Season 01/01 - Der Wald.mkv",
 					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
 				},
 				wantSeasons: []seasonWant{{
 					number: 1,
 					mode:   library.NumberingSeasonRelative,
 					episodes: []episodeWant{
-						{number: 1, path: "Serie/Season 01/01 - Der Wald.mkv"},
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
 					},
 				}},
 				wantUnmatched: []naming.Unmatched{
-					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+					{Path: "Serie/Season 01/01 - Der Wald.mkv", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
 				},
 			},
 			{
-				// Case is visible on screen, so it is not folded.
+				// The #423 report: "m4v" sorts below "mp4", so the twin wins the
+				// slot on bytes.
+				name: "a .m4v twin beside the .mp4 is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Lügen.m4v",
+					"Season 01/02 - Lügen.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/02 - Lügen.m4v", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// An upper-case extension sorts below its lower-case spelling and
+				// is case the app never shows. A case-insensitive volume cannot
+				// hold both, but the share a scan reads need not be one.
+				name: "a .MP4 twin beside the .mp4 is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Lügen.MP4",
+					"Season 01/02 - Lügen.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/02 - Lügen.MP4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A zero sorts below every other digit, so the more heavily padded
+				// spelling sorts first — before even episode 1 — and would take
+				// slot 2 although the app shows it as the same episode.
+				name: "a twin padded to three digits is withheld",
+				files: []string{
+					"Season 01/002 - Lügen.mp4",
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Lügen.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/002 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Whitespace after the extension keeps stripExtension from reading
+				// "mp4 " as one, so only the whole-file-name comparison sees this
+				// twin. It sorts after the plain name, which is the winner here, and
+				// the slot is withheld all the same.
+				name: "a twin with a trailing space after the extension is withheld",
+				files: []string{
+					"Season 01/01 - Pilot.mp4",
+					"Season 01/01 - Pilot.mp4 ",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Pilot.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - Pilot.mp4 ", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Case within the title is visible on screen, so it is not folded,
+				// unlike the case of an extension the app never shows.
 				name: "two names differing only in case stay an ordinary duplicate",
 				files: []string{
 					"Season 01/01 - Der Wald.mp4",
@@ -1130,12 +1226,36 @@ func TestParseSeriesNumbering(t *testing.T) {
 				},
 			},
 			{
-				// Padding is visible too: "1" and "01" are one number but two
-				// names a household can tell apart.
-				name: "a padded and an unpadded spelling of one name stay an ordinary duplicate",
+				// Padding is not visible: the app shows the number it resolved,
+				// never the digits as written, so "1" and "01" are one episode on
+				// screen and the padded spelling, sorting first, would win it on
+				// bytes (#423).
+				name: "a padded and an unpadded spelling of one name are withheld",
 				files: []string{
 					"Season 01/1 - Der Wald.mp4",
 					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/1 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// The separator after the number is on screen, and only the zeros
+				// in front of the number are set aside, so "1 - " and "1- " stay
+				// two names; the spaced one sorts first and keeps the slot.
+				name: "two names differing only in the separator stay an ordinary duplicate",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01- Der Wald.mp4",
 				},
 				wantSeasons: []seasonWant{{
 					number: 1,
@@ -1145,7 +1265,7 @@ func TestParseSeriesNumbering(t *testing.T) {
 					},
 				}},
 				wantUnmatched: []naming.Unmatched{
-					{Path: "Serie/Season 01/1 - Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+					{Path: "Serie/Season 01/01- Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
 				},
 			},
 			{

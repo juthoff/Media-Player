@@ -138,7 +138,9 @@ type Override struct {
 // The same holds one level down: an episode slot whose winning file has a
 // lookalike in the same season folder is withheld, every file claiming it
 // coming back ReasonConfusableEpisode, and a season left with no episode at
-// all still anchors the next from the numbers written on its files (#419).
+// all still anchors the next from the numbers written on its files (#419). A
+// twin under the same name with only a different extension or padding counts as
+// a lookalike too, since the app shows neither (#423).
 //
 // override forces the numbering mode for whichever seasons it names, in place
 // of this function's own detection; its zero value overrides nothing. It
@@ -348,8 +350,7 @@ type seasonFile struct {
 	path string
 	// name is the filename as written, the last segment of path and extension
 	// included. It is what resolve hands confusableCollision when two files
-	// claim one episode slot, so a twin differing only by its extension stays an
-	// ordinary duplicate.
+	// claim one episode slot; the renderers decide which parts of it count.
 	name string
 	// written is the number as it appears at the front of the filename.
 	written int
@@ -582,9 +583,9 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // the same as winner under render, and so cannot be told apart from it by the
 // household looking at the share. It is asked of the season folders claiming
 // one season number (#399), rendered by renderedName, and of the files in one
-// season folder claiming one episode slot (#419), rendered by
-// renderedFileName; a file's extension is part of its name, so "01 -
-// Pilot.mkv" and "01 - Pilot.mp4" are told apart and stay a duplicate.
+// season folder claiming one episode slot (#419), asked once rendered by
+// renderedFileName and once by renderedEpisodeName, which also folds the
+// extension and the number's padding the app never shows (#423).
 //
 // beatsClaim's last resort is a byte comparison, so between two such names the
 // winner is whichever spelling sorts first, and a folder can be named to sort
@@ -618,6 +619,27 @@ func renderedFileName(name string) string {
 	}
 
 	return renderedName(name[:dot]) + "." + renderedName(name[dot+1:])
+}
+
+// renderedEpisodeName is renderedName for what the app shows of an episode
+// file: its extension is cut by stripExtension and the zeros padding its number
+// are trimmed, so "02 - Lügen.m4v", "02 - Lügen.MP4" and "002 - Lügen.mp4" all
+// render as "2 - Lügen" beside "02 - Lügen.mp4" (#423). The app shows neither
+// the extension nor the number as written, and a default Finder or Explorer
+// view hides the extension too, so a twin differing only there sorts first and
+// takes the slot under the very title the household expects.
+//
+// The extension is cut by stripExtension rather than at the last dot, the same
+// call that reads the episode title, so a suffix it refuses — "Dr. No", a
+// ".backup" — stays part of the name and "01 - Dr. No" never matches
+// "01 - Dr. Who". Only the leading zeros go, not the whole number: every name
+// reaching here parsed a number of at least 1, and every claimant of one slot
+// wrote the same value, so a digit is always left in front and the separator
+// after it survives renderedName's edge trim. Case within the title stays
+// apart, being visible on screen, and so does the separator after the number,
+// "01 - Pilot" beside "01- Pilot", although the app trims it from the title.
+func renderedEpisodeName(name string) string {
+	return renderedName(strings.TrimLeft(stripExtension(name), "0"))
 }
 
 // renderedName is what a folder or file name looks like on screen, for
@@ -731,8 +753,9 @@ func seasonSegments(cleaned string) (string, string, bool) {
 //
 // Two files resolving to one slot are settled by path order, the first one
 // winning, unless any other claimant's name renders the same as the winner's
-// (confusableCollision): then every claimant of the slot is reported as
-// ReasonConfusableEpisode and none is placed (#419).
+// (confusableCollision), whole or with its extension and padding set aside:
+// then every claimant of the slot is reported as ReasonConfusableEpisode and
+// none is placed (#419, #423).
 //
 // forced, when not the zero value, replaces whatever resolveMode would have
 // decided — the caller has already worked out whether an Override applies to
@@ -784,7 +807,15 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 	// rendering every episode would otherwise pay for on every scan.
 	withheld := map[int]bool{}
 	for number, names := range claimants {
-		if len(names) > 1 && confusableCollision(names[0], names, renderedFileName) {
+		// The first check catches a lookalike spelling of the whole filename
+		// (#419); the second a twin differing only by its extension, the case of
+		// that extension or the padding on its number, which the app and a default
+		// Finder or Explorer view show identically (#423). For any extension the
+		// scanner indexes the second covers the first, but ParseSeries takes
+		// whatever paths it is handed, and stripExtension keeps a suffix with
+		// whitespace in it, so "01 - Pilot.mp4 " is caught only by the first.
+		if len(names) > 1 && (confusableCollision(names[0], names, renderedFileName) ||
+			confusableCollision(names[0], names, renderedEpisodeName)) {
 			withheld[number] = true
 		}
 	}

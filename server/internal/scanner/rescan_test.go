@@ -97,6 +97,12 @@
 //     a lookalike pair already present at the first scan — checks: the
 //     counters, that neither claimant became episode 2, the report entries and
 //     both claimants' media_file rows
+//  19. a twin under another extension added beside an indexed episode
+//     withholds the slot rather than taking it (#423) — checks: the counters
+//     of three scans, an incremental and an unchanged rescan among them; the
+//     season row's ID and EpisodeCount; every episode's ID and MediaFileID
+//     against the first scan's; every report entry's Path and Reason being
+//     ReasonConfusableEpisode; and the twin's media_file row
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -126,9 +132,10 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
-// The two claimants of episode slot 2 in the lookalike-file scenarios (#419).
-// The non-ASCII runes are spelled out by code point, as the naming tests do, so
-// that a diff shows them and no editor can normalise or strip them.
+// The claimants of episode slot 2 in the lookalike-file scenarios (#419) and
+// the extension-twin scenario (#423). The non-ASCII runes are written as
+// literals, so each constant's comment names them by code point: a diff or an
+// editor may not show them, and a reviewer has to be able to check them.
 const (
 	// episodeTwo is "02 - Lügen.mp4" with a precomposed U+00FC.
 	episodeTwo = "02 - Lügen.mp4"
@@ -136,6 +143,9 @@ const (
 	// JOINER, then U+0308 COMBINING DIAERESIS. It sorts before episodeTwo, and
 	// unlike a plain decomposed spelling no filesystem folds it into episodeTwo.
 	episodeTwoTwin = "02 - Lu͏̈gen.mp4"
+	// episodeTwoExtensionTwin is episodeTwo under .m4v (#423): the app shows
+	// the two identically, and it sorts first because "4" is below "p".
+	episodeTwoExtensionTwin = "02 - Lügen.m4v"
 )
 
 // TestRescan checks how a scan reconciles a library that changed. See the file
@@ -1135,6 +1145,99 @@ func TestRescan(t *testing.T) {
 
 		// Nothing changed on disk: the withheld state is stable rather than
 		// churning.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
+		checkWithheldSlot(t, "an unchanged rescan")
+	})
+
+	t.Run("an extension twin beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
+		// Attributes checked: Counts after each of four scans; the season row's
+		// ID and EpisodeCount; every episode's ID and MediaFileID against the
+		// first scan's; every report entry by path and Reason; and that the
+		// twin's file has a media_file row.
+		//
+		// The #423 counterpart to the scenario above: "m4v" sorts below "mp4",
+		// and the app shows neither extension, so without the withholding rule
+		// the twin would take slot 2 under the very title the household expects.
+		// An .m4v rather than an .MP4 twin because a case-insensitive volume, as
+		// APFS is by default, would open the original rather than create a
+		// second file.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		before := seasonsOf(t, db, dark.ID)
+		if len(before) != 1 || before[0].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %v, want Season 01 alone with its two episodes", before)
+		}
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %v, want the two under Season 01", episodesBefore)
+		}
+
+		writeMedia(t, series, "Dark/Season 01/"+episodeTwoExtensionTwin, defaultFiller)
+
+		wantReport := []string{
+			"Dark/Season 01/" + episodeTwoExtensionTwin + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwo + ": " + naming.ReasonConfusableEpisode,
+		}
+		// checkWithheldSlot asserts the state both later scans must leave: the
+		// first scan's season and episode rows intact, episode 2 still on the
+		// .mp4, and both claimants of slot 2 reported. scan names the run for
+		// the failure message.
+		checkWithheldSlot := func(t *testing.T, scan string) {
+			t.Helper()
+
+			seasons := seasonsOf(t, db, dark.ID)
+			if len(seasons) != 1 || seasons[0].ID != before[0].ID || seasons[0].EpisodeCount != 2 {
+				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
+					"with both episodes — a withheld slot writes nothing, so it removes nothing either",
+					scan, seasons, before[0].ID)
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — a twin under "+
+					"another extension must not take a household's indexed episode away", scan,
+					episodes, episodesBefore)
+			}
+			for i, episode := range episodes {
+				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
+					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
+						"same file, so the slot still plays what the household put there",
+						scan, i, episode, episodesBefore[i])
+				}
+			}
+
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
+					"original included, and nothing else", scan, got, wantReport)
+			}
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 2})
+		checkWithheldSlot(t, "the rescan that added the twin")
+		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoExtensionTwin)
+
+		// A full rescan re-reads every file and must reach the same answer, as
+		// in the scenario above.
+		status = runScan(t, s, scanner.Request{Full: true})
+		checkCounts(t, status.Counts, counts{seen: 3, updated: 3, unmatched: 2})
+		checkWithheldSlot(t, "a full rescan")
+
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
 		checkWithheldSlot(t, "an unchanged rescan")
