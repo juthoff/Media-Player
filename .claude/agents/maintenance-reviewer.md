@@ -36,8 +36,8 @@ Strict, zero-overlap split. The dividing line is **position**, not visibility:
 | Found a real bug? | Both: surface in **Open questions**, never fix. |
 
 If a declaration is missing its doc comment, that is `doc-author`'s gap — note it in **Open
-questions**, don't fill it. When run alongside `doc-author` in parallel, assume that agent is
-producing the declaration-level docs; do not duplicate their content inside bodies.
+questions**, don't fill it. `doc-author` runs before you, never at the same time, so the
+declaration-level docs are already in place; do not duplicate their content inside bodies.
 
 ## Never comment generated code
 

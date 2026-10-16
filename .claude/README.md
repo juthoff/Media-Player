@@ -31,13 +31,15 @@ Two things under here are per-machine and must never be committed — see **Loca
 | `PreToolUse(Bash)` | `deny-sed-awk.sh` | **Only ever denies.** Blocks `sed`, `awk` and `gawk` in command position, after a pipe and behind `xargs`/`env`/`exec` included. Their scripts can open and write any file, so the read block can't vet them. Line ranges go through the Read tool with an offset and replacements through the Edit tool. |
 | `PreToolUse(Bash)` | `deny-outside-paths.sh` | **Only ever denies.** Blocks a path token starting with `~`, any `..` component, and an absolute path outside the project directory, the `/private/tmp/claude-`/`/tmp/claude-` scratchpad and `/dev/`. The read block refuses those with no way to approve them; the deny names the token and points at `go -C server doc`/`list -m -json` for module source, or `/add-dir`. URLs (`https://…`) and `HEAD~1` are not path tokens. |
 | `PreToolUse(Edit\|Write)` | `allow-tracked-source-edits.sh` | **Only ever allows.** Auto-approves an edit when the target is a recognised source or config type *and* is already tracked by git. New files and unrecognised types fall through to the normal permission flow. |
-| `Stop` | `review-nudge.sh` | Inspects the working tree when a task finishes and, if reviewable source changed, blocks the stop to tell the main agent which review subagents to dispatch. Each agent is asked for **at most once per session**: the hook reads the session transcript to see which have already run. |
+| `Stop` | `review-nudge.sh` | Inspects the working tree when a task finishes and, if reviewable source changed, blocks the stop to tell the main agent which subagents to dispatch, in the fixed order below. Each agent is asked for **at most once per session**: the hook reads the session transcript to see which have already run. |
 
 `review-nudge.sh` is the consequential one. It filters out generated trees, `node_modules`, build
 output, `.d.ts`/`.min.js`/`.map`, `.claude/*` and test files, works out which languages were touched,
-and then asks for `go-best-practices` (only if `.go` changed), `typescript-best-practices` (only if
-`.ts`/`.tsx` changed), `security-review`, `test-author`, `doc-author` and `maintenance-reviewer`
-**in parallel** — and only afterwards, sequentially, `followup-tracker`.
+and then asks for the agents in [the fixed order](#agent-order): `test-author`, `doc-author`,
+`maintenance-reviewer`, the read-only reviewers (`go-best-practices` only if `.go` changed,
+`typescript-best-practices` only if `.ts`/`.tsx` changed, `security-review` always),
+`followup-tracker`. The
+steps are renumbered after the ones already dispatched are dropped.
 
 It asks for each of those **once per session, not once per stop**. The hook fires on every turn end
 while the tree is dirty, and its `stop_hook_active` guard only covers the one continuation the block
@@ -50,17 +52,34 @@ already been dispatched — by an earlier nudge or by a slash command's own revi
 is left to ask for it stays silent; a missing transcript degrades to nudging everything, never to
 silence.
 
-The parallelism rests on two invariants stated in the hook's own header, and both must be
-re-validated before that list is changed:
+### Agent order
 
-1. Every agent in the parallel batch is report-only or plan-mode, so nothing writes and they cannot
-   collide.
-2. `doc-author` and `maintenance-reviewer` are lane-split **by position** — doc comments attached to
-   declarations belong to the first, comments inside function bodies to the second. They would
-   otherwise both rewrite the same files.
+The hook and every command call the agents in one fixed order:
 
-`followup-tracker` runs last because it has a real information dependency: it records what the other
-agents surfaced.
+| # | Agent | Writes? | Runs |
+|---|---|---|---|
+| 1 | `Explore` | no | plan mode, may fan out |
+| 2 | `Plan` | no | plan mode |
+| 3 | `test-author` | yes | alone |
+| 4 | `doc-author` | yes | alone |
+| 5 | `maintenance-reviewer` | yes | alone |
+| 6 | `go-best-practices` · `typescript-best-practices` · `security-review` | no | together, in one message; findings applied after |
+| 7 | `followup-tracker` | yes (GitHub issues) | alone |
+| 8 | `commit-planner`, then `git commit` | no | alone, commands only — the commit is last |
+
+**An agent that can write never runs at the same time as another agent.** The writers start in plan
+mode, but once a plan is approved they implement it, and two writers implementing at once edit the
+same files from stale reads. So a writer is always the only Agent call in its message, and the next
+agent starts only after it has returned. Only the read-only reviewers share a message.
+
+The order itself: every writer runs first, so the read-only reviewers form one batch at the end and
+review the finished change — tests, docs and inline comments included. `followup-tracker` follows
+them because it records what every earlier agent deferred, the reviewers' unaddressed findings
+among them, and the commit comes after that, so it can cite the new follow-up issues and nothing
+writes to the tree once it is made. `doc-author` and
+`maintenance-reviewer` are still lane-split **by position** (doc comments attached to declarations
+belong to the first, comments inside function bodies to the second), so the later one never
+rewrites the earlier one's work.
 
 ## `bin/gh`
 
@@ -93,13 +112,14 @@ read before writing doc comments.
 
 `next-issue`, `next-server-issue`, `next-frontend-issue`, `finish-issue`, `ship-issue`. All share
 one skeleton: enter plan mode as the very first action, pick and investigate the issue, write a plan,
-get it approved, then solve → test → document → review → commit → push → PR → close → file
-follow-ups.
+get it approved, then solve → test → document → comment internals → review → file follow-ups →
+commit → push → PR → close (or merge, in `ship-issue`).
 
-Every agent in a command run is invoked **at most once per issue**. The review step runs the
-read-only reviewers in parallel, applies their findings, and only then runs `maintenance-reviewer`
-once, in implement mode — it is the one reviewer that writes, so it goes after the batch rather than
-in it, and it is never called a second time to apply what it proposed.
+Every agent in a command run is invoked **at most once per issue**, in [the fixed
+order](#agent-order), which each command repeats in its own "Agent order" section.
+`maintenance-reviewer` runs once, alone, in implement mode, before the review step — it is the one
+reviewer that writes, so it goes ahead of the batch rather than in it, and it is never called a
+second time to apply what it proposed.
 
 Scope routing is explicit in the two narrow ones: if an issue needs a contract change it is **not**
 server-only and **not** frontend-only, because the other client's types regenerate with it. That is

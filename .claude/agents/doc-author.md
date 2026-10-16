@@ -40,7 +40,8 @@ is a `description` in the spec — document there instead, and say so in your ou
 
 ## Scope boundary vs. `maintenance-reviewer`
 
-Zero-overlap split, so the two agents can run in parallel:
+Zero-overlap split, so neither agent overwrites the other's comments. The two never run at the same
+time — you run first, `maintenance-reviewer` right after you:
 
 | Surface | Owner |
 |---|---|
