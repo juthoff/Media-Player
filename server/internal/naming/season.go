@@ -27,15 +27,27 @@ const maxSeasonDigits = 4
 // numberSeparators are the characters skipped between the season word and its
 // number, so that "Season 4", "Season_04" and "Season.4" all read alike.
 //
-// The trim below runs this cutset and every rune unicode.IsSpace reports
-// together, the same widening trimTitle applies at a title's edge (#391): a
-// no-break space between the word and its digits would otherwise shield an
-// ASCII separator behind it, or stand there on its own, and leave
-// leadingDigits nothing to read — dropping the folder as a season entirely
-// rather than merely mis-trimming it (#395). The space and the tab stay
-// listed here regardless, as the two whitespace runes that are separators in
-// their own right.
+// Never the whole rule: isNumberSeparator widens it to every rune
+// unicode.IsSpace reports. The space and the tab stay listed here regardless,
+// as the two whitespace runes that are separators in their own right.
 const numberSeparators = " \t-–—_."
+
+// isNumberSeparator reports whether r may stand between a season word and its
+// digits: anything in numberSeparators, or any rune unicode.IsSpace reports.
+//
+// Whitespace is in it for the same reason trimTitle takes it at a title's edge
+// (#391): a no-break space between the word and its digits would otherwise
+// shield an ASCII separator behind it, or stand there on its own, and leave
+// leadingDigits nothing to read — dropping the folder as a season entirely
+// rather than merely mis-trimming it (#395).
+//
+// Unlike trimTitle's cutset it has no isKeptJoiner clause, and that is the
+// point rather than drift: a zero-width joiner between the word and its digits
+// is not skipped, so parseSeasonFolder declines the folder instead of reading
+// it as a season it may not be.
+func isNumberSeparator(r rune) bool {
+	return strings.ContainsRune(numberSeparators, r) || unicode.IsSpace(r)
+}
 
 // parseSeasonFolder reads a season number, and any title beyond it, out of a
 // directory name.
@@ -59,11 +71,12 @@ const numberSeparators = " \t-–—_."
 // not a season folder at all. A false ok comes back with 0 and a nil title, so
 // there is no partial answer to mistake for a season nobody claimed.
 //
-// What may stand between the word and the digits is anything in
-// numberSeparators, whitespace of any kind, any mixture of the two, or nothing
-// at all (#395) — and nothing else: a zero-width joiner wedged in there is not
-// skipped the way a title's edge would skip it, so the folder is declined
-// rather than read as a season it may not be. The name's own outer whitespace
+// What may stand between the word and the digits is any run of runes
+// isNumberSeparator accepts — anything in numberSeparators, whitespace of any
+// kind, any mixture of the two — or nothing at all (#395), and nothing else: a
+// zero-width joiner wedged in there is not skipped the way a title's edge would
+// skip it, so the folder is declined rather than read as a season it may not
+// be; isNumberSeparator's doc carries the why. The name's own outer whitespace
 // is trimmed before the word is looked for, but the word must start what is
 // left; a name that carries it anywhere further in is a folder that mentions a
 // season rather than one that declares itself to be one.
@@ -73,11 +86,7 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 		return 0, nil, false
 	}
 
-	// Not trimTitle's predicate: no isKeptJoiner clause, so a joiner between
-	// the word and its digits declines the folder rather than being skipped.
-	rest = strings.TrimLeftFunc(rest, func(r rune) bool {
-		return strings.ContainsRune(numberSeparators, r) || unicode.IsSpace(r)
-	})
+	rest = strings.TrimLeftFunc(rest, isNumberSeparator)
 
 	digits := leadingDigits(rest)
 	if digits == "" {
