@@ -33,10 +33,12 @@ itself the capability (issue #196). Every operation the contract declares now ha
 | `go.mod`, `go.sum` | The module — `github.com/juthoff/Media-Player/server`, Go 1.26. The only Go module in the repository. |
 | `contract_test.go`, `generated_output_test.go`, `generate_script_test.go` | Repository-level checks. See below. |
 
-Three direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
+Four direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
 which the generated code is written against), `gopkg.in/yaml.v3` (the configuration file, and the
-tests that parse the contract — pure Go with no transitive dependencies) and `modernc.org/sqlite`
-(the index). The last is the only one with a dependency tree of its own, and every package in it is
+tests that parse the contract — pure Go with no transitive dependencies), `golang.org/x/text`
+(only `unicode/norm`, so `internal/naming` compares season-folder names in Unicode canonical form;
+the standard library's copy is vendored and cannot be imported) and `modernc.org/sqlite` (the
+index). The last is the only one with a dependency tree of its own, and every package in it is
 pure Go: that is the point of choosing it over the cgo driver, and `make build-linux-arm64` is what
 proves it still holds. Everything else in `go.mod` is indirect, pulled in by the `tool` directive for
 oapi-codegen; module graph pruning keeps it out of the binary.

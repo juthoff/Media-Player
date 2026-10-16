@@ -114,7 +114,11 @@ import (
 // is exercising a name that already carries a genuinely-encoded U+FFFD,
 // indistinguishable from either of those once decoded. invalidUTF8Byte is
 // none of the above — not a rune this package recognises by category, but a
-// single byte that is not valid UTF-8 on its own.
+// single byte that is not valid UTF-8 on its own. precomposedADiaeresis,
+// combiningDiaeresis and cyrillicSmallA are none of these either: visible
+// letters and marks, named only because a case built from them is about which
+// encoding of a letter it carries, and an editor that normalised a pasted
+// literal would erase exactly that difference.
 const (
 	// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE, which renders everything
 	// after it in reverse until something ends it.
@@ -204,6 +208,22 @@ const (
 	// space — a list widened only as far as U+00A0 answers noBreakSpace and
 	// still hands back a blank tile here (#386).
 	ideographicSpace = string(rune(0x3000))
+	// precomposedADiaeresis is U+00E4 LATIN SMALL LETTER A WITH DIAERESIS: the
+	// single-rune "ä" most clients write, and the form the lookalike rule
+	// composes every spelling of it into. Named so that a case pairing it with
+	// its decomposed twin cannot be silently normalised into two identical
+	// strings by an editor (#406).
+	precomposedADiaeresis = string(rune(0x00E4))
+	// combiningDiaeresis is U+0308 COMBINING DIAERESIS: the mark a decomposed
+	// "ä" carries after its plain "a", the spelling a Mac writes over SMB. It
+	// draws exactly like precomposedADiaeresis and sorts below it, so a
+	// decomposed season folder wins the byte tie-break against its composed
+	// twin (#406).
+	combiningDiaeresis = string(rune(0x0308))
+	// cyrillicSmallA is U+0430 CYRILLIC SMALL LETTER A: a homoglyph of Latin
+	// "a" with no canonical decomposition, so the lookalike rule — canonical
+	// composition only — deliberately does not count it (#406).
+	cyrillicSmallA = string(rune(0x0430))
 	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
 	// unlike every constant above, it is not a rune StripControlAndBidi
 	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for

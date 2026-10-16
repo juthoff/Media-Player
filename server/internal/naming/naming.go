@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
@@ -576,8 +578,11 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // beatsClaim's last resort is a byte comparison, so between two such names the
 // winner is whichever spelling sorts first, and a folder can be named to sort
 // first: "Season\r01" beats "Season 01" because a carriage return sorts below a
-// space (#399). Reporting the collision is the only answer that does not hand
-// the number to whoever chose the cleverer bytes.
+// space (#399). Nor does it take cleverness: a folder name a Mac writes over
+// SMB can arrive decomposed, and "a" plus a combining diaeresis sorts below the
+// precomposed "ä" another client wrote, so the Mac's spelling wins (#406).
+// Reporting the collision is the only answer that does not hand the number to
+// whichever spelling happens to have the lower bytes.
 func confusableCollision(winner string, names []string) bool {
 	rendered := renderedName(winner)
 
@@ -596,17 +601,31 @@ func confusableCollision(winner string, names []string) bool {
 // markControlAndBidi treats as invisible — reusing those predicates so the rule
 // cannot drift from the title rules. Case is deliberately left alone:
 // "season 01" and "Season 01" look different, and stay an ordinary duplicate.
+//
+// What is left is put in Unicode canonical form (NFC), because two canonically
+// equivalent spellings draw identically: "Anfänge" spelled with "a" plus U+0308
+// COMBINING DIAERESIS, as a Mac can write it over SMB, is the precomposed
+// "Anfänge" on screen (#406). That also folds the canonical singletons, such as
+// the Kelvin sign into K, which Unicode defines as the same character.
+// Compatibility folding (NFKC) is deliberately not used: it merges characters
+// that look different, such as fullwidth letters or superscripts, and a
+// household can tell those apart — see the package comment.
 func renderedName(name string) string {
 	// dropsFromTitle spares whitespace controls, so a carriage return survives
 	// this map for strings.Fields to turn into the space it draws as, rather
 	// than being dropped and gluing "Season\r01" into "Season01" (#399).
-	visible := strings.Map(func(r rune) rune {
+	dropped := strings.Map(func(r rune) rune {
 		if dropsFromTitle(r) || isKeptJoiner(r) {
 			return -1
 		}
 
 		return r
 	}, name)
+
+	// Normalisation runs after the drop, not before: any dropped rune between a
+	// letter and its combining mark, a joiner say, blocks composition, so
+	// normalising first would leave the pair decomposed once the rune is gone.
+	visible := norm.NFC.String(dropped)
 
 	return strings.Join(strings.Fields(visible), " ")
 }

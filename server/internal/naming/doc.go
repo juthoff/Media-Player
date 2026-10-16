@@ -315,6 +315,21 @@
 // nothing is resolved for that season, and the next season's numbering still
 // reads it as the season before (#399).
 //
+// Two spellings of one text are lookalikes too: "Die Anfänge" typed with a
+// precomposed ä beside the decomposed "a" plus combining diaeresis a Mac can
+// write over SMB. Names are compared in Unicode canonical form (NFC), so
+// canonically equivalent spellings — the Kelvin sign and K among them — are one
+// name (#406).
+//
+// Two kinds of near-twin are deliberately not folded, and such a pair stays an
+// ordinary duplicate decided as any other. A letter from another script that
+// merely looks the same, a Cyrillic "а" for a Latin "a", is a different
+// character: recognising it as a lookalike needs the Unicode confusables data
+// this package does not carry, and a mixed-script library has every right to
+// both. A compatibility variant, such as a fullwidth letter or a superscript,
+// is one compatibility folding (NFKC) would merge, but it looks different on
+// screen, and a household can tell the two folders apart.
+//
 // A path handed in twice counts as two files, so the second one is reported as
 // a duplicate of the first. A walk does not produce that, and de-duplicating
 // here would hide a caller sending the same file twice rather than fix it.

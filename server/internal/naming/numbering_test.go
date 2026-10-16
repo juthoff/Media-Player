@@ -41,13 +41,14 @@
 //     only the one where the titled folder happens to sort first, and with a
 //     folder titled in nothing but a kept zero-width joiner counting as a
 //     plain form rather than a titled one (#382); and, when the winning folder
-//     has a lookalike — a carriage return, a leading space, a doubled space or
-//     a directional override away from it — every file under every claimant
-//     reported as ReasonConfusableSeasonFolder with no season written, while a
-//     lookalike pair that lost to a plain folder and a case-only difference
-//     stay ordinary duplicates, and the withheld number still anchors the
-//     season after it exactly as an indexed one would: across claimants, never
-//     for season zero, never on a truncated call, and not at all when it
+//     has a lookalike — a carriage return, a leading space, a doubled space, a
+//     directional override or a decomposed rather than precomposed letter
+//     away from it (#406) — every file under every claimant reported as
+//     ReasonConfusableSeasonFolder with no season written, while a lookalike
+//     pair that lost to a plain folder, a case-only difference and a Cyrillic
+//     homoglyph stay ordinary duplicates, and the withheld number still anchors
+//     the season after it exactly as an indexed one would: across claimants,
+//     never for season zero, never on a truncated call, and not at all when it
 //     yielded no number (#399) — checks additionally
 //     ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
 //     ParsedEpisode.AbsoluteNumber of the season after the withheld one
@@ -1111,6 +1112,46 @@ func TestParseSeriesNumbering(t *testing.T) {
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
 					{Path: "Serie/Season 01 - Die " + bidiOverride + "Anfänge/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// The #406 case, and one nobody has to contrive: a Mac writes
+				// the title decomposed over SMB, another client writes it
+				// composed, and the two draw identically. The decomposed one
+				// sorts first ("a" is below the lead byte of "ä") and so would
+				// win the byte tie-break; instead the number is withheld.
+				name: "two titled folders differing only in canonical composition",
+				files: []string{
+					"Season 01 - Die Anf" + precomposedADiaeresis + "nge/01 - Der Wald.mp4",
+					"Season 01 - Die Anfa" + combiningDiaeresis + "nge/01 - Die Nacht.mp4",
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - Die Anfa" + combiningDiaeresis + "nge/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+					{Path: "Serie/Season 01 - Die Anf" + precomposedADiaeresis + "nge/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// The fold is canonical composition only. A Cyrillic "а" is a
+				// different letter that merely looks the same, so the pair is
+				// an ordinary duplicate: the Latin spelling sorts first and
+				// keeps the number, and the homoglyph folder is reported as
+				// losing it rather than as a collision.
+				name: "two titled folders differing only by a Cyrillic homoglyph",
+				files: []string{
+					"Season 01 - Der Wald/01 - Der Wald.mp4",
+					"Season 01 - Der W" + cyrillicSmallA + "ld/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01 - Der Wald",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01 - Der Wald/01 - Der Wald.mp4"},
+					},
+				}},
+				wantTitle: ptr("Der Wald"),
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - Der W" + cyrillicSmallA + "ld/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
 			},
 			{

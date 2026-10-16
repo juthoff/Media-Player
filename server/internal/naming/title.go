@@ -344,7 +344,9 @@ func dropsFromTitle(r rune) bool {
 // Nothing else is touched. This is a defence against a title that renders as
 // something other than what it says, or as nothing at all, rather than a
 // general Unicode sanitiser: nothing is case-folded, normalised, or mapped
-// away as a confusable.
+// away as a confusable. renderedName's canonical form is not an exception: it
+// exists only to compare two season-folder names, and no title is built from
+// it.
 //
 // The result is empty for a name that was nothing but the characters this
 // removes outright; it is not empty for a name that was nothing but invalid
@@ -402,7 +404,9 @@ func StripControlAndBidi(s string) string {
 // trims: at either edge of a title a joiner has a neighbour on one side only,
 // so it joins nothing and comes off with the dangling separators it would
 // otherwise shield from the trim (#387) — one between two letters is never at
-// an edge and no trim reaches it. See StripControlAndBidi's own doc for why
+// an edge and no trim reaches it. renderedName reads it for a sixth and drops
+// it, comparing two season-folder names by what they draw rather than keeping
+// anything to show (#399). See StripControlAndBidi's own doc for why
 // the joiners are kept in the first place.
 func isKeptJoiner(r rune) bool {
 	return r == '\u200C' || r == '\u200D'

@@ -21,13 +21,19 @@
 //     control character, a name of nothing but such runes, the empty name, a
 //     case difference that is kept, non-ASCII letters that are kept, and a
 //     zero-width space standing where a space would be, which leaves the two
-//     words joined rather than spaced
+//     words joined rather than spaced; and the canonical-composition fold
+//     (#406) — a decomposed letter composed, a zero-width joiner between a
+//     letter and its combining mark still composed once dropped, a Kelvin sign
+//     folded to K, while a Cyrillic homoglyph and a fullwidth digit, which only
+//     a compatibility or confusables fold would merge, are kept as written
 //  2. confusableCollision reports a lookalike of the winner and nothing else —
 //     checks: the returned bool for a lookalike present, the winner's own name
 //     alone or repeated, distinct and case-only names, a lookalike pair that
-//     does not involve the winner, and an empty and a nil list, each asked of
-//     the list as given and reversed so that the answer is shown not to depend
-//     on where in the list the lookalike sits
+//     does not involve the winner, a composed and a decomposed spelling of one
+//     title with either one winning, a Cyrillic homoglyph that is not counted,
+//     and an empty and a nil list, each asked of the list as given and
+//     reversed so that the answer is shown not to depend on where in the list
+//     the lookalike sits
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -57,6 +63,20 @@ func TestRenderedName(t *testing.T) {
 		bidiOverride       = string(rune(0x202E))
 		byteOrderMark      = string(rune(0xFEFF))
 		startOfHeading     = string(rune(0x0001))
+		// precomposedADiaeresis is U+00E4, the single-rune "ä" NFC produces.
+		precomposedADiaeresis = string(rune(0x00E4))
+		// combiningDiaeresis is U+0308, the mark a decomposed "ä" carries
+		// after its plain "a" — the spelling a Mac writes over SMB (#406).
+		combiningDiaeresis = string(rune(0x0308))
+		// kelvinSign is U+212A, whose canonical decomposition is a plain
+		// Latin K, so NFC itself folds it.
+		kelvinSign = string(rune(0x212A))
+		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" with no
+		// canonical decomposition: only a confusables fold would merge it.
+		cyrillicSmallA = string(rune(0x0430))
+		// fullwidthDigitZero is U+FF10, a compatibility variant of "0" that
+		// NFKC would fold and NFC deliberately does not.
+		fullwidthDigitZero = string(rune(0xFF10))
 	)
 
 	tests := []struct {
@@ -169,6 +189,43 @@ func TestRenderedName(t *testing.T) {
 			in:   "Season" + zeroWidthSpace + "01",
 			want: "Season01",
 		},
+		{
+			// The #406 case: a decomposed title draws exactly like the
+			// precomposed one, so the two must render to the same string.
+			name: "a decomposed letter is composed",
+			in:   "Staffel 01 - Die Anfa" + combiningDiaeresis + "nge",
+			want: "Staffel 01 - Die Anf" + precomposedADiaeresis + "nge",
+		},
+		{
+			// Pins the order: a joiner between a letter and its combining
+			// mark blocks composition, so normalising before the drop would
+			// leave the pair decomposed once the joiner is gone.
+			name: "a zero-width joiner between a letter and its combining mark",
+			in:   "Staffel 01 - Die Anfa" + zeroWidthJoiner + combiningDiaeresis + "nge",
+			want: "Staffel 01 - Die Anf" + precomposedADiaeresis + "nge",
+		},
+		{
+			// A singleton canonical decomposition: folded by NFC itself, not
+			// by anything stronger.
+			name: "a Kelvin sign folds to a Latin K",
+			in:   "Staffel 01 - " + kelvinSign + "ino",
+			want: "Staffel 01 - Kino",
+		},
+		{
+			// Canonical equivalence only: a homoglyph from another script is
+			// a different letter, and folding it is a confusables table's
+			// job, which this rule deliberately does not take on.
+			name: "a Cyrillic homoglyph is kept",
+			in:   "Season 01 - Der W" + cyrillicSmallA + "ld",
+			want: "Season 01 - Der W" + cyrillicSmallA + "ld",
+		},
+		{
+			// NFC, not NFKC: a fullwidth digit is a compatibility variant
+			// that draws visibly wider, so it is not merged with "0".
+			name: "a fullwidth digit is kept",
+			in:   "Season " + fullwidthDigitZero + "1",
+			want: "Season " + fullwidthDigitZero + "1",
+		},
 	}
 
 	for _, tc := range tests {
@@ -194,6 +251,13 @@ func TestConfusableCollision(t *testing.T) {
 	const (
 		carriageReturn = string(rune(0x000D))
 		zeroWidthSpace = string(rune(0x200B))
+		// precomposedADiaeresis is U+00E4, the single-rune "ä".
+		precomposedADiaeresis = string(rune(0x00E4))
+		// combiningDiaeresis is U+0308, which follows a plain "a" in the
+		// decomposed spelling of "ä" (#406).
+		combiningDiaeresis = string(rune(0x0308))
+		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" that NFC keeps.
+		cyrillicSmallA = string(rune(0x0430))
 	)
 
 	tests := []struct {
@@ -248,6 +312,36 @@ func TestConfusableCollision(t *testing.T) {
 			name:   "a lookalike pair that does not involve the winner",
 			winner: "Season 01",
 			names:  []string{"Season 01", "Season 01 - Extras", "Season 01 - Ex" + zeroWidthSpace + "tras"},
+			want:   false,
+		},
+		{
+			// Canonically equivalent spellings of one title (#406), with
+			// the composed spelling holding the number.
+			name:   "a composed winner beside its decomposed twin",
+			winner: "Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+			names: []string{
+				"Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+				"Season 01 - Die Anfa" + combiningDiaeresis + "nge",
+			},
+			want: true,
+		},
+		{
+			// The decomposed spelling sorts first, so in practice it is the
+			// one beatsClaim hands the number to.
+			name:   "a decomposed winner beside its composed twin",
+			winner: "Season 01 - Die Anfa" + combiningDiaeresis + "nge",
+			names: []string{
+				"Season 01 - Die Anfa" + combiningDiaeresis + "nge",
+				"Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+			},
+			want: true,
+		},
+		{
+			// Not canonically equivalent, so not counted: the rule folds
+			// encodings of one letter, not letters that look alike.
+			name:   "a winner beside its Cyrillic homoglyph twin",
+			winner: "Season 01 - Der Wald",
+			names:  []string{"Season 01 - Der Wald", "Season 01 - Der W" + cyrillicSmallA + "ld"},
 			want:   false,
 		},
 		{
