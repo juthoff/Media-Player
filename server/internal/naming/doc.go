@@ -319,7 +319,18 @@
 // precomposed ä beside the decomposed "a" plus combining diaeresis a Mac can
 // write over SMB. Names are compared in Unicode canonical form (NFC), so
 // canonically equivalent spellings — the Kelvin sign and K among them — are one
-// name (#406).
+// name (#406). Before that, every rune Unicode defines as default-ignorable is
+// dropped, a combining grapheme joiner or a variation selector as much as a
+// zero-width space, because none of them draws anything: "Die Anfänge" with a
+// grapheme joiner spliced between the "a" and its diaeresis is still a
+// lookalike of the precomposed spelling, though the joiner keeps the two from
+// composing (#413). The Hangul fillers are the one exception: they are
+// default-ignorable too, but most fonts draw them as a blank the width of a
+// space, so they compare as a space rather than vanishing. The consequence is
+// deliberate: two folders that differ only by a variation selector, which
+// picks an emoji's presentation and so can draw differently, are lookalikes
+// too and withhold the season rather than being an ordinary duplicate. Titles
+// keep their variation selectors either way; only the comparison drops them.
 //
 // Two kinds of near-twin are deliberately not folded, and such a pair stays an
 // ordinary duplicate decided as any other. A letter from another script that

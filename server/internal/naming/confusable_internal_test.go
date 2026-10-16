@@ -1,7 +1,9 @@
-// Tests for the two unexported rules behind ReasonConfusableSeasonFolder
-// (#399): renderedName, which says what a folder name looks like on screen,
-// and confusableCollision, which asks whether a season number's winning folder
-// has a lookalike among the other folders claiming it.
+// Tests for the unexported rules behind ReasonConfusableSeasonFolder (#399):
+// renderedName, which says what a folder name looks like on screen,
+// ignorableBeyondFormat, the extra set of invisible runes it drops (#413),
+// isHangulFiller, the part of that set it reads as a space instead, and
+// confusableCollision, which asks whether a season number's winning folder has
+// a lookalike among the other folders claiming it.
 //
 // Package naming, not naming_test. numbering_test.go drives both end to end
 // through ParseSeries, one folder shape per row, and that is where the
@@ -25,15 +27,37 @@
 //     (#406) — a decomposed letter composed, a zero-width joiner between a
 //     letter and its combining mark still composed once dropped, a Kelvin sign
 //     folded to K, while a Cyrillic homoglyph and a fullwidth digit, which only
-//     a compatibility or confusables fold would merge, are kept as written
+//     a compatibility or confusables fold would merge, are kept as written; and
+//     the ignorables beyond category Cf (#413) — a combining grapheme joiner
+//     between a letter and its combining mark, after which the pair still
+//     composes, and inside the number, a variation selector-16 and a
+//     supplementary selector after the number, a Mongolian free variation
+//     selector and a Khmer inherent vowel inside it, and a name of nothing but
+//     such runes, all dropped, while the Hangul fillers, which draw as a blank,
+//     are read as a space — inside the number, standing where a space would be
+//     and beside one — and an ordinary combining mark with no precomposed form
+//     is kept
 //  2. confusableCollision reports a lookalike of the winner and nothing else —
 //     checks: the returned bool for a lookalike present, the winner's own name
 //     alone or repeated, distinct and case-only names, a lookalike pair that
 //     does not involve the winner, a composed and a decomposed spelling of one
-//     title with either one winning, a Cyrillic homoglyph that is not counted,
-//     and an empty and a nil list, each asked of the list as given and
-//     reversed so that the answer is shown not to depend on where in the list
-//     the lookalike sits
+//     title with either one winning, a spelling with a combining grapheme
+//     joiner spliced before the mark and its precomposed twin with either one
+//     winning (#413), a Hangul filler standing in for a space, a Cyrillic
+//     homoglyph that is not counted, and an empty and a nil list, each asked of
+//     the list as given and reversed so that the answer is shown not to depend
+//     on where in the list the lookalike sits
+//  3. ignorableBeyondFormat holds for the Default_Ignorable_Code_Points that
+//     are not category Cf and nothing else — checks: the returned bool for a
+//     rune from every run of Other_Default_Ignorable_Code_Point and of
+//     Variation_Selector, both edges of the runs that have two, and for
+//     neighbours that must stay out: ordinary combining marks, the Cf runes
+//     beside those runs that dropsFromTitle already owns, the runes just past
+//     each run's end, a space and a letter
+//  4. isHangulFiller holds for the four Hangul fillers and nothing else —
+//     checks: the returned bool for each filler, the code points either side
+//     of each, the other ignorables, which are dropped rather than spaced, and
+//     a space
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -77,6 +101,28 @@ func TestRenderedName(t *testing.T) {
 		// fullwidthDigitZero is U+FF10, a compatibility variant of "0" that
 		// NFKC would fold and NFC deliberately does not.
 		fullwidthDigitZero = string(rune(0xFF10))
+		// combiningGraphemeJoiner is U+034F, a Default_Ignorable_Code_Point of
+		// category Mn rather than Cf: it draws nothing, and between a letter
+		// and its combining mark it blocks canonical composition (#413).
+		combiningGraphemeJoiner = string(rune(0x034F))
+		// variationSelector16 is U+FE0F VARIATION SELECTOR-16, which picks an
+		// emoji presentation for the rune before it and draws nothing itself.
+		variationSelector16 = string(rune(0xFE0F))
+		// variationSelector17 is U+E0100 VARIATION SELECTOR-17, the first of
+		// the supplementary selectors, outside the Basic Multilingual Plane.
+		variationSelector17 = string(rune(0xE0100))
+		// mongolianFreeVariationSelector1 is U+180B, a variation selector
+		// outside both the U+FE0x block and the supplementary range.
+		mongolianFreeVariationSelector1 = string(rune(0x180B))
+		// hangulFiller is U+3164, a letter (Lo) that renders as blank space
+		// without being whitespace by unicode.IsSpace.
+		hangulFiller = string(rune(0x3164))
+		// halfwidthHangulFiller is U+FFA0, hangulFiller's halfwidth form,
+		// read as a space the same way.
+		halfwidthHangulFiller = string(rune(0xFFA0))
+		// khmerVowelInherentAq is U+17B4, a Khmer mark Unicode lists as
+		// ignorable because it draws nothing.
+		khmerVowelInherentAq = string(rune(0x17B4))
 	)
 
 	tests := []struct {
@@ -226,6 +272,78 @@ func TestRenderedName(t *testing.T) {
 			in:   "Season " + fullwidthDigitZero + "1",
 			want: "Season " + fullwidthDigitZero + "1",
 		},
+		{
+			// The #413 case: a combining grapheme joiner is Mn, not Cf, so the
+			// title rules keep it, and between the "a" and its diaeresis it
+			// blocks composition. Dropped before NFC, the pair composes to the
+			// same "ä" the precomposed spelling carries.
+			name: "a combining grapheme joiner between a letter and its combining mark",
+			in:   "Staffel 01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge",
+			want: "Staffel 01 - Die Anf" + precomposedADiaeresis + "nge",
+		},
+		{
+			name: "a combining grapheme joiner inside the number",
+			in:   "Season 0" + combiningGraphemeJoiner + "1",
+			want: "Season 01",
+		},
+		{
+			// A variation selector after a digit picks a presentation nothing
+			// renders for a plain "1", so the name draws as "Season 01".
+			name: "a variation selector-16 after the number",
+			in:   "Season 01" + variationSelector16,
+			want: "Season 01",
+		},
+		{
+			// Outside the Basic Multilingual Plane: a rule written against
+			// the U+FE0x block alone would keep this one.
+			name: "a supplementary variation selector after the number",
+			in:   "Season 01" + variationSelector17,
+			want: "Season 01",
+		},
+		{
+			name: "a Mongolian free variation selector inside the number",
+			in:   "Season 0" + mongolianFreeVariationSelector1 + "1",
+			want: "Season 01",
+		},
+		{
+			// A letter by category, but drawn as a blank the width of a space,
+			// so it is read as one rather than dropped: the digits either side
+			// render apart.
+			name: "a Hangul filler inside the number",
+			in:   "Season 0" + hangulFiller + "1",
+			want: "Season 0 1",
+		},
+		{
+			// The spoof the filler is known for: standing in for a space, it
+			// renders as the plain spelling and so must compare as it.
+			name: "a Hangul filler standing where a space would be",
+			in:   "Season 01 - Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge",
+			want: "Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+		},
+		{
+			name: "a halfwidth Hangul filler beside a space collapses into it",
+			in:   "Season" + halfwidthHangulFiller + " 01",
+			want: "Season 01",
+		},
+		{
+			name: "a Khmer inherent vowel inside the number",
+			in:   "Season 0" + khmerVowelInherentAq + "1",
+			want: "Season 01",
+		},
+		{
+			name: "nothing but ignorable runes beyond category Cf",
+			in:   combiningGraphemeJoiner + variationSelector16 + variationSelector17 + hangulFiller,
+			want: "",
+		},
+		{
+			// The guard on the other side: an ordinary combining mark draws
+			// something, so it is kept even where NFC has nothing to compose
+			// it into — there is no precomposed "q" with a diaeresis. A drop
+			// widened to every Mn rune would erase it.
+			name: "an ordinary combining mark with no precomposed form is kept",
+			in:   "Season 01 - q" + combiningDiaeresis,
+			want: "Season 01 - q" + combiningDiaeresis,
+		},
 	}
 
 	for _, tc := range tests {
@@ -258,6 +376,12 @@ func TestConfusableCollision(t *testing.T) {
 		combiningDiaeresis = string(rune(0x0308))
 		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" that NFC keeps.
 		cyrillicSmallA = string(rune(0x0430))
+		// combiningGraphemeJoiner is U+034F, which draws nothing and, spliced
+		// between a letter and its mark, blocks composition (#413).
+		combiningGraphemeJoiner = string(rune(0x034F))
+		// hangulFiller is U+3164, which most fonts draw as a blank the width
+		// of a space.
+		hangulFiller = string(rune(0x3164))
 	)
 
 	tests := []struct {
@@ -337,6 +461,38 @@ func TestConfusableCollision(t *testing.T) {
 			want: true,
 		},
 		{
+			// The #413 case: the joiner spliced in sorts below "ä" just as the
+			// bare "a" does, so this is the spelling beatsClaim hands the
+			// number to — and it draws exactly like its precomposed twin.
+			name:   "a winner with a combining grapheme joiner beside its precomposed twin",
+			winner: "Season 01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge",
+			names: []string{
+				"Season 01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge",
+				"Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+			},
+			want: true,
+		},
+		{
+			name:   "a precomposed winner beside its twin carrying a combining grapheme joiner",
+			winner: "Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+			names: []string{
+				"Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+				"Season 01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge",
+			},
+			want: true,
+		},
+		{
+			// A Hangul filler where the space should be draws as that space,
+			// so the two are one folder to the household looking at the share.
+			name:   "a winner with a Hangul filler for a space beside the plain spelling",
+			winner: "Season 01 - Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge",
+			names: []string{
+				"Season 01 - Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge",
+				"Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+			},
+			want: true,
+		},
+		{
 			// Not canonically equivalent, so not counted: the rule folds
 			// encodings of one letter, not letters that look alike.
 			name:   "a winner beside its Cyrillic homoglyph twin",
@@ -374,6 +530,116 @@ func TestConfusableCollision(t *testing.T) {
 						"either hides a real season or indexes one a lookalike folder may have won",
 						tc.winner, names, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// TestIgnorableBeyondFormat pins which runes renderedName drops on top of the
+// title rules' own set. See scenario 3 in the file header.
+func TestIgnorableBeyondFormat(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		r    rune
+		want bool
+	}{
+		// Other_Default_Ignorable_Code_Point, one row per run it is drawn
+		// from, with both edges of the runs that have two.
+		{name: "U+034F COMBINING GRAPHEME JOINER", r: 0x034F, want: true},
+		{name: "U+115F HANGUL CHOSEONG FILLER", r: 0x115F, want: true},
+		{name: "U+1160 HANGUL JUNGSEONG FILLER", r: 0x1160, want: true},
+		{name: "U+17B4 KHMER VOWEL INHERENT AQ", r: 0x17B4, want: true},
+		{name: "U+17B5 KHMER VOWEL INHERENT AA", r: 0x17B5, want: true},
+		{name: "U+2065, the reserved gap among the invisible operators", r: 0x2065, want: true},
+		{name: "U+3164 HANGUL FILLER", r: 0x3164, want: true},
+		{name: "U+FFA0 HALFWIDTH HANGUL FILLER", r: 0xFFA0, want: true},
+		{name: "U+FFF0, the first reserved rune before the specials", r: 0xFFF0, want: true},
+		{name: "U+FFF8, the last reserved rune before the specials", r: 0xFFF8, want: true},
+		{name: "U+E0000, the reserved rune opening the tag block", r: 0xE0000, want: true},
+		{name: "U+E0002, the first reserved rune after LANGUAGE TAG", r: 0xE0002, want: true},
+		{name: "U+E001F, the last reserved rune before the tag characters", r: 0xE001F, want: true},
+		{name: "U+E0080, the first reserved rune after CANCEL TAG", r: 0xE0080, want: true},
+		{name: "U+E00FF, the last reserved rune before the supplementary selectors", r: 0xE00FF, want: true},
+		{name: "U+E01F0, the first reserved rune after the supplementary selectors", r: 0xE01F0, want: true},
+		{name: "U+E0FFF, the last reserved ignorable rune", r: 0xE0FFF, want: true},
+		// Variation_Selector, both edges of each of its three runs.
+		{name: "U+180B MONGOLIAN FREE VARIATION SELECTOR ONE", r: 0x180B, want: true},
+		{name: "U+180D MONGOLIAN FREE VARIATION SELECTOR THREE", r: 0x180D, want: true},
+		{name: "U+180F MONGOLIAN FREE VARIATION SELECTOR FOUR", r: 0x180F, want: true},
+		{name: "U+FE00 VARIATION SELECTOR-1", r: 0xFE00, want: true},
+		{name: "U+FE0F VARIATION SELECTOR-16", r: 0xFE0F, want: true},
+		{name: "U+E0100 VARIATION SELECTOR-17", r: 0xE0100, want: true},
+		{name: "U+E01EF VARIATION SELECTOR-256", r: 0xE01EF, want: true},
+		// Neighbours that must stay out. An ordinary combining mark draws
+		// something; the Cf runes beside these runs are dropsFromTitle's, and
+		// counting them here too would blur which predicate owns them.
+		{name: "U+0308 COMBINING DIAERESIS, an ordinary mark", r: 0x0308, want: false},
+		{name: "U+034E, the ordinary mark just below the grapheme joiner", r: 0x034E, want: false},
+		{name: "U+17B6 KHMER VOWEL SIGN AA, just past the inherent vowels", r: 0x17B6, want: false},
+		{name: "U+180E MONGOLIAN VOWEL SEPARATOR, category Cf", r: 0x180E, want: false},
+		{name: "U+200D ZERO WIDTH JOINER, category Cf", r: 0x200D, want: false},
+		{name: "U+FE10, just past the variation selectors", r: 0xFE10, want: false},
+		{name: "U+FEFF BYTE ORDER MARK, category Cf", r: 0xFEFF, want: false},
+		{name: "U+E0001 LANGUAGE TAG, category Cf", r: 0xE0001, want: false},
+		{name: "U+E007F CANCEL TAG, category Cf", r: 0xE007F, want: false},
+		{name: "U+E1000, just past the reserved ignorable range", r: 0xE1000, want: false},
+		{name: "U+0020 SPACE", r: 0x0020, want: false},
+		{name: "a Latin letter", r: 'a', want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: ignorableBeyondFormat's returned bool.
+			t.Parallel()
+
+			if got := ignorableBeyondFormat(tc.r); got != tc.want {
+				t.Errorf("ignorableBeyondFormat(%U) = %t, want %t — a true drops the rune from the "+
+					"lookalike comparison, so an invisible rune it misses lets a spoofed season "+
+					"folder win, and a visible one it catches withholds a season for nothing",
+					tc.r, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestIsHangulFiller pins which runes renderedName reads as a space although
+// Unicode calls them default-ignorable. See scenario 4 in the file header.
+func TestIsHangulFiller(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		r    rune
+		want bool
+	}{
+		{name: "U+115F HANGUL CHOSEONG FILLER", r: 0x115F, want: true},
+		{name: "U+1160 HANGUL JUNGSEONG FILLER", r: 0x1160, want: true},
+		{name: "U+3164 HANGUL FILLER", r: 0x3164, want: true},
+		{name: "U+FFA0 HALFWIDTH HANGUL FILLER", r: 0xFFA0, want: true},
+		// Neighbours: a real jamo either side of the conjoining fillers, the
+		// Hangul compatibility letters beside the two standalone ones, and
+		// the other ignorables, which renderedName drops rather than spaces.
+		{name: "U+115E, the jamo just below the choseong filler", r: 0x115E, want: false},
+		{name: "U+1161 HANGUL JUNGSEONG A, just past the jungseong filler", r: 0x1161, want: false},
+		{name: "U+3165 HANGUL LETTER SSANGNIEUN, just past the filler", r: 0x3165, want: false},
+		{name: "U+FFA1 HALFWIDTH HANGUL LETTER KIYEOK", r: 0xFFA1, want: false},
+		{name: "U+034F COMBINING GRAPHEME JOINER, ignorable but drawn as nothing", r: 0x034F, want: false},
+		{name: "U+17B4 KHMER VOWEL INHERENT AQ, ignorable but drawn as nothing", r: 0x17B4, want: false},
+		{name: "U+0020 SPACE", r: 0x0020, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: isHangulFiller's returned bool.
+			t.Parallel()
+
+			if got := isHangulFiller(tc.r); got != tc.want {
+				t.Errorf("isHangulFiller(%U) = %t, want %t — a true reads the rune as a space in the "+
+					"lookalike comparison, so a filler it misses is dropped and lets a spoofed space "+
+					"go unnoticed, and a rune it wrongly catches splits a word in two",
+					tc.r, got, tc.want)
 			}
 		})
 	}

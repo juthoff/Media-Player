@@ -42,11 +42,14 @@
 //     folder titled in nothing but a kept zero-width joiner counting as a
 //     plain form rather than a titled one (#382); and, when the winning folder
 //     has a lookalike — a carriage return, a leading space, a doubled space, a
-//     directional override or a decomposed rather than precomposed letter
-//     away from it (#406) — every file under every claimant reported as
+//     directional override, a decomposed rather than precomposed letter
+//     (#406) or a combining grapheme joiner spliced before that letter's mark
+//     (#413) away from it — every file under every claimant reported as
 //     ReasonConfusableSeasonFolder with no season written, while a lookalike
 //     pair that lost to a plain folder, a case-only difference and a Cyrillic
-//     homoglyph stay ordinary duplicates, and the withheld number still anchors
+//     homoglyph stay ordinary duplicates, a variation selector-16 in a winning
+//     folder's title is kept in ParsedSeason.Title even though the lookalike
+//     comparison drops it (#413), and the withheld number still anchors
 //     the season after it exactly as an indexed one would: across claimants,
 //     never for season zero, never on a truncated call, and not at all when it
 //     yielded no number (#399) — checks additionally
@@ -1128,6 +1131,45 @@ func TestParseSeriesNumbering(t *testing.T) {
 				wantUnmatched: []naming.Unmatched{
 					{Path: "Serie/Season 01 - Die Anfa" + combiningDiaeresis + "nge/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
 					{Path: "Serie/Season 01 - Die Anf" + precomposedADiaeresis + "nge/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// The #413 case: a combining grapheme joiner spliced between
+				// the "a" and its diaeresis draws nothing and is not category
+				// Cf, so the title rules keep it — and it blocks composition, so
+				// without being dropped first the pair would stay decomposed
+				// and the spliced folder, which sorts first, would win.
+				name: "two titled folders differing by a combining grapheme joiner before the mark",
+				files: []string{
+					"Season 01 - Die Anf" + precomposedADiaeresis + "nge/01 - Der Wald.mp4",
+					"Season 01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge/01 - Die Nacht.mp4",
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+					{Path: "Serie/Season 01 - Die Anf" + precomposedADiaeresis + "nge/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// The other side of #413: the lookalike rule drops a variation
+				// selector only when comparing folder names. In the title it
+				// is content choosing the emoji presentation of the heart, so
+				// the season that wins keeps it exactly as written.
+				name: "a winning folder whose title carries a variation selector-16",
+				files: []string{
+					"Season 01 - Herz " + heavyBlackHeart + variationSelector16 + "/01 - Der Wald.mp4",
+					"Staffel 01 - Der Anfang/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01 - Herz " + heavyBlackHeart + variationSelector16,
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01 - Herz " + heavyBlackHeart + variationSelector16 + "/01 - Der Wald.mp4"},
+					},
+				}},
+				wantTitle: ptr("Herz " + heavyBlackHeart + variationSelector16),
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01 - Der Anfang/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
 			},
 			{

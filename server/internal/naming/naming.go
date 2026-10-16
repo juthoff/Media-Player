@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -580,9 +581,11 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // first: "Season\r01" beats "Season 01" because a carriage return sorts below a
 // space (#399). Nor does it take cleverness: a folder name a Mac writes over
 // SMB can arrive decomposed, and "a" plus a combining diaeresis sorts below the
-// precomposed "ä" another client wrote, so the Mac's spelling wins (#406).
-// Reporting the collision is the only answer that does not hand the number to
-// whichever spelling happens to have the lower bytes.
+// precomposed "ä" another client wrote, so the Mac's spelling wins (#406). A
+// combining grapheme joiner spliced in before that mark draws nothing, so the
+// spelling still looks like "ä", and it sorts below the precomposed one just
+// the same (#413). Reporting the collision is the only answer that does not
+// hand the number to whichever spelling happens to have the lower bytes.
 func confusableCollision(winner string, names []string) bool {
 	rendered := renderedName(winner)
 
@@ -597,10 +600,18 @@ func confusableCollision(winner string, names []string) bool {
 // trimmed off both ends.
 //
 // The runes dropped are the ones dropsFromTitle drops plus the two joiners it
-// keeps — together exactly the control, format and whitespace set
-// markControlAndBidi treats as invisible — reusing those predicates so the rule
-// cannot drift from the title rules. Case is deliberately left alone:
-// "season 01" and "Season 01" look different, and stay an ordinary duplicate.
+// keeps — together the control, format and whitespace set markControlAndBidi
+// treats as invisible — reusing those predicates so the rule cannot drift from
+// the title rules. On top of that it drops the rest of Unicode's
+// Default_Ignorable_Code_Point set, see ignorableBeyondFormat: a combining
+// grapheme joiner or a variation selector draws nothing of its own either
+// (#413). That extra drop happens here only, never to a title, where a
+// variation selector is real content choosing an emoji's presentation. The
+// Hangul fillers are the exception within that set: most fonts draw them as a
+// blank with width, so they count as whitespace here rather than vanishing, and
+// "Die" plus U+3164 plus "Anfänge" compares as "Die Anfänge". Case is
+// deliberately left alone: "season 01" and "Season 01" look different, and stay
+// an ordinary duplicate.
 //
 // What is left is put in Unicode canonical form (NFC), because two canonically
 // equivalent spellings draw identically: "Anfänge" spelled with "a" plus U+0308
@@ -614,8 +625,14 @@ func renderedName(name string) string {
 	// dropsFromTitle spares whitespace controls, so a carriage return survives
 	// this map for strings.Fields to turn into the space it draws as, rather
 	// than being dropped and gluing "Season\r01" into "Season01" (#399).
+	// A Hangul filler is checked before the drop because ignorableBeyondFormat
+	// also matches it; mapped to a space, strings.Fields collapses it below.
 	dropped := strings.Map(func(r rune) rune {
-		if dropsFromTitle(r) || isKeptJoiner(r) {
+		if isHangulFiller(r) {
+			return ' '
+		}
+
+		if dropsFromTitle(r) || isKeptJoiner(r) || ignorableBeyondFormat(r) {
 			return -1
 		}
 
@@ -623,11 +640,42 @@ func renderedName(name string) string {
 	}, name)
 
 	// Normalisation runs after the drop, not before: any dropped rune between a
-	// letter and its combining mark, a joiner say, blocks composition, so
-	// normalising first would leave the pair decomposed once the rune is gone.
+	// letter and its combining mark, a joiner or a combining grapheme joiner say,
+	// blocks composition, so normalising first would leave the pair decomposed
+	// once the rune is gone (#413).
 	visible := norm.NFC.String(dropped)
 
 	return strings.Join(strings.Fields(visible), " ")
+}
+
+// ignorableBeyondFormat reports whether r is a Default_Ignorable_Code_Point
+// that is not of category Cf — the part of that property dropsFromTitle does
+// not already drop: U+034F COMBINING GRAPHEME JOINER, the variation selectors,
+// the Mongolian free variation selectors, the Hangul fillers, the Khmer
+// inherent vowels and the reserved ignorable ranges.
+//
+// It is deliberately not the whole property, so it is not named after it: the
+// Cf part is dropsFromTitle's, and the property's White_Space exclusion never
+// bites because none of these runes is whitespace. renderedName tests
+// isHangulFiller first, so the fillers it matches are read as a space there
+// rather than dropped.
+func ignorableBeyondFormat(r rune) bool {
+	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// isHangulFiller reports whether r is one of the four Hangul fillers — U+115F
+// and U+1160, the choseong and jungseong fillers, U+3164 HANGUL FILLER and
+// U+FFA0 HALFWIDTH HANGUL FILLER. Unicode calls them default-ignorable, but
+// they are letters most fonts draw as a blank the width of a space, which is
+// why U+3164 is the usual stand-in for a space in a spoofed name. No stdlib
+// table singles them out, hence the switch.
+func isHangulFiller(r rune) bool {
+	switch r {
+	case 0x115F, 0x1160, 0x3164, 0xFFA0:
+		return true
+	default:
+		return false
+	}
 }
 
 // seasonSegments splits a path below a series folder into its season folder and

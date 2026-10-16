@@ -344,9 +344,10 @@ func dropsFromTitle(r rune) bool {
 // Nothing else is touched. This is a defence against a title that renders as
 // something other than what it says, or as nothing at all, rather than a
 // general Unicode sanitiser: nothing is case-folded, normalised, or mapped
-// away as a confusable. renderedName's canonical form is not an exception: it
-// exists only to compare two season-folder names, and no title is built from
-// it.
+// away as a confusable. renderedName is not an exception, for all that it
+// normalises and drops default-ignorable runes this keeps, a variation
+// selector among them: it exists only to compare two season-folder names, and
+// no title is built from it.
 //
 // The result is empty for a name that was nothing but the characters this
 // removes outright; it is not empty for a name that was nothing but invalid

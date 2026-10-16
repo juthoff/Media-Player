@@ -115,10 +115,13 @@ import (
 // indistinguishable from either of those once decoded. invalidUTF8Byte is
 // none of the above — not a rune this package recognises by category, but a
 // single byte that is not valid UTF-8 on its own. precomposedADiaeresis,
-// combiningDiaeresis and cyrillicSmallA are none of these either: visible
-// letters and marks, named only because a case built from them is about which
-// encoding of a letter it carries, and an editor that normalised a pasted
-// literal would erase exactly that difference.
+// combiningDiaeresis, cyrillicSmallA and heavyBlackHeart are none of these
+// either: visible letters, marks and symbols, named only because a case built
+// from them is about which encoding of a letter it carries, and an editor that
+// normalised a pasted literal would erase exactly that difference.
+// combiningGraphemeJoiner and variationSelector16 draw nothing yet are not
+// category Cf, so the title rules keep both while the lookalike rule drops
+// them (#413).
 const (
 	// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE, which renders everything
 	// after it in reverse until something ends it.
@@ -224,6 +227,19 @@ const (
 	// "a" with no canonical decomposition, so the lookalike rule — canonical
 	// composition only — deliberately does not count it (#406).
 	cyrillicSmallA = string(rune(0x0430))
+	// combiningGraphemeJoiner is U+034F COMBINING GRAPHEME JOINER: a
+	// Default_Ignorable_Code_Point that is category Mn rather than Cf, so the
+	// title rules keep it, yet it draws nothing. Spliced between a plain "a"
+	// and combiningDiaeresis it blocks canonical composition, so the lookalike
+	// rule drops it before composing (#413).
+	combiningGraphemeJoiner = string(rune(0x034F))
+	// heavyBlackHeart is U+2764 HEAVY BLACK HEART, a symbol drawn as text by
+	// default and as an emoji when variationSelector16 follows it.
+	heavyBlackHeart = string(rune(0x2764))
+	// variationSelector16 is U+FE0F VARIATION SELECTOR-16: draws nothing of
+	// its own, so the lookalike rule drops it, but chooses an emoji's
+	// presentation, so a title keeps it as content (#413).
+	variationSelector16 = string(rune(0xFE0F))
 	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
 	// unlike every constant above, it is not a rune StripControlAndBidi
 	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for
