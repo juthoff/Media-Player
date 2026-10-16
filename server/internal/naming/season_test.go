@@ -594,7 +594,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 		{
 			// The word→digit counterpart of #391: numberSeparators held only
 			// the ASCII space among whitespace, so a no-break space between
-			// the word and its digits left leadingDigits nothing to read and
+			// the word and its digits left cutLeadingDigits nothing to read and
 			// the folder was declined as a season entirely (#395).
 			name:       "a no-break space between the season word and its digits",
 			folder:     "Staffel" + noBreakSpace + "01",
@@ -628,10 +628,10 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			// a trim that merely swapped in a wider cutset would already
 			// answer. Here the no-break space comes first and shields a dash
 			// and a space behind it — the trim has to carry on past the rune
-			// it just consumed, which is what "leaves leadingDigits nothing to
-			// read" meant when the narrow TrimLeft stopped dead at the space
-			// with two perfectly ordinary separators still standing in front
-			// of the digits (#395).
+			// it just consumed, which is what "leaves cutLeadingDigits
+			// nothing to read" meant when the narrow TrimLeft stopped dead at
+			// the space with two perfectly ordinary separators still standing
+			// in front of the digits (#395).
 			name:       "a no-break space shielding an ASCII separator behind it",
 			folder:     "Staffel" + noBreakSpace + "- 01",
 			wantSeason: true,
@@ -641,7 +641,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			// Two spaces of two classes in a row — Zs inside Latin-1 and Zs
 			// outside it — so the trim is shown to be a repeated one over the
 			// whole of what unicode.IsSpace answers for, rather than a single
-			// rune stepped over before leadingDigits is asked. A fix that
+			// rune stepped over before cutLeadingDigits is asked. A fix that
 			// skipped one exotic space would pass every row above it and
 			// decline this folder.
 			name:       "two different whitespace runes between the season word and its digits",
@@ -966,7 +966,7 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			// The same shape reached through the widened trim rather than past
 			// it: a trailing dash is no space, so strings.TrimSpace leaves it
 			// on the name and the trim at the word→digit boundary is what
-			// consumes both runes, handing leadingDigits the empty string. A
+			// consumes both runes, handing cutLeadingDigits the empty string. A
 			// trim that ran off the end of what it was given still has to
 			// decline the folder rather than read a season out of nothing
 			// (#395).
@@ -1300,13 +1300,13 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				wantReason: naming.ReasonEpisodeNumberZero,
 			},
 			{
-				// leadingDigits reads its run directly off the raw, unscrubbed
-				// name (numbering.go's own doc says so): a format character
-				// sitting between two digits stops the run rather than being
-				// removed and letting them merge into one number. Pinned
-				// because #334's stripExtension fix runs a scrub of its own
-				// immediately before this — proof that scrub stays confined to
-				// the trailing extension and never reaches this far forward.
+				// cutLeadingDigits reads its run directly off the raw,
+				// unscrubbed name (stripExtension's doc says so): a format
+				// character sitting between two digits stops the run rather
+				// than being removed and letting them merge into one number.
+				// Pinned because #334's stripExtension fix runs a scrub of its
+				// own immediately before this — proof that scrub stays confined
+				// to the trailing extension and never reaches this far forward.
 				name:       "a directional override between two leading digits",
 				file:       "1" + bidiOverride + "0 - Der Wald.mp4",
 				wantNumber: 1,

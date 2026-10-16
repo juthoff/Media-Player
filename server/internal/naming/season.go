@@ -38,7 +38,7 @@ const numberSeparators = " \t-–—_."
 // Whitespace is in it for the same reason trimTitle takes it at a title's edge
 // (#391): a no-break space between the word and its digits would otherwise
 // shield an ASCII separator behind it, or stand there on its own, and leave
-// leadingDigits nothing to read — dropping the folder as a season entirely
+// cutLeadingDigits nothing to read — dropping the folder as a season entirely
 // rather than merely mis-trimming it (#395).
 //
 // Unlike trimTitle's cutset it has no isKeptJoiner clause, and that is the
@@ -88,7 +88,7 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 
 	rest = strings.TrimLeftFunc(rest, isNumberSeparator)
 
-	digits := leadingDigits(rest)
+	digits, afterDigits := cutLeadingDigits(rest)
 	if digits == "" {
 		return 0, nil, false
 	}
@@ -105,7 +105,7 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 	// titleAfterNumber's own use of it: titleAfterNumber already returns ""
 	// for a remainder that renders as nothing, so the two tests are the same
 	// test here.
-	title := titleAfterNumber(rest[len(digits):])
+	title := titleAfterNumber(afterDigits)
 	if title == "" {
 		return number, nil, true
 	}
@@ -136,17 +136,24 @@ func cutSeasonWord(name string) (string, bool) {
 	return "", false
 }
 
-// leadingDigits returns the run of ASCII digits s begins with, empty when it
-// begins with anything else.
+// cutLeadingDigits splits s into the run of ASCII digits it begins with and
+// everything past that run, the way cutSeasonWord splits off a season word.
+// digits is empty when s begins with anything else, and rest is then s
+// unchanged, the way strings.CutPrefix hands back its input. That differs from
+// cutSeasonWord's "", though neither caller reads rest on that path.
+//
+// Both halves come out of one scan of one string, so the remainder can only
+// start where the digits stopped — never off some other string sliced by
+// len(digits) (#403).
 //
 // ASCII rather than unicode.IsDigit, which also accepts digits from other
-// scripts that strconv.Atoi then refuses — a mismatch that turns a folder this
+// scripts that strconv.Atoi then refuses — a mismatch that turns a name this
 // package claimed to recognise into a conversion failure.
-func leadingDigits(s string) string {
+func cutLeadingDigits(s string) (digits, rest string) {
 	end := 0
 	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
 		end++
 	}
 
-	return s[:end]
+	return s[:end], s[end:]
 }

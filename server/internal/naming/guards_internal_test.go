@@ -61,7 +61,7 @@
 //     every whitespace rune, and never a kept joiner or a digit — checks:
 //     isNumberSeparator's verdict for every rune in numberSeparators, for every
 //     rune across the code space that unicode.IsSpace reports, that
-//     isKeptJoiner accepts, or that leadingDigits reads as a digit (#400)
+//     isKeptJoiner accepts, or that cutLeadingDigits reads as a digit (#400)
 //
 // Out of scope, and unreachable rather than untested — the two blocks this
 // package cannot cover from any call site, exported or not:
@@ -406,20 +406,20 @@ func TestTrimCoversEverythingVisiblyEmpty(t *testing.T) {
 // may not skip between a season word and its digits, as relations rather than
 // as a list: it takes everything numberSeparators names and every rune
 // unicode.IsSpace reports (#395), and it takes neither of the two joiners
-// isKeptJoiner keeps nor any rune leadingDigits would read as a digit. The
+// isKeptJoiner keeps nor any rune cutLeadingDigits would read as a digit. The
 // first half is what lets "Season 4" read alike whatever stands in the gap;
 // the second is the carve-out isNumberSeparator's doc calls the point rather
 // than drift — trimTitle's cutset takes the joiners, and copying that clause
 // across would read a folder parseSeasonFolder is meant to decline — and the
 // floor under the whole skip, since a separator set that took a digit would
-// eat the season number before leadingDigits saw it (#400). season_test.go
+// eat the season number before cutLeadingDigits saw it (#400). season_test.go
 // drives single shapes of each end to end; this is the one place the rule is
 // held for every rune at once.
 //
 // The whole code space is swept rather than a sample, for the reason
 // TestMarkingCoversEverythingInvisible gives: a few million cheap calls, against
 // guessing which block the next whitespace rune lives in. Surrogates are
-// skipped because string(rune) turns them into U+FFFD, which leadingDigits
+// skipped because string(rune) turns them into U+FFFD, which cutLeadingDigits
 // would be asked about instead of the rune itself.
 func TestNumberSeparatorSkipsOnlySeparators(t *testing.T) {
 	t.Parallel()
@@ -456,10 +456,10 @@ func TestNumberSeparatorSkipsOnlySeparators(t *testing.T) {
 		}
 	})
 
-	t.Run("no kept joiner and no digit leadingDigits reads", func(t *testing.T) {
+	t.Run("no kept joiner and no digit cutLeadingDigits reads", func(t *testing.T) {
 		// Attributes checked: isNumberSeparator's verdict for every rune
-		// isKeptJoiner accepts and every rune leadingDigits reads as a digit,
-		// and how many of each the sweep found.
+		// isKeptJoiner accepts and every rune cutLeadingDigits reads as a
+		// digit, and how many of each the sweep found.
 		t.Parallel()
 
 		// Counted so the sweep cannot pass by finding nothing: a predicate
@@ -485,12 +485,12 @@ func TestNumberSeparatorSkipsOnlySeparators(t *testing.T) {
 				}
 			}
 
-			if leadingDigits(string(r)) != "" {
+			if run, _ := cutLeadingDigits(string(r)); run != "" {
 				digits++
 				if isNumberSeparator(r) {
-					t.Errorf("isNumberSeparator(%U) = true, want false — leadingDigits reads it "+
+					t.Errorf("isNumberSeparator(%U) = true, want false — cutLeadingDigits reads it "+
 						"as a digit, so skipping it would eat the season number before "+
-						"leadingDigits saw it", r)
+						"cutLeadingDigits saw it", r)
 				}
 			}
 		}
@@ -501,7 +501,7 @@ func TestNumberSeparatorSkipsOnlySeparators(t *testing.T) {
 				joiners, wantJoiners)
 		}
 		if digits != wantDigits {
-			t.Errorf("the sweep found %d runes leadingDigits reads as a digit, want %d — the "+
+			t.Errorf("the sweep found %d runes cutLeadingDigits reads as a digit, want %d — the "+
 				"digit assertions above ran over a different set than ASCII 0 to 9",
 				digits, wantDigits)
 		}

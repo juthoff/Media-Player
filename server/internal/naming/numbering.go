@@ -54,14 +54,14 @@ const maxEpisodeDigits = 4
 // whose title is always "": there are no digits for a title to stand past, so
 // there is no remainder to build one from.
 func leadingNumber(name string) (number int, title string, reason string, ok bool) {
-	digits := leadingDigits(name)
+	digits, afterDigits := cutLeadingDigits(name)
 	if digits == "" {
 		return 0, "", ReasonNoEpisodeNumber, false
 	}
 
 	// Ahead of both refusals below rather than beside the successful return: a
 	// number refused as too large or as zero still reports its title (#382).
-	title = titleAfterNumber(name[len(digits):])
+	title = titleAfterNumber(afterDigits)
 
 	number, ok = boundedNumber(digits, maxEpisodeDigits)
 	if !ok {
