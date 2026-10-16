@@ -1,9 +1,10 @@
-// Tests for the unexported rules behind ReasonConfusableSeasonFolder (#399):
-// renderedName, which says what a folder name looks like on screen,
-// ignorableBeyondFormat, the extra set of invisible runes it drops (#413),
-// isHangulFiller, the part of that set it reads as a space instead, and
-// confusableCollision, which asks whether a season number's winning folder has
-// a lookalike among the other folders claiming it.
+// Tests for the unexported rules behind ReasonConfusableSeasonFolder (#399) and
+// ReasonConfusableEpisode (#419): renderedName, which says what a folder or
+// file name looks like on screen, ignorableBeyondFormat, the extra set of
+// invisible runes it drops (#413), isHangulFiller, the part of that set it
+// reads as a space instead, and confusableCollision, which asks whether a
+// season number's winning folder, or an episode slot's winning file, has a
+// lookalike among the other names claiming it.
 //
 // Package naming, not naming_test. numbering_test.go drives both end to end
 // through ParseSeries, one folder shape per row, and that is where the
@@ -44,9 +45,13 @@
 //     title with either one winning, a spelling with a combining grapheme
 //     joiner spliced before the mark and its precomposed twin with either one
 //     winning (#413), a Hangul filler standing in for a space, a Cyrillic
-//     homoglyph that is not counted, and an empty and a nil list, each asked of
-//     the list as given and reversed so that the answer is shown not to depend
-//     on where in the list the lookalike sits
+//     homoglyph that is not counted, episode file names carrying their
+//     extension — a decomposed, a grapheme-joiner and a tab twin and a tab or
+//     space before the extension that collide under renderedFileName, though
+//     not when the name is rendered whole, and one name under .mkv and .mp4
+//     that does not (#419) — and an empty and
+//     a nil list, each asked of the list as given and reversed so that the
+//     answer is shown not to depend on where in the list the lookalike sits
 //  3. ignorableBeyondFormat holds for the Default_Ignorable_Code_Points that
 //     are not category Cf and nothing else — checks: the returned bool for a
 //     rune from every run of Other_Default_Ignorable_Code_Point and of
@@ -58,10 +63,16 @@
 //     checks: the returned bool for each filler, the code points either side
 //     of each, the other ignorables, which are dropped rather than spaced, and
 //     a space
+//  5. renderedFileName renders a file name's stem and extension apart —
+//     checks: the returned string for a plain name, a tab and a space ending
+//     the stem, which render away (#419), a doubled space inside it, a dot
+//     inside the stem, and a name with no dot, nothing before it, or nothing
+//     at all, which are rendered whole
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
-// numbering_test.go's "two folders claiming one season number".
+// numbering_test.go's "two folders claiming one season number" — and, for an
+// episode slot, its "files that render the same claiming one episode slot".
 package naming
 
 import (
@@ -361,13 +372,15 @@ func TestRenderedName(t *testing.T) {
 	}
 }
 
-// TestConfusableCollision pins which collisions withhold a season number. See
-// scenario 2 in the file header.
+// TestConfusableCollision pins which collisions withhold a season number or an
+// episode slot. See scenario 2 in the file header.
 func TestConfusableCollision(t *testing.T) {
 	t.Parallel()
 
 	const (
 		carriageReturn = string(rune(0x000D))
+		// tab is U+0009, which sorts below a space and draws as one.
+		tab            = string(rune(0x0009))
 		zeroWidthSpace = string(rune(0x200B))
 		// precomposedADiaeresis is U+00E4, the single-rune "ä".
 		precomposedADiaeresis = string(rune(0x00E4))
@@ -388,6 +401,9 @@ func TestConfusableCollision(t *testing.T) {
 		name   string
 		winner string
 		names  []string
+		// render is what confusableCollision compares by; nil means
+		// renderedName, the season-folder rendering.
+		render func(string) string
 		want   bool
 	}{
 		{
@@ -501,6 +517,69 @@ func TestConfusableCollision(t *testing.T) {
 			want:   false,
 		},
 		{
+			// The same rule asked of the file names claiming one episode slot
+			// (#419): a file name carries its extension, and the twin is still
+			// the decomposed spelling that sorts first.
+			name:   "an episode file name beside its decomposed twin",
+			winner: "01 - Die Anfa" + combiningDiaeresis + "nge.mp4",
+			names: []string{
+				"01 - Die Anfa" + combiningDiaeresis + "nge.mp4",
+				"01 - Die Anf" + precomposedADiaeresis + "nge.mp4",
+			},
+			render: renderedFileName,
+			want:   true,
+		},
+		{
+			name:   "an episode file name carrying a combining grapheme joiner beside its precomposed twin",
+			winner: "01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge.mp4",
+			names: []string{
+				"01 - Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge.mp4",
+				"01 - Die Anf" + precomposedADiaeresis + "nge.mp4",
+			},
+			render: renderedFileName,
+			want:   true,
+		},
+		{
+			name:   "an episode file name with a tab for a space beside the plain spelling",
+			winner: "01 - Der" + tab + "Wald.mp4",
+			names:  []string{"01 - Der" + tab + "Wald.mp4", "01 - Der Wald.mp4"},
+			render: renderedFileName,
+			want:   true,
+		},
+		{
+			// Whitespace ending the stem sorts below the dot, so this twin
+			// wins by bytes, and its episode title is the same "Der Wald".
+			name:   "an episode file name with a tab before the extension beside the plain spelling",
+			winner: "01 - Der Wald" + tab + ".mp4",
+			names:  []string{"01 - Der Wald" + tab + ".mp4", "01 - Der Wald.mp4"},
+			render: renderedFileName,
+			want:   true,
+		},
+		{
+			name:   "an episode file name with a space before the extension beside the plain spelling",
+			winner: "01 - Der Wald .mp4",
+			names:  []string{"01 - Der Wald .mp4", "01 - Der Wald.mp4"},
+			render: renderedFileName,
+			want:   true,
+		},
+		{
+			// Rendered whole, the space before the dot survives, which is the
+			// gap renderedFileName closes.
+			name:   "a space before the extension rendered as a folder name",
+			winner: "01 - Der Wald .mp4",
+			names:  []string{"01 - Der Wald .mp4", "01 - Der Wald.mp4"},
+			want:   false,
+		},
+		{
+			// The extension is part of the rendered name, and a household can
+			// read it, so the two files stay an ordinary duplicate.
+			name:   "one episode name under two extensions",
+			winner: "01 - Der Wald.mkv",
+			names:  []string{"01 - Der Wald.mkv", "01 - Der Wald.mp4"},
+			render: renderedFileName,
+			want:   false,
+		},
+		{
 			name:   "an empty list",
 			winner: "Season 01",
 			names:  []string{},
@@ -523,13 +602,52 @@ func TestConfusableCollision(t *testing.T) {
 			reversed := slices.Clone(tc.names)
 			slices.Reverse(reversed)
 
+			render := tc.render
+			if render == nil {
+				render = renderedName
+			}
+
 			for _, names := range [][]string{tc.names, reversed} {
-				if got := confusableCollision(tc.winner, names); got != tc.want {
+				if got := confusableCollision(tc.winner, names, render); got != tc.want {
 					t.Errorf("confusableCollision(%q, %q) = %t, want %t — a true withholds the "+
-						"whole season number and reports every file under it, so a wrong answer "+
-						"either hides a real season or indexes one a lookalike folder may have won",
+						"whole season number or episode slot and reports every claimant, so a wrong "+
+						"answer either hides a real season or episode or indexes one a lookalike may have won",
 						tc.winner, names, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// TestRenderedFileName pins how a file name's stem and extension are rendered
+// apart. See scenario 5 in the file header.
+func TestRenderedFileName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "a plain name", in: "01 - Der Wald.mp4", want: "01 - Der Wald.mp4"},
+		{name: "a tab ending the stem", in: "01 - Der Wald\t.mp4", want: "01 - Der Wald.mp4"},
+		{name: "a space ending the stem", in: "01 - Der Wald .mp4", want: "01 - Der Wald.mp4"},
+		{name: "a doubled space inside the stem", in: "01 -  Der Wald.mp4", want: "01 - Der Wald.mp4"},
+		{name: "only the last dot splits", in: "01 - Dr. No .mp4", want: "01 - Dr. No.mp4"},
+		{name: "no dot at all", in: "01 - Der Wald ", want: "01 - Der Wald"},
+		{name: "nothing before the dot", in: ".mp4 ", want: ".mp4"},
+		{name: "the empty name", in: "", want: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: renderedFileName's returned string.
+			t.Parallel()
+
+			if got := renderedFileName(tc.in); got != tc.want {
+				t.Errorf("renderedFileName(%q) = %q, want %q — whitespace ending the stem must "+
+					"render away, or a twin spelled with it sorts first and takes the episode slot",
+					tc.in, got, tc.want)
 			}
 		})
 	}

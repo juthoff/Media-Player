@@ -198,7 +198,9 @@
 // last season that did produce one. A season withheld for a lookalike folder is
 // not among them: nothing is resolved for it, but the highest number written
 // under any of its claimants still anchors the next season, so withholding one
-// season never renumbers its neighbour (#399).
+// season never renumbers its neighbour (#399). Nor is a season whose every
+// episode slot was withheld for a lookalike file: it produces no season, but
+// the numbers written on its files still anchor the next one (#419).
 //
 // A truncated call withholds every anchor rather than one. Told that its file
 // list may be incomplete, this package chains nothing at all and reads each
@@ -302,7 +304,16 @@
 // Two files that resolve to the same slot cannot both hold it, because the
 // index makes (season, episode number) unique. The one whose path sorts first
 // wins and the rest are reported — still indexed as files, just without an
-// episode of their own.
+// episode of their own. Unless the winner has a lookalike: a second file in the
+// same season folder whose name renders the same, such as "01 - Die Anfänge.mp4"
+// spelled with a tab, a decomposed ä or a spliced grapheme joiner, any of which
+// sorts below the plain spelling and so would win by bytes alone. The stem and
+// the extension are compared apart, so whitespace hidden just before the dot
+// counts too. Then no file is trusted with the slot: every claimant is
+// reported, a third plainly different one included, nothing is written for it,
+// and an episode an earlier scan indexed there keeps its row (#419). A different extension, padding or
+// case is visible on screen, so "01 - Pilot.mkv" beside "01 - Pilot.mp4" or
+// "1 - Pilot.mp4" stays an ordinary duplicate.
 //
 // Two folders claiming one season number are the same problem a level up, which
 // is what a series holding both "Season 1" and "Staffel 01" produces. There the
@@ -331,6 +342,8 @@
 // picks an emoji's presentation and so can draw differently, are lookalikes
 // too and withhold the season rather than being an ordinary duplicate. Titles
 // keep their variation selectors either way; only the comparison drops them.
+// Every rule in this paragraph and the next applies to file names claiming one
+// episode slot exactly as it does to folder names claiming one season.
 //
 // Two kinds of near-twin are deliberately not folded, and such a pair stays an
 // ordinary duplicate decided as any other. A letter from another script that
@@ -339,10 +352,11 @@
 // this package does not carry, and a mixed-script library has every right to
 // both. A compatibility variant, such as a fullwidth letter or a superscript,
 // is one compatibility folding (NFKC) would merge, but it looks different on
-// screen, and a household can tell the two folders apart.
+// screen, and a household can tell the two names apart.
 //
 // A path handed in twice counts as two files, so the second one is reported as
-// a duplicate of the first. A walk does not produce that, and de-duplicating
+// a duplicate of the first — identical bytes are the same name, never a
+// lookalike of it. A walk does not produce that, and de-duplicating
 // here would hide a caller sending the same file twice rather than fix it.
 //
 // A movie takes its title from its own filename only. A file named movie.mp4

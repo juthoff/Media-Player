@@ -627,7 +627,8 @@ type episodeSlot struct {
 // entirely — maxSeriesFolderFiles' cap, a truncated walk, a skipped subtree —
 // which this run never handed to the parser at all. The other is a file the
 // parser did see, alongside everything else, and rejected itself — as a
-// naming.ReasonDuplicateEpisode loser or a season-folder claim it lost —
+// naming.ReasonDuplicateEpisode loser, a claimant of a slot withheld as a
+// lookalike (naming.ReasonConfusableEpisode), or a season-folder claim it lost —
 // which keeps its old row for the same reason any unmatched file does,
 // without ever reaching this queue either. Both look identical to
 // storage.ErrConflict; only cross-referencing the slot's holder against the
@@ -710,7 +711,8 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 // its row and its slot untouched, and drops out of parsedPaths one loop
 // later, in the same way the other two causes never entered current at all.
 // A holder present in parsedPaths is one naming.ParseSeries saw this run and
-// turned down itself — as a naming.ReasonDuplicateEpisode loser or a lost
+// turned down itself — as a naming.ReasonDuplicateEpisode loser, a claimant of
+// a slot withheld as a lookalike (naming.ReasonConfusableEpisode), or a lost
 // season-folder claim — which already has its own, truer finding for that;
 // naming.ParseSeries's own per-parse duplicate check rules out two files it
 // placed as episodes wanting one slot, but says nothing about a file it

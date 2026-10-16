@@ -50,8 +50,19 @@ const (
 
 	// ReasonDuplicateEpisode is a second file resolving to a slot another file
 	// in the same season already took. Only one of them can be indexed, because
-	// a season numbers each episode once.
+	// a season numbers each episode once. Never reported for a slot whose
+	// winning file has a lookalike: ReasonConfusableEpisode takes its place
+	// there, for the winner as well as the losers.
 	ReasonDuplicateEpisode = "another file in this season already has this episode number"
+
+	// ReasonConfusableEpisode is any file claiming an episode slot whose winning
+	// file has a lookalike — another file in the same season folder resolving
+	// to the same number under a name that renders the same, such as "01 -
+	// Die Anfänge.mp4" beside "01 - Die Anfänge.mp4". Neither name can be
+	// trusted over the other, so every claimant is reported, including a third,
+	// plainly different file: nothing is written for the slot, and what an
+	// earlier scan indexed for it stays as it was (#419).
+	ReasonConfusableEpisode = "two files in this season claim this episode number under names that look the same"
 
 	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a
 	// season number another folder already took, which is what a series holding

@@ -60,9 +60,11 @@ type ParsedSeries struct {
 	Year *int
 	// Seasons are the season folders that yielded at least one episode,
 	// ascending by Number. A season number withheld because folders claimed it
-	// under lookalike names is absent, whatever its files held. Empty means nothing below the folder could be
-	// placed, in which case every path is accounted for in the unmatched files
-	// ParseSeries returned alongside this.
+	// under lookalike names is absent, whatever its files held (#399), and so is
+	// a season whose every episode slot was withheld for a lookalike file
+	// (#419). Empty means nothing below the folder could be placed, in which
+	// case every path is accounted for in the unmatched files ParseSeries
+	// returned alongside this.
 	Seasons []ParsedSeason
 }
 
@@ -89,9 +91,10 @@ type ParsedSeason struct {
 	// the three resolved modes and never the zero value: ambiguous is an
 	// answer, not the absence of one.
 	NumberingMode library.NumberingMode
-	// Episodes are the files that yielded a usable number, ascending by
-	// EpisodeNumber. It is never empty — a season with no episodes is not
-	// emitted at all.
+	// Episodes are the files that yielded a usable number and kept the slot it
+	// resolved to — never a ReasonDuplicateEpisode loser, nor any claimant of a
+	// slot withheld as ReasonConfusableEpisode — ascending by EpisodeNumber. It
+	// is never empty — a season with no episodes is not emitted at all.
 	Episodes []ParsedEpisode
 }
 

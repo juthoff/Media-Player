@@ -31,8 +31,9 @@
 //     where the end-to-end rows cover one shape at a time.
 //   - seasonGroup.resolve's empty-folder answer needs a group with no files,
 //     and groupBySeason creates a group only in the statement immediately
-//     before it appends the file that caused it (naming.go's bySeason map), so
-//     ParseSeries never holds one.
+//     before it appends the file that caused it (naming.go's bySeason map).
+//     The one group with no files is withholdSeason's, and ParseSeries never
+//     calls resolve on a withheld group, so resolve never meets one.
 //
 // Scenarios:
 //  1. a digit run that no longer converts once the bound is raised past what an
@@ -63,22 +64,22 @@
 //     rune across the code space that unicode.IsSpace reports, that
 //     isKeptJoiner accepts, or that cutLeadingDigits reads as a digit (#400)
 //
-// Out of scope, and unreachable rather than untested — the two blocks this
-// package cannot cover from any call site, exported or not:
+// Out of scope: two blocks this file used to list as unreachable are reached
+// end to end since #419, and so are asserted there rather than here:
 //
 //   - seasonGroup.resolve's final "no episode survived" return, the
-//     len(episodes) == 0 test after its per-file loop (naming.go). taken is a
-//     local map created empty on every call, so the first file in g.files can
-//     never collide with it and episodes is never empty while g.files is not.
-//     Reaching it needs a second per-file rejection rule, which is exactly
-//     what its own comment says it is kept for.
-//   - ParseSeries' "this group produced no season" skip, the season == nil
-//     test in its loop over groups (naming.go).
-//     resolve returns nil in exactly the two places above: for an empty group,
-//     which ParseSeries never builds, and for the block above it, which nothing
-//     reaches. Both are the contract of a function whose caller must not assume
-//     a season comes back, and neither is dead weight — but neither is
-//     coverable without changing the code they guard.
+//     len(episodes) == 0 test after its per-file loop (naming.go). The
+//     duplicate check alone still cannot empty a season, but a slot whose
+//     winning file has a lookalike is withheld whole, and a season folder
+//     whose every slot is withheld comes back nil with all its files reported.
+//   - ParseSeries' "this group produced no season" path, the season != nil
+//     test in its loop over groups (naming.go), which then skips the season
+//     but still anchors the next one off the group's highest.
+//
+// Both are driven by numbering_test.go's "files that render the same claiming
+// one episode slot" — the rows for a season whose every slot is withheld, on
+// a whole and a truncated call, a fully withheld season zero, and a series
+// whose only season is withheld.
 package naming
 
 import (

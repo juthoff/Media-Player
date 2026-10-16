@@ -88,6 +88,15 @@
 //     MediaFileID against the first scan's, every report entry's Path and
 //     Reason being ReasonConfusableSeasonFolder, the lookalike's media_file
 //     row, and that an unchanged rescan leaves all of it as it was
+//  18. a lookalike file added beside an indexed episode withholds the slot
+//     rather than taking it (#419) — checks: the counters of four scans, an
+//     incremental, a full and an unchanged rescan among them; the season row's
+//     ID and EpisodeCount; every episode's ID and MediaFileID against the first
+//     scan's; every report entry's Path and Reason being
+//     ReasonConfusableEpisode; and the lookalike's media_file row. Alongside it,
+//     a lookalike pair already present at the first scan — checks: the
+//     counters, that neither claimant became episode 2, the report entries and
+//     both claimants' media_file rows
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -115,6 +124,18 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
+)
+
+// The two claimants of episode slot 2 in the lookalike-file scenarios (#419).
+// The non-ASCII runes are spelled out by code point, as the naming tests do, so
+// that a diff shows them and no editor can normalise or strip them.
+const (
+	// episodeTwo is "02 - Lügen.mp4" with a precomposed U+00FC.
+	episodeTwo = "02 - Lügen.mp4"
+	// episodeTwoTwin draws the same: a plain "u", U+034F COMBINING GRAPHEME
+	// JOINER, then U+0308 COMBINING DIAERESIS. It sorts before episodeTwo, and
+	// unlike a plain decomposed spelling no filesystem folds it into episodeTwo.
+	episodeTwoTwin = "02 - Lu͏̈gen.mp4"
 )
 
 // TestRescan checks how a scan reconciles a library that changed. See the file
@@ -1011,6 +1032,154 @@ func TestRescan(t *testing.T) {
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 3})
 		checkConfusableState(t, "an unchanged rescan")
+	})
+
+	t.Run("a lookalike file beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
+		// Attributes checked: Counts after each of four scans; the season row's
+		// ID and EpisodeCount; every episode's ID and MediaFileID against the
+		// first scan's; every report entry by path and Reason; and that the
+		// lookalike's file has a media_file row.
+		//
+		// The episode-level counterpart to the scenario above (#419), and the
+		// one that sees most use: a combining grapheme joiner between the "u"
+		// and its diaeresis draws nothing, so the twin looks exactly like
+		// "02 - Lügen.mp4" — and it sorts first, so the byte tie-break alone
+		// would hand it the slot and move the household's episode 2 onto a file
+		// nobody can tell apart from the one they put there.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		before := seasonsOf(t, db, dark.ID)
+		if len(before) != 1 || before[0].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %v, want Season 01 alone with its two episodes", before)
+		}
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %v, want the two under Season 01", episodesBefore)
+		}
+
+		// A combining grapheme joiner rather than the plain decomposed spelling,
+		// and not for the attack's sake: APFS compares names
+		// normalization-insensitively, so writing "Lu" plus U+0308 on macOS
+		// would overwrite the original rather than create a twin beside it. The
+		// joiner is not part of any canonical decomposition, so every
+		// filesystem keeps the two names apart.
+		writeMedia(t, series, "Dark/Season 01/"+episodeTwoTwin, defaultFiller)
+
+		wantReport := []string{
+			"Dark/Season 01/" + episodeTwoTwin + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwo + ": " + naming.ReasonConfusableEpisode,
+		}
+		// checkWithheldSlot asserts the state every later scan must leave: the
+		// first scan's season and episode rows intact — episode 2 still on the
+		// original file — and both claimants of slot 2 reported for the
+		// collision. scan names the run for the failure message.
+		checkWithheldSlot := func(t *testing.T, scan string) {
+			t.Helper()
+
+			seasons := seasonsOf(t, db, dark.ID)
+			if len(seasons) != 1 || seasons[0].ID != before[0].ID || seasons[0].EpisodeCount != 2 {
+				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
+					"with both episodes — a withheld slot writes nothing, so it removes nothing either",
+					scan, seasons, before[0].ID)
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — a lookalike "+
+					"file must not take a household's indexed episode away", scan, episodes,
+					episodesBefore)
+			}
+			for i, episode := range episodes {
+				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
+					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
+						"same file, so the slot still plays what the household put there",
+						scan, i, episode, episodesBefore[i])
+				}
+			}
+
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
+					"original included, and nothing else", scan, got, wantReport)
+			}
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 2})
+		checkWithheldSlot(t, "the rescan that added the lookalike")
+		// Walked and probed like any other file, and reported rather than
+		// refused, so it has its row.
+		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoTwin)
+
+		// The incumbent on a full rescan, which re-reads every file rather than
+		// skipping the unchanged ones: it must reach the same answer, or a
+		// household pressing "rescan everything" loses the episode the
+		// incremental scan kept. A full scan re-probes and so counts every file
+		// as updated, exactly as scan_test.go's full-scan scenario shows.
+		status = runScan(t, s, scanner.Request{Full: true})
+		checkCounts(t, status.Counts, counts{seen: 3, updated: 3, unmatched: 2})
+		checkWithheldSlot(t, "a full rescan")
+
+		// Nothing changed on disk: the withheld state is stable rather than
+		// churning.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
+		checkWithheldSlot(t, "an unchanged rescan")
+	})
+
+	t.Run("a lookalike pair present at the first scan indexes neither as the episode", func(t *testing.T) {
+		// Attributes checked: Counts; the season's episodes, by number and
+		// title; every report entry by path and Reason; and that both
+		// claimants have a media_file row.
+		t.Parallel()
+
+		// With no incumbent there is nothing to keep, so the slot is simply
+		// empty: neither twin is trusted with it, and both are still indexed
+		// files the report names.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+			"Dark/Season 01/"+episodeTwoTwin,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 3, unmatched: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 1 || episodes[0].EpisodeNumber != 1 || episodes[0].Title != "Geheimnisse" {
+			t.Errorf("Dark's episodes are %+v, want episode 1 Geheimnisse alone — slot 2's claimants "+
+				"look the same, so neither may take it", episodes)
+		}
+
+		wantReport := []string{
+			"Dark/Season 01/" + episodeTwoTwin + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwo + ": " + naming.ReasonConfusableEpisode,
+		}
+		if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+			t.Errorf("the root reports %q, want %q", got, wantReport)
+		}
+
+		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwo)
+		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoTwin)
 	})
 
 	t.Run("two files claiming one episode slot are reported rather than resolved", func(t *testing.T) {

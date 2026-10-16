@@ -135,6 +135,11 @@ type Override struct {
 // the highest number written across all of its claimants, so withholding one
 // season never renumbers the next (#399).
 //
+// The same holds one level down: an episode slot whose winning file has a
+// lookalike in the same season folder is withheld, every file claiming it
+// coming back ReasonConfusableEpisode, and a season left with no episode at
+// all still anchors the next from the numbers written on its files (#419).
+//
 // override forces the numbering mode for whichever seasons it names, in place
 // of this function's own detection; its zero value overrides nothing. It
 // changes only how that season's own numbers are read: the anchor it leaves
@@ -186,25 +191,18 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		}
 
 		// A withheld season has already had every file reported, so there is
-		// nothing to resolve — but it still anchors the season after it. Were it
-		// skipped outright, a lookalike folder beside season 1 would quietly
-		// renumber an untouched season 2 as well as withholding season 1 (#399).
-		if group.withheld {
-			if group.number > 0 && !truncated {
-				prevMax = group.highest
+		// nothing to resolve — but it still anchors the season after it, as
+		// does a season whose every slot resolve withheld. Were either skipped,
+		// a lookalike beside season 1 would quietly renumber an untouched
+		// season 2 as well as withholding what it collided with (#399, #419).
+		if !group.withheld {
+			season, rejected := group.resolve(prevMax, forced)
+			unmatched = append(unmatched, rejected...)
+
+			if season != nil {
+				parsed.Seasons = append(parsed.Seasons, *season)
 			}
-
-			continue
 		}
-
-		season, rejected := group.resolve(prevMax, forced)
-		unmatched = append(unmatched, rejected...)
-
-		if season == nil {
-			continue
-		}
-
-		parsed.Seasons = append(parsed.Seasons, *season)
 
 		// The anchor is the highest number as written, not the highest
 		// resolved: for an absolute season those differ, and it is the written
@@ -329,8 +327,10 @@ type seasonGroup struct {
 	// largest number written on any file under any claiming folder instead.
 	//
 	// It counts every file that yielded a number, including one later dropped
-	// as a duplicate — a duplicate carries the same written number as the file
-	// that beat it, so it can never be the reason this value moved.
+	// as a duplicate or withheld as a lookalike — either carries the same
+	// written number as a file it competed with, so neither is the reason this
+	// value moved unless the whole slot was withheld, and then the anchor still
+	// reads as the household wrote it.
 	highest int
 	// withheld marks a season number whose claiming folders collided under
 	// lookalike names (seasonClaim.confusable). Such a group holds no files —
@@ -346,6 +346,11 @@ type seasonGroup struct {
 type seasonFile struct {
 	// path is the file's path relative to the library root.
 	path string
+	// name is the filename as written, the last segment of path and extension
+	// included. It is what resolve hands confusableCollision when two files
+	// claim one episode slot, so a twin differing only by its extension stays an
+	// ordinary duplicate.
+	name string
 	// written is the number as it appears at the front of the filename.
 	written int
 	// title is what followed that number.
@@ -385,8 +390,9 @@ type seasonClaim struct {
 // rather than of however the disk was walked.
 func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []Unmatched) {
 	// Sorting up front is what makes the tie-breaks deterministic: the first
-	// file to claim an episode number keeps it, decided by this order rather
-	// than by the order the caller walked the disk in.
+	// file to claim an episode number keeps it — unless a lookalike of it
+	// claims the number too, see resolve — decided by this order rather than by
+	// the order the caller walked the disk in.
 	sorted := slices.Sorted(slices.Values(filePaths))
 
 	claims := claimSeasonFolders(sorted)
@@ -460,7 +466,7 @@ func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []U
 			bySeason[number] = group
 		}
 
-		group.files = append(group.files, seasonFile{path: rooted, written: written, title: episodeTitle})
+		group.files = append(group.files, seasonFile{path: rooted, name: fileName, written: written, title: episodeTitle})
 		group.highest = max(group.highest, written)
 	}
 
@@ -541,7 +547,7 @@ func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
 	// changes nothing about who owns the number, and stays an ordinary
 	// duplicate.
 	for number, names := range folderNames {
-		if confusableCollision(claims[number].folderName, names) {
+		if confusableCollision(claims[number].folderName, names, renderedName) {
 			claim := claims[number]
 			claim.confusable = true
 			claims[number] = claim
@@ -573,8 +579,12 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 }
 
 // confusableCollision reports whether any of names other than winner renders
-// the same as winner — see renderedName — and so cannot be told apart from it
-// by the household looking at the share.
+// the same as winner under render, and so cannot be told apart from it by the
+// household looking at the share. It is asked of the season folders claiming
+// one season number (#399), rendered by renderedName, and of the files in one
+// season folder claiming one episode slot (#419), rendered by
+// renderedFileName; a file's extension is part of its name, so "01 -
+// Pilot.mkv" and "01 - Pilot.mp4" are told apart and stay a duplicate.
 //
 // beatsClaim's last resort is a byte comparison, so between two such names the
 // winner is whichever spelling sorts first, and a folder can be named to sort
@@ -586,18 +596,34 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // spelling still looks like "ä", and it sorts below the precomposed one just
 // the same (#413). Reporting the collision is the only answer that does not
 // hand the number to whichever spelling happens to have the lower bytes.
-func confusableCollision(winner string, names []string) bool {
-	rendered := renderedName(winner)
+func confusableCollision(winner string, names []string, render func(string) string) bool {
+	rendered := render(winner)
 
 	return slices.ContainsFunc(names, func(name string) bool {
-		return name != winner && renderedName(name) == rendered
+		return name != winner && render(name) == rendered
 	})
 }
 
-// renderedName is what a folder name looks like on screen, for comparing two
-// names rather than for showing either: every rune that draws nothing is
-// dropped, and every run of whitespace, of whatever kind, becomes one space,
-// trimmed off both ends.
+// renderedFileName is renderedName for a file name: the stem before the last
+// dot and the extension after it are rendered apart and rejoined, so whitespace
+// at the end of the stem is trimmed like any other edge. Rendered whole,
+// "01 - Pilot\t.mp4" would keep a space before the dot and so look unlike
+// "01 - Pilot.mp4", although it sorts first and its episode title is the same
+// "Pilot" — the tab twin #419 is about, moved to where the title ends. A name
+// with no dot, or nothing before it, is rendered whole.
+func renderedFileName(name string) string {
+	dot := strings.LastIndexByte(name, '.')
+	if dot <= 0 {
+		return renderedName(name)
+	}
+
+	return renderedName(name[:dot]) + "." + renderedName(name[dot+1:])
+}
+
+// renderedName is what a folder or file name looks like on screen, for
+// comparing two names rather than for showing either: every rune that draws
+// nothing is dropped, and every run of whitespace, of whatever kind, becomes one
+// space, trimmed off both ends.
 //
 // The runes dropped are the ones dropsFromTitle drops plus the two joiners it
 // keeps — together the control, format and whitespace set markControlAndBidi
@@ -692,14 +718,21 @@ func seasonSegments(cleaned string) (string, string, bool) {
 	return folderName, fileName, true
 }
 
-// resolve turns one season folder's collected files into a season, given the
-// highest number written in the previous season that produced one — a withheld
-// season included, though resolve is never called on one itself.
+// resolve turns one season folder's collected files into a season, given
+// prevMax, the anchor ParseSeries carried from the season before: the highest
+// number written there, whether that season was indexed or withheld, and zero
+// when there is no such season or the call is truncated. resolve is never
+// called on a withheld group itself.
 //
-// It returns nil when the folder yielded no episodes at all, because a season
-// with nothing in it is not a fact worth a row. Its files are still reported,
-// and its caller leaves the anchor untouched, so the next season compares
-// against the last season that did produce a number.
+// It returns nil when the folder yielded no episodes at all — every slot in it
+// withheld as a lookalike — because a season with nothing in it is not a fact
+// worth a row. Its files are still reported, and its caller still anchors the
+// next season off its highest, just as it does for a withheld season folder.
+//
+// Two files resolving to one slot are settled by path order, the first one
+// winning, unless any other claimant's name renders the same as the winner's
+// (confusableCollision): then every claimant of the slot is reported as
+// ReasonConfusableEpisode and none is placed (#419).
 //
 // forced, when not the zero value, replaces whatever resolveMode would have
 // decided — the caller has already worked out whether an Override applies to
@@ -730,6 +763,32 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 		mode = forced
 	}
 
+	// Every slot is judged before any file is placed, because whether the
+	// first claimant can be trusted depends on the claimants after it. Both
+	// loops walk g.files in the same sorted path order, so each slot's first
+	// name is the claimant the taken check would otherwise let win.
+	// The verdict is taken once per slot rather than per file, which keeps the
+	// renderedName calls linear in the number of files.
+	claimants := map[int][]string{}
+	for _, file := range g.files {
+		// INVARIANT: the same call the placement loop below makes, so a verdict
+		// is keyed on exactly the slot that taken and the index's uniqueness key
+		// will use.
+		number, _ := resolveNumber(file.written, prevMax, mode)
+		claimants[number] = append(claimants[number], file.name)
+	}
+
+	// Only the winner's lookalikes withhold a slot, as in claimSeasonFolders'
+	// second pass: a lookalike pair behind a plain winner stays two duplicates.
+	// A slot with one claimant has nothing to collide with, so it skips the
+	// rendering every episode would otherwise pay for on every scan.
+	withheld := map[int]bool{}
+	for number, names := range claimants {
+		if len(names) > 1 && confusableCollision(names[0], names, renderedFileName) {
+			withheld[number] = true
+		}
+	}
+
 	var (
 		unmatched []Unmatched
 		episodes  []ParsedEpisode
@@ -738,6 +797,16 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 
 	for _, file := range g.files {
 		number, absolute := resolveNumber(file.written, prevMax, mode)
+
+		// A slot whose winner has a lookalike is withheld whole, exactly as
+		// claimSeasonFolders withholds a season number: the byte comparison
+		// that picks a winner can be won on purpose by a twin that renders the
+		// same, so no claimant is trusted and nothing is written for the slot.
+		if withheld[number] {
+			unmatched = append(unmatched, Unmatched{Path: file.path, Reason: ReasonConfusableEpisode})
+
+			continue
+		}
 
 		// The index makes (season, episode number) unique, so a second file
 		// resolving to a slot already taken cannot be stored. Deciding it here
@@ -760,10 +829,9 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 		})
 	}
 
-	// Unreachable while the only per-file rejection is the duplicate check,
-	// since the first file cannot collide with an empty taken. It is the
-	// contract rather than dead weight: a season with no episodes is never
-	// emitted, whatever future rejection empties it.
+	// Reached when every slot in the folder was withheld: the duplicate check
+	// alone can never empty a season, since the first file cannot collide with
+	// an empty taken. A season with no episodes is never emitted.
 	if len(episodes) == 0 {
 		return nil, unmatched
 	}

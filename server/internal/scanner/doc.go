@@ -706,6 +706,16 @@
 // number, leaving the indexed FolderName and its episodes as the previous scan
 // left them (#399).
 //
+// The same holds one level down. A file added beside an indexed episode under
+// a name that renders the same — "02 - Lügen.mp4" with a combining grapheme
+// joiner spliced before its diaeresis, which sorts first — would win that
+// episode's slot on bytes alone, so naming withholds the slot instead: both
+// files are reported naming.ReasonConfusableEpisode, nothing is queued for the
+// slot, and the indexed episode's row — its ID, its MediaFileID and its title
+// — stays as the previous scan left it. An incremental and a full rescan reach
+// the same answer, so pressing "rescan everything" never hands the slot to the
+// lookalike either (#419).
+//
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile
 // pass proceeds, and a whole series folder handed to the parser in one go

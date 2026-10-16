@@ -220,8 +220,8 @@ const (
 	// combiningDiaeresis is U+0308 COMBINING DIAERESIS: the mark a decomposed
 	// "ä" carries after its plain "a", the spelling a Mac writes over SMB. It
 	// draws exactly like precomposedADiaeresis and sorts below it, so a
-	// decomposed season folder wins the byte tie-break against its composed
-	// twin (#406).
+	// decomposed season folder or episode file wins the byte tie-break against
+	// its composed twin (#406, #419).
 	combiningDiaeresis = string(rune(0x0308))
 	// cyrillicSmallA is U+0430 CYRILLIC SMALL LETTER A: a homoglyph of Latin
 	// "a" with no canonical decomposition, so the lookalike rule — canonical

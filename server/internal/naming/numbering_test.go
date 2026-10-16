@@ -14,9 +14,9 @@
 // resolved mode, and every episode's resolved number with the absolute number
 // kept alongside it. Paths and titles are left out of that expectation on
 // purpose; season_test.go asserts every field of the tree once, and repeating
-// them here would bury the numbers these cases exist for. The two scenarios that
-// are about which file won a slot spell the path out, because there it is the
-// whole point.
+// them here would bury the numbers these cases exist for. The scenarios that
+// are about which file won a slot, or whether any did, spell the path out,
+// because there it is the whole point.
 //
 // Scenarios:
 //  1. a season's mode is resolved from its own minimum and the previous
@@ -35,7 +35,21 @@
 //  5. two files resolving to one slot — checks: ParsedEpisode.Path of the file
 //     that won it, Unmatched.Path and Unmatched.Reason for the ones that did
 //     not, ParsedSeason.Episodes length
-//  6. two folders claiming one season number — checks: ParsedSeason.FolderName,
+//  6. files that render the same claiming one episode slot (#419) — checks:
+//     ParsedSeason.Number, ParsedSeason.NumberingMode, ParsedEpisode.Path,
+//     ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber,
+//     Unmatched.Path and Unmatched.Reason: when the slot's byte-first file has
+//     a lookalike — a decomposed letter, a combining grapheme joiner before the
+//     mark, a tab for a space, a doubled space, or one that sorts after it —
+//     every claimant, a third plainly different file included, is reported
+//     ReasonConfusableEpisode and the slot is left empty, while a plain winner
+//     beside a lookalike pair, a different extension, a case-only difference,
+//     padding and a Cyrillic homoglyph stay ordinary duplicates; an absolute
+//     season with one withheld slot keeps its mode, and a season whose every
+//     slot is withheld yields no season yet still anchors the next one — except
+//     on a truncated call or for season zero — and a series whose only season
+//     is withheld comes back with no seasons and every path reported
+//  7. two folders claiming one season number — checks: ParsedSeason.FolderName,
 //     ParsedSeason.Title, Unmatched.Reason, and that the number appears once,
 //     with the plain-form rule driven from both sort positions rather than
 //     only the one where the titled folder happens to sort first, and with a
@@ -55,19 +69,21 @@
 //     yielded no number (#399) — checks additionally
 //     ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
 //     ParsedEpisode.AbsoluteNumber of the season after the withheld one
-//  7. the answer does not depend on the order the paths arrived in — checks: the
+//  8. the answer does not depend on the order the paths arrived in — checks: the
 //     season order, the episode order, the unmatched order, the whole tree
 //     against a run over permuted input, and that the caller's slice is not
-//     reordered, with a lookalike season-folder pair among the input so that
-//     which claimant is read first cannot change what is withheld
-//  8. every path handed in comes back exactly once — checks: the episode and
+//     reordered, with a lookalike season-folder pair and a lookalike episode
+//     pair among the input so that which claimant is read first cannot change
+//     what is withheld
+//  9. every path handed in comes back exactly once — checks: the episode and
 //     report counts against the input length, and the full report for a series
-//     hitting every reason at once, ReasonConfusableSeasonFolder included
-//  9. a call told its file list is incomplete resolves each season on its own —
+//     hitting every reason at once, ReasonConfusableSeasonFolder and
+//     ReasonConfusableEpisode included
+//  10. a call told its file list is incomplete resolves each season on its own —
 //     checks: ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
 //     ParsedEpisode.AbsoluteNumber for one series parsed whole, parsed with a
 //     season missing, and parsed with that season missing and truncated set
-//  10. an Override forces the mode detection would otherwise reach — checks:
+//  11. an Override forces the mode detection would otherwise reach — checks:
 //     ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
 //     ParsedEpisode.AbsoluteNumber, for a series-wide default that cascades
 //     to a season it does not name and resolves what would otherwise be
@@ -865,6 +881,440 @@ func TestParseSeriesNumbering(t *testing.T) {
 		}
 	})
 
+	t.Run("files that render the same claiming one episode slot", func(t *testing.T) {
+		t.Parallel()
+
+		// Three spellings of one episode name that draw identically, built once
+		// from the named runes so that no editor can normalise them into
+		// identical literals (#406): composedAnfaenge with the precomposed "ä",
+		// decomposedAnfaenge with a plain "a" and a combining diaeresis, and
+		// splicedAnfaenge with a combining grapheme joiner between the two
+		// (#413). Both twins sort before the composed spelling — "a" is below the
+		// lead byte of "ä" — so by bytes alone either one wins the slot.
+		const (
+			composedAnfaenge   = "Die Anf" + precomposedADiaeresis + "nge"
+			decomposedAnfaenge = "Die Anfa" + combiningDiaeresis + "nge"
+			splicedAnfaenge    = "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"
+		)
+
+		tests := []struct {
+			name          string
+			files         []string
+			truncated     bool
+			wantSeasons   []seasonWant
+			wantUnmatched []naming.Unmatched
+		}{
+			{
+				// The #419 case. A Mac writes the name decomposed over SMB, another
+				// client writes it composed, and the two draw identically; the
+				// decomposed one would take the slot on bytes alone. Neither is
+				// trusted, and the season keeps only the episode nobody contests.
+				name: "a decomposed twin sorting before the precomposed spelling",
+				files: []string{
+					"Season 01/01 - " + decomposedAnfaenge + ".mp4",
+					"Season 01/01 - " + composedAnfaenge + ".mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A combining grapheme joiner between the "a" and its mark draws
+				// nothing but blocks composition, and the spliced name still sorts
+				// first (#413). The comparison drops it before composing, so this is
+				// a lookalike exactly as the plain decomposed spelling is.
+				name: "a twin carrying a combining grapheme joiner before the mark",
+				files: []string{
+					"Season 01/01 - " + splicedAnfaenge + ".mp4",
+					"Season 01/01 - " + composedAnfaenge + ".mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - " + splicedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A tab sorts below a space and draws as one, so the tab-spelled
+				// name would win the slot on bytes while looking exactly like the
+				// file the household put there.
+				name: "a twin with a tab where the plain name has a space",
+				files: []string{
+					"Season 01/01 - Der" + controlTab + "Wald.mp4",
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der" + controlTab + "Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// The same tab moved to where the title ends: it sorts below the
+				// dot, the episode title is trimmed to the same "Der Wald", and
+				// only rendering the stem apart from the extension sees the twin.
+				name: "a twin with a tab before the extension",
+				files: []string{
+					"Season 01/01 - Der Wald" + controlTab + ".mp4",
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald" + controlTab + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// The twin a household makes by accident: two spaces render as one,
+				// and the doubled name sorts first because a space is below "W".
+				name: "a twin with a doubled interior space",
+				files: []string{
+					"Season 01/01 - Der  Wald.mp4",
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der  Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// The direction the attack does not need but the rule has to
+				// cover: a zero-width space sorts above "a", so here the plain
+				// name is the byte-first winner and the lookalike only a loser.
+				// Withholding keys on the winner having a lookalike, not on the
+				// lookalike having won, so the slot is withheld all the same — a
+				// rule that only distrusted an odd-looking winner would index the
+				// plain file here and leave the household guessing which twin it
+				// was.
+				name: "a lookalike that sorts after the plain name",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - Der W" + formatZeroWidthSpace + "ald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - Der W" + formatZeroWidthSpace + "ald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// The whole slot is withheld, not just the lookalike pair:
+				// "Zweitkopie" is plainly different from both, but indexing it
+				// would hand the slot to whichever file the pair's collision left
+				// standing.
+				name: "a lookalike pair beside a third, plainly different file",
+				files: []string{
+					"Season 01/01 - " + decomposedAnfaenge + ".mp4",
+					"Season 01/01 - " + composedAnfaenge + ".mp4",
+					"Season 01/01 - Zweitkopie.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - Zweitkopie.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Only the winner's lookalikes count. "Der Wald" sorts before both
+				// spellings of "Die Anfänge" and looks like neither, so who owns
+				// the slot is not in doubt and the pair is two ordinary losers. A
+				// rule that withheld the slot for any collision among its
+				// claimants would drop a real episode here.
+				name: "a plain winner beside a lookalike pair that looks alike only to itself",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - " + decomposedAnfaenge + ".mp4",
+					"Season 01/01 - " + composedAnfaenge + ".mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonDuplicateEpisode},
+					{Path: "Serie/Season 01/01 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// The extension is part of the name compared, and a household can
+				// read it: this is the ordinary duplicate it always was, the .mkv
+				// winning because "k" sorts below "p".
+				name: "the same name under two extensions stays an ordinary duplicate",
+				files: []string{
+					"Season 01/01 - Der Wald.mkv",
+					"Season 01/01 - Der Wald.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mkv"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// Case is visible on screen, so it is not folded.
+				name: "two names differing only in case stay an ordinary duplicate",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - der wald.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - der wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// Padding is visible too: "1" and "01" are one number but two
+				// names a household can tell apart.
+				name: "a padded and an unpadded spelling of one name stay an ordinary duplicate",
+				files: []string{
+					"Season 01/1 - Der Wald.mp4",
+					"Season 01/01 - Der Wald.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/1 - Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// A Cyrillic "а" is a different letter that merely looks the same;
+				// recognising it needs confusables data this package does not
+				// carry, so the Latin spelling keeps the slot on bytes.
+				name: "a Cyrillic homoglyph twin stays an ordinary duplicate",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - Der W" + cyrillicSmallA + "ld.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der W" + cyrillicSmallA + "ld.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// Slots are keyed on the resolved number, and withholding one
+				// changes nothing about how the season was read: season 2 still
+				// starts at 4 above season 1's 3, so it is still absolute, and its
+				// other two episodes are numbered from that.
+				name: "an absolute season with one withheld slot",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+					"Season 01/03 - Der Fluss.mp4",
+					"Season 02/04 - " + decomposedAnfaenge + ".mp4",
+					"Season 02/04 - " + composedAnfaenge + ".mp4",
+					"Season 02/05 - Die Stadt.mp4",
+					"Season 02/06 - Der Berg.mp4",
+				},
+				wantSeasons: []seasonWant{
+					{
+						number: 1,
+						mode:   library.NumberingSeasonRelative,
+						episodes: []episodeWant{
+							{number: 1}, {number: 2}, {number: 3},
+						},
+					},
+					{
+						number: 2,
+						mode:   library.NumberingAbsolute,
+						episodes: []episodeWant{
+							{number: 2, absolute: ptr(5), path: "Serie/Season 02/05 - Die Stadt.mp4"},
+							{number: 3, absolute: ptr(6), path: "Serie/Season 02/06 - Der Berg.mp4"},
+						},
+					},
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 02/04 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 02/04 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Season 1's only slot is withheld, so it yields no season at all —
+				// but its files were written with a 4, and that is what season 2
+				// continues. Had the anchor been taken only from a season that
+				// came back, season 2 would have nothing to continue from and be
+				// ambiguous with 5 and 6 as written; withholding one season must
+				// never renumber the next (#419).
+				name: "a season whose every slot is withheld still anchors the season after it",
+				files: []string{
+					"Season 01/04 - " + decomposedAnfaenge + ".mp4",
+					"Season 01/04 - " + composedAnfaenge + ".mp4",
+					"Season 02/05 - Die Stadt.mp4",
+					"Season 02/06 - Der Berg.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 2,
+					mode:   library.NumberingAbsolute,
+					episodes: []episodeWant{
+						{number: 1, absolute: ptr(5)},
+						{number: 2, absolute: ptr(6)},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/04 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/04 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// The same series on a call whose file list is incomplete: no
+				// season anchors another, withheld or not, so season 2 comes back
+				// ambiguous with its numbers as written.
+				name: "a season whose every slot is withheld anchors nothing on a truncated call",
+				files: []string{
+					"Season 01/04 - " + decomposedAnfaenge + ".mp4",
+					"Season 01/04 - " + composedAnfaenge + ".mp4",
+					"Season 02/05 - Die Stadt.mp4",
+					"Season 02/06 - Der Berg.mp4",
+				},
+				truncated: true,
+				wantSeasons: []seasonWant{{
+					number: 2,
+					mode:   library.NumberingAmbiguous,
+					episodes: []episodeWant{
+						{number: 5},
+						{number: 6},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/04 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/04 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Season zero never anchors, so a fully withheld specials folder
+				// written with a 4 must not make season 1's 5 and 6 absolute:
+				// season 1 has no anchor and is ambiguous, exactly as it would be
+				// with the specials indexed.
+				name: "a fully withheld season zero does not anchor season 1",
+				files: []string{
+					"Season 00/04 - " + decomposedAnfaenge + ".mp4",
+					"Season 00/04 - " + composedAnfaenge + ".mp4",
+					"Season 01/05 - Der Wald.mp4",
+					"Season 01/06 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingAmbiguous,
+					episodes: []episodeWant{
+						{number: 5},
+						{number: 6},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 00/04 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 00/04 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Nothing is placed at all, and the series comes back with no
+				// seasons — but every path is still in the report, which
+				// checkSeriesInvariants holds to.
+				name: "the only season fully withheld",
+				files: []string{
+					"Season 01/01 - " + decomposedAnfaenge + ".mp4",
+					"Season 01/01 - " + composedAnfaenge + ".mp4",
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - " + decomposedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - " + composedAnfaenge + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedSeason.Number,
+				// ParsedSeason.NumberingMode, ParsedEpisode.Path,
+				// ParsedEpisode.EpisodeNumber, ParsedEpisode.AbsoluteNumber,
+				// Unmatched.Path, Unmatched.Reason, and that every path comes
+				// back exactly once.
+				t.Parallel()
+
+				series, unmatched := naming.ParseSeries("Serie", tc.files, tc.truncated, naming.Override{})
+				checkSeriesInvariants(t, tc.files, series, unmatched)
+				checkUnmatched(t, unmatched, tc.wantUnmatched)
+				checkSeasons(t, series.Seasons, tc.wantSeasons)
+			})
+		}
+	})
+
 	t.Run("two folders claiming one season number", func(t *testing.T) {
 		t.Parallel()
 
@@ -1457,9 +1907,13 @@ func TestParseSeriesDeterminism(t *testing.T) {
 	// The season 3 pair look alike, and the one handed in first is the one that
 	// loses the byte tie-break, so the permutations below hand them over in
 	// both orders: whichever claimant arrives first, both are reported and
-	// season 3 is withheld (#399).
+	// season 3 is withheld (#399). The season 2 pair is the same one level down:
+	// two spellings of one episode name, the composed one handed in first though
+	// the decomposed one wins the byte tie-break, so whichever arrives first
+	// slot 2 is withheld and slot 1 beside it is not (#419).
 	files := []string{
 		"Season 1/10 - Zehn.mp4",
+		"Season 2/2 - Anf" + precomposedADiaeresis + "nge.mp4",
 		"Season 1/2 - Zwei.mp4",
 		"Season 3/1 - Eins.mp4",
 		"Season 1/1 - Eins.mp4",
@@ -1467,6 +1921,7 @@ func TestParseSeriesDeterminism(t *testing.T) {
 		"Season 2/1 - Eins.mp4",
 		" Season 3/1 - Kopie.mp4",
 		"Season 10/1 - Eins.mp4",
+		"Season 2/2 - Anfa" + combiningDiaeresis + "nge.mp4",
 		"Zzz Trailer.mp4",
 		"Extras/Aaa Featurette.mp4",
 	}
@@ -1497,6 +1952,8 @@ func TestParseSeriesDeterminism(t *testing.T) {
 		{Path: "Serie/ Season 3/1 - Kopie.mp4", Reason: naming.ReasonConfusableSeasonFolder},
 		{Path: "Serie/Extras/Aaa Featurette.mp4", Reason: naming.ReasonNoSeasonFolder},
 		{Path: "Serie/Season 1/1 - Eins.mp4", Reason: naming.ReasonDuplicateEpisode},
+		{Path: "Serie/Season 2/2 - Anfa" + combiningDiaeresis + "nge.mp4", Reason: naming.ReasonConfusableEpisode},
+		{Path: "Serie/Season 2/2 - Anf" + precomposedADiaeresis + "nge.mp4", Reason: naming.ReasonConfusableEpisode},
 		{Path: "Serie/Season 3/1 - Eins.mp4", Reason: naming.ReasonConfusableSeasonFolder},
 		{Path: "Serie/Zzz Trailer.mp4", Reason: naming.ReasonNoSeasonFolder},
 	}
@@ -1593,14 +2050,16 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 
 	t.Run("a series hitting every reason at once", func(t *testing.T) {
 		// Attributes checked: the full report — Unmatched.Path and
-		// Unmatched.Reason for each of the eight reasons a series can produce,
-		// the ninth being ReasonNoTitle, which only a film's name reaches — the
+		// Unmatched.Reason for each of the nine reasons a series can produce,
+		// the tenth being ReasonNoTitle, which only a film's name reaches — the
 		// one episode that survived, and the count of both against the input.
 		t.Parallel()
 
 		files := []string{
 			"Season 01/01 - Der Wald.mp4",
 			"Season 01/01 - Die Nacht.mp4",
+			"Season 01/04 - Die Anfa" + combiningDiaeresis + "nge.mp4",
+			"Season 01/04 - Die Anf" + precomposedADiaeresis + "nge.mp4",
 			"Season 01/S01E03.mp4",
 			"Season 01/00 - Rückblick.mp4",
 			"Season 01/20240115 - Nachrichten.mp4",
@@ -1638,6 +2097,8 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 			{Path: "Serie/Season" + controlTab + "02/02 - Der Hafen.mp4", Reason: naming.ReasonConfusableSeasonFolder},
 			{Path: "Serie/Season 01/00 - Rückblick.mp4", Reason: naming.ReasonEpisodeNumberZero},
 			{Path: "Serie/Season 01/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateEpisode},
+			{Path: "Serie/Season 01/04 - Die Anfa" + combiningDiaeresis + "nge.mp4", Reason: naming.ReasonConfusableEpisode},
+			{Path: "Serie/Season 01/04 - Die Anf" + precomposedADiaeresis + "nge.mp4", Reason: naming.ReasonConfusableEpisode},
 			{Path: "Serie/Season 01/20240115 - Nachrichten.mp4", Reason: naming.ReasonEpisodeNumberTooLarge},
 			{Path: "Serie/Season 01/Extras/Featurette.mp4", Reason: naming.ReasonNoSeasonFolder},
 			{Path: "Serie/Season 01/S01E03.mp4", Reason: naming.ReasonNoEpisodeNumber},
@@ -1650,7 +2111,7 @@ func TestParseSeriesAccountsForEveryPath(t *testing.T) {
 }
 
 // TestParseSeriesTruncated checks what the truncated flag buys, and what it
-// costs. See scenario 9 in the file header.
+// costs. See scenario 10 in the file header.
 //
 // The anchor chain is the one rule here that reads a folder other than the one
 // it is numbering, and that makes it the one rule an incomplete file list can
@@ -1887,7 +2348,7 @@ func TestParseSeriesTruncated(t *testing.T) {
 
 // TestParseSeriesNumberingOverride checks that an Override forces the mode it
 // names in place of resolveMode's own detection. See the file header's
-// scenario 10.
+// scenario 11.
 func TestParseSeriesNumberingOverride(t *testing.T) {
 	t.Parallel()
 

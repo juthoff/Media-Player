@@ -1240,6 +1240,15 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:           3,
 	},
 	{
+		// #419: the same withholding one level down, and the same tier as its
+		// season-folder counterpart above — both come from names a household
+		// wrote and can fix by renaming, not from the scanner defending itself.
+		name:           "files claiming an episode slot under lookalike names are ordinary junk",
+		namingConstant: "ReasonConfusableEpisode",
+		reason:         naming.ReasonConfusableEpisode,
+		want:           3,
+	},
+	{
 		// A reason from a build that classified something this one has never
 		// heard of, or a future constant nobody sorted. Ranking it as junk is
 		// the safe default: it can be pushed out of a full report, but only by
