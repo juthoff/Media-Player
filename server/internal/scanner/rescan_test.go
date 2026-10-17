@@ -105,12 +105,15 @@
 //     claimants' media_file rows
 //  19. a twin under another extension added beside an indexed episode
 //     withholds the slot rather than taking it (#423) — checks: the counters
-//     of three scans, an incremental and an unchanged rescan among them; the
-//     season row's ID and EpisodeCount; every episode's ID and MediaFileID
-//     against the first scan's; every report entry's Path and Reason — the
-//     original under ReasonConfusableEpisodeIndexed, the twin under
-//     ReasonConfusableEpisode with nothing to escape; and the twin's
-//     media_file row
+//     of four scans, an incremental, a full and an unchanged rescan among
+//     them; the season row's ID and EpisodeCount; every episode's ID and
+//     MediaFileID against the first scan's; every report entry's Path and
+//     Reason — the original under ReasonConfusableEpisodeIndexed, the twin
+//     under ReasonConfusableEpisode with nothing to escape; and the twin's
+//     media_file row. Alongside it, the same for a separator twin, a hyphen
+//     ending the title that the app trims off, so both claimants show as
+//     "Lügen" (#429) — checks: the same attributes, the twin again reported
+//     with nothing to escape
 //  20. a zero-width-space twin added beside an indexed episode keeps two
 //     report rows a household can tell apart (#424) — checks: the counters of
 //     three scans, the index's report entries by Path and Reason (the twin's
@@ -148,8 +151,8 @@ import (
 )
 
 // The claimants of episode slot 2 in the lookalike-file scenarios (#419), the
-// extension-twin scenario (#423) and the zero-width-space scenario (#424). The
-// non-ASCII runes are written as
+// extension-twin scenario (#423), the separator-twin scenario (#429) and the
+// zero-width-space scenario (#424). The non-ASCII runes are written as
 // literals, so each constant's comment names them by code point: a diff or an
 // editor may not show them, and a reviewer has to be able to check them.
 const (
@@ -162,6 +165,10 @@ const (
 	// episodeTwoExtensionTwin is episodeTwo under .m4v (#423): the app shows
 	// the two identically, and it sorts first because "4" is below "p".
 	episodeTwoExtensionTwin = "02 - Lügen.m4v"
+	// episodeTwoSeparatorTwin is episodeTwo with a hyphen ending the title
+	// (#429): the trim takes it off, so the app shows the title "Lügen" for
+	// both, and it sorts first because "-" is below ".".
+	episodeTwoSeparatorTwin = "02 - Lügen-.mp4"
 	// episodeTwoZeroWidthTwin is episodeTwo with U+200B ZERO WIDTH SPACE
 	// spliced in before the dot. It draws the same and sorts after episodeTwo,
 	// and under the old scrub its report path would have been episodeTwo's own
@@ -1281,6 +1288,99 @@ func TestRescan(t *testing.T) {
 
 		// A full rescan re-reads every file and must reach the same answer, as
 		// in the scenario above.
+		status = runScan(t, s, scanner.Request{Full: true})
+		checkCounts(t, status.Counts, counts{seen: 3, updated: 3, unmatched: 2})
+		checkWithheldSlot(t, "a full rescan")
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
+		checkWithheldSlot(t, "an unchanged rescan")
+	})
+
+	t.Run("a separator twin beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
+		// Attributes checked: Counts after each of four scans; the season row's
+		// ID and EpisodeCount; every episode's ID and MediaFileID against the
+		// first scan's; every report entry by path and Reason; and that the
+		// twin's file has a media_file row.
+		//
+		// The #429 counterpart to the extension twin above: the trailing hyphen
+		// is trimmed off the title, so the app shows both files as "Lügen",
+		// and the twin sorts first, so without the title comparison it would
+		// take slot 2 from the file the household put there.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		before := seasonsOf(t, db, dark.ID)
+		if len(before) != 1 || before[0].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %v, want Season 01 alone with its two episodes", before)
+		}
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %v, want the two under Season 01", episodesBefore)
+		}
+
+		writeMedia(t, series, "Dark/Season 01/"+episodeTwoSeparatorTwin, defaultFiller)
+
+		// A separator twin has nothing to escape — the hyphen is drawn on the
+		// share, and only the app's title drops it — so only the original's
+		// reason changes, to the Indexed variant (#424).
+		wantReport := []string{
+			"Dark/Season 01/" + episodeTwoSeparatorTwin + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
+		}
+		// checkWithheldSlot asserts the state every later scan must leave: the
+		// first scan's season and episode rows intact, episode 2 still on the
+		// original, and both claimants of slot 2 reported. scan names the run
+		// for the failure message.
+		checkWithheldSlot := func(t *testing.T, scan string) {
+			t.Helper()
+
+			seasons := seasonsOf(t, db, dark.ID)
+			if len(seasons) != 1 || seasons[0].ID != before[0].ID || seasons[0].EpisodeCount != 2 {
+				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
+					"with both episodes — a withheld slot writes nothing, so it removes nothing either",
+					scan, seasons, before[0].ID)
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — a twin the app "+
+					"shows under the same title must not take a household's indexed episode away", scan,
+					episodes, episodesBefore)
+			}
+			for i, episode := range episodes {
+				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
+					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
+						"same file, so the slot still plays what the household put there",
+						scan, i, episode, episodesBefore[i])
+				}
+			}
+
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
+					"original included, and nothing else", scan, got, wantReport)
+			}
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 2})
+		checkWithheldSlot(t, "the rescan that added the twin")
+		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoSeparatorTwin)
+
+		// A full rescan re-reads every file and must reach the same answer.
 		status = runScan(t, s, scanner.Request{Full: true})
 		checkCounts(t, status.Counts, counts{seen: 3, updated: 3, unmatched: 2})
 		checkWithheldSlot(t, "a full rescan")

@@ -35,21 +35,25 @@
 //  5. two files resolving to one slot — checks: ParsedEpisode.Path of the file
 //     that won it, Unmatched.Path and Unmatched.Reason for the ones that did
 //     not, ParsedSeason.Episodes length
-//  6. files that render the same claiming one episode slot (#419, #423) —
-//     checks: ParsedSeason.Number, ParsedSeason.NumberingMode,
+//  6. files that render the same claiming one episode slot (#419, #423,
+//     #429) — checks: ParsedSeason.Number, ParsedSeason.NumberingMode,
 //     ParsedEpisode.Path, ParsedEpisode.EpisodeNumber,
 //     ParsedEpisode.AbsoluteNumber, Unmatched.Path and Unmatched.Reason: when
 //     the slot's byte-first file has a lookalike — a decomposed letter, a
 //     combining grapheme joiner before the mark, a tab for a space, a tab
 //     before the extension, a doubled space, one that sorts after it, a
-//     trailing space after the extension, or a twin the app shows identically
+//     trailing space after the extension, a twin the app shows identically
 //     because it differs only by its extension (.mkv, .m4v, .MP4) or the
-//     padding on its number (#423) — every claimant, a third plainly
+//     padding on its number (#423), or one the app shows under the same
+//     title because it differs only in the separator after the number —
+//     "01- ", "01. ", an en dash — in punctuation at the title's edges — a
+//     trailing dot or hyphen, a leading hyphen — or, titleless, in a
+//     dangling separator (#429) — every claimant, a third plainly
 //     different file included, is reported ReasonConfusableEpisode and the
 //     slot is left empty, while a plain winner beside a lookalike pair, a
-//     case-only difference in the title, a separator difference and a
-//     Cyrillic homoglyph stay ordinary duplicates; an absolute
-//     season with one withheld slot keeps its mode, and a season whose every
+//     case-only difference in the title, punctuation inside the title and a
+//     Cyrillic homoglyph stay ordinary duplicates; an absolute season with one
+//     withheld slot keeps its mode, and a season whose every
 //     slot is withheld yields no season yet still anchors the next one — except
 //     on a truncated call or for season zero — and a series whose only season
 //     is withheld comes back with no seasons and every path reported
@@ -899,6 +903,9 @@ func TestParseSeriesNumbering(t *testing.T) {
 			composedAnfaenge   = "Die Anf" + precomposedADiaeresis + "nge"
 			decomposedAnfaenge = "Die Anfa" + combiningDiaeresis + "nge"
 			splicedAnfaenge    = "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"
+			// enDash is U+2013 EN DASH, one of the separators trimmed off a
+			// title's edges, named so it cannot be mistaken for a hyphen (#429).
+			enDash = string(rune(0x2013))
 		)
 
 		tests := []struct {
@@ -1249,13 +1256,39 @@ func TestParseSeriesNumbering(t *testing.T) {
 				},
 			},
 			{
-				// The separator after the number is on screen, and only the zeros
-				// in front of the number are set aside, so "1 - " and "1- " stay
-				// two names; the spaced one sorts first and keeps the slot.
-				name: "two names differing only in the separator stay an ordinary duplicate",
+				// The separator after the number never reaches the screen: the app
+				// shows the resolved number and the title titleAfterNumber trimmed
+				// it from, so both are titled "Der Wald" there and neither is trusted
+				// (#429). The share draws them apart, and so does a view hiding the
+				// extension ("1 - Der Wald" against "1- Der Wald"), which is why
+				// only the title comparison catches this pair.
+				name: "two names differing only in the separator are withheld",
 				files: []string{
 					"Season 01/01 - Der Wald.mp4",
 					"Season 01/01- Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01- Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A dot ending the stem is trimmed off the title, and it sorts
+				// below the "m" of the plain name's extension, so the twin would
+				// take the slot under the title the household expects (#429).
+				name: "a twin with a trailing dot ending the title is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Lügen..mp4",
+					"Season 01/02 - Lügen.mp4",
 				},
 				wantSeasons: []seasonWant{{
 					number: 1,
@@ -1265,7 +1298,136 @@ func TestParseSeriesNumbering(t *testing.T) {
 					},
 				}},
 				wantUnmatched: []naming.Unmatched{
-					{Path: "Serie/Season 01/01- Der Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
+					{Path: "Serie/Season 01/02 - Lügen..mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A hyphen sorts below the dot that starts the extension, so the
+				// trailing-hyphen spelling is the byte-first winner (#429).
+				name: "a twin with a trailing hyphen ending the title is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Lügen-.mp4",
+					"Season 01/02 - Lügen.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/02 - Lügen-.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// The same punctuation at the title's other edge: a hyphen sorts
+				// below "L", and the trim takes it off just the same (#429).
+				name: "a twin with a hyphen opening the title is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - -Lügen.mp4",
+					"Season 01/02 - Lügen.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/02 - -Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A dot for the separator: "01." is as common a spelling as
+				// "01 -", and the app shows both as "Der Wald" (#429). Here the
+				// hyphenated name sorts first, a space being below a dot.
+				name: "a dot separator beside a hyphen separator is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01. Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01. Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// An en dash is one of titleSeparators, so it comes off the title
+				// as the hyphen does; on a share the two dashes are hard to tell
+				// apart at all (#429).
+				name: "an en dash separator beside a hyphen separator is withheld",
+				files: []string{
+					"Season 01/01 " + enDash + " Der Wald.mp4",
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 " + enDash + " Der Wald.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Two titleless files: the dangling separator is trimmed to
+				// nothing, so the app shows both as episode 1 with no title and
+				// cannot tell which was placed (#429).
+				name: "two titleless names differing only in a dangling separator are withheld",
+				files: []string{
+					"Season 01/01 - .mp4",
+					"Season 01/01.mp4",
+					"Season 01/02 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Die Nacht.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - .mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Only the edges are trimmed: a hyphen inside the title is drawn
+				// in the app, so "Der-Wald" and "Der Wald" are two titles a
+				// household can tell apart, and the spaced one keeps the slot.
+				name: "punctuation inside the title stays an ordinary duplicate",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - Der-Wald.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der-Wald.mp4", Reason: naming.ReasonDuplicateEpisode},
 				},
 			},
 			{

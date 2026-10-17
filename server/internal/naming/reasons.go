@@ -63,9 +63,12 @@ const (
 	// plainly different file: nothing is written for the slot, and what an
 	// earlier scan indexed for it stays as it was (#419). A name differing only
 	// by an extension or padding the app never shows is a lookalike too, such
-	// as "002 - Lügen.m4v" beside "02 - Lügen.mp4" (#423). The scanner reports
-	// each claimant's path escaped through EscapeLookalikePath, and the one the
-	// index already plays under its own Indexed variant of this reason (#424).
+	// as "002 - Lügen.m4v" beside "02 - Lügen.mp4" (#423), and so is one the
+	// app shows under the same title, differing only by the separator after
+	// its number or punctuation at the title's edges, such as "02 - Lügen-.mp4"
+	// beside "02 - Lügen.mp4" (#429). The scanner reports each claimant's path
+	// escaped through EscapeLookalikePath, and the one the index already plays
+	// under its own Indexed variant of this reason (#424).
 	ReasonConfusableEpisode = "two files in this season claim this episode number under names that look the same"
 
 	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a

@@ -716,7 +716,10 @@
 // the same answer, so pressing "rescan everything" never hands the slot to the
 // lookalike either (#419). A twin differing only by its extension or by the
 // padding on its number — "02 - Lügen.m4v" or "002 - Lügen.mp4" — is withheld
-// the same way, and the indexed row stays just the same (#423).
+// the same way, and the indexed row stays just the same (#423). So is one
+// differing only by the separator after its number or punctuation at the edge
+// of its title, "02 - Lügen-.mp4", which the app shows under the same title
+// (#429).
 //
 // Withholding alone would leave the household with two report rows that draw
 // alike and no way to tell which file to keep. So the claimant whose file

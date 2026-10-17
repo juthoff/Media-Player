@@ -347,17 +347,47 @@ type seasonGroup struct {
 
 // seasonFile is one file inside a season folder, with the number and title read
 // off its name.
+//
+// INVARIANT: every field is derived from path, so two values are equal exactly
+// when they describe the same file. confusableCollision relies on that to set
+// the winner aside by value; a field that could differ between two copies of
+// one file would change which claimants it compares.
 type seasonFile struct {
 	// path is the file's path relative to the library root.
 	path string
 	// name is the filename as written, the last segment of path and extension
-	// included. It is what resolve hands confusableCollision when two files
+	// included. shownOnShare and shownWithoutExtension render it when two files
 	// claim one episode slot; the renderers decide which parts of it count.
 	name string
 	// written is the number as it appears at the front of the filename.
 	written int
-	// title is what followed that number.
+	// title is what followed that number, exactly as the app shows it
+	// (ParsedEpisode.Title), and what shownInApp renders (#429).
 	title string
+}
+
+// shownOnShare is the file as a share listing draws it, extension and all
+// (#419). It is one of the views resolve compares a slot's claimants by.
+func (f seasonFile) shownOnShare() string {
+	return renderedFileName(f.name)
+}
+
+// shownWithoutExtension is the file as a share listing that hides extensions
+// draws it, with the padding on its number set aside too (#423).
+func (f seasonFile) shownWithoutExtension() string {
+	return renderedEpisodeName(f.name)
+}
+
+// shownInApp is the episode title as the app draws it. Every claimant of one
+// slot wrote the same number, so the title is all the app shows that could
+// tell them apart; the separator after the number and the punctuation at the
+// title's edges are already gone from it (#429). It goes through renderedName
+// because the title is neither in NFC nor stripped of every rune that draws
+// nothing — the title scrub keeps the two joiners between letters, a combining
+// grapheme joiner and a variation selector — so a decomposed or joiner-spliced
+// twin still folds here.
+func (f seasonFile) shownInApp() string {
+	return renderedName(f.title)
 }
 
 // seasonClaim is a folder's bid to own a season number, kept while the bids are
@@ -581,13 +611,22 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 	return folderName < best.folderName
 }
 
-// confusableCollision reports whether any of names other than winner renders
-// the same as winner under render, and so cannot be told apart from it by the
-// household looking at the share. It is asked of the season folders claiming
-// one season number (#399), rendered by renderedName, and of the files in one
-// season folder claiming one episode slot (#419), asked once rendered by
-// renderedFileName and once by renderedEpisodeName, which also folds the
-// extension and the number's padding the app never shows (#423).
+// confusableCollision reports whether any of claimants other than winner
+// renders the same as winner under render, and so cannot be told apart from it
+// by the household looking at the share or the app. It is asked of the season
+// folder names claiming one season number (#399), rendered by renderedName, and
+// of the files in one season folder claiming one episode slot, asked once per
+// view: shownOnShare (#419), shownWithoutExtension, which folds the extension
+// and the number's padding (#423), and shownInApp, which compares the title
+// alone (#429).
+//
+// The winner is set aside by value, not by what it renders to. For a folder
+// name that is its bytes; for a seasonFile it is the whole record, so what is
+// skipped is the winner itself and a copy of its path handed in twice, which
+// stays an ordinary duplicate. Whether claimants includes winner, and where,
+// does not change the answer. "01 - Pilot.mkv" beside "01 - Pilot.mp4"
+// carries a title with the very same bytes, and comparing titles to exclude
+// the winner would skip the twin it is meant to catch.
 //
 // beatsClaim's last resort is a byte comparison, so between two such names the
 // winner is whichever spelling sorts first, and a folder can be named to sort
@@ -599,11 +638,11 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // spelling still looks like "ä", and it sorts below the precomposed one just
 // the same (#413). Reporting the collision is the only answer that does not
 // hand the number to whichever spelling happens to have the lower bytes.
-func confusableCollision(winner string, names []string, render func(string) string) bool {
+func confusableCollision[T comparable](winner T, claimants []T, render func(T) string) bool {
 	rendered := render(winner)
 
-	return slices.ContainsFunc(names, func(name string) bool {
-		return name != winner && render(name) == rendered
+	return slices.ContainsFunc(claimants, func(claimant T) bool {
+		return claimant != winner && render(claimant) == rendered
 	})
 }
 
@@ -639,7 +678,16 @@ func renderedFileName(name string) string {
 // wrote the same value, so a digit is always left in front and the separator
 // after it survives renderedName's edge trim. Case within the title stays
 // apart, being visible on screen, and so does the separator after the number,
-// "01 - Pilot" beside "01- Pilot", although the app trims it from the title.
+// "01 - Pilot" beside "01- Pilot": that one is left to shownInApp, which
+// compares the title the app trims it from (#429).
+//
+// The title comparison does not make this one redundant. normalizeSeparators
+// reads dots as spaces only in a title with no ASCII space or tab in it, so
+// "01 - Der Wald.Teil.mkv", whose space after "Der" is a thin space
+// (U+2009), is titled "Der Wald Teil", while "01 - Der Wald.Teil.mp4" with a
+// plain space is titled "Der Wald.Teil" — yet renderedName draws the thin space
+// as a plain one, so a view hiding the extension shows both as
+// "1 - Der Wald.Teil".
 func renderedEpisodeName(name string) string {
 	return renderedName(strings.TrimLeft(stripExtension(name), "0"))
 }
@@ -910,10 +958,11 @@ func seasonSegments(cleaned string) (string, string, bool) {
 // next season off its highest, just as it does for a withheld season folder.
 //
 // Two files resolving to one slot are settled by path order, the first one
-// winning, unless any other claimant's name renders the same as the winner's
-// (confusableCollision), whole or with its extension and padding set aside:
-// then every claimant of the slot is reported as ReasonConfusableEpisode and
-// none is placed (#419, #423).
+// winning, unless any other claimant renders the same as the winner
+// (confusableCollision) — its name whole, its name with the extension and
+// padding set aside, or the title the app shows for it: then every claimant of
+// the slot is reported as ReasonConfusableEpisode and none is placed (#419,
+// #423, #429).
 //
 // forced, when not the zero value, replaces whatever resolveMode would have
 // decided — the caller has already worked out whether an Override applies to
@@ -947,16 +996,16 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 	// Every slot is judged before any file is placed, because whether the
 	// first claimant can be trusted depends on the claimants after it. Both
 	// loops walk g.files in the same sorted path order, so each slot's first
-	// name is the claimant the taken check would otherwise let win.
+	// file is the claimant the taken check would otherwise let win.
 	// The verdict is taken once per slot rather than per file, which keeps the
 	// renderedName calls linear in the number of files.
-	claimants := map[int][]string{}
+	claimants := map[int][]seasonFile{}
 	for _, file := range g.files {
 		// INVARIANT: the same call the placement loop below makes, so a verdict
 		// is keyed on exactly the slot that taken and the index's uniqueness key
 		// will use.
 		number, _ := resolveNumber(file.written, prevMax, mode)
-		claimants[number] = append(claimants[number], file.name)
+		claimants[number] = append(claimants[number], file)
 	}
 
 	// Only the winner's lookalikes withhold a slot, as in claimSeasonFolders'
@@ -964,16 +1013,19 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 	// A slot with one claimant has nothing to collide with, so it skips the
 	// rendering every episode would otherwise pay for on every scan.
 	withheld := map[int]bool{}
-	for number, names := range claimants {
+	for number, files := range claimants {
 		// The first check catches a lookalike spelling of the whole filename
 		// (#419); the second a twin differing only by its extension, the case of
-		// that extension or the padding on its number, which the app and a default
-		// Finder or Explorer view show identically (#423). For any extension the
-		// scanner indexes the second covers the first, but ParseSeries takes
-		// whatever paths it is handed, and stripExtension keeps a suffix with
-		// whitespace in it, so "01 - Pilot.mp4 " is caught only by the first.
-		if len(names) > 1 && (confusableCollision(names[0], names, renderedFileName) ||
-			confusableCollision(names[0], names, renderedEpisodeName)) {
+		// that extension or the padding on its number, which a default Finder or
+		// Explorer view shows identically (#423); the third a twin the app shows
+		// under the same title, whatever separator follows its number or
+		// punctuation sits at the title's edges (#429). Each catches something
+		// the others miss: stripExtension keeps a suffix with whitespace in it,
+		// so "01 - Pilot.mp4 " is titled "Pilot mp4" and caught only by the
+		// first, and renderedEpisodeName's doc gives a pair only the second sees.
+		if len(files) > 1 && (confusableCollision(files[0], files, seasonFile.shownOnShare) ||
+			confusableCollision(files[0], files, seasonFile.shownWithoutExtension) ||
+			confusableCollision(files[0], files, seasonFile.shownInApp)) {
 			withheld[number] = true
 		}
 	}

@@ -3,7 +3,8 @@
 // file name looks like on screen, ignorableBeyondFormat, the extra set of
 // invisible runes it drops (#413), isHangulFiller, the part of that set it
 // reads as a space instead, renderedFileName and renderedEpisodeName, its two
-// renderings of an episode file name (#419, #423), and confusableCollision,
+// renderings of an episode file name (#419, #423), seasonFile's three views of
+// a slot's claimant that resolve compares by (#429), and confusableCollision,
 // which asks whether a season number's winning folder, or an episode slot's
 // winning file, has a lookalike among the other names claiming it.
 //
@@ -55,10 +56,13 @@
 //     under renderedEpisodeName, the .mkv pair not under renderedFileName,
 //     and a case difference in the title, a separator difference, a space
 //     after the number or not, a Cyrillic homoglyph and "Dr. No" beside
-//     "Dr. Who" that do not (#423); a trailing space after the extension
-//     that only renderedFileName catches — and an empty and
-//     a nil list, each asked of the list as given and reversed so that the
-//     answer is shown not to depend on where in the list the lookalike sits
+//     "Dr. Who" that do not (#423) — the separator pair and the space after
+//     the number being left to shownInApp (#429); a trailing space after the
+//     extension that only renderedFileName catches, and a thin-space twin
+//     titled differently that only renderedEpisodeName catches (#429) — and
+//     an empty and a nil list, each asked of the list as given and reversed so
+//     that the answer is shown not to depend on where in the list the
+//     lookalike sits
 //  3. ignorableBeyondFormat holds for the Default_Ignorable_Code_Points that
 //     are not category Cf and nothing else — checks: the returned bool for a
 //     rune from every run of Other_Default_Ignorable_Code_Point and of
@@ -82,6 +86,22 @@
 //     renders away, a dot in the title and a suffix too long to be an
 //     extension, which are kept, and a trailing space after the extension,
 //     which keeps the extension too
+//  7. confusableCollision under seasonFile.shownInApp folds the claimants of
+//     one slot the app shows under one title (#429) — checks: the returned
+//     bool, with the first file the winner, for the list as given and
+//     reversed, over a trailing dot or hyphen and a leading hyphen at the
+//     title's edges, a dot, an en dash, an unspaced hyphen and no separator
+//     at all after the number, an underscored and a dotted title, one title
+//     under two extensions — the same title bytes, which pins that the
+//     winner is set aside by the whole seasonFile and not by its title — a
+//     decomposed title and two titleless names, all colliding; and the same
+//     file twice, a case difference, a Cyrillic homoglyph, "Dr. No" beside
+//     "Dr. Who", punctuation inside the title, a trailing space after the
+//     extension and a thin-space twin titled differently, which do not
+//  8. seasonFile's three views render one file — checks: the strings
+//     shownOnShare, shownWithoutExtension and shownInApp return for a padded
+//     name with a space ending the stem, a trailing dot with an unspaced
+//     separator, and a decomposed title
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -409,6 +429,10 @@ func TestConfusableCollision(t *testing.T) {
 		// hangulFiller is U+3164, which most fonts draw as a blank the width
 		// of a space.
 		hangulFiller = string(rune(0x3164))
+		// thinSpace is U+2009 THIN SPACE: whitespace to strings.Fields and so
+		// to renderedName, but not the ASCII space normalizeSeparators looks
+		// for before it leaves a title's dots alone (#429).
+		thinSpace = string(rune(0x2009))
 	)
 
 	tests := []struct {
@@ -654,8 +678,11 @@ func TestConfusableCollision(t *testing.T) {
 			want:   false,
 		},
 		{
-			// The separator is on screen: the padding is trimmed, not the space
-			// after the number, so "1- " and "1 - " stay apart.
+			// renderedEpisodeName keeps the separator: the padding is trimmed,
+			// not the space after the number, so "1- " and "1 - " stay apart
+			// here. The app never shows that separator, and shownInApp, which
+			// compares the title it is trimmed from, folds the pair instead —
+			// see TestConfusableCollisionOnTitles (#429).
 			name:   "an episode file name differing only in its separator",
 			winner: "01- Der Wald.mp4",
 			names:  []string{"01- Der Wald.mp4", "01 - Der Wald.mp4"},
@@ -663,6 +690,9 @@ func TestConfusableCollision(t *testing.T) {
 			want:   false,
 		},
 		{
+			// The same split one rune smaller: renderedEpisodeName keeps the
+			// space after the number, while shownInApp sees one title "X" for
+			// both and folds them (#429).
 			name:   "an episode file name with and without a space after the number",
 			winner: "01 X.mp4",
 			names:  []string{"01 X.mp4", "01X.mp4"},
@@ -696,6 +726,19 @@ func TestConfusableCollision(t *testing.T) {
 			names:  []string{"01 - Pilot.mp4", "01 - Pilot.mp4 "},
 			render: renderedEpisodeName,
 			want:   false,
+		},
+		{
+			// The pair that keeps renderedEpisodeName in resolve beside the title
+			// comparison: the thin space leaves the .mkv name with no ASCII space,
+			// so normalizeSeparators reads its dot as a space and titles it
+			// "Der Wald Teil", while the .mp4 keeps "Der Wald.Teil". With the
+			// extension hidden both draw as "01 - Der Wald.Teil", which only this
+			// rendering sees (#429).
+			name:   "a thin-space twin whose title is read differently under another extension",
+			winner: "01 - Der Wald.Teil.mp4",
+			names:  []string{"01 - Der Wald.Teil.mp4", "01 - Der" + thinSpace + "Wald.Teil.mkv"},
+			render: renderedEpisodeName,
+			want:   true,
 		},
 		{
 			name:   "a trailing space after the extension under the file-name rendering",
@@ -739,6 +782,287 @@ func TestConfusableCollision(t *testing.T) {
 						"answer either hides a real season or episode or indexes one a lookalike may have won",
 						tc.winner, names, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// seasonFilesFor builds one seasonFile per name the way groupBySeason does,
+// reading the number and title off the name with
+// leadingNumber(stripExtension(name)), so that a row's title is exactly the
+// one ParseSeries would compare. Every name must yield a number; one that does
+// not fails the test, since groupBySeason would have reported it rather than
+// let it claim a slot.
+func seasonFilesFor(t *testing.T, names ...string) []seasonFile {
+	t.Helper()
+
+	files := make([]seasonFile, 0, len(names))
+	for _, name := range names {
+		written, title, reason, ok := leadingNumber(stripExtension(name))
+		if !ok {
+			t.Fatalf("leadingNumber(stripExtension(%q)) refused the name (%s); a row's names "+
+				"must each claim an episode slot", name, reason)
+		}
+
+		files = append(files, seasonFile{
+			path:    "Serie/Season 01/" + name,
+			name:    name,
+			written: written,
+			title:   title,
+		})
+	}
+
+	return files
+}
+
+// TestConfusableCollisionOnTitles pins which claimants of one episode slot the
+// title comparison resolve asks through seasonFile.shownInApp folds together
+// (#429). See scenario 7 in the file header.
+func TestConfusableCollisionOnTitles(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// precomposedADiaeresis is U+00E4, the single-rune "ä".
+		precomposedADiaeresis = string(rune(0x00E4))
+		// combiningDiaeresis is U+0308, which follows a plain "a" in the
+		// decomposed spelling of "ä" (#406).
+		combiningDiaeresis = string(rune(0x0308))
+		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" that NFC keeps.
+		cyrillicSmallA = string(rune(0x0430))
+		// enDash is U+2013 EN DASH, one of the separators trimmed off a
+		// title's edges.
+		enDash = string(rune(0x2013))
+		// thinSpace is U+2009 THIN SPACE, whitespace that normalizeSeparators
+		// does not count as the space that keeps a title's dots.
+		thinSpace = string(rune(0x2009))
+	)
+
+	tests := []struct {
+		name  string
+		files []string
+		want  bool
+	}{
+		{
+			// A trailing dot is trimmed off the title, so both are "Lügen".
+			name:  "a trailing dot ending the title",
+			files: []string{"02 - Lügen..mp4", "02 - Lügen.mp4"},
+			want:  true,
+		},
+		{
+			name:  "a trailing hyphen ending the title",
+			files: []string{"02 - Lügen-.mp4", "02 - Lügen.mp4"},
+			want:  true,
+		},
+		{
+			name:  "a hyphen opening the title",
+			files: []string{"02 - -Lügen.mp4", "02 - Lügen.mp4"},
+			want:  true,
+		},
+		{
+			name:  "a dot separator beside a hyphen separator",
+			files: []string{"01. Der Wald.mp4", "01 - Der Wald.mp4"},
+			want:  true,
+		},
+		{
+			name:  "an en dash separator beside a hyphen separator",
+			files: []string{"01 " + enDash + " Der Wald.mp4", "01 - Der Wald.mp4"},
+			want:  true,
+		},
+		{
+			// The pair renderedEpisodeName keeps apart; see
+			// TestConfusableCollision.
+			name:  "a separator with and without a space before it",
+			files: []string{"01- Der Wald.mp4", "01 - Der Wald.mp4"},
+			want:  true,
+		},
+		{
+			name:  "a title with and without a space after the number",
+			files: []string{"01X.mp4", "01 X.mp4"},
+			want:  true,
+		},
+		{
+			// An underscored name with no space in it has its underscores read
+			// as spaces, so the title is "Der Wald".
+			name:  "an underscored title beside a spaced one",
+			files: []string{"01_Der_Wald.mp4", "01 - Der Wald.mp4"},
+			want:  true,
+		},
+		{
+			// A title with no space after the trim has its dots read as spaces.
+			name:  "a dotted title beside a spaced one",
+			files: []string{"01 - Der.Wald.mp4", "01 - Der Wald.mp4"},
+			want:  true,
+		},
+		{
+			// The pitfall the exclude-by-value rule exists for: the two titles
+			// are the very same bytes, and setting the winner aside by its title
+			// rather than by the whole seasonFile would skip its twin.
+			name:  "one title under two extensions",
+			files: []string{"01 - Der Wald.mkv", "01 - Der Wald.mp4"},
+			want:  true,
+		},
+		{
+			name: "a decomposed title beside its precomposed spelling",
+			files: []string{
+				"01 - Die Anfa" + combiningDiaeresis + "nge.mp4",
+				"01 - Die Anf" + precomposedADiaeresis + "nge.mp4",
+			},
+			want: true,
+		},
+		{
+			// Neither file has a title, so the app shows both as an untitled
+			// episode 2.
+			name:  "two titleless names",
+			files: []string{"02.mp4", "002.mkv"},
+			want:  true,
+		},
+		{
+			// One file handed in twice is one claimant, not a lookalike of
+			// itself.
+			name:  "the same file twice",
+			files: []string{"01 - Der Wald.mp4", "01 - Der Wald.mp4"},
+			want:  false,
+		},
+		{
+			// Case is drawn in the app, so it stays apart.
+			name:  "titles differing only in case",
+			files: []string{"01 - Der Wald.mp4", "01 - der wald.mp4"},
+			want:  false,
+		},
+		{
+			name:  "a Cyrillic homoglyph in the title",
+			files: []string{"01 - Der Wald.mp4", "01 - Der W" + cyrillicSmallA + "ld.mp4"},
+			want:  false,
+		},
+		{
+			// stripExtension refuses a suffix with a space in it, so the
+			// titles are "Dr. No" and "Dr. Who", not one "Dr".
+			name:  "two titles sharing a dotted first word",
+			files: []string{"01 - Dr. No.mp4", "01 - Dr. Who.mp4"},
+			want:  false,
+		},
+		{
+			// Only the edges are trimmed; a hyphen inside the title is drawn.
+			name:  "punctuation inside the title",
+			files: []string{"01 - Der-Wald.mp4", "01 - Der Wald.mp4"},
+			want:  false,
+		},
+		{
+			// "mp4 " is not read as an extension, so the twin is titled
+			// "Pilot mp4": only shownOnShare catches this pair.
+			name:  "a trailing space after the extension",
+			files: []string{"01 - Pilot.mp4", "01 - Pilot.mp4 "},
+			want:  false,
+		},
+		{
+			// The titles are "Der Wald.Teil" and "Der Wald Teil": only
+			// shownWithoutExtension catches this pair, which is why resolve
+			// still asks it.
+			name:  "a thin-space twin whose title is read differently",
+			files: []string{"01 - Der Wald.Teil.mp4", "01 - Der" + thinSpace + "Wald.Teil.mkv"},
+			want:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: confusableCollision's returned bool under
+			// seasonFile.shownInApp, with the first file as the winner, for
+			// the files as given and reversed.
+			t.Parallel()
+
+			files := seasonFilesFor(t, tc.files...)
+			reversed := slices.Clone(files)
+			slices.Reverse(reversed)
+
+			// resolve always names files[0] the winner, so reversing the list
+			// hands the slot to the other claimant: rendering the same is
+			// symmetric, and the verdict must not depend on which of the two
+			// sorted first.
+			for _, claimants := range [][]seasonFile{files, reversed} {
+				if got := confusableCollision(claimants[0], claimants, seasonFile.shownInApp); got != tc.want {
+					t.Errorf("confusableCollision(%q, %q, shownInApp) = %t, want %t — a true withholds "+
+						"the episode slot and reports every claimant, so a wrong answer either hides a "+
+						"real episode or indexes one a twin the app shows under the same title may have won",
+						claimants[0].name, tc.files, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestSeasonFileViews pins what each of the three views resolve compares a
+// slot's claimants by — the share, the share hiding extensions, and the app —
+// renders one file as, so that each view is shown to set aside exactly its own
+// part of the name. See scenario 8 in the file header.
+func TestSeasonFileViews(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// precomposedADiaeresis is U+00E4, the single-rune "ä".
+		precomposedADiaeresis = string(rune(0x00E4))
+		// combiningDiaeresis is U+0308, which follows a plain "a" in the
+		// decomposed spelling of "ä" (#406).
+		combiningDiaeresis = string(rune(0x0308))
+	)
+
+	tests := []struct {
+		name                 string
+		file                 string
+		wantOnShare          string
+		wantWithoutExtension string
+		wantInApp            string
+	}{
+		{
+			// Each view sets aside one more thing: the space ending the stem,
+			// then the extension and the padding, then the number and its separator.
+			name:                 "a padded name with a space ending the stem",
+			file:                 "002 - Der Wald .mkv",
+			wantOnShare:          "002 - Der Wald.mkv",
+			wantWithoutExtension: "2 - Der Wald",
+			wantInApp:            "Der Wald",
+		},
+		{
+			// The punctuation at the title's edge survives every view but the
+			// app's.
+			name:                 "a trailing dot and an unspaced separator",
+			file:                 "01- Lügen..mp4",
+			wantOnShare:          "01- Lügen..mp4",
+			wantWithoutExtension: "1- Lügen.",
+			wantInApp:            "Lügen",
+		},
+		{
+			// Every view composes, the title included: it is stored as written,
+			// so shownInApp has to render it rather than return it.
+			name:                 "a decomposed title",
+			file:                 "01 - Die Anfa" + combiningDiaeresis + "nge.mp4",
+			wantOnShare:          "01 - Die Anf" + precomposedADiaeresis + "nge.mp4",
+			wantWithoutExtension: "1 - Die Anf" + precomposedADiaeresis + "nge",
+			wantInApp:            "Die Anf" + precomposedADiaeresis + "nge",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the strings returned by
+			// seasonFile.shownOnShare, seasonFile.shownWithoutExtension and
+			// seasonFile.shownInApp.
+			t.Parallel()
+
+			file := seasonFilesFor(t, tc.file)[0]
+
+			if got := file.shownOnShare(); got != tc.wantOnShare {
+				t.Errorf("shownOnShare() of %q = %q, want %q — the share view must render the whole "+
+					"file name, extension included", tc.file, got, tc.wantOnShare)
+			}
+			if got := file.shownWithoutExtension(); got != tc.wantWithoutExtension {
+				t.Errorf("shownWithoutExtension() of %q = %q, want %q — the view hiding extensions "+
+					"must set aside the extension and the number's padding and nothing else",
+					tc.file, got, tc.wantWithoutExtension)
+			}
+			if got := file.shownInApp(); got != tc.wantInApp {
+				t.Errorf("shownInApp() of %q = %q, want %q — the app view must render the episode "+
+					"title alone", tc.file, got, tc.wantInApp)
 			}
 		})
 	}

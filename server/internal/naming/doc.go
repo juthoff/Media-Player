@@ -316,11 +316,18 @@
 // app shows only the title after the number and a default Finder or Explorer
 // view hides the extension: "02 - Lügen.m4v", "02 - Lügen.MP4" or
 // "002 - Lügen.mp4" beside "02 - Lügen.mp4" withholds the slot just the same,
-// and removing one copy settles it (#423). Case within the name is on screen,
-// so "01 - pilot.mp4" beside "01 - Pilot.mp4" stays an ordinary duplicate. So,
-// for now, does "01- Pilot.mp4" or "01. Pilot.mp4": the separator after the
-// number is not folded, although the app trims it from the title just as it
-// hides the padding, so such a twin still wins on bytes alone (#429).
+// and removing one copy settles it (#423). So does a twin the app shows under
+// the same title, since every claimant of the slot carries the same number and
+// the title is all the app shows of it: the separator after the number and the
+// punctuation at the title's edges are trimmed from it, so "01- Pilot.mp4",
+// "01. Pilot.mp4", "01 – Pilot.mp4" or "01 - Pilot-.mp4" beside
+// "01 - Pilot.mp4" withholds the slot, as does "01_Der_Wald.mp4" beside
+// "01 - Der Wald.mp4", the app reading dots and underscores in a title with no
+// space as spaces. Files carrying nothing but the number, "02.mp4" beside
+// "02 - .mp4", show no title at all and so withhold the slot between them
+// (#429). Case within the title is on screen, so "01 - pilot.mp4" beside
+// "01 - Pilot.mp4" stays an ordinary duplicate, and so does punctuation inside
+// it: "01 - Der-Wald.mp4" beside "01 - Der Wald.mp4".
 //
 // Two folders claiming one season number are the same problem a level up, which
 // is what a series holding both "Season 1" and "Staffel 01" produces. There the
@@ -351,10 +358,11 @@
 // keep their variation selectors either way; only the comparison drops them.
 // Every rule in this paragraph and the next applies to file names claiming one
 // episode slot exactly as it does to folder names claiming one season; only the
-// extension and padding fold above is for files alone.
+// extension, padding and title folds above are for files alone.
 //
 // Reported as they are, the claimants would draw alike in the scan report too,
-// so EscapeLookalikePath writes out whatever this comparison folds away;
+// so EscapeLookalikePath writes out whatever this comparison folds away that
+// draws nothing — an extension, padding or separator twin already reads apart;
 // internal/scanner applies it to every lookalike row and marks the claimant the
 // index already plays (#424).
 //
