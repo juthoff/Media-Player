@@ -89,6 +89,18 @@ const (
 	// reason (#424).
 	ReasonConfusableSeasonFolder = "two folders in this series claim this season number under names that look the same"
 
+	// ReasonConfusableSeriesFolder is a file below a series folder whose name
+	// renders the same as another series folder's in the same library — "Die
+	// Anfänge" written once decomposed, as a Mac writes it over SMB, and once
+	// precomposed, or once with a combining grapheme joiner spliced in. Two
+	// distinct folder names are two distinct series, so there is no winner to
+	// pick: every lookalike folder's files are reported, nothing is written for
+	// any of them, and what an earlier scan indexed for them stays as it was
+	// (#414). The scanner reports each file's path escaped through
+	// EscapeLookalikePath, and a file the index already plays under its own
+	// Indexed variant of this reason.
+	ReasonConfusableSeriesFolder = "two series folders in this library have names that look the same"
+
 	// ReasonPathNotRelative is a path that is empty, absolute, or climbing out
 	// of the library root, or a series folder that is not a single directory
 	// below it. Nothing upstream should produce one; rejecting them all here is

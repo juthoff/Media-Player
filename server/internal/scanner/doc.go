@@ -721,11 +721,37 @@
 // of its title, "02 - Lügen-.mp4", which the app shows under the same title
 // (#429).
 //
+// And it holds one level up, where there is no tie-break to win but the same
+// two-names-one-rendering problem: two series folders spelled "Die Anfänge",
+// one decomposed as a Mac writes it over SMB and one precomposed, would
+// otherwise index as two series under one name. Two distinct names share no
+// number to fight over, so neither spelling is trusted over the other:
+// naming.ClaimSeriesFolders withholds every folder in the group, each file
+// below each of them is reported naming.ReasonConfusableSeriesFolder,
+// reconcileSeries hands none of them to naming.ParseSeries, and nothing is
+// written for either spelling. A series an earlier scan indexed under one of
+// them keeps its row, its episodes and their IDs, but takes no updates while
+// the collision stands — a file added below it meanwhile is reported rather
+// than indexed until the twin is gone (#414). The removal pass is driven by
+// the walk, not by this, so it still runs: a file renamed or moved inside a
+// withheld series loses its episode row, and its new path is not indexed until
+// the collision is resolved — the same as below a withheld season. Only the series
+// folders this scan reached are compared, never the names already indexed, so
+// a folder genuinely renamed to a lookalike spelling of its old name is
+// indexed as a rename rather than withheld; the cost is that a lookalike the
+// walk never reached — past a truncated walk, or inside a skipped subtree —
+// goes unseen, and the folder that was reached is indexed as though alone.
+// Numbering overrides still match a series folder's name byte for byte, so
+// one keyed by either spelling applies to that spelling only; while the pair
+// is withheld it applies to neither, and logUnmatchedOverrides does not log
+// it as unmatched, since the report already says why the series went
+// unwritten.
+//
 // Withholding alone would leave the household with two report rows that draw
 // alike and no way to tell which file to keep. So the claimant whose file
-// already backs an episode — at either level — is reported under
-// ReasonConfusableEpisodeIndexed or ReasonConfusableSeasonFolderIndexed
-// instead of its base reason, and every lookalike row's path is escaped
+// already backs an episode — at any of the three levels — is reported under
+// ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed or
+// ReasonConfusableSeriesFolderIndexed instead of its base reason, and every lookalike row's path is escaped
 // through naming.EscapeLookalikePath rather than scrubbed, which writes out
 // whatever the two names differ by and keeps a row for each (#424; see
 // incumbentReason and dedupeFindings).

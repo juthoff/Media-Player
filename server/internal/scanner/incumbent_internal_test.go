@@ -1,6 +1,7 @@
 // Tests for incumbentReason, which picks the reason a lookalike claimant of a
-// withheld season or episode slot is reported under: its own, or the scanner's
-// *Indexed variant when the file already backs an episode in the index (#424).
+// withheld series folder, season or episode slot is reported under: its own, or
+// the scanner's *Indexed variant when the file already backs an episode in the
+// index (#424, #414).
 //
 // Package scanner, not scanner_test: incumbentReason is unexported, and the
 // combinations below — a file present without an episode row, a path the walk
@@ -15,12 +16,15 @@
 //  2. a lookalike season-folder claimant that backs an episode — checks: the
 //     returned reason is ReasonConfusableSeasonFolderIndexed
 //  3. a lookalike claimant whose file is current but backs no episode, for
-//     both reasons — checks: the returned reason is the base reason unchanged
-//  4. a lookalike claimant whose path is not in current, for both reasons, even
+//     all three reasons — checks: the returned reason is the base reason
+//     unchanged
+//  4. a lookalike claimant whose path is not in current, for all three reasons, even
 //     though index holds an episode under an identifier — checks: the returned
 //     reason is the base reason unchanged
 //  5. a claimant whose file backs an episode but whose reason is not a
 //     lookalike one — checks: the returned reason passes through unchanged
+//  6. a lookalike series-folder claimant that backs an episode (#414) —
+//     checks: the returned reason is ReasonConfusableSeriesFolderIndexed
 //
 // Out of scope: how ParseSeries decides a slot is withheld (internal/naming's
 // numbering_test.go) and what the report then does with the reason
@@ -76,6 +80,13 @@ func TestIncumbentReason(t *testing.T) {
 			want: ReasonConfusableSeasonFolderIndexed,
 		},
 		{
+			// #414: the file's path is the same whichever level of the tree
+			// the lookalike sits at — here the series folder.
+			name: "a series-folder claimant backing an episode is the indexed one",
+			item: naming.Unmatched{Path: playingPath, Reason: naming.ReasonConfusableSeriesFolder},
+			want: ReasonConfusableSeriesFolderIndexed,
+		},
+		{
 			name: "an episode claimant present but backing nothing keeps its reason",
 			item: naming.Unmatched{Path: idlePath, Reason: naming.ReasonConfusableEpisode},
 			want: naming.ReasonConfusableEpisode,
@@ -86,6 +97,11 @@ func TestIncumbentReason(t *testing.T) {
 			want: naming.ReasonConfusableSeasonFolder,
 		},
 		{
+			name: "a series-folder claimant present but backing nothing keeps its reason",
+			item: naming.Unmatched{Path: idlePath, Reason: naming.ReasonConfusableSeriesFolder},
+			want: naming.ReasonConfusableSeriesFolder,
+		},
+		{
 			name: "an episode claimant missing from current keeps its reason",
 			item: naming.Unmatched{Path: missingPath, Reason: naming.ReasonConfusableEpisode},
 			want: naming.ReasonConfusableEpisode,
@@ -94,6 +110,11 @@ func TestIncumbentReason(t *testing.T) {
 			name: "a season-folder claimant missing from current keeps its reason",
 			item: naming.Unmatched{Path: missingPath, Reason: naming.ReasonConfusableSeasonFolder},
 			want: naming.ReasonConfusableSeasonFolder,
+		},
+		{
+			name: "a series-folder claimant missing from current keeps its reason",
+			item: naming.Unmatched{Path: missingPath, Reason: naming.ReasonConfusableSeriesFolder},
+			want: naming.ReasonConfusableSeriesFolder,
 		},
 		{
 			// A duplicate loser that happens to back an episode is not a

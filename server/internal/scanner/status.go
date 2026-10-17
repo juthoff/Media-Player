@@ -492,14 +492,14 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // household's own naming produced that simply did not parse, which is what
 // "ordinary junk" means for the purpose of this cap, and it is also the
 // correct tier for a reason this function has never heard of.
-// ReasonConfusableEpisodeIndexed and ReasonConfusableSeasonFolderIndexed fall
-// there too, beside the naming reasons they are variants of: they mark which
-// lookalike claimant the library plays, which tells two rows apart without
-// making either worth more (#424, #425). Classifying
-// them this way, rather than importing internal/naming to spell each one
-// out, keeps this package's knowledge of naming's ordinary reasons — as
-// opposed to naming.ReasonPathNotRelative above, the one reason worth that
-// cost — in this comment rather than in a case label.
+// ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed and
+// ReasonConfusableSeriesFolderIndexed fall there too, beside the naming reasons
+// they are variants of: they mark which lookalike claimant the library plays,
+// which tells two rows apart without making either worth more (#424, #425,
+// #414). Classifying them this way, rather than importing internal/naming to
+// spell each one out, keeps this package's knowledge of naming's ordinary
+// reasons — as opposed to naming.ReasonPathNotRelative above, the one reason
+// worth that cost — in this comment rather than in a case label.
 //
 // That fallthrough is deliberate for naming's ordinary reasons, but it is
 // exactly how a future security-relevant one would go unnoticed too (#263,

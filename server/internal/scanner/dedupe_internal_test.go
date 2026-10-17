@@ -44,8 +44,11 @@
 //  9. the scanner's own *Indexed lookalike reasons are escaped too, and a
 //     lookalike row with nothing to escape keeps its path as written —
 //     checks: each returned finding's path and reason.
-//  10. escapesPath answers true for the four lookalike reasons and false for
-//     every other — checks: the returned bool.
+//  10. escapesPath answers true for the six lookalike reasons — episode,
+//     season folder and series folder (#414), each with its Indexed variant —
+//     and false for every other — checks: the returned bool.
+//  11. a decomposed series folder's rows are escaped beside its composed
+//     twin's (#414) — checks: each returned finding's path, reason and order.
 package scanner
 
 import (
@@ -86,6 +89,8 @@ func TestEscapesPath(t *testing.T) {
 		{reason: naming.ReasonConfusableSeasonFolder, want: true},
 		{reason: ReasonConfusableEpisodeIndexed, want: true},
 		{reason: ReasonConfusableSeasonFolderIndexed, want: true},
+		{reason: naming.ReasonConfusableSeriesFolder, want: true},
+		{reason: ReasonConfusableSeriesFolderIndexed, want: true},
 		{reason: naming.ReasonDuplicateEpisode, want: false},
 		{reason: naming.ReasonDuplicateSeasonFolder, want: false},
 		{reason: ReasonUnplayableExtension, want: false},
@@ -107,7 +112,7 @@ func TestEscapesPath(t *testing.T) {
 }
 
 // TestDedupeFindings pins the collapse, scrub, escape and lookalike precedence
-// table-wise. See scenarios 1 to 9 in the file header.
+// table-wise. See scenarios 1 to 9 and 11 in the file header.
 func TestDedupeFindings(t *testing.T) {
 	// Attributes checked: the returned slice's length, order and which
 	// reason survived a collapse.
@@ -275,6 +280,22 @@ func TestDedupeFindings(t *testing.T) {
 				{path: "Dark/Season 01/02 - Lügen.m4v", reason: naming.ReasonConfusableEpisode},
 				{path: `Dark/\u{20}Season 01/01 - Kopie.mp4`, reason: ReasonConfusableSeasonFolderIndexed},
 				{path: `Dark/\u{20}Season 02/01 - Kopie.mp4`, reason: naming.ReasonConfusableSeasonFolder},
+			},
+		},
+		{
+			// #414: a decomposed series folder beside its composed twin. Scrubbed,
+			// the two would still be two rows — NFC is not part of the scrub —
+			// but would draw identically; escaped, the decomposed spelling reads
+			// apart, and a plain "a" sorting below the lead byte of "ä" puts it
+			// first.
+			name: "a lookalike series folder's paths are escaped",
+			in: []finding{
+				{path: "Die Anfänge/Season 01/01 - Pilot.mp4", reason: ReasonConfusableSeriesFolderIndexed},
+				{path: "Die Anfa" + combiningDiaeresis + "nge/Season 01/01 - Pilot.mp4", reason: naming.ReasonConfusableSeriesFolder},
+			},
+			want: []finding{
+				{path: "Die Anfa" + `\u{308}` + "nge/Season 01/01 - Pilot.mp4", reason: naming.ReasonConfusableSeriesFolder},
+				{path: "Die Anfänge/Season 01/01 - Pilot.mp4", reason: ReasonConfusableSeriesFolderIndexed},
 			},
 		},
 	}

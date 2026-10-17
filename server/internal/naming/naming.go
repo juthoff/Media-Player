@@ -619,6 +619,55 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 	return folderName < best.folderName
 }
 
+// ClaimSeriesFolders withholds every series folder whose name renders the same
+// as another, distinct folder's in folders, and reports each file below it
+// under ReasonConfusableSeriesFolder (#414).
+//
+// folders maps a series folder name to the paths below it, relative to that
+// folder — the shape the scanner groups a library root into before calling
+// ParseSeries once per key. withheld holds the names to leave out of that
+// loop, and unmatched holds every one of their files as a root-relative path,
+// the folder joined back on unescaped so it is still the key the scanner's
+// own file map holds, sorted by path. A folder with no paths below it is still
+// compared, and withheld when it has a lookalike, but adds no entry.
+//
+// Only the names in folders are compared. A series folder the caller leaves
+// out — one an earlier scan indexed under a name since renamed, or one its walk
+// never reached — withholds nothing, which is what lets a genuine rename to a
+// lookalike spelling be indexed rather than collide with the name it replaced.
+//
+// Unlike claimSeasonFolders there is no beatsClaim step: two season folders
+// claim one number, but two series folders claim nothing beyond their own
+// names, so a lookalike pair is the only collision there is, and neither
+// spelling is trusted over the other. The folders are grouped by renderedName
+// in one pass rather than asking confusableCollision of each in turn, since
+// a library root can hold far more series than a series holds season folders.
+func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct{}, unmatched []Unmatched) {
+	byRendering := make(map[string][]string, len(folders))
+	for name := range folders {
+		rendered := renderedName(name)
+		byRendering[rendered] = append(byRendering[rendered], name)
+	}
+
+	withheld = make(map[string]struct{})
+	for _, names := range byRendering {
+		if len(names) < 2 {
+			continue
+		}
+
+		for _, name := range names {
+			withheld[name] = struct{}{}
+			for _, below := range folders[name] {
+				unmatched = append(unmatched, Unmatched{Path: name + "/" + below, Reason: ReasonConfusableSeriesFolder})
+			}
+		}
+	}
+
+	slices.SortFunc(unmatched, func(a, b Unmatched) int { return strings.Compare(a.Path, b.Path) })
+
+	return withheld, unmatched
+}
+
 // confusableCollision reports whether any of claimants other than winner
 // renders the same as winner under render, and so cannot be told apart from it
 // by the household looking at the share or the app. It is asked of the season
@@ -790,9 +839,10 @@ func isHangulFiller(r rune) bool {
 	}
 }
 
-// EscapeLookalikePath rewrites a path reported under ReasonConfusableEpisode or
-// ReasonConfusableSeasonFolder so that every difference renderedName folds away
-// is written out where a reader can see it (#424). Shown as they are, the
+// EscapeLookalikePath rewrites a path reported under ReasonConfusableEpisode,
+// ReasonConfusableSeasonFolder or ReasonConfusableSeriesFolder so that every
+// difference renderedName folds away is written out where a reader can see it
+// (#424, #414). Shown as they are, the
 // claimants of a withheld slot draw identically — that is why the slot was
 // withheld — and a household tidying up "the duplicate" by hand cannot tell
 // which file it is about to delete.

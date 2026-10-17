@@ -133,6 +133,20 @@
 //     season its own series does not have logs "matched no season" naming
 //     that series and season and no "matched no series folder" line; and an
 //     override that matches both logs neither (#306)
+//  17. two series folders whose names render the same — a composed and a
+//     decomposed (NFC/NFD) spelling of "Die Anfänge" — are withheld whole
+//     rather than indexed as two series (#414) — checks: on a first scan, the
+//     exact findings, every file of both spellings under
+//     naming.ReasonConfusableSeriesFolder in path order, and that no series
+//     row is written; on a rescan that adds the decomposed twin to an indexed
+//     composed series, the exact findings, the composed files now under
+//     ReasonConfusableSeriesFolderIndexed and the twin's under the base reason,
+//     and the series' ID and every episode's ID left unchanged; once the twin
+//     is gone again, no findings and the same series and episode IDs; an
+//     unrelated series in the same root written exactly as it would be alone;
+//     and that a numbering override keyed by either withheld spelling logs no
+//     "matched no series folder" or "matched no season" line, while one naming
+//     a folder that does not exist still does
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -158,6 +172,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -2553,4 +2568,258 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 		t.Errorf("loadRoot() called again over the cap = %v, want errRootIndexTooLarge again — "+
 			"an ordinary rescan does not get a root past this bound on its own", err)
 	}
+}
+
+// storedSeriesIDs is what the index holds for one series row: its own
+// identifier and those of every episode below it, sorted.
+type storedSeriesIDs struct {
+	// id is the series row's identifier, which the API exposes and a client's
+	// bookmarks and watch history hang off.
+	id string
+	// episodes are the identifiers of every episode row below the series,
+	// across all its seasons, sorted so two snapshots compare by value.
+	episodes []string
+}
+
+// storedSeriesByFolder snapshots every series row in lib, keyed by folder name.
+//
+// Identifiers rather than numbers, because what #414's rescan must not do is
+// replace a series the household already watches: a series rewritten under a
+// fresh ID, or its episodes re-created, loses every watch position hanging off
+// the old ones even when every number comes out the same.
+func storedSeriesByFolder(t *testing.T, s *Scanner, lib library.Library) map[string]storedSeriesIDs {
+	t.Helper()
+
+	series, err := s.db.Series().List(t.Context(), lib.ID)
+	if err != nil {
+		t.Fatalf("listing the series: %v", err)
+	}
+
+	stored := make(map[string]storedSeriesIDs, len(series))
+	for _, sr := range series {
+		seasons, err := s.db.Seasons().ListBySeries(t.Context(), sr.ID)
+		if err != nil {
+			t.Fatalf("listing %q's seasons: %v", sr.FolderName, err)
+		}
+		var episodeIDs []string
+		for _, season := range seasons {
+			episodes, err := s.db.Episodes().ListBySeason(t.Context(), season.ID)
+			if err != nil {
+				t.Fatalf("listing %q season %d's episodes: %v", sr.FolderName, season.Number, err)
+			}
+			for _, episode := range episodes {
+				episodeIDs = append(episodeIDs, episode.ID)
+			}
+		}
+		slices.Sort(episodeIDs)
+		stored[sr.FolderName] = storedSeriesIDs{id: sr.ID, episodes: episodeIDs}
+	}
+	return stored
+}
+
+// sameStoredSeries reports whether two snapshots from storedSeriesByFolder hold
+// the same series and episode identifiers under the same folder names.
+func sameStoredSeries(a, b map[string]storedSeriesIDs) bool {
+	return maps.EqualFunc(a, b, func(x, y storedSeriesIDs) bool {
+		return x.id == y.id && slices.Equal(x.episodes, y.episodes)
+	})
+}
+
+// TestReconcileSeriesLookalikeFolders covers what reconcileSeries does with two
+// series folders whose names render the same (#414). See scenario 17 in the
+// file header.
+//
+// The pair is a composed and a decomposed "Die Anfänge" — the spelling a Mac
+// writes over SMB beside the one every other client writes. That is the one
+// variant this file can use and rescan_test.go cannot: APFS folds the two into
+// one name on disk, but nothing here touches a disk, and an SMB share or a
+// Linux NAS keeps them apart. Which runes count as a lookalike is
+// naming.ClaimSeriesFolders' subject and confusable_internal_test.go's table;
+// this is the wiring.
+func TestReconcileSeriesLookalikeFolders(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// precomposedADiaeresis is U+00E4, the single-rune "ä".
+		precomposedADiaeresis = string(rune(0x00E4))
+		// composed is the folder as most clients write it.
+		composed = "Die Anf" + precomposedADiaeresis + "nge"
+		// decomposed is the same name with a plain "a" and U+0308 after it.
+		// A plain "a" sorts below the lead byte of "ä", so its rows come first.
+		decomposed = "Die Anfa" + combiningDiaeresis + "nge"
+	)
+
+	// episodePaths is where seasonEpisodes puts a folder's season 1 files.
+	episodePaths := func(folder string, numbers ...int) []string {
+		paths := make([]string, 0, len(numbers))
+		for _, number := range numbers {
+			paths = append(paths, fmt.Sprintf("%s/Season 1/%02d - Folge.mp4", folder, number))
+		}
+		return paths
+	}
+	// reported builds the findings expected for paths under one reason.
+	reported := func(reason string, paths ...string) []finding {
+		findings := make([]finding, 0, len(paths))
+		for _, path := range paths {
+			findings = append(findings, finding{path, reason})
+		}
+		return findings
+	}
+
+	t.Run("a first scan of both spellings withholds both and writes no series", func(t *testing.T) {
+		// Attributes checked: the findings reconcileSeries returns, their paths,
+		// reasons and order, and the number of series rows written.
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		current := make(map[string]library.MediaFile)
+		seasonEpisodes(t, s, lib, current, composed+"/Season 1", 1, 2)
+		seasonEpisodes(t, s, lib, current, decomposed+"/Season 1", 1, 2)
+
+		findings := reconcile(t, s, lib, current)
+
+		want := slices.Concat(
+			reported(naming.ReasonConfusableSeriesFolder, episodePaths(decomposed, 1, 2)...),
+			reported(naming.ReasonConfusableSeriesFolder, episodePaths(composed, 1, 2)...),
+		)
+		if !slices.Equal(findings, want) {
+			t.Errorf("findings = %q, want %q — every file below either spelling has to be reported, "+
+				"since the household cannot tell from the share which folder is the duplicate",
+				findings, want)
+		}
+		if stored := storedSeriesByFolder(t, s, lib); len(stored) != 0 {
+			t.Errorf("the pass wrote series rows %v, want none — two folders that look the same "+
+				"indexed as two series is #414 itself", slices.Sorted(maps.Keys(stored)))
+		}
+	})
+
+	t.Run("a twin added beside an indexed series withholds it without touching its rows", func(t *testing.T) {
+		// Attributes checked: the findings of the rescan with the twin present —
+		// paths, reasons and order — the series and episode identifiers after it,
+		// and both again once the twin is gone.
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		current := make(map[string]library.MediaFile)
+		seasonEpisodes(t, s, lib, current, composed+"/Season 1", 1, 2)
+
+		if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+			t.Fatalf("the first scan reports %v, want nothing — a lone folder is an ordinary series", findings)
+		}
+		before := storedSeriesByFolder(t, s, lib)
+		if _, ok := before[composed]; !ok || len(before) != 1 || len(before[composed].episodes) != 2 {
+			t.Fatalf("the first scan stored %v, want one series %q with two episodes", before, composed)
+		}
+
+		rescan := func(t *testing.T) []finding {
+			t.Helper()
+
+			index, err := s.loadRoot(t.Context(), lib)
+			if err != nil {
+				t.Fatalf("loading the index before a rescan: %v", err)
+			}
+			var summary LibrarySummary
+			findings, err := s.reconcileSeries(
+				t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+			if err != nil {
+				t.Fatalf("reconcileSeries on a rescan: %v", err)
+			}
+			return findings
+		}
+
+		seasonEpisodes(t, s, lib, current, decomposed+"/Season 1", 1, 2)
+		want := slices.Concat(
+			reported(naming.ReasonConfusableSeriesFolder, episodePaths(decomposed, 1, 2)...),
+			reported(ReasonConfusableSeriesFolderIndexed, episodePaths(composed, 1, 2)...),
+		)
+		if got := rescan(t); !slices.Equal(got, want) {
+			t.Errorf("findings with the twin present = %q, want %q — the files the library already "+
+				"plays carry the Indexed reason, so the household knows which spelling not to delete",
+				got, want)
+		}
+		if after := storedSeriesByFolder(t, s, lib); !sameStoredSeries(after, before) {
+			t.Errorf("series rows with the twin present = %v, want %v unchanged — a withheld folder's "+
+				"existing rows are left alone, so its watch history survives the household tidying up",
+				after, before)
+		}
+
+		for _, path := range episodePaths(decomposed, 1, 2) {
+			delete(current, path)
+		}
+		if got := rescan(t); len(got) != 0 {
+			t.Errorf("findings once the twin is gone = %q, want none — the series stands alone again", got)
+		}
+		if after := storedSeriesByFolder(t, s, lib); !sameStoredSeries(after, before) {
+			t.Errorf("series rows once the twin is gone = %v, want %v — the series resumes under its "+
+				"original identifiers", after, before)
+		}
+	})
+
+	t.Run("an unrelated series beside a withheld pair is indexed as though alone", func(t *testing.T) {
+		// Attributes checked: the findings, the folder names of the series rows
+		// written, and the stored seasons and episode numbers of the unrelated one.
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		current := make(map[string]library.MediaFile)
+		seasonEpisodes(t, s, lib, current, composed+"/Season 1", 1, 2)
+		seasonEpisodes(t, s, lib, current, decomposed+"/Season 1", 1, 2)
+		seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+
+		findings := reconcile(t, s, lib, current)
+
+		want := slices.Concat(
+			reported(naming.ReasonConfusableSeriesFolder, episodePaths(decomposed, 1, 2)...),
+			reported(naming.ReasonConfusableSeriesFolder, episodePaths(composed, 1, 2)...),
+		)
+		if !slices.Equal(findings, want) {
+			t.Errorf("findings = %q, want %q — only the lookalike pair is reported", findings, want)
+		}
+		if got := slices.Sorted(maps.Keys(storedSeriesByFolder(t, s, lib))); !slices.Equal(got, []string{"Dark"}) {
+			t.Errorf("series rows written for folders %q, want only %q", got, "Dark")
+		}
+		checkStoredSeasonsForFolder(t, s, lib, "Dark", []storedSeasonWant{
+			{
+				number:   1,
+				mode:     library.NumberingSeasonRelative,
+				episodes: []storedEpisodeWant{{number: 1}, {number: 2}},
+			},
+		})
+	})
+
+	t.Run("an override keyed by a withheld spelling is not logged as unmatched", func(t *testing.T) {
+		// Attributes checked: the number of "matched no" lines logged, and the
+		// series the one expected line names.
+		t.Parallel()
+
+		s, lib := reconciler(t)
+		var log strings.Builder
+		s.logger = slog.New(slog.NewJSONHandler(&log, nil))
+		// One override per spelling, a series-level and a season-level one, so
+		// that both log lines are shown to be skipped; and one naming a folder
+		// that does not exist, so that a log silenced altogether cannot pass.
+		s.numberingOverrides = map[string]map[string]naming.Override{
+			lib.Name: {
+				composed:       {Series: library.NumberingSeasonRelative},
+				decomposed:     {Seasons: map[int]library.NumberingMode{1: library.NumberingSeasonRelative}},
+				"Ghost Series": {Series: library.NumberingSeasonRelative},
+			},
+		}
+
+		current := make(map[string]library.MediaFile)
+		seasonEpisodes(t, s, lib, current, composed+"/Season 1", 1, 2)
+		seasonEpisodes(t, s, lib, current, decomposed+"/Season 1", 1, 2)
+
+		reconcile(t, s, lib, current)
+
+		written := log.String()
+		if got := strings.Count(written, "matched no"); got != 1 {
+			t.Errorf("log = %s, want exactly one unmatched-override line (%d found) — an override "+
+				"naming a withheld folder did match it, and the scan report already says why its "+
+				"series went unwritten", written, got)
+		}
+		if !strings.Contains(written, `"series":"Ghost Series"`) {
+			t.Errorf("log = %s, want the one unmatched line to name %q", written, "Ghost Series")
+		}
+	})
 }

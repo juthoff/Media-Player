@@ -1265,6 +1265,23 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     3,
 	},
 	{
+		// #414: the same withholding one level up, for a series folder whose
+		// name renders like another's — again a name the household wrote and can
+		// fix by renaming, so it ranks with its season-folder counterpart.
+		name:           "series folders under lookalike names are ordinary junk",
+		namingConstant: "ReasonConfusableSeriesFolder",
+		reason:         naming.ReasonConfusableSeriesFolder,
+		want:           3,
+	},
+	{
+		// #414: the scanner's variant of naming.ReasonConfusableSeriesFolder for
+		// a file the library already plays, tiered with its base reason.
+		name:     "a lookalike series folder's indexed claimant is ordinary junk like its base reason",
+		constant: "ReasonConfusableSeriesFolderIndexed",
+		reason:   ReasonConfusableSeriesFolderIndexed,
+		want:     3,
+	},
+	{
 		// A reason from a build that classified something this one has never
 		// heard of, or a future constant nobody sorted. Ranking it as junk is
 		// the safe default: it can be pushed out of a full report, but only by

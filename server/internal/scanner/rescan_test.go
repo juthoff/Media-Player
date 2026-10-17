@@ -121,6 +121,17 @@
 //     original under ReasonConfusableEpisodeIndexed), the same pairs in the
 //     run's Status.Report.Unmatched, every episode's ID and MediaFileID against
 //     the first scan's, and the twin's media_file row
+//  21. a lookalike series folder added beside an indexed series withholds both
+//     rather than indexing a second series (#414); it sits beside scenario 17
+//     in the file, its counterpart one level up — checks: the counters of four
+//     scans, an incremental, an unchanged and a recovering rescan among them;
+//     the series rows' IDs and FolderNames, the season row's ID and
+//     EpisodeCount, and every episode's ID and MediaFileID against the first
+//     scan's; every report entry's Path and Reason — the original's files
+//     under ReasonConfusableSeriesFolderIndexed, the twin's under
+//     ReasonConfusableSeriesFolder with its grapheme joiner escaped as
+//     \u{34F} — and the twin's media_file row; and, once the twin folder is
+//     deleted, an empty report and the first scan's rows still in place
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -193,7 +204,18 @@ const (
 	// lookalike-folder scenario with its leading space escaped, since
 	// renderedName trims it.
 	lookalikeSeasonFolderEscaped = `\u{20}Season 01`
+	// lookalikeSeriesFolderEscaped is lookalikeSeriesFolder with its
+	// combining grapheme joiner escaped, since renderedName drops it (#414).
+	lookalikeSeriesFolderEscaped = `Dark\u{34F}`
 )
+
+// lookalikeSeriesFolder is the series folder of the lookalike-series scenario
+// (#414): "Dark" with U+034F COMBINING GRAPHEME JOINER appended, built from
+// its code point rather than written as a literal so a reviewer can see it.
+// It draws exactly like "Dark". A plain decomposed spelling would be the
+// commoner twin, but APFS folds it into the precomposed name on disk, while
+// no filesystem folds the joiner away.
+const lookalikeSeriesFolder = "Dark" + string(rune(0x034F))
 
 // TestRescan checks how a scan reconciles a library that changed. See the file
 // header for the scenario list.
@@ -1092,6 +1114,118 @@ func TestRescan(t *testing.T) {
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 3})
 		checkConfusableState(t, "an unchanged rescan")
+	})
+
+	t.Run("a lookalike series folder beside an indexed series withholds both and keeps what was indexed", func(t *testing.T) {
+		// Attributes checked: Counts after each of four scans; the series rows'
+		// IDs and FolderNames; the season row's ID and EpisodeCount; every
+		// episode's ID and MediaFileID against the first scan's; every report
+		// entry by path and Reason; that the twin's file has a media_file row;
+		// and that deleting the twin empties the report and leaves the rows.
+		t.Parallel()
+
+		// Scenario 17's counterpart one level up (#414). Before the fix the
+		// twin folder was simply a second series — "Dark" twice in the
+		// household's library, and nothing telling which tile was the real one.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		before := seasonsOf(t, db, dark.ID)
+		if len(before) != 1 || before[0].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %v, want Season 01 alone with its two episodes", before)
+		}
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %v, want the two under Season 01", episodesBefore)
+		}
+
+		const twinFile = lookalikeSeriesFolder + "/Season 01/01 - Geheimnisse.mp4"
+		writeMedia(t, series, twinFile, defaultFiller)
+
+		// The original's files back the indexed episodes, so they carry the
+		// Indexed variant; the twin's path is escaped, and "\" sorting after "/"
+		// puts it last (#424).
+		wantReport := []string{
+			"Dark/Season 01/01 - Geheimnisse.mp4: " + scanner.ReasonConfusableSeriesFolderIndexed,
+			"Dark/Season 01/02 - Lügen.mp4: " + scanner.ReasonConfusableSeriesFolderIndexed,
+			lookalikeSeriesFolderEscaped + "/Season 01/01 - Geheimnisse.mp4: " + naming.ReasonConfusableSeriesFolder,
+		}
+		// checkFirstScanRows asserts what every later scan must leave of the
+		// first one: Dark as the root's only series, under its first ID, and
+		// its season and episode rows untouched. scan names the run for the
+		// failure message.
+		checkFirstScanRows := func(t *testing.T, scan string) {
+			t.Helper()
+
+			all := seriesUnder(t, db, roots[0].ID)
+			if len(all) != 1 || all[0].ID != dark.ID || all[0].FolderName != "Dark" {
+				t.Errorf("after %s, the root's series are %v, want the first scan's %q alone — a "+
+					"lookalike folder must neither become a second series nor replace the first",
+					scan, all, dark.ID)
+			}
+
+			seasons := seasonsOf(t, db, dark.ID)
+			if len(seasons) != 1 || seasons[0].ID != before[0].ID || seasons[0].EpisodeCount != 2 {
+				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q with "+
+					"both episodes — a withheld series writes nothing, so it removes nothing either",
+					scan, seasons, before[0].ID)
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v", scan, episodes,
+					episodesBefore)
+			}
+			for i, episode := range episodes {
+				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
+					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
+						"same file", scan, i, episode, episodesBefore[i])
+				}
+			}
+		}
+		checkWithheld := func(t *testing.T, scan string) {
+			t.Helper()
+
+			checkFirstScanRows(t, scan)
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — every file under both folders, "+
+					"the indexed one's marked, the twin's path escaped so the two read apart",
+					scan, got, wantReport)
+			}
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 3})
+		checkWithheld(t, "the rescan that added the twin")
+		// Walked and probed like any other file, and reported rather than
+		// refused, so it has its row.
+		mediaFileAt(t, db, roots[0].ID, twinFile)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 3})
+		checkWithheld(t, "an unchanged rescan")
+
+		// The household deletes the twin: the series stands alone again, and
+		// nothing about it was lost while it was withheld.
+		removeDirUnder(t, series, lookalikeSeriesFolder)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, removed: 1})
+		checkFirstScanRows(t, "the rescan after the twin was deleted")
+		if got := unmatchedFor(t, db, roots[0].ID); len(got) != 0 {
+			t.Errorf("after the twin was deleted, the root reports %v, want nothing", unmatchedPairs(got))
+		}
 	})
 
 	t.Run("a lookalike file beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {

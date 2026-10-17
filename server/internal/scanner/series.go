@@ -148,6 +148,12 @@ const maxEpisodeSlotHeldFindings = 50
 // under this library's name that this scan never matched to a folder or
 // season, which is the operator-facing side of that same contract (#306).
 //
+// Series folders whose names render alike are withheld before any of that:
+// naming.ClaimSeriesFolders picks them out of this scan's folders, their files
+// are reported instead of parsed, and neither the folder loop nor the override
+// lookup ever sees them, so an indexed series under either spelling keeps its
+// rows and takes no updates while the collision stands (#414).
+//
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
@@ -241,6 +247,24 @@ func (s *Scanner) reconcileSeries(
 	}
 	for _, folder := range slices.Sorted(maps.Keys(cappedFolders)) {
 		findings = append(findings, finding{folder, ReasonSeriesFolderTruncated})
+	}
+
+	// Lookalike series folders are taken out of folders before anything else
+	// reads it, so neither ParseSeries, parsedPaths nor the override lookup
+	// below ever sees them: each is withheld whole, and every file below it is
+	// reported instead (#414). Rows an earlier scan wrote for either spelling
+	// are left alone, as for a withheld season; the prune only removes a series
+	// nothing points at, and a file still present keeps its row — only one the
+	// removal pass found gone loses it, withheld or not.
+	//
+	// A capped folder is compared on its name like any other and withheld the same,
+	// but only its kept paths get a row; the rest sit under its truncation row above.
+	withheldFolders, lookalikes := naming.ClaimSeriesFolders(folders)
+	for _, item := range lookalikes {
+		findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
+	}
+	for folder := range withheldFolders {
+		delete(folders, folder)
 	}
 
 	// parsedPaths is every path handed to naming.ParseSeries this run, not
@@ -392,7 +416,7 @@ func (s *Scanner) reconcileSeries(
 		}
 	}
 
-	s.logUnmatchedOverrides(ctx, lib, overridesForLib, matchedSeries, matchedSeasons)
+	s.logUnmatchedOverrides(ctx, lib, overridesForLib, withheldFolders, matchedSeries, matchedSeasons)
 
 	now := time.Now()
 	for _, seriesID := range slices.Sorted(maps.Keys(touched)) {
@@ -430,16 +454,24 @@ func (s *Scanner) reconcileSeries(
 // overrides is s.numberingOverrides[lib.Name] — reconcileSeries' own
 // overridesForLib, passed in rather than looked up again. matchedSeries and
 // matchedSeasons are what reconcileSeries' folder loop built while it ran;
-// see their doc there. Nil overrides, from a library with none configured,
-// makes this a no-op: ranging over a nil map yields nothing to log.
+// see their doc there. withheld is naming.ClaimSeriesFolders' set of lookalike
+// series folders, which the loop never reached: an override naming one did
+// match a folder, and the scan report already says why its series went
+// unwritten, so nothing is logged for it (#414). Nil overrides, from a library
+// with none configured, makes this a no-op: ranging over a nil map yields
+// nothing to log.
 func (s *Scanner) logUnmatchedOverrides(
 	ctx context.Context,
 	lib library.Library,
 	overrides map[string]naming.Override,
+	withheld map[string]struct{},
 	matchedSeries map[string]struct{},
 	matchedSeasons map[string]map[int]struct{},
 ) {
 	for _, series := range slices.Sorted(maps.Keys(overrides)) {
+		if _, skipped := withheld[series]; skipped {
+			continue
+		}
 		if _, matched := matchedSeries[series]; !matched {
 			s.logger.InfoContext(ctx, "a configured numbering override matched no series folder",
 				"library", lib.Name, "series", series)
@@ -663,14 +695,14 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 	return holders
 }
 
-// incumbentReason is the reason to report for one of naming.ParseSeries's
-// unmatched entries: its own, except that a lookalike claimant already backing
-// an episode in the index is reported under the matching *Indexed reason, so
-// the household can tell which of two identical-looking paths the library
-// plays (#424).
+// incumbentReason is the reason to report for one of naming.ParseSeries's or
+// naming.ClaimSeriesFolders' unmatched entries: its own, except that a
+// lookalike claimant already backing an episode in the index is reported
+// under the matching *Indexed reason, so the household can tell which of two
+// identical-looking paths the library plays (#424, #414).
 //
 // index is the snapshot loadRoot took before this scan wrote anything, which is
-// still the truth here: a withheld slot or season is exactly the case
+// still the truth here: a withheld slot, season or series is exactly the case
 // reconcileSeries writes nothing for. current supplies the file's identifier;
 // a media_file row keeps its identifier for as long as its path is indexed,
 // so this is the same identifier index.byPath holds, and a path new this scan
@@ -688,6 +720,8 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 		indexed = ReasonConfusableEpisodeIndexed
 	case naming.ReasonConfusableSeasonFolder:
 		indexed = ReasonConfusableSeasonFolderIndexed
+	case naming.ReasonConfusableSeriesFolder:
+		indexed = ReasonConfusableSeriesFolderIndexed
 	default:
 		return item.Reason
 	}

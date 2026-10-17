@@ -1655,7 +1655,8 @@ type UnmatchedFile struct {
 	// precisely because there is nothing safe to name it with.
 	//
 	// When two files or season folders claim one slot under names that
-	// look the same, so neither was given it, each claimant's path is
+	// look the same, or two series folders in one library are named
+	// alike, so neither was given it, each claimant's path is
 	// reported with every difference the eye would miss written out:
 	// a character that draws nothing, draws as a space, or is part of a
 	// decomposed spelling appears as `\u{HEX}`, a byte that is not valid
@@ -1682,9 +1683,10 @@ type UnmatchedFile struct {
 	// enumeration to switch on; treat an unrecognised value as
 	// displayable prose. It is the reason that says whether `path`
 	// names a file, a directory, or nothing at all. Where two names that
-	// look the same claim one episode or season number, the reason also
-	// says which claimant the library currently plays, so the right one
-	// is kept when the other is removed.
+	// look the same claim one episode or season number, or name two
+	// series folders, the reason also says which claimant the library
+	// currently plays, so the right one is kept when the other is
+	// removed.
 	//
 	//
 	// Example: no season folder above the file

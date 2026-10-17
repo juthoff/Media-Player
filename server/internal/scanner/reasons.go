@@ -24,7 +24,7 @@ import "unicode/utf8"
 // one the walk skipped, or found dot-renamed, rather than any file inside it,
 // since nothing inside was ever enumerated to have a path of its own this run.
 // The file's own path is written as it is, scrubbed of control and bidi
-// characters, except under the two lookalike reasons and their *Indexed
+// characters, except under the three lookalike reasons and their *Indexed
 // variants below, where it is escaped through naming.EscapeLookalikePath so
 // the claimants of a withheld slot read apart (#424; see dedupeFindings).
 const (
@@ -332,6 +332,14 @@ const (
 	// indexed file below the folder the library plays from carries it; see
 	// ReasonConfusableEpisodeIndexed.
 	ReasonConfusableSeasonFolderIndexed = "two folders in this series claim this season number under names that look the same; this file is one the library currently plays"
+
+	// ReasonConfusableSeriesFolderIndexed is naming.ReasonConfusableSeriesFolder
+	// for a file below a withheld series folder that already backs an episode in
+	// the index — typically every file of the spelling an earlier scan indexed
+	// before its lookalike appeared, or of both spellings in a library a build
+	// older than #414 had already split into two series. See
+	// ReasonConfusableEpisodeIndexed.
+	ReasonConfusableSeriesFolderIndexed = "two series folders in this library have names that look the same; this file is one the library currently plays"
 )
 
 // maxReasonRunes bounds a reason built from ffprobe's own diagnostic.

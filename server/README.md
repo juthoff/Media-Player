@@ -36,8 +36,8 @@ itself the capability (issue #196). Every operation the contract declares now ha
 Four direct dependencies, all deliberate: `github.com/oapi-codegen/runtime` (parameter binding,
 which the generated code is written against), `gopkg.in/yaml.v3` (the configuration file, and the
 tests that parse the contract — pure Go with no transitive dependencies), `golang.org/x/text`
-(only `unicode/norm`, so `internal/naming` compares season-folder and episode file names in
-Unicode canonical form; the standard library's copy is vendored and cannot be imported) and
+(only `unicode/norm`, so `internal/naming` compares series-folder, season-folder and episode file
+names in Unicode canonical form; the standard library's copy is vendored and cannot be imported) and
 `modernc.org/sqlite` (the index). The last is the only one with a dependency tree of its own, and
 every package in it is pure Go: that is the point of choosing it over the cgo driver, and
 `make build-linux-arm64` is what proves it still holds. Everything else in `go.mod` is indirect,

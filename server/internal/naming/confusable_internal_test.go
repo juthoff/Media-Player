@@ -102,14 +102,30 @@
 //     shownOnShare, shownWithoutExtension and shownInApp return for a padded
 //     name with a space ending the stem, a trailing dot with an unspaced
 //     separator, and a decomposed title
+//  9. ClaimSeriesFolders withholds every series folder that renders like
+//     another and reports each file below it (#414) — checks: the exact
+//     withheld set, and the exact unmatched rows — each Path the folder
+//     joined back on unescaped, each Reason ReasonConfusableSeriesFolder, in
+//     byte-sorted order across folders — for a composed folder beside its
+//     decomposed (NFC/NFD) twin, a combining grapheme joiner before the
+//     diaeresis, a variation selector-16 appended, a Mongolian free
+//     variation selector, a Hangul filler for the space, a tab for the space,
+//     a trailing space and a zero-width space, a three-way group beside an
+//     unrelated folder that stays out, and a twin with no files below it,
+//     which is still withheld but adds no row; and nothing withheld or
+//     reported for a case-only difference, a Cyrillic homoglyph, fullwidth
+//     letters, a single folder, an empty and a nil map
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
 // numbering_test.go's "two folders claiming one season number" — and, for an
 // episode slot, its "files that render the same claiming one episode slot".
+// What the scanner does with ClaimSeriesFolders' answer — no series rows, the
+// Indexed reason for a file already playing — is scanner/series_internal_test.go's.
 package naming
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
@@ -1250,6 +1266,234 @@ func TestIsHangulFiller(t *testing.T) {
 					"lookalike comparison, so a filler it misses is dropped and lets a spoofed space "+
 					"go unnoticed, and a rune it wrongly catches splits a word in two",
 					tc.r, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestClaimSeriesFolders pins which series folders a library root withholds as
+// lookalikes and what it reports for them (#414). See scenario 9 in the file
+// header.
+func TestClaimSeriesFolders(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// precomposedADiaeresis is U+00E4, the single-rune "ä".
+		precomposedADiaeresis = string(rune(0x00E4))
+		// combiningDiaeresis is U+0308, which follows a plain "a" in the
+		// decomposed spelling of "ä" a Mac writes over SMB (#406).
+		combiningDiaeresis = string(rune(0x0308))
+		// combiningGraphemeJoiner is U+034F, which draws nothing and blocks
+		// composition when spliced before the diaeresis (#413).
+		combiningGraphemeJoiner = string(rune(0x034F))
+		// variationSelector16 is U+FE0F VARIATION SELECTOR-16, which draws
+		// nothing after a plain letter.
+		variationSelector16 = string(rune(0xFE0F))
+		// mongolianFreeVariationSelector1 is U+180B, a variation selector
+		// outside the U+FE0x block.
+		mongolianFreeVariationSelector1 = string(rune(0x180B))
+		// hangulFiller is U+3164, which most fonts draw as a blank the width
+		// of a space.
+		hangulFiller = string(rune(0x3164))
+		// zeroWidthSpace is U+200B, category Cf, which draws nothing.
+		zeroWidthSpace = string(rune(0x200B))
+		// tab is U+0009, which draws as a space.
+		tab = string(rune(0x0009))
+		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" that NFC keeps.
+		cyrillicSmallA = string(rune(0x0430))
+		// fullwidthCapitalD is U+FF24, a compatibility variant of "D" that
+		// draws visibly wider and that NFC deliberately does not fold.
+		fullwidthCapitalD = string(rune(0xFF24))
+
+		// composed is the series folder as most clients write it.
+		composed = "Die Anf" + precomposedADiaeresis + "nge"
+		// decomposed is the same name as a Mac writes it over SMB.
+		decomposed = "Die Anfa" + combiningDiaeresis + "nge"
+
+		// pilot and lies are paths below a series folder, relative to it, as
+		// the scanner hands them in; lies sorts after pilot.
+		pilot = "Season 01/01 - Pilot.mp4"
+		lies  = "Season 01/02 - L" + precomposedADiaeresis + "gen.mp4"
+	)
+
+	// row builds one expected unmatched entry under the reason every row of
+	// this function carries.
+	row := func(path string) Unmatched {
+		return Unmatched{Path: path, Reason: ReasonConfusableSeriesFolder}
+	}
+
+	tests := []struct {
+		name    string
+		folders map[string][]string
+		// wantWithheld is compared as a set, so its order is free; nil means
+		// no folder is withheld.
+		wantWithheld []string
+		// wantUnmatched is in the exact order ClaimSeriesFolders must return:
+		// sorted by path bytes, which is not the order of the folders map.
+		wantUnmatched []Unmatched
+	}{
+		{
+			// The #414 case: the decomposed spelling sorts first, since a
+			// plain "a" is below the lead byte of "ä".
+			name:          "a composed folder beside its decomposed twin",
+			folders:       map[string][]string{composed: {pilot}, decomposed: {pilot}},
+			wantWithheld:  []string{composed, decomposed},
+			wantUnmatched: []Unmatched{row(decomposed + "/" + pilot), row(composed + "/" + pilot)},
+		},
+		{
+			name: "a combining grapheme joiner before the diaeresis",
+			folders: map[string][]string{
+				composed: {pilot},
+				"Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge": {pilot},
+			},
+			wantWithheld: []string{composed, "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"},
+			wantUnmatched: []Unmatched{
+				row("Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge/" + pilot),
+				row(composed + "/" + pilot),
+			},
+		},
+		{
+			name:          "a variation selector-16 appended",
+			folders:       map[string][]string{composed: {pilot}, composed + variationSelector16: {pilot}},
+			wantWithheld:  []string{composed, composed + variationSelector16},
+			wantUnmatched: []Unmatched{row(composed + "/" + pilot), row(composed + variationSelector16 + "/" + pilot)},
+		},
+		{
+			name: "a Mongolian free variation selector after the first word",
+			folders: map[string][]string{
+				composed: {pilot},
+				"Die" + mongolianFreeVariationSelector1 + " Anf" + precomposedADiaeresis + "nge": {pilot},
+			},
+			wantWithheld: []string{composed, "Die" + mongolianFreeVariationSelector1 + " Anf" + precomposedADiaeresis + "nge"},
+			wantUnmatched: []Unmatched{
+				row(composed + "/" + pilot),
+				row("Die" + mongolianFreeVariationSelector1 + " Anf" + precomposedADiaeresis + "nge/" + pilot),
+			},
+		},
+		{
+			// Read as a space rather than dropped, so this is "Die Anfänge"
+			// and not "DieAnfänge".
+			name: "a Hangul filler standing in for the space",
+			folders: map[string][]string{
+				composed: {pilot},
+				"Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge": {pilot},
+			},
+			wantWithheld: []string{composed, "Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge"},
+			wantUnmatched: []Unmatched{
+				row(composed + "/" + pilot),
+				row("Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge/" + pilot),
+			},
+		},
+		{
+			// A tab sorts below a space, so the twin's rows come first.
+			name: "a tab standing in for the space",
+			folders: map[string][]string{
+				composed: {pilot},
+				"Die" + tab + "Anf" + precomposedADiaeresis + "nge": {pilot},
+			},
+			wantWithheld: []string{composed, "Die" + tab + "Anf" + precomposedADiaeresis + "nge"},
+			wantUnmatched: []Unmatched{
+				row("Die" + tab + "Anf" + precomposedADiaeresis + "nge/" + pilot),
+				row(composed + "/" + pilot),
+			},
+		},
+		{
+			name:          "a trailing space",
+			folders:       map[string][]string{composed: {pilot}, composed + " ": {pilot}},
+			wantWithheld:  []string{composed, composed + " "},
+			wantUnmatched: []Unmatched{row(composed + " /" + pilot), row(composed + "/" + pilot)},
+		},
+		{
+			name: "a zero-width space inside a word",
+			folders: map[string][]string{
+				composed: {pilot},
+				"Die Anf" + zeroWidthSpace + precomposedADiaeresis + "nge": {pilot},
+			},
+			wantWithheld: []string{composed, "Die Anf" + zeroWidthSpace + precomposedADiaeresis + "nge"},
+			wantUnmatched: []Unmatched{
+				row(composed + "/" + pilot),
+				row("Die Anf" + zeroWidthSpace + precomposedADiaeresis + "nge/" + pilot),
+			},
+		},
+		{
+			// Three spellings of one name are one group, all withheld, while
+			// the unrelated folder beside them stays out. The composed
+			// folder's files are listed out of order and the trailing-space
+			// twin's sort between the other two folders' ("Die Anfänge /"
+			// is below "Die Anfänge/"), so only a sort across folders
+			// produces this order.
+			name: "a three-way group beside an unrelated folder",
+			folders: map[string][]string{
+				composed:       {lies, pilot},
+				decomposed:     {pilot},
+				composed + " ": {pilot},
+				"Dark":         {pilot},
+			},
+			wantWithheld: []string{composed, composed + " ", decomposed},
+			wantUnmatched: []Unmatched{
+				row(decomposed + "/" + pilot),
+				row(composed + " /" + pilot),
+				row(composed + "/" + pilot),
+				row(composed + "/" + lies),
+			},
+		},
+		{
+			// The scanner never builds an empty entry — a folder enters its
+			// map only through a file below it — so this pins the function's
+			// own contract: a name handed in is compared and withheld whether
+			// or not anything sits below it, and contributes no row.
+			name:          "a twin with no files below it",
+			folders:       map[string][]string{composed: {pilot}, decomposed: {}},
+			wantWithheld:  []string{composed, decomposed},
+			wantUnmatched: []Unmatched{row(composed + "/" + pilot)},
+		},
+		{
+			// Case is drawn on screen, so the two are told apart.
+			name:    "folders differing only in case",
+			folders: map[string][]string{composed: {pilot}, "die anf" + precomposedADiaeresis + "nge": {pilot}},
+		},
+		{
+			name:    "a Cyrillic homoglyph",
+			folders: map[string][]string{"Dark": {pilot}, "D" + cyrillicSmallA + "rk": {pilot}},
+		},
+		{
+			name:    "fullwidth letters",
+			folders: map[string][]string{"Dark": {pilot}, fullwidthCapitalD + "ark": {pilot}},
+		},
+		{
+			name:    "a single folder",
+			folders: map[string][]string{composed: {pilot, lies}},
+		},
+		{
+			name:    "an empty map",
+			folders: map[string][]string{},
+		},
+		{
+			name:    "a nil map",
+			folders: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the withheld set's keys, and the unmatched
+			// rows' Path, Reason and order.
+			t.Parallel()
+
+			withheld, unmatched := ClaimSeriesFolders(tc.folders)
+
+			gotWithheld := slices.Sorted(maps.Keys(withheld))
+			wantWithheld := slices.Sorted(slices.Values(tc.wantWithheld))
+			if !slices.Equal(gotWithheld, wantWithheld) {
+				t.Errorf("withheld = %q, want %q — a lookalike left out lets both spellings be indexed "+
+					"as two series, and a distinct folder caught withholds a whole series for nothing",
+					gotWithheld, wantWithheld)
+			}
+
+			if !slices.Equal(unmatched, tc.wantUnmatched) {
+				t.Errorf("unmatched = %q, want %q — every file below a withheld folder must be reported "+
+					"once under its unescaped root-relative path, sorted by path, and nothing else",
+					unmatched, tc.wantUnmatched)
 			}
 		})
 	}

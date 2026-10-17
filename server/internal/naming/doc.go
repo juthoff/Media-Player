@@ -340,6 +340,15 @@
 // nothing is resolved for that season, and the next season's numbering still
 // reads it as the season before (#399).
 //
+// Two series folders whose names render the same are that problem one level
+// further up, with one difference: they claim nothing beyond their own names,
+// so there is no winner to pick. ClaimSeriesFolders withholds every folder in
+// such a group — "Die Anfänge" written decomposed by a Mac beside the
+// precomposed spelling, say — and reports each file below it, rather than let
+// the library show one series as two tiles under one name (#414). Only the
+// names handed in are compared, never one an earlier scan indexed: a folder
+// renamed to a lookalike spelling of its old name is a rename, not a twin.
+//
 // Two spellings of one text are lookalikes too: "Die Anfänge" typed with a
 // precomposed ä beside the decomposed "a" plus combining diaeresis a Mac can
 // write over SMB. Names are compared in Unicode canonical form (NFC), so
@@ -357,8 +366,9 @@
 // too and withhold the season rather than being an ordinary duplicate. Titles
 // keep their variation selectors either way; only the comparison drops them.
 // Every rule in this paragraph and the next applies to file names claiming one
-// episode slot exactly as it does to folder names claiming one season; only the
-// extension, padding and title folds above are for files alone.
+// episode slot and to series folder names exactly as it does to folder names
+// claiming one season; only the extension, padding and title folds above are
+// for files alone.
 //
 // Reported as they are, the claimants would draw alike in the scan report too,
 // so EscapeLookalikePath writes out whatever this comparison folds away that

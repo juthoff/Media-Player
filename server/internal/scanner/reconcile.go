@@ -1459,13 +1459,14 @@ func dedupeFindings(findings []finding) []finding {
 }
 
 // escapesPath reports whether a finding with this reason has its path written
-// through naming.EscapeLookalikePath rather than scrubbed: the two lookalike
-// reasons naming withholds a slot under, and this package's variants of them
-// for the claimant the library already plays (#424).
+// through naming.EscapeLookalikePath rather than scrubbed: the three lookalike
+// reasons naming withholds an episode slot, a season or a series under, and
+// this package's variants of them for the claimant the library already plays
+// (#424, #414).
 func escapesPath(reason string) bool {
 	switch reason {
-	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder,
-		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed:
+	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder, naming.ReasonConfusableSeriesFolder,
+		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed, ReasonConfusableSeriesFolderIndexed:
 		return true
 	default:
 		return false
