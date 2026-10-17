@@ -212,11 +212,9 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// resolved: for an absolute season those differ, and it is the written
 		// one that the next season continues from. It is replaced rather than
 		// accumulated, so a short season lowers it — which is what "the maximum
-		// of the previous season" means. Season 0 is skipped because specials
-		// are numbered independently of the run of episodes, so a bonus disc
-		// must not decide how season 1 reads. A truncated call never updates it
-		// at all, for the reason truncated's own doc gives.
-		if group.number > 0 && !truncated {
+		// of the previous season" means. anchorsNext decides which seasons get
+		// to replace it.
+		if anchorsNext(group.number, truncated) {
 			prevMax = group.highest
 		}
 	}
@@ -224,6 +222,19 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	slices.SortFunc(unmatched, func(a, b Unmatched) int { return cmp.Compare(a.Path, b.Path) })
 
 	return parsed, unmatched
+}
+
+// anchorsNext reports whether the season numbered number sets the anchor the
+// season after it is read against.
+//
+// Season 0 never does, because specials are numbered independently of the run
+// of episodes, so a bonus disc must not decide how season 1 reads. A truncated
+// call never anchors at all, for the reason ParseSeries' truncated doc gives.
+// Whether the season was withheld is deliberately not asked: a withheld season
+// still anchors, so a lookalike beside one season cannot renumber the next
+// (#399, #419).
+func anchorsNext(number int, truncated bool) bool {
+	return number > 0 && !truncated
 }
 
 // seriesTitle is the title ParseSeries stores for a series folder: parsed when
@@ -409,10 +420,11 @@ type seasonClaim struct {
 }
 
 // groupBySeason sorts every path below a series folder into the season folder
-// that owns it, reporting the ones that have no season folder above them, whose
-// filename yields no usable number, whose folder lost a season number to
-// another folder, or whose season number is claimed under lookalike folder
-// names.
+// that owns it, reporting the ones that do not stay below the series folder or
+// have no season folder directly above them (both judged by seasonFolderOf),
+// whose filename yields no usable number (judged by writtenNumber), whose
+// folder lost a season number to another folder, or whose season number is
+// claimed under lookalike folder names.
 //
 // That last case reports every file under the number, the winning folder's
 // included, and leaves behind a withheld group carrying only the number's
@@ -436,30 +448,27 @@ func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []U
 	)
 
 	for _, filePath := range sorted {
-		cleaned, ok := cleanRelative(filePath)
-		if !ok {
-			unmatched = append(unmatched, Unmatched{Reason: ReasonPathNotRelative})
-
-			continue
-		}
+		found, reason, ok := seasonFolderOf(filePath)
 
 		// Reported relative to the library root, which is what the index stores
 		// and what a scan report shows.
-		rooted := path.Join(seriesFolder, cleaned)
+		rooted := path.Join(seriesFolder, found.cleaned)
 
-		folderName, fileName, ok := seasonSegments(cleaned)
 		if !ok {
-			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonNoSeasonFolder})
+			// A path that does not stay below the series folder is reported
+			// without one: there is nothing to root it at (ReasonPathNotRelative,
+			// #54). found.cleaned is "" here, so rooted would name the series
+			// folder itself as the offending path.
+			if reason == ReasonPathNotRelative {
+				unmatched = append(unmatched, Unmatched{Reason: reason})
+			} else {
+				unmatched = append(unmatched, Unmatched{Path: rooted, Reason: reason})
+			}
 
 			continue
 		}
 
-		number, _, ok := parseSeasonFolder(folderName)
-		if !ok {
-			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonNoSeasonFolder})
-
-			continue
-		}
+		number, folderName, fileName := found.number, found.folderName, found.fileName
 
 		// Two folders spelling one season number — "Season 1" beside
 		// "Staffel 01", or beside "Season 1 extras" — cannot both be indexed,
@@ -471,7 +480,7 @@ func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []U
 		// for the number and whatever an earlier scan indexed for it stays as
 		// it was.
 		// INVARIANT: claims holds every number reached here, since
-		// claimSeasonFolders filters paths through the same three checks; a
+		// claimSeasonFolders reads paths through the same seasonFolderOf; a
 		// zero claim would report every file as a duplicate.
 		claim := claims[number]
 		if claim.confusable {
@@ -486,7 +495,7 @@ func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []U
 			continue
 		}
 
-		written, episodeTitle, reason, ok := leadingNumber(stripExtension(fileName))
+		written, episodeTitle, reason, ok := writtenNumber(fileName)
 		if !ok {
 			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: reason})
 
@@ -509,16 +518,19 @@ func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []U
 // withholdSeason records a file under a season number whose claimants collided
 // confusably: the file itself is already reported, so all it contributes is the
 // number written at the front of its name, raising the withheld group's
-// highest. A file whose name yields no number contributes nothing, exactly as
-// it would to a season that was resolved — down to not creating the group: a
-// season whose files yield no number at all has no group either way, so it
-// leaves the anchor where the season before it put it rather than resetting it
-// to zero.
+// highest. That number is read through writtenNumber, exactly as groupBySeason
+// reads an indexed season's files, so a withheld season leaves the same anchor
+// it would have left had it been resolved (#407).
+//
+// A file whose name yields no number contributes nothing, exactly as it would
+// to a season that was resolved — down to not creating the group: a season
+// whose files yield no number at all has no group either way, so it leaves the
+// anchor where the season before it put it rather than resetting it to zero.
 func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string) {
-	// INVARIANT: read exactly as groupBySeason reads an indexed season's
-	// files, or withholding a season moves the anchor it leaves. The reason
-	// is dropped because the path is already reported.
-	written, _, _, ok := leadingNumber(stripExtension(fileName))
+	// INVARIANT: this must stay writtenNumber, the reading groupBySeason gives
+	// an indexed season's files, or withholding a season moves the anchor it
+	// leaves. The reason is dropped because the path is already reported.
+	written, _, _, ok := writtenNumber(fileName)
 	if !ok {
 		return
 	}
@@ -542,26 +554,22 @@ func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string) 
 // beatsClaim picks each number's winner, and the winner is then marked
 // confusable when any other folder claiming the number renders the same as it
 // (confusableCollision), in which case no folder owns the number after all. A
-// number absent from the result had no parseable season folder above any path.
+// path counts as a bid only when seasonFolderOf accepts it — the filter
+// groupBySeason applies too — so a number absent from the result is one that
+// no path below the series folder had as its season folder, and groupBySeason
+// never reaches it either.
 func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
 	claims := map[int]seasonClaim{}
 	folderNames := map[int][]string{}
 
 	for _, filePath := range sortedPaths {
-		cleaned, ok := cleanRelative(filePath)
+		// The reason is dropped: groupBySeason reports the same path with it.
+		found, _, ok := seasonFolderOf(filePath)
 		if !ok {
 			continue
 		}
 
-		folderName, _, ok := seasonSegments(cleaned)
-		if !ok {
-			continue
-		}
-
-		number, title, ok := parseSeasonFolder(folderName)
-		if !ok {
-			continue
-		}
+		number, folderName, title := found.number, found.folderName, found.title
 
 		if best, seen := claims[number]; !seen || beatsClaim(folderName, title, best) {
 			claims[number] = seasonClaim{folderName: folderName, title: title}
@@ -944,6 +952,67 @@ func seasonSegments(cleaned string) (string, string, bool) {
 	}
 
 	return folderName, fileName, true
+}
+
+// seasonPath is a path below a series folder read as one file directly inside
+// one season folder — what seasonFolderOf returns. It lives only for the one
+// path being read and is never stored; on a refusal every field but cleaned is
+// zero, so nothing half-read can be mistaken for a season.
+type seasonPath struct {
+	// cleaned is the path as cleanRelative left it, still relative to the series
+	// folder. It is set on a ReasonNoSeasonFolder refusal too, so the refusal can
+	// still be reported at a path; it is "" only when the path never got past
+	// cleanRelative.
+	cleaned string
+	// folderName is the season folder's segment as it sits in cleaned, outer
+	// whitespace and all — untrimmed because claimSeasonFolders tells folders
+	// apart by it, and " Season 01 " beside "Season 01" is two folders on the
+	// share. "" on a refusal.
+	folderName string
+	// fileName is the path's last segment, extension included and unscrubbed,
+	// which is the form writtenNumber expects. "" on a refusal.
+	fileName string
+	// number is the season number parseSeasonFolder read off folderName, padding
+	// discounted. Zero is a real season (specials) on success and only a
+	// placeholder on a refusal, so ok, not number, says which.
+	number int
+	// title is what folderName carried beyond its number, nil when nothing
+	// survived; the nil-versus-text difference is what beatsClaim ranks folders
+	// by. See parseSeasonFolder.
+	title *string
+}
+
+// seasonFolderOf reads a path below a series folder as a file directly inside a
+// season folder, and reports why when it is not one.
+//
+// It is the one filter claimSeasonFolders and groupBySeason share — the path
+// must clean as relative, have exactly one folder above the file, and that
+// folder must parse as a season — so every season number groupBySeason reaches
+// is one claimSeasonFolders claimed (#407). It judges the folder only: whether
+// fileName yields an episode number is writtenNumber's question, asked later by
+// groupBySeason.
+//
+// When ok is false the reason is ReasonPathNotRelative for a path cleanRelative
+// refuses, with every field zero, or ReasonNoSeasonFolder for one with no
+// season folder above it, with only cleaned set. The reason is "" when ok is
+// true.
+func seasonFolderOf(filePath string) (seasonPath, string, bool) {
+	cleaned, ok := cleanRelative(filePath)
+	if !ok {
+		return seasonPath{}, ReasonPathNotRelative, false
+	}
+
+	folderName, fileName, ok := seasonSegments(cleaned)
+	if !ok {
+		return seasonPath{cleaned: cleaned}, ReasonNoSeasonFolder, false
+	}
+
+	number, title, ok := parseSeasonFolder(folderName)
+	if !ok {
+		return seasonPath{cleaned: cleaned}, ReasonNoSeasonFolder, false
+	}
+
+	return seasonPath{cleaned: cleaned, folderName: folderName, fileName: fileName, number: number, title: title}, "", true
 }
 
 // resolve turns one season folder's collected files into a season, given

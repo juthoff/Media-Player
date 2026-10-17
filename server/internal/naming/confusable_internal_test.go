@@ -787,20 +787,20 @@ func TestConfusableCollision(t *testing.T) {
 	}
 }
 
-// seasonFilesFor builds one seasonFile per name the way groupBySeason does,
-// reading the number and title off the name with
-// leadingNumber(stripExtension(name)), so that a row's title is exactly the
-// one ParseSeries would compare. Every name must yield a number; one that does
-// not fails the test, since groupBySeason would have reported it rather than
-// let it claim a slot.
+// seasonFilesFor builds one seasonFile per name, placed under a fixed
+// "Serie/Season 01/" path, reading the number and title off each name through
+// writtenNumber — the reading groupBySeason uses (#407) — so that a row's title
+// is exactly the one ParseSeries would compare. Every name must yield a number;
+// one that does not fails the test, since groupBySeason would have reported it
+// rather than let it claim a slot.
 func seasonFilesFor(t *testing.T, names ...string) []seasonFile {
 	t.Helper()
 
 	files := make([]seasonFile, 0, len(names))
 	for _, name := range names {
-		written, title, reason, ok := leadingNumber(stripExtension(name))
+		written, title, reason, ok := writtenNumber(name)
 		if !ok {
-			t.Fatalf("leadingNumber(stripExtension(%q)) refused the name (%s); a row's names "+
+			t.Fatalf("writtenNumber(%q) refused the name (%s); a row's names "+
 				"must each claim an episode slot", name, reason)
 		}
 

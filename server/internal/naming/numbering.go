@@ -77,6 +77,18 @@ func leadingNumber(name string) (number int, title string, reason string, ok boo
 	return number, title, "", true
 }
 
+// writtenNumber reads the episode number and title off a filename inside a
+// season folder, extension and all.
+//
+// It is the one reading of such a name that groupBySeason and withholdSeason
+// share, so a withheld season's anchor is read exactly as an indexed season's
+// would be (#407). The name goes in as it sits on disk, which is what
+// stripExtension expects on ParseSeries' path; number, title, reason and ok
+// carry leadingNumber's contract unchanged.
+func writtenNumber(fileName string) (number int, title string, reason string, ok bool) {
+	return leadingNumber(stripExtension(fileName))
+}
+
 // boundedNumber converts a run of ASCII digits and reports whether it is short
 // enough to be the kind of number the caller asked for.
 //
