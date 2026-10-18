@@ -54,9 +54,14 @@ empty.
 | `tools/` | Codegen entrypoint (`generate.sh`) and its `oapi-codegen.yaml` config. |
 | `docs/decisions/` | Architecture decision records. |
 
-Each of these directories carries a `README.md` with the detail this table leaves out — how it
-works and why it is arranged that way. The table stays the index; the local documentation is the
-place to go deeper. See [`README.md`](README.md) for the convention.
+Each of these directories carries the detail this table leaves out — how it
+works and why it is arranged that way. For most that is a `README.md`. The Go
+packages under `server/cmd/` and `server/internal/` are the exception: each
+documents itself in its package comment, in a `doc.go` where it spans several
+files, and [`../server/internal/README.md`](../server/internal/README.md)
+covers them as a set. The table stays the index; the local documentation is the
+place to go deeper. See [`README.md`](README.md) for the convention and its
+exceptions.
 
 ## Generated code
 
