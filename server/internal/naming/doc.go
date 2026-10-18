@@ -101,13 +101,20 @@
 // are kept as content beside a letter, but a name that is only joiners has no
 // letter for them to join and counts as nothing too (#342), and so does one
 // that is only whitespace, a no-break or an ideographic space as much as a
-// plain one. At either edge of a title the same reasoning trims a joiner
-// outright, and whitespace of any kind with it, along with the dangling
-// separators either would otherwise shield from the trim: an edge joiner has
-// a neighbour on one side only, so it joins nothing and renders as nothing
-// (#387), and a no-break space there renders as nothing just the same (#391).
-// One between two letters is never at an edge and is left exactly as it was
-// typed.
+// plain one. So does one that is only default-ignorable runes the scrub
+// keeps — a Hangul filler, a combining grapheme joiner, a variation selector
+// with nothing to select — which draw nothing of their own (#420); a glyph a
+// font merely happens to draw blank, U+2800 BRAILLE PATTERN BLANK, is outside
+// that and still counts as a title. At either edge of a title the same
+// reasoning trims a joiner outright, and whitespace of any kind and those
+// default-ignorables with it, along with the dangling separators any of them
+// would otherwise shield from the trim: an edge joiner has a neighbour on one
+// side only, so it joins nothing and renders as nothing (#387), and a
+// no-break space or a Hangul filler there renders as nothing just the same
+// (#391, #420). A variation selector at a title's end is the exception: it
+// chooses how the rune in front of it is drawn, so it goes only together with
+// that rune. One between two letters is never at an edge and is left exactly
+// as it was typed.
 //
 // A series folder that is nothing but control or bidi-formatting characters is
 // a name this package cannot leave with a real title, so it marks them
@@ -121,10 +128,12 @@
 // lone space, a no-break space, a line separator — and it is the one place
 // whitespace is marked rather than collapsed: with no words to keep apart a
 // space is only a blank tile, and collapsing it would leave exactly the
-// nothing the fallback exists to avoid (#386). Whatever the mix, the folder
-// comes back as one U+FFFD per rune. A season or episode title left with
-// nothing but joiners or whitespace has no folder it must show, and is simply
-// absent, the same as one left with nothing at all.
+// nothing the fallback exists to avoid (#386). A series folder that is nothing
+// but default-ignorable runes is marked the same way (#420). Whatever the mix,
+// the folder comes back as one U+FFFD per rune. A season or episode title left
+// with nothing but joiners, whitespace or default-ignorable runes has no
+// folder it must show, and is simply absent, the same as one left with
+// nothing at all.
 //
 // # Season folders
 //

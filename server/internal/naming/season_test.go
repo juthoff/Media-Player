@@ -31,7 +31,11 @@
 //     rather than lifting it into Year and rendering as nothing, and a folder
 //     that puts one between two letters keeps it as the content it is, because
 //     what decides the fallback is whether anything renders and not whether a
-//     joiner is there
+//     joiner is there; and for the default-ignorables outside category Cf
+//     (#420) — a folder of two Hangul fillers, of one choseong filler, of a
+//     variation selector-16, or of a filler, a space and a joiner, each marked
+//     one U+FFFD per rune, beside a heart with its emoji selector, which is a
+//     title and keeps the selector
 //  2. a series folder that is not a single directory below the root is refused
 //     outright — checks: ParsedSeries.FolderName, ParsedSeries.Seasons,
 //     Unmatched.Reason and Unmatched.Path for every path handed in, and that
@@ -66,7 +70,10 @@
 //     word whose whitespace runs out before any digit does, whether the outer
 //     trim or this one is what consumes it, and a zero-width space, which
 //     renders as a blank but is no unicode.IsSpace and so keeps the word and
-//     its number from meeting the same way a directional override does (#395)
+//     its number from meeting the same way a directional override does (#395);
+//     and a season title of nothing but a Hangul filler, which is nil, and one
+//     with a filler between the separators and the words, which is trimmed off
+//     with them (#420)
 //  4. a file that is not exactly one season folder below the series — checks:
 //     Unmatched.Reason, Unmatched.Path relative to the library root
 //  5. a path that is not below the library root — checks: Unmatched.Reason,
@@ -86,7 +93,9 @@
 //     between the number and its separator or after a trailing one, which is
 //     trimmed the same way rather than shielding the separator, whether the
 //     scrub kept it by default or by its carve-out for a whitespace control
-//     (#391) — checks:
+//     (#391), and one where a Hangul filler is all that follows the number,
+//     which is empty, or stands between the number's separators and the
+//     words, which is trimmed off with them (#420) — checks:
 //     ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
@@ -398,6 +407,54 @@ func TestParseSeriesTitle(t *testing.T) {
 			folder:     "Der" + zeroWidthJoiner + "Wald",
 			wantFolder: "Der" + zeroWidthJoiner + "Wald",
 			want:       "Der" + zeroWidthJoiner + "Wald",
+			year:       nil,
+		},
+		{
+			// The #420 shape on the series side. A Hangul filler is a letter by
+			// category, so neither scrub removes it and strings.Fields does not
+			// collapse it: the folder-name fallback used to hand the two fillers
+			// back as the title, a blank tile. visiblyEmpty discounts them now,
+			// so the folder reaches the marking fallback, which marks each one.
+			name:       "a folder named in two Hangul fillers",
+			folder:     hangulFiller + halfwidthHangulFiller,
+			wantFolder: hangulFiller + halfwidthHangulFiller,
+			want:       replacementChar + replacementChar,
+			year:       nil,
+		},
+		{
+			name:       "a folder named in a Hangul choseong filler alone",
+			folder:     hangulChoseongFiller,
+			wantFolder: hangulChoseongFiller,
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// A variation selector with nothing to select is as invisible as a
+			// filler, and the marking has to know it too, or the folder passes
+			// the guard and comes back from the marking still a blank.
+			name:       "a folder named in a variation selector-16 alone",
+			folder:     variationSelector16,
+			wantFolder: variationSelector16,
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// Three classes drawsNothing names in one folder — a filler, a
+			// space and a joiner — and one mark per rune, the space included.
+			name:       "a folder named in a Hangul filler, a space and a zero-width joiner",
+			folder:     hangulFiller + " " + zeroWidthJoiner,
+			wantFolder: hangulFiller + " " + zeroWidthJoiner,
+			want:       replacementChar + replacementChar + replacementChar,
+			year:       nil,
+		},
+		{
+			// The guard the four rows above stand behind: the heart renders, so
+			// parseTitleAndYear yields a title, no fallback runs, and the
+			// selector after the heart is kept as the emoji form it chooses.
+			name:       "a folder whose title ends in a heart and its emoji selector",
+			folder:     "Herz " + heavyBlackHeart + variationSelector16,
+			wantFolder: "Herz " + heavyBlackHeart + variationSelector16,
+			want:       "Herz " + heavyBlackHeart + variationSelector16,
 			year:       nil,
 		},
 		{
@@ -929,6 +986,26 @@ func TestParseSeriesSeasonFolders(t *testing.T) {
 			wantTitle:  ptr("Der Wald"),
 		},
 		{
+			// The joiner row above one class over (#420): a Hangul filler is
+			// kept by the scrub and draws nothing, so past the number it is no
+			// title — this is the plain form of season 5, which is what
+			// decides a contest between two folders for one number.
+			name:       "a folder whose title is nothing but a Hangul filler",
+			folder:     "Season 05 - " + hangulFiller,
+			wantSeason: true,
+			wantNumber: 5,
+		},
+		{
+			// A filler between the dangling separators and the words used to
+			// shield the second dash from the trim, the way a joiner did
+			// before #387.
+			name:       "a season title behind a Hangul filler and its separators",
+			folder:     "Season 04 - " + hangulFiller + " - Der Wald",
+			wantSeason: true,
+			wantNumber: 4,
+			wantTitle:  ptr("Der Wald"),
+		},
+		{
 			// Only the title is scrubbed, and deliberately so: the word and
 			// its number still have to meet. An override between them is not
 			// one of the separators skipped, so the folder is declined and
@@ -1412,6 +1489,26 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				name:      "a file named its number and a dangling separator",
 				file:      "01 - .mp4",
 				wantTitle: "",
+			},
+			{
+				// A Hangul filler right after the number draws nothing, so the
+				// episode has no title rather than one that renders as a blank
+				// (#420).
+				name:      "a file named its number and a Hangul filler",
+				file:      "07" + hangulFiller + ".mp4",
+				wantTitle: "",
+			},
+			{
+				name:      "a file named its number, a space and a halfwidth Hangul filler",
+				file:      "07 " + halfwidthHangulFiller + ".mp4",
+				wantTitle: "",
+			},
+			{
+				// Between the separators the number left dangling, a filler used
+				// to shield the second dash from the trim, storing " - Der Wald".
+				name:      "a Hangul filler between the number's separators and the title",
+				file:      "07 - " + hangulFiller + " - Der Wald.mp4",
+				wantTitle: "Der Wald",
 			},
 			{
 				name:      "a title that itself contains a separator",

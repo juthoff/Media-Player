@@ -4,7 +4,9 @@
 // invisible runes it drops (#413), isHangulFiller, the part of that set it
 // reads as a space instead, renderedFileName and renderedEpisodeName, its two
 // renderings of an episode file name (#419, #423), seasonFile's three views of
-// a slot's claimant that resolve compares by (#429), and confusableCollision,
+// a slot's claimant that resolve compares by (#429), drawsNothing and
+// isVariationSelector, the title rules' reading of that same set (#420), and
+// confusableCollision,
 // which asks whether a season number's winning folder, or an episode slot's
 // winning file, has a lookalike among the other names claiming it.
 //
@@ -115,6 +117,15 @@
 //     which is still withheld but adds no row; and nothing withheld or
 //     reported for a case-only difference, a Cyrillic homoglyph, fullwidth
 //     letters, a single folder, an empty and a nil map
+//  10. drawsNothing holds for whitespace, the two kept joiners and the
+//     ignorables beyond category Cf, and isVariationSelector for the
+//     variation selectors alone (#420) — checks: both returned bools for each
+//     of drawsNothing's three clauses, a selector from each of the three
+//     Variation_Selector blocks with both edges of the supplementary one, and
+//     neighbours that must stay out: the Cf rune between the Mongolian
+//     selectors, the rune past U+FE0F, the reserved ignorable past the
+//     supplementary selectors (which draws nothing but selects nothing), a
+//     zero-width space, a braille blank, a heart and a letter
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -1225,6 +1236,64 @@ func TestIgnorableBeyondFormat(t *testing.T) {
 					"lookalike comparison, so an invisible rune it misses lets a spoofed season "+
 					"folder win, and a visible one it catches withholds a season for nothing",
 					tc.r, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDrawsNothingAndIsVariationSelector pins the two predicates the title
+// rules read the default-ignorables through (#420): drawsNothing, the set
+// visiblyEmpty discounts, trimTitle trims and markControlAndBidi marks, and
+// isVariationSelector, the subset trimTitle keeps at a title's right edge with
+// the rune it modifies. See scenario 10 in the file header.
+func TestDrawsNothingAndIsVariationSelector(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		r           rune
+		wantDraws   bool
+		wantVariant bool
+	}{
+		// Each of drawsNothing's three clauses on its own.
+		{name: "U+0020 SPACE, by unicode.IsSpace", r: 0x0020, wantDraws: true},
+		{name: "U+00A0 NO-BREAK SPACE, by unicode.IsSpace", r: 0x00A0, wantDraws: true},
+		{name: "U+200C ZERO WIDTH NON-JOINER, a kept joiner", r: 0x200C, wantDraws: true},
+		{name: "U+200D ZERO WIDTH JOINER, a kept joiner", r: 0x200D, wantDraws: true},
+		{name: "U+3164 HANGUL FILLER, an ignorable beyond Cf", r: 0x3164, wantDraws: true},
+		{name: "U+034F COMBINING GRAPHEME JOINER, an ignorable beyond Cf", r: 0x034F, wantDraws: true},
+		// The variation selectors, in each of their three blocks: ignorable,
+		// so drawsNothing, and the only runes isVariationSelector accepts.
+		{name: "U+180B MONGOLIAN FREE VARIATION SELECTOR ONE", r: 0x180B, wantDraws: true, wantVariant: true},
+		{name: "U+FE00 VARIATION SELECTOR-1", r: 0xFE00, wantDraws: true, wantVariant: true},
+		{name: "U+FE0F VARIATION SELECTOR-16", r: 0xFE0F, wantDraws: true, wantVariant: true},
+		{name: "U+E0100 VARIATION SELECTOR-17", r: 0xE0100, wantDraws: true, wantVariant: true},
+		{name: "U+E01EF VARIATION SELECTOR-256", r: 0xE01EF, wantDraws: true, wantVariant: true},
+		// Neighbours that must stay out of one or both.
+		{name: "U+180E MONGOLIAN VOWEL SEPARATOR, category Cf between the selectors", r: 0x180E},
+		{name: "U+FE10, just past the variation selectors", r: 0xFE10},
+		{name: "U+E01F0, reserved ignorable just past the supplementary selectors", r: 0xE01F0, wantDraws: true},
+		{name: "U+200B ZERO WIDTH SPACE, category Cf and dropped by the scrub instead", r: 0x200B},
+		{name: "U+2800 BRAILLE PATTERN BLANK, a glyph as far as Unicode says", r: 0x2800},
+		{name: "U+2764 HEAVY BLACK HEART", r: 0x2764},
+		{name: "a Latin letter", r: 'a'},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: drawsNothing's and isVariationSelector's
+			// returned bools.
+			t.Parallel()
+
+			if got := drawsNothing(tc.r); got != tc.wantDraws {
+				t.Errorf("drawsNothing(%U) = %t, want %t — a true makes a title of nothing but this "+
+					"rune no title, trims it off either edge and marks a series folder of it, so a "+
+					"miss leaves a blank tile and a false catch eats a glyph", tc.r, got, tc.wantDraws)
+			}
+			if got := isVariationSelector(tc.r); got != tc.wantVariant {
+				t.Errorf("isVariationSelector(%U) = %t, want %t — a true keeps the rune at a title's "+
+					"right edge with the rune in front of it, so a miss trims an emoji to its text "+
+					"form and a false catch shields a dangling separator", tc.r, got, tc.wantVariant)
 			}
 		})
 	}

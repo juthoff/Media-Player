@@ -27,7 +27,8 @@
 //     here stays because it is the one place the rune-for-rune rule — joiners,
 //     an override, both ends of the control range, whitespace of every kind
 //     whether it is a control character or not, a non-joiner format character,
-//     an ordinary rune and a space beside ordinary text — is pinned together,
+//     the default-ignorables outside category Cf (#420), an ordinary rune and
+//     a space beside ordinary text — is pinned together,
 //     where the end-to-end rows cover one shape at a time.
 //   - seasonGroup.resolve's empty-folder answer needs a group with no files,
 //     and groupBySeason creates a group only in the statement immediately
@@ -47,8 +48,9 @@
 //     markControlAndBidi's returned string, rune for rune, over the joiners,
 //     a directional override, the C0 and C1 ends of the control range, a
 //     whitespace control character, a non-control space, an ideographic
-//     space, a non-bidi format character, and ordinary runes with a space
-//     between them
+//     space, a non-bidi format character, a Hangul filler, a combining
+//     grapheme joiner and a supplementary variation selector (#420), and
+//     ordinary runes with a space between them
 //  4. a season folder that collected no file yields no season — checks: the
 //     *ParsedSeason and the []Unmatched seasonGroup.resolve returns, with and
 //     without an anchor and a forced mode
@@ -63,6 +65,18 @@
 //     isNumberSeparator's verdict for every rune in numberSeparators, for every
 //     rune across the code space that unicode.IsSpace reports, that
 //     isKeptJoiner accepts, or that cutLeadingDigits reads as a digit (#400)
+//  7. a variation selector at a title's right edge stays with the rune it
+//     modifies and goes with it only when that rune is trimmed, and goes on
+//     its own at the left edge (#420) — checks: trimTitle's returned string
+//     for "A" plus the selector, "A -" plus it and it plus "A", and
+//     isVariationSelector's verdict, for every Variation_Selector rune, and
+//     how many the sweep found
+//  8. every other default-ignorable rune outside category Cf comes off either
+//     edge of a title and is left alone between two letters (#420) — checks:
+//     trimTitle's returned string for the rune before "A", after "A" and
+//     between "A" and "B", and drawsNothing's verdict, for every rune
+//     ignorableBeyondFormat accepts that isVariationSelector does not, and how
+//     many the sweep found
 //
 // Out of scope: two blocks this file used to list as unreachable are reached
 // end to end since #419, and so are asserted there rather than here:
@@ -220,6 +234,14 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 		noBreakSpace              = string(rune(0x00A0))
 		ideographicSpace          = string(rune(0x3000))
 		replacementChar           = string(rune(0xFFFD))
+		// hangulFiller is U+3164, a letter (Lo) by category that draws
+		// nothing of its own (#420).
+		hangulFiller = string(rune(0x3164))
+		// combiningGraphemeJoiner is U+034F, category Mn and
+		// default-ignorable.
+		combiningGraphemeJoiner = string(rune(0x034F))
+		// variationSelector17 is U+E0100, a supplementary variation selector.
+		variationSelector17 = string(rune(0xE0100))
 	)
 
 	tests := []struct {
@@ -290,6 +312,27 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 			want: replacementChar,
 		},
 		{
+			// Neither control, Cf nor whitespace: a letter by category, marked
+			// only because drawsNothing names it. A folder of one used to pass
+			// straight through this function as the blank it draws as (#420).
+			name: "a Hangul filler",
+			in:   hangulFiller,
+			want: replacementChar,
+		},
+		{
+			// Category Mn, the default-ignorable that is not a filler (#420).
+			name: "a combining grapheme joiner",
+			in:   combiningGraphemeJoiner,
+			want: replacementChar,
+		},
+		{
+			// A variation selector outside the Basic Multilingual Plane, with
+			// nothing in front of it to select (#420).
+			name: "a supplementary variation selector",
+			in:   variationSelector17,
+			want: replacementChar,
+		},
+		{
 			// The predicate on its own, both ways at once: an ordinary rune
 			// passes through untouched and the space between two of them does
 			// not. This is not a shape ParseSeries ever produces — the function
@@ -323,11 +366,16 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 // to markControlAndBidi asks visiblyEmpty of the folder scrubbed and collapsed,
 // so a rune has to be markable if visiblyEmpty discounts it, or if
 // StripControlAndBidi drops it — those are the only two ways a rune of the
-// folder can be absent from what the guard looks at. The two predicates are
-// kept in step by hand, as visiblyEmpty's doc admits, and the table in
-// TestMarkControlAndBidiMarksJoiners pins named runes only; this is what turns
-// the hand-sync into a failing test when someone widens visiblyEmpty for a new
-// class of blank rune (#369 is the standing candidate) and forgets the marking.
+// folder can be absent from what the guard looks at. Since #420 the
+// visiblyEmpty half is shared code — both read drawsNothing — but the
+// StripControlAndBidi half is still kept in step by hand, as visiblyEmpty's
+// doc admits, and the table in TestMarkControlAndBidiMarksJoiners pins named
+// runes only; this is what turns the hand-sync into a failing test when
+// someone widens what the scrub drops and forgets the marking, or splits the
+// shared predicate apart again. A widening of the visiblyEmpty half has
+// happened once already: #420 added the default-ignorables outside category Cf — the
+// Hangul fillers, U+034F and the variation selectors — through drawsNothing,
+// and this sweep is what held the two together across that change.
 //
 // The whole code space is swept rather than a sample, because the cost is a
 // few million cheap calls and the alternative is guessing which block the next
@@ -361,18 +409,24 @@ func TestMarkingCoversEverythingInvisible(t *testing.T) {
 	}
 }
 
-// TestTrimCoversEverythingVisiblyEmpty pins the second hand-synced relation
-// trimTitle's cutset rests on: every rune visiblyEmpty discounts — the two kept
-// zero-width joiners and every unicode.IsSpace rune — is also a rune trimTitle
+// TestTrimCoversEverythingVisiblyEmpty pins the second relation trimTitle's
+// cutset rests on: every rune visiblyEmpty discounts — the two kept
+// zero-width joiners, every unicode.IsSpace rune and, since #420, every
+// default-ignorable rune outside category Cf — is also a rune trimTitle
 // removes, so a string of nothing but such runes trims to "" regardless of how
-// many there are or how they interleave (#387, #391). Five comments across this
-// package call a visiblyEmpty call downstream of trimTitle a pure backstop on
-// the strength of that inclusion holding; nothing but prose held it before this
-// test, which is exactly the hand-sync visiblyEmpty's own doc admits and the
-// shape TestMarkingCoversEverythingInvisible already guards for
-// markControlAndBidi. Widen visiblyEmpty for a new class of blank rune (#369 is
-// the standing candidate) without widening trimTitle to match, and this is what
-// fails rather than five stale comments going undetected.
+// many there are or how they interleave (#387, #391, #420). Five comments
+// across this package call a visiblyEmpty call downstream of trimTitle a pure
+// backstop on the strength of that inclusion holding; nothing but prose held
+// it before this test, the same shape TestMarkingCoversEverythingInvisible
+// guards for markControlAndBidi. Both now read drawsNothing, so the inclusion
+// is shared code rather than a hand-sync, but the trim reaches it through a
+// right edge with a rule of its own and could be split from it again. Widen
+// visiblyEmpty or narrow the trim without the other following, and this is
+// what fails rather than five stale comments going undetected. #420 was such a widening, and the variation
+// selectors are the one place the two do not share a predicate outright: a
+// selector at the right edge comes off only with the rune before it, so a
+// lone selector here is taken by the left pass, and the right edge's own rule
+// is pinned by TestTrimKeepsAVariationSelectorWithItsBase.
 //
 // The whole code space is swept rather than a sample, for the same reason
 // TestMarkingCoversEverythingInvisible sweeps it: the cost is a few million
@@ -400,6 +454,154 @@ func TestTrimCoversEverythingVisiblyEmpty(t *testing.T) {
 				"visiblyEmpty call downstream of every trimTitle site stops being the backstop "+
 				"its comment says it is", r, got, "")
 		}
+	}
+}
+
+// TestTrimKeepsAVariationSelectorWithItsBase pins the one asymmetry in
+// trimTitle's cutset (#420): a variation selector draws nothing, but after a
+// rune that stays it is content — "Herz ❤" plus U+FE0F is the heart's emoji
+// form, a kanji plus U+E0100 picks its glyph — so the right edge takes it only
+// together with the rune it modifies, and only when that rune is coming off
+// anyway. With nothing in front of it, at the left edge, it selects nothing
+// and goes like any other rune that draws nothing.
+//
+// Every Variation_Selector rune is swept rather than the three named in the
+// end-to-end rows, because the property spans three blocks — the Mongolian
+// free variation selectors, U+FE00 to U+FE0F and the supplementary range from
+// U+E0100 — and a rule written against one block would pass a sample drawn
+// from another. The set is read off unicode.Variation_Selector directly rather
+// than through isVariationSelector, so a helper narrowed to one block fails
+// here instead of quietly shrinking the set the sweep runs over.
+func TestTrimKeepsAVariationSelectorWithItsBase(t *testing.T) {
+	t.Parallel()
+
+	// Counted so the sweep cannot pass by finding nothing: U+180B to U+180D,
+	// U+180F, U+FE00 to U+FE0F and U+E0100 to U+E01EF.
+	const wantSelectors = 3 + 1 + 16 + 240
+	var selectors int
+
+	// Attributes checked: trimTitle's returned string for "A" followed by the
+	// selector, for "A -" followed by it, and for the selector followed by "A";
+	// isVariationSelector's verdict for the selector; and how many selectors
+	// the sweep found.
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if !unicode.Is(unicode.Variation_Selector, r) {
+			continue
+		}
+		selectors++
+
+		vs := string(r)
+
+		if !isVariationSelector(r) {
+			t.Errorf("isVariationSelector(%U) = false, want true — it is a Variation_Selector, so "+
+				"the right edge would take it off on its own rather than with the rune it modifies", r)
+		}
+
+		if in, got := "A"+vs, trimTitle("A"+vs); got != in {
+			t.Errorf("trimTitle(%q) = %q, want it unchanged — the selector modifies the letter in "+
+				"front of it, which stays, so it is content rather than an invisible edge", in, got)
+		}
+		if in, got := "A -"+vs, trimTitle("A -"+vs); got != "A" {
+			t.Errorf("trimTitle(%q) = %q, want %q — the dash in front of the selector is a dangling "+
+				"separator, so the two come off together, and a selector left behind would shield it",
+				in, got, "A")
+		}
+		if in, got := vs+"A", trimTitle(vs+"A"); got != "A" {
+			t.Errorf("trimTitle(%q) = %q, want %q — at the left edge the selector has nothing in "+
+				"front of it to select, so it draws nothing and comes off", in, got, "A")
+		}
+		if in, got := "A -"+vs+vs, trimTitle("A -"+vs+vs); got != "A" {
+			t.Errorf("trimTitle(%q) = %q, want %q — a run of selectors goes as one with the "+
+				"dangling dash they all sit behind", in, got, "A")
+		}
+		if in, got := "A"+string(rune(0x3164))+vs, trimTitle("A"+string(rune(0x3164))+vs); got != "A" {
+			t.Errorf("trimTitle(%q) = %q, want %q — the selector's base is a Hangul filler, which "+
+				"draws nothing and comes off, so the selector goes with it", in, got, "A")
+		}
+		if in, got := "A "+vs+"-"+vs, trimTitle("A "+vs+"-"+vs); got != "A" {
+			t.Errorf("trimTitle(%q) = %q, want %q — selectors interleaved through a trimmed tail "+
+				"each go with the rune in front of them", in, got, "A")
+		}
+	}
+
+	// A mismatch here with no change to this package means the toolchain's
+	// Unicode tables moved, not that the trim did.
+	if selectors != wantSelectors {
+		t.Errorf("the sweep found %d Variation_Selector runes under Unicode %s, want %d — either the "+
+			"assertions above ran over a different set than the three blocks trimTitle's doc names, "+
+			"or a Go upgrade changed the property and wantSelectors needs recounting",
+			selectors, unicode.Version, wantSelectors)
+	}
+}
+
+// TestTrimTakesEdgeIgnorables pins the other half of #420's widening of the
+// cutset: every default-ignorable rune outside category Cf that is not a
+// variation selector — U+034F COMBINING GRAPHEME JOINER, the Hangul fillers,
+// the Khmer inherent vowels and the reserved ignorable ranges — comes off
+// either edge of a title as any separator would, and is left untouched
+// between two letters, where no trim reaches. The variation selectors are the
+// exception TestTrimKeepsAVariationSelectorWithItsBase pins.
+//
+// The whole code space is swept rather than a sample, for the reason
+// TestMarkingCoversEverythingInvisible gives, and the set is read off the
+// predicates drawsNothing is built from, so a rune added to ignorableBeyondFormat
+// is swept here the moment it is added. Every rune of the set is checked
+// against isVariationSelector rather than against the stdlib table, so that
+// the split between this test and the one above is the split trimTitle itself
+// makes.
+func TestTrimTakesEdgeIgnorables(t *testing.T) {
+	t.Parallel()
+
+	// Counted so the sweep cannot pass by finding nothing: every run of
+	// Other_Default_Ignorable_Code_Point — U+034F, U+115F to U+1160, U+17B4 to
+	// U+17B5, U+2065, U+3164, U+FFA0, U+FFF0 to U+FFF8, U+E0000, U+E0002 to
+	// U+E001F, U+E0080 to U+E00FF and U+E01F0 to U+E0FFF.
+	const wantIgnorables = 1 + 2 + 2 + 1 + 1 + 1 + 9 + 1 + 30 + 128 + 3600
+	var ignorables int
+
+	// Attributes checked: trimTitle's returned string for the rune before
+	// "A", after "A", and between "A" and "B"; drawsNothing's verdict for the
+	// rune; and how many such runes the sweep found.
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		if !ignorableBeyondFormat(r) || isVariationSelector(r) {
+			continue
+		}
+		ignorables++
+
+		s := string(r)
+
+		if !drawsNothing(r) {
+			t.Errorf("drawsNothing(%U) = false, want true — ignorableBeyondFormat names it, so "+
+				"visiblyEmpty, the trim and the marking all have to count it as drawing nothing", r)
+		}
+
+		if in, got := s+"A", trimTitle(s+"A"); got != "A" {
+			t.Errorf("trimTitle(%q) = %q, want %q — the rune draws nothing, so at the left edge "+
+				"it would shield any separator behind it from the trim", in, got, "A")
+		}
+		if in, got := "A"+s, trimTitle("A"+s); got != "A" {
+			t.Errorf("trimTitle(%q) = %q, want %q — the rune draws nothing, so at the right edge "+
+				"it would shield any separator in front of it from the trim", in, got, "A")
+		}
+		if in, got := "A"+s+"B", trimTitle("A"+s+"B"); got != in {
+			t.Errorf("trimTitle(%q) = %q, want it unchanged — only the edges are trimmed, and "+
+				"the interior of a title is never touched", in, got)
+		}
+	}
+
+	// Unlike the selector sweep, this set is chosen through the code under
+	// test, so the count also catches ignorableBeyondFormat narrowing. It is
+	// still tied to the toolchain's tables: a reserved code point assigned in
+	// a later Unicode version can leave the property.
+	if ignorables != wantIgnorables {
+		t.Errorf("the sweep found %d ignorables outside category Cf that are not variation "+
+			"selectors under Unicode %s, want %d — either ignorableBeyondFormat or "+
+			"isVariationSelector changed, or a Go upgrade changed "+
+			"Other_Default_Ignorable_Code_Point and wantIgnorables needs recounting",
+			ignorables, unicode.Version, wantIgnorables)
 	}
 }
 

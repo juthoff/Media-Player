@@ -257,13 +257,14 @@ func anchorsNext(number int, truncated bool) bool {
 // reached only when the one before it yielded nothing that renders: a folder name that parses to no title falls
 // back to itself scrubbed and collapsed, and one that is nothing but characters
 // this package would elsewhere strip, trim or collapse — the two kept zero-width
-// joiners among them, and whitespace of every kind — leaves even that rendering
+// joiners among them, whitespace of every kind, and the default-ignorables
+// outside category Cf such as the Hangul fillers — leaves even that rendering
 // as nothing and falls back to itself marked instead of stripped or collapsed,
-// one U+FFFD per rune (#382, #386). A folder named in a no-break space or a bare
-// space alone therefore comes back as a mark that draws as something, not as a
-// blank tile. ParsedSeries.Title's doc carries the same chain from the field's
-// side, and ParsedMovie.Title's says why a series, unlike a film, cannot simply
-// be reported instead.
+// one U+FFFD per rune (#382, #386, #420). A folder named in a no-break space, a
+// bare space or a Hangul filler alone therefore comes back as a mark that draws
+// as something, not as a blank tile. ParsedSeries.Title's doc carries the same
+// chain from the field's side, and ParsedMovie.Title's says why a series,
+// unlike a film, cannot simply be reported instead.
 //
 // Its own function rather than three assignments inline in ParseSeries, so that
 // the stages nest structurally — each return is the guard the next stage stands
@@ -281,18 +282,22 @@ func seriesTitle(folder, parsedTitle string) string {
 	// nothing, and one named only in control or bidi-formatting characters
 	// does too, as does one named only in the zero-width joiners the title
 	// rules keep elsewhere, which the title trim takes off at either edge
-	// (#387) and which parseTitleAndYear refuses whatever is left of (#342). A
-	// series always has a folder to show, so it falls back to the folder name
-	// scrubbed of those same characters rather than indexed under a blank,
-	// which would sort first in the title index and render as an unclickable
-	// tile. Collapsed through strings.Fields the same as every other title in
-	// this package: a folder of nothing but whitespace-control characters
-	// leaves nothing behind once those are recognised as the separators they
-	// are, which is exactly the blank tile this fallback exists to avoid. A
-	// folder of nothing but kept joiners comes out of this scrub non-empty by
-	// design and still renders as nothing, which is why the test below asks
-	// visiblyEmpty rather than != "" and routes such a folder on to the
-	// marking (#382).
+	// (#387) and which parseTitleAndYear refuses whatever is left of (#342),
+	// and so does one named only in the Hangul fillers or the other
+	// default-ignorables outside category Cf, which the trim takes on the
+	// same terms (#420). A series always has a folder to show, so it falls
+	// back to the folder name scrubbed and collapsed rather than indexed
+	// under a blank, which would sort first in the title index and render as
+	// an unclickable tile. Collapsed through strings.Fields the same as every
+	// other title in this package: a folder of nothing but whitespace-control
+	// characters leaves nothing behind once those are recognised as the
+	// separators they are, which is exactly the blank tile this fallback
+	// exists to avoid. A
+	// folder of nothing but kept joiners or those default-ignorables comes out
+	// of this scrub non-empty by design — neither is dropped, and neither is
+	// whitespace for strings.Fields — and still renders as nothing, which is
+	// why the test below asks visiblyEmpty rather than != "" and routes such a
+	// folder on to the marking (#382, #420).
 	title := strings.Join(strings.Fields(StripControlAndBidi(folder)), " ")
 	if !visiblyEmpty(title) {
 		return title
@@ -314,7 +319,9 @@ func seriesTitle(folder, parsedTitle string) string {
 	// place in the package it is marked rather than collapsed: a folder named
 	// in a lone space, no-break or otherwise, has nothing for that space to
 	// keep apart, and left standing it is the blank tile this fallback exists
-	// to avoid (#386).
+	// to avoid (#386). So, last, is a default-ignorable outside category Cf —
+	// a Hangul filler, U+034F, a lone variation selector: content beside a
+	// letter elsewhere, it has nothing here to sit beside (#420).
 	//
 	// folder rather than title, and only safe because this line stands behind
 	// the return above: title is folder scrubbed and collapsed, so nothing
@@ -798,8 +805,10 @@ func renderedEpisodeName(name string) string {
 // the title rules. On top of that it drops the rest of Unicode's
 // Default_Ignorable_Code_Point set, see ignorableBeyondFormat: a combining
 // grapheme joiner or a variation selector draws nothing of its own either
-// (#413). That extra drop happens here only, never to a title, where a
-// variation selector is real content choosing an emoji's presentation. The
+// (#413). A title never has them dropped from its interior, where a
+// variation selector is real content choosing an emoji's presentation; it
+// only counts them as drawing nothing when asking whether anything is left,
+// and trims them off its edges (drawsNothing, #420). The
 // Hangul fillers are the exception within that set: most fonts draw them as a
 // blank with width, so they count as whitespace here rather than vanishing, and
 // "Die" plus U+3164 plus "Anfänge" compares as "Die Anfänge". Case is
@@ -857,9 +866,18 @@ func renderedName(name string) string {
 // Cf part is dropsFromTitle's, and the property's White_Space exclusion never
 // bites because none of these runes is whitespace. renderedName tests
 // isHangulFiller first, so the fillers it matches are read as a space there
-// rather than dropped.
+// rather than dropped. drawsNothing reads it too, so the title rules count
+// the same runes as rendering as nothing (#420).
 func ignorableBeyondFormat(r rune) bool {
 	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// isVariationSelector reports whether r is a variation selector — U+FE00 to
+// U+FE0F, the ideographic ones from U+E0100, and the Mongolian free variation
+// selectors. trimTitle reads it to keep a selector at a title's end together
+// with the rune it modifies (#420).
+func isVariationSelector(r rune) bool {
+	return unicode.Is(unicode.Variation_Selector, r)
 }
 
 // isHangulFiller reports whether r is one of the four Hangul fillers — U+115F

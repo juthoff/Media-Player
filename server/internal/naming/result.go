@@ -12,10 +12,11 @@ type ParsedMovie struct {
 	// Title is the display title. It is never empty, and never a string that
 	// renders as nothing — a name that leaves nothing behind, whether it was
 	// nothing but separators or whitespace, nothing but control and
-	// bidi-formatting characters, or nothing but the two zero-width joiners
+	// bidi-formatting characters, nothing but the two zero-width joiners
 	// the scrub keeps, which have no letter to join and so show as nothing
-	// (#342), is reported as unmatched instead, so that no movie row is ever
-	// built under a blank or an invisible title. There is no fallback to the
+	// (#342), or nothing but default-ignorable runes such as the Hangul
+	// fillers (#420), is reported as unmatched instead, so that no movie row
+	// is ever built under a blank or an invisible title. There is no fallback to the
 	// name on disk the way ParsedSeries.Title has one: a series folder is the
 	// series and has to show something, while an unplaceable film is simply
 	// reported — a film named in a lone no-break space among them, where a
@@ -38,13 +39,14 @@ type ParsedSeries struct {
 	FolderName string
 	// Title is the display title parsed from the folder name. It is never empty
 	// and never a string this package recognises as rendering as nothing (a
-	// blank-drawing glyph outside that recognition, U+3164 or U+2800, still goes
-	// through — #369 carries that class), and the fallback that keeps it that way
-	// (seriesTitle) has two stages: a folder whose name is nothing but separators
-	// parses to nothing and falls back to the folder name with its control and
+	// blank-drawing glyph outside Unicode's default-ignorable set, U+2800, still
+	// goes through), and the fallback that keeps it that way (seriesTitle) has
+	// two stages: a folder whose name is nothing but separators parses to
+	// nothing and falls back to the folder name with its control and
 	// bidi-formatting characters stripped and its whitespace collapsed; a folder
-	// whose name is nothing but those characters, nothing but whitespace, or
-	// nothing but the two zero-width joiners the stripping keeps, leaves even
+	// whose name is nothing but those characters, nothing but whitespace,
+	// nothing but the two zero-width joiners the stripping keeps, or nothing but
+	// default-ignorable runes such as the Hangul fillers (#420), leaves even
 	// that visibly empty and falls back to the folder name marked rather than
 	// stripped or collapsed — one U+FFFD per rune, joiners and spaces included —
 	// since a title may not be empty here the way it may be for a film (#382,
@@ -121,7 +123,9 @@ type ParsedSeason struct {
 	// both keep the same second half (#392). Nil when it carried nothing else,
 	// nothing else that survived the scrub, or nothing else that renders — a
 	// title of nothing but the two zero-width joiners the scrub keeps is nil
-	// too (#382).
+	// too (#382), and so is one of nothing but default-ignorable runes such as
+	// the Hangul fillers (#420), which are also trimmed off either edge of a
+	// title that does render.
 	Title *string
 	// NumberingMode is how this folder's numbers were read. It is always one of
 	// the three resolved modes and never the zero value: ambiguous is an
@@ -161,9 +165,10 @@ type ParsedEpisode struct {
 	// way a film title is and scrubbed of control and bidi-formatting
 	// characters. It may be empty, for a file named nothing but its number, or
 	// nothing but its number and characters that were scrubbed out or render
-	// as nothing (#382) — nothing is synthesised from the number, because
-	// "Episode 7" is a label this package invented rather than anything the
-	// household wrote.
+	// as nothing — the kept joiners (#382), or default-ignorable runes such as
+	// the Hangul fillers (#420) — nothing is synthesised from the number,
+	// because "Episode 7" is a label this package invented rather than
+	// anything the household wrote.
 	Title string
 }
 

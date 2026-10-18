@@ -27,7 +27,9 @@
 //     both of which keep the year as the title and store it with the edge
 //     joiners trimmed off (#342, #387), and for a no-break space in the
 //     joiner's place or between two of them, which the collapse ahead of the
-//     year rule takes care of before the trim ever sees it (#391)
+//     year rule takes care of before the trim ever sees it (#391), and for a
+//     Hangul filler in the joiner's place, which keeps the year as the title
+//     the same way (#420)
 //  3. a name that is already spaced is left alone, nothing is stripped as a
 //     release tag, and a trailing dot-segment that is not an extension is kept —
 //     checks: ParsedMovie.Title, ParsedMovie.Year
@@ -36,7 +38,10 @@
 //  5. a name that leaves no title behind, including one made of nothing but
 //     bidi-formatting characters and one made of nothing but the two kept
 //     zero-width joiners, which survive stripping but render as nothing
-//     (#342) — checks: Unmatched.Reason, Unmatched.Path, ParsedMovie.Title
+//     (#342), and ones made of nothing but each of the four Hangul fillers, a
+//     combining grapheme joiner, a variation selector-16 or -17, two fillers
+//     either side of a space, or a filler beside a joiner (#420) — checks:
+//     Unmatched.Reason, Unmatched.Path, ParsedMovie.Title
 //  6. a path that is not below the library root — checks: Unmatched.Reason,
 //     Unmatched.Path being empty rather than a piece of a mount point,
 //     ParsedMovie.Title
@@ -50,9 +55,12 @@
 //  9. a Unicode format character is removed from a title the same way a bidi
 //     one is, the zero-width joiner and non-joiner are the one pair left
 //     alone between two letters but trimmed at either end of a title along
-//     with the separators they would otherwise shield (#387), and a Unicode
-//     line separator collapses like ordinary whitespace without needing a
-//     carve-out — checks: ParsedMovie.Title
+//     with the separators they would otherwise shield (#387), a Hangul filler
+//     at either end is trimmed the same way, a variation selector after a
+//     dangling separator goes with it while one after a heart or a kanji is
+//     kept as the content it is, before a bracketed year as well (#420), and a
+//     Unicode line separator collapses like ordinary whitespace without
+//     needing a carve-out — checks: ParsedMovie.Title, ParsedMovie.Year
 //  10. a trailing dot-segment counts as an extension on what it scrubs down to
 //     rather than on the bytes it arrived as — checks: ParsedMovie.Title,
 //     ParsedMovie.Year, over an invalid UTF-8 byte appended right after the
@@ -120,9 +128,12 @@ import (
 // either: visible letters, marks and symbols, named only because a case built
 // from them is about which encoding of a letter it carries, and an editor that
 // normalised a pasted literal would erase exactly that difference.
-// combiningGraphemeJoiner and variationSelector16 draw nothing yet are not
-// category Cf, so the title rules keep both while the lookalike rule drops
-// them (#413).
+// combiningGraphemeJoiner, variationSelector16, variationSelector17 and the
+// four Hangul fillers draw nothing yet are not category Cf, so the title
+// rules keep them between letters while the lookalike rule drops them (#413);
+// a title made only of them is no title, and one at a title's edge comes off
+// with the separators (#420) — except a variation selector after a rune that
+// stays, which is content choosing that rune's presentation.
 const (
 	// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE, which renders everything
 	// after it in reverse until something ends it.
@@ -166,7 +177,8 @@ const (
 	// answers both alike (#339).
 	controlCarriageReturn = string(rune(0x000D))
 	// replacementChar is U+FFFD: what ParseSeries' last-resort title fallback
-	// marks a control, bidi, joiner or whitespace character as, what
+	// marks a control, bidi, joiner, whitespace or default-ignorable character
+	// as (#420), what
 	// StripControlAndBidi substitutes for an invalid UTF-8 byte, and — used as
 	// a case's input rather than only its expected output — a validly-encoded
 	// U+FFFD a filename can carry on its own, indistinguishable from either of
@@ -241,6 +253,26 @@ const (
 	// its own, so the lookalike rule drops it, but chooses an emoji's
 	// presentation, so a title keeps it as content (#413).
 	variationSelector16 = string(rune(0xFE0F))
+	// variationSelector17 is U+E0100 VARIATION SELECTOR-17, the first of the
+	// supplementary (ideographic) selectors: after a kanji it picks one of the
+	// glyphs registered for it, and it draws nothing of its own. Outside the
+	// Basic Multilingual Plane, so a rule written against the U+FE0x block
+	// alone would miss it (#420).
+	variationSelector17 = string(rune(0xE0100))
+	// hangulChoseongFiller is U+115F HANGUL CHOSEONG FILLER, the first of the
+	// four Hangul fillers: a letter (Lo) by category and default-ignorable by
+	// property, which StripControlAndBidi keeps and which renders as nothing
+	// of its own (#420).
+	hangulChoseongFiller = string(rune(0x115F))
+	// hangulJungseongFiller is U+1160 HANGUL JUNGSEONG FILLER, the second.
+	hangulJungseongFiller = string(rune(0x1160))
+	// hangulFiller is U+3164 HANGUL FILLER, the usual stand-in for a space in
+	// a spoofed name and the rune #420 was reported for: a title of nothing
+	// but it rendered as a blank tile.
+	hangulFiller = string(rune(0x3164))
+	// halfwidthHangulFiller is U+FFA0 HALFWIDTH HANGUL FILLER, hangulFiller's
+	// halfwidth form.
+	halfwidthHangulFiller = string(rune(0xFFA0))
 	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
 	// unlike every constant above, it is not a rune StripControlAndBidi
 	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for
@@ -701,6 +733,20 @@ func TestParseMovie(t *testing.T) {
 				want: "(1982)",
 				year: nil,
 			},
+			{
+				// The joiner row above one class over (#420). A Hangul filler is
+				// a letter by category, so the scrub keeps it and the collapse
+				// does not take it as whitespace; before drawsNothing named it,
+				// it counted as something that survives the year, so "(1982)"
+				// was lifted into Year and the film was titled with a filler that
+				// draws as a blank. Now it counts for as little as the joiner
+				// does: the year stays in the title and the filler comes off the
+				// edge, exactly as for "(1982).mp4".
+				name: "a Hangul filler beside a bracketed year, which keeps the year and loses the filler",
+				path: hangulFiller + " (1982).mp4",
+				want: "(1982)",
+				year: nil,
+			},
 		}
 
 		for _, tc := range tests {
@@ -948,6 +994,72 @@ func TestParseMovie(t *testing.T) {
 				name:     "two joiners with a dot between them",
 				path:     zeroWidthJoiner + "." + zeroWidthNonJoiner,
 				wantPath: zeroWidthJoiner + "." + zeroWidthNonJoiner,
+			},
+			{
+				// The #420 report: a Hangul filler is a letter by category, so
+				// no scrub removes it and no whitespace collapse takes it, and a
+				// film titled with it alone rendered as a blank tile. It draws
+				// nothing of its own, so the trim takes it off and nothing is
+				// left to index.
+				name:     "a name that is nothing but a Hangul filler",
+				path:     hangulFiller + ".mp4",
+				wantPath: hangulFiller + ".mp4",
+			},
+			{
+				// The other three fillers, one row each: a fix naming U+3164
+				// alone would pass the row above and still index these.
+				name:     "a name that is nothing but a Hangul choseong filler",
+				path:     hangulChoseongFiller + ".mp4",
+				wantPath: hangulChoseongFiller + ".mp4",
+			},
+			{
+				name:     "a name that is nothing but a Hangul jungseong filler",
+				path:     hangulJungseongFiller + ".mp4",
+				wantPath: hangulJungseongFiller + ".mp4",
+			},
+			{
+				name:     "a name that is nothing but a halfwidth Hangul filler",
+				path:     halfwidthHangulFiller + ".mp4",
+				wantPath: halfwidthHangulFiller + ".mp4",
+			},
+			{
+				// The rest of the default-ignorables outside category Cf, which
+				// drawsNothing names alongside the fillers: category Mn, kept by
+				// the scrub, and nothing to draw with no letter to sit on.
+				name:     "a name that is nothing but a combining grapheme joiner",
+				path:     combiningGraphemeJoiner + ".mp4",
+				wantPath: combiningGraphemeJoiner + ".mp4",
+			},
+			{
+				// A variation selector with nothing in front of it selects
+				// nothing, so the left edge takes it like any other rune that
+				// draws nothing.
+				name:     "a name that is nothing but a variation selector-16",
+				path:     variationSelector16 + ".mp4",
+				wantPath: variationSelector16 + ".mp4",
+			},
+			{
+				// Outside the Basic Multilingual Plane: a rule written against
+				// the U+FE0x block alone would index this one.
+				name:     "a name that is nothing but a variation selector-17",
+				path:     variationSelector17 + ".mp4",
+				wantPath: variationSelector17 + ".mp4",
+			},
+			{
+				// A real space between two fillers: the name is already spaced,
+				// so nothing rewrites it, and the space survives the collapse as
+				// a single one — "filler space filler" has to trim away whole,
+				// in one pass across both classes.
+				name:     "two Hangul fillers with a space between them",
+				path:     hangulFiller + " " + hangulFiller + ".mp4",
+				wantPath: hangulFiller + " " + hangulFiller + ".mp4",
+			},
+			{
+				// Two classes drawsNothing names, side by side: neither may
+				// shield the other from the trim.
+				name:     "a Hangul filler beside a zero-width joiner",
+				path:     hangulFiller + zeroWidthJoiner + ".mp4",
+				wantPath: hangulFiller + zeroWidthJoiner + ".mp4",
 			},
 		}
 
@@ -1233,6 +1345,58 @@ func TestParseMovie(t *testing.T) {
 				path: "Blade Runner - " + zeroWidthJoiner + " (1982).mkv",
 				want: "Blade Runner",
 				year: ptr(1982),
+			},
+			{
+				// The joiner rows above, one class over (#420): a Hangul filler
+				// after a dangling separator draws nothing, and left standing it
+				// shielded the dash and the spaces in front of it from the trim.
+				name: "a trailing Hangul filler shielding the separator in front of it",
+				path: "Der Wald - " + hangulFiller + ".mp4",
+				want: "Der Wald",
+				year: nil,
+			},
+			{
+				name: "a leading Hangul filler shielding the separator behind it",
+				path: hangulFiller + " - Der Wald.mp4",
+				want: "Der Wald",
+				year: nil,
+			},
+			{
+				// The right edge takes a variation selector only together with
+				// the rune it modifies, and only when that rune is coming off
+				// anyway: a dash is, so the selector goes with it.
+				name: "a variation selector-16 after a dangling separator",
+				path: "Der Wald -" + variationSelector16 + ".mp4",
+				want: "Der Wald",
+				year: nil,
+			},
+			{
+				// The guard on the row above: the heart stays, so the selector
+				// that turns it into the emoji stays with it. A cutset that
+				// simply took every drawsNothing rune off the right would store
+				// the text-style heart instead.
+				name: "a variation selector-16 after a heart, kept as its emoji form",
+				path: "Herz " + heavyBlackHeart + variationSelector16 + ".mp4",
+				want: "Herz " + heavyBlackHeart + variationSelector16,
+				year: nil,
+			},
+			{
+				// The same guard outside the Basic Multilingual Plane: an
+				// ideographic selector after a kanji picks the glyph the household
+				// meant, and is content rather than an invisible edge.
+				name: "a variation selector-17 after a kanji at the end of the title",
+				path: "Tokio 葛" + variationSelector17 + ".mp4",
+				want: "Tokio 葛" + variationSelector17,
+				year: nil,
+			},
+			{
+				// The emoji form survives the year rule too: the trim runs over
+				// what lifting "(2020)" left behind, and the space it leaves goes
+				// while the selector after the heart stays.
+				name: "a variation selector-16 after a heart, before a bracketed year",
+				path: "Herz " + heavyBlackHeart + variationSelector16 + " (2020).mp4",
+				want: "Herz " + heavyBlackHeart + variationSelector16,
+				year: ptr(2020),
 			},
 			{
 				// Not category Cf and not unicode.IsControl, so this is not
