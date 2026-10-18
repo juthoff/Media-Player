@@ -44,12 +44,12 @@ type presentPaths map[string]struct{}
 
 // skippedPrefixes is the set of relative paths a row's own presence should
 // not be judged against, built once in scanRoot and shared between the
-// empty-root risk check, removeVanished and reconcileSeries. Two different
+// empty-root risk check, removeVanished and planSeries. Two different
 // things populate it: walkResult.skipped, the subtrees walkRoot itself pruned
 // rather than enumerated, and a directory's own path scanRoot adds after
 // recognising it as a dot-rename rather than a deletion, from
 // walkResult.hiddenDirs. underSkippedSubtree treats every entry the same
-// regardless of which put it there, and reconcileSeries reduces the same set
+// regardless of which put it there, and planSeries reduces the same set
 // to its entries' top-level segments for the opposite question — whether a
 // season went missing under a series folder rather than whether a path sits
 // under a skipped one. See presentPaths for why this is its own type rather
@@ -61,7 +61,7 @@ type presentPaths map[string]struct{}
 // are missing — which is why scanRoot answers that flag by withholding the
 // removal pass from the whole root rather than by consulting this set more
 // carefully. A consumer that reads it as complete on such a root is reading a
-// silently partial one. reconcileSeries takes the same flag directly,
+// silently partial one. planSeries takes the same flag directly,
 // alongside this set, for the identical reason (#295): the top-level-segment
 // reduction two paragraphs up can only ever answer for a prefix this set
 // actually holds, never for the ones maxPrunedBytes ran out before recording.
@@ -121,7 +121,7 @@ type rootIndex struct {
 //     whose whole budget went to entries this server does not index reports
 //     no files seen while being nothing like empty — refusing it would fail a
 //     scan that can otherwise complete. What it is told is the truncation
-//     itself: walked.truncated is passed to reconcileSeries and reaches every
+//     itself: walked.truncated is passed to planSeries and reaches every
 //     parse of a series folder below it, because the cut is lexical while a
 //     season is numeric — it can take a whole season out of what the parser
 //     sees, and a season the parser never saw is not one the seasons that did
@@ -144,12 +144,13 @@ type rootIndex struct {
 //     not suspended here, unlike the truncated case: this walk reached its own
 //     end, so a root reporting no files seen is refused rather than emptied —
 //     the safe direction when the doubt is about what was pruned. The same
-//     flag also reaches reconcileSeries, alongside walked.truncated, and for
+//     flag also reaches planSeries, alongside walked.truncated, and for
 //     the identical reason: skippedSet's own account of what this budget cost
 //     it is exactly as incomplete as the removal pass's, so a season pruned
 //     after the budget ran out cannot be trusted to have left a trace there
-//     either, and reconcileSeries withholds its own anchor-chain root-wide on
-//     the flag directly rather than on skippedSet's silence (#295). See
+//     either, and every series folder's parse withholds its anchor-chain
+//     root-wide on the flag directly rather than on skippedSet's silence
+//     (#295). See
 //     walkResult.prunedIncomplete.
 //   - Before anything below is reconciled, an indexed directory the walk found
 //     no live evidence under is checked against the dot-prefixed siblings the
@@ -168,6 +169,16 @@ type rootIndex struct {
 //     the two cases this whole check is skipped for: the removal pass is
 //     skipped for both too, so the rows it would protect are already safe
 //     without it.
+//   - A series root's plan is built once the probe pass has settled what is
+//     indexed and before the removal pass, by planSeries: how the indexed
+//     files group into series folders, which folders are capped or withheld
+//     as lookalikes, and which parses are truncated. Before the removal pass
+//     because that pass asks the plan whether a vanished row backs an episode
+//     inside a series folder, season or slot this scan withheld for a
+//     lookalike name, and keeps it if so (#443); built once because
+//     reconcileSeries then parses every folder from the same plan, so the
+//     withheld scopes the removal pass judged by are the ones the titles are
+//     written under. A movie root has no plan.
 //   - The removal pass runs before the titles are written, so that a file this
 //     scan found gone is already settled by the time anything below claims a
 //     slot. What that ordering buys is narrower since #98 than it was: the
@@ -291,7 +302,7 @@ func (s *Scanner) scanRoot(
 		return summary, nil, err
 	}
 
-	// Built once and shared with removeVanished and reconcileSeries below,
+	// Built once and shared with removeVanished and planSeries below,
 	// rather than checked by walked.skipped being merely non-empty: an
 	// unrelated skip elsewhere in the root must never be read as covering for
 	// content the walk genuinely failed to find. See emptyRootRisk immediately
@@ -322,8 +333,8 @@ func (s *Scanner) scanRoot(
 	// to check against and is skipped entirely rather than run for nothing.
 	// A truncated walk is skipped for a different reason: none of
 	// skippedSet's three consumers below decides anything on one —
-	// reconcileSeries, the third, already has walkTruncated, which subsumes
-	// the set — so building against a partial hiddenDirs would still buy
+	// planSeries, the third, already has walkTruncated, which subsumes the
+	// set — so building against a partial hiddenDirs would still buy
 	// nothing — and not only a saving, since a cut leaves activeDirs equally
 	// partial, so a live directory past it would reach the report as
 	// renamed. Findings are written on a truncated walk even though
@@ -578,6 +589,24 @@ func (s *Scanner) scanRoot(
 		return summary, nil, err
 	}
 
+	// A series root's plan is built before the removal pass, because that pass
+	// asks it which vanished rows sit in a series folder, season or episode slot
+	// this scan withheld for a lookalike name, and keeps those (#443). Only a
+	// series root takes the incompleteness signals — walked.truncated,
+	// walked.prunedIncomplete and skippedSet — since no movie rule reads another
+	// file, so a partial file list cannot change how one is numbered. A movie
+	// root's plan stays nil, which holds nothing.
+	//
+	// INVARIANT: skippedSet is complete by here — the dot-rename loop above is
+	// its last writer, so a prefix added after this call would never reach the
+	// numbering it exists to protect. walked.prunedIncomplete travels alongside
+	// it, for the gap skippedSet alone cannot cover once it runs out: see
+	// planSeries' own doc for walkTruncated and prunedIncomplete (#295).
+	var plan *seriesPlan
+	if lib.Type == library.TypeSeries {
+		plan = s.planSeries(lib, current, walked.truncated, walked.prunedIncomplete, skippedSet, index)
+	}
+
 	// A truncated walk is not proof that anything past its cut has left the
 	// mount — it never got far enough to look. Reconciling it anyway would
 	// read every unvisited file as vanished and delete its row, stranding
@@ -632,7 +661,7 @@ func (s *Scanner) scanRoot(
 		pruneFindings = append(pruneFindings, finding{reason: ReasonPruneBudgetExhausted})
 		survivors = index.files
 	default:
-		removed, survivors, err = s.removeVanished(ctx, index, present, skippedSet, &summary)
+		removed, survivors, err = s.removeVanished(ctx, index, present, skippedSet, plan, &summary)
 		if err != nil {
 			return summary, nil, err
 		}
@@ -671,17 +700,7 @@ func (s *Scanner) scanRoot(
 
 	var parseFindings []finding
 	if lib.Type == library.TypeSeries {
-		// Only this branch takes the incompleteness signals — walked.truncated
-		// and skippedSet — since no movie rule reads another file, so a partial
-		// file list cannot change how one is numbered.
-		//
-		// INVARIANT: skippedSet is complete by here — the dot-rename loop above
-		// is its last writer, so a prefix added after this call would never
-		// reach the numbering it exists to protect. walked.prunedIncomplete
-		// travels alongside it and skippedSet both, for the gap skippedSet
-		// alone cannot cover once it runs out: see reconcileSeries's own doc for
-		// walkTruncated and prunedIncomplete (#295).
-		parseFindings, err = s.reconcileSeries(ctx, lib, current, removed, walked.truncated, walked.prunedIncomplete, skippedSet, index, images, &summary)
+		parseFindings, err = s.reconcileSeries(ctx, lib, plan, current, removed, index, images, &summary)
 	} else {
 		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images)
 	}
@@ -1149,8 +1168,9 @@ func (s *Scanner) applyProbes(
 // find for the first time this scan, and returns both halves of the
 // partition it made of index.files while deciding that: removed, the rows it
 // tombstoned just now, and survivors, every other row — the ones present's
-// own membership, a skipped prefix, or an already-tombstoned deleted_at left
-// standing. The two are computed in the same range over index.files below and
+// own membership, a skipped prefix, an already-tombstoned deleted_at, or a
+// withheld lookalike scope left standing. The two are computed in the same
+// range over index.files below and
 // never anywhere else, so a row can never end up in both or in neither: they
 // are exactly complementary by construction, not by a caller reasoning about
 // the difference afterwards.
@@ -1216,6 +1236,21 @@ func (s *Scanner) applyProbes(
 // directory is still there under a different, dot-prefixed name, rather
 // than the walk simply never having finished with it.
 //
+// plan is the series root's seriesPlan, nil for a movie root, and is the
+// fourth reason a row survives: one backing an episode inside a series
+// folder, season or episode slot this scan withheld for a lookalike name is
+// kept rather than tombstoned, since nothing in that scope is written while
+// the collision stands and a file renamed or moved within it would otherwise
+// lose its episode, and the progress recorded against it, with nothing to
+// replace them (#443). It is asked last, after the three checks that cost
+// nothing, because it is the only one that may parse a series folder; see
+// seriesPlan.holds for exactly which rows it keeps and what that costs. Such a
+// row goes to survivors, is not counted in summary.FilesRemoved, and does not
+// stamp its series as changed. Once the twin is gone nothing is withheld and
+// the row is tombstoned on the next scan like any other, which is also when
+// the retention window before MediaFileRepo.ReapTombstoned frees its slot
+// starts (#375).
+//
 // It must not be called for a root whose walk was truncated or whose
 // pruned-byte budget ran out. Its whole judgement — absent from present, not
 // under a skipped prefix, not already tombstoned, therefore newly vanished —
@@ -1233,6 +1268,7 @@ func (s *Scanner) removeVanished(
 	index rootIndex,
 	present presentPaths,
 	skipped skippedPrefixes,
+	plan *seriesPlan,
 	summary *LibrarySummary,
 ) (removed []library.MediaFile, survivors []library.MediaFile, err error) {
 	for _, stored := range index.files {
@@ -1251,6 +1287,13 @@ func (s *Scanner) removeVanished(
 		// see this function's own doc for why that is wrong rather than
 		// merely redundant.
 		if stored.DeletedAt != nil {
+			survivors = append(survivors, stored)
+			continue
+		}
+		// Asked last, since it is the only check that may parse a series
+		// folder: a row in a scope withheld for a lookalike name has nothing
+		// to replace it while the collision stands, so it stays (#443).
+		if plan.holds(stored) {
 			survivors = append(survivors, stored)
 			continue
 		}

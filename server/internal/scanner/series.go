@@ -92,48 +92,13 @@ const maxEpisodeSlotHeldFindings = 50
 // the same answer as leaving it out of the index — it is already in the report,
 // with a reason.
 //
-// walkTruncated is whether the root's own walk stopped short of the whole
-// mount — the caller's walkResult.truncated — and prunedIncomplete is
-// whether the walk instead ran to that end but spent maxPrunedBytes along the
-// way — the caller's walkResult.prunedIncomplete. Both reach every
-// naming.ParseSeries call this run, OR'd together with the folder's own
-// cappedFolders membership and with skipped's verdict for that folder into
-// the single truncated argument that call takes: any of the four means a
-// folder's file list may be missing a season ParseSeries has no way to know
-// was ever there, so none of them is allowed to anchor-chain this run. See
-// ParseSeries's own doc for what that costs. The first two are the widest —
-// each is a statement about the root, so it withholds the anchor from every
-// series under it — where cappedFolders and skipped are scoped to the one
-// folder they describe.
-//
-// prunedIncomplete joining walkTruncated here, rather than being read off
-// skipped alone, is what #295 closes: see skipped's own doc immediately below
-// for the gap and why a folder-scoped answer cannot cover it.
-//
-// skipped is scanRoot's own skippedSet: the relative path of every subtree
-// the walk pruned rather than enumerated, plus every directory scanRoot
-// recognised as dot-renamed rather than deleted. Nothing below such a path
-// was enumerated, so a season that went missing that way is missing from
-// current — and the other two signals can both stay silent about it, since
-// the walk may otherwise have run to the end and the folder that lost a
-// season can be well under the cap. Reducing this to the top-level segment of
-// each entry and checking a series folder against that is the only thing left
-// that can tell a season the scan did not look at from one the library does
-// not have.
-//
-// It is a complete account of what was pruned only while the walk's
-// maxPrunedBytes budget held. Past that budget the walk stops recording what
-// it prunes, so a season pruned past it can be invisible to skipped the same
-// way it is invisible to current: present in neither, and so indistinguishable
-// from a folder that genuinely holds no more seasons than the ones that
-// arrived. Before #295, that meant the folder over it could still chain an
-// anchor across the gap and number a season off one that was not the season
-// it actually followed, with skippedFolders — reduced from this very
-// parameter — having nothing to say about it. prunedIncomplete above is what
-// closes that: rather than trying to tell, from this set alone, which folder
-// a missing prefix belonged to, the caller falls back to the same root-wide
-// answer walkTruncated already gives once the account behind this parameter
-// can no longer be trusted at all.
+// The grouping, the cap, the withholding of lookalike series folders and the
+// truncated argument each folder is parsed under are all decided by plan,
+// which scanRoot built with planSeries before the removal pass so that pass
+// could ask it which vanished rows sit in a withheld scope. Every
+// naming.ParseSeries call goes through plan.parse, so this function numbers
+// each folder exactly as the removal pass judged it. See planSeries for the
+// four incompleteness signals that make a folder's parse truncated.
 //
 // The numbering-mode override each folder is parsed under comes from
 // s.numberingOverrides, looked up by this root's configured name and then by
@@ -148,11 +113,16 @@ const maxEpisodeSlotHeldFindings = 50
 // under this library's name that this scan never matched to a folder or
 // season, which is the operator-facing side of that same contract (#306).
 //
-// Series folders whose names render alike are withheld before any of that:
-// naming.ClaimSeriesFolders picks them out of this scan's folders, their files
-// are reported instead of parsed, and neither the folder loop nor the override
-// lookup ever sees them, so an indexed series under either spelling keeps its
-// rows and takes no updates while the collision stands (#414).
+// Series folders whose names render alike are withheld before any of that, in
+// planSeries: naming.ClaimSeriesFolders picks them out of this scan's folders,
+// their files are reported instead of parsed, and neither the folder loop nor
+// the override lookup ever sees them, so an indexed series under either
+// spelling keeps its rows and takes no updates while the collision stands
+// (#414) — including, since the removal pass consults the same plan, the rows
+// of files that vanished from inside it (#443). Anything withheld this scan —
+// a series folder, a season or an episode slot — is logged once for the root
+// by logWithheld, since a household only learns of it from the report and an
+// operator should not have to read that to find out (#443).
 //
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
@@ -166,17 +136,20 @@ const maxEpisodeSlotHeldFindings = 50
 func (s *Scanner) reconcileSeries(
 	ctx context.Context,
 	lib library.Library,
+	plan *seriesPlan,
 	current map[string]library.MediaFile,
 	removed []library.MediaFile,
-	walkTruncated bool,
-	prunedIncomplete bool,
-	skipped skippedPrefixes,
 	index rootIndex,
 	images map[string]string,
 	summary *LibrarySummary,
 ) ([]finding, error) {
-	var findings []finding
+	// The plan's findings go first, in the order planSeries built them, so
+	// dedupeFindings' first-wins rule settles a path reported twice the same way
+	// it did when this function built them itself. Cloned so the appends below
+	// never write into the plan's backing array.
+	findings := slices.Clone(plan.findings)
 	ambiguous := 0
+	withheldSeasons, withheldSlots := 0, 0
 
 	// A series that lost an episode has changed, even though nothing below it
 	// will be written this run. Driven off the rows the removal pass actually
@@ -204,82 +177,21 @@ func (s *Scanner) reconcileSeries(
 	// common case never reads. See slotHolders' own doc.
 	holders := sync.OnceValue(func() map[episodeSlot]string { return slotHolders(index) })
 
-	// Sorted rather than ranged over directly: once a folder can overflow
-	// maxSeriesFolderFiles below, which paths get kept has to be the same on
-	// every scan of an unchanged library, not whatever a map's randomised
-	// iteration order happened to keep this run. A lexical sort of the full
-	// path also clusters every path under one folder together in their own
-	// relative order, so "the first maxSeriesFolderFiles paths reached per
-	// folder" already means "that folder's own first maxSeriesFolderFiles
-	// paths, by path" — no extra bookkeeping needed to get there.
-	paths := slices.Sorted(maps.Keys(current))
-
-	folders := make(map[string][]string)
-	// Named for what it feeds below, cappedHere, rather than reusing
-	// series_internal_test.go's own truncatedFolders — a same-named test helper
-	// this function never calls, but a shared name inside one package is one
-	// more thing a reader has to keep straight between the two files.
-	cappedFolders := make(map[string]struct{})
-	for _, relPath := range paths {
-		folder, below, nested := strings.Cut(relPath, "/")
-		if !nested {
-			// A file lying directly in the series root has no series folder to
-			// belong to, let alone a season one. It is never handed to
-			// ParseSeries, which validates the folder name it is given and would
-			// reject the entire batch along with it.
-			findings = append(findings, finding{relPath, naming.ReasonNoSeasonFolder})
-			continue
-		}
-		// INVARIANT: the cut is lexical, not numeric — the season straddling it, or
-		// one that sorts after it, can be dropped entirely from what ParseSeries
-		// sees (README "Episode numbering"). cappedFolders below is what stops
-		// that from also corrupting a neighbouring season's anchor.
-		if len(folders[folder]) >= maxSeriesFolderFiles {
-			// Not appended, and not reported per file: reporting each one
-			// individually would be exactly the flood this cap exists to avoid.
-			// One entry per folder, below, says which folder and leaves it there.
-			cappedFolders[folder] = struct{}{}
-			continue
-		}
-		// The folder segment is stripped here and internal/naming joins it back
-		// on, so every path it returns is root-relative — the key current holds.
-		folders[folder] = append(folders[folder], below)
-	}
-	for _, folder := range slices.Sorted(maps.Keys(cappedFolders)) {
-		findings = append(findings, finding{folder, ReasonSeriesFolderTruncated})
-	}
-
-	// Lookalike series folders are taken out of folders before anything else
-	// reads it, so neither ParseSeries, parsedPaths nor the override lookup
-	// below ever sees them: each is withheld whole, and every file below it is
-	// reported instead (#414). Rows an earlier scan wrote for either spelling
-	// are left alone, as for a withheld season; the prune only removes a series
-	// nothing points at, and a file still present keeps its row — only one the
-	// removal pass found gone loses it, withheld or not.
-	//
-	// A capped folder is compared on its name like any other and withheld the same,
-	// but only its kept paths get a row; the rest sit under its truncation row above.
-	withheldFolders, lookalikes := naming.ClaimSeriesFolders(folders)
-	for _, item := range lookalikes {
-		findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
-	}
-	for folder := range withheldFolders {
-		delete(folders, folder)
-	}
+	folders := plan.folders
 
 	// parsedPaths is every path handed to naming.ParseSeries this run, not
 	// current — a file past maxSeriesFolderFiles' cut keeps its row and its
-	// slot but drops out here, one loop later. See writeEpisodes's own doc for
-	// why the distinction matters (#268).
+	// slot, but planSeries already left it out of folders. See writeEpisodes's
+	// own doc for why the distinction matters (#268).
 	//
-	// Rebuilt from folders — the folder/below pairs the loop above already
-	// kept for exactly the same reason (a path that passed the same cap) —
-	// rather than collected inline in that loop, and wrapped in sync.OnceValue
+	// Rebuilt from folders — the folder/below pairs planSeries' grouping kept
+	// for exactly the same reason (a path that passed the same cap) — rather
+	// than collected inline in that grouping, and wrapped in sync.OnceValue
 	// so the second pass over the same information only happens inside
 	// writeEpisodes's stall branch, which a scan of an unchanged library never
 	// reaches.
 	parsedPaths := sync.OnceValue(func() map[string]struct{} {
-		m := make(map[string]struct{}, len(paths))
+		m := make(map[string]struct{}, len(current))
 		for folder, belows := range folders {
 			for _, below := range belows {
 				m[folder+"/"+below] = struct{}{}
@@ -288,27 +200,12 @@ func (s *Scanner) reconcileSeries(
 		return m
 	})
 
-	// Reduced to skipped's top-level segments once here rather than searched
-	// per folder below: a series folder is always a top-level segment itself
-	// (paths is cut the same way folders is built, two loops up), so the two
-	// only ever need to agree at that level, and a skipped season path several
-	// levels deep collapses to the one segment that can actually match. This
-	// also folds in the case skippedPrefixes' own doc calls out — a series
-	// folder both enumerated and skipped, from a handle that failed partway
-	// through a batched read — since Cut leaves a path with no separator
-	// unchanged as its own single segment.
-	skippedFolders := make(map[string]struct{}, len(skipped))
-	for path := range skipped {
-		top, _, _ := strings.Cut(path, "/")
-		skippedFolders[top] = struct{}{}
-	}
-
 	// overridesForLib is this library's configured numbering overrides, keyed
-	// by series folder name — s.numberingOverrides[lib.Name], read once here
-	// rather than on every folder below, since the loop also needs it to
-	// build matchedSeries and matchedSeasons for logUnmatchedOverrides once
-	// the loop is done.
-	overridesForLib := s.numberingOverrides[lib.Name]
+	// by series folder name — the same map plan.parse reads, taken from the plan
+	// rather than looked up again, since the loop also needs it to build
+	// matchedSeries and matchedSeasons for logUnmatchedOverrides once the loop
+	// is done.
+	overridesForLib := plan.overrides
 	// matchedSeries and matchedSeasons record which of overridesForLib's
 	// entries this scan actually consulted: a series folder name the loop
 	// below found among folders, and, within it, a season number
@@ -320,37 +217,22 @@ func (s *Scanner) reconcileSeries(
 	matchedSeries := make(map[string]struct{}, len(overridesForLib))
 	matchedSeasons := make(map[string]map[int]struct{}, len(overridesForLib))
 
-	// Sorted for the same reason paths was: a map's iteration order is
-	// randomised and the log lines and report entries below would otherwise
-	// vary between two scans of one unchanged library. The paths within a
-	// folder need no further sorting here — they arrived in path order from
-	// the loop above, and ParseSeries sorts what it returns regardless.
+	// Sorted for the same reason planSeries sorts current's paths: a map's
+	// iteration order is randomised and the log lines and report entries below
+	// would otherwise vary between two scans of one unchanged library. The
+	// paths within a folder need no further sorting here — planSeries appended
+	// them in path order, and ParseSeries sorts what it returns regardless.
 	for _, folder := range slices.Sorted(maps.Keys(folders)) {
-		// Any of the four causes is enough to make this folder's file list
-		// unreliable as a complete account of the series: its own cap may have
-		// cut it, the root's walk may have stopped before finishing this folder
-		// at all, the walk may have run to its own end but spent maxPrunedBytes
-		// along the way, or a season inside it may have been pruned by a skipped
-		// subtree — in every case, a set of files a rescan of the same,
-		// unchanged tree could enumerate differently. See ParseSeries's own doc
-		// for what truncated changes.
-		//
-		// walkTruncated and prunedIncomplete are both root-wide, though, so
-		// either one demotes every absolute season in every series under the
-		// root, not only a folder actually cut — upsertSeason and
-		// episodeUnchanged then see a changed NumberingMode or EpisodeNumber and
-		// rewrite the row, and a later complete scan rewrites it back.
-		_, cappedHere := cappedFolders[folder]
-		_, skippedHere := skippedFolders[folder]
-		truncated := walkTruncated || prunedIncomplete || cappedHere || skippedHere
 		override, hasOverride := overridesForLib[folder]
 		if hasOverride {
 			matchedSeries[folder] = struct{}{}
 		}
-		parsed, unmatched := naming.ParseSeries(folder, folders[folder], truncated, override)
+		parsed, unmatched := plan.parse(folder)
 		for _, item := range unmatched {
 			findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
 		}
+		withheldSeasons += len(parsed.WithheldSeasons)
+		withheldSlots += len(parsed.WithheldEpisodes)
 		if len(parsed.Seasons) == 0 {
 			// Nothing below the folder could be placed, and every path is
 			// accounted for in the unmatched entries above. Writing a series row
@@ -416,7 +298,8 @@ func (s *Scanner) reconcileSeries(
 		}
 	}
 
-	s.logUnmatchedOverrides(ctx, lib, overridesForLib, withheldFolders, matchedSeries, matchedSeasons)
+	s.logUnmatchedOverrides(ctx, lib, overridesForLib, plan.withheld, matchedSeries, matchedSeasons)
+	s.logWithheld(ctx, lib, len(plan.withheld), withheldSeasons, withheldSlots, plan.kept)
 
 	now := time.Now()
 	for _, seriesID := range slices.Sorted(maps.Keys(touched)) {
@@ -484,6 +367,367 @@ func (s *Scanner) logUnmatchedOverrides(
 			}
 		}
 	}
+}
+
+// logWithheld logs one warning for the root when this scan withheld anything
+// for a lookalike name: series is how many series folders
+// naming.ClaimSeriesFolders withheld, seasons and slots how many season numbers
+// and episode slots naming.ParseSeries withheld across the folders it parsed,
+// and kept how many vanished rows the removal pass left standing because they
+// sat in one of those scopes. Nothing is logged when nothing was withheld.
+//
+// A warning rather than the info level logUnmatchedOverrides uses, because a
+// withheld scope is not a configuration nobody matched but a series the
+// household can no longer update, possibly because someone planted a twin
+// beside it (#443) — and the only other trace of it is a row per file in the
+// scan report, which an operator does not read routinely.
+//
+// Counts only, no names: the names are what collide, and a log line has no
+// EscapeLookalikePath pass to write a combining grapheme joiner or a decomposed
+// accent out, so two folder names would read alike here exactly as they do on
+// the share. The report rows carry each path escaped, and are where to look.
+func (s *Scanner) logWithheld(ctx context.Context, lib library.Library, series, seasons, slots, kept int) {
+	if series == 0 && seasons == 0 && slots == 0 {
+		return
+	}
+
+	s.logger.WarnContext(ctx, "lookalike names withheld one or more series, seasons or episode slots; their indexed rows are kept unchanged until the collision is resolved",
+		"library", lib.Name, "series", series, "seasons", seasons, "slots", slots, "kept", kept)
+}
+
+// seriesPlan is how a series root's files group into series folders this scan,
+// worked out by planSeries once the probe pass has settled what is indexed and
+// before the removal pass runs.
+//
+// It exists so the removal pass and reconcileSeries agree on what was withheld.
+// The removal pass tombstones whatever the walk did not find, and a file
+// renamed inside a withheld series, season or slot is exactly that — while its
+// new path is withheld along with everything else there. Left to the walk
+// alone, nothing would replace the row it lost, and the episode, with the
+// progress recorded against it, would drop out of the library on a rename
+// nobody can see past. So the removal pass asks holds before tombstoning, and
+// holds answers from the same grouping and the same naming.ParseSeries
+// arguments reconcileSeries then numbers each folder with (#443).
+//
+// Holding keeps the episode listed for as long as the collision stands; it does
+// not carry the row over to the file's new path. Resurrection is by path, so
+// once the twin is gone a renamed file is indexed as a new episode, the old row
+// is tombstoned, and the progress recorded against it is lost at the reap —
+// unless the file is put back under its old name first.
+//
+// Built by planSeries once per series root per scan and discarded with it; a
+// movie root has none, and a nil *seriesPlan holds nothing. Not safe for
+// concurrent use: holds fills scopes and counts kept as it goes, which is
+// sound only because removeVanished and reconcileSeries run one after the
+// other within a single scanRoot call.
+type seriesPlan struct {
+	// folders maps each series folder to the paths below it, relative to the
+	// folder, that are handed to naming.ParseSeries — in path order, cut at
+	// maxSeriesFolderFiles, and without the folders in withheld.
+	folders map[string][]string
+	// capped is every folder that had paths cut at maxSeriesFolderFiles.
+	capped map[string]struct{}
+	// withheld is naming.ClaimSeriesFolders' set of lookalike series folders,
+	// already taken out of folders.
+	withheld map[string]struct{}
+	// skipped is the top-level segment of every entry in scanRoot's
+	// skippedSet: a folder with a pruned or dot-renamed subtree below it.
+	skipped map[string]struct{}
+	// rootTruncated is whether the root's walk was truncated or spent its
+	// pruned-byte budget, either of which makes every folder's file list
+	// possibly incomplete.
+	rootTruncated bool
+	// overrides is this library's configured numbering overrides, keyed by
+	// series folder name.
+	overrides map[string]naming.Override
+	// findings are the report rows the grouping itself produced, in the order
+	// reconcileSeries has always appended them: files lying directly in the
+	// root, then one row per capped folder, then the files of every withheld
+	// series folder.
+	findings []finding
+	// index is the snapshot loadRoot took, which says which episode a stored
+	// row backs.
+	index rootIndex
+	// scopes caches what naming.ParseSeries withheld per folder, filled lazily
+	// by holds — only for a folder that lost a row this scan, and only the
+	// withheld seasons and slots rather than the whole parse, so a mass
+	// deletion does not hold every folder's parse in memory at once.
+	scopes map[string]withheldScope
+	// lookalike caches naming.RendersLikeAny's answer per vanished series
+	// folder against withheld, filled lazily by holds. Asked per row it would
+	// render every withheld name once for every row kept below a folder, on
+	// every scan the collision stands — a cost a share writer can scale by
+	// planting more twins; per folder it is paid once per scan.
+	lookalike map[string]bool
+	// kept counts the vanished rows holds told the removal pass to keep, for
+	// logWithheld's warning. Zero on a root whose removal pass was skipped,
+	// since holds is never asked there.
+	kept int
+}
+
+// withheldScope is what naming.ParseSeries withheld within one series folder:
+// the season numbers and episode slots a stored episode is kept under.
+type withheldScope struct {
+	// seasons holds naming.ParsedSeries.WithheldSeasons.
+	seasons map[int]struct{}
+	// slots holds naming.ParsedSeries.WithheldEpisodes, keyed by the number as
+	// written rather than the resolved one — see holds for why.
+	slots map[writtenSlot]struct{}
+}
+
+// writtenSlot is an episode slot identified by its season number and the
+// episode number as written on the file, the part of a slot that stays put
+// when a season's numbering is resolved differently from one scan to the next.
+type writtenSlot struct {
+	// season is the season number.
+	season int
+	// written is the episode number as written at the front of the file name.
+	written int
+}
+
+// planSeries groups a series root's indexed files into series folders and
+// withholds the lookalike ones, ready for both the removal pass and
+// reconcileSeries.
+//
+// current is applyProbes' map of every indexed path, and only those are
+// grouped: a file ffprobe refused is not an episode. The paths are sorted
+// before grouping because once a folder can overflow maxSeriesFolderFiles,
+// which paths are kept has to be the same on every scan of an unchanged
+// library; a lexical sort also clusters each folder's paths in their own
+// order, so the first maxSeriesFolderFiles reached per folder are that
+// folder's first by path.
+//
+// walkTruncated is whether the root's own walk stopped short of the whole
+// mount — the caller's walkResult.truncated — and prunedIncomplete is whether
+// the walk instead ran to that end but spent maxPrunedBytes along the way —
+// the caller's walkResult.prunedIncomplete. Either, a folder's own cap, or a
+// skipped subtree below it makes that folder's parse truncated: each means its
+// file list may be missing a season naming.ParseSeries has no way to know was
+// ever there, so none may anchor-chain this run. See ParseSeries's own doc for
+// what that costs. The first two are statements about the root, so they
+// withhold the anchor from every series under it; the cap and skipped are
+// scoped to the folder they describe.
+//
+// prunedIncomplete joining walkTruncated, rather than being read off skipped
+// alone, is what #295 closes. skipped is scanRoot's own skippedSet: the
+// relative path of every subtree the walk pruned rather than enumerated, plus
+// every directory scanRoot recognised as dot-renamed rather than deleted.
+// Nothing below such a path was enumerated, so a season that went missing that
+// way is missing from current too, while the walk may otherwise have run to
+// the end and the folder can be well under the cap. It is a complete account
+// only while the walk's maxPrunedBytes budget held; past it the walk stops
+// recording what it prunes, and rather than guess which folder an unrecorded
+// prefix belonged to, the root falls back to the answer walkTruncated gives.
+//
+// Lookalike series folders are taken out of the grouping before anything else
+// reads it, so neither ParseSeries nor the override lookup ever sees them: each
+// is withheld whole and every file below it is reported instead (#414). A
+// capped folder is compared on its name like any other and withheld the same.
+//
+// It parses nothing itself and writes nothing: the per-folder parse happens
+// later, through parse, either lazily for the removal pass's holds or for
+// every folder in reconcileSeries. The returned plan is never nil.
+func (s *Scanner) planSeries(
+	lib library.Library,
+	current map[string]library.MediaFile,
+	walkTruncated bool,
+	prunedIncomplete bool,
+	skipped skippedPrefixes,
+	index rootIndex,
+) *seriesPlan {
+	plan := &seriesPlan{
+		folders:       make(map[string][]string),
+		capped:        make(map[string]struct{}),
+		skipped:       make(map[string]struct{}, len(skipped)),
+		rootTruncated: walkTruncated || prunedIncomplete,
+		overrides:     s.numberingOverrides[lib.Name],
+		index:         index,
+		scopes:        make(map[string]withheldScope),
+		lookalike:     make(map[string]bool),
+	}
+
+	for _, relPath := range slices.Sorted(maps.Keys(current)) {
+		folder, below, nested := strings.Cut(relPath, "/")
+		if !nested {
+			// A file lying directly in the series root has no series folder to
+			// belong to, let alone a season one. It is never handed to
+			// ParseSeries, which validates the folder name it is given and would
+			// reject the entire batch along with it.
+			plan.findings = append(plan.findings, finding{relPath, naming.ReasonNoSeasonFolder})
+			continue
+		}
+		// INVARIANT: the cut is lexical, not numeric — the season straddling it, or
+		// one that sorts after it, can be dropped entirely from what ParseSeries
+		// sees (README "Episode numbering"). capped is what stops that from also
+		// corrupting a neighbouring season's anchor.
+		if len(plan.folders[folder]) >= maxSeriesFolderFiles {
+			// Not appended, and not reported per file: reporting each one
+			// individually would be exactly the flood this cap exists to avoid.
+			// One entry per folder, below, says which folder and leaves it there.
+			plan.capped[folder] = struct{}{}
+			continue
+		}
+		// The folder segment is stripped here and internal/naming joins it back
+		// on, so every path it returns is root-relative — the key current holds.
+		plan.folders[folder] = append(plan.folders[folder], below)
+	}
+	for _, folder := range slices.Sorted(maps.Keys(plan.capped)) {
+		plan.findings = append(plan.findings, finding{folder, ReasonSeriesFolderTruncated})
+	}
+
+	withheld, lookalikes := naming.ClaimSeriesFolders(plan.folders)
+	plan.withheld = withheld
+	for _, item := range lookalikes {
+		plan.findings = append(plan.findings, finding{item.Path, incumbentReason(item, current, index)})
+	}
+	for folder := range withheld {
+		delete(plan.folders, folder)
+	}
+
+	// Reduced to skipped's top-level segments once here rather than searched
+	// per folder: a series folder is always a top-level segment itself, so the
+	// two only ever need to agree at that level, and a skipped season path
+	// several levels deep collapses to the one segment that can actually match.
+	// This also folds in the case skippedPrefixes' own doc calls out — a series
+	// folder both enumerated and skipped, from a handle that failed partway
+	// through a batched read — since Cut leaves a path with no separator
+	// unchanged as its own single segment.
+	for path := range skipped {
+		top, _, _ := strings.Cut(path, "/")
+		plan.skipped[top] = struct{}{}
+	}
+
+	return plan
+}
+
+// truncated is the truncated argument folder is parsed under: true when any of
+// planSeries' four incompleteness signals covers it.
+//
+// The two root-wide ones demote every absolute season in every series under
+// the root, not only a folder actually cut — upsertSeason and episodeUnchanged
+// then see a changed NumberingMode or EpisodeNumber and rewrite the row, and a
+// later complete scan rewrites it back.
+func (p *seriesPlan) truncated(folder string) bool {
+	_, cappedHere := p.capped[folder]
+	_, skippedHere := p.skipped[folder]
+	return p.rootTruncated || cappedHere || skippedHere
+}
+
+// parse is the one naming.ParseSeries call this package makes for a series
+// folder, shared by holds and reconcileSeries so that the removal pass judges a
+// folder's withheld seasons and slots from exactly the parse its episodes are
+// then written from.
+//
+// The result is not kept: a folder holds had to parse is parsed again by
+// reconcileSeries, a second pass paid only for a folder that lost a row this
+// scan, rather than holding every folder's whole parse in memory between the
+// two passes.
+func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatched) {
+	return naming.ParseSeries(folder, p.folders[folder], p.truncated(folder), p.overrides[folder])
+}
+
+// holds reports whether stored, a row the removal pass found absent, sits in a
+// scope this scan withheld for a lookalike name and so must be kept rather
+// than tombstoned, counting each one it holds in kept (#443).
+//
+// Only a row backing an episode is held: a file with none has no title or
+// progress for a tombstone to hide, so it is removed as ever. Such a row is
+// held when its series folder was withheld, or renders like one that was — the
+// indexed spelling renamed to a third lookalike while the twin stands — or when
+// its folder was parsed and the episode's season number or its (season,
+// episode number) slot is one naming.ParseSeries withheld. The season and slot
+// are read off the stored episode rather than the path, so a season folder
+// renamed to a lookalike spelling of itself is covered too.
+//
+// The cost is the trade #443 settled on: a file genuinely deleted inside a
+// withheld scope stays listed, and fails to play, until the collision is
+// resolved, and one moved out of the scope into a series or season that is not
+// withheld is listed at both places until then. The render-alike branch reaches
+// further than one file: a household that deletes an indexed series outright
+// while two lookalikes of its name stand beside it — the pair still collides
+// with each other — keeps every episode of the deleted series listed, with its
+// cached frames still referenced, until either twin goes. A single twin cannot
+// do that, since it collides with nothing once the original is gone, and the
+// warning logWithheld writes shows the case as a non-zero kept beside the
+// withheld series. Once the twin is gone nothing
+// is withheld, holds answers false, and the next scan tombstones what is gone.
+//
+// A nil plan, as a movie root has, holds nothing.
+func (p *seriesPlan) holds(stored library.MediaFile) bool {
+	if p == nil {
+		return false
+	}
+
+	episode, plays := p.index.episodes[stored.ID]
+	if !plays {
+		return false
+	}
+
+	folder, _, nested := strings.Cut(stored.RelativePath, "/")
+	if !nested {
+		return false
+	}
+
+	// A folder not grouped this scan was not parsed: it was withheld itself,
+	// renders like a folder that was — the indexed spelling renamed to a third
+	// lookalike while the twin stands — or is simply gone or renamed, and only
+	// the first two keep its rows. A grouped folder can never render like a
+	// withheld one, since ClaimSeriesFolders compared it against them and would
+	// have withheld it too, so RendersLikeAny is asked of ungrouped folders alone.
+	if _, grouped := p.folders[folder]; !grouped {
+		_, withheld := p.withheld[folder]
+		if !withheld {
+			rendersLike, cached := p.lookalike[folder]
+			if !cached {
+				rendersLike = naming.RendersLikeAny(folder, p.withheld)
+				p.lookalike[folder] = rendersLike
+			}
+			withheld = rendersLike
+		}
+		if withheld {
+			p.kept++
+		}
+		return withheld
+	}
+
+	scope, cached := p.scopes[folder]
+	if !cached {
+		parsed, _ := p.parse(folder)
+		// Left as the zero scope when nothing was withheld, which is nearly
+		// every folder: lookups on its nil maps answer false, and the cache
+		// entry alone records that the folder was parsed.
+		if len(parsed.WithheldSeasons) > 0 || len(parsed.WithheldEpisodes) > 0 {
+			scope = withheldScope{
+				seasons: make(map[int]struct{}, len(parsed.WithheldSeasons)),
+				slots:   make(map[writtenSlot]struct{}, len(parsed.WithheldEpisodes)),
+			}
+			for _, number := range parsed.WithheldSeasons {
+				scope.seasons[number] = struct{}{}
+			}
+			for _, slot := range parsed.WithheldEpisodes {
+				scope.slots[writtenSlot{slot.Season, slot.Written}] = struct{}{}
+			}
+		}
+		p.scopes[folder] = scope
+	}
+
+	// Matched on the number as written, not the resolved one: the stored row
+	// was numbered under whatever mode, anchor and override held when it was
+	// written, and any of those can have moved since while this scan's withheld
+	// slot is resolved under today's. An absolutely numbered row keeps the
+	// written number in AbsoluteNumber; any other row's EpisodeNumber is it.
+	written := episode.EpisodeNumber
+	if episode.AbsoluteNumber != nil {
+		written = *episode.AbsoluteNumber
+	}
+	_, seasonWithheld := scope.seasons[episode.SeasonNumber]
+	_, slotWithheld := scope.slots[writtenSlot{episode.SeasonNumber, written}]
+	if seasonWithheld || slotWithheld {
+		p.kept++
+		return true
+	}
+
+	return false
 }
 
 // upsertSeries writes a series row when it is new, when its parsed detail moved,
@@ -769,7 +1013,7 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // budget ran out — leaves every row it would have deleted standing and still
 // holding whatever slot it held (see scanRoot), and a file under a subtree
 // the walk pruned is absent from current the same way a season is (see
-// reconcileSeries's skipped parameter)
+// planSeries' skipped parameter)
 // — every case, the file never enters this queue, so if some other file's
 // target slot is the one it holds, that link of the chain cannot free. Made
 // more likely to fire by #230's and #267's own fixes: a season this run

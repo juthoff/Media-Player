@@ -66,6 +66,42 @@ type ParsedSeries struct {
 	// case every path is accounted for in the unmatched files ParseSeries
 	// returned alongside this.
 	Seasons []ParsedSeason
+	// WithheldSeasons are the season numbers withheld because folders claimed
+	// them under lookalike names, ascending, whether or not any file below them
+	// yielded an episode number. A caller that indexed one of them earlier uses
+	// this to leave that season's rows alone while the collision stands, rather
+	// than reading the season's absence from Seasons as the household having
+	// emptied it (#443). Nil when nothing was withheld.
+	WithheldSeasons []int
+	// WithheldEpisodes are the episode slots withheld because a lookalike file
+	// claimed them, ordered by season and then episode number — the slots whose
+	// claimants all came back ReasonConfusableEpisode. Each slot carries the
+	// season-relative number the winning claimant would have been stored under,
+	// so it matches the (season, episode number) an earlier scan indexed it at,
+	// and it is listed even when every slot in its season was withheld and the
+	// season itself is absent from Seasons (#443). Nil when nothing was withheld.
+	WithheldEpisodes []EpisodeSlot
+}
+
+// EpisodeSlot is one (season, episode number) position in a series — the pair
+// the index keeps unique. It names a position, not a file: the same slot is
+// claimed by every lookalike twin that collided over it.
+type EpisodeSlot struct {
+	// Season is the season number as read from the season folder's name, the
+	// same value as ParsedSeason.Number.
+	Season int
+	// Episode is season-relative even in an absolutely numbered season, the
+	// same value ParsedEpisode.EpisodeNumber and the index's episode_number
+	// hold, so it can be compared with a stored episode directly.
+	Episode int
+	// Written is the number as written at the front of the claimants' file
+	// names, which every claimant of one slot shares. Unlike Episode it does
+	// not move with the season's numbering mode, the previous season's anchor
+	// or an override, so a caller matching a slot against a row an earlier scan
+	// stored — whose number was resolved under whatever held then — compares
+	// this against the row's absolute number, or its episode number for a
+	// season that was not numbered absolutely (#443).
+	Written int
 }
 
 // ParsedSeason is one season folder with its numbering mode resolved.

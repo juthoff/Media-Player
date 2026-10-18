@@ -78,8 +78,9 @@
 //     ParsedSeason.NumberingMode, ParsedEpisode.EpisodeNumber and
 //     ParsedEpisode.AbsoluteNumber of the season after the withheld one
 //  8. the answer does not depend on the order the paths arrived in — checks: the
-//     season order, the episode order, the unmatched order, the whole tree
-//     against a run over permuted input, and that the caller's slice is not
+//     season order, the episode order, the unmatched order, the whole tree —
+//     WithheldSeasons and WithheldEpisodes included (#443) — against a run
+//     over permuted input, and that the caller's slice is not
 //     reordered, with a lookalike season-folder pair and a lookalike episode
 //     pair among the input so that which claimant is read first cannot change
 //     what is withheld

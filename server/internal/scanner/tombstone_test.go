@@ -49,6 +49,38 @@
 //     checks: Status.State and Status.Error, ErrNotFound from MediaFiles().Get
 //     for the year-old row, and the guarded row's MediaFile.ID and DeletedAt
 //
+// Scenarios (TestWithheldScopesKeepVanishedRows, #443) — a lookalike twin
+// withholds a series folder, a season or an episode slot, and a row that
+// vanishes inside that scope is kept rather than tombstoned while the twin
+// stands, because nothing this scan writes can replace it:
+//  8. a file deleted inside a withheld series keeps its row until the twin
+//     goes — checks: Counts across five scans, the vanished row's
+//     MediaFile.DeletedAt while the twin stands and once it is gone, every
+//     Episode.ID and MediaFileID against the first scan's,
+//     ListContinueWatching's position for the episode, and the withheld
+//     warning: none on a library with no lookalike, exactly one per withheld
+//     scan with library, series, seasons, slots and kept and no other
+//     attribute, and none once the collision is resolved
+//  9. a file renamed inside a withheld series keeps its old row — checks:
+//     Counts, the old MediaFile.DeletedAt, every Episode.ID and MediaFileID,
+//     ListContinueWatching's position, and every report entry by path and
+//     Reason, the new path among them as an unindexed lookalike claimant
+//  10. an indexed series folder renamed to a third lookalike spelling while
+//     the twin stands keeps its rows — checks: Counts, both old rows'
+//     MediaFile.DeletedAt, the root's series rows, every Episode.ID and
+//     MediaFileID, ListContinueWatching's position, and the warning's series
+//     and kept counts
+//  11. a file renamed inside a withheld season keeps its old row while a
+//     deletion in a sibling season of the same series is tombstoned —
+//     checks: Counts, both rows' MediaFile.DeletedAt, every remaining
+//     Episode.ID, ListContinueWatching's position, and the warning's seasons
+//     and kept counts
+//  12. a file renamed to another lookalike claimant of a withheld slot keeps
+//     its old row while a deletion of another slot in the same season is
+//     tombstoned — checks: Counts, both rows' MediaFile.DeletedAt, every
+//     remaining Episode.ID, ListContinueWatching's position, every report
+//     entry by path and Reason, and the warning's slots and kept counts
+//
 // Out of scope:
 //   - The thirty-day window itself. mediaFileReapAfter is unexported and there
 //     is no clock to wind forward, so every scenario here that needs an aged
@@ -63,17 +95,27 @@
 //   - The empty-root guard's own rules, which rescan_test.go's TestEmptiedRoot
 //     drives. Scenario 7 uses the refusal only as the setup for the reap that
 //     runs in front of it.
+//   - A movie root under the withheld-scope rule: it builds no series plan, so
+//     nothing is held there, and scenarios 1, 2 and 5 already show a vanished
+//     film tombstoned. Which names count as lookalikes is internal/naming's
+//     subject; the unexported seriesPlan.holds branches no fixture on disk can
+//     reach (a root-level row backing an episode, a nil plan) are
+//     withheld_internal_test.go's.
 package scanner_test
 
 import (
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 	"github.com/juthoff/Media-Player/server/internal/scanner"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
@@ -787,4 +829,413 @@ func TestAgedTombstonesAreReapedFromARootTheEmptyRootGuardRefuses(t *testing.T) 
 		t.Errorf("the protected row's RelativePath = %q, want %q",
 			survivor.RelativePath, protected.RelativePath)
 	}
+}
+
+// withheldMessage is the warning a scan logs once per series root when a
+// lookalike name withheld a series folder, a season or an episode slot (#443).
+// Spelled out rather than imported, because the scanner exports no constant for
+// it and an operator greps the add-on's log for exactly this text.
+const withheldMessage = "lookalike names withheld one or more series, seasons or episode slots; " +
+	"their indexed rows are kept unchanged until the collision is resolved"
+
+// withheldWarningKeys is every key the withheld warning may carry, sorted: slog's
+// own three and the five counts. Anything else would be a name or a path, which
+// the warning deliberately leaves to the escaped report rows.
+var withheldWarningKeys = []string{"kept", "level", "library", "msg", "seasons", "series", "slots", "time"}
+
+// withheldWarning is the withheld warning's attributes, decoded.
+type withheldWarning struct {
+	// Library is the configured root name.
+	Library string `json:"library"`
+	// Series is how many series folders were withheld.
+	Series int `json:"series"`
+	// Seasons is how many season numbers were withheld across the root.
+	Seasons int `json:"seasons"`
+	// Slots is how many episode slots were withheld across the root.
+	Slots int `json:"slots"`
+	// Kept is how many vanished rows the removal pass left standing for it.
+	Kept int `json:"kept"`
+}
+
+// withheldWarnings returns every withheld warning the Scanner has logged so far,
+// in order, and fails the test for any that carries an attribute beyond
+// withheldWarningKeys.
+func withheldWarnings(t *testing.T, recorder *logRecorder) []withheldWarning {
+	t.Helper()
+
+	var found []withheldWarning
+	for _, record := range recorder.warnings(t) {
+		if record.Message != withheldMessage {
+			continue
+		}
+
+		var attrs map[string]any
+		if err := json.Unmarshal([]byte(record.Raw), &attrs); err != nil {
+			t.Fatalf("decoding the withheld warning %q: %v", record.Raw, err)
+		}
+		if keys := slices.Sorted(maps.Keys(attrs)); !slices.Equal(keys, withheldWarningKeys) {
+			t.Errorf("the withheld warning carries keys %q, want exactly %q — a name in a log line has no "+
+				"escape pass, so two lookalike names would read alike there exactly as on the share",
+				keys, withheldWarningKeys)
+		}
+
+		var warning withheldWarning
+		if err := json.Unmarshal([]byte(record.Raw), &warning); err != nil {
+			t.Fatalf("decoding the withheld warning %q: %v", record.Raw, err)
+		}
+		found = append(found, warning)
+	}
+	return found
+}
+
+// checkWithheldWarnings fails unless the Scanner has logged exactly wantCount
+// withheld warnings so far and, when it has logged any, the latest says want.
+// scan names the run for the failure message.
+func checkWithheldWarnings(t *testing.T, recorder *logRecorder, scan string, wantCount int, want withheldWarning) {
+	t.Helper()
+
+	got := withheldWarnings(t, recorder)
+	if len(got) != wantCount {
+		t.Fatalf("after %s, %d withheld warnings were logged (%+v), want %d — one per scan that withheld "+
+			"anything, and none for a scan that withheld nothing", scan, len(got), got, wantCount)
+	}
+	if wantCount == 0 {
+		return
+	}
+	if latest := got[len(got)-1]; latest != want {
+		t.Errorf("after %s, the withheld warning says %+v, want %+v — the counts are all an operator "+
+			"gets without reading the report", scan, latest, want)
+	}
+}
+
+// checkEpisodesKept fails unless one series' episodes are exactly want, by
+// Episode.ID and MediaFileID and in stored order. scan names the run for the
+// failure message.
+func checkEpisodesKept(t *testing.T, db *storage.DB, seriesID string, want []library.Episode, scan string) {
+	t.Helper()
+
+	got := episodesOf(t, db, seriesID)
+	if len(got) != len(want) {
+		t.Fatalf("after %s, the series' episodes are %+v, want %+v", scan, got, want)
+	}
+	for i := range want {
+		if got[i].ID != want[i].ID || got[i].MediaFileID != want[i].MediaFileID {
+			t.Errorf("after %s, episode %d is %+v, want the row %+v — same ID, same file, so the "+
+				"progress recorded against it still joins", scan, i, got[i], want[i])
+		}
+	}
+}
+
+// checkPositionKept fails unless continue-watching still offers the episode at
+// watchedPosition. scan names the run for the failure message.
+func checkPositionKept(t *testing.T, db *storage.DB, episodeID, scan string) {
+	t.Helper()
+
+	if got := continueWatchingPosition(t, db, episodeID); got == nil || *got != watchedPosition {
+		t.Errorf("after %s, continue-watching reports %s for the episode, want %v — a row tombstoned "+
+			"inside a withheld scope drops the episode and its progress out of the library with "+
+			"nothing written to replace it (#443)", scan, show(got), watchedPosition)
+	}
+}
+
+// TestWithheldScopesKeepVanishedRows checks that the removal pass keeps a
+// vanished row inside a series, season or episode slot a lookalike twin
+// withheld (#443). See the file header for the scenario list.
+func TestWithheldScopesKeepVanishedRows(t *testing.T) {
+	t.Parallel()
+
+	// twinFile is the lookalike series folder's one file, the same as
+	// rescan_test.go's lookalike-series scenario plants.
+	const twinFile = lookalikeSeriesFolder + "/Season 01/01 - Geheimnisse.mp4"
+
+	t.Run("a file deleted inside a withheld series keeps its row until the twin goes", func(t *testing.T) {
+		// Attributes checked: Counts after each of five scans; the vanished
+		// row's MediaFile.DeletedAt while the twin stands and once it is gone;
+		// every Episode.ID and MediaFileID against the first scan's;
+		// ListContinueWatching's position for episode 2; and the withheld
+		// warnings — their number after each scan, the latest one's library,
+		// series, seasons, slots and kept, and that no other key is carried.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		seriesRoot := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: seriesRoot})
+		s, recorder := recordingScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+		checkWithheldWarnings(t, recorder, "a first scan with no lookalike", 0, withheldWarning{})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %+v, want the two under Season 01", episodesBefore)
+		}
+		lies := episodesBefore[1]
+		recordProgress(t, db, library.ItemEpisode, lies.ID)
+		checkPositionKept(t, db, lies.ID, "recording progress")
+
+		writeMedia(t, seriesRoot, twinFile, defaultFiller)
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 3})
+		checkWithheldWarnings(t, recorder, "the scan that added the twin", 1,
+			withheldWarning{Library: "Serien", Series: 2})
+
+		// Deleted while Dark is withheld. Nothing this scan writes for Dark, so
+		// a tombstone here would be the last word on episode 2 until somebody
+		// noticed the twin — and the household's place in it would go with it.
+		removeUnder(t, seriesRoot, "Dark/Season 01/"+episodeTwo)
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, unmatched: 2})
+		liveFileID(t, db, lies.MediaFileID)
+		checkEpisodesKept(t, db, dark.ID, episodesBefore, "the deletion inside the withheld series")
+		checkPositionKept(t, db, lies.ID, "the deletion inside the withheld series")
+		checkWithheldWarnings(t, recorder, "the deletion inside the withheld series", 2,
+			withheldWarning{Library: "Serien", Series: 2, Kept: 1})
+
+		// The household deletes the twin: nothing is withheld any more, so the
+		// deletion is finally reconciled — episode 2's row and the twin's own
+		// row, which never backed an episode, both tombstoned.
+		removeDirUnder(t, seriesRoot, lookalikeSeriesFolder)
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 1, removed: 2})
+		tombstonedFile(t, db, lies.MediaFileID)
+		checkEpisodesKept(t, db, dark.ID, episodesBefore[:1], "the scan after the twin was deleted")
+		if got := continueWatchingPosition(t, db, lies.ID); got != nil {
+			t.Errorf("continue-watching still offers episode 2 at %v once the twin is gone, want it "+
+				"hidden — with the collision resolved the deletion is an ordinary one", *got)
+		}
+		checkWithheldWarnings(t, recorder, "the scan after the twin was deleted", 2,
+			withheldWarning{Library: "Serien", Series: 2, Kept: 1})
+
+		// And an unchanged rescan stays quiet.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 1})
+		checkWithheldWarnings(t, recorder, "an unchanged rescan", 2,
+			withheldWarning{Library: "Serien", Series: 2, Kept: 1})
+	})
+
+	t.Run("a file renamed inside a withheld series keeps its old row", func(t *testing.T) {
+		// Attributes checked: Counts; the old row's MediaFile.DeletedAt; every
+		// Episode.ID and MediaFileID against the first scan's;
+		// ListContinueWatching's position for episode 2; and every report entry
+		// by path and Reason.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		seriesRoot := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: seriesRoot})
+		s := newScanner(t, db, fake)
+
+		// The twin is only planted once Dark is indexed: a first scan of both
+		// would index neither.
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %+v, want the two under Season 01", episodesBefore)
+		}
+		lies := episodesBefore[1]
+		recordProgress(t, db, library.ItemEpisode, lies.ID)
+
+		writeMedia(t, seriesRoot, twinFile, defaultFiller)
+		runScan(t, s, scanner.Request{})
+
+		// The rename is the case that matters most: the old path is gone, the
+		// new one is withheld with the rest of Dark, so nothing would ever
+		// replace the row the removal pass took.
+		const renamed = "Dark/Season 01/02 - Lügen, neu geschnitten.mp4"
+		renameUnder(t, seriesRoot, "Dark/Season 01/"+episodeTwo, renamed)
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 3})
+
+		liveFileID(t, db, lies.MediaFileID)
+		checkEpisodesKept(t, db, dark.ID, episodesBefore, "the rename inside the withheld series")
+		checkPositionKept(t, db, lies.ID, "the rename inside the withheld series")
+
+		// The new path backs no episode, so it is an ordinary claimant rather
+		// than the Indexed one; the old path is not reported at all.
+		wantReport := []string{
+			"Dark/Season 01/01 - Geheimnisse.mp4: " + scanner.ReasonConfusableSeriesFolderIndexed,
+			renamed + ": " + naming.ReasonConfusableSeriesFolder,
+			lookalikeSeriesFolderEscaped + "/Season 01/01 - Geheimnisse.mp4: " + naming.ReasonConfusableSeriesFolder,
+		}
+		if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+			t.Errorf("the root reports %q, want %q — every file below both folders, the renamed one "+
+				"among them, and nothing for the path that is gone", got, wantReport)
+		}
+	})
+
+	t.Run("an indexed series folder renamed to a third lookalike spelling keeps its rows", func(t *testing.T) {
+		// Attributes checked: Counts; both old rows' MediaFile.DeletedAt; the
+		// root's series rows; every Episode.ID and MediaFileID against the
+		// first scan's; ListContinueWatching's position for episode 2; and the
+		// withheld warning's series and kept counts.
+		t.Parallel()
+
+		// zeroWidthSpace is U+200B, which draws nothing, so "Dark" with it
+		// appended renders like both "Dark" and the twin. Built from its code
+		// point so a reviewer can see it.
+		const thirdSpelling = "Dark" + string(rune(0x200B))
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		seriesRoot := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: seriesRoot})
+		s, recorder := recordingScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %+v, want the two under Season 01", episodesBefore)
+		}
+		lies := episodesBefore[1]
+		recordProgress(t, db, library.ItemEpisode, lies.ID)
+
+		writeMedia(t, seriesRoot, twinFile, defaultFiller)
+		runScan(t, s, scanner.Request{})
+
+		// "Dark" is no longer among this scan's folders, so it is not in the
+		// withheld set itself — only a folder that renders like one in it.
+		renameUnder(t, seriesRoot, "Dark", thirdSpelling)
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 2, unmatched: 3})
+
+		for _, episode := range episodesBefore {
+			liveFileID(t, db, episode.MediaFileID)
+		}
+		if all := seriesUnder(t, db, roots[0].ID); len(all) != 1 || all[0].ID != dark.ID {
+			t.Errorf("the root's series are %+v, want Dark's first row %q alone — neither spelling it "+
+				"collides with may be indexed beside it", all, dark.ID)
+		}
+		checkEpisodesKept(t, db, dark.ID, episodesBefore, "the rename to a third spelling")
+		checkPositionKept(t, db, lies.ID, "the rename to a third spelling")
+		checkWithheldWarnings(t, recorder, "the rename to a third spelling", 2,
+			withheldWarning{Library: "Serien", Series: 2, Kept: 2})
+	})
+
+	t.Run("a file renamed inside a withheld season keeps its old row while a sibling season's deletion is tombstoned", func(t *testing.T) {
+		// Attributes checked: Counts; the renamed row's and the deleted row's
+		// MediaFile.DeletedAt; every remaining Episode.ID against the first
+		// scan's; ListContinueWatching's position for S01E02; and the withheld
+		// warning's seasons and kept counts.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		seriesRoot := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+			"Dark/Season 02/01 - Anfang.mp4",
+			"Dark/Season 02/02 - Ende.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: seriesRoot})
+		s, recorder := recordingScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 4 {
+			t.Fatalf("Dark's episodes are %+v, want two in each season", episodesBefore)
+		}
+		lies, ending := episodesBefore[1], episodesBefore[3]
+		recordProgress(t, db, library.ItemEpisode, lies.ID)
+
+		// The leading space is rescan_test.go scenario 17's lookalike: it
+		// withholds season 1 and leaves season 2 alone.
+		writeMedia(t, seriesRoot, "Dark/ Season 01/01 - Kopie.mp4", defaultFiller)
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 5, added: 1, unmatched: 3})
+		checkWithheldWarnings(t, recorder, "the scan that added the lookalike season", 1,
+			withheldWarning{Library: "Serien", Seasons: 1})
+
+		// One scan, two vanished rows in one series: the one inside the
+		// withheld season is held, the one in season 2 is an ordinary deletion.
+		renameUnder(t, seriesRoot, "Dark/Season 01/"+episodeTwo, "Dark/Season 01/02 - Lügen, neu geschnitten.mp4")
+		removeUnder(t, seriesRoot, "Dark/Season 02/02 - Ende.mp4")
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 4, added: 1, removed: 1, unmatched: 3})
+
+		liveFileID(t, db, lies.MediaFileID)
+		tombstonedFile(t, db, ending.MediaFileID)
+		checkEpisodesKept(t, db, dark.ID, episodesBefore[:3], "the rename and the deletion")
+		checkPositionKept(t, db, lies.ID, "the rename inside the withheld season")
+		checkWithheldWarnings(t, recorder, "the rename and the deletion", 2,
+			withheldWarning{Library: "Serien", Seasons: 1, Kept: 1})
+	})
+
+	t.Run("a file renamed to another lookalike claimant of a withheld slot keeps its old row while another slot's deletion is tombstoned", func(t *testing.T) {
+		// Attributes checked: Counts; the renamed row's and the deleted row's
+		// MediaFile.DeletedAt; every remaining Episode.ID against the first
+		// scan's; ListContinueWatching's position for episode 2; every report
+		// entry by path and Reason; and the withheld warning's slots and kept
+		// counts.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		seriesRoot := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+			"Dark/Season 01/03 - Vergangenheit.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: seriesRoot})
+		s, recorder := recordingScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 3 {
+			t.Fatalf("Dark's episodes are %+v, want the three under Season 01", episodesBefore)
+		}
+		lies, past := episodesBefore[1], episodesBefore[2]
+		recordProgress(t, db, library.ItemEpisode, lies.ID)
+
+		writeMedia(t, seriesRoot, "Dark/Season 01/"+episodeTwoTwin, defaultFiller)
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 4, added: 1, unmatched: 2})
+		checkWithheldWarnings(t, recorder, "the scan that added the lookalike file", 1,
+			withheldWarning{Library: "Serien", Slots: 1})
+
+		// Renamed to the extension twin: still slot 2, still indistinguishable
+		// from the twin in the app, so the slot stays withheld and the new path
+		// is not indexed in the old one's place.
+		renameUnder(t, seriesRoot, "Dark/Season 01/"+episodeTwo, "Dark/Season 01/"+episodeTwoExtensionTwin)
+		removeUnder(t, seriesRoot, "Dark/Season 01/03 - Vergangenheit.mp4")
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, removed: 1, unmatched: 2})
+
+		liveFileID(t, db, lies.MediaFileID)
+		tombstonedFile(t, db, past.MediaFileID)
+		checkEpisodesKept(t, db, dark.ID, episodesBefore[:2], "the rename and the deletion")
+		checkPositionKept(t, db, lies.ID, "the rename inside the withheld slot")
+		checkWithheldWarnings(t, recorder, "the rename and the deletion", 2,
+			withheldWarning{Library: "Serien", Slots: 1, Kept: 1})
+
+		wantReport := []string{
+			"Dark/Season 01/" + episodeTwoTwinEscaped + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwoExtensionTwin + ": " + naming.ReasonConfusableEpisode,
+		}
+		if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+			t.Errorf("the root reports %q, want %q — both claimants of slot 2, neither backing an "+
+				"episode, and nothing for the path that is gone", got, wantReport)
+		}
+	})
 }

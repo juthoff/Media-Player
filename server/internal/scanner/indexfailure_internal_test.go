@@ -46,16 +46,17 @@
 //     — checks: the pointer seriesImage returns
 //
 // Out of scope:
-//   - loadRoot's four later reads (reconcile.go:849, :863, :874, :887 and :903).
-//     Reaching one means failing the second, third, fourth or fifth query of a
-//     function whose first query has already succeeded, and internal/storage
+//   - loadRoot's reads after CountByLibrary: MediaFiles().ListByLibrary, then
+//     the movie list or the series, season and episode lists. Reaching one
+//     means failing the second, third, fourth or fifth query of a function
+//     whose first query has already succeeded, and internal/storage
 //     exposes no per-repository fault injection: a closed *storage.DB and a
 //     cancelled context both fail at CountByLibrary, which is the branch
 //     already covered. Named rather than left silent.
-//   - prune's second delete (series.go:907), unreachable for the same reason:
-//     scenario 4's closed index fails DeleteEmptyForLibrary on the season table
-//     first.
-//   - series.go:399, the Series().Touch failure. touched is only ever populated
+//   - prune's second delete, Series().DeleteEmptyForLibrary, unreachable for the
+//     same reason: scenario 4's closed index fails DeleteEmptyForLibrary on the
+//     season table first.
+//   - reconcileSeries' Series().Touch failure. touched is only ever populated
 //     by a pass that already wrote successfully, so an index that fails Touch
 //     has to have answered every write before it.
 package scanner
@@ -163,7 +164,7 @@ func TestRemoveVanishedDoesNotCountARefusedDeletion(t *testing.T) {
 	index := rootIndex{files: []library.MediaFile{{ID: "mf_gone", RelativePath: "Metropolis (1927).mp4"}}}
 
 	var summary LibrarySummary
-	removed, survivors, err := s.removeVanished(t.Context(), index, presentPaths{}, skippedPrefixes{}, &summary)
+	removed, survivors, err := s.removeVanished(t.Context(), index, presentPaths{}, skippedPrefixes{}, nil, &summary)
 	if err == nil {
 		t.Fatal("removeVanished() = nil error against a closed index, want the delete failure")
 	}
@@ -339,8 +340,9 @@ func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 			s := deadScanner(t)
 			var summary LibrarySummary
 
-			findings, err := s.reconcileSeries(t.Context(), seriesLibrary(), current, nil,
-				false, false, nil, tc.index, nil, &summary)
+			findings, err := s.reconcileSeries(t.Context(), seriesLibrary(),
+				s.planSeries(seriesLibrary(), current, false, false, nil, tc.index),
+				current, nil, tc.index, nil, &summary)
 			if err == nil {
 				t.Fatalf("reconcileSeries() = nil error against a closed index, want the failure "+
 					"from %s — the staging makes that the first call this pass reaches, and a "+

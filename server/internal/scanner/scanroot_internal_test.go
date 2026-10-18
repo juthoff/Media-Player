@@ -43,13 +43,13 @@
 //     the cancellation hangs off was written
 //
 // Out of scope:
-//   - reconcile.go:590, removeVanished's failure. It is the one pass with no log
-//     line before it and none between it and the write it follows, so neither
-//     mechanism above reaches it: an ffprobe fault fails earlier and a
-//     cancellation has nowhere to be released from. Named rather than left
-//     silent.
-//   - reconcile.go:501, the pruned-byte-budget arm of the empty-root warning. It
-//     needs a root that both walks to nothing and spends maxWalkedBytes on the
+//   - removeVanished's failure, in scanRoot's removal switch. It is the one
+//     pass with no log line before it and none between it and the write it
+//     follows, so neither mechanism above reaches it: an ffprobe fault fails
+//     earlier and a cancellation has nowhere to be released from. Named rather
+//     than left silent.
+//   - The pruned-byte-budget arm of scanRoot's empty-root warning. It needs a
+//     root that both walks to nothing and spends maxWalkedBytes on the
 //     subtrees it skipped, which is a walk-shaped fixture rather than a
 //     reconcile-shaped one; walk_internal_test.go owns that bound.
 package scanner
@@ -382,8 +382,9 @@ func TestReconcileSeriesFailsWhenTheStampIsCancelled(t *testing.T) {
 	}
 
 	var summary LibrarySummary
-	_, err = s.reconcileSeries(ctx, lib, map[string]library.MediaFile{relPath: stored},
-		nil, false, false, nil, rootIndex{}, nil, &summary)
+	current := map[string]library.MediaFile{relPath: stored}
+	_, err = s.reconcileSeries(ctx, lib, s.planSeries(lib, current, false, false, nil, rootIndex{}),
+		current, nil, rootIndex{}, nil, &summary)
 	if !handler.hasFired() {
 		t.Fatal("the unmatched-override line was never written, so the pass was never cancelled " +
 			"and this scenario asserted nothing — either the override was matched after all or " +

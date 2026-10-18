@@ -144,6 +144,11 @@ type Override struct {
 // twin under the same name with only a different extension or padding counts as
 // a lookalike too, since the app shows neither (#423).
 //
+// Both kinds of withholding are reported back, not only through the unmatched
+// files: WithheldSeasons and WithheldEpisodes name the season numbers and slots
+// left out, so a caller can tell a season or episode withheld from one the
+// household removed (#443).
+//
 // override forces the numbering mode for whichever seasons it names, in place
 // of this function's own detection; its zero value overrides nothing. It
 // changes only how that season's own numbers are read: the anchor it leaves
@@ -176,7 +181,8 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	parsedTitle, year := parseTitleAndYear(folder)
 	parsed := ParsedSeries{FolderName: folder, Title: seriesTitle(folder, parsedTitle), Year: year}
 
-	groups, unmatched := groupBySeason(folder, filePaths)
+	groups, withheldSeasons, unmatched := groupBySeason(folder, filePaths)
+	parsed.WithheldSeasons = withheldSeasons
 
 	// Mandatory rather than tidy: groupBySeason returns its groups in map order,
 	// which Go randomises. Without this the anchor chain below reads the seasons
@@ -200,12 +206,16 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 		// a lookalike beside season 1 would quietly renumber an untouched
 		// season 2 as well as withholding what it collided with (#399, #419).
 		if !group.withheld {
-			season, rejected := group.resolve(prevMax, forced)
+			season, withheldSlots, rejected := group.resolve(prevMax, forced)
 			unmatched = append(unmatched, rejected...)
 
 			if season != nil {
 				parsed.Seasons = append(parsed.Seasons, *season)
 			}
+
+			// groups is already in season order and resolve sorts its slots, so
+			// appending keeps WithheldEpisodes ordered without a sort of its own.
+			parsed.WithheldEpisodes = append(parsed.WithheldEpisodes, withheldSlots...)
 		}
 
 		// The anchor is the highest number as written, not the highest
@@ -429,11 +439,14 @@ type seasonClaim struct {
 // That last case reports every file under the number, the winning folder's
 // included, and leaves behind a withheld group carrying only the number's
 // anchor; the caller must skip resolving it but still chain off its highest.
+// Every number withheld that way also comes back in withheld, ascending — read
+// off the claims rather than the groups, since a withheld number whose files
+// yield no episode number has no group at all.
 //
 // The groups come back in map order, which is randomised. Ordering them is the
 // caller's job, which is what makes the season order a property of ParseSeries
 // rather than of however the disk was walked.
-func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []Unmatched) {
+func groupBySeason(seriesFolder string, filePaths []string) (groups []*seasonGroup, withheld []int, unmatched []Unmatched) {
 	// Sorting up front is what makes the tie-breaks deterministic: the first
 	// file to claim an episode number keeps it — unless a lookalike of it
 	// claims the number too, see resolve — decided by this order rather than by
@@ -442,10 +455,14 @@ func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []U
 
 	claims := claimSeasonFolders(sorted)
 
-	var (
-		unmatched []Unmatched
-		bySeason  = map[int]*seasonGroup{}
-	)
+	for number, claim := range claims {
+		if claim.confusable {
+			withheld = append(withheld, number)
+		}
+	}
+	slices.Sort(withheld)
+
+	bySeason := map[int]*seasonGroup{}
 
 	for _, filePath := range sorted {
 		found, reason, ok := seasonFolderOf(filePath)
@@ -512,7 +529,7 @@ func groupBySeason(seriesFolder string, filePaths []string) ([]*seasonGroup, []U
 		group.highest = max(group.highest, written)
 	}
 
-	return slices.Collect(maps.Values(bySeason)), unmatched
+	return slices.Collect(maps.Values(bySeason)), withheld, unmatched
 }
 
 // withholdSeason records a file under a season number whose claimants collided
@@ -666,6 +683,27 @@ func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct
 	slices.SortFunc(unmatched, func(a, b Unmatched) int { return strings.Compare(a.Path, b.Path) })
 
 	return withheld, unmatched
+}
+
+// RendersLikeAny reports whether name renders the same as any name in among —
+// the comparison ClaimSeriesFolders groups series folders by. The scanner asks
+// it of a series folder an earlier scan indexed and this scan no longer found,
+// against the folders this scan withheld: an indexed folder renamed to a third
+// lookalike spelling while the twin stands still belongs to the withheld
+// series, and its rows are kept with the rest of it (#443).
+func RendersLikeAny(name string, among map[string]struct{}) bool {
+	if len(among) == 0 {
+		return false
+	}
+
+	rendered := renderedName(name)
+	for other := range among {
+		if renderedName(other) == rendered {
+			return true
+		}
+	}
+
+	return false
 }
 
 // confusableCollision reports whether any of claimants other than winner
@@ -1081,7 +1119,10 @@ func seasonFolderOf(filePath string) (seasonPath, string, bool) {
 // (confusableCollision) — its name whole, its name with the extension and
 // padding set aside, or the title the app shows for it: then every claimant of
 // the slot is reported as ReasonConfusableEpisode and none is placed (#419,
-// #423, #429).
+// #423, #429). Those slots come back in withheld, ascending by episode number
+// and carrying the number their claimants wrote — returned even
+// when the season itself is nil, since a caller that indexed the slot earlier
+// needs to know it was withheld rather than emptied (#443).
 //
 // forced, when not the zero value, replaces whatever resolveMode would have
 // decided — the caller has already worked out whether an Override applies to
@@ -1093,9 +1134,9 @@ func seasonFolderOf(filePath string) (seasonPath, string, bool) {
 // season-relative number at or below zero, so a forced NumberingAbsolute is
 // applied only when the same condition holds, and left unapplied — falling
 // back to whatever resolveMode itself decides — otherwise.
-func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*ParsedSeason, []Unmatched) {
+func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season *ParsedSeason, withheld []EpisodeSlot, unmatched []Unmatched) {
 	if len(g.files) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	// The other half of the pair is g.highest, accumulated while the files were
@@ -1131,7 +1172,7 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 	// second pass: a lookalike pair behind a plain winner stays two duplicates.
 	// A slot with one claimant has nothing to collide with, so it skips the
 	// rendering every episode would otherwise pay for on every scan.
-	withheld := map[int]bool{}
+	withheldSlot := map[int]bool{}
 	for number, files := range claimants {
 		// The first check catches a lookalike spelling of the whole filename
 		// (#419); the second a twin differing only by its extension, the case of
@@ -1145,14 +1186,17 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 		if len(files) > 1 && (confusableCollision(files[0], files, seasonFile.shownOnShare) ||
 			confusableCollision(files[0], files, seasonFile.shownWithoutExtension) ||
 			confusableCollision(files[0], files, seasonFile.shownInApp)) {
-			withheld[number] = true
+			withheldSlot[number] = true
+			// resolveNumber maps each written number to one slot, so every
+			// claimant here wrote the same number and the first one speaks for all.
+			withheld = append(withheld, EpisodeSlot{Season: g.number, Episode: number, Written: files[0].written})
 		}
 	}
+	slices.SortFunc(withheld, func(a, b EpisodeSlot) int { return cmp.Compare(a.Episode, b.Episode) })
 
 	var (
-		unmatched []Unmatched
-		episodes  []ParsedEpisode
-		taken     = map[int]bool{}
+		episodes []ParsedEpisode
+		taken    = map[int]bool{}
 	)
 
 	for _, file := range g.files {
@@ -1162,7 +1206,7 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 		// claimSeasonFolders withholds a season number: the byte comparison
 		// that picks a winner can be won on purpose by a twin that renders the
 		// same, so no claimant is trusted and nothing is written for the slot.
-		if withheld[number] {
+		if withheldSlot[number] {
 			unmatched = append(unmatched, Unmatched{Path: file.path, Reason: ReasonConfusableEpisode})
 
 			continue
@@ -1193,7 +1237,7 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 	// alone can never empty a season, since the first file cannot collide with
 	// an empty taken. A season with no episodes is never emitted.
 	if len(episodes) == 0 {
-		return nil, unmatched
+		return nil, withheld, unmatched
 	}
 
 	// The contract serves a season's episodes ordered by resolved number rather
@@ -1206,7 +1250,7 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (*Parse
 		Title:         g.title,
 		NumberingMode: mode,
 		Episodes:      episodes,
-	}, unmatched
+	}, withheld, unmatched
 }
 
 // rejectAll reports every path as not being below the library root, which is

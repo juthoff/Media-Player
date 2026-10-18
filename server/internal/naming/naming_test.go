@@ -85,6 +85,7 @@ package naming_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -373,6 +374,16 @@ func checkParsedSeries(t *testing.T, got, want naming.ParsedSeries) {
 	if !equalPtr(got.Year, want.Year) {
 		t.Errorf("ParsedSeries.Year = %s, want %s — a year invented from a title renames the "+
 			"series on every scan", showPtr(got.Year), showPtr(want.Year))
+	}
+	if !slices.Equal(got.WithheldSeasons, want.WithheldSeasons) {
+		t.Errorf("ParsedSeries.WithheldSeasons = %v, want %v — the scanner keeps a withheld season's "+
+			"rows by this list, so a different one tombstones or keeps the wrong rows (#443)",
+			got.WithheldSeasons, want.WithheldSeasons)
+	}
+	if !slices.Equal(got.WithheldEpisodes, want.WithheldEpisodes) {
+		t.Errorf("ParsedSeries.WithheldEpisodes = %v, want %v — the scanner keeps a withheld slot's "+
+			"row by this list, so a different one tombstones or keeps the wrong row (#443)",
+			got.WithheldEpisodes, want.WithheldEpisodes)
 	}
 
 	if len(got.Seasons) != len(want.Seasons) {

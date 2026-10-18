@@ -732,20 +732,38 @@
 // written for either spelling. A series an earlier scan indexed under one of
 // them keeps its row, its episodes and their IDs, but takes no updates while
 // the collision stands — a file added below it meanwhile is reported rather
-// than indexed until the twin is gone (#414). The removal pass is driven by
-// the walk, not by this, so it still runs: a file renamed or moved inside a
-// withheld series loses its episode row, and its new path is not indexed until
-// the collision is resolved — the same as below a withheld season. Only the series
-// folders this scan reached are compared, never the names already indexed, so
-// a folder genuinely renamed to a lookalike spelling of its old name is
-// indexed as a rename rather than withheld; the cost is that a lookalike the
-// walk never reached — past a truncated walk, or inside a skipped subtree —
-// goes unseen, and the folder that was reached is indexed as though alone.
-// Numbering overrides still match a series folder's name byte for byte, so
-// one keyed by either spelling applies to that spelling only; while the pair
-// is withheld it applies to neither, and logUnmatchedOverrides does not log
-// it as unmatched, since the report already says why the series went
-// unwritten.
+// than indexed until the twin is gone (#414). Only the series folders this
+// scan reached are compared, never the names already indexed, so a folder
+// genuinely renamed to a lookalike spelling of its old name is indexed as a
+// rename rather than withheld; the cost is that a lookalike the walk never
+// reached — past a truncated walk, or inside a skipped subtree — goes unseen,
+// and the folder that was reached is indexed as though alone. Numbering
+// overrides still match a series folder's name byte for byte, so one keyed by
+// either spelling applies to that spelling only; while the pair is withheld it
+// applies to neither, and logUnmatchedOverrides does not log it as unmatched,
+// since the report already says why the series went unwritten.
+//
+// The removal pass is driven by the walk, so on its own it would read a file
+// renamed or moved inside any withheld scope — a series folder, a season or an
+// episode slot — as gone, and tombstone the episode row and the progress
+// against it while its new path, withheld with everything else there, earned
+// nothing in its place. So scanRoot builds the series plan before that pass,
+// and a vanished row backing an episode inside a scope this scan withheld is
+// kept instead: under a withheld series folder, under an indexed spelling since
+// renamed to a third lookalike of it, or at a season number or episode slot
+// naming.ParseSeries reported withheld (#443; see seriesPlan.holds). The
+// trade is deliberate. A file genuinely deleted inside a withheld scope stays
+// listed, and fails to play, until the collision is resolved; one moved out of
+// it into a series or season that is not withheld is listed at both places
+// meanwhile. Two lookalikes planted beside an indexed series reach further:
+// still colliding with each other once the household deletes the original
+// outright, they keep the whole deleted series listed, cached frames and all,
+// until one of them goes. Either beats losing an episode and its progress to a
+// rename the household cannot see the cause of. An operator hears of it from one WARN
+// per series root, counts only — series, seasons, slots and rows kept, never
+// names, since the names are what draw alike (see logWithheld). Once the twin
+// is gone nothing is withheld, the next scan tombstones whatever really left,
+// and the usual retention window before its slot is freed starts then (#375).
 //
 // Withholding alone would leave the household with two report rows that draw
 // alike and no way to tell which file to keep. So the claimant whose file

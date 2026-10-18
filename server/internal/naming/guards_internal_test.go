@@ -538,13 +538,17 @@ func TestResolveEmptySeasonGroup(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: the *ParsedSeason and the []Unmatched
-			// seasonGroup.resolve returns.
+			// Attributes checked: the *ParsedSeason, the withheld slots and the
+			// []Unmatched seasonGroup.resolve returns.
 			t.Parallel()
 
 			group := &seasonGroup{number: 1, folderName: "Staffel 01"}
 
-			season, unmatched := group.resolve(tc.prevMax, tc.forced)
+			season, withheld, unmatched := group.resolve(tc.prevMax, tc.forced)
+			if len(withheld) != 0 {
+				t.Errorf("(&seasonGroup{}).resolve(%d, %q) withheld slots %v, want none — "+
+					"there was no file to claim one", tc.prevMax, tc.forced, withheld)
+			}
 			if season != nil {
 				t.Errorf("(&seasonGroup{}).resolve(%d, %q) returned season %+v, want nil — a "+
 					"season with nothing in it is not a fact worth a row, and emitting one "+

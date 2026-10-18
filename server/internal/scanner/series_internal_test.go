@@ -296,7 +296,8 @@ func reconcileWalk(
 	// rather than compared away and dropped.
 	var summary LibrarySummary
 	findings, err := s.reconcileSeries(
-		t.Context(), lib, current, nil, walkTruncated, prunedIncomplete, skipped, rootIndex{}, nil, &summary)
+		t.Context(), lib, s.planSeries(lib, current, walkTruncated, prunedIncomplete, skipped, rootIndex{}),
+		current, nil, rootIndex{}, nil, &summary)
 	if err != nil {
 		t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
 	}
@@ -1231,7 +1232,8 @@ func TestWriteEpisodesReportsExcludedFileNotDuplicate(t *testing.T) {
 
 			var summary LibrarySummary
 			findings, err := s.reconcileSeries(
-				t.Context(), lib, current, nil, tc.walkTruncated, false, tc.skipped, index, nil, &summary)
+				t.Context(), lib, s.planSeries(lib, current, tc.walkTruncated, false, tc.skipped, index),
+				current, nil, index, nil, &summary)
 			if err != nil {
 				t.Fatalf("the second reconcileSeries: %v", err)
 			}
@@ -1348,7 +1350,7 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 	// this run, so every file holding a slot another one wants is itself in the
 	// queue and free to move.
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, s.planSeries(lib, current, false, false, nil, index), current, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -1452,7 +1454,7 @@ func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) 
 	}
 
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, s.planSeries(lib, current, false, false, nil, index), current, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -1536,7 +1538,7 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 	}
 
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, s.planSeries(lib, current, false, false, nil, index), current, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -1684,7 +1686,7 @@ func TestWriteEpisodesAggregatesSlotHeldFloodPerFolder(t *testing.T) {
 
 			var summary LibrarySummary
 			findings, err := s.reconcileSeries(
-				t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+				t.Context(), lib, s.planSeries(lib, current, false, false, nil, index), current, nil, index, nil, &summary)
 			if err != nil {
 				t.Fatalf("the second reconcileSeries: %v", err)
 			}
@@ -1813,7 +1815,7 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 	}
 
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, s.planSeries(lib, current, false, false, nil, index), current, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -1937,7 +1939,8 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 	}
 
 	var summary LibrarySummary
-	findings, err := s.reconcileSeries(t.Context(), lib, current, nil, true, false, nil, index, nil, &summary)
+	findings, err := s.reconcileSeries(t.Context(), lib, s.planSeries(lib, current, true, false, nil, index),
+		current, nil, index, nil, &summary)
 	if err != nil {
 		t.Fatalf("the second reconcileSeries: %v", err)
 	}
@@ -2175,7 +2178,8 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 
 			var summary LibrarySummary
 			if _, err := s.reconcileSeries(
-				t.Context(), lib, current, nil, false, false, nil, rootIndex{}, nil, &summary,
+				t.Context(), lib, s.planSeries(lib, current, false, false, nil, rootIndex{}),
+				current, nil, rootIndex{}, nil, &summary,
 			); err != nil {
 				t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
 			}
@@ -2720,7 +2724,7 @@ func TestReconcileSeriesLookalikeFolders(t *testing.T) {
 			}
 			var summary LibrarySummary
 			findings, err := s.reconcileSeries(
-				t.Context(), lib, current, nil, false, false, nil, index, nil, &summary)
+				t.Context(), lib, s.planSeries(lib, current, false, false, nil, index), current, nil, index, nil, &summary)
 			if err != nil {
 				t.Fatalf("reconcileSeries on a rescan: %v", err)
 			}
