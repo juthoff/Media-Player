@@ -137,8 +137,11 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// logRecorder collects what a Scanner wrote, for the one thing a scan does that
-// leaves no other trace: the warning it logs before it empties a root.
+// logRecorder collects what a Scanner wrote, for what a scan does that leaves
+// no other trace: the warning it logs before it empties a root, the warning
+// that counts what lookalike names withheld, and the info line naming an
+// override that matched nothing — whose absence a scenario asserts as often as
+// its presence.
 //
 // The run writes from its own goroutine while the scenario reads back from the
 // test's, so the writer has to be safe for concurrent use: slog serialises its
@@ -214,6 +217,38 @@ func (r *logRecorder) warnings(t *testing.T) []logRecord {
 		warnings = append(warnings, record)
 	}
 	return warnings
+}
+
+// messages returns the Message of every record the Scanner has written so far,
+// at any level, in the order it wrote them.
+//
+// Every level, unlike warnings, because what it serves is a claim that a line
+// was never written at all — and "a configured numbering override matched no
+// season" is logged at info, so a filter on the level would make that claim
+// hold vacuously. Each line is decoded for its message alone, so that a record
+// carrying an attribute logRecord would type differently cannot fail the read.
+func (r *logRecorder) messages(t *testing.T) []string {
+	t.Helper()
+
+	r.mu.Lock()
+	written := r.buf.String()
+	r.mu.Unlock()
+
+	var messages []string
+	for _, line := range strings.Split(written, "\n") {
+		if line == "" {
+			continue
+		}
+		var record struct {
+			// Message is what the record says.
+			Message string `json:"msg"`
+		}
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decoding the log record %q: %v", line, err)
+		}
+		messages = append(messages, record.Message)
+	}
+	return messages
 }
 
 // openIndex opens a migrated, empty index inside the test's own temporary
@@ -911,16 +946,31 @@ func scannerFor(t *testing.T, db *storage.DB, prober *media.Prober) *scanner.Sca
 // the scenario can read back, and shuts it down when the test ends.
 //
 // Every other constructor here discards the log, because what a scan did is
-// visible in the index. This one exists for the exception: the warning that
-// precedes the removal of a root that walked to nothing is written before the
-// rows go, and once they have gone nothing else records that they were ever
-// there.
+// visible in the index. This one exists for the exceptions logRecorder lists —
+// the warning written before a root that walked to nothing loses its rows,
+// say, which once they have gone is the only record they were ever there.
+// recordingScannerFrom is the same for a scenario that needs Options of its
+// own.
 func recordingScanner(t *testing.T, db *storage.DB, fake *fakeFFprobe) (*scanner.Scanner, *logRecorder) {
 	t.Helper()
 
+	return recordingScannerFrom(t, scanner.Options{
+		DB:         db,
+		Prober:     fake.prober(t),
+		Extensions: indexedExtensions,
+	})
+}
+
+// recordingScannerFrom is recordingScanner for a scenario that assembles its
+// own Options — a configured numbering override, say — and still wants the log
+// back. Whatever opts.Logger held is replaced by the recorder, at debug level so
+// that nothing the scan writes is filtered out before a scenario can look.
+func recordingScannerFrom(t *testing.T, opts scanner.Options) (*scanner.Scanner, *logRecorder) {
+	t.Helper()
+
 	recorder := &logRecorder{}
-	logger := slog.New(slog.NewJSONHandler(recorder, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	return scannerWith(t, db, fake.prober(t), logger), recorder
+	opts.Logger = slog.New(slog.NewJSONHandler(recorder, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return scannerFrom(t, opts), recorder
 }
 
 // scannerWith builds a Scanner over an index, a prober and a logger the

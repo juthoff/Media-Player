@@ -132,6 +132,33 @@
 //     ReasonConfusableSeriesFolder with its grapheme joiner escaped as
 //     \u{34F} — and the twin's media_file row; and, once the twin folder is
 //     deleted, an empty report and the first scan's rows still in place
+//  22. a lookalike file beside an episode of a season whose numbering an
+//     override forces withholds the slot and leaves the forced numbering
+//     standing (#426) — checks: the counters of five scans, an incremental, a
+//     full, an unchanged and a recovering rescan among them; the first scan's
+//     Season 02 NumberingMode and every episode's season, episode and
+//     absolute number as a precondition; then, against the first scan's rows,
+//     the series row's ID, UpdatedAt and EpisodeCount, every season's ID,
+//     Number, FolderName, NumberingMode, EpisodeCount and UpdatedAt, and every
+//     episode's ID, MediaFileID, SeasonID, SeasonNumber, EpisodeNumber,
+//     AbsoluteNumber, Title and UpdatedAt; every report entry's Path and
+//     Reason — the twin escaped under ReasonConfusableEpisode, the original
+//     under ReasonConfusableEpisodeIndexed; the twin's media_file row; the
+//     withheld warning's count and its Library and Slots; that no scan logs
+//     the override as matching no season; and, once the twin is deleted, an
+//     empty report and no further warning
+//  23. lookalikes beside every episode of a series' only season withhold the
+//     whole season, so the series is skipped, and its rows are kept (#426) —
+//     checks: the counters of five scans as in scenario 22; against the first
+//     scan's rows, the series row's ID, FolderName, UpdatedAt and
+//     EpisodeCount, the season row's ID, Number, FolderName, NumberingMode,
+//     EpisodeCount and UpdatedAt, and every episode's ID, MediaFileID,
+//     SeasonID, SeasonNumber, EpisodeNumber, AbsoluteNumber, Title and
+//     UpdatedAt; the four report entries by Path and Reason — both twins under
+//     ReasonConfusableEpisode, both originals under
+//     ReasonConfusableEpisodeIndexed; both twins' media_file rows; the
+//     withheld warning's count and its Library and Slots; and, once both twins
+//     are deleted, an empty report and no further warning
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -140,10 +167,10 @@
 //     substitution_unix_test.go drives through the fake ffprobe's afterProbing
 //     hook. The scenarios here change the tree between two scans instead, which
 //     is the household's own editing rather than a race.
-//   - Numbering-mode overrides (#45), which are how a household resolves the
-//     duplicate below by hand. Their wiring is series_internal_test.go's
-//     subject and the rules they force are internal/naming's; nothing here
-//     configures one.
+//   - Numbering-mode overrides (#45) as such — their wiring is
+//     series_internal_test.go's subject and the rules they force are
+//     internal/naming's. Scenario 22 configures one only to show a withheld
+//     slot leaves its forced numbering standing.
 package scanner_test
 
 import (
@@ -162,10 +189,11 @@ import (
 )
 
 // The claimants of episode slot 2 in the lookalike-file scenarios (#419), the
-// extension-twin scenario (#423), the separator-twin scenario (#429) and the
-// zero-width-space scenario (#424). The non-ASCII runes are written as
-// literals, so each constant's comment names them by code point: a diff or an
-// editor may not show them, and a reviewer has to be able to check them.
+// extension-twin scenario (#423), the separator-twin scenario (#429), the
+// zero-width-space scenario (#424) and the withheld-slot scenarios (#426). The
+// non-ASCII runes are written as literals, so each constant's comment names
+// them by code point: a diff or an editor may not show them, and a reviewer
+// has to be able to check them.
 const (
 	// episodeTwo is "02 - Lügen.mp4" with a precomposed U+00FC.
 	episodeTwo = "02 - Lügen.mp4"
@@ -1649,6 +1677,331 @@ func TestRescan(t *testing.T) {
 
 		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwo)
 		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoTwin)
+	})
+
+	t.Run("a lookalike file beside an episode of an override-numbered season withholds the slot and keeps the forced numbering", func(t *testing.T) {
+		// Attributes checked: Counts after each of five scans; the series row's
+		// ID, UpdatedAt and EpisodeCount; every season's ID, Number,
+		// FolderName, NumberingMode, EpisodeCount and UpdatedAt; every
+		// episode's ID, MediaFileID, SeasonID, SeasonNumber, EpisodeNumber,
+		// AbsoluteNumber, Title and UpdatedAt against the first scan's; every
+		// report entry by path and Reason; the twin's media_file row; the
+		// withheld warning's count and attributes; and that no scan logs the
+		// override as matching no season.
+		//
+		// Issue #426. A withheld slot drops one file from what ParseSeries
+		// places, and the season it sits in must still resolve under the mode
+		// the household forced on it. Season 02 is the one detection alone
+		// would read season-relative — its lowest number, 2, is within
+		// naming.MaxSeasonRelativeStart and above Season 01's highest — so a
+		// withheld scan that lost the override would renumber both of its
+		// episodes rather than leave them where the household put them.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 02/"+episodeTwo,
+			"Dark/Season 02/03 - Schuld.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingScannerFrom(t, scanner.Options{
+			DB:         db,
+			Prober:     fake.prober(t),
+			Extensions: indexedExtensions,
+			NumberingOverrides: map[string]map[string]naming.Override{
+				"Serien": {"Dark": {Seasons: map[int]library.NumberingMode{2: library.NumberingAbsolute}}},
+			},
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 3})
+
+		// The precondition the rest rests on: the override took, so Season 02
+		// is absolute and its files sit at E1 and E2 carrying 2 and 3 as their
+		// absolute numbers. Without it the scenario would prove nothing about
+		// the override surviving a withheld scan.
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		seasonsBefore := seasonsOf(t, db, dark.ID)
+		if len(seasonsBefore) != 2 || seasonsBefore[1].NumberingMode != library.NumberingAbsolute ||
+			seasonsBefore[1].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %+v, want Season 01 and an absolute Season 02 with two episodes",
+				seasonsBefore)
+		}
+		episodesBefore := episodesOf(t, db, dark.ID)
+		type slot struct {
+			// season is Episode.SeasonNumber.
+			season int
+			// number is Episode.EpisodeNumber.
+			number int
+			// absolute is Episode.AbsoluteNumber, rendered by show.
+			absolute string
+		}
+		var gotSlots []slot
+		for _, episode := range episodesBefore {
+			gotSlots = append(gotSlots, slot{episode.SeasonNumber, episode.EpisodeNumber, show(episode.AbsoluteNumber)})
+		}
+		wantSlots := []slot{{1, 1, "nil"}, {2, 1, "2"}, {2, 2, "3"}}
+		if !slices.Equal(gotSlots, wantSlots) {
+			t.Fatalf("Dark's episodes sit at %+v, want %+v — S2 forced absolute, so 02 and 03 are E1 "+
+				"and E2 carrying their written numbers", gotSlots, wantSlots)
+		}
+		checkWithheldWarnings(t, recorder, "the first scan", 0, withheldWarning{})
+
+		// INVARIANT: with 02 withheld, Season 02's lowest number is still at most
+		// MaxSeasonRelativeStart, so only the override holds Schuld at E2.
+		// Number 03 above it and this passes vacuously.
+		if 3 > naming.MaxSeasonRelativeStart {
+			t.Fatalf("naming.MaxSeasonRelativeStart is %d: detection alone would now read a Season 02 "+
+				"starting at 03 as absolute, so the withheld-slot scans could no longer show the override "+
+				"surviving — renumber this layout", naming.MaxSeasonRelativeStart)
+		}
+		writeMedia(t, series, "Dark/Season 02/"+episodeTwoTwin, defaultFiller)
+
+		wantReport := []string{
+			"Dark/Season 02/" + episodeTwoTwinEscaped + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 02/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
+		}
+		// checkFirstScanRows asserts the rows every later scan must leave
+		// exactly as the first one wrote them — the series, both seasons with
+		// Season 02 still absolute, and every episode at its forced slot — and
+		// that no scan reported the override as matching nothing. scan names
+		// the run for the failure message.
+		checkFirstScanRows := func(t *testing.T, scan string) {
+			t.Helper()
+
+			// UpdatedAt is stored to the second and these scans run within one,
+			// so it backs up the other fields rather than proving on its own
+			// that no row was rewritten.
+			all := seriesUnder(t, db, roots[0].ID)
+			if len(all) != 1 || all[0].ID != dark.ID || !all[0].UpdatedAt.Equal(dark.UpdatedAt) ||
+				all[0].EpisodeCount != 3 {
+				t.Errorf("after %s, the root's series are %+v, want the first scan's %+v alone with "+
+					"three episodes and its UpdatedAt unmoved", scan, all, dark)
+			}
+
+			seasons := seasonsOf(t, db, dark.ID)
+			if len(seasons) != len(seasonsBefore) {
+				t.Fatalf("after %s, Dark's seasons are %+v, want the first scan's %+v", scan, seasons,
+					seasonsBefore)
+			}
+			for i, season := range seasons {
+				was := seasonsBefore[i]
+				if season.ID != was.ID || season.Number != was.Number || season.FolderName != was.FolderName ||
+					season.NumberingMode != was.NumberingMode || season.EpisodeCount != was.EpisodeCount ||
+					!season.UpdatedAt.Equal(was.UpdatedAt) {
+					t.Errorf("after %s, season %d is %+v, want the first scan's %+v — a withheld slot "+
+						"must leave the forced numbering mode standing", scan, i, season, was)
+				}
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %+v, want the first scan's %+v", scan, episodes,
+					episodesBefore)
+			}
+			for i, episode := range episodes {
+				was := episodesBefore[i]
+				if episode.ID != was.ID || episode.MediaFileID != was.MediaFileID ||
+					episode.SeasonID != was.SeasonID || episode.SeasonNumber != was.SeasonNumber ||
+					episode.EpisodeNumber != was.EpisodeNumber ||
+					!equal(episode.AbsoluteNumber, was.AbsoluteNumber) || episode.Title != was.Title ||
+					!episode.UpdatedAt.Equal(was.UpdatedAt) {
+					t.Errorf("after %s, episode %d is %+v (absolute %s), want the first scan's %+v "+
+						"(absolute %s) — renumbered under detected numbering, the season's episodes "+
+						"would move off the slots the household forced", scan, i, episode,
+						show(episode.AbsoluteNumber), was, show(was.AbsoluteNumber))
+				}
+			}
+
+			if slices.Contains(recorder.messages(t), "a configured numbering override matched no season") {
+				t.Errorf("after %s, the scan logged the override as matching no season — Season 02 "+
+					"was parsed, so the override was consulted and the line misleads an operator", scan)
+			}
+		}
+		// checkWithheld is checkFirstScanRows plus what a withholding scan
+		// adds: both claimants reported, the twin's own row, and one more
+		// withheld warning. warnings is how many the run should leave logged.
+		checkWithheld := func(t *testing.T, scan string, warnings int) {
+			t.Helper()
+
+			checkFirstScanRows(t, scan)
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
+					"original included, and nothing else", scan, got, wantReport)
+			}
+			mediaFileAt(t, db, roots[0].ID, "Dark/Season 02/"+episodeTwoTwin)
+			checkWithheldWarnings(t, recorder, scan, warnings, withheldWarning{Library: "Serien", Slots: 1})
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 4, added: 1, unmatched: 2})
+		checkWithheld(t, "the rescan that added the twin", 1)
+
+		status = runScan(t, s, scanner.Request{Full: true})
+		checkCounts(t, status.Counts, counts{seen: 4, updated: 4, unmatched: 2})
+		checkWithheld(t, "a full rescan", 2)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 4, unmatched: 2})
+		checkWithheld(t, "an unchanged rescan", 3)
+
+		// The household deletes the twin: the slot is no longer withheld, and
+		// Season 02 is parsed whole again under the same override.
+		removeUnder(t, series, "Dark/Season 02/"+episodeTwoTwin)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, removed: 1})
+		checkFirstScanRows(t, "the rescan after the twin was deleted")
+		if got := unmatchedFor(t, db, roots[0].ID); len(got) != 0 {
+			t.Errorf("after the twin was deleted, the root reports %v, want nothing", unmatchedPairs(got))
+		}
+		checkWithheldWarnings(t, recorder, "the rescan after the twin was deleted", 3,
+			withheldWarning{Library: "Serien", Slots: 1})
+	})
+
+	t.Run("lookalikes beside every episode of a series' only season withhold the season and keep its rows", func(t *testing.T) {
+		// Attributes checked: Counts after each of five scans; the series row's
+		// ID, FolderName, UpdatedAt and EpisodeCount; the season row's ID,
+		// Number, FolderName, NumberingMode, EpisodeCount and UpdatedAt; every
+		// episode's ID, MediaFileID, SeasonID, SeasonNumber, EpisodeNumber,
+		// AbsoluteNumber, Title and UpdatedAt against the first scan's; every
+		// report entry by path and Reason; both twins' media_file rows; and
+		// the withheld warning's count and attributes.
+		//
+		// Issue #426. With every slot withheld, ParseSeries places nothing at
+		// all and the series is skipped before any row is written — the path a
+		// lone withheld slot never reaches. Skipped must mean left alone: the
+		// series, its season and its episodes all stay as the first scan wrote
+		// them rather than being pruned as a series with nothing in it. What
+		// keeps them is that nothing in a scan deletes a still-present file's
+		// episode row, not the skip itself, so this pins the outcome either way.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		seasonsBefore := seasonsOf(t, db, dark.ID)
+		if len(seasonsBefore) != 1 || seasonsBefore[0].EpisodeCount != 2 {
+			t.Fatalf("Dark's seasons are %+v, want Season 01 alone with its two episodes", seasonsBefore)
+		}
+		episodesBefore := episodesOf(t, db, dark.ID)
+		if len(episodesBefore) != 2 {
+			t.Fatalf("Dark's episodes are %+v, want the two under Season 01", episodesBefore)
+		}
+		checkWithheldWarnings(t, recorder, "the first scan", 0, withheldWarning{})
+
+		// One twin per slot: an extension twin for episode 1, whose difference
+		// is drawn, and the grapheme-joiner twin for episode 2, whose is not.
+		const episodeOneTwin = "01 - Geheimnisse.m4v"
+		writeMedia(t, series, "Dark/Season 01/"+episodeOneTwin, defaultFiller)
+		writeMedia(t, series, "Dark/Season 01/"+episodeTwoTwin, defaultFiller)
+
+		wantReport := []string{
+			"Dark/Season 01/" + episodeOneTwin + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/01 - Geheimnisse.mp4: " + scanner.ReasonConfusableEpisodeIndexed,
+			"Dark/Season 01/" + episodeTwoTwinEscaped + ": " + naming.ReasonConfusableEpisode,
+			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
+		}
+		// checkFirstScanRows asserts the rows every later scan must leave
+		// exactly as the first one wrote them: the series, its one season and
+		// both episodes. scan names the run for the failure message.
+		checkFirstScanRows := func(t *testing.T, scan string) {
+			t.Helper()
+
+			all := seriesUnder(t, db, roots[0].ID)
+			if len(all) != 1 || all[0].ID != dark.ID || all[0].FolderName != dark.FolderName ||
+				!all[0].UpdatedAt.Equal(dark.UpdatedAt) || all[0].EpisodeCount != 2 {
+				t.Errorf("after %s, the root's series are %+v, want the first scan's %+v alone with "+
+					"both episodes and its UpdatedAt unmoved — a series whose every slot is withheld "+
+					"is skipped, not emptied", scan, all, dark)
+			}
+
+			seasons := seasonsOf(t, db, dark.ID)
+			if len(seasons) != 1 {
+				t.Fatalf("after %s, Dark's seasons are %+v, want the first scan's %+v", scan, seasons,
+					seasonsBefore)
+			}
+			was := seasonsBefore[0]
+			if season := seasons[0]; season.ID != was.ID || season.Number != was.Number ||
+				season.FolderName != was.FolderName || season.NumberingMode != was.NumberingMode ||
+				season.EpisodeCount != was.EpisodeCount || !season.UpdatedAt.Equal(was.UpdatedAt) {
+				t.Errorf("after %s, Dark's season is %+v, want the first scan's %+v", scan, season, was)
+			}
+
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != len(episodesBefore) {
+				t.Fatalf("after %s, Dark's episodes are %+v, want the first scan's %+v — lookalikes "+
+					"must not take a household's indexed episodes away", scan, episodes, episodesBefore)
+			}
+			for i, episode := range episodes {
+				was := episodesBefore[i]
+				if episode.ID != was.ID || episode.MediaFileID != was.MediaFileID ||
+					episode.SeasonID != was.SeasonID || episode.SeasonNumber != was.SeasonNumber ||
+					episode.EpisodeNumber != was.EpisodeNumber ||
+					!equal(episode.AbsoluteNumber, was.AbsoluteNumber) || episode.Title != was.Title ||
+					!episode.UpdatedAt.Equal(was.UpdatedAt) {
+					t.Errorf("after %s, episode %d is %+v, want the first scan's %+v", scan, i, episode, was)
+				}
+			}
+		}
+		// checkWithheld is checkFirstScanRows plus what a withholding scan
+		// adds: all four claimants reported, both twins' own rows, and one more
+		// withheld warning. warnings is how many the run should leave logged.
+		checkWithheld := func(t *testing.T, scan string, warnings int) {
+			t.Helper()
+
+			checkFirstScanRows(t, scan)
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
+				t.Errorf("after %s, the root reports %q, want %q — every claimant of both slots, the "+
+					"originals marked as the files that still play", scan, got, wantReport)
+			}
+			mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeOneTwin)
+			mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoTwin)
+			checkWithheldWarnings(t, recorder, scan, warnings, withheldWarning{Library: "Serien", Slots: 2})
+		}
+
+		// This pins the outcome, not the skip: the rows would survive without
+		// it, since reconcile never deletes an episode row and the prune drops
+		// only empty seasons and series.
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 4, added: 2, unmatched: 4})
+		checkWithheld(t, "the rescan that added the twins", 1)
+
+		status = runScan(t, s, scanner.Request{Full: true})
+		checkCounts(t, status.Counts, counts{seen: 4, updated: 4, unmatched: 4})
+		checkWithheld(t, "a full rescan", 2)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 4, unmatched: 4})
+		checkWithheld(t, "an unchanged rescan", 3)
+
+		// The household deletes both twins: the season is parsed whole again,
+		// and nothing about it was lost while it was withheld.
+		removeUnder(t, series, "Dark/Season 01/"+episodeOneTwin)
+		removeUnder(t, series, "Dark/Season 01/"+episodeTwoTwin)
+
+		status = runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, removed: 2})
+		checkFirstScanRows(t, "the rescan after the twins were deleted")
+		if got := unmatchedFor(t, db, roots[0].ID); len(got) != 0 {
+			t.Errorf("after the twins were deleted, the root reports %v, want nothing", unmatchedPairs(got))
+		}
+		checkWithheldWarnings(t, recorder, "the rescan after the twins were deleted", 3,
+			withheldWarning{Library: "Serien", Slots: 2})
 	})
 
 	t.Run("two files claiming one episode slot are reported rather than resolved", func(t *testing.T) {
