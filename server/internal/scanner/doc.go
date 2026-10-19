@@ -298,7 +298,9 @@
 // at all: writeEpisodes discovers it only after the name parsed and the
 // write itself collided, against a row the removal pass could not touch
 // (maxSeriesFolderFiles' own cap, a removal pass scanRoot skipped outright,
-// or a subtree the walk skipped — see writeEpisodes' own doc). The outcome
+// or a subtree the walk skipped — see writeEpisodes' own doc), or against the
+// old row of a file naming withheld or rejected this scan that a renumber of
+// its season left in a slot it no longer contends for (#427). The outcome
 // is identical to the naming case just above — the row is never at risk,
 // because it is the write that failed rather than anything about the name —
 // but the mechanism is not, which is why the two are two different reasons,
@@ -719,7 +721,10 @@
 // the same way, and the indexed row stays just the same (#423). So is one
 // differing only by the separator after its number or punctuation at the edge
 // of its title, "02 - Lügen-.mp4", which the app shows under the same title
-// (#429).
+// (#429). Keeping the row means keeping its slot too: if the same scan
+// renumbers the season, a sibling whose new number lands on that slot is
+// blocked by the withheld row and reported ReasonEpisodeSlotHeld, not as a
+// duplicate of a file it never shared a number with (#427).
 //
 // And it holds one level up, where there is no tie-break to win but the same
 // two-names-one-rendering problem: two series folders spelled "Die Anfänge",

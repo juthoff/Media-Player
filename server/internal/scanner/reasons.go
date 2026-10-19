@@ -211,22 +211,26 @@ const (
 
 	// ReasonEpisodeSlotHeld is a file whose newly-resolved episode number
 	// collided, in the index's own unique (season, episode number) slot, with
-	// a stale row belonging to a file this run never handed to
-	// naming.ParseSeries at all — maxSeriesFolderFiles' cap, a removal pass
-	// scanRoot skipped outright (a truncated walk, or a root whose pruned-byte
-	// budget ran out), or a subtree the walk skipped (see writeEpisodes's own
-	// doc for each, and slotHolders for how it is told apart from the next
-	// paragraph).
+	// a stale row this scan left standing. Most often the row belongs to a file
+	// this run never handed to naming.ParseSeries at all — maxSeriesFolderFiles'
+	// cap, a removal pass scanRoot skipped outright (a truncated walk, or a root
+	// whose pruned-byte budget ran out), or a subtree the walk skipped (see
+	// writeEpisodes's own doc for each, and slotHolders for how it is told apart
+	// from the next paragraph). It can also belong to a file the parser did see
+	// and withheld or rejected — a naming.ReasonConfusableEpisode claimant, a
+	// naming.ReasonDuplicateEpisode loser, a lost season-folder claim — whose
+	// row still sits at a slot it no longer contends for, because the same
+	// scan renumbered its season (#427).
 	//
 	// It is not a duplicate of anything this scan parsed together: that case
 	// is internal/naming's own per-parse check, naming.ReasonDuplicateEpisode,
 	// which rejects a second file resolving to an already-claimed slot before
 	// either ever reaches a write. A file that check rejected keeps its own
-	// stale row for the same reason an excluded one does, without being this
-	// condition — writeEpisodes tells the two apart by whether the slot's
-	// holder is a path this scan actually handed to the parser, and reports
-	// that case with naming.ReasonDuplicateEpisode instead, the pre-#268
-	// answer (#268).
+	// stale row for the same reason an excluded one does — writeEpisodes tells
+	// a genuine rival apart by the slot's holder being a path this scan
+	// actually handed to the parser and having written the same episode number
+	// as the blocked file, and reports that case with
+	// naming.ReasonDuplicateEpisode instead, the pre-#268 answer (#268, #427).
 	ReasonEpisodeSlotHeld = "the file's resolved episode number is held by another file this scan left untouched"
 
 	// ReasonEpisodeSlotHeldTruncated is not one file's own problem, the same

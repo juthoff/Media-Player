@@ -231,14 +231,15 @@ type walkResult struct {
 // divided across those 6.5 live slots — parsedPaths' entries (a 16-byte
 // string header key, a zero-byte value) run (8+8·16+8)/6.5 ≈ 22 bytes each;
 // pathByID's map[string]string entries (two 16-byte string headers) run
-// (8+8·16+8·16+8)/6.5 ≈ 42 bytes each; and holders' map[episodeSlot]string
+// (8+8·16+8·16+8)/6.5 ≈ 42 bytes each; and holders' map[episodeSlot]slotHolder
 // entries — a 24-byte key (episodeSlot's own 16-byte string header plus its
-// 8-byte int) and a 16-byte string value — run (8+8·24+8·16+8)/6.5 ≈ 52
-// bytes each. Together that is on the order of 116 bytes per entry, rounded
-// up to 120 below. That bucket accounting is the same "provisional, reasoned
-// rather than measured" treatment the rest of this figure already carries —
-// see this doc's own close — not a measurement of this build's actual map
-// layout, which Go does not commit to across releases.
+// 8-byte int) and a 24-byte value (slotHolder's path header plus its written
+// number, #427) — run (8+8·24+8·24+8)/6.5 ≈ 62 bytes each. Together that is on
+// the order of 126 bytes per entry, rounded up to 130. That bucket accounting
+// is the same "provisional, reasoned rather than measured" treatment the rest
+// of this figure already carries — see this doc's own close — not a
+// measurement of this build's actual map layout, which Go does not commit to
+// across releases.
 //
 // Summed across every stage a saturated root's entries are simultaneously
 // live in, one entry costs the process closer to 2.1 KB than the 300 bytes a

@@ -5,9 +5,10 @@
 // function parameters — holders and parsedPaths — precisely so a caller can
 // supply them, and that is what makes this scenario a fixture rather than a
 // staging problem: driven through a scan, arranging for one blocked file's slot
-// to be held by a path the same scan parsed, alongside fifty-one whose holders
-// it did not, means building two whole libraries' worth of collisions and
-// hoping the parser resolves them the way the scenario needs.
+// to be held by a path the same scan parsed and that wrote the same number,
+// alongside fifty-one whose holders it did not parse, means building two whole
+// libraries' worth of collisions and hoping the parser resolves them the way
+// the scenario needs.
 //
 // The index is real. What blocks each queued episode is the schema's own unique
 // index on (season_id, episode_number), so a stubbed repository would prove the
@@ -21,7 +22,8 @@
 //     names, and that writeEpisodes reported no change
 //
 // Out of scope:
-//   - series.go:794, the per-row error that is not a conflict.
+//   - writeEpisodes' errors.Is(result.Err, storage.ErrConflict) arm, the
+//     per-row error that is not a conflict.
 //     MediaFileRepo's and EpisodeRepo's contract is that ErrConflict is the only
 //     error UpsertMany reports per row — internal/storage collapses every SQLite
 //     constraint into it — so no row this fixture can write reaches that arm. It
@@ -40,6 +42,11 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
+// TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap covers the cap
+// withdrawing only what it bounds: one past maxEpisodeSlotHeldFindings
+// slot-held findings fold into the folder's aggregate, while the one blocked
+// file whose holder is a same-number rival this run parsed keeps its
+// naming.ReasonDuplicateEpisode finding. See scenario 1 in the file header.
 func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 	// Attributes checked: the counts and contents of the three finding kinds,
 	// and the changed flag.
@@ -49,7 +56,8 @@ func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 
 	// One folder's worth of slots, all of them already held. The count is one
 	// past the cap so the truncation actually runs, plus the one whose holder
-	// this run parsed — which is what the cap must not take with it.
+	// this run parsed and that wrote the same number — which is what the cap
+	// must not take with it.
 	const (
 		folder = "Dark"
 		held   = maxEpisodeSlotHeldFindings + 1
@@ -111,13 +119,14 @@ func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 	}
 
 	// The distinction the cap must respect. Slot 1's holder is a path this run
-	// parsed, so its loser is a duplicate the parser itself would have rejected
-	// — a different condition with a different explanation. Every other slot's
-	// holder is a path this run never handed to the parser, which is the
-	// slot-held flood the cap exists against.
+	// parsed that wrote the same number, 1, as the file it blocks, so its loser
+	// is a duplicate the parser itself would have rejected — a different
+	// condition with a different explanation. Every other slot's holder is a
+	// path this run never handed to the parser, which is the slot-held flood
+	// the cap exists against.
 	duplicatePath := queue[0].path
-	holders := func() map[episodeSlot]string {
-		return map[episodeSlot]string{{season.ID, 1}: holderPaths[0]}
+	holders := func() map[episodeSlot]slotHolder {
+		return map[episodeSlot]slotHolder{{season.ID, 1}: {holderPaths[0], 1}}
 	}
 	parsed := func() map[string]struct{} {
 		return map[string]struct{}{holderPaths[0]: {}}

@@ -175,14 +175,16 @@ func (s *Scanner) reconcileSeries(
 	// unchanged library never enters, so building it unconditionally on every
 	// call would pay slotHolders' full pass over index.episodes for a value the
 	// common case never reads. See slotHolders' own doc.
-	holders := sync.OnceValue(func() map[episodeSlot]string { return slotHolders(index) })
+	holders := sync.OnceValue(func() map[episodeSlot]slotHolder { return slotHolders(index) })
 
 	folders := plan.folders
 
 	// parsedPaths is every path handed to naming.ParseSeries this run, not
 	// current — a file past maxSeriesFolderFiles' cut keeps its row and its
-	// slot, but planSeries already left it out of folders. See writeEpisodes's
-	// own doc for why the distinction matters (#268).
+	// slot, but planSeries already left it out of folders. Membership alone does
+	// not make a holder a rival: writeEpisodes also requires slotHolder.written
+	// to match (#427). See writeEpisodes's own doc for why the distinction
+	// matters (#268).
 	//
 	// Rebuilt from folders — the folder/below pairs planSeries' grouping kept
 	// for exactly the same reason (a path that passed the same cap) — rather
@@ -253,8 +255,8 @@ func (s *Scanner) reconcileSeries(
 		// season at a time. An episode can move between seasons — a season
 		// folder renumbered shifts its files into slots another season's files
 		// still hold — and a queue scoped to one season cannot see the write
-		// that would free its slot, so it would stall and report a file as a
-		// duplicate of something that was about to move out of its way.
+		// that would free its slot, so it would stall and report a file as
+		// blocked by something that was about to move out of its way.
 		var queue []pendingEpisode
 
 		for _, season := range parsed.Seasons {
@@ -635,9 +637,10 @@ func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatch
 // held when its series folder was withheld, or renders like one that was — the
 // indexed spelling renamed to a third lookalike while the twin stands — or when
 // its folder was parsed and the episode's season number or its (season,
-// episode number) slot is one naming.ParseSeries withheld. The season and slot
-// are read off the stored episode rather than the path, so a season folder
-// renamed to a lookalike spelling of itself is covered too.
+// number as written) slot is one naming.ParseSeries withheld — see
+// episodeWritten. The season and slot are read off the stored episode rather
+// than the path, so a season folder renamed to a lookalike spelling of itself
+// is covered too.
 //
 // The cost is the trade #443 settled on: a file genuinely deleted inside a
 // withheld scope stays listed, and fails to play, until the collision is
@@ -649,8 +652,8 @@ func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatch
 // cached frames still referenced, until either twin goes. A single twin cannot
 // do that, since it collides with nothing once the original is gone, and the
 // warning logWithheld writes shows the case as a non-zero kept beside the
-// withheld series. Once the twin is gone nothing
-// is withheld, holds answers false, and the next scan tombstones what is gone.
+// withheld series. Once the twin is gone nothing is withheld, holds answers
+// false, and the next scan tombstones what is gone.
 //
 // A nil plan, as a movie root has, holds nothing.
 func (p *seriesPlan) holds(stored library.MediaFile) bool {
@@ -714,14 +717,9 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 	// Matched on the number as written, not the resolved one: the stored row
 	// was numbered under whatever mode, anchor and override held when it was
 	// written, and any of those can have moved since while this scan's withheld
-	// slot is resolved under today's. An absolutely numbered row keeps the
-	// written number in AbsoluteNumber; any other row's EpisodeNumber is it.
-	written := episode.EpisodeNumber
-	if episode.AbsoluteNumber != nil {
-		written = *episode.AbsoluteNumber
-	}
+	// slot is resolved under today's.
 	_, seasonWithheld := scope.seasons[episode.SeasonNumber]
-	_, slotWithheld := scope.slots[writtenSlot{episode.SeasonNumber, written}]
+	_, slotWithheld := scope.slots[writtenSlot{episode.SeasonNumber, episodeWritten(episode)}]
 	if seasonWithheld || slotWithheld {
 		p.kept++
 		return true
@@ -892,9 +890,32 @@ type episodeSlot struct {
 	number int
 }
 
+// slotHolder is what slotHolders records about the row holding one
+// episodeSlot: enough for writeEpisodes to tell a same-scan rival for the slot
+// from a stale row left in it.
+type slotHolder struct {
+	// path is the holder's file path below the library root, the key
+	// writeEpisodes joins against parsedPaths.
+	path string
+	// written is the holder's episode number as written in its file name — see
+	// episodeWritten — which a renumber of its season does not move.
+	written int
+}
+
+// episodeWritten is a stored or pending episode row's number as written in its
+// file name, which survives any change of numbering mode, anchor or override:
+// an absolutely numbered row keeps it in AbsoluteNumber, and any other row's
+// EpisodeNumber is it.
+func episodeWritten(episode library.Episode) int {
+	if episode.AbsoluteNumber != nil {
+		return *episode.AbsoluteNumber
+	}
+	return episode.EpisodeNumber
+}
+
 // slotHolders maps every slot the index already has a row for, from before
-// this scan's own writes touch anything, to the path of the file that row
-// belongs to.
+// this scan's own writes touch anything, to the path and number as written of
+// the file that row belongs to.
 //
 // writeEpisodes is the only reader, and the reason it needs this rather than
 // reading storage.ErrConflict alone: a slot writeEpisodes cannot free can be
@@ -910,12 +931,32 @@ type episodeSlot struct {
 // storage.ErrConflict; only cross-referencing the slot's holder against the
 // set of paths this run actually parsed tells them apart.
 //
+// Having been parsed is not enough on its own, though, which is why written
+// rides along with the path. A rejected file's row stays at whatever slot it
+// was written to, and when the same scan renumbers its season that slot is no
+// longer the one it contends for, so a sibling renumbered into it is blocked
+// by a stale row rather than by a duplicate (#427). Two files genuinely
+// contending for one slot this scan wrote the same number in the same season,
+// so a matching written number is what marks the holder as a rival.
+//
+// That holds exactly for files naming.ParseSeries numbered together in one
+// season folder, and only approximately in two other cases, both by choice.
+// A season-folder loser was never numbered this scan, so its written number
+// was resolved under the old folder's mode and anchor: it counts as a rival
+// only when it wrote the same number as the winner's file, and is otherwise
+// reported as a stale hold, whatever the two resolved numbers say — its own
+// naming.ReasonDuplicateSeasonFolder finding already names the real conflict.
+// And a stored written number reflects the parser that wrote the row, so a
+// naming release that changes how a path's number is read can make a genuine
+// rival look stale for one scan; ReasonEpisodeSlotHeld is the safer of the two
+// answers to be wrong in.
+//
 // Called at most once per reconcileSeries call, from the same rootIndex every
 // other change-detection decision in this file already reads — reconcileSeries
 // wraps it in sync.OnceValue, so distinguishing the two costs no query beyond
 // the one loadRoot already paid for, and no pass over index.episodes on a
 // call that never reaches writeEpisodes's stall branch at all.
-func slotHolders(index rootIndex) map[episodeSlot]string {
+func slotHolders(index rootIndex) map[episodeSlot]slotHolder {
 	// The path rather than the identifier: writeEpisodes tests the holder
 	// against a set of paths, and an identifier would miss every lookup
 	// silently rather than fail to compile.
@@ -924,7 +965,7 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 		pathByID[file.ID] = file.RelativePath
 	}
 
-	holders := make(map[episodeSlot]string, len(index.episodes))
+	holders := make(map[episodeSlot]slotHolder, len(index.episodes))
 	for _, episode := range index.episodes {
 		// Cannot miss in practice: episode.media_file_id cascades from
 		// media_file, and both maps come from the one loadRoot snapshot, so a
@@ -933,7 +974,7 @@ func slotHolders(index rootIndex) map[episodeSlot]string {
 		// unattributed slot, which writeEpisodes reads as excluded, the safer
 		// of its two answers to be wrong in.
 		if path, known := pathByID[episode.MediaFileID]; known {
-			holders[episodeSlot{episode.SeasonID, episode.EpisodeNumber}] = path
+			holders[episodeSlot{episode.SeasonID, episode.EpisodeNumber}] = slotHolder{path, episodeWritten(episode)}
 		}
 	}
 	return holders
@@ -1022,8 +1063,9 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // exactly the kind of bulk shift this stall can catch on.
 //
 // A blocked file defaults to ReasonEpisodeSlotHeld, and is downgraded to
-// naming.ReasonDuplicateEpisode only when holders names the slot's holder and
-// that holder's path is in parsedPaths — the set of paths this run actually
+// naming.ReasonDuplicateEpisode only when holders names the slot's holder,
+// that holder wrote the same episode number as the blocked file, and its path
+// is in parsedPaths — the set of paths this run actually
 // handed to naming.ParseSeries, which reconcileSeries builds alongside
 // folders and passes down rather than current itself: a file past
 // maxSeriesFolderFiles' cut is walked and probed, so it stays in current with
@@ -1037,9 +1079,13 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // placed as episodes wanting one slot, but says nothing about a file it
 // placed and then rejected, whose stale row is exactly as unmovable as an
 // excluded one without being the condition ReasonEpisodeSlotHeld describes.
-// holders' values and parsedPaths' keys are both root-relative paths for
-// exactly this join. See ReasonEpisodeSlotHeld's and slotHolders' own docs
-// (#268).
+// The written-number test narrows that to a holder that is a rival for this
+// very slot: a rejected file whose stale row sits in a slot it no longer
+// contends for, because this scan renumbered its season, is blocking the file
+// rather than duplicating it, and is reported ReasonEpisodeSlotHeld like an
+// excluded holder (#427). holders' paths and parsedPaths' keys are both
+// root-relative paths for exactly this join. See ReasonEpisodeSlotHeld's and
+// slotHolders' own docs (#268).
 //
 // Both are sync.OnceValue-wrapped rather than plain maps: reconcileSeries
 // builds them for every call, but this join is the only place either is
@@ -1062,7 +1108,7 @@ func (s *Scanner) writeEpisodes(
 	ctx context.Context,
 	folder string,
 	queue []pendingEpisode,
-	holders func() map[episodeSlot]string,
+	holders func() map[episodeSlot]slotHolder,
 	parsedPaths func() map[string]struct{},
 ) ([]finding, bool, error) {
 	changed := false
@@ -1137,18 +1183,21 @@ func (s *Scanner) writeEpisodes(
 			// slot apart by who is still holding it: a path parsedPaths never
 			// reached belongs to a file this scan's own protections excluded
 			// from the queue, and gets ReasonEpisodeSlotHeld; a path
-			// parsedPaths does list is a file this scan parsed and rejected
-			// itself, which already has its own naming reason for that, and
-			// reusing naming.ReasonDuplicateEpisode here — the pre-#268
-			// answer — keeps one condition to one explanation rather than
-			// adding a second, misleading one.
+			// parsedPaths does list, with the same number as written, is a
+			// same-scan rival this scan parsed and rejected itself, which
+			// already has its own naming reason for that, and reusing
+			// naming.ReasonDuplicateEpisode here — the pre-#268 answer — keeps
+			// one condition to one explanation rather than adding a second,
+			// misleading one. A parsed holder with a different number as
+			// written is a stale row left behind by a renumber, not a rival,
+			// and gets ReasonEpisodeSlotHeld too (#427).
 			findings := make([]finding, 0, len(blocked))
 			slotHeld := 0
 			for _, item := range blocked {
 				reason := ReasonEpisodeSlotHeld
 				slot := episodeSlot{item.episode.SeasonID, item.episode.EpisodeNumber}
-				if holder, held := holders()[slot]; held {
-					if _, sawThisRun := parsedPaths()[holder]; sawThisRun {
+				if holder, held := holders()[slot]; held && holder.written == episodeWritten(item.episode) {
+					if _, sawThisRun := parsedPaths()[holder.path]; sawThisRun {
 						reason = naming.ReasonDuplicateEpisode
 					}
 				}

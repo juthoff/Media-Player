@@ -445,9 +445,16 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // writeEpisodes defaults to it for a slot held by a file this scan's own
 // protections excluded from the queue — or, rarer, one it cannot attribute
 // at all, the safer of slotHolders' two answers to be wrong in — and only
-// steps aside for one a household's own naming collided with, which keeps
+// steps aside for a same-scan rival that wrote the same number, which keeps
 // naming.ReasonDuplicateEpisode, the pre-#268 answer, and falls to
-// tierOrdinary below like naming's other ordinary reasons.
+// tierOrdinary below like naming's other ordinary reasons. Since #427 a
+// household can reach it too, through a lookalike, duplicate or
+// season-folder-losing incumbent whose stale row a renumber left in a
+// sibling's slot — and every sibling below it whose own move that row then
+// blocks. That path is bounded only per series folder, by the same
+// maxEpisodeSlotHeldFindings fold as the rest, not per root: several crafted
+// folders can still crowd this tier, the residual of the strict tier order
+// #291 already accepts and #298's per-folder fold left open.
 // ReasonEpisodeSlotHeldTruncated sits beside it for a related but distinct
 // reason again (#298): it is the aggregate stand-in for individual
 // ReasonEpisodeSlotHeld findings writeEpisodes could not afford to keep

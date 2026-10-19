@@ -73,8 +73,9 @@
 //     moved (#268)
 //  7. a slot's holder can also be a file this scan itself parsed and rejected
 //     as a same-scan duplicate, not one it excluded — checks: both the loser
-//     and the file its stale row then blocks report naming.ReasonDuplicateEpisode,
-//     never ReasonEpisodeSlotHeld, and the loser's row is untouched (#268)
+//     and the file its stale row then blocks, which wrote the same episode
+//     number, report naming.ReasonDuplicateEpisode, never ReasonEpisodeSlotHeld,
+//     and the loser's row is untouched (#268, #427)
 //  8. the third exclusion cause, a series folder's own cap, is told apart
 //     from a same-scan duplicate the same as the other two — checks: the
 //     blocked file reports ReasonEpisodeSlotHeld and never
@@ -116,15 +117,16 @@
 //     for losing a naming.ReasonDuplicateSeasonFolder claim, not only for
 //     losing naming.ReasonDuplicateEpisode's own per-parse check — checks:
 //     the losing folder's file reports naming.ReasonDuplicateSeasonFolder,
-//     and the file its stale row then blocks reports naming.ReasonDuplicateEpisode,
-//     never ReasonEpisodeSlotHeld (#299)
+//     and the file its stale row then blocks, which wrote the same episode
+//     number, reports naming.ReasonDuplicateEpisode, never
+//     ReasonEpisodeSlotHeld (#299, #427)
 //  15. one writeEpisodes stall batch can carry two blocked files that resolve
 //     to different reasons, exercising the discriminator's per-item nature
 //     rather than a per-batch shortcut — checks: in one reconcileSeries call
 //     over one series folder, a file a truncation excluded reports
-//     ReasonEpisodeSlotHeld and a file a same-scan duplicate's loser blocks
-//     reports naming.ReasonDuplicateEpisode, both out of the very same final
-//     stall (#299)
+//     ReasonEpisodeSlotHeld and a file blocked by a same-scan duplicate's
+//     loser that wrote the same number reports naming.ReasonDuplicateEpisode,
+//     both out of the very same final stall (#299, #427)
 //  16. a configured numbering override that never matched a folder or a
 //     season during a scan is logged once per entry, and one that did match
 //     logs nothing — checks: a series-level override naming a folder this
@@ -147,6 +149,30 @@
 //     and that a numbering override keyed by either withheld spelling logs no
 //     "matched no series folder" or "matched no season" line, while one naming
 //     a folder that does not exist still does
+//  18. a lookalike claimant whose stale row sits in a slot this scan's
+//     renumber moved a sibling into blocks that sibling rather than
+//     duplicating it — checks: the twin reports naming.ReasonConfusableEpisode,
+//     the indexed claimant ReasonConfusableEpisodeIndexed, the renumbered
+//     sibling ReasonEpisodeSlotHeld and never naming.ReasonDuplicateEpisode,
+//     and every stored season and episode row is the first scan's (#427)
+//  19. the same for a holder that lost naming.ReasonDuplicateEpisode's own
+//     per-parse check — checks: the loser reports naming.ReasonDuplicateEpisode,
+//     the renumbered sibling ReasonEpisodeSlotHeld, and the stored season 2
+//     rows, with the winner written to the free slot (#427)
+//  20. in an absolute season, where a row's stored EpisodeNumber differs from
+//     the number it was written with, a genuine same-scan duplicate is still
+//     reported as one — checks: both files writing 5 report
+//     naming.ReasonDuplicateEpisode, and the stored rows are the first scan's
+//     (#427)
+//  21. the same as 18 for a holder that lost a
+//     naming.ReasonDuplicateSeasonFolder claim and wrote a different number
+//     than the file it blocks — checks: both losing-folder files report
+//     naming.ReasonDuplicateSeasonFolder, the blocked file
+//     ReasonEpisodeSlotHeld, and the stored season 2 mode and episode rows
+//     (#427)
+//  22. episodeWritten reads the number as written off an episode row —
+//     checks: its return value for a row with an AbsoluteNumber and for one
+//     without
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -1400,7 +1426,10 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 // "Zweitkopie" as naming.ReasonDuplicateEpisode; Zweitkopie's row from the
 // first scan is left standing, since it is still on the mount. Anfang is
 // then queued to write into that same slot and collides with exactly the row
-// its own sibling finding already explains — reporting Anfang with
+// its own sibling finding already explains. Zweitkopie having been parsed is
+// not on its own what makes that a duplicate — both files wrote 1, so the
+// holder is a rival for this very slot rather than a stale row a renumber left
+// behind, which scenarios 18 through 21 cover (#427). Reporting Anfang with
 // ReasonEpisodeSlotHeld instead would tell the household a file this scan
 // "left untouched" is in its way, when the true answer is sitting in the very
 // same report.
@@ -1746,9 +1775,12 @@ func TestWriteEpisodesAggregatesSlotHeldFloodPerFolder(t *testing.T) {
 // naming.ReasonDuplicateEpisode is least obviously right, since the blocked
 // file's own sibling finding says nothing about episode duplicates).
 // writeEpisodes' discriminator does not read which of naming's two rejection
-// reasons the holder carries — only whether parsedPaths contains its path at
-// all — so this already takes the naming.ReasonDuplicateEpisode branch, but
-// nothing exercised it before now. See scenario 14 in the file header (#299).
+// reasons the holder carries — only whether parsedPaths contains its path and
+// whether it wrote the same episode number as the blocked file — so this takes
+// the naming.ReasonDuplicateEpisode branch because both files here wrote 1.
+// Scenario 21 is the same shape with the numbers apart, where the holder is a
+// stale row rather than a rival (#427). See scenario 14 in the file header
+// (#299).
 //
 // The fixture: a first scan indexes "Dark/Staffel 01/01 - Folge.mp4" alone,
 // taking season 1's only claim and its one episode. The second scan adds a
@@ -1761,9 +1793,9 @@ func TestWriteEpisodesAggregatesSlotHeldFloodPerFolder(t *testing.T) {
 // Staffel 01's file as naming.ReasonDuplicateSeasonFolder and hands only
 // Season 1's file to the season group, which then queues to write into
 // exactly the slot Staffel 01's stale row still holds. Staffel 01's file was
-// itself handed to naming.ParseSeries this run — it is in parsedPaths — so
-// the blocked write must report naming.ReasonDuplicateEpisode, not
-// ReasonEpisodeSlotHeld.
+// itself handed to naming.ParseSeries this run — it is in parsedPaths — and
+// wrote the same number, 1, as Neu, so the blocked write must report
+// naming.ReasonDuplicateEpisode, not ReasonEpisodeSlotHeld.
 func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.T) {
 	t.Parallel()
 
@@ -1827,7 +1859,8 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 	if !slices.Equal(findings, want) {
 		t.Errorf("the second scan reports %v, want %v — Staffel 01's file lost the season's own "+
 			"claim, not a same-scan episode duplicate, but it was still handed to naming.ParseSeries "+
-			"this run, so the file its stale row then blocks must report naming.ReasonDuplicateEpisode "+
+			"this run and wrote the same number, so the file its stale row then blocks must report "+
+			"naming.ReasonDuplicateEpisode "+
 			"rather than ReasonEpisodeSlotHeld's claim that a file this scan left untouched is in "+
 			"its way", findings, want)
 	}
@@ -1865,7 +1898,8 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 // 9's write is attempted first in the pass that stalls, since the retry loop
 // sorts by season number, and both fail for reasons that have nothing to do
 // with each other — one blocked by a file this run never reached, the other
-// by a file this run reached and rejected itself.
+// by a file this run reached and rejected itself, and which wrote the same
+// number it did (#427).
 func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) {
 	t.Parallel()
 
@@ -1990,6 +2024,309 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 			},
 		},
 	})
+}
+
+// addSeasonFile adds one named file to a synthetic library with a real
+// media_file row behind it, for the scenarios whose file names have to differ
+// from seasonEpisodes' fixed "NN - Folge.mp4" — a lookalike twin, a same-number
+// rival, a file in a second spelling of a season folder.
+func addSeasonFile(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile, relPath string) {
+	t.Helper()
+
+	stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: relPath,
+		Playable:     true,
+	})
+	if err != nil {
+		t.Fatalf("seeding %q: %v", relPath, err)
+	}
+	current[relPath] = stored
+}
+
+// rescan runs a second, complete pass over current against what the index
+// holds after the first one, the shape every stale-holder scenario's second
+// scan takes: loadRoot, then planSeries and reconcileSeries over that index,
+// with no walk truncation, no skipped subtree and no removal pass.
+func rescan(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) []finding {
+	t.Helper()
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index between the two scans: %v", err)
+	}
+
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(t.Context(), lib, s.planSeries(lib, current, false, false, nil, index),
+		current, nil, index, nil, &summary)
+	if err != nil {
+		t.Fatalf("the second reconcileSeries: %v", err)
+	}
+	return findings
+}
+
+// darkWithAbsoluteSeasonTwo is the first scan scenarios 18 through 20 share:
+// season 1 written 1, 2 and 3, and season 2 written 5 and 6, which continues
+// season 1's count and so is read as absolute — stored as episodes 2 and 3,
+// with 5 and 6 kept as their AbsoluteNumber. Scenario 21 checks its own first
+// scan against it too, since the stored rows do not record which spelling of
+// the season folder wrote them.
+var darkWithAbsoluteSeasonTwo = []storedSeasonWant{
+	{
+		number:   1,
+		mode:     library.NumberingSeasonRelative,
+		episodes: []storedEpisodeWant{{number: 1}, {number: 2}, {number: 3}},
+	},
+	{
+		number: 2,
+		mode:   library.NumberingAbsolute,
+		episodes: []storedEpisodeWant{
+			{number: 2, absolute: ptrTo(5)},
+			{number: 3, absolute: ptrTo(6)},
+		},
+	},
+}
+
+// indexDarkWithAbsoluteSeasonTwo builds and runs darkWithAbsoluteSeasonTwo's
+// first scan, checks it stored what that fixture says, and returns the library
+// ready for a second scan.
+func indexDarkWithAbsoluteSeasonTwo(t *testing.T) (*Scanner, library.Library, map[string]library.MediaFile) {
+	t.Helper()
+
+	s, lib := reconciler(t)
+	current := make(map[string]library.MediaFile)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 2", 5, 6)
+
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case is "+
+			"about", findings)
+	}
+	checkStoredSeasons(t, s, lib, darkWithAbsoluteSeasonTwo)
+	return s, lib, current
+}
+
+// TestWriteEpisodesReportsStaleWithheldHolderAsSlotHeld covers #427 for a
+// holder withheld as a lookalike. See scenario 18 in the file header.
+//
+// The second scan drops season 1's third file from current — season 2's anchor
+// falls from 3 to 2, so every season 2 file resolves one slot higher — and adds
+// "06 - Folge.m4v" beside "06 - Folge.mp4", two names that read alike, so
+// naming.ParseSeries withholds written slot 6 and parses neither. "05 -
+// Folge.mp4" then wants episode 3, which 06's stale row still holds. That
+// holder was parsed this run, which the pre-#427 rule took as enough to call
+// 05 a duplicate — but 06 wrote 6 and 05 wrote 5, so the two never contended
+// for one slot: 05 is blocked by a row the renumber left behind.
+func TestWriteEpisodesReportsStaleWithheldHolderAsSlotHeld(t *testing.T) {
+	// Attributes checked: the exact findings of the second reconcileSeries —
+	// both lookalike claimants' reasons and the blocked file's
+	// ReasonEpisodeSlotHeld — and the stored season and episode rows, unchanged.
+	t.Parallel()
+
+	s, lib, current := indexDarkWithAbsoluteSeasonTwo(t)
+
+	delete(current, "Dark/Season 1/03 - Folge.mp4")
+	const twin = "Dark/Season 2/06 - Folge.m4v"
+	addSeasonFile(t, s, lib, current, twin)
+
+	findings := rescan(t, s, lib, current)
+
+	want := []finding{
+		{"Dark/Season 2/06 - Folge.m4v", naming.ReasonConfusableEpisode},
+		{"Dark/Season 2/06 - Folge.mp4", ReasonConfusableEpisodeIndexed},
+		{"Dark/Season 2/05 - Folge.mp4", ReasonEpisodeSlotHeld},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the second scan reports %v, want %v — 06's stale row sits in the slot 05 is "+
+			"renumbered into, but 06 wrote a different number than 05, so it blocks 05 rather "+
+			"than duplicating it", findings, want)
+	}
+
+	// Nothing in season 2 could be written: 05 is blocked and both 06 claimants
+	// are withheld, so every row is the first scan's. Season 1's third row
+	// stands too, since this fixture runs no removal pass.
+	checkStoredSeasons(t, s, lib, darkWithAbsoluteSeasonTwo)
+}
+
+// TestWriteEpisodesReportsStaleDuplicateLoserHolderAsSlotHeld covers #427 for
+// a holder that lost naming.ReasonDuplicateEpisode's own per-parse check. See
+// scenario 19 in the file header.
+//
+// The same renumber as scenario 18, with "06 - Anfang.mp4" added instead of a
+// lookalike: Anfang sorts first, takes written slot 6 and is written to
+// episode 4, and "06 - Folge.mp4" loses as a duplicate, keeping its stale row
+// at episode 3 — the slot 05 is renumbered into. 06 wrote 6, 05 wrote 5, so 05
+// is blocked, not a duplicate.
+func TestWriteEpisodesReportsStaleDuplicateLoserHolderAsSlotHeld(t *testing.T) {
+	// Attributes checked: the exact findings of the second reconcileSeries —
+	// the loser's naming.ReasonDuplicateEpisode and the blocked file's
+	// ReasonEpisodeSlotHeld — and the stored season 2 rows, including the
+	// winner's new one.
+	t.Parallel()
+
+	s, lib, current := indexDarkWithAbsoluteSeasonTwo(t)
+
+	delete(current, "Dark/Season 1/03 - Folge.mp4")
+	addSeasonFile(t, s, lib, current, "Dark/Season 2/06 - Anfang.mp4")
+
+	findings := rescan(t, s, lib, current)
+
+	want := []finding{
+		{"Dark/Season 2/06 - Folge.mp4", naming.ReasonDuplicateEpisode},
+		{"Dark/Season 2/05 - Folge.mp4", ReasonEpisodeSlotHeld},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the second scan reports %v, want %v — the duplicate loser's stale row sits in "+
+			"the slot 05 is renumbered into, but it wrote 6 and 05 wrote 5, so it blocks 05 "+
+			"rather than duplicating it", findings, want)
+	}
+
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		darkWithAbsoluteSeasonTwo[0],
+		{
+			// 05 and the loser keep their first-scan rows; the winner takes the
+			// free episode 4, with the number it was written with alongside.
+			number: 2,
+			mode:   library.NumberingAbsolute,
+			episodes: []storedEpisodeWant{
+				{number: 2, absolute: ptrTo(5)},
+				{number: 3, absolute: ptrTo(6)},
+				{number: 4, absolute: ptrTo(6)},
+			},
+		},
+	})
+}
+
+// TestWriteEpisodesReportsAbsoluteSameScanDuplicateAsSuch covers the other
+// side of #427's written-number test in an absolute season, where the number
+// as written and the stored EpisodeNumber differ. See scenario 20 in the file
+// header.
+//
+// Nothing is renumbered: the second scan only adds "05 - Anfang.mp4", which
+// sorts first, wins written slot 5 and is queued for episode 2 — the slot "05 -
+// Folge.mp4", the loser, still holds. Both wrote 5, so this is a genuine
+// same-scan duplicate and the blocked winner must say so. A comparison that
+// read the holder's number from AbsoluteNumber and the blocked file's from
+// EpisodeNumber, or the other way round, would see 5 against 2 and call it
+// ReasonEpisodeSlotHeld.
+func TestWriteEpisodesReportsAbsoluteSameScanDuplicateAsSuch(t *testing.T) {
+	// Attributes checked: the exact findings of the second reconcileSeries —
+	// naming.ReasonDuplicateEpisode for both 05 files — and the stored rows,
+	// unchanged.
+	t.Parallel()
+
+	s, lib, current := indexDarkWithAbsoluteSeasonTwo(t)
+
+	const winner = "Dark/Season 2/05 - Anfang.mp4"
+	addSeasonFile(t, s, lib, current, winner)
+
+	findings := rescan(t, s, lib, current)
+
+	want := []finding{
+		{"Dark/Season 2/05 - Folge.mp4", naming.ReasonDuplicateEpisode},
+		{winner, naming.ReasonDuplicateEpisode},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the second scan reports %v, want %v — both files wrote 5 in one absolute season, "+
+			"so the winner's blocked write is the duplicate its sibling finding already explains",
+			findings, want)
+	}
+
+	checkStoredSeasons(t, s, lib, darkWithAbsoluteSeasonTwo)
+}
+
+// TestWriteEpisodesReportsSeasonFolderLoserOfAnotherSlotAsSlotHeld covers
+// #427 for a holder that lost a naming.ReasonDuplicateSeasonFolder claim —
+// scenario 14's shape, but with the two folders numbered differently. See
+// scenario 21 in the file header.
+//
+// The first scan reads "Staffel 02" as absolute, storing 05 and 06 at episodes
+// 2 and 3. The second adds "Season 2/03 - Neu.mp4", and "Season 2" beats
+// "Staffel 02" for season 2's claim, so both Staffel files are rejected and
+// keep their rows. Season 2 now holds only Neu, written 3, which is queued for
+// episode 3 — held by Staffel's 06, which wrote 6. Parsed, but no rival for
+// that slot, so Neu is blocked rather than duplicated.
+func TestWriteEpisodesReportsSeasonFolderLoserOfAnotherSlotAsSlotHeld(t *testing.T) {
+	// Attributes checked: the exact findings of the second reconcileSeries —
+	// both Staffel files' naming.ReasonDuplicateSeasonFolder and Neu's
+	// ReasonEpisodeSlotHeld — and the stored season 2 episode rows.
+	t.Parallel()
+
+	s, lib := reconciler(t)
+	current := make(map[string]library.MediaFile)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2, 3)
+	seasonEpisodes(t, s, lib, current, "Dark/Staffel 02", 5, 6)
+
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case is "+
+			"about", findings)
+	}
+	checkStoredSeasons(t, s, lib, darkWithAbsoluteSeasonTwo)
+
+	const neu = "Dark/Season 2/03 - Neu.mp4"
+	addSeasonFile(t, s, lib, current, neu)
+
+	findings := rescan(t, s, lib, current)
+
+	want := []finding{
+		{"Dark/Staffel 02/05 - Folge.mp4", naming.ReasonDuplicateSeasonFolder},
+		{"Dark/Staffel 02/06 - Folge.mp4", naming.ReasonDuplicateSeasonFolder},
+		{neu, ReasonEpisodeSlotHeld},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the second scan reports %v, want %v — Staffel 02's 06 holds the slot Neu wants, "+
+			"but it wrote 6 and Neu wrote 3, so it blocks Neu rather than duplicating it",
+			findings, want)
+	}
+
+	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+		darkWithAbsoluteSeasonTwo[0],
+		{
+			// The season row now carries the winning folder and its mode, but
+			// its episodes are still the losing folder's stale rows: Neu's write
+			// never committed.
+			number: 2,
+			mode:   library.NumberingSeasonRelative,
+			episodes: []storedEpisodeWant{
+				{number: 2, absolute: ptrTo(5)},
+				{number: 3, absolute: ptrTo(6)},
+			},
+		},
+	})
+}
+
+// TestEpisodeWritten covers the number writeEpisodes and holds compare an
+// episode row on. See scenario 22 in the file header.
+func TestEpisodeWritten(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		episode library.Episode
+		want    int
+	}{
+		{
+			name:    "an absolutely numbered row was written with its AbsoluteNumber",
+			episode: library.Episode{EpisodeNumber: 2, AbsoluteNumber: ptrTo(5)},
+			want:    5,
+		},
+		{
+			name:    "any other row was written with its EpisodeNumber",
+			episode: library.Episode{EpisodeNumber: 3},
+			want:    3,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: episodeWritten's return value.
+			t.Parallel()
+
+			if got := episodeWritten(tc.episode); got != tc.want {
+				t.Errorf("episodeWritten(%+v) = %d, want %d", tc.episode, got, tc.want)
+			}
+		})
+	}
 }
 
 // TestReconcileSeriesNumberingOverride covers the wiring issue #45 adds: that
