@@ -93,6 +93,22 @@
 // is left as it is, because it is also how two words end up separated, and the
 // same whitespace collapse that already tidies up a plain space handles it too.
 //
+// The bidi-formatting characters are one part of Unicode's format category,
+// and the rest of it comes out with them — a zero-width space, a soft hyphen,
+// a tag character — because it draws nothing and only lets two titles that
+// look identical compare apart. Two kinds of format character are kept. The
+// two zero-width joiners are ordinary content in Persian and several Indic
+// scripts, where removing one corrupts a word. The prepended concatenation
+// marks — U+0600 ARABIC NUMBER SIGN, U+06DD ARABIC END OF AYAH and eleven
+// more — draw a visible sign spanning the digits after them, so removing one
+// would make two names that render differently read alike (#421). What
+// decides is drawing, not Unicode's default-ignorable list: U+FFF9-U+FFFB
+// INTERLINEAR ANNOTATION and the Egyptian hieroglyph format controls are off
+// that list too, but draw no glyph of their own and are removed with the rest.
+// A mark is visible like a letter, so a name of nothing but one is a real
+// title, and one inside a year's brackets, "Film (؀1982)", means the bracket
+// holds no plain year and stays in the title.
+//
 // A name left with nothing at all is a name that parsed to nothing, and takes
 // the answer that already exists for one — a film is reported rather than
 // indexed under a blank, a series falls back to its folder name with the same
@@ -362,9 +378,13 @@
 // precomposed ä beside the decomposed "a" plus combining diaeresis a Mac can
 // write over SMB. Names are compared in Unicode canonical form (NFC), so
 // canonically equivalent spellings — the Kelvin sign and K among them — are one
-// name (#406). Before that, every rune Unicode defines as default-ignorable is
-// dropped, a combining grapheme joiner or a variation selector as much as a
-// zero-width space, because none of them draws anything: "Die Anfänge" with a
+// name (#406). Before that, every rune that draws nothing is dropped: every
+// rune Unicode defines as default-ignorable, a combining grapheme joiner or a
+// variation selector as much as a zero-width space, and the format characters
+// the titles drop that sit off that list, U+FFF9-U+FFFB among them. A
+// prepended concatenation mark is format too but draws, so it is kept and
+// compared like a letter: "Season ۝12" and "Season 12" are not lookalikes
+// (#421). "Die Anfänge" with a
 // grapheme joiner spliced between the "a" and its diaeresis is still a
 // lookalike of the precomposed spelling, though the joiner keeps the two from
 // composing (#413). The Hangul fillers are the one exception: they are

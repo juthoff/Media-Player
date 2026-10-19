@@ -35,7 +35,9 @@
 //     (#420) — a folder of two Hangul fillers, of one choseong filler, of a
 //     variation selector-16, or of a filler, a space and a joiner, each marked
 //     one U+FFFD per rune, beside a heart with its emoji selector, which is a
-//     title and keeps the selector
+//     title and keeps the selector; and a folder carrying a prepended
+//     concatenation mark, or named in one alone, which keeps it as a title
+//     rather than dropping it or marking it (#421)
 //  2. a series folder that is not a single directory below the root is refused
 //     outright — checks: ParsedSeries.FolderName, ParsedSeries.Seasons,
 //     Unmatched.Reason and Unmatched.Path for every path handed in, and that
@@ -95,8 +97,10 @@
 //     scrub kept it by default or by its carve-out for a whitespace control
 //     (#391), and one where a Hangul filler is all that follows the number,
 //     which is empty, or stands between the number's separators and the
-//     words, which is trimmed off with them (#420) — checks:
-//     ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
+//     words, which is trimmed off with them (#420), and a prepended
+//     concatenation mark inside the title or as all that follows the number,
+//     which is kept, beside an interlinear annotation anchor, which is still
+//     dropped (#421) — checks: ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
 //
@@ -316,9 +320,10 @@ func TestParseSeriesTitle(t *testing.T) {
 		},
 		{
 			// The two kept joiners survive both scrubbing fallbacks by design:
-			// StripControlAndBidi carves them out of its otherwise-blanket Cf
-			// removal because they are real content in the scripts that rely
-			// on them, and strings.Fields does not treat them as whitespace.
+			// StripControlAndBidi carves them out of its Cf removal — one of
+			// two carve-outs, beside the prepended concatenation marks (#421) —
+			// because they are real content in the scripts that rely on them,
+			// and strings.Fields does not treat them as whitespace.
 			// parseTitleAndYear refuses a title that renders as nothing
 			// (#342), and the folder-name fallback hands on what still
 			// renders as nothing (#382), so this folder reaches the marking
@@ -455,6 +460,25 @@ func TestParseSeriesTitle(t *testing.T) {
 			folder:     "Herz " + heavyBlackHeart + variationSelector16,
 			wantFolder: "Herz " + heavyBlackHeart + variationSelector16,
 			want:       "Herz " + heavyBlackHeart + variationSelector16,
+			year:       nil,
+		},
+		{
+			// #421: the end of ayah is category Cf, but it draws, so the title
+			// keeps it rather than storing a series the share never showed.
+			name:       "a folder whose title carries an Arabic end of ayah",
+			folder:     "Sura " + arabicEndOfAyah + "12",
+			wantFolder: "Sura " + arabicEndOfAyah + "12",
+			want:       "Sura " + arabicEndOfAyah + "12",
+			year:       nil,
+		},
+		{
+			// Before #421 the mark was dropped and this folder reached the
+			// marking fallback, titled U+FFFD. It draws, so the first parse
+			// already yields a title and no fallback runs.
+			name:       "a folder named in an Arabic number sign alone",
+			folder:     arabicNumberSign,
+			wantFolder: arabicNumberSign,
+			want:       arabicNumberSign,
 			year:       nil,
 		},
 		{
@@ -1904,8 +1928,8 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				// The guard on all of the above: away from the extension
 				// boundary a joiner is ordinary title content — Persian and
 				// several Indic scripts write it between two glyphs — and
-				// StripControlAndBidi keeps it, unlike every other category Cf
-				// character it removes. ParseSeries is where that is worth
+				// StripControlAndBidi keeps it, unlike most of category Cf, which
+				// it removes. ParseSeries is where that is worth
 				// re-asserting rather than only on ParseMovie's path
 				// (naming_test.go's "a zero-width joiner, kept rather than
 				// stripped"), because this path hands stripExtension the raw
@@ -1963,6 +1987,28 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				name:      "a tab right after the dot, which the old literal test already saw",
 				file:      "01 - Der Wald." + controlTab + "Teil",
 				wantTitle: "Der Wald. Teil",
+			},
+			{
+				// #421 on the path that hands stripExtension the raw filename:
+				// the end of ayah is category Cf, but it draws the ornament the
+				// verse number sits in, so the episode title keeps it.
+				name:      "an Arabic end of ayah inside the title",
+				file:      "01 - Sura " + arabicEndOfAyah + "12.mp4",
+				wantTitle: "Sura " + arabicEndOfAyah + "12",
+			},
+			{
+				// The mark is everything after the number: it draws, so it is a
+				// title rather than the absent one an override would leave.
+				name:      "a file named its number and an Arabic number sign",
+				file:      "07 " + arabicNumberSign + ".mp4",
+				wantTitle: arabicNumberSign,
+			},
+			{
+				// The guard on the two rows above: an interlinear annotation
+				// anchor is category Cf and draws nothing, so it is still dropped.
+				name:      "an interlinear annotation anchor inside the title",
+				file:      "01 - Der" + interlinearAnnotationAnchor + " Wald.mp4",
+				wantTitle: "Der Wald",
 			},
 			{
 				// The scope of the fix, pinned from the other side: only

@@ -77,6 +77,16 @@
 //     between "A" and "B", and drawsNothing's verdict, for every rune
 //     ignorableBeyondFormat accepts that isVariationSelector does not, and how
 //     many the sweep found
+//  9. a prepended concatenation mark is kept in a title though it is category
+//     Cf, because it draws, while the Cf runes beside it that draw nothing are
+//     still dropped (#421) — checks: isPrependedConcatenationMark's,
+//     dropsFromTitle's, drawsNothing's and visiblyEmpty's verdicts,
+//     StripControlAndBidi's returned string between two letters and trimTitle's
+//     with the mark leading digits, for every Prepended_Concatenation_Mark rune,
+//     and how many the sweep found; and dropsFromTitle's and
+//     isPrependedConcatenationMark's verdicts and StripControlAndBidi's
+//     returned string for the interlinear annotation controls and the Egyptian
+//     hieroglyph format controls
 //
 // Out of scope: two blocks this file used to list as unreachable are reached
 // end to end since #419, and so are asserted there rather than here:
@@ -602,6 +612,160 @@ func TestTrimTakesEdgeIgnorables(t *testing.T) {
 			"isVariationSelector changed, or a Go upgrade changed "+
 			"Other_Default_Ignorable_Code_Point and wantIgnorables needs recounting",
 			ignorables, unicode.Version, wantIgnorables)
+	}
+}
+
+// TestDropsFromTitleKeepsVisibleFormatCharacters pins the carve-out #421 added
+// to dropsFromTitle: a rune with Unicode's Prepended_Concatenation_Mark
+// property — U+0600 ARABIC NUMBER SIGN, U+06DD ARABIC END OF AYAH and the
+// eleven others — is category Cf, yet draws a sign spanning the digits after
+// it, so a title keeps it rather than losing a mark the household can see. It
+// is the other half of the same line that the rest of the category falls on:
+// the interlinear annotation controls and the Egyptian hieroglyph format
+// controls are Cf too and sit close to the marks in spirit — both shape how
+// neighbouring text is laid out — but neither draws anything of its own, so
+// both are still dropped.
+//
+// The whole code space is swept rather than the thirteen runes named, for the
+// reason TestMarkingCoversEverythingInvisible gives, and the set is read off
+// unicode.Prepended_Concatenation_Mark directly rather than through
+// isPrependedConcatenationMark, so a helper narrowed to the Arabic block fails
+// here instead of quietly shrinking the set the sweep runs over. Surrogates
+// are skipped because string(rune) turns them into U+FFFD.
+func TestDropsFromTitleKeepsVisibleFormatCharacters(t *testing.T) {
+	t.Parallel()
+
+	t.Run("every prepended concatenation mark is kept", func(t *testing.T) {
+		// Attributes checked: isPrependedConcatenationMark's, dropsFromTitle's,
+		// drawsNothing's and visiblyEmpty's verdicts, StripControlAndBidi's
+		// returned string for the mark between two letters, trimTitle's for
+		// the mark in front of digits, and how many marks the sweep found.
+		t.Parallel()
+
+		// Counted so the sweep cannot pass by finding nothing: U+0600 to
+		// U+0605, U+06DD, U+070F, U+0890 to U+0891, U+08E2, U+110BD and
+		// U+110CD.
+		const wantMarks = 6 + 1 + 1 + 2 + 1 + 1 + 1
+		var marks int
+
+		for r := rune(0); r <= utf8.MaxRune; r++ {
+			if r >= 0xD800 && r <= 0xDFFF {
+				continue
+			}
+			if !unicode.Is(unicode.Prepended_Concatenation_Mark, r) {
+				continue
+			}
+			marks++
+
+			mark := string(r)
+
+			if !isPrependedConcatenationMark(r) {
+				t.Errorf("isPrependedConcatenationMark(%U) = false, want true — it has the "+
+					"property, so dropsFromTitle would drop a mark that draws", r)
+			}
+			if dropsFromTitle(r) {
+				t.Errorf("dropsFromTitle(%U) = true, want false — the mark draws a visible sign, so "+
+					"dropping it changes what the title shows, and renderedName would call two "+
+					"names lookalikes that render differently", r)
+			}
+			if in, got := "A"+mark+"B", StripControlAndBidi("A"+mark+"B"); got != in {
+				t.Errorf("StripControlAndBidi(%q) = %q, want it unchanged — the mark is title "+
+					"content the household can see, not formatting noise", in, got)
+			}
+			if drawsNothing(r) {
+				t.Errorf("drawsNothing(%U) = true, want false — the mark draws, so the trim would "+
+					"take it off a title's edge and visiblyEmpty would refuse a title made of it", r)
+			}
+			if visiblyEmpty(mark) {
+				t.Errorf("visiblyEmpty(%q) = true, want false — a title of one mark draws that "+
+					"mark, so it is a title rather than nothing", mark)
+			}
+			// The mark sits in front of the digits it spans, which puts it at a
+			// title's left edge whenever the digits open the title.
+			if in, got := mark+"12", trimTitle(mark+"12"); got != in {
+				t.Errorf("trimTitle(%q) = %q, want it unchanged — the mark leads the digits it "+
+					"spans, and a trim that took it would store the bare number instead", in, got)
+			}
+		}
+
+		// A mismatch here with no change to this package means the toolchain's
+		// Unicode tables moved, not that the carve-out did.
+		if marks != wantMarks {
+			t.Errorf("the sweep found %d Prepended_Concatenation_Mark runes under Unicode %s, want "+
+				"%d — either the assertions above ran over a different set than the one "+
+				"isPrependedConcatenationMark's doc names, or a Go upgrade changed the property "+
+				"and wantMarks, along with the docs that list the marks, needs recounting",
+				marks, unicode.Version, wantMarks)
+		}
+	})
+
+	t.Run("every other format character is dropped", func(t *testing.T) {
+		// Attributes checked: dropsFromTitle's verdict for every category Cf
+		// rune, against the two carve-outs it is allowed.
+		t.Parallel()
+
+		// The two named ranges below document intent; this sweep is what
+		// catches a carve-out widened to any other Cf rune at all.
+		for r := rune(0); r <= utf8.MaxRune; r++ {
+			if !unicode.Is(unicode.Cf, r) {
+				continue
+			}
+
+			want := !isKeptJoiner(r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)
+			if got := dropsFromTitle(r); got != want {
+				t.Errorf("dropsFromTitle(%U) = %t, want %t: the joiners and the prepended "+
+					"concatenation marks are the only Cf runes a title keeps", r, got, want)
+			}
+		}
+	})
+
+	// Two Cf ranges deliberately left out of the carve-out, one row each so a
+	// carve-out widened to either fails by name.
+	tests := []struct {
+		name     string
+		from, to rune
+	}{
+		{
+			// U+FFF9 INTERLINEAR ANNOTATION ANCHOR, U+FFFA SEPARATOR and U+FFFB
+			// TERMINATOR delimit ruby text a plain-text renderer does not draw.
+			name: "the interlinear annotation controls",
+			from: 0xFFF9,
+			to:   0xFFFB,
+		},
+		{
+			// U+13430 to U+1343F arrange hieroglyphs into quadrats; they shape
+			// the layout of the signs around them and draw nothing themselves.
+			name: "the Egyptian hieroglyph format controls",
+			from: 0x13430,
+			to:   0x1343F,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name+" are still dropped", func(t *testing.T) {
+			// Attributes checked: dropsFromTitle's and
+			// isPrependedConcatenationMark's verdicts and StripControlAndBidi's
+			// returned string for the rune between two letters, for every rune
+			// of the range.
+			t.Parallel()
+
+			for r := tc.from; r <= tc.to; r++ {
+				if isPrependedConcatenationMark(r) {
+					t.Errorf("isPrependedConcatenationMark(%U) = true, want false — it is no "+
+						"Prepended_Concatenation_Mark, so the carve-out has been widened past the "+
+						"property it is named for", r)
+				}
+				if !dropsFromTitle(r) {
+					t.Errorf("dropsFromTitle(%U) = false, want true — it is category Cf and draws "+
+						"nothing, so a title that kept it would compare unequal to its plain twin "+
+						"while rendering identically", r)
+				}
+				if in, got := "A"+string(r)+"B", StripControlAndBidi("A"+string(r)+"B"); got != "AB" {
+					t.Errorf("StripControlAndBidi(%q) = %q, want %q — the rune carries nothing of "+
+						"the title and is removed like every other Cf rune that draws nothing", in, got, "AB")
+				}
+			}
+		})
 	}
 }
 

@@ -58,9 +58,11 @@
 //     with the separators they would otherwise shield (#387), a Hangul filler
 //     at either end is trimmed the same way, a variation selector after a
 //     dangling separator goes with it while one after a heart or a kanji is
-//     kept as the content it is, before a bracketed year as well (#420), and a
-//     Unicode line separator collapses like ordinary whitespace without
-//     needing a carve-out — checks: ParsedMovie.Title, ParsedMovie.Year
+//     kept as the content it is, before a bracketed year as well (#420), a
+//     prepended concatenation mark is kept in a title though it is category Cf
+//     while an interlinear annotation anchor beside the year is still dropped
+//     (#421), and a Unicode line separator collapses like ordinary whitespace
+//     without needing a carve-out — checks: ParsedMovie.Title, ParsedMovie.Year
 //  10. a trailing dot-segment counts as an extension on what it scrubs down to
 //     rather than on the bytes it arrived as — checks: ParsedMovie.Title,
 //     ParsedMovie.Year, over an invalid UTF-8 byte appended right after the
@@ -73,6 +75,10 @@
 //     ParsedMovie.Title, ParsedMovie.Year, over a newline, a carriage return
 //     and a non-control Unicode space separator (#339), with the tab and the
 //     literal space the old test named asserted alongside them
+//  12. a name of nothing but a prepended concatenation mark is a title rather
+//     than a ReasonNoTitle report, and a mark inside a bracketed year keeps
+//     the bracket from reading as a year (#421) — checks: ParsedMovie.Title,
+//     ParsedMovie.Year, and that no Unmatched came back
 //
 // Out of scope:
 //   - ParseSeries, which season_test.go drives for the folder shapes and the
@@ -112,8 +118,11 @@ import (
 // formatZeroWidthSpace) are runes the package removes outright — bidi ones
 // because they reorder how the text around them renders (a title carrying an
 // override is shown backwards in every client), the rest as the smaller
-// version of the same problem. The two zero-width joiners are the one
-// carve-out: category Cf too, but kept rather than dropped. lineSeparator and
+// version of the same problem. The two zero-width joiners are one carve-out:
+// category Cf too, but kept rather than dropped. arabicNumberSign and
+// arabicEndOfAyah are the other, kept because they draw (#421), while
+// interlinearAnnotationAnchor, Cf and drawing nothing, is still dropped
+// beside them. lineSeparator and
 // noBreakSpace are removed by neither rule — both are collapsed the same as an
 // ordinary space, because unicode.IsSpace already covers them, and both sit
 // outside every control range the control* constants are drawn from.
@@ -192,7 +201,8 @@ const (
 	// its other role as a UTF-8 byte order mark. Also category Cf.
 	formatByteOrderMark = string(rune(0xFEFF))
 	// zeroWidthNonJoiner is U+200C, category Cf like formatZeroWidthSpace but
-	// the one carve-out alongside zeroWidthJoiner below: ordinary content in
+	// one carve-out alongside zeroWidthJoiner below, the prepended
+	// concatenation marks being the other (#421): ordinary content in
 	// scripts such as Persian and several Indic scripts, where removing it
 	// corrupts a genuine title rather than defending one.
 	zeroWidthNonJoiner = string(rune(0x200C))
@@ -273,6 +283,19 @@ const (
 	// halfwidthHangulFiller is U+FFA0 HALFWIDTH HANGUL FILLER, hangulFiller's
 	// halfwidth form.
 	halfwidthHangulFiller = string(rune(0xFFA0))
+	// arabicNumberSign is U+0600 ARABIC NUMBER SIGN, a Prepended_Concatenation_Mark:
+	// category Cf like formatZeroWidthSpace, yet it draws a sign spanning the
+	// digits after it, so the title rules keep it (#421).
+	arabicNumberSign = string(rune(0x0600))
+	// arabicEndOfAyah is U+06DD ARABIC END OF AYAH, the ornamented circle a
+	// verse number is written inside — another Prepended_Concatenation_Mark,
+	// kept for the same reason (#421).
+	arabicEndOfAyah = string(rune(0x06DD))
+	// interlinearAnnotationAnchor is U+FFF9 INTERLINEAR ANNOTATION ANCHOR:
+	// category Cf and no Prepended_Concatenation_Mark, drawing nothing of its
+	// own, so the title rules still drop it beside the marks they now keep
+	// (#421).
+	interlinearAnnotationAnchor = string(rune(0xFFF9))
 	// invalidUTF8Byte is a single byte that is not valid UTF-8 on its own —
 	// unlike every constant above, it is not a rune StripControlAndBidi
 	// recognises and drops, but a raw byte strings.Map substitutes U+FFFD for
@@ -1303,9 +1326,10 @@ func TestParseMovie(t *testing.T) {
 				year: ptr(1982),
 			},
 			{
-				// The one thing this scrubbing declines to remove even though it
-				// is category Cf too: stripping it would corrupt a genuine title
-				// in a script that relies on it to join or separate two glyphs.
+				// Declined by this scrubbing even though it is category Cf too, as
+				// are the prepended concatenation marks (#421): stripping it would
+				// corrupt a genuine title in a script that relies on it to join or
+				// separate two glyphs.
 				name: "a zero-width non-joiner, kept rather than stripped",
 				path: "Blade" + zeroWidthNonJoiner + "Runner (1982).mkv",
 				want: "Blade" + zeroWidthNonJoiner + "Runner",
@@ -1399,6 +1423,27 @@ func TestParseMovie(t *testing.T) {
 				year: ptr(2020),
 			},
 			{
+				// #421: category Cf like the zero-width space above, but the end
+				// of ayah draws the ornament a verse number sits inside. Dropping
+				// it, as the blanket Cf removal once did, stored "Sura 12" — a
+				// title spelled differently from the one every client was shown
+				// on the share.
+				name: "an Arabic end of ayah before a verse number, kept as the sign it draws",
+				path: "Sura " + arabicEndOfAyah + "12.mp4",
+				want: "Sura " + arabicEndOfAyah + "12",
+				year: nil,
+			},
+			{
+				// The guard on the row above: an interlinear annotation anchor is
+				// category Cf as well, but draws nothing, so it is still removed —
+				// and removed before the year rule runs, so the bracket after it
+				// still lifts out as a year.
+				name: "an interlinear annotation anchor before a bracketed year, still dropped",
+				path: "Metropolis" + interlinearAnnotationAnchor + " (1927).mp4",
+				want: "Metropolis",
+				year: ptr(1927),
+			},
+			{
 				// Not category Cf and not unicode.IsControl, so this is not
 				// StripControlAndBidi's doing at all — it is unicode.IsSpace,
 				// which normalizeSeparators/strings.Fields already collapse the
@@ -1424,6 +1469,80 @@ func TestParseMovie(t *testing.T) {
 				}
 				if !equalPtr(movie.Year, tc.year) {
 					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("a prepended concatenation mark on its own or inside a bracketed year", func(t *testing.T) {
+		t.Parallel()
+
+		// See scenario 12 in the file header. Each row is a name whose answer
+		// changed when #421 stopped dropping the marks: before it, the mark was
+		// gone before any title rule looked, so these names answered exactly as
+		// they would have without it.
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				// Once reported as ReasonNoTitle, the mark having scrubbed away
+				// to nothing. It draws, so it is the title, the same way a name
+				// of one ordinary symbol is.
+				name: "a name that is nothing but an Arabic end of ayah",
+				path: arabicEndOfAyah + ".mp4",
+				want: arabicEndOfAyah,
+				year: nil,
+			},
+			{
+				name: "a name that is nothing but an Arabic number sign",
+				path: arabicNumberSign + ".mp4",
+				want: arabicNumberSign,
+				year: nil,
+			},
+			{
+				// Once read as "(1982)" with the mark dropped. The mark now stands
+				// between the bracket and the digits, so the fixed-width year
+				// probe finds no year there and the whole bracket stays in the
+				// title as written. A number sign in front of the digits says the
+				// bracket holds a number, which is a fair reason not to read it as
+				// a release year.
+				name: "an Arabic number sign inside a bracketed year, which is not lifted",
+				path: "(" + arabicNumberSign + "1982).mp4",
+				want: "(" + arabicNumberSign + "1982)",
+				year: nil,
+			},
+			{
+				// The same with a title in front, where before #421 the year was
+				// lifted and the film stored as "Film" with Year 1982.
+				name: "an Arabic number sign inside a bracketed year after a title",
+				path: "Film (" + arabicNumberSign + "1982).mp4",
+				want: "Film (" + arabicNumberSign + "1982)",
+				year: nil,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year, and
+				// that no Unmatched came back alongside them.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film — the mark draws, so the name "+
+						"has a title a client can show", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q — a mark that draws is title content, "+
+						"and a title stored without it is not the one the household sees on the share",
+						movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s — the mark sits between the bracket and "+
+						"the digits, so the bracket is not a year", showPtr(movie.Year), showPtr(tc.year))
 				}
 			})
 		}

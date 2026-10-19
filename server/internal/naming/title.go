@@ -293,9 +293,12 @@ func titleAfterNumber(rest string) string {
 
 // dropsFromTitle reports whether r is a rune StripControlAndBidi removes
 // outright: a control character, unless it is also whitespace, or a category
-// Cf character, unless it is one of the two kept joiners (isKeptJoiner).
-// Factored out of StripControlAndBidi so scrubExtensionBoundary's own scrub —
-// StripControlAndBidi's rule plus two more things it drops — cannot silently
+// Cf character, unless it is one of the two kept joiners (isKeptJoiner) or a
+// prepended concatenation mark (isPrependedConcatenationMark, #421) — the
+// marks draw a visible sign, so keeping them is what stops two names that
+// render differently from scrubbing to the same title or the same lookalike
+// key. Factored out of StripControlAndBidi so scrubExtensionBoundary's own
+// scrub — StripControlAndBidi's rule plus two more things it drops — cannot silently
 // drift from it: before this existed, the two functions each open-coded the
 // same three branches, and nothing would have caught a future edit landing in
 // only one of them. The two kept joiners stay kept here regardless — this
@@ -306,13 +309,22 @@ func titleAfterNumber(rest string) string {
 // function nor its rule: it marks every control and Cf rune and every rune
 // drawsNothing names, joiners, spaces and Hangul fillers included, because
 // its one caller reaches it only once nothing visible survived, leaving no
-// title for the carve-out here to preserve and no words for a space to keep
-// apart (#382, #386, #420).
+// title for the joiner carve-out here to preserve and no words for a space to keep
+// apart (#382, #386, #420). That makes it mark a superset of what this drops:
+// the marks fall under its blanket Cf test too, but a mark draws, so none is
+// ever left in the text that path is handed (#421).
+//
+// U+FFF9-U+FFFB INTERLINEAR ANNOTATION and the U+13430-U+1343F Egyptian
+// hieroglyph format controls are also category Cf outside
+// Default_Ignorable_Code_Point, and stay dropped on purpose: neither draws a
+// glyph of its own, so keeping them would let two names differ invisibly
+// (#311 names U+FFF9-U+FFFB as dropped). The carve-out is the marks' drawing,
+// not their absence from the default-ignorable set (#421).
 func dropsFromTitle(r rune) bool {
 	if unicode.IsControl(r) && unicode.IsSpace(r) {
 		return false
 	}
-	if isKeptJoiner(r) {
+	if isKeptJoiner(r) || isPrependedConcatenationMark(r) {
 		return false
 	}
 
@@ -322,8 +334,9 @@ func dropsFromTitle(r rune) bool {
 // StripControlAndBidi removes C0/C1 control characters and Unicode category
 // Cf ("format") characters from s — bidi-formatting characters among them,
 // but not only those — except a control character that is also whitespace, a
-// tab or a newline, and the two zero-width joiners, all three of which are
-// left as they are.
+// tab or a newline, the two zero-width joiners, and the prepended
+// concatenation marks such as U+0600 ARABIC NUMBER SIGN (#421), all of which
+// are left as they are.
 //
 // A title comes from a filename a household typed, but the household is not
 // the only party with write access to a shared drive: a directional-override
@@ -341,15 +354,30 @@ func dropsFromTitle(r rune) bool {
 // category catches them along with the rest of the same "invisible,
 // carries no title content" family — U+200B ZERO WIDTH SPACE, U+2060 WORD
 // JOINER, U+FEFF ZERO WIDTH NO-BREAK SPACE / BOM, U+00AD SOFT HYPHEN,
-// U+FFF9-U+FFFB and the U+E0000-U+E007F tag block among them (#311).
+// U+FFF9-U+FFFB and the U+E0000-U+E007F tag block among them (#311). The
+// U+13430-U+1343F Egyptian hieroglyph format controls go with them: like
+// U+FFF9-U+FFFB they sit outside Default_Ignorable_Code_Point, but neither
+// draws a glyph of its own, so keeping either would let two titles differ
+// invisibly (#421).
 //
-// U+200C ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER are the one
+// U+200C ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER are one
 // carve-out: both are category Cf too, but both are ordinary content in the
 // scripts that rely on them — Persian, several Indic scripts — where
 // stripping one corrupts a genuine title rather than defending it. Excluded
 // by rune value rather than by narrowing the category check, so the
 // exclusion reads as what it is: two specific runes this scrub declines to
 // touch, not a second category boundary to keep in sync with the first.
+//
+// The thirteen prepended concatenation marks — U+0600-U+0605, U+06DD,
+// U+070F, U+0890-U+0891, U+08E2, U+110BD, U+110CD — are the other (#421).
+// They are category Cf, yet each draws a visible sign spanning the digits
+// after it, which is why Unicode leaves them out of
+// Default_Ignorable_Code_Point. Dropping one would be the very defect this
+// scrub exists to prevent run backwards: "Season ۝12" and "Season 12"
+// render differently, and dropping the mark would make them compare alike.
+// Excluded by Unicode property (isPrependedConcatenationMark) rather than by
+// rune list, so a mark a later Unicode version adds is kept the moment Go's
+// tables carry it.
 //
 // U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR are neither Cf nor
 // caught by unicode.IsControl, but need no carve-out of their own: both are
@@ -399,7 +427,10 @@ func dropsFromTitle(r rune) bool {
 // UTF-8, which comes back as a run of U+FFFD instead, nor for one that was
 // nothing but the two kept joiners or the default-ignorables outside category
 // Cf — a Hangul filler, U+034F, a variation selector — which come back exactly
-// as they went in. Each of the three already has an answer further down. An
+// as they went in. Nor is it empty for a name of nothing but a prepended
+// concatenation mark, but that one needs no answer: a mark draws, so it is a
+// real, non-empty title that no trim or visiblyEmpty test refuses (#421).
+// Each of the other three already has an answer further down. An
 // empty result is what a name of nothing but separators leaves behind anyway;
 // a run of U+FFFD is treated as a title rather than as empty; and a name of
 // nothing but kept runes that draw nothing is each title-building caller's to
@@ -442,8 +473,10 @@ func StripControlAndBidi(s string) string {
 // isKeptJoiner reports whether r is one of the two zero-width joiners this
 // package treats specially: U+200C ZERO WIDTH NON-JOINER and U+200D ZERO
 // WIDTH JOINER, ordinary content in the scripts that use them rather than
-// formatting noise. dropsFromTitle carves them out of its otherwise-blanket
-// category Cf removal, so a title keeps them; scrubExtensionBoundary goes the
+// formatting noise. dropsFromTitle carves them out of its category Cf
+// removal, beside the prepended concatenation marks (#421), so a title keeps
+// them; unlike the marks they draw nothing, which is why every rule below
+// treats them as invisible. scrubExtensionBoundary goes the
 // other way and drops them, since its scrub has no title to preserve (#338).
 // drawsNothing reads it as one of its three clauses, beside whitespace and the
 // default-ignorables outside category Cf (#420), and through drawsNothing it
@@ -465,6 +498,19 @@ func isKeptJoiner(r rune) bool {
 	return r == '\u200C' || r == '\u200D'
 }
 
+// isPrependedConcatenationMark reports whether r has Unicode's
+// Prepended_Concatenation_Mark property: U+0600-U+0605, U+06DD, U+070F,
+// U+0890-U+0891, U+08E2, U+110BD and U+110CD. Each is category Cf, yet unlike
+// the rest of that category each draws a visible sign (U+0600 ARABIC NUMBER
+// SIGN, U+06DD ARABIC END OF AYAH) that spans the digits after it, which is
+// why Unicode leaves them out of Default_Ignorable_Code_Point. dropsFromTitle
+// carves them out of its category Cf removal so a title keeps them, and
+// through it renderedName compares them as written: dropping a mark that
+// draws would make two names that render differently look alike (#421).
+func isPrependedConcatenationMark(r rune) bool {
+	return unicode.Is(unicode.Prepended_Concatenation_Mark, r)
+}
+
 // visiblyEmpty reports whether s renders as nothing: every rune in it is one
 // drawsNothing names — whitespace, one of the two kept joiners, or a
 // default-ignorable rune outside category Cf.
@@ -479,7 +525,9 @@ func isKeptJoiner(r rune) bool {
 // than each asking their own. Its narrowness is what makes it an
 // exact test at each of them rather than a heuristic. Most of what this
 // package knows to be invisible is gone by then: StripControlAndBidi drops the
-// control and format characters outright, and the whitespace collapse and
+// control characters and every format character outright but the joiners and
+// the prepended concatenation marks — and a mark draws, so it makes a string
+// non-empty here like any letter (#421) — and the whitespace collapse and
 // the trim take what is left at the edges. So the only things that can still
 // be in such a string without showing are the runes StripControlAndBidi keeps
 // that draw nothing — the two joiners and the default-ignorables outside
@@ -530,8 +578,11 @@ func isKeptJoiner(r rune) bool {
 // The empty string is visibly empty too, trivially, which is what lets every
 // caller ask this in place of a test for "" rather than beside one.
 //
-// markControlAndBidi's predicate is deliberately the union of what this one
-// discounts and what StripControlAndBidi drops. The first half is shared code
+// markControlAndBidi's predicate deliberately covers the union of what this one
+// discounts and what StripControlAndBidi drops — a strict superset of it, since
+// its blanket Cf test takes the prepended concatenation marks too, which can
+// never reach it: a mark draws, so a string holding one fails this test before
+// the marking is asked (#421). The first half is shared code
 // since #420: both read drawsNothing, so a rune added there as invisible is
 // markable the moment it is added. The second half is still held by hand —
 // the marking asks for controls and category Cf itself rather than through
@@ -552,8 +603,10 @@ func visiblyEmpty(s string) bool {
 // joiners, or one of the default-ignorable runes outside category Cf that
 // ignorableBeyondFormat names — a Hangul filler, a combining grapheme joiner,
 // a variation selector (#420). The Cf part of the default-ignorable set is not
-// here because StripControlAndBidi has always dropped it before any title
-// rule looks.
+// here because StripControlAndBidi drops it before any title rule looks. Nor
+// are the Cf runes StripControlAndBidi keeps outside that set, the prepended
+// concatenation marks: each draws a visible sign, so a title of nothing but
+// one renders and is not empty (#421).
 //
 // It is the one predicate visiblyEmpty, trimTitle and markControlAndBidi
 // share, so what a title counts as invisible, what comes off its edges and
@@ -572,8 +625,12 @@ func drawsNothing(r rune) bool {
 // collapses through strings.Fields or trims off an edge (#391), plus the
 // default-ignorables outside category Cf — the Hangul fillers, U+034F, a
 // variation selector — that StripControlAndBidi keeps as well and the trim
-// takes off an edge (#420). It is the union of what StripControlAndBidi
-// removes and what visiblyEmpty discounts, on purpose. The visiblyEmpty half
+// takes off an edge (#420). It covers the union of what StripControlAndBidi
+// removes and what visiblyEmpty discounts, on purpose — and one class more,
+// the prepended concatenation marks StripControlAndBidi keeps, which the
+// blanket Cf test takes as well. That excess is unreachable rather than a
+// carve-out to add: a mark draws, so a folder holding one never passes the
+// caller's visiblyEmpty guard and never reaches here (#421). The visiblyEmpty half
 // is shared rather than copied — both read drawsNothing, so widening that
 // widens this in the same edit — while the StripControlAndBidi half is still
 // spelled out here, and a class that scrub starts dropping has to be added
@@ -621,7 +678,9 @@ func markControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
 		// Deliberately not dropsFromTitle: that rule keeps the whitespace
 		// controls, the two joiners and the other runes drawsNothing names,
-		// and this one has to mark them (#382, #386, #420).
+		// and this one has to mark them (#382, #386, #420). It keeps the
+		// prepended concatenation marks too, which this marks as Cf but
+		// never meets: a mark draws, so the caller's guard fails (#421).
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || drawsNothing(r) {
 			return utf8.RuneError
 		}
@@ -640,6 +699,13 @@ func markControlAndBidi(s string) string {
 // field on a scene-style name is the cheaper mistake.
 //
 // The last bracketed year wins, so "2001 (Remaster) (1968)" reports 1968.
+//
+// The bracket has to hold exactly four digits and nothing else, and that
+// includes a prepended concatenation mark, which StripControlAndBidi keeps
+// because it draws: "Film (؀1982)" lifts no year, and the whole bracket,
+// mark and all, stays in the title (#421). The mark is a visible part of what
+// the household wrote, so reading past it would be guessing at a year the
+// name does not plainly state.
 //
 // A year is only lifted out when something visible survives it. "(1982).mp4"
 // is a film titled "(1982)" with no year rather than a film with no title,
@@ -753,6 +819,11 @@ func yearBracket(c byte) (byte, bool) {
 // opposite need in both cases — it only ever asks "how much did a household
 // actually type here", and both an invalid byte and a joiner answer "nothing
 // countable" the same way a dropped control character already does.
+//
+// A prepended concatenation mark is not a third carve-out: dropsFromTitle
+// keeps it and so does this, because it draws a visible sign and is
+// therefore something a household typed, charged toward maxExtensionLength
+// like any other visible rune (#421).
 func scrubExtensionBoundary(s string) string {
 	return strings.Map(func(r rune) rune {
 		// r == utf8.RuneError catches a raw invalid byte on ParseSeries'
@@ -812,7 +883,12 @@ func scrubExtensionBoundary(s string) string {
 // extension text into whatever the caller builds from the result — #312 for
 // ParseMovie's path, by scrubbing at the call site ahead of this function;
 // #334 moved the same guarantee in here so ParseSeries' episode path gets it
-// without a call-site scrub of its own. #336 closes the same leak for a
+// without a call-site scrub of its own. A prepended concatenation mark is not
+// such a character: StripControlAndBidi keeps it because it draws, so a mark
+// beside the dot is charged toward the bound like any visible rune and can
+// push a real extension past it (#421) — a cost with no reachable caller,
+// since the scanner admits only a clean configured extension, as below.
+// #336 closes the same leak for a
 // single invalid UTF-8 byte, left behind by exactly the kind of legacy,
 // non-UTF-8-aware SMB client that would produce one:
 // scrubExtensionBoundary charges it nothing, the same as a dropped control

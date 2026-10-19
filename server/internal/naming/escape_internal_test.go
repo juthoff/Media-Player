@@ -24,7 +24,9 @@
 //     mark past norm's 30-mark stream-safe limit; a backslash
 //     and a literal "\u{9}" in a name; an invalid byte and a genuine U+FFFD;
 //     a combining mark after an escape, after an invalid byte, and a letter
-//     after an escape, which stays raw; and the empty path
+//     after an escape, which stays raw; an Arabic end of ayah, which draws and
+//     so stays raw, and an interlinear annotation anchor, which is escaped
+//     (#421); and the empty path
 //  2. every lookalike pair numbering_test.go withholds a slot or a season
 //     for comes out told apart — checks: the two escaped paths differ, each
 //     escaped segment is a fixed point of renderedName and the last also of
@@ -50,11 +52,32 @@ import (
 func TestEscapeLookalikePath(t *testing.T) {
 	t.Parallel()
 
+	const (
+		// arabicEndOfAyah is U+06DD, a Prepended_Concatenation_Mark: category
+		// Cf, yet it draws, so renderedName keeps it (#421).
+		arabicEndOfAyah = string(rune(0x06DD))
+		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
+		// nothing, so renderedName drops it (#421).
+		interlinearAnnotationAnchor = string(rune(0xFFF9))
+	)
+
 	tests := []struct {
 		name string
 		in   string
 		want string
 	}{
+		{
+			// renderedName keeps the mark, so there is no difference for the
+			// escape to write out, and the row reads as the household typed it.
+			name: "an Arabic end of ayah is left raw",
+			in:   "Sura/Season 01/01 - Sura " + arabicEndOfAyah + "12.mp4",
+			want: "Sura/Season 01/01 - Sura " + arabicEndOfAyah + "12.mp4",
+		},
+		{
+			name: "an interlinear annotation anchor is escaped",
+			in:   "01 - Der" + interlinearAnnotationAnchor + " Wald.mp4",
+			want: `01 - Der\u{FFF9} Wald.mp4`,
+		},
 		{
 			name: "plain ASCII is unchanged",
 			in:   "Dark/Season 01/01 - Pilot.mp4",

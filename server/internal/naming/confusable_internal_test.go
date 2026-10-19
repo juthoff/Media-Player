@@ -41,7 +41,8 @@
 //     such runes, all dropped, while the Hangul fillers, which draw as a blank,
 //     are read as a space — inside the number, standing where a space would be
 //     and beside one — and an ordinary combining mark with no precomposed form
-//     is kept
+//     is kept; and a prepended concatenation mark, category Cf but drawn, is
+//     kept while an interlinear annotation anchor is dropped (#421)
 //  2. confusableCollision reports a lookalike of the winner and nothing else —
 //     checks: the returned bool for a lookalike present, the winner's own name
 //     alone or repeated, distinct and case-only names, a lookalike pair that
@@ -61,7 +62,10 @@
 //     "Dr. Who" that do not (#423) — the separator pair and the space after
 //     the number being left to shownInApp (#429); a trailing space after the
 //     extension that only renderedFileName catches, and a thin-space twin
-//     titled differently that only renderedEpisodeName catches (#429) — and
+//     titled differently that only renderedEpisodeName catches (#429); a
+//     folder carrying an Arabic end of ayah beside the bare number, which does
+//     not collide, and one carrying an interlinear annotation anchor, which
+//     does (#421) — and
 //     an empty and a nil list, each asked of the list as given and reversed so
 //     that the answer is shown not to depend on where in the list the
 //     lookalike sits
@@ -70,7 +74,8 @@
 //     rune from every run of Other_Default_Ignorable_Code_Point and of
 //     Variation_Selector, both edges of the runs that have two, and for
 //     neighbours that must stay out: ordinary combining marks, the Cf runes
-//     beside those runs that dropsFromTitle already owns, the runes just past
+//     beside those runs that dropsFromTitle already owns, a prepended
+//     concatenation mark, which is Cf but draws (#421), the runes just past
 //     each run's end, a space and a letter
 //  4. isHangulFiller holds for the four Hangul fillers and nothing else —
 //     checks: the returned bool for each filler, the code points either side
@@ -195,6 +200,12 @@ func TestRenderedName(t *testing.T) {
 		// khmerVowelInherentAq is U+17B4, a Khmer mark Unicode lists as
 		// ignorable because it draws nothing.
 		khmerVowelInherentAq = string(rune(0x17B4))
+		// arabicEndOfAyah is U+06DD, a Prepended_Concatenation_Mark: category
+		// Cf, yet it draws the ornament a verse number sits inside (#421).
+		arabicEndOfAyah = string(rune(0x06DD))
+		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
+		// nothing, so it is dropped beside the marks that are kept (#421).
+		interlinearAnnotationAnchor = string(rune(0xFFF9))
 	)
 
 	tests := []struct {
@@ -202,6 +213,18 @@ func TestRenderedName(t *testing.T) {
 		in   string
 		want string
 	}{
+		{
+			// #421: dropsFromTitle keeps the mark, and so does this rendering,
+			// since it draws and two names that differ by it look different.
+			name: "an Arabic end of ayah before the number is kept",
+			in:   "Season " + arabicEndOfAyah + "12",
+			want: "Season " + arabicEndOfAyah + "12",
+		},
+		{
+			name: "an interlinear annotation anchor inside the number is dropped",
+			in:   "Season 1" + interlinearAnnotationAnchor + "2",
+			want: "Season 12",
+		},
 		{
 			name: "a plain name, which is its own rendering",
 			in:   "Season 01",
@@ -460,6 +483,11 @@ func TestConfusableCollision(t *testing.T) {
 		// to renderedName, but not the ASCII space normalizeSeparators looks
 		// for before it leaves a title's dots alone (#429).
 		thinSpace = string(rune(0x2009))
+		// arabicEndOfAyah is U+06DD, a category Cf mark that draws (#421).
+		arabicEndOfAyah = string(rune(0x06DD))
+		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
+		// nothing (#421).
+		interlinearAnnotationAnchor = string(rune(0xFFF9))
 	)
 
 	tests := []struct {
@@ -772,6 +800,22 @@ func TestConfusableCollision(t *testing.T) {
 			winner: "01 - Pilot.mp4",
 			names:  []string{"01 - Pilot.mp4", "01 - Pilot.mp4 "},
 			render: renderedFileName,
+			want:   true,
+		},
+		{
+			// #421: the mark draws an ornament around the number, so the two
+			// folders look different and neither is withheld for the other.
+			name:   "a winner with an Arabic end of ayah beside the bare number",
+			winner: "Season " + arabicEndOfAyah + "12",
+			names:  []string{"Season " + arabicEndOfAyah + "12", "Season 12"},
+			want:   false,
+		},
+		{
+			// The guard on the row above: an anchor draws nothing, so the two
+			// render alike and the number is withheld.
+			name:   "a winner with an interlinear annotation anchor beside the bare number",
+			winner: "Season 1" + interlinearAnnotationAnchor + "2",
+			names:  []string{"Season 1" + interlinearAnnotationAnchor + "2", "Season 12"},
 			want:   true,
 		},
 		{
@@ -1213,6 +1257,9 @@ func TestIgnorableBeyondFormat(t *testing.T) {
 		// something; the Cf runes beside these runs are dropsFromTitle's, and
 		// counting them here too would blur which predicate owns them.
 		{name: "U+0308 COMBINING DIAERESIS, an ordinary mark", r: 0x0308, want: false},
+		// Category Cf and not default-ignorable: it draws, so renderedName
+		// keeps it rather than counting it with these (#421).
+		{name: "U+0600 ARABIC NUMBER SIGN, a prepended concatenation mark", r: 0x0600, want: false},
 		{name: "U+034E, the ordinary mark just below the grapheme joiner", r: 0x034E, want: false},
 		{name: "U+17B6 KHMER VOWEL SIGN AA, just past the inherent vowels", r: 0x17B6, want: false},
 		{name: "U+180E MONGOLIAN VOWEL SEPARATOR, category Cf", r: 0x180E, want: false},

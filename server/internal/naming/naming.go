@@ -800,9 +800,14 @@ func renderedEpisodeName(name string) string {
 // space, trimmed off both ends.
 //
 // The runes dropped are the ones dropsFromTitle drops plus the two joiners it
-// keeps — together the control, format and whitespace set markControlAndBidi
-// treats as invisible — reusing those predicates so the rule cannot drift from
-// the title rules. On top of that it drops the rest of Unicode's
+// keeps — the controls and every format character but the prepended
+// concatenation marks — reusing those predicates so the rule cannot drift from
+// the title rules. The marks are kept because they draw: U+06DD ARABIC END OF
+// AYAH is a visible sign, so "Season ۝12" and "Season 12" read apart on screen
+// and are not lookalikes (#421). U+FFF9-U+FFFB and the Egyptian hieroglyph
+// format controls are format characters outside Default_Ignorable_Code_Point
+// as well, but draw nothing of their own, so they are dropped with the rest.
+// On top of that it drops the rest of Unicode's
 // Default_Ignorable_Code_Point set, see ignorableBeyondFormat: a combining
 // grapheme joiner or a variation selector draws nothing of its own either
 // (#413). A title never has them dropped from its interior, where a
@@ -858,12 +863,16 @@ func renderedName(name string) string {
 
 // ignorableBeyondFormat reports whether r is a Default_Ignorable_Code_Point
 // that is not of category Cf — the part of that property dropsFromTitle does
-// not already drop: U+034F COMBINING GRAPHEME JOINER, the variation selectors,
+// not already drop, since every default-ignorable Cf rune is one it drops:
+// U+034F COMBINING GRAPHEME JOINER, the variation selectors,
 // the Mongolian free variation selectors, the Hangul fillers, the Khmer
 // inherent vowels and the reserved ignorable ranges.
 //
 // It is deliberately not the whole property, so it is not named after it: the
-// Cf part is dropsFromTitle's, and the property's White_Space exclusion never
+// default-ignorable Cf part is dropsFromTitle's — whose Cf rule reaches past
+// the property to U+FFF9-U+FFFB and the Egyptian hieroglyph format controls,
+// and keeps the prepended concatenation marks, none of them default-ignorable
+// (#421) — and the property's White_Space exclusion never
 // bites because none of these runes is whitespace. renderedName tests
 // isHangulFiller first, so the fillers it matches are read as a space there
 // rather than dropped. drawsNothing reads it too, so the title rules count
@@ -908,8 +917,9 @@ func isHangulFiller(r rune) bool {
 // written as \u{5C}, so every backslash in the result opens an escape and two
 // different paths can never produce the same result. The runes escaped are:
 //
-//   - every rune renderedName drops — controls, format characters, the two
-//     joiners, U+034F COMBINING GRAPHEME JOINER, the variation selectors and the
+//   - every rune renderedName drops — controls, format characters other than
+//     the prepended concatenation marks, which draw and so are left as they
+//     are (#421), the two joiners, U+034F COMBINING GRAPHEME JOINER, the variation selectors and the
 //     Hangul fillers;
 //   - whitespace other than U+0020 SPACE, which renderedName reads as a space;
 //   - a U+0020 that renderedName or renderedFileName would collapse or trim: at
