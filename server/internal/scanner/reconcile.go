@@ -713,14 +713,19 @@ func (s *Scanner) scanRoot(
 	// which is the more actionable of the two. renameFindings cannot collide
 	// with the other four, but not simply because it carries a directory's
 	// path — ReasonSubtreeUnreadable, ReasonSubtreeTooDeep,
-	// ReasonSeriesFolderTruncated and ReasonEpisodeSlotHeldTruncated do too. It
-	// is that the loop which builds it breaks on a path already in
-	// walked.skipped, and on a path with any live evidence under it, before it
-	// is ever added to renamedDirs — the first rules out both subtree reasons,
-	// the second the series-folder one and ReasonEpisodeSlotHeldTruncated's
-	// own, since both are folder names writeEpisodes only ever reaches by way
-	// of a folder that handed files to naming.ParseSeries this run, which is
-	// active by the same argument.
+	// ReasonSeriesFolderTruncated, ReasonEpisodeSlotHeldTruncated and
+	// ReasonEpisodeSlotHeldRootTruncated do too. It is that the loop which
+	// builds it breaks on a path already in walked.skipped, and on a path with
+	// any live evidence under it, before it is ever added to renamedDirs — the
+	// first rules out both subtree reasons, the second the series-folder one and
+	// both slot-held aggregates, since all three are folder names
+	// reconcileSeries only ever reaches by way of a folder that handed files to
+	// naming.ParseSeries this run, which is active by the same argument.
+	// That argument covers raw paths only. dedupeFindings keys on the scrubbed
+	// path, so a live folder whose name differs from a dot-renamed one only by
+	// a character naming.StripControlAndBidi removes can still take the renamed
+	// folder's entry with any of the three folder-named aggregates (#471; #444
+	// records the same scrub collapse for lookalike twins).
 	//
 	// parseFindings can still hold both a ReasonSeriesFolderTruncated and a
 	// ReasonEpisodeSlotHeldTruncated finding for the same folder — its own cap
@@ -730,7 +735,11 @@ func (s *Scanner) scanRoot(
 	// suppressed here: the folder still keeps whichever of the two entries
 	// reconcileSeries appended first, ReasonSeriesFolderTruncated, so the loss
 	// is the same one-report-entry-per-path bargain every other path
-	// collision in this function already accepts, not a silent one.
+	// collision in this function already accepts, not a silent one. The same
+	// holds for a ReasonEpisodeSlotHeldRootTruncated finding naming a folder
+	// whose parse was also truncated; the per-root cap's WARN line still
+	// records the overflow.
+	//
 	// pruneFindings is pathless, like walked.findings' own ReasonWalkTruncated —
 	// the two can never both be non-empty for the same run, since the switch
 	// above only ever populates pruneFindings when walked.truncated is false.

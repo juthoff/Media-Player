@@ -366,7 +366,9 @@
 // gave it either way. What changes past the cap is only whether that loss is
 // named individually or folded into the one ReasonEpisodeSlotHeldTruncated
 // entry naming the folder instead — a report-shape cap on a write that was
-// already lost, not a new way to lose one (#298). Reasons.go's
+// already lost, not a new way to lose one (#298). A per-root cap,
+// maxRootEpisodeSlotHeldFindings, sits on top of it for the same reason and
+// with the same effect on rows (#464). Reasons.go's
 // ReasonEpisodeSlotHeldTruncated and series.go's maxEpisodeSlotHeldFindings
 // have the fuller account of what a dot-rename plus a same-numbered
 // replacement folder could do to a report before this cap existed.
@@ -904,6 +906,19 @@
 // ReasonEpisodeSlotHeldTruncated finding naming it instead, bounding one
 // folder's contribution to that tier to a small, fixed count regardless of
 // how many episodes the dot-rename trick manages to stall.
+//
+// One folder, but not one root. #427 made a renumbering cascade report
+// ReasonEpisodeSlotHeld for every file in it — a withheld or rejected
+// incumbent's stale row blocking a sibling, whose own unmoved row blocks the
+// next — which a household can produce in as many folders as it likes, so a
+// handful of crafted folders could still fill the tier. #464 closes that one
+// level up: reconcileSeries keeps a root's first
+// maxRootEpisodeSlotHeldFindings slot-held entries, the per-folder aggregate
+// counted among them, logs a WARN line, and reports one
+// ReasonEpisodeSlotHeldRootTruncated finding naming the first folder it
+// dropped entries from. Unlike the per-folder fold, which withdraws every
+// individual entry at once, this one is first-N, the shape maxWalkedIrregular
+// already uses per root.
 //
 // A narrower residual sits outside all four bounds rather than past any of
 // them: an irregular entry the walk would otherwise reach and classify, sitting

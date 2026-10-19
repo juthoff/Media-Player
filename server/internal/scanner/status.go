@@ -349,8 +349,10 @@ const (
 	// file's contents: an unreadable file or subtree, one too deep to descend
 	// into, a probe that timed out, a walk or series-folder truncation, a root
 	// that classified more irregular entries than it will report individually,
-	// a directory found dot-renamed, or a file whose newly-resolved episode
-	// slot is still held by one this scan's own protections excluded.
+	// a directory found dot-renamed, a file whose newly-resolved episode slot
+	// is still held by a stale row this scan left standing, or the per-folder
+	// and per-root aggregates that stand in for more of those than one scan
+	// reports individually.
 	tierOperational
 	// tierLookalike is the six lookalike reasons — naming's
 	// ReasonConfusableEpisode, ReasonConfusableSeasonFolder and
@@ -451,10 +453,16 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // household can reach it too, through a lookalike, duplicate or
 // season-folder-losing incumbent whose stale row a renumber left in a
 // sibling's slot — and every sibling below it whose own move that row then
-// blocks. That path is bounded only per series folder, by the same
-// maxEpisodeSlotHeldFindings fold as the rest, not per root: several crafted
-// folders can still crowd this tier, the residual of the strict tier order
-// #291 already accepts and #298's per-folder fold left open.
+// blocks. That path is bounded per series folder by the
+// maxEpisodeSlotHeldFindings fold and, since #464, per root as well:
+// reconcileSeries keeps at most maxRootEpisodeSlotHeldFindings slot-held
+// entries of either kind per root, however many folders hold them, so this
+// reason can no longer fill the tier from one root on its own. Other
+// per-file reasons in this tier — ReasonUnreadableFile, ReasonProbeTimedOut,
+// ReasonSubtreeUnreadable — are still uncapped within a root, at a far higher
+// cost to produce than the probe-ceiling flood #291 already accepts.
+// ReasonEpisodeSlotHeldRootTruncated, the stand-in for what that per-root cap
+// drops, ranks here for the same reason as the per-folder aggregate below.
 // ReasonEpisodeSlotHeldTruncated sits beside it for a related but distinct
 // reason again (#298): it is the aggregate stand-in for individual
 // ReasonEpisodeSlotHeld findings writeEpisodes could not afford to keep
@@ -557,7 +565,7 @@ func unmatchedPriority(reason string) int {
 	case ReasonUnreadableFile, ReasonProbeTimedOut, ReasonWalkTruncated,
 		ReasonPruneBudgetExhausted, ReasonIrregularEntriesTruncated, ReasonSeriesFolderTruncated,
 		ReasonSubtreeUnreadable, ReasonSubtreeTooDeep, ReasonDirectoryRenamed, ReasonEpisodeSlotHeld,
-		ReasonEpisodeSlotHeldTruncated:
+		ReasonEpisodeSlotHeldTruncated, ReasonEpisodeSlotHeldRootTruncated:
 		return tierOperational
 	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder, naming.ReasonConfusableSeriesFolder,
 		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed, ReasonConfusableSeriesFolderIndexed:

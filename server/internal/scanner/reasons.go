@@ -14,10 +14,10 @@ import "unicode/utf8"
 // None of them contains a path, a folder name, an extension, or anything else
 // copied off the mount. UnmatchedFile.Path is where a name goes, and a name on a
 // shared drive is written by whoever can write to that drive. It is the file's
-// own path for all but eight reasons, which describe a condition no single file
-// is responsible for: ReasonSeriesFolderTruncated and
-// ReasonEpisodeSlotHeldTruncated both carry the folder's own name;
-// ReasonWalkTruncated, ReasonPruneBudgetExhausted and
+// own path for all but nine reasons, which describe a condition no single file
+// is responsible for: ReasonSeriesFolderTruncated,
+// ReasonEpisodeSlotHeldTruncated and ReasonEpisodeSlotHeldRootTruncated carry a
+// series folder's own name; ReasonWalkTruncated, ReasonPruneBudgetExhausted and
 // ReasonIrregularEntriesTruncated carry nothing at all, each standing for a
 // whole root rather than for anything inside it; and the two subtree reasons
 // and ReasonDirectoryRenamed below carry a directory's own relative path — the
@@ -265,7 +265,38 @@ const (
 	// amplified by the dot-rename mechanism this reason exists against. See
 	// maxEpisodeSlotHeldFindings' own doc for why the threshold sits where it
 	// does.
+	//
+	// One folder's finding of this kind still counts against the per-root
+	// budget reconcileSeries applies across folders, alongside every individual
+	// ReasonEpisodeSlotHeld finding; see ReasonEpisodeSlotHeldRootTruncated.
 	ReasonEpisodeSlotHeldTruncated = "this series folder blocked more files on another file's held episode slot than one scan will report individually"
+
+	// ReasonEpisodeSlotHeldRootTruncated stands for every slot-held finding one
+	// library root produced past maxRootEpisodeSlotHeldFindings. Since #427 a
+	// renumbering cascade — a withheld or rejected incumbent's stale row blocking
+	// a sibling, whose own unmoved row blocks the next — makes every file in it
+	// a ReasonEpisodeSlotHeld finding, and ReasonEpisodeSlotHeldTruncated bounds
+	// that per series folder only, so enough crafted folders could still fill a
+	// full report's tierOperational from one root (#464). reconcileSeries keeps
+	// the root's first maxRootEpisodeSlotHeldFindings slot-held entries of
+	// either kind, drops the rest, and appends this one finding in their place.
+	//
+	// It carries the name of the first series folder whose entries were
+	// dropped, which is where the report stops naming them. Not pathless, as
+	// the other root-wide reasons are: scanRoot's dedupeFindings keeps the first
+	// finding per path, and a pathless one here would win over
+	// ReasonPruneBudgetExhausted — the skipped removal pass that most often
+	// left the stale rows behind. The folder's name cannot collide with that
+	// folder's own ReasonEpisodeSlotHeldTruncated, which is past the cap and
+	// dropped; it can lose to the same folder's ReasonSeriesFolderTruncated,
+	// which comes first, the same trade that reason's path already makes with
+	// ReasonEpisodeSlotHeldTruncated, and the WARN line reconcileSeries logs
+	// still records the overflow. It also loses to any earlier finding whose
+	// path scrubs to the same text — a symlink or root-level file named as the
+	// folder plus a zero-width character, say — since dedupeFindings compares
+	// paths after naming.StripControlAndBidi (#471); the WARN line is then the
+	// only trace.
+	ReasonEpisodeSlotHeldRootTruncated = "this library blocked more files on another file's held episode slot than one scan will report individually; the report stops naming them at this series folder"
 
 	// ReasonSubtreeUnreadable is a directory below the root the walk could not
 	// open or read — a permission the mount does not grant, ordinarily. Unlike

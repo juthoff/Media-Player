@@ -64,7 +64,45 @@ const maxSeriesFolderFiles = 5_000
 // total (maxReportUnmatched). Provisional in the same sense every bound in
 // this package is: chosen for headroom against a plausible attack rather than
 // measured against a real deployment.
+//
+// It bounds one folder, not one root. reconcileSeries applies
+// maxRootEpisodeSlotHeldFindings on top of it, across every folder the root
+// holds (#464).
 const maxEpisodeSlotHeldFindings = 50
+
+// maxRootEpisodeSlotHeldFindings bounds how many slot-held report entries one
+// reconcileSeries call — one library root, this run — keeps, counting both
+// ReasonEpisodeSlotHeld and ReasonEpisodeSlotHeldTruncated, before dropping the
+// rest behind a single ReasonEpisodeSlotHeldRootTruncated finding naming the
+// first series folder whose entries were dropped.
+//
+// maxEpisodeSlotHeldFindings alone bounds one folder, and a root can hold as
+// many folders as its owner likes. Since #427 every file in a renumbering
+// cascade — a withheld or rejected incumbent's stale row blocking a sibling,
+// whose own unmoved row blocks the next — reports ReasonEpisodeSlotHeld, so
+// about ten crafted folders of fifty such files each could fill the 500-entry
+// report's tierOperational with entries from one root and evict the
+// ReasonDirectoryRenamed or ReasonWalkTruncated entries that tier exists to
+// keep (#464). The folder-level aggregate counts against this budget too:
+// counting only individual entries would leave the same hole one level up,
+// with five hundred folders of fifty-one files each contributing one
+// ReasonEpisodeSlotHeldTruncated apiece.
+//
+// The kept entries are the first ones in emission order — folders in sorted
+// order, each folder's findings sorted by path — so two scans of one unchanged
+// library keep the same ones. That order is steerable: a folder named to sort
+// first spends the budget ahead of a genuine finding in a later one. That is
+// the same trade maxWalkedIrregular makes, and the stand-in finding and the
+// WARN line both mark the list as an undercount. Provisional in the same sense
+// as maxEpisodeSlotHeldFindings, whose number it reuses: about a tenth of a
+// full report per root.
+//
+// The budget is spent before scanRoot's dedupeFindings runs, so a kept entry
+// whose path an earlier finding already claims still costs a unit there. The
+// report can then hold fewer than this many slot-held entries beside the
+// stand-in, never more, which is the direction a bound can afford to be wrong
+// in.
+const maxRootEpisodeSlotHeldFindings = 50
 
 // reconcileSeries turns the indexed files under a series root into series,
 // seasons and episodes.
@@ -124,6 +162,11 @@ const maxEpisodeSlotHeldFindings = 50
 // by logWithheld, since a household only learns of it from the report and an
 // operator should not have to read that to find out (#443).
 //
+// The slot-held findings writeEpisodes returns per folder are capped again per
+// root, at maxRootEpisodeSlotHeldFindings, with one
+// ReasonEpisodeSlotHeldRootTruncated finding and a WARN line standing in for
+// whatever that cap drops (#464).
+//
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
@@ -150,6 +193,12 @@ func (s *Scanner) reconcileSeries(
 	findings := slices.Clone(plan.findings)
 	ambiguous := 0
 	withheldSeasons, withheldSlots := 0, 0
+	// slotHeldEntries counts every slot-held entry writeEpisodes returned for
+	// this root, kept or not — report entries, not blocked files, unlike
+	// writeEpisodes' own slotHeld; overflowFolder is the first folder whose
+	// entries ran past maxRootEpisodeSlotHeldFindings, and names the stand-in
+	// finding.
+	slotHeldEntries, overflowFolder := 0, ""
 
 	// A series that lost an episode has changed, even though nothing below it
 	// will be written this run. Driven off the rows the removal pass actually
@@ -294,10 +343,35 @@ func (s *Scanner) reconcileSeries(
 		if err != nil {
 			return nil, err
 		}
-		findings = append(findings, episodeFindings...)
+		for _, item := range episodeFindings {
+			// A folder's ReasonEpisodeSlotHeldTruncated spends one unit like any
+			// individual entry; anything else writeEpisodes returns bypasses the budget.
+			if item.reason == ReasonEpisodeSlotHeld || item.reason == ReasonEpisodeSlotHeldTruncated {
+				slotHeldEntries++
+				if slotHeldEntries > maxRootEpisodeSlotHeldFindings {
+					if overflowFolder == "" {
+						overflowFolder = folder
+					}
+					continue
+				}
+			}
+			findings = append(findings, item)
+		}
 		if episodeChanged {
 			touched[seriesID] = struct{}{}
 		}
+	}
+
+	if slotHeldEntries > maxRootEpisodeSlotHeldFindings {
+		// findings counts report entries, not blocked files: a folder writeEpisodes
+		// folded adds one however many files it blocked (scenario 24 pins this).
+		s.logger.WarnContext(ctx, "one library root produced more held-episode-slot findings than this scan will report individually",
+			"library", lib.Name, "findings", slotHeldEntries, "limit", maxRootEpisodeSlotHeldFindings)
+		// Folder-named rather than pathless: scanRoot's dedupeFindings keeps the
+		// first finding per path, and a pathless entry here would beat
+		// ReasonPruneBudgetExhausted, which comes later in its concatenation and
+		// is often the very reason stale rows were left to hold these slots.
+		findings = append(findings, finding{overflowFolder, ReasonEpisodeSlotHeldRootTruncated})
 	}
 
 	s.logUnmatchedOverrides(ctx, lib, overridesForLib, plan.withheld, matchedSeries, matchedSeasons)
@@ -1104,6 +1178,15 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // not amplified by the dot-rename mechanism #298 closes this cap against. See
 // maxEpisodeSlotHeldFindings' and ReasonEpisodeSlotHeldTruncated's own docs
 // for why (#298).
+//
+// That fold bounds one call, which is one series folder, and nothing here
+// knows about any other. reconcileSeries counts what every call for one root
+// returns — the individual ReasonEpisodeSlotHeld entries and the folded
+// ReasonEpisodeSlotHeldTruncated alike — against
+// maxRootEpisodeSlotHeldFindings, so a slot-held finding this returns can
+// still be dropped from the report behind that root's one
+// ReasonEpisodeSlotHeldRootTruncated finding (#464). A
+// naming.ReasonDuplicateEpisode finding is outside that budget too.
 func (s *Scanner) writeEpisodes(
 	ctx context.Context,
 	folder string,
@@ -1216,7 +1299,8 @@ func (s *Scanner) writeEpisodes(
 			// ReasonEpisodeSlotHeldTruncated finding instead; a
 			// naming.ReasonDuplicateEpisode finding in the same blocked batch
 			// is left standing either way, since it is not what this cap
-			// bounds.
+			// bounds. reconcileSeries counts whatever this returns, aggregate
+			// included, against maxRootEpisodeSlotHeldFindings as well (#464).
 			if slotHeld > maxEpisodeSlotHeldFindings {
 				aggregated := make([]finding, 0, len(findings)-slotHeld+1)
 				for _, item := range findings {

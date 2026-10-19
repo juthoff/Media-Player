@@ -1272,6 +1272,19 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     2,
 	},
 	{
+		// #464: the stand-in for every slot-held entry — individual or
+		// per-folder aggregate — one library root's reconcileSeries call could
+		// not afford to keep past maxRootEpisodeSlotHeldFindings. It ranks with
+		// the two reasons it stands in for, for the same reason
+		// ReasonEpisodeSlotHeldTruncated does: it is a report-shape cap on an
+		// already-operational condition, so it must not buy a root's cascade a
+		// slot at another tier's price.
+		name:     "a per-root episode-slot-held reporting cap that ran out is operational trouble",
+		constant: "ReasonEpisodeSlotHeldRootTruncated",
+		reason:   ReasonEpisodeSlotHeldRootTruncated,
+		want:     2,
+	},
+	{
 		name:     "an unreadable subtree is operational trouble",
 		constant: "ReasonSubtreeUnreadable",
 		reason:   ReasonSubtreeUnreadable,

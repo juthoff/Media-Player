@@ -173,6 +173,28 @@
 //  22. episodeWritten reads the number as written off an episode row —
 //     checks: its return value for a row with an AbsoluteNumber and for one
 //     without
+//  23. a #427 cascade — a withheld lookalike's stale row blocking the sibling
+//     below it, whose own unmoved row blocks the next — is bounded per folder
+//     and then per root (#464) — checks: the exact findings of the second
+//     reconcileSeries for one folder one file past maxEpisodeSlotHeldFindings
+//     (its ReasonEpisodeSlotHeldTruncated, no individual ReasonEpisodeSlotHeld,
+//     no ReasonEpisodeSlotHeldRootTruncated, both lookalike findings intact);
+//     for three folders of twenty (the first maxRootEpisodeSlotHeldFindings
+//     slot-held entries in folder and path order, then exactly one
+//     ReasonEpisodeSlotHeldRootTruncated naming the third folder); and for
+//     twenty, twenty and ten (all fifty individually, no stand-in); plus the
+//     WARN line's level, library, findings and limit attributes when the
+//     root cap trips and its absence when it does not
+//  24. the per-root bound does not grow with the number of folders, and a
+//     folder's own aggregate counts against it — checks: the exact findings
+//     for three and for six folders of twenty blocked files each, which are
+//     the same maxRootEpisodeSlotHeldFindings entries plus one
+//     ReasonEpisodeSlotHeldRootTruncated naming the third folder; for fifty
+//     folders of one blocked file and a last folder past
+//     maxEpisodeSlotHeldFindings, the fifty individual entries and a stand-in
+//     naming that last folder in place of its own dropped
+//     ReasonEpisodeSlotHeldTruncated; and the findings attribute of the WARN
+//     line in each case, which counts every slot-held entry, kept or not
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -2325,6 +2347,338 @@ func TestEpisodeWritten(t *testing.T) {
 			if got := episodeWritten(tc.episode); got != tc.want {
 				t.Errorf("episodeWritten(%+v) = %d, want %d", tc.episode, got, tc.want)
 			}
+		})
+	}
+}
+
+// rootSlotHeldWarning is the message reconcileSeries logs when a root's
+// slot-held entries run past maxRootEpisodeSlotHeldFindings, as slog's JSON
+// handler writes it.
+const rootSlotHeldWarning = `"msg":"one library root produced more held-episode-slot findings than this scan will report individually"`
+
+// checkRootSlotHeldWarning asserts that log, a JSON handler's output, carries
+// exactly one root slot-held warning when findings is positive — at WARN, for
+// lib, with that many findings and maxRootEpisodeSlotHeldFindings as its limit
+// — and none at all when findings is zero.
+func checkRootSlotHeldWarning(t *testing.T, log string, lib library.Library, findings int) {
+	t.Helper()
+
+	var lines []string
+	for line := range strings.Lines(log) {
+		if strings.Contains(line, rootSlotHeldWarning) {
+			lines = append(lines, line)
+		}
+	}
+
+	if findings == 0 {
+		if len(lines) != 0 {
+			t.Errorf("log carries %q, want no root slot-held warning — the root cap was not exceeded",
+				lines)
+		}
+		return
+	}
+	if len(lines) != 1 {
+		t.Fatalf("log = %s, want exactly one root slot-held warning, got %d", log, len(lines))
+	}
+	for _, want := range []string{
+		`"level":"WARN"`,
+		fmt.Sprintf(`"library":%q`, lib.Name),
+		fmt.Sprintf(`"findings":%d`, findings),
+		fmt.Sprintf(`"limit":%d`, maxRootEpisodeSlotHeldFindings),
+	} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("the root slot-held warning is %s, want it to carry %s", lines[0], want)
+		}
+	}
+}
+
+// cascadeFolder is one series folder of scenario 23's fixture.
+type cascadeFolder struct {
+	// name is the series folder.
+	name string
+	// blocked is how many of its season 2 files the cascade blocks.
+	blocked int
+}
+
+// cascadeTop is the highest number season 2 of a cascadeFolder with blocked
+// files is written with: the slot the lookalike twin claims, above every file
+// the cascade blocks.
+func cascadeTop(blocked int) int {
+	return 5 + blocked
+}
+
+// seedCascadeFolder adds one cascadeFolder's first-scan files to current:
+// season 1 written 1, 2 and 3, and season 2 written 5 through
+// cascadeTop(blocked), which continues season 1's count and is read as
+// absolute — stored at the number as written minus 3, the same shape as
+// darkWithAbsoluteSeasonTwo at a size of the scenario's choosing.
+func seedCascadeFolder(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile, folder cascadeFolder) {
+	t.Helper()
+
+	seasonEpisodes(t, s, lib, current, folder.name+"/Season 1", 1, 2, 3)
+	numbers := make([]int, 0, folder.blocked+1)
+	for n := 5; n <= cascadeTop(folder.blocked); n++ {
+		numbers = append(numbers, n)
+	}
+	seasonEpisodes(t, s, lib, current, folder.name+"/Season 2", numbers...)
+}
+
+// armCascadeFolder turns one seeded cascadeFolder into scenario 18's second
+// scan at scale: season 1's third file leaves current, so season 2's anchor
+// falls from 3 to 2 and every season 2 file wants the slot one above its
+// stored one, and a lookalike twin of the top file withholds that written slot
+// from both its claimants. The top file's stale row then blocks the file below
+// it, whose own unmoved row blocks the next, down to the file written 5 —
+// folder.blocked files in all, each held by a parsed holder that wrote a
+// different number.
+func armCascadeFolder(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile, folder cascadeFolder) {
+	t.Helper()
+
+	delete(current, folder.name+"/Season 1/03 - Folge.mp4")
+	addSeasonFile(t, s, lib, current, fmt.Sprintf("%s/Season 2/%02d - Folge.m4v", folder.name, cascadeTop(folder.blocked)))
+}
+
+// cascadeFindings is what one armed cascadeFolder reports when kept of its
+// individual ReasonEpisodeSlotHeld entries survive: the twin's and the indexed
+// claimant's lookalike findings, which no slot-held cap touches, then the
+// first kept blocked files in path order. A caller whose folder folds or runs
+// past the root budget appends the stand-in finding itself.
+func cascadeFindings(folder cascadeFolder, kept int) []finding {
+	top := cascadeTop(folder.blocked)
+	// The lookalike pair leads despite sorting after the blocked files:
+	// reconcileSeries appends a folder's unmatched findings before writeEpisodes'.
+	want := []finding{
+		{fmt.Sprintf("%s/Season 2/%02d - Folge.m4v", folder.name, top), naming.ReasonConfusableEpisode},
+		{fmt.Sprintf("%s/Season 2/%02d - Folge.mp4", folder.name, top), ReasonConfusableEpisodeIndexed},
+	}
+	for n := 5; n < 5+kept; n++ {
+		want = append(want, finding{fmt.Sprintf("%s/Season 2/%02d - Folge.mp4", folder.name, n), ReasonEpisodeSlotHeld})
+	}
+	return want
+}
+
+// TestReconcileSeriesCapsCascadeSlotHeldPerRoot covers #464 against the
+// cascade #427 made reportable: a withheld lookalike's stale row blocking the
+// sibling renumbered into it, whose own unmoved row blocks the next, so every
+// file below the twin reports ReasonEpisodeSlotHeld. writeEpisodes folds one
+// folder's cascade past maxEpisodeSlotHeldFindings; reconcileSeries then caps
+// what several folders' cascades add up to at maxRootEpisodeSlotHeldFindings.
+// See scenario 23 in the file header.
+func TestReconcileSeriesCapsCascadeSlotHeldPerRoot(t *testing.T) {
+	t.Parallel()
+
+	dark := cascadeFolder{"Dark", maxEpisodeSlotHeldFindings + 1}
+	alpha, bravo, charlie := cascadeFolder{"Alpha", 20}, cascadeFolder{"Bravo", 20}, cascadeFolder{"Charlie", 20}
+	charlieTen := cascadeFolder{"Charlie", 10}
+
+	tests := []struct {
+		name    string
+		folders []cascadeFolder
+		want    []finding
+		// warned is the findings attribute of the root slot-held warning, or
+		// zero where none may be logged.
+		warned int
+	}{
+		{
+			name:    "one folder past the per-folder cap folds into its own aggregate and stays within the root's",
+			folders: []cascadeFolder{dark},
+			want:    append(cascadeFindings(dark, 0), finding{"Dark", ReasonEpisodeSlotHeldTruncated}),
+			// warned left zero: the fold leaves one slot-held entry for the root.
+		},
+		{
+			name:    "three folders of twenty keep the root's first fifty and name the folder the cap cut",
+			folders: []cascadeFolder{alpha, bravo, charlie},
+			want: slices.Concat(
+				cascadeFindings(alpha, 20),
+				cascadeFindings(bravo, 20),
+				cascadeFindings(charlie, 10),
+				[]finding{{"Charlie", ReasonEpisodeSlotHeldRootTruncated}},
+			),
+			warned: 60,
+		},
+		{
+			name:    "folders adding up to exactly the root cap report every blocked file individually",
+			folders: []cascadeFolder{alpha, bravo, charlieTen},
+			want: slices.Concat(
+				cascadeFindings(alpha, 20),
+				cascadeFindings(bravo, 20),
+				cascadeFindings(charlieTen, 10),
+			),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the exact findings of the second
+			// reconcileSeries, in order, and the root slot-held WARN line's
+			// presence, level, library, findings and limit.
+			t.Parallel()
+
+			s, lib := reconciler(t)
+			current := make(map[string]library.MediaFile)
+			for _, folder := range tc.folders {
+				seedCascadeFolder(t, s, lib, current, folder)
+			}
+			if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+				t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case "+
+					"is about", findings)
+			}
+
+			for _, folder := range tc.folders {
+				armCascadeFolder(t, s, lib, current, folder)
+			}
+			// Swapped in only now, so the warning checked below can only be the
+			// second scan's.
+			var log strings.Builder
+			s.logger = slog.New(slog.NewJSONHandler(&log, nil))
+
+			findings := rescan(t, s, lib, current)
+
+			if !slices.Equal(findings, tc.want) {
+				t.Errorf("the second scan reports %d findings %v, want %d %v", len(findings), findings,
+					len(tc.want), tc.want)
+			}
+			checkRootSlotHeldWarning(t, log.String(), lib, tc.warned)
+		})
+	}
+}
+
+// floodFolder is one series folder of scenario 24's fixture.
+type floodFolder struct {
+	// name is the series folder.
+	name string
+	// blocked is how many replacement files the folder's flood blocks.
+	blocked int
+}
+
+// floodFolders names count floodFolders "Serie 00", "Serie 01" and on, each
+// blocking blocked files — zero-padded so their path order is their numeric
+// one, and all sorting before "Z".
+func floodFolders(count, blocked int) []floodFolder {
+	folders := make([]floodFolder, count)
+	for i := range folders {
+		folders[i] = floodFolder{fmt.Sprintf("Serie %02d", i), blocked}
+	}
+	return folders
+}
+
+// floodPath is the nth replacement file of a floodFolder's flooded season.
+func floodPath(folder string, n int) string {
+	return fmt.Sprintf("%s/Season 1/%02d - Replacement.mp4", folder, n)
+}
+
+// floodFindings is the first kept individual ReasonEpisodeSlotHeld entries one
+// floodFolder reports, in path order.
+func floodFindings(folder string, kept int) []finding {
+	want := make([]finding, 0, kept)
+	for n := 1; n <= kept; n++ {
+		want = append(want, finding{floodPath(folder, n), ReasonEpisodeSlotHeld})
+	}
+	return want
+}
+
+// floodRoot runs scenario 13's flood over every folder at once: a first scan
+// indexes each folder's season 1 at episodes 1 through blocked, and a second
+// replaces every one of those files with a same-numbered file current never
+// held before, so each replacement collides with a stale row this scan never
+// handed to naming.ParseSeries. It returns the second scan's findings, the
+// JSON log that scan alone wrote, and the library both scans ran under, which
+// checkRootSlotHeldWarning matches the log against.
+func floodRoot(t *testing.T, folders []floodFolder) ([]finding, string, library.Library) {
+	t.Helper()
+
+	s, lib := reconciler(t)
+	current := make(map[string]library.MediaFile)
+	for _, folder := range folders {
+		numbers := make([]int, folder.blocked)
+		for i := range numbers {
+			numbers[i] = i + 1
+		}
+		seasonEpisodes(t, s, lib, current, folder.name+"/Season 1", numbers...)
+	}
+	if findings := reconcile(t, s, lib, current); len(findings) != 0 {
+		t.Fatalf("the first scan reports %v, want nothing — the second scan is what this case is "+
+			"about", findings)
+	}
+
+	current = make(map[string]library.MediaFile)
+	for _, folder := range folders {
+		for n := 1; n <= folder.blocked; n++ {
+			addSeasonFile(t, s, lib, current, floodPath(folder.name, n))
+		}
+	}
+	var log strings.Builder
+	s.logger = slog.New(slog.NewJSONHandler(&log, nil))
+
+	return rescan(t, s, lib, current), log.String(), lib
+}
+
+// TestReconcileSeriesSlotHeldRootCapIgnoresFolderCount covers the other half of
+// #464: that the per-root bound is one number however many folders spend it,
+// and that a folder's own ReasonEpisodeSlotHeldTruncated is spent against it
+// like any individual entry — otherwise five hundred folders of fifty-one
+// files would buy one aggregate each. See scenario 24 in the file header.
+func TestReconcileSeriesSlotHeldRootCapIgnoresFolderCount(t *testing.T) {
+	t.Parallel()
+
+	// The first fifty entries of any root whose first three folders block
+	// twenty files each.
+	firstFifty := slices.Concat(
+		floodFindings("Serie 00", 20),
+		floodFindings("Serie 01", 20),
+		floodFindings("Serie 02", 10),
+		[]finding{{"Serie 02", ReasonEpisodeSlotHeldRootTruncated}},
+	)
+
+	var fiftySingles []finding
+	for i := range 50 {
+		fiftySingles = append(fiftySingles, floodFindings(fmt.Sprintf("Serie %02d", i), 1)...)
+	}
+
+	tests := []struct {
+		name    string
+		folders []floodFolder
+		want    []finding
+		// warned is the findings attribute the root slot-held warning must
+		// carry: every slot-held entry the root produced, kept or dropped.
+		warned int
+	}{
+		{
+			name:    "three folders of twenty",
+			folders: floodFolders(3, 20),
+			want:    firstFifty,
+			warned:  60,
+		},
+		{
+			name:    "six folders of twenty report no more than three do",
+			folders: floodFolders(6, 20),
+			want:    firstFifty,
+			warned:  120,
+		},
+		{
+			name:    "a folder's own aggregate past the root cap is dropped like any entry",
+			folders: append(floodFolders(50, 1), floodFolder{"Z", maxEpisodeSlotHeldFindings + 1}),
+			want:    append(fiftySingles, finding{"Z", ReasonEpisodeSlotHeldRootTruncated}),
+			// Fifty singles plus Z's aggregate once, not its fifty-one blocked files.
+			warned: 51,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the exact findings of the second
+			// reconcileSeries, in order — maxRootEpisodeSlotHeldFindings
+			// slot-held entries and one stand-in — and the WARN line's findings
+			// and limit.
+			t.Parallel()
+
+			findings, log, lib := floodRoot(t, tc.folders)
+
+			if !slices.Equal(findings, tc.want) {
+				t.Errorf("the second scan reports %d findings %v, want %d %v", len(findings), findings,
+					len(tc.want), tc.want)
+			}
+			checkRootSlotHeldWarning(t, log, lib, tc.warned)
 		})
 	}
 }
