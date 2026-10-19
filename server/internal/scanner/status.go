@@ -316,8 +316,8 @@ func truncateUnmatchedPath(path string) string {
 // their order — the same across two scans of an unchanged set of roots.
 type unmatchedRank struct {
 	// priority is the tier unmatchedPriority put the reason in — one of
-	// tierRootEscape, tierProbeCeiling, tierOperational or tierOrdinary. Lower
-	// survives a full report over higher.
+	// tierRootEscape, tierProbeCeiling, tierOperational, tierLookalike or
+	// tierOrdinary. Lower survives a full report over higher.
 	priority int
 	// root is which root in this run's walk order offered the entry — not a
 	// library identifier. A root that fails is never numbered (see
@@ -352,6 +352,15 @@ const (
 	// a directory found dot-renamed, or a file whose newly-resolved episode
 	// slot is still held by one this scan's own protections excluded.
 	tierOperational
+	// tierLookalike is the six lookalike reasons — naming's
+	// ReasonConfusableEpisode, ReasonConfusableSeasonFolder and
+	// ReasonConfusableSeriesFolder, and the Indexed variant of each this
+	// package declares: two names that draw alike claiming one slot, season
+	// or series, one of them withheld. Ranked above tierOrdinary so a flood of
+	// unparseable files cannot push the explanation out of a full report
+	// (#425), and below tierOperational because a lookalike folder yields one
+	// row per file beneath it, uncapped by design.
+	tierLookalike
 	// tierOrdinary is everything else, reached by fallthrough rather than by a
 	// list: the files a household's own naming produced that simply did not
 	// parse, and any reason unmatchedPriority has never heard of.
@@ -438,7 +447,7 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // at all, the safer of slotHolders' two answers to be wrong in — and only
 // steps aside for one a household's own naming collided with, which keeps
 // naming.ReasonDuplicateEpisode, the pre-#268 answer, and falls to
-// tierOrdinary below like any other naming reason.
+// tierOrdinary below like naming's other ordinary reasons.
 // ReasonEpisodeSlotHeldTruncated sits beside it for a related but distinct
 // reason again (#298): it is the aggregate stand-in for individual
 // ReasonEpisodeSlotHeld findings writeEpisodes could not afford to keep
@@ -486,20 +495,41 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // ranking function for a gap already visible through droppedByTier. Revisit
 // if droppedByTier's WARN log turns out not to be enough in practice.
 //
+// tierLookalike holds the three lookalike reasons internal/naming records —
+// ReasonConfusableEpisode, ReasonConfusableSeasonFolder and
+// ReasonConfusableSeriesFolder — and this package's Indexed variant of each.
+// Every one marks a name withheld because it draws the same as another
+// claimant of its slot, season or series, which is the only thing that
+// explains to a household why a title stopped changing — a withheld series
+// folder can freeze an indexed series outright (#443). Left in tierOrdinary,
+// as they were until #425, whoever drops more than maxReportUnmatched
+// unparseable files beside a lookalike pair pushes both rows out of the
+// report, leaving only a count in droppedByTier. The Indexed variants move
+// with their base reasons: they say which claimant the library plays, which
+// tells the two rows apart without making either worth more than the other,
+// so a pair stays ordered by path within the tier the way it always was.
+//
+// The tier sits below tierOperational rather than in it, because lookalike
+// rows arrive in bulk without anyone trying: a series folder a Mac wrote
+// decomposed over SMB yields one row per file beneath it, up to
+// maxSeriesFolderFiles, and ranked level with tierOperational that flood
+// would evict the single ReasonDirectoryRenamed trace on (root, path) — the
+// shape #298 closed for ReasonEpisodeSlotHeld. It is not capped the way #298
+// capped that reason either, because an aggregate stand-in would withdraw the
+// per-file Indexed rows that tell a household which file to delete (#424).
+// What remains is the same risk #291 accepts one tier up, twice over: one
+// pair's flood can still crowd another pair's rows out within this tier, and a
+// flood of files built to hit ffprobe's ceilings, ranked in tierProbeCeiling,
+// can still evict every lookalike row at no more cost than the ordinary junk
+// this tier now outranks. droppedByTier's WARN log surfaces either when it
+// happens.
+//
 // Everything else, including ReasonUnplayableExtension and every other
 // reason internal/naming records, falls to tierOrdinary by not matching any
 // case above rather than by an explicit list: those are the files a
 // household's own naming produced that simply did not parse, which is what
 // "ordinary junk" means for the purpose of this cap, and it is also the
 // correct tier for a reason this function has never heard of.
-// ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed and
-// ReasonConfusableSeriesFolderIndexed fall there too, beside the naming reasons
-// they are variants of: they mark which lookalike claimant the library plays,
-// which tells two rows apart without making either worth more (#424, #425,
-// #414). Classifying them this way, rather than importing internal/naming to
-// spell each one out, keeps this package's knowledge of naming's ordinary
-// reasons — as opposed to naming.ReasonPathNotRelative above, the one reason
-// worth that cost — in this comment rather than in a case label.
 //
 // That fallthrough is deliberate for naming's ordinary reasons, but it is
 // exactly how a future security-relevant one would go unnoticed too (#263,
@@ -509,8 +539,8 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // constant internal/naming's reasons.go declares to appear in
 // unmatchedPriorityCases by name, so a future addition on that side still has
 // to be tiered by hand — explicitly into tierOrdinary alongside its
-// siblings, or, like ReasonPathNotRelative, out of it — rather than
-// inheriting tierOrdinary with no test to say so.
+// siblings, or, like ReasonPathNotRelative and the lookalike reasons, out of
+// it — rather than inheriting tierOrdinary with no test to say so.
 func unmatchedPriority(reason string) int {
 	switch reason {
 	case ReasonNotRegularFile, naming.ReasonPathNotRelative:
@@ -522,6 +552,9 @@ func unmatchedPriority(reason string) int {
 		ReasonSubtreeUnreadable, ReasonSubtreeTooDeep, ReasonDirectoryRenamed, ReasonEpisodeSlotHeld,
 		ReasonEpisodeSlotHeldTruncated:
 		return tierOperational
+	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder, naming.ReasonConfusableSeriesFolder,
+		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed, ReasonConfusableSeriesFolderIndexed:
+		return tierLookalike
 	default:
 		return tierOrdinary
 	}

@@ -240,6 +240,13 @@
 //     library and allowEmptyRoot while carrying no mount point, Counts (all
 //     zero), the ID and RelativePath of the one row the refused run must not
 //     have touched, and that the pruned-budget WARN was logged
+//  27. a lookalike pair survives a report full of junk — #425 end to end: a
+//     rescan adds a twin that draws like an indexed episode beside an Extras
+//     tree larger than the report's cap, whose paths sort ahead of the pair's.
+//     Checks: Status.State and Status.Error, Counts.FilesSeen, FilesAdded and
+//     Unmatched, len(Report.Unmatched), Report.Truncated, the Path and Reason
+//     of the two leading entries and of the first junk entry after them, and
+//     the truncation WARN log's per-tier keys — every one present — and counts
 //
 // Out of scope:
 //   - The HTTP layer that maps these onto 202, 409 and 404. That mapping ships
@@ -288,6 +295,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -886,8 +894,8 @@ func TestStatus(t *testing.T) {
 
 	t.Run("a run that both truncates and fails still logs what it dropped", func(t *testing.T) {
 		// Attributes checked: Status.State and Status.Error, Report.Truncated,
-		// and the run-completion WARN log's message and its four per-tier
-		// counts.
+		// and the run-completion WARN log's message, the presence of its five
+		// per-tier keys, and their counts.
 		t.Parallel()
 
 		if os.Geteuid() == 0 {
@@ -942,38 +950,89 @@ func TestStatus(t *testing.T) {
 				"the report's cap regardless of the other root's failure")
 		}
 
-		var found *logRecord
-		for _, w := range recorder.warnings(t) {
-			if w.Message == "the scan report dropped unmatched entries past its cap" {
-				w := w
-				found = &w
-				break
-			}
-		}
-		if found == nil {
-			t.Fatal("no WARN log records the per-tier drop count — a run that truncated on one " +
-				"root and then failed on another must not lose this signal to the failure")
-		}
-
-		var attrs struct {
-			RootEscape   int `json:"rootEscape"`
-			ProbeCeiling int `json:"probeCeiling"`
-			Operational  int `json:"operational"`
-			Ordinary     int `json:"ordinary"`
-		}
-		if err := json.Unmarshal([]byte(found.Raw), &attrs); err != nil {
-			t.Fatalf("decoding the drop-count log line %q: %v", found.Raw, err)
-		}
-		want := struct {
-			RootEscape   int `json:"rootEscape"`
-			ProbeCeiling int `json:"probeCeiling"`
-			Operational  int `json:"operational"`
-			Ordinary     int `json:"ordinary"`
-		}{Ordinary: extras - reportCap}
+		// A run that truncated on one root and then failed on another must not
+		// lose this signal to the failure.
+		attrs := decodeDropLog(t, findDropLog(t, recorder))
+		want := droppedByTierLog{Ordinary: extras - reportCap}
 		if attrs != want {
 			t.Errorf("the drop-count log records %+v, want %+v — every one of the %d files past "+
 				"the cap is ReasonUnplayableExtension junk, tierOrdinary alone",
 				attrs, want, extras-reportCap)
+		}
+	})
+
+	t.Run("a lookalike pair survives a report full of junk", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Counts.FilesSeen,
+		// FilesAdded and Unmatched, len(Report.Unmatched), Report.Truncated,
+		// the Path and Reason of Report.Unmatched[0], [1] and [2], and the
+		// truncation WARN log's five per-tier keys and counts.
+		t.Parallel()
+
+		// #425 end to end. A lookalike pair is the only thing that tells a
+		// household why episode 2 stopped changing, and it sits under "Dark/
+		// Season 01", which sorts after "Dark/Extras". While the lookalike
+		// reasons fell through to ordinary junk, the Extras tree below won
+		// every slot of a full report on path alone and both rows of the pair
+		// were dropped; tierLookalike is what puts them at the head instead.
+		const reportCap = 500
+		const extras = reportCap + 120
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/"+episodeTwo,
+		)
+		seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s, recorder := recordingScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 2})
+
+		// The twin draws exactly like episodeTwo — see rescan_test.go for why
+		// it is spelt with a grapheme joiner — and the Extras tree is written in
+		// the same rescan, so the pair and the flood compete for one report.
+		writeMedia(t, series, "Dark/Season 01/"+episodeTwoTwin, defaultFiller)
+		for i := range extras {
+			writeUnder(t, series, fmt.Sprintf("Dark/Extras/%04d.txt", i), []byte("nichts zu sehen\n"))
+		}
+
+		status = runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: extras + 2})
+		if got := len(status.Report.Unmatched); got != reportCap {
+			t.Fatalf("Report.Unmatched holds %d entries, want %d", got, reportCap)
+		}
+		if !status.Report.Truncated {
+			t.Error("Report.Truncated = false for a run that offered more than the cap, want true")
+		}
+
+		// Twin first: its escaped path sorts ahead of episodeTwo's, the order
+		// rescan_test.go's lookalike scenario reports the pair in.
+		want := []library.UnmatchedFile{
+			{Path: "Dark/Season 01/" + episodeTwoTwinEscaped, Reason: naming.ReasonConfusableEpisode},
+			{Path: "Dark/Season 01/" + episodeTwo, Reason: scanner.ReasonConfusableEpisodeIndexed},
+			{Path: "Dark/Extras/0000.txt", Reason: scanner.ReasonUnplayableExtension},
+		}
+		for i, w := range want {
+			got := status.Report.Unmatched[i]
+			if got.Path != w.Path || got.Reason != w.Reason {
+				t.Errorf("Report.Unmatched[%d] = %q (%q), want %q (%q) — both claimants of a "+
+					"lookalike slot lead a report full of junk, ahead of the junk (#425)",
+					i, got.Path, got.Reason, w.Path, w.Reason)
+			}
+		}
+
+		attrs := decodeDropLog(t, findDropLog(t, recorder))
+		wantDropped := droppedByTierLog{Ordinary: extras + 2 - reportCap}
+		if attrs != wantDropped {
+			t.Errorf("the drop-count log records %+v, want %+v — the junk pays for the pair, and "+
+				"the lookalike tier loses nothing", attrs, wantDropped)
 		}
 	})
 
@@ -3650,4 +3709,74 @@ func seedIndexedRow(t *testing.T, db *storage.DB, libraryID, relPath string) lib
 		t.Fatalf("seeding the row an earlier scan would have written at %q: %v", relPath, err)
 	}
 	return row
+}
+
+// dropLogMessage is the message of the WARN a run logs when its report came
+// back truncated, the one place Report.droppedByTier surfaces.
+const dropLogMessage = "the scan report dropped unmatched entries past its cap"
+
+// droppedByTierLog is the per-tier drop counts that WARN carries, one field per
+// tier status.go declares.
+type droppedByTierLog struct {
+	// RootEscape is the count for tierRootEscape.
+	RootEscape int `json:"rootEscape"`
+	// ProbeCeiling is the count for tierProbeCeiling.
+	ProbeCeiling int `json:"probeCeiling"`
+	// Operational is the count for tierOperational.
+	Operational int `json:"operational"`
+	// Lookalike is the count for tierLookalike (#425).
+	Lookalike int `json:"lookalike"`
+	// Ordinary is the count for tierOrdinary.
+	Ordinary int `json:"ordinary"`
+}
+
+// dropLogKeys returns the JSON key of every droppedByTierLog field, in tier
+// order. Read off the struct tags rather than listed again, so a tier added to
+// droppedByTierLog is checked for presence without a second list to update.
+func dropLogKeys() []string {
+	fields := reflect.TypeFor[droppedByTierLog]()
+	keys := make([]string, 0, fields.NumField())
+	for i := range fields.NumField() {
+		keys = append(keys, fields.Field(i).Tag.Get("json"))
+	}
+	return keys
+}
+
+// findDropLog returns the truncation WARN the recorder holds, failing the test
+// when there is none.
+func findDropLog(t *testing.T, recorder *logRecorder) logRecord {
+	t.Helper()
+
+	for _, w := range recorder.warnings(t) {
+		if w.Message == dropLogMessage {
+			return w
+		}
+	}
+	t.Fatal("no WARN log records the per-tier drop count for a run whose report was truncated")
+	return logRecord{}
+}
+
+// decodeDropLog decodes the per-tier counts out of a truncation WARN and fails
+// the test for every tier key the record leaves out. The presence check is the
+// point: decoding into droppedByTierLog alone reads a missing key as zero, so
+// a tier scanner.go's run forgot to log would pass every count asserted as 0.
+func decodeDropLog(t *testing.T, record logRecord) droppedByTierLog {
+	t.Helper()
+
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(record.Raw), &keys); err != nil {
+		t.Fatalf("decoding the drop-count log line %q: %v", record.Raw, err)
+	}
+	for _, key := range dropLogKeys() {
+		if _, ok := keys[key]; !ok {
+			t.Errorf("the drop-count log line %q has no %q field — every tier has to be named, "+
+				"since this log is the only place the breakdown surfaces", record.Raw, key)
+		}
+	}
+
+	var counts droppedByTierLog
+	if err := json.Unmarshal([]byte(record.Raw), &counts); err != nil {
+		t.Fatalf("decoding the drop-count log line %q: %v", record.Raw, err)
+	}
+	return counts
 }

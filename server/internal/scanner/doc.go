@@ -769,10 +769,13 @@
 // alike and no way to tell which file to keep. So the claimant whose file
 // already backs an episode — at any of the three levels — is reported under
 // ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed or
-// ReasonConfusableSeriesFolderIndexed instead of its base reason, and every lookalike row's path is escaped
-// through naming.EscapeLookalikePath rather than scrubbed, which writes out
-// whatever the two names differ by and keeps a row for each (#424; see
-// incumbentReason and dedupeFindings).
+// ReasonConfusableSeriesFolderIndexed instead of its base reason, and every
+// lookalike row's path is escaped through naming.EscapeLookalikePath rather
+// than scrubbed, which writes out whatever the two names differ by and keeps a
+// row for each (#424; see incumbentReason and dedupeFindings). Both rows, base
+// and Indexed at every level, rank ahead of ordinary unmatched files in a
+// capped report, so a flood of unparseable files beside a lookalike pair
+// cannot push its explanation out (#425; see unmatchedPriority).
 //
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile

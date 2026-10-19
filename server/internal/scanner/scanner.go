@@ -488,11 +488,13 @@ func (s *Scanner) run(roots []library.Library, mode scanMode, done chan struct{}
 	if report != nil && report.Truncated {
 		// Nothing fails if a tier added in status.go is not named here — and
 		// this log is the only place the breakdown surfaces, since the
-		// contract carries none of it.
+		// contract carries none of it. status_test.go checks only the keys its
+		// droppedByTierLog declares, so a new tier is added there as well as here.
 		s.logger.WarnContext(s.ctx, "the scan report dropped unmatched entries past its cap",
 			"rootEscape", report.droppedByTier[tierRootEscape],
 			"probeCeiling", report.droppedByTier[tierProbeCeiling],
 			"operational", report.droppedByTier[tierOperational],
+			"lookalike", report.droppedByTier[tierLookalike],
 			"ordinary", report.droppedByTier[tierOrdinary])
 	}
 

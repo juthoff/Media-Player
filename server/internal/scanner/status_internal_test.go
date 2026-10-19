@@ -46,6 +46,15 @@
 // the planted entry still lands at the head of the report, which it can only do
 // because the two reasons now sit in a tier of their own below it.
 //
+// #425 is the same shape one tier further down, without anyone attacking
+// anything: the six lookalike reasons — naming's three and this package's
+// Indexed variant of each — used to fall through to ordinary junk, so a pair of
+// claimants that draw alike was pushed out of a full report by any five hundred
+// unparseable files beside it. They now sit in tierLookalike, between
+// operational trouble and junk, and the rows that cite #425 plant a lookalike
+// behind a junk flood and assert it, and its pair, survive — and that a
+// lookalike flood in turn cannot bury an operational entry.
+//
 // droppedByTier is what makes the rest of that visible rather than merely
 // asserted: Truncated is one bool for a whole run, so it says a report is short
 // without saying which tier paid. The rows for it check the count is charged to
@@ -74,7 +83,8 @@
 //     value, against the table scenario 4 runs
 //  6. which tier a truncated report's losses are charged to — checks: the whole
 //     of Report.droppedByTier, tier by tier, and Report.Truncated, for an
-//     overflow dropped on arrival, for an eviction, and for #262's flood
+//     overflow dropped on arrival, for an eviction, for #262's flood, and for
+//     tierLookalike's three ways of paying or charging for a slot (#425)
 //  7. truncateUnmatchedPath on its own, at and around the boundary, including a
 //     multi-byte rune straddling it — checks: the function's return, its rune
 //     count against maxUnmatchedPathRunes, and that the result is valid UTF-8
@@ -105,6 +115,11 @@
 //     that writing through the clone does not reach the original)
 //  14. clone() on a nil *Report — checks: the call returns nil rather than
 //     panicking, the shape getScanStatus is in before any scan has run
+//  15. a lookalike pair — each of the three base reasons beside its Indexed
+//     variant — offered behind a junk flood in its own root and in a later
+//     one (#425) — checks: the Path and Reason of the two leading entries, in
+//     path order, len(Report.Unmatched), Report.Truncated, the whole of
+//     Report.droppedByTier, and kept plus dropped against the number offered
 //
 // Out of scope:
 //   - A true end-to-end scenario driving a real Scanner.Scan (rather than
@@ -122,7 +137,8 @@
 //   - Carrying Truncated onto the contract's ScanReport, which is
 //     internal/api's convert.go and its handlers_test.go.
 //   - Whether internal/naming's ordinary reasons — every one but
-//     ReasonPathNotRelative, tiered explicitly since #263 — deserve a tier of
+//     ReasonPathNotRelative, tiered explicitly since #263, and the three
+//     lookalike reasons, tiered explicitly since #425 — deserve a tier of
 //     their own: this package classifies them by falling through to
 //     tierOrdinary rather than by naming them individually, and scenario 4
 //     covers each one at that tier for exactly that reason. Scenario 5 only
@@ -477,6 +493,11 @@ const (
 	// which is why #262 gives it a tier below plantedLink's rather than the
 	// shared one it used to have.
 	plantedProbeCeiling = "Extras/zz-planted-probe-ceiling.mkv"
+	// plantedLookalike is one claimant of a slot, season or series another
+	// claimant draws exactly like — the explanation a household needs for why
+	// a title stopped changing, and since #425 ranked above bulk junk but
+	// below plantedUnreadable's operational trouble.
+	plantedLookalike = "Extras/zz-planted-lookalike.mkv"
 )
 
 // TestReportAddUnmatchedPriority covers what the cap keeps when the candidates
@@ -624,8 +645,8 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 			// Three tiers in one report, filled to the cap by the first root:
 			// the symlink from the second root goes to the front, the
 			// permission problem stays ahead of the junk it was already ahead
-			// of, and it is the junk that pays for the rescue. The fourth tier
-			// joins them in the four-tier row further down.
+			// of, and it is the junk that pays for the rescue. The other two
+			// tiers join them in the five-tier row further down.
 			name: "a non-regular file outranks an unreadable subtree, which outranks the junk",
 			roots: []rootOffer{
 				{junk: limit - 1, reason: ReasonSubtreeUnreadable, path: plantedUnreadable},
@@ -727,22 +748,79 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 			wantTruncated: true,
 		},
 		{
-			// All four tiers in one report, one per root after the first, each
-			// arriving at a report that is already full or fills with it. The
-			// order of the four leading entries is the whole of what
-			// unmatchedPriority decides, and it is junk — the only tier nobody
-			// needs to read — that pays for the last arrival.
-			name: "the four tiers lead the report in order",
+			// #425 in its smallest shape: a report filled with junk by an
+			// earlier root, and a lookalike — a name that draws like another
+			// claimant of its episode slot — arriving from a later one. Until
+			// the lookalike reasons had a tier of their own they fell through to
+			// junk and lost to it on (root, path); now the lookalike outranks
+			// the flood and evicts one of it, the way a probe refusal does
+			// above.
+			name: "a lookalike from a later root evicts an earlier root's junk",
 			roots: []rootOffer{
-				{junk: limit - 2, reason: ReasonProbeRefusalUnexplained, path: plantedProbeCeiling},
+				{junk: limit},
+				{reason: naming.ReasonConfusableEpisode, path: plantedLookalike},
+			},
+			wantLeading:   []string{plantedLookalike, "Extras/00000.txt"},
+			wantKept:      []string{"Extras/00498.txt"},
+			wantDropped:   []string{"Extras/00499.txt"},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
+		{
+			// The bound on #425 from above: a lookalike series folder yields
+			// one row per file beneath it, so the tier sits below
+			// tierOperational rather than in it. A flood of lookalike rows
+			// from an earlier root must still give way to an unreadable
+			// subtree from a later one — otherwise a decomposed folder name
+			// could bury the trace of a wedged mount.
+			name: "a lookalike flood from an earlier root cannot bury a later root's operational entry",
+			roots: []rootOffer{
+				{junk: limit, junkReason: naming.ReasonConfusableSeriesFolder},
+				{reason: ReasonSubtreeUnreadable, path: plantedUnreadable},
+			},
+			wantLeading:   []string{plantedUnreadable, "Extras/00000.txt"},
+			wantKept:      []string{"Extras/00498.txt"},
+			wantDropped:   []string{"Extras/00499.txt"},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
+		{
+			// The counterpoint that keeps #425 as narrow as #262: inside the
+			// lookalike tier the six reasons compete only against each other,
+			// on (root, path). An Indexed variant ranks with its base reason —
+			// it says which claimant the library plays, not that the row is
+			// worth more — so a later root's Indexed row does not reopen a
+			// report already full of lookalikes.
+			name: "an indexed lookalike does not evict an earlier root's lookalikes",
+			roots: []rootOffer{
+				{junk: limit, junkReason: naming.ReasonConfusableEpisode},
+				{reason: ReasonConfusableEpisodeIndexed, path: plantedLookalike},
+			},
+			wantLeading:   []string{"Extras/00000.txt", "Extras/00001.txt"},
+			wantKept:      []string{"Extras/00499.txt"},
+			wantDropped:   []string{plantedLookalike},
+			wantLen:       limit,
+			wantTruncated: true,
+		},
+		{
+			// All five tiers in one report, one per root after the first, each
+			// arriving at a report that is already full or fills with it. The
+			// order of the five leading entries is the whole of what
+			// unmatchedPriority decides — the lookalike between operational
+			// trouble and the junk since #425 — and it is junk, the only tier
+			// nobody needs to read, that pays for the last arrival.
+			name: "the five tiers lead the report in order",
+			roots: []rootOffer{
+				{junk: limit - 3, reason: ReasonProbeRefusalUnexplained, path: plantedProbeCeiling},
+				{reason: naming.ReasonConfusableEpisode, path: plantedLookalike},
 				{reason: ReasonSubtreeUnreadable, path: plantedUnreadable},
 				{reason: ReasonNotRegularFile, path: plantedLink},
 			},
 			wantLeading: []string{
-				plantedLink, plantedProbeCeiling, plantedUnreadable, "Extras/00000.txt",
+				plantedLink, plantedProbeCeiling, plantedUnreadable, plantedLookalike, "Extras/00000.txt",
 			},
-			wantKept:      []string{"Extras/00496.txt"},
-			wantDropped:   []string{"Extras/00497.txt"},
+			wantKept:      []string{"Extras/00495.txt"},
+			wantDropped:   []string{"Extras/00496.txt"},
 			wantLen:       limit,
 			wantTruncated: true,
 		},
@@ -832,12 +910,13 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 
 // tierNames labels each tier for a failure message, indexed the way
 // Report.droppedByTier is, so a row that fails says which tier was charged
-// rather than printing four bare numbers whose positions the reader has to
+// rather than printing five bare numbers whose positions the reader has to
 // count.
 var tierNames = [tierCount]string{
 	tierRootEscape:   "root escape",
 	tierProbeCeiling: "probe ceiling",
 	tierOperational:  "operational",
+	tierLookalike:    "lookalike",
 	tierOrdinary:     "ordinary junk",
 }
 
@@ -850,9 +929,9 @@ func showDropped(dropped [tierCount]int) string {
 	return strings.Join(parts, ", ")
 }
 
-// TestReportAddUnmatcheddroppedByTier covers which tier a truncated report's
+// TestReportAddUnmatchedDroppedByTier covers which tier a truncated report's
 // losses are charged to. See scenario 6 in the file header.
-func TestReportAddUnmatcheddroppedByTier(t *testing.T) {
+func TestReportAddUnmatchedDroppedByTier(t *testing.T) {
 	t.Parallel()
 
 	// Stated as maxReportUnmatched for the reason the two tables above state it
@@ -956,6 +1035,41 @@ func TestReportAddUnmatcheddroppedByTier(t *testing.T) {
 				{reason: ReasonNotRegularFile, path: plantedLink},
 			},
 			wantDropped:   [tierCount]int{tierRootEscape: 1},
+			wantTruncated: true,
+		},
+		{
+			// #425's bound from above, read through the counter: the
+			// operational entry is kept, so the lookalike it displaced is what
+			// was lost, and the operational tier pays nothing.
+			name: "a lookalike evicted by an operational entry is charged to the lookalike tier",
+			roots: []rootOffer{
+				{junk: limit, junkReason: naming.ReasonConfusableEpisode},
+				{reason: ReasonSubtreeUnreadable, path: plantedUnreadable},
+			},
+			wantDropped:   [tierCount]int{tierLookalike: 1},
+			wantTruncated: true,
+		},
+		{
+			// The loss the tier cannot prevent and the counter makes visible:
+			// one pair's flood still crowds another pair's row out within the
+			// tier, which status.go accepts the way #291 accepts it one tier up.
+			name: "a lookalike turned away by a full report of lookalikes is counted as one",
+			roots: []rootOffer{
+				{junk: limit, junkReason: naming.ReasonConfusableSeasonFolder},
+				{reason: ReasonConfusableSeasonFolderIndexed, path: plantedLookalike},
+			},
+			wantDropped:   [tierCount]int{tierLookalike: 1},
+			wantTruncated: true,
+		},
+		{
+			// #425 itself: the lookalike is kept, so the junk it displaced is
+			// what was lost and the lookalike tier pays nothing.
+			name: "a lookalike that evicts junk is charged to ordinary junk",
+			roots: []rootOffer{
+				{junk: limit},
+				{reason: naming.ReasonConfusableSeriesFolder, path: plantedLookalike},
+			},
+			wantDropped:   [tierCount]int{tierOrdinary: 1},
 			wantTruncated: true,
 		},
 	}
@@ -1176,17 +1290,74 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     2,
 	},
 	{
+		// #425: a season folder withheld because its name draws like another
+		// claimant of the same season number. Ordinary junk until #425, which
+		// found a flood of unparseable files beside the pair pushed both rows
+		// out of a full report — and these rows are the only thing that tells a
+		// household why a season stopped changing. Above tierOrdinary for that,
+		// below tierOperational because a lookalike folder yields one row per
+		// file beneath it, uncapped by design.
+		name:           "folders claiming a season number under lookalike names outrank junk",
+		namingConstant: "ReasonConfusableSeasonFolder",
+		reason:         naming.ReasonConfusableSeasonFolder,
+		want:           3,
+	},
+	{
+		// #419's withholding one level down, tiered with its season-folder
+		// counterpart since #425.
+		name:           "files claiming an episode slot under lookalike names outrank junk",
+		namingConstant: "ReasonConfusableEpisode",
+		reason:         naming.ReasonConfusableEpisode,
+		want:           3,
+	},
+	{
+		// #414's withholding one level up, for a series folder whose name
+		// renders like another's — the one that can freeze an indexed series
+		// outright (#443), tiered with its counterparts since #425.
+		name:           "series folders under lookalike names outrank junk",
+		namingConstant: "ReasonConfusableSeriesFolder",
+		reason:         naming.ReasonConfusableSeriesFolder,
+		want:           3,
+	},
+	{
+		// #424: the scanner's variant of naming.ReasonConfusableSeasonFolder for
+		// a claimant the library already plays. Ranks with its base reason
+		// (#425) — it marks which row of the pair is which, it does not make
+		// the row worth more, so a pair stays ordered by path.
+		name:     "a lookalike season folder's indexed claimant ranks with its base reason",
+		constant: "ReasonConfusableSeasonFolderIndexed",
+		reason:   ReasonConfusableSeasonFolderIndexed,
+		want:     3,
+	},
+	{
+		// #424: the same variant one level down, for the episode slot, ranked
+		// with its base reason (#425).
+		name:     "a lookalike episode slot's indexed claimant ranks with its base reason",
+		constant: "ReasonConfusableEpisodeIndexed",
+		reason:   ReasonConfusableEpisodeIndexed,
+		want:     3,
+	},
+	{
+		// #414: the scanner's variant of naming.ReasonConfusableSeriesFolder for
+		// a file the library already plays, ranked with its base reason (#425).
+		name:     "a lookalike series folder's indexed claimant ranks with its base reason",
+		constant: "ReasonConfusableSeriesFolderIndexed",
+		reason:   ReasonConfusableSeriesFolderIndexed,
+		want:     3,
+	},
+	{
 		// The bulk of a pathological Extras tree, and so the entries the cap
 		// exists to drop first.
 		name:     "an extension this server does not play is ordinary junk",
 		constant: "ReasonUnplayableExtension",
 		reason:   ReasonUnplayableExtension,
-		want:     3,
+		want:     4,
 	},
 	{
-		// The rest of internal/naming's reasons, ReasonPathNotRelative above
-		// excepted, all land here by the same fallthrough — the files a
-		// household's own naming produced that simply did not parse. Each gets
+		// The rest of internal/naming's reasons, ReasonPathNotRelative and the
+		// three lookalike reasons above excepted, all land here by the same
+		// fallthrough — the files a household's own naming produced that
+		// simply did not parse. Each gets
 		// its own row rather than one stand-in, because
 		// TestUnmatchedPriorityNamesEveryReason now requires every constant
 		// naming's reasons.go declares to be named here, so a future addition
@@ -1195,91 +1366,43 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		name:           "a filename with nothing left once its extension and punctuation are stripped is ordinary junk",
 		namingConstant: "ReasonNoTitle",
 		reason:         naming.ReasonNoTitle,
-		want:           3,
+		want:           4,
 	},
 	{
 		name:           "a file not exactly one season folder below its series is ordinary junk",
 		namingConstant: "ReasonNoSeasonFolder",
 		reason:         naming.ReasonNoSeasonFolder,
-		want:           3,
+		want:           4,
 	},
 	{
 		name:           "a filename with no leading episode number is ordinary junk",
 		namingConstant: "ReasonNoEpisodeNumber",
 		reason:         naming.ReasonNoEpisodeNumber,
-		want:           3,
+		want:           4,
 	},
 	{
 		name:           "a leading episode number of zero is ordinary junk",
 		namingConstant: "ReasonEpisodeNumberZero",
 		reason:         naming.ReasonEpisodeNumberZero,
-		want:           3,
+		want:           4,
 	},
 	{
 		name:           "a leading number too large to be an episode number is ordinary junk",
 		namingConstant: "ReasonEpisodeNumberTooLarge",
 		reason:         naming.ReasonEpisodeNumberTooLarge,
-		want:           3,
+		want:           4,
 	},
 	{
 		name:           "a second file claiming an episode slot another already took is ordinary junk",
 		namingConstant: "ReasonDuplicateEpisode",
 		reason:         naming.ReasonDuplicateEpisode,
-		want:           3,
+		want:           4,
 	},
 	{
 		name:           "a second folder claiming a season number another already took is ordinary junk",
 		namingConstant: "ReasonDuplicateSeasonFolder",
 		reason:         naming.ReasonDuplicateSeasonFolder,
-		want:           3,
-	},
-	{
-		name:           "folders claiming a season number under lookalike names are ordinary junk",
-		namingConstant: "ReasonConfusableSeasonFolder",
-		reason:         naming.ReasonConfusableSeasonFolder,
-		want:           3,
-	},
-	{
-		// #419: the same withholding one level down, and the same tier as its
-		// season-folder counterpart above — both come from names a household
-		// wrote and can fix by renaming, not from the scanner defending itself.
-		name:           "files claiming an episode slot under lookalike names are ordinary junk",
-		namingConstant: "ReasonConfusableEpisode",
-		reason:         naming.ReasonConfusableEpisode,
-		want:           3,
-	},
-	{
-		// #424: the scanner's variant of naming.ReasonConfusableSeasonFolder for
-		// a claimant the library already plays. Same tier as its base reason —
-		// it marks which row is which, it does not make the row worth more.
-		name:     "a lookalike season folder's indexed claimant is ordinary junk like its base reason",
-		constant: "ReasonConfusableSeasonFolderIndexed",
-		reason:   ReasonConfusableSeasonFolderIndexed,
-		want:     3,
-	},
-	{
-		// #424: the same variant one level down, for the episode slot.
-		name:     "a lookalike episode slot's indexed claimant is ordinary junk like its base reason",
-		constant: "ReasonConfusableEpisodeIndexed",
-		reason:   ReasonConfusableEpisodeIndexed,
-		want:     3,
-	},
-	{
-		// #414: the same withholding one level up, for a series folder whose
-		// name renders like another's — again a name the household wrote and can
-		// fix by renaming, so it ranks with its season-folder counterpart.
-		name:           "series folders under lookalike names are ordinary junk",
-		namingConstant: "ReasonConfusableSeriesFolder",
-		reason:         naming.ReasonConfusableSeriesFolder,
-		want:           3,
-	},
-	{
-		// #414: the scanner's variant of naming.ReasonConfusableSeriesFolder for
-		// a file the library already plays, tiered with its base reason.
-		name:     "a lookalike series folder's indexed claimant is ordinary junk like its base reason",
-		constant: "ReasonConfusableSeriesFolderIndexed",
-		reason:   ReasonConfusableSeriesFolderIndexed,
-		want:     3,
+		want:           4,
 	},
 	{
 		// A reason from a build that classified something this one has never
@@ -1288,12 +1411,12 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		// entries already known to be worth more.
 		name:   "a reason this build has never heard of is ordinary junk",
 		reason: "a reason from some later version of this scanner",
-		want:   3,
+		want:   4,
 	},
 	{
 		name:   "an empty reason is ordinary junk",
 		reason: "",
-		want:   3,
+		want:   4,
 	},
 }
 
@@ -1326,15 +1449,16 @@ func TestUnmatchedPriorityNamesEveryReason(t *testing.T) {
 
 	// Read out of the two sources rather than listed here, so that this is a
 	// question about the two packages rather than a second list to keep in step
-	// with the first. unmatchedPriority classifies everything but
-	// ReasonNotRegularFile and naming.ReasonPathNotRelative by fallthrough: a
+	// with the first. unmatchedPriority names the reasons of its four upper
+	// tiers explicitly and classifies everything else by fallthrough: a
 	// constant added and never thought about is silently ordinary junk, which
-	// for the next reason as security-relevant as either of those would reopen
-	// #222 (naming.ReasonPathNotRelative was exactly that gap, closed by #263)
-	// without changing a line of status.go. This is the failure that stops
-	// that, and updating this table is how a maintainer says which tier the new
-	// reason belongs in — explicitly, even when the answer is "the same
-	// fallthrough tier as its siblings".
+	// for the next reason as security-relevant as ReasonNotRegularFile would
+	// reopen #222 (naming.ReasonPathNotRelative was exactly that gap, closed by
+	// #263), and for the next one as explanatory as the lookalike reasons would
+	// reopen #425, without changing a line of status.go. This is the failure
+	// that stops that, and updating this table is how a maintainer says which
+	// tier the new reason belongs in — explicitly, even when the answer is "the
+	// same fallthrough tier as its siblings".
 	scannerTabled := make(map[string]string, len(unmatchedPriorityCases))
 	namingTabled := make(map[string]string, len(unmatchedPriorityCases))
 	for _, tc := range unmatchedPriorityCases {
@@ -1790,5 +1914,147 @@ func TestReportCloneNil(t *testing.T) {
 	var report *Report
 	if got := report.clone(); got != nil {
 		t.Errorf("(*Report)(nil).clone() = %+v, want nil", got)
+	}
+}
+
+// Paths for the two claimants TestReportAddUnmatchedKeepsLookalikePair
+// plants behind a junk flood.
+//
+// The Indexed claimant is given the earlier-sorting name on purpose: the pair
+// is ordered by path within its tier, not by which reason it carries, so a
+// report that put the base reason first would be ranking the Indexed variant
+// below its base — the very thing status.go's tierLookalike doc says it must
+// not do.
+const (
+	// lookalikeIndexedPath is the claimant the library already plays, which
+	// carries the Indexed variant of the pair's reason.
+	lookalikeIndexedPath = "Extras/zz-lookalike-indexed.mkv"
+	// lookalikeTwinPath is the claimant withheld for drawing like it, which
+	// carries the pair's base reason.
+	lookalikeTwinPath = "Extras/zz-lookalike-twin.mkv"
+)
+
+// TestReportAddUnmatchedKeepsLookalikePair covers #425 for each of the three
+// lookalike pairs: both claimants survive a report full of junk, whether the
+// junk shares their root or an earlier one filled the report first. See
+// scenario 15 in the file header.
+func TestReportAddUnmatchedKeepsLookalikePair(t *testing.T) {
+	t.Parallel()
+
+	// Stated as maxReportUnmatched for the reason the tables above state it
+	// that way.
+	const limit = maxReportUnmatched
+
+	pairs := []struct {
+		// name labels the pair in the subtest name.
+		name string
+		// base is the reason internal/naming records for the withheld twin.
+		base string
+		// indexed is this package's variant of base for the claimant the
+		// library already plays.
+		indexed string
+	}{
+		{name: "episode", base: naming.ReasonConfusableEpisode, indexed: ReasonConfusableEpisodeIndexed},
+		{name: "season folder", base: naming.ReasonConfusableSeasonFolder, indexed: ReasonConfusableSeasonFolderIndexed},
+		{name: "series folder", base: naming.ReasonConfusableSeriesFolder, indexed: ReasonConfusableSeriesFolderIndexed},
+	}
+
+	layouts := []struct {
+		// name labels the layout in the subtest name.
+		name string
+		// offer plays the junk and the pair into report, returning how many
+		// files it offered in all.
+		offer func(report *Report, pair []library.UnmatchedFile) int
+		// wantDropped is how many junk entries the report must have lost.
+		wantDropped int
+	}{
+		{
+			// One root holding both the flood and the pair, the flood well past
+			// the cap on its own: an Extras tree beside a season with a
+			// lookalike episode in it.
+			name: "behind a flood in its own root",
+			offer: func(report *Report, pair []library.UnmatchedFile) int {
+				next := 0
+				batch := append(unmatchedBatch(&next, limit+100), pair...)
+				offerRoot(report, "Library 0", batch)
+				return len(batch)
+			},
+			wantDropped: 100 + 2,
+		},
+		{
+			// An earlier root filling the report exactly, so the pair arrives at
+			// a report with no spare room and has to evict to land at all.
+			name: "from a later root than the flood",
+			offer: func(report *Report, pair []library.UnmatchedFile) int {
+				next := 0
+				offerRoot(report, "Library 0", unmatchedBatch(&next, limit))
+				offerRoot(report, "Library 1", pair)
+				return limit + len(pair)
+			},
+			wantDropped: 2,
+		},
+	}
+
+	for _, pair := range pairs {
+		for _, layout := range layouts {
+			t.Run(pair.name+" "+layout.name, func(t *testing.T) {
+				// Attributes checked: the Path and Reason of Report.Unmatched[0]
+				// and [1], len(Report.Unmatched), Report.Truncated, the whole of
+				// Report.droppedByTier, and kept plus dropped against offered.
+				t.Parallel()
+
+				// Offered twin first, the reverse of the order the report must
+				// end in, so a report that kept offer order fails here.
+				offered := []library.UnmatchedFile{
+					{Path: lookalikeTwinPath, Reason: pair.base},
+					{Path: lookalikeIndexedPath, Reason: pair.indexed},
+				}
+
+				var report Report
+				total := layout.offer(&report, offered)
+
+				if got := len(report.Unmatched); got != limit {
+					t.Fatalf("the report holds %d entries, want %d", got, limit)
+				}
+				if !report.Truncated {
+					t.Error("Report.Truncated = false, want true — junk was dropped to make room")
+				}
+
+				// INVARIANT: both "zz-" paths sort after every Extras/%05d.txt junk
+				// path, so only the tier, never path order, can put the pair first.
+				want := []library.UnmatchedFile{
+					{Path: lookalikeIndexedPath, Reason: pair.indexed},
+					{Path: lookalikeTwinPath, Reason: pair.base},
+				}
+				for i, w := range want {
+					got := report.Unmatched[i]
+					if got.Path != w.Path || got.Reason != w.Reason {
+						t.Errorf("Report.Unmatched[%d] = %q (%q), want %q (%q) — both claimants of a "+
+							"lookalike pair lead a report of junk, in path order, each with its own "+
+							"reason (#425)", i, got.Path, got.Reason, w.Path, w.Reason)
+					}
+				}
+				if got, want := report.Unmatched[2].Reason, ReasonUnplayableExtension; got != want {
+					t.Errorf("Report.Unmatched[2].Reason = %q, want %q — the pair and nothing else "+
+						"ranks ahead of the junk", got, want)
+				}
+
+				wantDropped := [tierCount]int{tierOrdinary: layout.wantDropped}
+				if report.droppedByTier != wantDropped {
+					t.Errorf("Report.droppedByTier = [%s], want [%s] — the junk pays for the pair, "+
+						"and the lookalike tier loses nothing",
+						showDropped(report.droppedByTier), showDropped(wantDropped))
+				}
+
+				dropped := 0
+				for _, count := range report.droppedByTier {
+					dropped += count
+				}
+				if kept := len(report.Unmatched); kept+dropped != total {
+					t.Errorf("the report keeps %d entries and counts %d dropped, want them to sum to "+
+						"the %d offered", kept, dropped, total)
+				}
+			})
+		}
 	}
 }

@@ -1123,10 +1123,11 @@ type ScanReport struct {
 	// Ordered by operator interest first — a reason that can be shaped by
 	// whoever can write to the share, such as a symlink standing in for a
 	// file, ranks ahead of an ordinary read failure, which ranks ahead of
-	// the bulk of ordinary naming and extension misses a household's own
-	// files produce — then by library name, then by path. This is what
-	// keeps a flood of ordinary junk from pushing a rarer, more
-	// security-relevant entry out of a capped list. Stable across runs of
+	// a file withheld because its name looks the same as another's, which
+	// ranks ahead of the bulk of ordinary naming and extension misses a
+	// household's own files produce — then by library name, then by path.
+	// This is what keeps a flood of ordinary junk from pushing a rarer,
+	// more security-relevant entry out of a capped list. Stable across runs of
 	// the same roots that all succeed: two such scans of a library nothing
 	// has changed list the same files in the same order, so a capped list
 	// holds the same 500 rather than a different sample each time. A root
