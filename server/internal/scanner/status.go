@@ -447,13 +447,13 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // writeEpisodes defaults to it for a slot held by a file this scan's own
 // protections excluded from the queue — or, rarer, one it cannot attribute
 // at all, the safer of slotHolders' two answers to be wrong in — and only
-// steps aside for a same-scan rival that wrote the same number, which keeps
-// naming.ReasonDuplicateEpisode, the pre-#268 answer, and falls to
-// tierOrdinary below like naming's other ordinary reasons. Since #427 a
-// household can reach it too, through a lookalike, duplicate or
-// season-folder-losing incumbent whose stale row a renumber left in a
-// sibling's slot — and every sibling below it whose own move that row then
-// blocks. That path is bounded per series folder by the
+// steps aside for a same-scan rival that wrote the same number (see
+// isSameScanRival), which keeps naming.ReasonDuplicateEpisode, the pre-#268
+// answer, and falls to tierOrdinary below like naming's other ordinary
+// reasons. Since #427 a household can reach it too, through a lookalike,
+// duplicate or season-folder-losing incumbent whose stale row a renumber left
+// in a sibling's slot — and every sibling below it whose own move that row
+// then blocks. That path is bounded per series folder by the
 // maxEpisodeSlotHeldFindings fold and, since #464, per root as well:
 // reconcileSeries keeps at most maxRootEpisodeSlotHeldFindings slot-held
 // entries of either kind per root, however many folders hold them, so this

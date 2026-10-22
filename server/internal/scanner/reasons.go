@@ -226,10 +226,10 @@ const (
 	// is internal/naming's own per-parse check, naming.ReasonDuplicateEpisode,
 	// which rejects a second file resolving to an already-claimed slot before
 	// either ever reaches a write. A file that check rejected keeps its own
-	// stale row for the same reason an excluded one does — writeEpisodes tells
-	// a genuine rival apart by the slot's holder being a path this scan
+	// stale row for the same reason an excluded one does — isSameScanRival
+	// tells a genuine rival apart by the slot's holder being a path this scan
 	// actually handed to the parser and having written the same episode number
-	// as the blocked file, and reports that case with
+	// as the blocked file, and writeEpisodes reports that case with
 	// naming.ReasonDuplicateEpisode instead, the pre-#268 answer (#268, #427).
 	ReasonEpisodeSlotHeld = "the file's resolved episode number is held by another file this scan left untouched"
 

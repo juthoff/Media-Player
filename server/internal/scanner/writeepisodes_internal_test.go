@@ -14,12 +14,18 @@
 // index on (season_id, episode_number), so a stubbed repository would prove the
 // stub rather than the constraint.
 //
-// Scenario:
+// Scenarios:
 //  1. a duplicate-episode finding survives the slot-held cap that withdraws its
 //     neighbours — checks: the number of ReasonEpisodeSlotHeld findings, the
 //     single ReasonEpisodeSlotHeldTruncated finding and the folder it names,
 //     the surviving naming.ReasonDuplicateEpisode finding and the path it
 //     names, and that writeEpisodes reported no change
+//  2. isSameScanRival, the stall branch's rival check, table-driven: an
+//     unheld slot, a holder with a different number as written, a holder this
+//     run did not parse, a holder this run parsed, and a parsed holder matched
+//     through an absolutely numbered blocked row's AbsoluteNumber — checks: the
+//     returned verdict, and the number of parsedPaths calls, which must be zero
+//     whenever the cheap checks already decide
 //
 // Out of scope:
 //   - writeEpisodes' errors.Is(result.Err, storage.ErrConflict) arm, the
@@ -171,6 +177,111 @@ func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 		t.Errorf("the surviving duplicate findings are %v, want %v — the cap bounds the "+
 			"slot-held flood and nothing else, so a file whose slot is held by something this "+
 			"run itself parsed keeps its own, different explanation", duplicate, want)
+	}
+}
+
+// TestIsSameScanRival covers the rival check writeEpisodes runs on every
+// stalled row: what it answers, and that it only builds parsedPaths once a
+// holder has passed the cheap checks — the laziness reconcileSeries'
+// sync.OnceValue relies on. See scenario 2 in the file header.
+func TestIsSameScanRival(t *testing.T) {
+	t.Parallel()
+
+	// rivalPath is the holder path every case's parsed set may or may not
+	// contain.
+	const rivalPath = "Dark/Season 1/03 - Folge.mp4"
+
+	// absolute is the number as written of the absolutely numbered case, kept
+	// addressable for library.Episode.AbsoluteNumber.
+	absolute := 103
+
+	// tests is the table; each case names the holder, whether the slot was held
+	// at all, the blocked row, and what the parsed set holds.
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// holder is the slot's pre-write holder.
+		holder slotHolder
+		// held is whether slotHolders had a row for the slot.
+		held bool
+		// blocked is the episode that wanted the slot.
+		blocked library.Episode
+		// parsed is the set parsedPaths returns.
+		parsed map[string]struct{}
+		// want is the expected verdict.
+		want bool
+		// wantCalls is how many times parsedPaths must have been called.
+		wantCalls int
+	}{
+		{
+			name:      "unheld slot",
+			holder:    slotHolder{},
+			held:      false,
+			blocked:   library.Episode{EpisodeNumber: 3},
+			parsed:    map[string]struct{}{rivalPath: {}},
+			want:      false,
+			wantCalls: 0,
+		},
+		{
+			name:      "held, different number as written",
+			holder:    slotHolder{path: rivalPath, written: 4},
+			held:      true,
+			blocked:   library.Episode{EpisodeNumber: 3},
+			parsed:    map[string]struct{}{rivalPath: {}},
+			want:      false,
+			wantCalls: 0,
+		},
+		{
+			name:      "held, same number, holder not parsed this run",
+			holder:    slotHolder{path: rivalPath, written: 3},
+			held:      true,
+			blocked:   library.Episode{EpisodeNumber: 3},
+			parsed:    map[string]struct{}{"Dark/Season 1/03 - Andere.mp4": {}},
+			want:      false,
+			wantCalls: 1,
+		},
+		{
+			name:      "held, same number, holder parsed this run",
+			holder:    slotHolder{path: rivalPath, written: 3},
+			held:      true,
+			blocked:   library.Episode{EpisodeNumber: 3},
+			parsed:    map[string]struct{}{rivalPath: {}},
+			want:      true,
+			wantCalls: 1,
+		},
+		{
+			// The blocked row's EpisodeNumber is its resolved, season-relative
+			// number; its number as written lives in AbsoluteNumber, and that is
+			// the one the holder must match.
+			name:      "held, absolutely numbered blocked row matched by AbsoluteNumber",
+			holder:    slotHolder{path: rivalPath, written: absolute},
+			held:      true,
+			blocked:   library.Episode{EpisodeNumber: 3, AbsoluteNumber: &absolute},
+			parsed:    map[string]struct{}{rivalPath: {}},
+			want:      true,
+			wantCalls: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned verdict, the number of parsedPaths calls.
+			t.Parallel()
+
+			calls := 0
+			parsedPaths := func() map[string]struct{} {
+				calls++
+				return tc.parsed
+			}
+
+			if got := isSameScanRival(tc.holder, tc.held, tc.blocked, parsedPaths); got != tc.want {
+				t.Errorf("isSameScanRival() = %v, want %v", got, tc.want)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("parsedPaths called %d times, want %d — it must be built only once a "+
+					"holder has passed the held and number-as-written checks", calls, tc.wantCalls)
+			}
+		})
 	}
 }
 

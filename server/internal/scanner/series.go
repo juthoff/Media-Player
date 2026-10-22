@@ -231,9 +231,9 @@ func (s *Scanner) reconcileSeries(
 	// parsedPaths is every path handed to naming.ParseSeries this run, not
 	// current — a file past maxSeriesFolderFiles' cut keeps its row and its
 	// slot, but planSeries already left it out of folders. Membership alone does
-	// not make a holder a rival: writeEpisodes also requires slotHolder.written
-	// to match (#427). See writeEpisodes's own doc for why the distinction
-	// matters (#268).
+	// not make a holder a rival: isSameScanRival also requires
+	// slotHolder.written to match (#427). See isSameScanRival's own doc for why
+	// the distinction matters (#268).
 	//
 	// Rebuilt from folders — the folder/below pairs planSeries' grouping kept
 	// for exactly the same reason (a path that passed the same cap) — rather
@@ -965,11 +965,11 @@ type episodeSlot struct {
 }
 
 // slotHolder is what slotHolders records about the row holding one
-// episodeSlot: enough for writeEpisodes to tell a same-scan rival for the slot
-// from a stale row left in it.
+// episodeSlot: enough for isSameScanRival to tell a same-scan rival for the
+// slot from a stale row left in it.
 type slotHolder struct {
 	// path is the holder's file path below the library root, the key
-	// writeEpisodes joins against parsedPaths.
+	// isSameScanRival joins against parsedPaths.
 	path string
 	// written is the holder's episode number as written in its file name — see
 	// episodeWritten — which a renumber of its season does not move.
@@ -1003,7 +1003,8 @@ func episodeWritten(episode library.Episode) int {
 // which keeps its old row for the same reason any unmatched file does,
 // without ever reaching this queue either. Both look identical to
 // storage.ErrConflict; only cross-referencing the slot's holder against the
-// set of paths this run actually parsed tells them apart.
+// set of paths this run actually parsed tells them apart, which writeEpisodes
+// does by handing each blocked slot's holder to isSameScanRival.
 //
 // Having been parsed is not enough on its own, though, which is why written
 // rides along with the path. A rejected file's row stays at whatever slot it
@@ -1045,7 +1046,7 @@ func slotHolders(index rootIndex) map[episodeSlot]slotHolder {
 		// media_file, and both maps come from the one loadRoot snapshot, so a
 		// live episode row always has a live file row in pathByID. Left as a
 		// guard rather than an index anyway — a miss costs only an
-		// unattributed slot, which writeEpisodes reads as excluded, the safer
+		// unattributed slot, which isSameScanRival reads as excluded, the safer
 		// of its two answers to be wrong in.
 		if path, known := pathByID[episode.MediaFileID]; known {
 			holders[episodeSlot{episode.SeasonID, episode.EpisodeNumber}] = slotHolder{path, episodeWritten(episode)}
@@ -1128,44 +1129,32 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // budget ran out — leaves every row it would have deleted standing and still
 // holding whatever slot it held (see scanRoot), and a file under a subtree
 // the walk pruned is absent from current the same way a season is (see
-// planSeries' skipped parameter)
-// — every case, the file never enters this queue, so if some other file's
-// target slot is the one it holds, that link of the chain cannot free. Made
-// more likely to fire by #230's and #267's own fixes: a season this run
-// reclassifies from absolute to ambiguous has every one of its episodes
-// renumbered from its resolved number back to the number as written, which is
-// exactly the kind of bulk shift this stall can catch on.
+// planSeries' skipped parameter) — every case, the file never enters this
+// queue, so if some other file's target slot is the one it holds, that link
+// of the chain cannot free. Made more likely to fire by #230's and #267's own
+// fixes: a season this run reclassifies from absolute to ambiguous has every
+// one of its episodes renumbered from its resolved number back to the number
+// as written, which is exactly the kind of bulk shift this stall can catch on.
 //
-// A blocked file defaults to ReasonEpisodeSlotHeld, and is downgraded to
-// naming.ReasonDuplicateEpisode only when holders names the slot's holder,
-// that holder wrote the same episode number as the blocked file, and its path
-// is in parsedPaths — the set of paths this run actually
-// handed to naming.ParseSeries, which reconcileSeries builds alongside
-// folders and passes down rather than current itself: a file past
-// maxSeriesFolderFiles' cut is walked and probed, so it stays in current with
-// its row and its slot untouched, and drops out of parsedPaths one loop
-// later, in the same way the other two causes never entered current at all.
-// A holder present in parsedPaths is one naming.ParseSeries saw this run and
-// turned down itself — as a naming.ReasonDuplicateEpisode loser, a claimant of
-// a slot withheld as a lookalike (naming.ReasonConfusableEpisode), or a lost
-// season-folder claim — which already has its own, truer finding for that;
-// naming.ParseSeries's own per-parse duplicate check rules out two files it
-// placed as episodes wanting one slot, but says nothing about a file it
-// placed and then rejected, whose stale row is exactly as unmovable as an
-// excluded one without being the condition ReasonEpisodeSlotHeld describes.
-// The written-number test narrows that to a holder that is a rival for this
-// very slot: a rejected file whose stale row sits in a slot it no longer
-// contends for, because this scan renumbered its season, is blocking the file
-// rather than duplicating it, and is reported ReasonEpisodeSlotHeld like an
-// excluded holder (#427). holders' paths and parsedPaths' keys are both
-// root-relative paths for exactly this join. See ReasonEpisodeSlotHeld's and
-// slotHolders' own docs (#268).
+// A blocked file is reported ReasonEpisodeSlotHeld unless isSameScanRival
+// finds its slot's holder in holders and judges it a same-scan rival, in which
+// case it is reported naming.ReasonDuplicateEpisode instead; that helper's doc
+// carries the rule and why (#268, #427). What is specific to this function is
+// the set the rule joins against: parsedPaths, the paths this run actually
+// handed to naming.ParseSeries, which reconcileSeries builds alongside folders
+// and passes down rather than current itself. A file past maxSeriesFolderFiles'
+// cut is walked and probed, so it stays in current with its row and its slot
+// untouched, and drops out of parsedPaths one loop later, in the same way the
+// other two causes never entered current at all. holders' paths and
+// parsedPaths' keys are both root-relative paths for exactly this join. See
+// ReasonEpisodeSlotHeld's and slotHolders' own docs.
 //
 // Both are sync.OnceValue-wrapped rather than plain maps: reconcileSeries
-// builds them for every call, but this join is the only place either is
-// read, and this branch is the one this whole doc comment says a stall makes
-// rare. Calling either here is what actually pays for building it, the first
-// time, for the whole of this reconcileSeries call.
+// builds them for every call, but this branch — holders read here,
+// parsedPaths through isSameScanRival — is the only place either is read,
+// and it is the one this whole doc comment says a stall makes rare. Calling
+// either here is what actually pays for building it, the first time, for the
+// whole of this reconcileSeries call.
 //
 // More than maxEpisodeSlotHeldFindings blocked files reporting
 // ReasonEpisodeSlotHeld folds every one of them into a single
@@ -1262,27 +1251,16 @@ func (s *Scanner) writeEpisodes(
 			// duplicate check and one season number per folder together mean
 			// no row this run wrote can be the one blocking a loser, so
 			// nothing this loop did can have moved the true holder out from
-			// under this pre-write snapshot. holders then tells each loser's
-			// slot apart by who is still holding it: a path parsedPaths never
-			// reached belongs to a file this scan's own protections excluded
-			// from the queue, and gets ReasonEpisodeSlotHeld; a path
-			// parsedPaths does list, with the same number as written, is a
-			// same-scan rival this scan parsed and rejected itself, which
-			// already has its own naming reason for that, and reusing
-			// naming.ReasonDuplicateEpisode here — the pre-#268 answer — keeps
-			// one condition to one explanation rather than adding a second,
-			// misleading one. A parsed holder with a different number as
-			// written is a stale row left behind by a renumber, not a rival,
-			// and gets ReasonEpisodeSlotHeld too (#427).
+			// under this pre-write snapshot. isSameScanRival then judges each
+			// loser by that holder: a same-scan rival, or a row left standing.
 			findings := make([]finding, 0, len(blocked))
 			slotHeld := 0
 			for _, item := range blocked {
-				reason := ReasonEpisodeSlotHeld
 				slot := episodeSlot{item.episode.SeasonID, item.episode.EpisodeNumber}
-				if holder, held := holders()[slot]; held && holder.written == episodeWritten(item.episode) {
-					if _, sawThisRun := parsedPaths()[holder.path]; sawThisRun {
-						reason = naming.ReasonDuplicateEpisode
-					}
+				holder, held := holders()[slot]
+				reason := ReasonEpisodeSlotHeld
+				if isSameScanRival(holder, held, item.episode, parsedPaths) {
+					reason = naming.ReasonDuplicateEpisode
 				}
 				if reason == ReasonEpisodeSlotHeld {
 					slotHeld++
@@ -1316,6 +1294,35 @@ func (s *Scanner) writeEpisodes(
 		queue = blocked
 	}
 	return nil, changed, nil
+}
+
+// isSameScanRival reports whether a file writeEpisodes could not place is
+// blocked by a same-scan rival rather than by a row this scan left standing:
+// holder, when held, is the slot's pre-write holder from slotHolders, and
+// blocked is the episode that wanted the slot.
+//
+// An unheld slot — one slotHolders could not attribute to any file — is never
+// a rival: ReasonEpisodeSlotHeld is the safer answer to be wrong in. A holder
+// whose path parsedPaths never reached belongs to a file this scan's own
+// protections excluded from the queue, and the blocked file gets
+// ReasonEpisodeSlotHeld. A holder parsedPaths does list, with the same number
+// as written as blocked, is a rival this scan parsed and rejected itself,
+// which already has its own naming reason for that; reusing
+// naming.ReasonDuplicateEpisode for the blocked file — the pre-#268 answer —
+// keeps one condition to one explanation rather than adding a second,
+// misleading one. A parsed holder with a different number as written is a
+// stale row left behind by a renumber, not a rival, and the blocked file gets
+// ReasonEpisodeSlotHeld too (#427).
+//
+// parsedPaths is taken as writeEpisodes takes it, unevaluated, and is called
+// only once a holder has passed the cheaper checks, so the set is still built
+// no earlier than a stall that needs it.
+func isSameScanRival(holder slotHolder, held bool, blocked library.Episode, parsedPaths func() map[string]struct{}) bool {
+	if !held || holder.written != episodeWritten(blocked) {
+		return false
+	}
+	_, sawThisRun := parsedPaths()[holder.path]
+	return sawThisRun
 }
 
 // episodeUnchanged reports whether a stored episode already says what the scan
