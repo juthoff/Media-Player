@@ -908,10 +908,9 @@ func isHangulFiller(r rune) bool {
 // EscapeLookalikePath rewrites a path reported under ReasonConfusableEpisode,
 // ReasonConfusableSeasonFolder or ReasonConfusableSeriesFolder so that every
 // difference renderedName folds away is written out where a reader can see it
-// (#424, #414). Shown as they are, the
-// claimants of a withheld slot draw identically — that is why the slot was
-// withheld — and a household tidying up "the duplicate" by hand cannot tell
-// which file it is about to delete.
+// (#424, #414). Shown as they are, the claimants of a withheld slot draw
+// identically — that is why the slot was withheld — and a household tidying up
+// "the duplicate" by hand cannot tell which file it is about to delete.
 //
 // A rune is written as \u{HEX}, in upper-case hexadecimal without padding, and a
 // byte that is not valid UTF-8 as \x{HEX}. A backslash in the path is always
@@ -939,15 +938,91 @@ func isHangulFiller(r rune) bool {
 // the lookalike reasons only, not to every reported path: a path a Mac wrote
 // decomposed, or a Persian name with a zero-width non-joiner in it, is an
 // ordinary name everywhere else, and escaping it would make every such row
-// harder to read for no gain.
+// harder to read for no gain. Every other reported path is written through
+// EscapeControlAndBidi, which escapes a subset of these the same way, so its
+// result is never longer than this one's — see its doc for the width bounds
+// both forms promise.
 func EscapeLookalikePath(p string) string {
 	tokens := escapeTokens(p)
 	// INVARIANT: the passes only set escape, never read it, so their order is free;
-	// all must finish before the loop below, whose combining-mark rule reads it.
+	// all must finish before writeEscapes, whose combining-mark rule reads it.
 	markDroppedRunes(tokens)
 	markNonNFCSegments(p, tokens)
 	markEdgeSpaces(tokens)
 
+	return writeEscapes(p, tokens)
+}
+
+// EscapeControlAndBidi is the form every reported path that is not a lookalike
+// claimant's is written in (#488): what StripControlAndBidi would drop — a
+// control, a bidirectional override, a format character that draws nothing —
+// is written as \u{HEX} instead of removed, a byte that is not valid UTF-8 as
+// \x{HEX} instead of U+FFFD, and a backslash as \u{5C}, as is a combining mark
+// directly after any of them. Everything else is left as it is: the joiners,
+// tabs and line breaks StripControlAndBidi keeps, and decomposed text.
+//
+// Its escapes are spelled exactly as EscapeLookalikePath's are, every
+// backslash included, so one decoding inverts both. Two different paths
+// therefore never meet in either form, nor one path's ordinary form another's
+// lookalike form, which a scrub could not promise: removing a character is
+// exactly what made two names one.
+//
+// The runes it escapes are a subset of EscapeLookalikePath's, token for token
+// — every rune escapesInOrdinaryPath names, markDroppedRunes marks too, and
+// the two share writeEscapes' rule for a mark after an escape — and an escape
+// is never narrower than what it replaces: a one-byte rune or an invalid byte
+// becomes five or six bytes, a two-byte rune six or seven, a three-byte rune
+// seven or eight, a four-byte rune nine or ten. So for every path p,
+//
+//	len(p) <= len(EscapeControlAndBidi(p)) <= len(EscapeLookalikePath(p)) <= 6*len(p)
+//
+// and every link of that chain is promised, not incidental: internal/scanner's
+// walk charges each path against its byte budgets at the written width, and
+// leans on the raw length being the floor, on the lookalike form being the
+// wider of the two and on six being the most any byte can grow by (#493).
+// FuzzEscapeLookalikePath and FuzzEscapeControlAndBidi hold every path to it,
+// and TestEscapeWidths pins the width of each escape.
+//
+// A path with nothing to escape, almost every path, is returned as it is,
+// without allocating.
+func EscapeControlAndBidi(p string) string {
+	clean := true
+	for _, r := range p {
+		// Ranging over a string yields utf8.RuneError for an invalid byte, so the
+		// check below sees it too; a genuine U+FFFD only costs the slow path.
+		if r == utf8.RuneError || escapesInOrdinaryPath(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return p
+	}
+
+	tokens := escapeTokens(p)
+	for k := range tokens {
+		if escapesInOrdinaryPath(tokens[k].r) {
+			tokens[k].escape = true
+		}
+	}
+
+	return writeEscapes(p, tokens)
+}
+
+// escapesInOrdinaryPath reports whether EscapeControlAndBidi writes r as an
+// escape: a backslash, or a rune StripControlAndBidi would drop. It is the
+// one test both EscapeControlAndBidi's quick check and its marking loop use,
+// so the two cannot drift apart.
+func escapesInOrdinaryPath(r rune) bool {
+	return r == '\\' || dropsFromTitle(r)
+}
+
+// writeEscapes writes p back out with each token marked for escape written as
+// one: \x{HEX} of the byte for an invalid one, \u{HEX} of the rune for the
+// rest. A combining mark directly after an escape is escaped too, and so a
+// whole run of marks after one, since it would otherwise draw on the escape's
+// closing brace. tokens must be escapeTokens(p) with its marking finished.
+func writeEscapes(p string, tokens []escapeToken) string {
 	var b strings.Builder
 	b.Grow(len(p))
 	// The largest value written is U+10FFFF, six hexadecimal digits.
@@ -976,10 +1051,11 @@ func EscapeLookalikePath(p string) string {
 	return b.String()
 }
 
-// escapeToken is one rune of the path EscapeLookalikePath is given, or one
-// byte of it that decodes as no rune, along with whether it is to be written
-// as an escape. A token only points into the path, so the path must outlive
-// the slice; the slice lives for one EscapeLookalikePath call.
+// escapeToken is one rune of the path EscapeLookalikePath or
+// EscapeControlAndBidi is given, or one byte of it that decodes as no rune,
+// along with whether it is to be written as an escape. A token only points
+// into the path, so the path must outlive the slice; the slice lives for one
+// call.
 type escapeToken struct {
 	// r is the decoded rune; utf8.RuneError when invalid is set.
 	r rune
@@ -992,8 +1068,8 @@ type escapeToken struct {
 	// \x{HEX} of that byte and never as \u{HEX}.
 	invalid bool
 	// escape is set once the token is to be written as an escape rather than
-	// raw: by a marking pass, or by EscapeLookalikePath for a combining mark
-	// after an escape. It is always set alongside invalid, so a mark after an
+	// raw: by a marking pass, or by writeEscapes for a combining mark after an
+	// escape. It is always set alongside invalid, so a mark after an
 	// undecodable byte is escaped too; invalid then picks \x{HEX} over \u{HEX}.
 	escape bool
 }
@@ -1105,10 +1181,10 @@ func markEdgeSpaces(tokens []escapeToken) {
 }
 
 // appendUpperHex appends v to dst in upper-case hexadecimal with no leading
-// zeros, the spelling EscapeLookalikePath's escapes promise, and returns the
-// extended slice. It writes into the caller's buffer rather than returning a
-// string, so an escape allocates nothing when dst has room;
-// TestAppendUpperHex holds it to that.
+// zeros, the spelling EscapeLookalikePath's and EscapeControlAndBidi's escapes
+// promise, and returns the extended slice. It writes into the caller's buffer
+// rather than returning a string, so an escape allocates nothing when dst has
+// room; TestAppendUpperHex holds it to that.
 func appendUpperHex(dst []byte, v uint64) []byte {
 	start := len(dst)
 	dst = strconv.AppendUint(dst, v, 16)

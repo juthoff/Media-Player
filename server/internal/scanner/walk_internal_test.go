@@ -319,6 +319,9 @@
 // worth naming, and the outcome they most often produce is the interior-
 // directory skip scenarios 11, 16 and 17 already state deterministically.
 //
+// Scenarios 44-46, the two byte budgets charged at a path's escaped width
+// rather than its raw one (#493), are in walk_escaped_unix_internal_test.go.
+//
 // Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
 // that always blamed the entry count would pass 3 and fail 7, and it would
 // send an operator counting files under a root whose file count was never the
@@ -412,6 +415,7 @@ import (
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // The fixture's shape. Every count here is spent against maxWalkedFiles, and
@@ -649,10 +653,12 @@ type budgetLogRecord struct {
 	// depth was large as well as deep.
 	Visited int `json:"visited"`
 	// PathBytes is how many bytes of relative path the walk had charged when it
-	// stopped. Zero is a claim rather than an absence on a root built out of
-	// nothing but directories and symbolic links: neither shape is charged
-	// here, so anything above zero is a byte billed to a budget that was never
-	// supposed to see it.
+	// stopped — each path at the widest its report row can be written,
+	// naming.EscapeLookalikePath's, which is its raw length unless it holds
+	// something to escape (#493; see reportedWidth). Zero is a claim rather
+	// than an absence on a root built out of nothing but directories and
+	// symbolic links: neither shape is charged here, so anything above zero is
+	// a byte billed to a budget that was never supposed to see it.
 	PathBytes int `json:"pathBytes"`
 	// Irregular is how many non-regular entries the walk classified. It rides
 	// along on a truncation record as a diagnostic, the same way the two skip
@@ -675,7 +681,9 @@ type budgetLogRecord struct {
 	TooDeep int `json:"tooDeep"`
 	// PrunedBytes is how many bytes chargePruned had charged against
 	// maxPrunedBytes when it logged — the skipped and hidden-directory
-	// counterpart of PathBytes, carried only on chargePruned's own record.
+	// counterpart of PathBytes, carried only on chargePruned's own record, and
+	// likewise charged at the written width: naming.EscapeControlAndBidi's
+	// (#493).
 	PrunedBytes int `json:"prunedBytes"`
 	// HiddenDirs is how many dot-prefixed directories chargePruned had
 	// already granted protection when it logged, the hiddenDirs counterpart
@@ -1036,31 +1044,55 @@ const (
 	budgetDeepPathMax = 1_000
 )
 
-// deepName pads prefix out to budgetDeepNameLen bytes.
+// deepName pads prefix out to budgetDeepNameLen bytes with "x". See
+// deepNameWith.
+func deepName(t *testing.T, prefix string) string {
+	t.Helper()
+
+	return deepNameWith(t, prefix, "x")
+}
+
+// deepNameWith pads prefix with as many whole copies of pad as fit inside
+// budgetDeepNameLen bytes — exactly budgetDeepNameLen for a one-byte pad, and
+// the largest multiple of pad's width that fits for a wider one, so a pad of
+// a multi-byte rune is never split.
 //
-// Every name this produces is therefore exactly the same length, which is what
-// the byte-budget scenarios are built on rather than any ordering: one file of
+// Every name this produces for one prefix length and one pad is therefore
+// exactly the same, both raw and as any escape writes it, which is what the
+// byte-budget scenarios are built on rather than any ordering: one file of
 // this fixture costs the same against maxWalkedBytes as any other, so the walk
 // stops on the nth path it computes whichever file that turns out to be, and
 // the counts hold without anything having to know which one it was.
-func deepName(t *testing.T, prefix string) string {
+func deepNameWith(t *testing.T, prefix, pad string) string {
 	t.Helper()
 
 	if len(prefix) > budgetDeepNameLen {
 		t.Fatalf("the fixture name %q is already %d bytes, past the %d it is padded to",
 			prefix, len(prefix), budgetDeepNameLen)
 	}
-	return prefix + strings.Repeat("x", budgetDeepNameLen-len(prefix))
+	if pad == "" {
+		t.Fatalf("the fixture name %q has no pad to fill it with", prefix)
+	}
+	return prefix + strings.Repeat(pad, (budgetDeepNameLen-len(prefix))/len(pad))
 }
 
 // buildDeepTree creates the nested directories the path-byte fixture hangs
 // from, and returns the relative path prefix every file below them carries.
+// See buildDeepTreeWith.
 func buildDeepTree(t *testing.T, root string) string {
+	t.Helper()
+
+	return buildDeepTreeWith(t, root, "x")
+}
+
+// buildDeepTreeWith is buildDeepTree with every directory name built by
+// deepNameWith: its level, then pad as far as it fits.
+func buildDeepTreeWith(t *testing.T, root, pad string) string {
 	t.Helper()
 
 	segments := make([]string, 0, budgetDeepDepth)
 	for i := range budgetDeepDepth {
-		segments = append(segments, deepName(t, fmt.Sprintf("d%d-", i)))
+		segments = append(segments, deepNameWith(t, fmt.Sprintf("d%d-", i), pad))
 	}
 	prefix := strings.Join(segments, "/")
 
@@ -1077,12 +1109,23 @@ func buildDeepTree(t *testing.T, root string) string {
 }
 
 // deepFilePath is where the nth file of the path-byte fixture lies, relative to
-// the root. Zero-padded ahead of its padding so that every one of them is the
-// same length, which is what deepName's own comment records.
+// the root. See deepFilePathWith.
 func deepFilePath(t *testing.T, prefix string, n int) string {
 	t.Helper()
 
-	return prefix + "/" + deepName(t, fmt.Sprintf("%08d-", n)) + ".txt"
+	return deepFilePathWith(t, prefix, n, "x", ".txt")
+}
+
+// deepFilePathWith is where the nth file of a path-byte fixture built by
+// buildDeepTreeWith lies, relative to the root: its counter, then pad as far
+// as deepNameWith fits it, then ext. Zero-padded ahead of its padding so that
+// every one of them is the same length, raw and escaped, which is what
+// deepNameWith's own comment records. ext decides which list a walked file
+// lands in — ".txt" is a finding, ".mp4" one of walkResult.files.
+func deepFilePathWith(t *testing.T, prefix string, n int, pad, ext string) string {
+	t.Helper()
+
+	return prefix + "/" + deepNameWith(t, fmt.Sprintf("%08d-", n), pad) + ext
 }
 
 // TestWalkBudgetBoundsPathBytes covers maxWalkedBytes: the second, independent
@@ -1246,7 +1289,8 @@ const budgetSkipPathMax = 1_000
 // forgot the guard and simply logged, or recomputed prunedBytes, every time.
 const prunedLogGuardExcess = 5_000
 
-// skipFlood is the fixture TestWalkChargesSkippedSubtreePaths walks: one chain
+// skipFlood is the fixture TestWalkChargesSkippedSubtreePaths walks, and,
+// padded through buildSkipFloodWith, TestWalkChargesEscapedPrunedPaths: one chain
 // of directories as deep as the walk will go, with as many children at the
 // bottom of it as it takes to spend the byte budget on their paths alone.
 //
@@ -1266,11 +1310,23 @@ type skipFlood struct {
 	// budgetSkipPathMax so that the paths are as long as the platform allows
 	// and the fixture is therefore as small as it can be.
 	nameLen int
+	// counterDigits is how many decimal digits each segment's counter is
+	// zero-padded to: nameLen itself for a fixture of nothing but digits, and
+	// skipFloodCounterDigits for one with a pad behind its counter.
+	counterDigits int
+	// pad is what fills each segment past its counter — empty for a fixture
+	// of nothing but digits.
+	pad string
 	// perSkip is what one skipped child charges against maxPrunedBytes: the
-	// length of its whole relative path below the root. Every child charges
-	// exactly this, which is what makes the counts below independent of the
-	// order the walk meets them in.
+	// length of its whole relative path below the root as
+	// naming.EscapeControlAndBidi writes it (#493), which is rawPerSkip
+	// itself for a path with nothing to escape. Every child charges exactly
+	// this, which is what makes the counts below independent of the order the
+	// walk meets them in.
 	perSkip int
+	// rawPerSkip is the length of one skipped child's relative path as it lies
+	// on disk, before any escape.
+	rawPerSkip int
 	// overflowAt is how many children it takes to cross the byte budget, so
 	// one fewer is the largest number that still walks to the end.
 	overflowAt int
@@ -1283,8 +1339,33 @@ type skipFlood struct {
 // because the whole fixture is sized by what PATH_MAX leaves once a temporary
 // directory has taken its share: longer segments mean more bytes charged per
 // skip and so fewer directories to create, and the shortest fixture that can
-// state this boundary at all is worth the arithmetic.
+// state this boundary at all is worth the arithmetic. See buildSkipFloodWith.
 func buildSkipFlood(t *testing.T, root string) skipFlood {
+	t.Helper()
+
+	return buildSkipFloodWith(t, root, "")
+}
+
+// skipFloodCounterDigits is how many digits a padded skip flood's counter
+// takes ahead of its pad — enough for every child the pruned budget can
+// charge, since a child charged at 672 bytes or more crosses maxPrunedBytes
+// before its hundred-thousandth, and a padded child's whole escaped path of
+// maxWalkDepth segments runs to hundreds at the shortest segments the fixture
+// allows and to thousands under a realistic temporary directory. A fixture
+// that ever needs a sixth
+// digit trips skipFloodNameWith's panic rather than growing a later child
+// past an earlier one.
+const skipFloodCounterDigits = 5
+
+// buildSkipFloodWith is buildSkipFlood with every segment — each chain
+// directory and each child — written as a skipFloodCounterDigits-digit
+// counter followed by as many whole copies of pad as fit nameLen. An empty
+// pad is the original all-digit fixture, its counter as wide as the segment.
+//
+// perSkip is taken from a real child path through naming.EscapeControlAndBidi,
+// the width chargePruned charges, rather than from arithmetic that could drift
+// from what the fixture writes; rawPerSkip is the same path's own length.
+func buildSkipFloodWith(t *testing.T, root, pad string) skipFlood {
 	t.Helper()
 
 	// A skipped child's relative path is maxWalkDepth segments joined by
@@ -1292,17 +1373,29 @@ func buildSkipFlood(t *testing.T, root string) skipFlood {
 	// root, and the child itself. Its absolute path adds the root and one more
 	// separator.
 	nameLen := (budgetSkipPathMax - len(root) - 1 - (maxWalkDepth - 1)) / maxWalkDepth
-	if nameLen < 4 {
+	counterDigits := nameLen
+	if pad != "" {
+		counterDigits = skipFloodCounterDigits
+	}
+	if nameLen < 4 || nameLen < counterDigits+len(pad) {
 		t.Skipf("this scenario needs paths of %d segments inside %d bytes, and the temporary "+
 			"directory %q already spends %d of them — there is no room left to build the fixture in",
 			maxWalkDepth, budgetSkipPathMax, root, len(root))
 	}
 
 	tree := skipFlood{
-		deepest: root,
-		nameLen: nameLen,
-		perSkip: maxWalkDepth*nameLen + maxWalkDepth - 1,
+		deepest:       root,
+		nameLen:       nameLen,
+		counterDigits: counterDigits,
+		pad:           pad,
 	}
+	segments := make([]string, 0, maxWalkDepth)
+	for level := 1; level < maxWalkDepth; level++ {
+		segments = append(segments, skipFloodNameWith(nameLen, counterDigits, level, pad))
+	}
+	firstChild := strings.Join(append(segments, skipFloodNameWith(nameLen, counterDigits, 0, pad)), "/")
+	tree.rawPerSkip = len(firstChild)
+	tree.perSkip = len(naming.EscapeControlAndBidi(firstChild))
 	// The child whose charge crosses maxPrunedBytes is the one this fixture is
 	// built to isolate: this many children is the smallest number whose last
 	// one is charged and then refused, and one fewer is the largest number
@@ -1326,8 +1419,8 @@ func buildSkipFlood(t *testing.T, root string) skipFlood {
 			maxPrunedBytes, tree.perSkip, entries, maxWalkedFiles)
 	}
 
-	for level := 1; level < maxWalkDepth; level++ {
-		tree.deepest = filepath.Join(tree.deepest, skipFloodName(tree.nameLen, level))
+	for _, segment := range segments[:maxWalkDepth-1] {
+		tree.deepest = filepath.Join(tree.deepest, segment)
 	}
 	if err := os.MkdirAll(tree.deepest, 0o755); err != nil {
 		t.Fatalf("digging the chain of the skipped-path fixture: %v", err)
@@ -1350,12 +1443,26 @@ func buildSkipFlood(t *testing.T, root string) skipFlood {
 // would break every scenario's constant byte-cost-per-entry assumption,
 // instead of producing a mysterious flaky byte-count mismatch (#285).
 func skipFloodName(width, n int) string {
-	if digits := len(fmt.Sprintf("%d", n)); digits > width {
-		panic(fmt.Sprintf("skipFloodName(width=%d, n=%d): %d needs %d digits, past the %d-byte "+
-			"padding budget this flood was sized for — a later entry would cost more bytes than an "+
-			"earlier one", width, n, n, digits, width))
+	return skipFloodNameWith(width, width, n, "")
+}
+
+// skipFloodNameWith is the nth segment of a padded flood: n zero-padded to
+// counterDigits digits, then as many whole copies of pad as fit inside width
+// bytes. For one width, counterDigits and pad every n gives a segment of the
+// same length, raw and as any escape writes it, which is the sameness
+// skipFloodName's own doc rests the scenarios on. It panics, for skipFloodName's
+// reason, once n needs more digits than counterDigits allows.
+func skipFloodNameWith(width, counterDigits, n int, pad string) string {
+	if digits := len(fmt.Sprintf("%d", n)); digits > counterDigits {
+		panic(fmt.Sprintf("skipFloodNameWith(width=%d, counterDigits=%d, n=%d): %d needs %d digits, "+
+			"past the %d-digit counter this flood was sized for — a later entry would cost more "+
+			"bytes than an earlier one", width, counterDigits, n, n, digits, counterDigits))
 	}
-	return fmt.Sprintf("%0*d", width, n)
+	name := fmt.Sprintf("%0*d", counterDigits, n)
+	if pad != "" {
+		name += strings.Repeat(pad, (width-counterDigits)/len(pad))
+	}
+	return name
 }
 
 // addSkipChildren creates the children numbered [from, to) at the bottom of the
@@ -1365,7 +1472,8 @@ func addSkipChildren(t *testing.T, tree skipFlood, from, to int) {
 	t.Helper()
 
 	for i := from; i < to; i++ {
-		if err := os.Mkdir(filepath.Join(tree.deepest, skipFloodName(tree.nameLen, i)), 0o755); err != nil {
+		name := skipFloodNameWith(tree.nameLen, tree.counterDigits, i, tree.pad)
+		if err := os.Mkdir(filepath.Join(tree.deepest, name), 0o755); err != nil {
 			t.Fatalf("creating child %d of the skipped-path fixture: %v", i, err)
 		}
 	}
@@ -2895,10 +3003,16 @@ func buildOverDeepChain(t *testing.T, root, top string) string {
 // delegates to the embedded Context.
 type countdownContext struct {
 	context.Context
+	// calls is how many times Err has been called so far.
 	calls int
+	// limit is how many calls to Err still report the embedded Context's own
+	// state; the next one, and every one after it, reports context.Canceled.
 	limit int
 }
 
+// Err counts the call and reports context.Canceled once calls passes limit,
+// the embedded Context's own error until then. It mutates c without
+// synchronization, so it is safe only while one goroutine at a time calls it.
 func (c *countdownContext) Err() error {
 	c.calls++
 	if c.calls > c.limit {
@@ -2938,6 +3052,8 @@ const (
 // the package does not already carry.
 const batchSeasonDir = "Staffel 01 – Übersicht"
 
+// batchSeasonFiles are the episodes batchSeasonDir holds, named past ASCII for
+// the reason its own doc gives.
 var batchSeasonFiles = []string{"01 - Lügen.txt", "02 - Größe.txt"}
 
 // batchEmptyDir is a directory holding nothing, which the walk has to open,

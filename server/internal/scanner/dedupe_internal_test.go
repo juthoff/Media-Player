@@ -1,5 +1,6 @@
 // Tests for dedupeFindings' collapse of one scan run's findings for a root to
-// at most one entry per path.
+// at most one entry per raw path, and for the form it writes each surviving
+// path and reason in: a path escaped, never scrubbed, and a reason scrubbed.
 //
 // Package scanner, not scanner_test, for the same reason probe_internal_test.go
 // gives about its own subject: dedupeFindings is unexported, and reaching its
@@ -22,25 +23,26 @@
 //     checks: the returned slice's length and which reason survived, using the
 //     same two reasons reconcile.go's own dedupeFindings comment names as the
 //     ones a single walk can plausibly produce together.
-//  4. a control character and a bidi-formatting override are stripped from
-//     both a surviving path and a surviving reason — checks: the returned
-//     finding's path and reason, over a U+202E RIGHT-TO-LEFT OVERRIDE and a
-//     C0 control character (#310).
-//  5. two distinct raw paths that differ only in the characters scenario 4
-//     strips collapse to the first, exactly like scenario 1's plain repeat —
-//     checks: the returned slice's length and which reason survived. This is
-//     the collision the scrub itself introduces, and it is dedupeFindings'
-//     own job, not ReplaceForLibrary's, to absorb it.
+//  4. a bidi-formatting override is escaped in a surviving path and a control
+//     character stripped from a surviving reason — checks: the
+//     returned finding's path, which spells U+202E as \u{202E}, and its
+//     reason, which has the C0 control character removed (#310, #488).
+//  5. two distinct raw paths that differ only in a character scenario 4
+//     escapes keep a row each, sorted on the escaped paths — checks: the
+//     returned slice's length, each path and each reason. A scrub would have
+//     made the two one key; the escape keeps them apart, so ReplaceForLibrary
+//     never meets the collision (#488).
 //  6. a lookalike pair differing only by a zero-width space keeps two rows,
 //     the twin's path escaped as \u{200B} rather than stripped (#424) —
 //     checks: the returned slice's length, each path and each reason.
-//  7. the same zero-width space under an ordinary reason is still stripped —
-//     checks: the returned finding's path.
+//  7. the same zero-width space under an ordinary reason is escaped as
+//     \u{200B} too, not stripped — checks: the returned finding's path.
 //  8. an ordinary finding whose raw name spells a lookalike finding's escaped
 //     path keeps a row of its own beside it, its backslash written as \u{5C},
 //     whichever comes first; one raw path under an ordinary and a lookalike
-//     reason keeps one row and the first reason; and a backslash in any
-//     ordinary path is escaped — checks: each returned path and reason.
+//     reason keeps one row, the first reason and the ordinary escape; and a
+//     backslash in any ordinary path is escaped — checks: each returned path
+//     and reason.
 //  9. the scanner's own *Indexed lookalike reasons are escaped too, and a
 //     lookalike row with nothing to escape keeps its path as written —
 //     checks: each returned finding's path and reason.
@@ -49,6 +51,11 @@
 //     and false for every other — checks: the returned bool.
 //  11. a decomposed series folder's rows are escaped beside its composed
 //     twin's (#414) — checks: each returned finding's path, reason and order.
+//  12. an ordinary row listed first whose raw path is a lookalike row's plus
+//     a U+200E LEFT-TO-RIGHT MARK, or with an invalid byte where the
+//     lookalike row has a genuine U+FFFD, no longer scrubs into the lookalike
+//     row's path and takes its place: both keep a row (#488) — checks: the
+//     returned slice's length, each path, each reason and their order.
 package scanner
 
 import (
@@ -68,16 +75,27 @@ const bidiOverride = string(rune(0x202E))
 const controlChar = string(rune(0x0007))
 
 // zeroWidthSpace is U+200B ZERO WIDTH SPACE, category Cf: it draws nothing, so
-// a file name carrying it looks like the one without, and the scrub removes it
-// (#424).
+// a file name carrying it looks like the one without. StripControlAndBidi
+// removes it, which is why both path forms write it out instead (#424, #488).
 const zeroWidthSpace = string(rune(0x200B))
 
 // combiningDiaeresis is U+0308 COMBINING DIAERESIS, which after a plain "u"
 // draws as the precomposed "ü" — the decomposed spelling a Mac writes.
 const combiningDiaeresis = string(rune(0x0308))
 
-// TestEscapesPath pins which reasons have their path escaped rather than
-// scrubbed. See scenario 10 in the file header.
+// leftToRightMark is U+200E LEFT-TO-RIGHT MARK, a bidi-formatting character of
+// category Cf: in the middle of a Latin name it draws nothing and moves
+// nothing, so a file named with one looks exactly like the one without (#488).
+const leftToRightMark = string(rune(0x200E))
+
+// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that draws
+// itself — and the rune a scrub decodes an invalid byte to, which is what once
+// let a path with a stray byte meet one with a genuine U+FFFD (#488).
+const replacementChar = string(rune(0xFFFD))
+
+// TestEscapesPath pins which reasons have their path written through
+// naming.EscapeLookalikePath rather than naming.EscapeControlAndBidi. See
+// scenario 10 in the file header.
 func TestEscapesPath(t *testing.T) {
 	t.Parallel()
 
@@ -103,16 +121,17 @@ func TestEscapesPath(t *testing.T) {
 			t.Parallel()
 
 			if got := escapesPath(tc.reason); got != tc.want {
-				t.Errorf("escapesPath(%q) = %t, want %t — a lookalike row scrubbed instead of "+
-					"escaped can collapse into its twin, and an ordinary row escaped becomes "+
-					"needlessly unreadable", tc.reason, got, tc.want)
+				t.Errorf("escapesPath(%q) = %t, want %t — a lookalike row given the ordinary escape "+
+					"can still draw just like its twin, and an ordinary row given the lookalike "+
+					"escape becomes needlessly unreadable", tc.reason, got, tc.want)
 			}
 		})
 	}
 }
 
-// TestDedupeFindings pins the collapse, scrub, escape and lookalike precedence
-// table-wise. See scenarios 1 to 9 and 11 in the file header.
+// TestDedupeFindings pins the collapse, the reason scrub, both path escapes
+// and the lookalike precedence table-wise. See scenarios 1 to 9, 11 and 12 in
+// the file header.
 func TestDedupeFindings(t *testing.T) {
 	// Attributes checked: the returned slice's length, order and which
 	// reason survived a collapse.
@@ -160,8 +179,10 @@ func TestDedupeFindings(t *testing.T) {
 			// exploit for #52, reused here for its sibling gap. controlChar
 			// is U+0007 BEL, an ordinary C0 control with no display meaning
 			// of its own, standing in for the non-bidi half of what
-			// naming.StripControlAndBidi removes.
-			name: "a control character and a bidi override are stripped from a surviving path and reason",
+			// naming.StripControlAndBidi removes. The path is the row's key, so
+			// the override is written out rather than removed; the reason is
+			// display text only, so it is still scrubbed.
+			name: "a bidi override is escaped in a surviving path and a control character stripped from its reason",
 			in: []finding{
 				{
 					path:   "Filme/Blade " + bidiOverride + "Runner (1982).mkv",
@@ -170,31 +191,30 @@ func TestDedupeFindings(t *testing.T) {
 			},
 			want: []finding{
 				{
-					path:   "Filme/Blade Runner (1982).mkv",
+					path:   `Filme/Blade \u{202E}Runner (1982).mkv`,
 					reason: "ffprobe: could not open Blade Runner (1982).mkv",
 				},
 			},
 		},
 		{
 			// Two on-disk paths that are byte-distinct only by the bidi
-			// override sitting in the middle of the second one both scrub to
-			// the identical string dedupeFindings' seen-map keys on — the
-			// collision scenario 4's own scrub makes newly possible. Without
-			// the scrub running before the seen-map lookup, both would
-			// survive to attribute() and collide on unmatched_file's
-			// (library_id, path) unique index inside ReplaceForLibrary's one
-			// transaction, taking the whole root's report down with them —
-			// exactly the failure mode this file's header already describes
-			// dedupeFindings as the thing standing between a scan and.
-			name: "two raw paths that differ only in stripped characters collapse to the first",
+			// override sitting in the middle of the second one. Scrubbed, both
+			// became one key and the second row was dropped; escaped, they stay
+			// two keys, so neither hides the other and unmatched_file's
+			// (library_id, path) unique index never sees them collide. A
+			// backslash (0x5C) sorts below "s", so the escaped path comes first.
+			name: "two raw paths that differ only in an escaped character keep a row each",
 			in: []finding{
 				{path: "Filme/Beispiel.mp4", reason: "first seen"},
 				{path: "Filme/Bei" + bidiOverride + "spiel.mp4", reason: "second seen"},
 			},
-			want: []finding{{path: "Filme/Beispiel.mp4", reason: "first seen"}},
+			want: []finding{
+				{path: `Filme/Bei\u{202E}spiel.mp4`, reason: "second seen"},
+				{path: "Filme/Beispiel.mp4", reason: "first seen"},
+			},
 		},
 		{
-			// The #424 case: the scrub would turn the twin's path into the
+			// The #424 case: a scrub would turn the twin's path into the
 			// original's and drop one row as a repeat. Escaped instead, the two
 			// keep a row each, and "." sorting below "\" puts the original first.
 			name: "a lookalike pair differing by a zero-width space keeps two rows",
@@ -208,13 +228,14 @@ func TestDedupeFindings(t *testing.T) {
 			},
 		},
 		{
-			// Escaping is for the lookalike rows only: anywhere else the same
-			// rune is the nuisance scenario 4 strips.
-			name: "a zero-width space under an ordinary reason is still stripped",
+			// An ordinary row escapes what a scrub would drop, so a zero-width
+			// space is written out here too — the only escape the two forms
+			// share for this path (#488).
+			name: "a zero-width space under an ordinary reason is escaped",
 			in: []finding{
 				{path: "Filme/Bei" + zeroWidthSpace + "spiel.mp4", reason: "first seen"},
 			},
-			want: []finding{{path: "Filme/Beispiel.mp4", reason: "first seen"}},
+			want: []finding{{path: `Filme/Bei\u{200B}spiel.mp4`, reason: "first seen"}},
 		},
 		{
 			// An ordinary row listed first whose raw name literally spells the
@@ -245,14 +266,15 @@ func TestDedupeFindings(t *testing.T) {
 		{
 			// One file reported twice — a probe failure that kept its row, then
 			// a lookalike claim on it — keeps one row and its first reason,
-			// even though the two forms would write different paths.
+			// even though the two forms are applied per reason. The kept row
+			// takes the ordinary form, since the ordinary reason came first.
 			name: "one raw path under an ordinary and a lookalike reason keeps the first",
 			in: []finding{
 				{path: "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4", reason: ReasonProbeTimedOut},
 				{path: "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4", reason: naming.ReasonConfusableEpisode},
 			},
 			want: []finding{
-				{path: "Dark/Season 01/02 - Lügen.mp4", reason: ReasonProbeTimedOut},
+				{path: `Dark/Season 01/02 - Lügen\u{200B}.mp4`, reason: ReasonProbeTimedOut},
 			},
 		},
 		{
@@ -263,8 +285,9 @@ func TestDedupeFindings(t *testing.T) {
 			want: []finding{{path: `Filme/Back\u{5C}slash.mp4`, reason: "first seen"}},
 		},
 		{
-			// The Indexed variants are lookalike rows too, so their paths are
-			// escaped rather than stripped; and an extension twin, whose
+			// The Indexed variants are lookalike rows too, so their paths take the
+			// lookalike escape, which writes out the decomposed "u" and the leading
+			// space the ordinary escape leaves raw; and an extension twin, whose
 			// difference is drawn, has nothing to escape.
 			name: "the Indexed lookalike reasons are escaped too",
 			in: []finding{
@@ -283,11 +306,11 @@ func TestDedupeFindings(t *testing.T) {
 			},
 		},
 		{
-			// #414: a decomposed series folder beside its composed twin. Scrubbed,
-			// the two would still be two rows — NFC is not part of the scrub —
-			// but would draw identically; escaped, the decomposed spelling reads
-			// apart, and a plain "a" sorting below the lead byte of "ä" puts it
-			// first.
+			// #414: a decomposed series folder beside its composed twin. Under the
+			// ordinary escape the two would still be two rows — it leaves decomposed
+			// text raw — but would draw identically; under the lookalike escape the
+			// decomposed spelling reads apart, and a plain "a" sorting below the lead
+			// byte of "ä" puts it first.
 			name: "a lookalike series folder's paths are escaped",
 			in: []finding{
 				{path: "Die Anfänge/Season 01/01 - Pilot.mp4", reason: ReasonConfusableSeriesFolderIndexed},
@@ -296,6 +319,39 @@ func TestDedupeFindings(t *testing.T) {
 			want: []finding{
 				{path: "Die Anfa" + `\u{308}` + "nge/Season 01/01 - Pilot.mp4", reason: naming.ReasonConfusableSeriesFolder},
 				{path: "Die Anfänge/Season 01/01 - Pilot.mp4", reason: ReasonConfusableSeriesFolderIndexed},
+			},
+		},
+		{
+			// #488: a symlink named like the claimant plus a left-to-right mark,
+			// listed first. Scrubbed, its path became the claimant's, and the
+			// claimant's own row was dropped as a repeat — the lookalike report
+			// row hidden behind an ordinary one. Escaped, the mark is written
+			// out and the claimant, with nothing to escape, keeps its row. A
+			// backslash (0x5C) sorts below "g", so the ordinary row comes first.
+			name: "an ordinary row with a left-to-right mark cannot take a lookalike row's place",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lü" + leftToRightMark + "gen.mp4", reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01/02 - Lügen.mp4", reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: `Dark/Season 01/02 - Lü\u{200E}gen.mp4`, reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01/02 - Lügen.mp4", reason: naming.ReasonConfusableEpisode},
+			},
+		},
+		{
+			// The same collision through an invalid byte: a scrub decoded it to
+			// U+FFFD, the very rune the claimant's name genuinely holds. The
+			// ordinary form writes the byte as \x{FF}; the lookalike form leaves
+			// a genuine U+FFFD raw, since it draws itself. A backslash sorts below
+			// U+FFFD's lead byte 0xEF, so the ordinary row comes first.
+			name: "an ordinary row with an invalid byte cannot take a lookalike row's place",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lu\xFFgen.mp4", reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01/02 - Lu" + replacementChar + "gen.mp4", reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: `Dark/Season 01/02 - Lu\x{FF}gen.mp4`, reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01/02 - Lu" + replacementChar + "gen.mp4", reason: naming.ReasonConfusableEpisode},
 			},
 		},
 	}

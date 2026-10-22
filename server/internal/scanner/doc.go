@@ -778,11 +778,13 @@
 // ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed or
 // ReasonConfusableSeriesFolderIndexed instead of its base reason, and every
 // lookalike row's path is escaped through naming.EscapeLookalikePath rather
-// than scrubbed, which writes out whatever the two names differ by and keeps a
-// row for each (#424; see incumbentReason and dedupeFindings). Both rows, base
-// and Indexed at every level, rank ahead of ordinary unmatched files in a
-// capped report, so a flood of unparseable files beside a lookalike pair
-// cannot push its explanation out (#425; see unmatchedPriority).
+// than the naming.EscapeControlAndBidi every other row takes: the lookalike
+// form writes out whatever the two names differ by, so each keeps a row that
+// reads apart from the other (#424; see incumbentReason and dedupeFindings).
+// Both rows, base and Indexed at every level, rank ahead of ordinary
+// unmatched files in a capped report, so a flood of unparseable files beside
+// a lookalike pair cannot push its explanation out (#425; see
+// unmatchedPriority).
 //
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile
@@ -790,9 +792,10 @@
 // because the numbering rules need it (maxWalkedFiles' own doc has the full
 // per-stage accounting) — but the three things this package accumulates
 // itself are now bounded rather than open-ended. A root that would visit more
-// than maxWalkedFiles entries, or spell more than maxWalkedBytes of path
-// across them, stops with one ReasonWalkTruncated finding; a series folder
-// that would hand more than maxSeriesFolderFiles paths to one
+// than maxWalkedFiles entries, or spell more than maxWalkedBytes of file path
+// across them — each path measured as wide as its report row could be
+// written, escapes and all — stops with one ReasonWalkTruncated finding; a
+// series folder that would hand more than maxSeriesFolderFiles paths to one
 // naming.ParseSeries call is truncated to that many, with one
 // ReasonSeriesFolderTruncated finding naming the folder; and a root whose
 // index already holds more than maxIndexedFiles rows — the one of the three
@@ -808,10 +811,17 @@
 // because the first is an assumption rather than a guarantee. maxWalkedFiles
 // reasons from a worst-case byte cost per entry, which holds for a household's
 // real filenames and not for a mount anyone can write long names to: nested
-// far enough, an entry can approach PATH_MAX and cost ten times what that
-// figure assumes, so a plausible count of them would exhaust the machine
-// without the count ever being reached. maxWalkedBytes is what makes the
-// assumption unnecessary.
+// far enough, an entry can approach PATH_MAX and cost thirteen times what that
+// figure assumes on disk alone, so a plausible count of them would exhaust
+// the machine without the count ever being reached. maxWalkedBytes is what
+// makes the assumption unnecessary. It charges each ordinary file path at the
+// wider of the two widths dedupeFindings can write it at,
+// naming.EscapeLookalikePath's, rather than at its width on disk — up to six
+// times as much for a name made of control bytes — so the escaped copy the
+// report keeps beside the raw one is inside the bound rather than up to six
+// times past it (#493). maxPrunedBytes charges a pruned subtree's path the
+// same way, at naming.EscapeControlAndBidi's width, the one form such a row
+// is written in.
 //
 // Those two bounds leave a narrower gap of their own, only partly closed. A
 // symbolic link or other non-regular entry — the one thing this package can

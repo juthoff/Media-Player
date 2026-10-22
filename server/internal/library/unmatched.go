@@ -26,12 +26,13 @@ type UnmatchedFile struct {
 	// The value comes from a filename, so it is attacker-influenced in the same
 	// sense every title in this index is. Render it as text.
 	//
-	// It is not always the bytes on disk. The scanner scrubs control and bidi
-	// characters from it and writes a backslash as \u{5C}, and under the
-	// lookalike reasons writes it through naming.EscapeLookalikePath instead, so
-	// a backslash escape such as \u{200B} stands for a rune that would otherwise
-	// draw alike (#424) and never for text in the name. Do not open a file by
-	// it.
+	// It is not always the bytes on disk. The scanner writes control and bidi
+	// characters, invalid UTF-8 and a backslash out as escapes through
+	// naming.EscapeControlAndBidi (#488), and under the lookalike reasons
+	// writes it through naming.EscapeLookalikePath instead, which also spells
+	// out what would otherwise draw alike (#424). Either way a backslash
+	// escape stands for a rune, as \u{200B} does, or for a byte, as \x{FF}
+	// does, and never for text in the name. Do not open a file by it.
 	Path string
 	// Reason says why the file could not be placed, in terms a human reading a
 	// scan report can act on.

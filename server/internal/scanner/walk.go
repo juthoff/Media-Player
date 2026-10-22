@@ -245,6 +245,11 @@ type walkResult struct {
 // live in, one entry costs the process closer to 2.1 KB than the 300 bytes a
 // walk-stage-only estimate would suggest, and 200,000 of them cost it closer
 // to 425 MB at peak — a little over seven times a walk-stage-only estimate.
+// The escaped copy of each reported path that dedupeFindings adds beside the
+// raw one is priced by the byte bounds rather than here: maxWalkedBytes
+// charges every ordinary file path at that written width, maxPrunedBytes
+// every pruned subtree's, and maxWalkedIrregular is sized to cover an
+// irregular entry's (#493).
 // That still fits the roughly 1 GB this server has to work with on the Pi it
 // targets, but with meaningfully less room than a walk-stage estimate
 // implies: closer to 575 MB left for the rest of the Go process — the HTTP
@@ -328,6 +333,33 @@ const maxWalkedFiles = 200_000
 // trips this bound after only a few tens of thousands of them rather than
 // after two hundred thousand.
 //
+// A path is charged at the width its report row is written at, not at its
+// width on disk (#493). Every finding's path leaves dedupeFindings through
+// naming.EscapeLookalikePath or naming.EscapeControlAndBidi, and an escape is
+// wider than what it stands for: a control byte becomes a five- or six-byte
+// \u{HEX} — \u{1} to \u{1F} — an invalid byte a six-byte \x{HEX}, and a
+// two-byte combining mark a seven-byte \u{HEX}, so a name made of nothing
+// else is written at up to six times its own length, the most
+// EscapeControlAndBidi's doc promises any byte can grow by. Charged raw,
+// 64 MiB of such paths would reach ReplaceForLibrary as up to 384 MiB of
+// escaped copies, held beside the raw ones — the documented worst case,
+// missed by a factor the household never sees. So reportedWidth charges each
+// ordinary file path at the length EscapeLookalikePath writes it, the wider
+// of the two forms and the one any indexed file can end up reported in, and
+// that length is never less than the raw one: the raw copies the walk holds
+// stay under this budget, and the escaped copies dedupeFindings adds beside
+// them are under it too. What the walk and the report hold between them at
+// peak is therefore at most twice this figure in ordinary file path bytes —
+// raw and escaped, each under 64 MiB — rather than raw plus up to six times
+// it. For a household's real filenames nothing moves: ASCII and precomposed
+// text is written exactly as it is, so 200,000 entries at 300 such bytes
+// still cost the ~60 MB above. A share a Mac wrote decomposed costs a little
+// more, each combining mark at seven or eight bytes rather than its own two
+// or three, and a root of control-character names trips this bound after as
+// little as a sixth of the raw volume an ordinary root affords — about
+// 11 MiB of it — which is the point: the report those names would produce is
+// the thing being bounded.
+//
 // Charged the way maxWalkedFiles is charged for a file — on being visited, not
 // on being kept — with two exempt classes: a symbolic link or other
 // non-regular entry, and any path the walk prunes rather than keeps. A
@@ -360,12 +392,13 @@ const maxWalkedBytes = 64 << 20
 // identical bound on ordinary file paths.
 //
 // Both budgets are charged the same way — on being computed, whether or not
-// the path ends up kept, the tipping one included — but what they bound
-// differs: maxWalkedBytes prices every ordinary file path this walk
-// computes, kept or not; this one prices only what a pruned subtree's path
-// stands in for — everything below it that this walk will never enumerate
-// for itself, whether that subtree ends up individually protected or not.
-// What differs is what floods them — real file volume on the mount for
+// the path ends up kept, the tipping one included, and at the width the
+// report would write the path rather than its width on disk (#493) — but what
+// they bound differs: maxWalkedBytes prices every ordinary file path this
+// walk computes, kept or not; this one prices only what a pruned subtree's
+// path stands in for — everything below it that this walk will never
+// enumerate for itself, whether that subtree ends up individually protected
+// or not. What differs is what floods them — real file volume on the mount for
 // maxWalkedBytes, a bare flood of mkdir calls for this one, no file content
 // required at all — so keeping them separate is what stops the cheaper flood
 // from reaching the same consequence the more expensive one earns. Sized
@@ -373,6 +406,17 @@ const maxWalkedBytes = 64 << 20
 // independently-reasoned figure, because nothing about the cost per byte
 // differs between the two; the two move together if maxWalkedBytes is ever
 // retuned.
+//
+// The written width here is naming.EscapeControlAndBidi's, not the lookalike
+// form reportedWidth charges against maxWalkedBytes: a pruned path is only
+// ever reported under ReasonSubtreeTooDeep or ReasonSubtreeUnreadable, or not
+// at all for a hidden directory, and neither is a lookalike reason, so the
+// ordinary form is the one row it can take. Like the lookalike form it is
+// never narrower than the raw path and at most six times it, so this budget
+// bounds the raw copy retained in result.skipped or result.hiddenDirs and the
+// escaped copy dedupeFindings writes alike. It is also the cheaper form to
+// measure — a path with nothing to escape comes back without allocating —
+// which matters for a budget a bare flood of mkdir calls can spend.
 //
 // Unlike maxWalkedBytes, spending this budget does not stop the walk: past
 // this many bytes, chargePruned simply stops granting further skipped or
@@ -398,6 +442,33 @@ const maxWalkedBytes = 64 << 20
 // telling the household anything at all. See walkResult.prunedIncomplete's
 // own doc.
 const maxPrunedBytes = maxWalkedBytes
+
+// reportedWidth is what one ordinary file path costs against maxWalkedBytes:
+// the length naming.EscapeLookalikePath writes it at, which is the wider of
+// the two forms a report row can take and never less than the raw length
+// (#493). Any file the walk keeps can end up a lookalike claimant — every
+// ReasonConfusable* finding is raised on an indexed file's path — so the
+// lookalike width is the honest worst case for every path charged here, and
+// charging it keeps both the raw copy the walk holds and the escaped copy
+// dedupeFindings later adds inside the one budget. For a path with nothing to
+// escape, almost every path a household has, the width is the raw length.
+//
+// The escaper is run for its length alone, and what it builds is dropped
+// here: a tokens slice and the written string, on the order of 30 bytes per
+// rune, plus whatever its NFC segment checks allocate along the way — once
+// per byte for ASCII text, until #490 gives those a fast path — none of it
+// retained. That is transient allocation inside a walk that is bounded on
+// every axis and spends its time in the filesystem, so it is paid rather
+// than replicated — a cheaper width that re-derived which runes
+// escape would be a second copy of naming's rules to keep in step with the
+// first, and a context-free over-approximation that charged every rune the
+// lookalike form escapes only in context (a space at a segment's edge, a mark
+// after an escape) at its escaped width would bill every space in an ordinary
+// library's names six times over, and every mark of a decomposed one, and
+// could trip the budget on a large library with nothing to escape at all.
+func reportedWidth(relPath string) int {
+	return len(naming.EscapeLookalikePath(relPath))
+}
 
 // maxWalkedIrregular bounds how many non-regular entries one root's walk will
 // individually report, out of however many it classifies — a symbolic link, a
@@ -450,16 +521,24 @@ const maxPrunedBytes = maxWalkedBytes
 // relative path can, like any other, approach a filesystem's PATH_MAX before
 // this walk notices, so this bound is sized against that worst case directly.
 // At roughly 4 KB an entry — maxWalkedBytes' own documented worst case —
-// 4,096 of them cost at most 16 MiB retained in result.findings: a quarter of
-// maxWalkedBytes' own ceiling, and a rounding error against the roughly 1 GB
-// this server has to work with, on top of whatever the other two bounds may
-// already be holding at their own worst case. It is nowhere near a plausible
-// household's count of symbolic links, device nodes, sockets or named pipes
-// under one root — the same "provisional, reasoned rather than measured"
-// treatment the other three bounds get. A single count bound is enough here,
+// 4,096 of them cost at most 16 MiB retained in result.findings, and, once
+// dedupeFindings has written each through naming.EscapeControlAndBidi, up to
+// six times that in the stored report if every byte of every name needed
+// escaping (#493): 96 MiB, one and a half times maxWalkedBytes' own ceiling
+// rather than the quarter the raw figure suggests. That is still a tenth of
+// the roughly 1 GB this server has to work with, on top of whatever the
+// other two bounds may already be holding at their own worst case, and it
+// takes 4,096 symbolic links each named in control bytes out to PATH_MAX to
+// reach. The count is kept exempt from the byte budgets even so — charging
+// an irregular entry's written width against maxWalkedBytes is exactly what
+// #231 undid, since a flood of them could then exhaust it before the walk
+// reached anything else. It is nowhere near a plausible household's count of
+// symbolic links, device nodes, sockets or named pipes under one root — the
+// same "provisional, reasoned rather than measured" treatment the other three
+// bounds get. A single count bound is enough here,
 // unlike maxWalkedFiles and maxWalkedBytes: because the count is already
 // sized against the worst-case byte cost rather than a typical one, it
-// transitively bounds the reported total's bytes too.
+// transitively bounds the reported total's bytes too, written form included.
 //
 // Unlike maxWalkedFiles and maxWalkedBytes, tripping this bound does not stop
 // the walk: a flood of irregular entries is cheap for whoever can already
@@ -754,7 +833,10 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		// operator can tell a library that has genuinely outgrown the bound
 		// from a flood of entries the report never names — a large visited
 		// with a small files/findings count, or a small pathBytes with an
-		// enormous visited, points at the latter. irregular, unreadableSkips
+		// enormous visited, points at the latter. pathBytes is the charged
+		// width, each path as wide as its report row could be written (see
+		// reportedWidth), so for a root of control-character names it runs
+		// well past the bytes actually on the mount. irregular, unreadableSkips
 		// and tooDeepSkips ride along too, for the same reason: a truncating
 		// return here skips the aggregate lines each of them would otherwise
 		// get at the end of this function entirely (see maxWalkedIrregular's
@@ -775,13 +857,18 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		result.prunedIncomplete = prunedBudgetSpent
 	}
 
-	// chargePruned charges relPath's length against maxPrunedBytes, the
-	// budget shared by every skipped or hidden subtree's own path, and
-	// reports whether the caller may still retain it — append it to
-	// result.skipped or result.hiddenDirs. Unlike truncate, exhausting this
-	// budget never stops the walk: once spent, it stays spent for the rest of
-	// this run, and every further skip or hidden directory is still pruned
-	// and still costs nothing to its own subtree — it just stops being
+	// chargePruned charges relPath against maxPrunedBytes, the budget shared
+	// by every skipped or hidden subtree's own path, and reports whether the
+	// caller may still retain it — append it to result.skipped or
+	// result.hiddenDirs. The charge is the length naming.EscapeControlAndBidi
+	// writes the path at, the one form a pruned path's finding can take and
+	// never less than its raw length, so the escaped copy dedupeFindings
+	// keeps is inside this budget as well as the raw one (#493; see
+	// maxPrunedBytes and, for the ordinary-file counterpart, reportedWidth).
+	// Unlike truncate, exhausting this budget never stops the walk: once
+	// spent, it stays spent for the rest of this run, and every further skip
+	// or hidden directory is still pruned and still costs nothing to its own
+	// subtree — it just stops being
 	// individually protected from removeVanished, falling back to the
 	// pre-#57/#238 treatment for that one entry. What "everything else"
 	// keeps is narrower than it once was (#283): a subtree already recorded
@@ -797,7 +884,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		if prunedBudgetSpent {
 			return false
 		}
-		prunedBytes += len(relPath)
+		prunedBytes += len(naming.EscapeControlAndBidi(relPath))
 		if prunedBytes > maxPrunedBytes {
 			prunedBudgetSpent = true
 			s.logger.WarnContext(ctx, "a library root pruned more subtrees than this scan will individually protect",
@@ -1306,10 +1393,12 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		// whether or not the name is ever reported. See maxWalkedBytes — this
 		// is the axis maxWalkedFiles cannot bound, since a household's real
 		// filenames are the assumption behind its count, not a guarantee
-		// about what is actually on the mount. A symbolic link or other
-		// non-regular entry never reaches this charge at all — see the
-		// irregular-entry check above.
-		pathBytes += len(relPath)
+		// about what is actually on the mount. Charged at the width the
+		// report would write the path, not its width on disk, so the escaped
+		// copy a finding carries is inside the bound too — see reportedWidth
+		// (#493). A symbolic link or other non-regular entry never reaches
+		// this charge at all — see the irregular-entry check above.
+		pathBytes += reportedWidth(relPath)
 		if pathBytes > maxWalkedBytes {
 			truncate("bytes", maxWalkedBytes)
 			return result, nil

@@ -23,10 +23,11 @@ import "unicode/utf8"
 // and ReasonDirectoryRenamed below carry a directory's own relative path — the
 // one the walk skipped, or found dot-renamed, rather than any file inside it,
 // since nothing inside was ever enumerated to have a path of its own this run.
-// The file's own path is written as it is, scrubbed of control and bidi
-// characters, except under the three lookalike reasons and their *Indexed
-// variants below, where it is escaped through naming.EscapeLookalikePath so
-// the claimants of a withheld slot read apart (#424; see dedupeFindings).
+// The file's own path is written as it is, with control and bidi characters
+// spelled out through naming.EscapeControlAndBidi (#488), except under the
+// three lookalike reasons and their *Indexed variants below, where it is
+// escaped through naming.EscapeLookalikePath so the claimants of a withheld
+// slot read apart (#424; see dedupeFindings).
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -291,11 +292,10 @@ const (
 	// dropped; it can lose to the same folder's ReasonSeriesFolderTruncated,
 	// which comes first, the same trade that reason's path already makes with
 	// ReasonEpisodeSlotHeldTruncated, and the WARN line reconcileSeries logs
-	// still records the overflow. It also loses to any earlier finding whose
-	// path scrubs to the same text — a symlink or root-level file named as the
-	// folder plus a zero-width character, say — since dedupeFindings compares
-	// paths after naming.StripControlAndBidi (#471); the WARN line is then the
-	// only trace.
+	// still records the overflow. A symlink or root-level file named as the
+	// folder plus a zero-width character keeps a row of its own beside it,
+	// since dedupeFindings escapes that character rather than removing it
+	// (#488, which closed #471's route).
 	ReasonEpisodeSlotHeldRootTruncated = "this library blocked more files on another file's held episode slot than one scan will report individually; the report stops naming them at this series folder"
 
 	// ReasonSubtreeUnreadable is a directory below the root the walk could not

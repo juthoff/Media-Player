@@ -721,11 +721,10 @@ func (s *Scanner) scanRoot(
 	// both slot-held aggregates, since all three are folder names
 	// reconcileSeries only ever reaches by way of a folder that handed files to
 	// naming.ParseSeries this run, which is active by the same argument.
-	// That argument covers raw paths only. dedupeFindings keys on the scrubbed
-	// path, so a live folder whose name differs from a dot-renamed one only by
-	// a character naming.StripControlAndBidi removes can still take the renamed
-	// folder's entry with any of the three folder-named aggregates (#471; #444
-	// records the same scrub collapse for lookalike twins).
+	// That argument covers raw paths only, which is all it needs to: a live
+	// folder whose name differs from a dot-renamed one only by a character the
+	// eye would miss keeps its own entry, since dedupeFindings escapes that
+	// character rather than removing it (#488, which closed #471's route).
 	//
 	// parseFindings can still hold both a ReasonSeriesFolderTruncated and a
 	// ReasonEpisodeSlotHeldTruncated finding for the same folder — its own cap
@@ -1440,48 +1439,41 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // scanRoot reads to skip the removal pass — never by which of the pathless
 // entries survived here.
 //
-// Each item's path and reason are run through naming.StripControlAndBidi
-// before anything else: this is the one funnel every finding this package
-// produces already passes through — a walk finding, a probe finding, one of
-// naming.ParseMovie/ParseSeries's own Unmatched entries, a rename finding or a
-// prune finding alike — on its way to a library.UnmatchedFile, so scrubbing
-// here scrubs all of them at once without touching where any of them
-// originate (#310, a sibling gap to #52's identical scrub of a parsed title).
-// A path off a shared drive is exactly the same attacker-influenced content a
-// title is built from, and reason carries it too whenever it is not one of
-// this package's or internal/naming's fixed Reason constants but a message
-// ffprobe composed about the file (see finding's own doc) — left unscrubbed,
-// either could still reorder how a row renders in the scan report a household
-// reads through getScanStatus.
+// This is the one funnel every finding this package produces passes through —
+// a walk finding, a probe finding, one of naming.ParseMovie/ParseSeries's own
+// Unmatched entries, a rename finding or a prune finding alike — on its way to
+// a library.UnmatchedFile, so each item's path and reason are made safe to
+// show here, all at once, without touching where any of them originate (#310,
+// a sibling gap to #52's identical scrub of a parsed title). A path off a
+// shared drive is exactly the same attacker-influenced content a title is
+// built from, and reason carries it too whenever it is not one of this
+// package's or internal/naming's fixed Reason constants but a message ffprobe
+// composed about the file (see finding's own doc) — left as it is, either
+// could reorder how a row renders in the scan report a household reads
+// through getScanStatus. The reason is scrubbed with
+// naming.StripControlAndBidi.
 //
-// The scrub runs before the seen-map lookup, not after, which is what keeps
-// this function's own unique-index promise, restated above, true against the
-// path actually written: two distinct on-disk paths differing only in the
-// characters being removed — the collision this scrub itself makes newly
-// possible — collapse to one entry here as an ordinary repeated-path case,
-// the same first-wins rule the empty-path case already relies on, rather than
-// reaching ReplaceForLibrary as two rows that collide on (library_id, path)
-// and take the whole root's report down. Scrubbing after this point instead,
-// on the copy attribute builds, would leave that collision for the database
-// to discover.
+// The path is escaped, not scrubbed, because it is also the row's key. A
+// lookalike finding — escapesPath's reasons — goes through
+// naming.EscapeLookalikePath (#424), which writes out every difference the
+// eye would miss, so two claimants that draw alike keep two rows that do not.
+// Every other path goes through naming.EscapeControlAndBidi, which writes
+// out what a scrub would remove, a backslash and a byte that is not valid
+// UTF-8, and leaves everything else as it is. Both forms reorder nothing and are
+// injective, and they spell their escapes the same way, so two distinct
+// on-disk paths never share a stored path, within one form or across the two:
+// no ordinary row — a symlink named like a claimant plus a U+200E, or a file
+// literally named "Lügen\u{200B}.mp4" — can take a lookalike row's place, and
+// no two ordinary rows can collide on (library_id, path) inside
+// ReplaceForLibrary (#488). A scrub could promise neither, since dropping a
+// character is exactly what turns two names into one.
 //
-// A lookalike finding — escapesPath's reasons — has its path escaped through
-// naming.EscapeLookalikePath instead of scrubbed (#424). The scrub would leave
-// two such claimants drawing alike, or, for a twin differing only by a removed
-// character, collapse them into the one row above; the escape writes every
-// such difference out in ASCII, which reorders nothing either and is
-// injective, so two claimants always keep two rows. Every other path has its
-// backslashes written as \u{5C} after the scrub, the one escape the two forms
-// share, so no ordinary row — a file literally named "Lügen\u{200B}.mp4", say —
-// can spell a lookalike row's escaped path and take its place.
-//
-// Findings are first reduced to one per raw path, before either form is
-// applied, so a file reported twice — a probe failure that kept its row, then
-// a lookalike claim on the same file — keeps its first reason and one row, as
-// it did before the escape existed, rather than one row per form.
+// Findings are reduced to one per raw path before either form is applied, so a
+// file reported twice — a probe failure that kept its row, then a lookalike
+// claim on the same file — keeps its first reason and one row, rather than one
+// row per form.
 func dedupeFindings(findings []finding) []finding {
 	seenRaw := make(map[string]struct{}, len(findings))
-	seen := make(map[string]struct{}, len(findings))
 	unique := make([]finding, 0, len(findings))
 
 	for _, item := range findings {
@@ -1490,19 +1482,16 @@ func dedupeFindings(findings []finding) []finding {
 		}
 		seenRaw[item.path] = struct{}{}
 
+		// INVARIANT: both forms decode back to the raw path through one shared
+		// decoding, so distinct raw paths never meet here and seenRaw alone keeps
+		// unmatched_file's (library_id, path) index. The round trips in
+		// FuzzEscapeLookalikePath and FuzzEscapeControlAndBidi carry that.
 		if escapesPath(item.reason) {
 			item.path = naming.EscapeLookalikePath(item.path)
 		} else {
-			item.path = strings.ReplaceAll(naming.StripControlAndBidi(item.path), `\`, `\u{5C}`)
+			item.path = naming.EscapeControlAndBidi(item.path)
 		}
 		item.reason = naming.StripControlAndBidi(item.reason)
-
-		// Distinct raw paths can still meet here once the scrub has removed
-		// what told them apart; the first one wins, as for a repeated path.
-		if _, already := seen[item.path]; already {
-			continue
-		}
-		seen[item.path] = struct{}{}
 		unique = append(unique, item)
 	}
 
@@ -1511,10 +1500,10 @@ func dedupeFindings(findings []finding) []finding {
 }
 
 // escapesPath reports whether a finding with this reason has its path written
-// through naming.EscapeLookalikePath rather than scrubbed: the three lookalike
-// reasons naming withholds an episode slot, a season or a series under, and
-// this package's variants of them for the claimant the library already plays
-// (#424, #414).
+// through naming.EscapeLookalikePath rather than naming.EscapeControlAndBidi:
+// the three lookalike reasons naming withholds an episode slot, a season or a
+// series under, and this package's variants of them for the claimant the
+// library already plays (#424, #414).
 func escapesPath(reason string) bool {
 	switch reason {
 	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder, naming.ReasonConfusableSeriesFolder,
@@ -1528,11 +1517,11 @@ func escapesPath(reason string) bool {
 // attribute turns findings into the rows the index stores, adding the root they
 // were found under and the time the scan saw them.
 //
-// item.path and item.reason are stored verbatim — already scrubbed of control
-// and bidi-formatting characters, or for a lookalike path escaped, by
-// dedupeFindings, which every finding passes
-// through on its way here. See dedupeFindings' own doc for why the scrub has
-// to happen there rather than in this function.
+// item.path and item.reason are stored verbatim — the path already escaped and
+// the reason already scrubbed of control and bidi-formatting characters by
+// dedupeFindings, which every finding passes through on its way here. See
+// dedupeFindings' own doc for why that has to happen there rather than in
+// this function.
 func attribute(libraryID string, seenAt time.Time, findings []finding) []library.UnmatchedFile {
 	files := make([]library.UnmatchedFile, 0, len(findings))
 	for _, item := range findings {

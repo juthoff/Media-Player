@@ -1463,9 +1463,13 @@ export interface components {
              *     appears as `\u{HEX}`, a byte that is not valid UTF-8 as
              *     `\x{HEX}`. Such a path is therefore not byte-for-byte the name on
              *     disk; it is the name spelled so that no two claimants read alike.
-             *     No other path is byte-for-byte either: control and bidirectional
-             *     override characters are stripped from it. A backslash in any path,
-             *     not only these, is written as `\u{5C}`, so a backslash in this
+             *     No other path is byte-for-byte either: a control or format
+             *     character that draws nothing, a bidirectional override say,
+             *     appears as `\u{HEX}` and a byte that is not valid UTF-8 as
+             *     `\x{HEX}`. Whitespace, the zero-width joiners, variation
+             *     selectors and decomposed text are left as they are. A
+             *     backslash in any path, not only these, is written as `\u{5C}`,
+             *     so a backslash in this
              *     value always opens an escape and never comes from the name itself.
              *
              *     The value is attacker-influenced: it is a filename off a shared drive,

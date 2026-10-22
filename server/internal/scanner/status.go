@@ -267,11 +267,12 @@ const maxReportUnmatched = 500
 // small multiple of maxReportUnmatched's own 500, rather than to whatever the
 // mount was willing to spell.
 //
-// The bound counts the Path as stored, which for a lookalike row is the
-// escaped form naming.EscapeLookalikePath writes, up to ten runes for each
-// one it spells out, so a lookalike path reaches the cut sooner than the name
-// on disk would. A cut can then remove the very escape that told two claimants
-// apart; the Reason still names which of them the library plays (#424).
+// The bound counts the Path as stored, which is the escaped form
+// naming.EscapeLookalikePath or naming.EscapeControlAndBidi writes, up to ten
+// runes for each rune it spells out and six for each invalid byte, so an
+// escaped path reaches the cut sooner than the name on disk would. A cut can
+// then remove the very escape that told two claimants apart; the Reason still
+// names which of them the library plays (#424).
 //
 // It is deliberately not enforced any earlier than addUnmatched. The
 // (library_id, path) index unmatched_file relies on, and the ranking
