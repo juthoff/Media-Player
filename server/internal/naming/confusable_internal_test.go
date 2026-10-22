@@ -1537,7 +1537,10 @@ func TestClaimSeriesFolders(t *testing.T) {
 			// folder's files are listed out of order and the trailing-space
 			// twin's sort between the other two folders' ("Die Anfänge /"
 			// is below "Die Anfänge/"), so only a sort across folders
-			// produces this order.
+			// produces this order. Every one of the three folders' files
+			// carries ReasonConfusableSeriesFolder, so that reason may name no
+			// count of lookalikes — it once said "two series folders" — which
+			// scanner's TestLookalikeReasonsHoldForAnyClaimantCount pins (#475).
 			name: "a three-way group beside an unrelated folder",
 			folders: map[string][]string{
 				composed:       {lies, pilot},

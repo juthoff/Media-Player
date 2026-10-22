@@ -71,8 +71,10 @@ const (
 	// escaped through EscapeLookalikePath, and the one the index already plays
 	// under its own Indexed variant of this reason (#424). The text names the
 	// extension, padding and punctuation twins outright, because on the share
-	// they look plainly different (#430).
-	ReasonConfusableEpisode = "two files in this season claim this episode number under names that look the same or differ only by extension, leading zeros or punctuation around the title"
+	// they look plainly different (#430). It names no count of claimants, and
+	// says only that at least two of the names are alike, because the same text
+	// reaches the third, plainly different file too (#475).
+	ReasonConfusableEpisode = "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title"
 
 	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a
 	// season number another folder already took, which is what a series holding
@@ -89,8 +91,9 @@ const (
 	// season, and what an earlier scan indexed for it stays as it was (#399).
 	// The scanner reports each file's path escaped through EscapeLookalikePath,
 	// and a file the index already plays under its own Indexed variant of this
-	// reason (#424).
-	ReasonConfusableSeasonFolder = "two folders in this series claim this season number under names that look the same"
+	// reason (#424). Like ReasonConfusableEpisode, the text names no count of
+	// claimants, so it stays true for the third folder's files (#475).
+	ReasonConfusableSeasonFolder = "more than one folder in this series claims this season number, and at least two of their names look the same"
 
 	// ReasonConfusableSeriesFolder is a file below a series folder whose name
 	// renders the same as another series folder's in the same library — "Die
@@ -101,8 +104,12 @@ const (
 	// any of them, and what an earlier scan indexed for them stays as it was
 	// (#414). The scanner reports each file's path escaped through
 	// EscapeLookalikePath, and a file the index already plays under its own
-	// Indexed variant of this reason.
-	ReasonConfusableSeriesFolder = "two series folders in this library have names that look the same"
+	// Indexed variant of this reason. The text speaks of this folder and
+	// another rather than of two, because three spellings of one name are
+	// withheld the same way (#475). Unlike the episode and season reasons it
+	// can speak of this one folder, because a series group has no plainly
+	// different member: every folder withheld is a lookalike of another.
+	ReasonConfusableSeriesFolder = "this series folder's name looks the same as another series folder's in this library"
 
 	// ReasonPathNotRelative is a path that is empty, absolute, or climbing out
 	// of the library root, or a series folder that is not a single directory

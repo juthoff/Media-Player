@@ -362,14 +362,14 @@ const (
 	// Chosen by incumbentReason; the text names no path, by this table's own
 	// rule, and is naming.ReasonConfusableEpisode word for word plus its own
 	// closing clause, so it must follow any rewording of that reason (#430).
-	ReasonConfusableEpisodeIndexed = "two files in this season claim this episode number under names that look the same or differ only by extension, leading zeros or punctuation around the title; this file is one the library currently plays"
+	ReasonConfusableEpisodeIndexed = "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title; this file is one the library currently plays"
 
 	// ReasonConfusableSeasonFolderIndexed is naming.ReasonConfusableSeasonFolder
 	// for a file below a withheld season folder that already backs an episode in
 	// the index. The reason is reported per file, not per folder, so every
 	// indexed file below the folder the library plays from carries it; see
 	// ReasonConfusableEpisodeIndexed.
-	ReasonConfusableSeasonFolderIndexed = "two folders in this series claim this season number under names that look the same; this file is one the library currently plays"
+	ReasonConfusableSeasonFolderIndexed = "more than one folder in this series claims this season number, and at least two of their names look the same; this file is one the library currently plays"
 
 	// ReasonConfusableSeriesFolderIndexed is naming.ReasonConfusableSeriesFolder
 	// for a file below a withheld series folder that already backs an episode in
@@ -377,7 +377,7 @@ const (
 	// before its lookalike appeared, or of both spellings in a library a build
 	// older than #414 had already split into two series. See
 	// ReasonConfusableEpisodeIndexed.
-	ReasonConfusableSeriesFolderIndexed = "two series folders in this library have names that look the same; this file is one the library currently plays"
+	ReasonConfusableSeriesFolderIndexed = "this series folder's name looks the same as another series folder's in this library; this file is one the library currently plays"
 )
 
 // maxReasonRunes bounds a reason built from ffprobe's own diagnostic.

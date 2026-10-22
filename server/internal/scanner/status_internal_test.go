@@ -123,6 +123,11 @@
 //  16. each Indexed lookalike reason beside its internal/naming base (#430) —
 //     checks: the Indexed value equals the base value plus "; this file is one
 //     the library currently plays", word for word
+//  17. each lookalike reason, base and Indexed, read by any number of
+//     claimants (#475) — checks: neither value contains a phrase from
+//     twoClaimantPhrases, which commit to exactly two claimants or to more than
+//     two, since every claimant of a withheld slot, season or series group
+//     carries it, a lone pair and a third plainly different one alike
 //
 // Out of scope:
 //   - A true end-to-end scenario driving a real Scanner.Scan (rather than
@@ -1952,9 +1957,11 @@ const (
 
 // lookalikeReasonPairs is every lookalike reason internal/naming declares
 // beside this package's Indexed variant of it — the three pairs
-// TestReportAddUnmatchedKeepsLookalikePair plants behind a junk flood and
-// TestLookalikeIndexedReasonsExtendBase holds in step with one another. Both
-// run in parallel over this one slice, so neither may reorder or append to it.
+// TestReportAddUnmatchedKeepsLookalikePair plants behind a junk flood,
+// TestLookalikeIndexedReasonsExtendBase holds in step with one another and
+// TestLookalikeReasonsHoldForAnyClaimantCount reads for a count of claimants.
+// All three run in parallel over this one slice, so none may reorder or append
+// to it.
 var lookalikeReasonPairs = []struct {
 	// name labels the pair in the subtest name.
 	name string
@@ -1991,6 +1998,56 @@ func TestLookalikeIndexedReasonsExtendBase(t *testing.T) {
 			if want := pair.base + indexedReasonSuffix; pair.indexed != want {
 				t.Errorf("Indexed reason = %q, want %q — the Indexed variant must be its naming "+
 					"base reason word for word, plus %q (#430)", pair.indexed, want, indexedReasonSuffix)
+			}
+		})
+	}
+}
+
+// twoClaimantPhrases are the phrases a lookalike reason would use if it
+// assumed its slot, season or series group had exactly two claimants — the
+// wording #475 replaced — or more than two, which a plain lookalike pair
+// would read as false. Each is matched against the reason lowercased.
+var twoClaimantPhrases = []string{
+	// No bare "two": the current wording's "at least two of their names" names
+	// no count of claimants and must keep passing.
+	"two files",
+	"two folders",
+	"two series folders",
+	"the two",
+	"both",
+	"pair",
+	"either",
+	// The trailing space lets the plural "the others" through, which names no count.
+	"the other ",
+	// "Several" reads as three or more, false for the common case of a pair.
+	"several",
+}
+
+// TestLookalikeReasonsHoldForAnyClaimantCount covers #475: every claimant of a
+// withheld slot or season carries its lookalike reason, a third plainly
+// different file or folder beside a lookalike pair included, and every folder
+// of a three-way series group carries the series one. A reason that says "two
+// files" is therefore false for the third claimant, so neither the naming base
+// nor this package's Indexed variant may commit to a count of two. See
+// scenario 17 in the file header.
+func TestLookalikeReasonsHoldForAnyClaimantCount(t *testing.T) {
+	t.Parallel()
+
+	for _, pair := range lookalikeReasonPairs {
+		t.Run(pair.name, func(t *testing.T) {
+			// Attributes checked: the base and Indexed reasons' values against
+			// every phrase in twoClaimantPhrases.
+			t.Parallel()
+
+			for _, reason := range []string{pair.base, pair.indexed} {
+				lower := strings.ToLower(reason)
+				for _, phrase := range twoClaimantPhrases {
+					if strings.Contains(lower, phrase) {
+						t.Errorf("reason %q contains %q — every claimant of a withheld slot, season or "+
+							"series group carries this reason, a third one included, so it must not "+
+							"commit to two claimants (#475)", reason, phrase)
+					}
+				}
 			}
 		})
 	}

@@ -1058,7 +1058,10 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// The whole slot is withheld, not just the lookalike pair:
 				// "Zweitkopie" is plainly different from both, but indexing it
 				// would hand the slot to whichever file the pair's collision left
-				// standing.
+				// standing. "Zweitkopie" carries the pair's own reason, so that
+				// reason must read true for it too: it may name no count of
+				// claimants, which scanner's
+				// TestLookalikeReasonsHoldForAnyClaimantCount pins (#475).
 				name: "a lookalike pair beside a third, plainly different file",
 				files: []string{
 					"Season 01/01 - " + decomposedAnfaenge + ".mp4",
@@ -1934,7 +1937,10 @@ func TestParseSeriesNumbering(t *testing.T) {
 				// "Staffel 01" is plainly different from both, but it is still
 				// a claimant to a number nobody can say who owns, and indexing
 				// it would hand the season to whichever folder the pair's
-				// collision happened to leave standing.
+				// collision happened to leave standing. The file below
+				// "Staffel 01" carries the pair's own reason, so that reason must read true
+				// for it too: it may name no count of claimants, which scanner's
+				// TestLookalikeReasonsHoldForAnyClaimantCount pins (#475).
 				name: "a lookalike pair beside a third, plainly different folder",
 				files: []string{
 					"Season 01/01 - Der Wald.mp4",
