@@ -1123,9 +1123,10 @@ type ScanReport struct {
 	// Ordered by operator interest first — a reason that can be shaped by
 	// whoever can write to the share, such as a symlink standing in for a
 	// file, ranks ahead of an ordinary read failure, which ranks ahead of
-	// a file withheld because its name looks the same as another's, which
-	// ranks ahead of the bulk of ordinary naming and extension misses a
-	// household's own files produce — then by library name, then by path.
+	// a file withheld because names claiming its episode, season or
+	// series look the same, which ranks ahead of the bulk of ordinary
+	// naming and extension misses a household's own files produce — then
+	// by library name, then by path.
 	// This is what keeps a flood of ordinary junk from pushing a rarer,
 	// more security-relevant entry out of a capped list. Stable across runs of
 	// the same roots that all succeed: two such scans of a library nothing
@@ -1655,17 +1656,25 @@ type UnmatchedFile struct {
 	// outside its root, which is recorded rather than dropped
 	// precisely because there is nothing safe to name it with.
 	//
-	// When two files or season folders claim one slot under names that
-	// look the same, or two series folders in one library are named
-	// alike, so neither was given it, each claimant's path is
-	// reported with every difference the eye would miss written out:
-	// a character that draws nothing, draws as a space, or is part of a
-	// decomposed spelling appears as `\u{HEX}`, a byte that is not valid
-	// UTF-8 as `\x{HEX}`. Such a path is therefore not byte-for-byte the
-	// name on disk; it is the name spelled so that two claimants never
-	// read alike. A backslash in any path, not only these, is written as
-	// `\u{5C}`, so a backslash in this value always opens an escape and
-	// never comes from the name itself.
+	// When more than one file or season folder claims one slot and at
+	// least two of their names look the same — or, for episodes, differ
+	// only by extension, leading zeros or punctuation around the title —
+	// or when series folders in one library are named alike, no
+	// claimant is given it, and every claimant is reported, including
+	// one whose name is plainly different: a claimant file under its own
+	// path, a claimant folder as one entry per file below it. A series
+	// folder too large to list is the exception, reported once as a
+	// series-folder truncation instead. Each claimant's path is written
+	// with every difference the eye would miss spelled out: a character
+	// that draws nothing, draws as a space, or is part of a decomposed
+	// spelling, and a plain space the app would collapse or trim,
+	// appears as `\u{HEX}`, a byte that is not valid UTF-8 as
+	// `\x{HEX}`. Such a path is therefore not byte-for-byte the name on
+	// disk; it is the name spelled so that no two claimants read alike.
+	// No other path is byte-for-byte either: control and bidirectional
+	// override characters are stripped from it. A backslash in any path,
+	// not only these, is written as `\u{5C}`, so a backslash in this
+	// value always opens an escape and never comes from the name itself.
 	//
 	// The value is attacker-influenced: it is a filename off a shared drive,
 	// and whoever adds files chooses it. Render it as text. A UI that puts
@@ -1683,11 +1692,12 @@ type UnmatchedFile struct {
 	// text is stable enough to show a household directly but is not an
 	// enumeration to switch on; treat an unrecognised value as
 	// displayable prose. It is the reason that says whether `path`
-	// names a file, a directory, or nothing at all. Where two names that
-	// look the same claim one episode or season number, or name two
-	// series folders, the reason also says which claimant the library
-	// currently plays, so the right one is kept when the other is
-	// removed.
+	// names a file, a directory, or nothing at all. Where the claimants
+	// to one episode or season number, or series folders named alike,
+	// are withheld because at least two of their names look alike, the
+	// reason names no count of them, since the same text reaches every
+	// claimant, and it also marks each file the library currently
+	// plays, so the files it plays are kept when the rest are removed.
 	//
 	//
 	// Example: no season folder above the file

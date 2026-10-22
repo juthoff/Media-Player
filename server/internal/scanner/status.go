@@ -357,11 +357,11 @@ const (
 	// tierLookalike is the six lookalike reasons — naming's
 	// ReasonConfusableEpisode, ReasonConfusableSeasonFolder and
 	// ReasonConfusableSeriesFolder, and the Indexed variant of each this
-	// package declares: two names that draw alike claiming one slot, season
-	// or series, one of them withheld. Ranked above tierOrdinary so a flood of
-	// unparseable files cannot push the explanation out of a full report
-	// (#425), and below tierOperational because a lookalike folder yields one
-	// row per file beneath it, uncapped by design.
+	// package declares: names claiming one slot, season or series, at least
+	// two of which draw alike, so every claimant is withheld. Ranked above
+	// tierOrdinary so a flood of unparseable files cannot push the explanation
+	// out of a full report (#425), and below tierOperational because a
+	// lookalike folder yields one row per file beneath it, uncapped by design.
 	tierLookalike
 	// tierOrdinary is everything else, reached by fallthrough rather than by a
 	// list: the files a household's own naming produced that simply did not
@@ -513,16 +513,17 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // tierLookalike holds the three lookalike reasons internal/naming records —
 // ReasonConfusableEpisode, ReasonConfusableSeasonFolder and
 // ReasonConfusableSeriesFolder — and this package's Indexed variant of each.
-// Every one marks a name withheld because it draws the same as another
-// claimant of its slot, season or series, which is the only thing that
-// explains to a household why a title stopped changing — a withheld series
-// folder can freeze an indexed series outright (#443). Left in tierOrdinary,
-// as they were until #425, whoever drops more than maxReportUnmatched
-// unparseable files beside a lookalike pair pushes both rows out of the
-// report, leaving only a count in droppedByTier. The Indexed variants move
-// with their base reasons: they say which claimant the library plays, which
-// tells the two rows apart without making either worth more than the other,
-// so a pair stays ordered by path within the tier the way it always was.
+// Every one marks a file withheld because names claiming its slot, season or
+// series draw alike, its own among them or not (#475), which is the only
+// thing that explains to a household why a title stopped changing — a
+// withheld series folder can freeze an indexed series outright (#443). Left
+// in tierOrdinary, as they were until #425, whoever drops more than
+// maxReportUnmatched unparseable files beside a lookalike group pushes its
+// rows out of the report, leaving only a count in droppedByTier. The Indexed
+// variants move with their base reasons: they say which claimant the library
+// plays, which tells the rows apart without making any worth more than the
+// others, so a group stays ordered by path within the tier the way it always
+// was.
 //
 // The tier sits below tierOperational rather than in it, because lookalike
 // rows arrive in bulk without anyone trying: a series folder a Mac wrote
@@ -533,7 +534,7 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // capped that reason either, because an aggregate stand-in would withdraw the
 // per-file Indexed rows that tell a household which file to delete (#424).
 // What remains is the same risk #291 accepts one tier up, twice over: one
-// pair's flood can still crowd another pair's rows out within this tier, and a
+// group's flood can still crowd another group's rows out within this tier, and a
 // flood of files built to hit ffprobe's ceilings, ranked in tierProbeCeiling,
 // can still evict every lookalike row at no more cost than the ordinary junk
 // this tier now outranks. droppedByTier's WARN log surfaces either when it
