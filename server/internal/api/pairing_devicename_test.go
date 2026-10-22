@@ -25,10 +25,10 @@
 // instead, which is not this bound's job: readBody's own http.MaxBytesReader
 // already caps what may arrive.
 //
-// Every character with no glyph a keyboard produces, and every escape Go
-// itself supplies one for, is a package-level name — rightToLeftOverride,
-// bellCharacter, threeControlChars and the rest — so a scenario refers to it
-// by that name, or writes \t directly, rather than embedding the byte itself.
+// Every character with no glyph a keyboard produces is either a package-level
+// name built from its code point — rightToLeftOverride, bellCharacter,
+// threeControlChars and the rest — or, where Go supplies an escape for it, that
+// escape written directly, \t or \n; no scenario embeds the byte itself (#432).
 // The whole subject here is characters that render as nothing, or as
 // something other than what they are, which is exactly the property that
 // makes an embedded byte a poor way to record most of them: a diff, an editor
@@ -120,23 +120,21 @@ const (
 	// reorders every character after it wherever the string is rendered, so a
 	// name carrying one reads as something other than what was sent on the very
 	// screen an approver decides from.
-	rightToLeftOverride = "‮"
-	// leftToRightMark is U+200E, a bidi-formatting character that changes no
-	// order on its own. It is here for the length scenarios rather than the
-	// rendering ones: it is the cheapest way to make a name long without making
-	// it look long.
-	leftToRightMark = "‎"
+	rightToLeftOverride = string(rune(0x202E))
+	// leftToRightMark is U+200E, a bidi-formatting character with no glyph
+	// that, trailing a run of Latin letters as it does here, reorders nothing.
+	// It is here for the length scenarios rather than the rendering ones: it is
+	// the cheapest way to make a name long without making it look long.
+	leftToRightMark = string(rune(0x200E))
 	// zeroWidthJoiner is U+200D, the one half of StripControlAndBidi's carve-out
 	// this file asserts survives — category Cf like the rest, and real content
 	// in the scripts that rely on it.
-	zeroWidthJoiner = "‍"
+	zeroWidthJoiner = string(rune(0x200D))
 )
 
 // lineSeparator is U+2028, a forced line break that survives
 // StripControlAndBidi (it is neither Cf nor caught by unicode.IsControl) and
 // is a browser-level line break regardless of CSS white-space, unlike a tab.
-// Built from its code point rather than written as a literal, so this file
-// carries no character its own header cannot describe by name.
 const lineSeparator = string(rune(0x2028))
 
 // escapedRightToLeftOverride is the six ASCII bytes a backslash, the letter u

@@ -59,6 +59,48 @@ func TestEscapeLookalikePath(t *testing.T) {
 		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
 		// nothing, so renderedName drops it (#421).
 		interlinearAnnotationAnchor = string(rune(0xFFF9))
+
+		// The runes below are spliced in by name rather than written raw: each
+		// draws nothing, draws onto the character before it, or draws exactly
+		// like a plainer character, so none reads as itself in a diff, and one
+		// an editor stripped or normalized would silently change what its case
+		// tests (#432).
+
+		// combiningDiaeresis is U+0308, the mark a decomposed "ä" puts after
+		// its "a".
+		combiningDiaeresis = string(rune(0x0308))
+		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
+		// with nothing.
+		combiningGraphemeJoiner = string(rune(0x034F))
+		// zeroWidthSpace is U+200B ZERO WIDTH SPACE.
+		zeroWidthSpace = string(rune(0x200B))
+		// zeroWidthNonJoiner is U+200C ZERO WIDTH NON-JOINER.
+		zeroWidthNonJoiner = string(rune(0x200C))
+		// variationSelector16 is U+FE0F VARIATION SELECTOR-16.
+		variationSelector16 = string(rune(0xFE0F))
+		// hangulFiller is U+3164 HANGUL FILLER, which renderedName reads as a
+		// space.
+		hangulFiller = string(rune(0x3164))
+		// noBreakSpace is U+00A0 NO-BREAK SPACE.
+		noBreakSpace = string(rune(0x00A0))
+		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a mark
+		// with no precomposed partner, so a run of them stays a run.
+		combiningGraveBelow = string(rune(0x0316))
+		// kelvinSign is U+212A KELVIN SIGN, which NFC turns into a plain "K".
+		kelvinSign = string(rune(0x212A))
+		// greekQuestionMark is U+037E GREEK QUESTION MARK, which NFC turns into
+		// a plain ";".
+		greekQuestionMark = string(rune(0x037E))
+		// hangulChoseongKiyeok is U+1100, a leading-consonant jamo.
+		hangulChoseongKiyeok = string(rune(0x1100))
+		// hangulJungseongA is U+1161, the vowel jamo that composes with
+		// hangulChoseongKiyeok into the syllable U+AC00.
+		hangulJungseongA = string(rune(0x1161))
+		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
+		// draws itself.
+		replacementChar = string(rune(0xFFFD))
+		// combiningAcute is U+0301 COMBINING ACUTE ACCENT.
+		combiningAcute = string(rune(0x0301))
 	)
 
 	tests := []struct {
@@ -99,7 +141,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			// The base letter is NFC on its own, so only the mark that would
 			// compose onto it is escaped.
 			name: "a decomposed a plus combining diaeresis",
-			in:   "Die Anfänge",
+			in:   "Die Anfa" + combiningDiaeresis + "nge",
 			want: `Die Anfa\u{308}nge`,
 		},
 		{
@@ -107,7 +149,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			// NFC within its own segment, but would draw on the joiner's
 			// closing brace, so it is escaped too.
 			name: "a combining grapheme joiner before the mark",
-			in:   "02 - Lu͏̈gen.mp4",
+			in:   "02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4",
 			want: `02 - Lu\u{34F}\u{308}gen.mp4`,
 		},
 		{
@@ -127,29 +169,29 @@ func TestEscapeLookalikePath(t *testing.T) {
 		},
 		{
 			name: "a zero-width space",
-			in:   "Der W​ald",
+			in:   "Der W" + zeroWidthSpace + "ald",
 			want: `Der W\u{200B}ald`,
 		},
 		{
 			name: "a zero-width non-joiner",
-			in:   "Der W‌ald",
+			in:   "Der W" + zeroWidthNonJoiner + "ald",
 			want: `Der W\u{200C}ald`,
 		},
 		{
 			name: "a variation selector-16 after a digit",
-			in:   "Season 01️",
+			in:   "Season 01" + variationSelector16,
 			want: `Season 01\u{FE0F}`,
 		},
 		{
 			// renderedName reads it as a space; written raw, it would look
 			// like one.
 			name: "a Hangul filler standing in for a space",
-			in:   "DieㅤAnfänge",
+			in:   "Die" + hangulFiller + "Anfänge",
 			want: `Die\u{3164}Anf` + "ä" + `nge`,
 		},
 		{
 			name: "a no-break space",
-			in:   "Season 01",
+			in:   "Season" + noBreakSpace + "01",
 			want: `Season\u{A0}01`,
 		},
 		{
@@ -208,26 +250,26 @@ func TestEscapeLookalikePath(t *testing.T) {
 			// norm cuts a segment after 30 combining marks; the mark after the
 			// cut is where NFC of the whole would insert a U+034F.
 			name: "a combining mark past the stream-safe limit",
-			in:   "x" + strings.Repeat("̖", 31),
-			want: "x" + strings.Repeat("̖", 30) + `\u{316}`,
+			in:   "x" + strings.Repeat(combiningGraveBelow, 31),
+			want: "x" + strings.Repeat(combiningGraveBelow, 30) + `\u{316}`,
 		},
 		{
 			// A canonical singleton: NFC turns it into a plain K on its own.
 			name: "a Kelvin sign",
-			in:   "Kino",
+			in:   kelvinSign + "ino",
 			want: `\u{212A}ino`,
 		},
 		{
 			name: "a Greek question mark",
-			in:   "Was;",
+			in:   "Was" + greekQuestionMark,
 			want: `Was\u{37E}`,
 		},
 		{
 			// Leading consonant plus vowel jamo compose into one syllable; the
 			// consonant is NFC on its own, the vowel is the rune that composes.
 			name: "decomposed Hangul jamo",
-			in:   "가",
-			want: "ᄀ" + `\u{1161}`,
+			in:   hangulChoseongKiyeok + hangulJungseongA,
+			want: hangulChoseongKiyeok + `\u{1161}`,
 		},
 		{
 			// Every backslash in the result opens an escape, so a real one has
@@ -251,23 +293,23 @@ func TestEscapeLookalikePath(t *testing.T) {
 			// A real replacement character is valid UTF-8 and draws itself; it
 			// must not be confused with the escape for an invalid byte.
 			name: "a genuine replacement character",
-			in:   "Lu�gen.mp4",
-			want: "Lu�gen.mp4",
+			in:   "Lu" + replacementChar + "gen.mp4",
+			want: "Lu" + replacementChar + "gen.mp4",
 		},
 		{
 			name: "a combining mark after an escaped zero-width space",
-			in:   "x​́",
+			in:   "x" + zeroWidthSpace + combiningAcute,
 			want: `x\u{200B}\u{301}`,
 		},
 		{
 			name: "a combining mark after an invalid byte",
-			in:   "x\xFF́",
+			in:   "x\xFF" + combiningAcute,
 			want: `x\x{FF}\u{301}`,
 		},
 		{
 			// Only a mark draws on the brace before it; a letter does not.
 			name: "a letter after an escape stays raw",
-			in:   "x​é",
+			in:   "x" + zeroWidthSpace + "é",
 			want: `x\u{200B}` + "é",
 		},
 	}
@@ -293,9 +335,28 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	t.Parallel()
 
 	const (
+		// The runes below are spliced in by name rather than written raw, as in
+		// TestEscapeLookalikePath (#432).
+
+		// combiningDiaeresis is U+0308, the mark a decomposed "ä" puts after
+		// its "a".
+		combiningDiaeresis = string(rune(0x0308))
+		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
+		// with nothing.
+		combiningGraphemeJoiner = string(rune(0x034F))
+		// zeroWidthSpace is U+200B ZERO WIDTH SPACE.
+		zeroWidthSpace = string(rune(0x200B))
+		// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE.
+		bidiOverride = string(rune(0x202E))
+		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a mark
+		// with no precomposed partner, so a run of them stays a run.
+		combiningGraveBelow = string(rune(0x0316))
+	)
+
+	const (
 		composed   = "Die Anfänge"
-		decomposed = "Die Anfänge"
-		spliced    = "Die Anfa͏̈nge"
+		decomposed = "Die Anfa" + combiningDiaeresis + "nge"
+		spliced    = "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"
 	)
 
 	tests := []struct {
@@ -307,7 +368,7 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 		{name: "a tab for a space", a: "Serie/Season 01/01 - Der\tWald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a tab before the extension", a: "Serie/Season 01/01 - Der Wald\t.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a doubled interior space", a: "Serie/Season 01/01 - Der  Wald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
-		{name: "a zero-width space", a: "Serie/Season 01/01 - Der W​ald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
+		{name: "a zero-width space", a: "Serie/Season 01/01 - Der W" + zeroWidthSpace + "ald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "an .mkv twin", a: "Serie/Season 01/01 - Der Wald.mkv", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "an .m4v twin", a: "Serie/Season 01/02 - Lügen.m4v", b: "Serie/Season 01/02 - Lügen.mp4"},
 		{name: "an .MP4 twin", a: "Serie/Season 01/02 - Lügen.MP4", b: "Serie/Season 01/02 - Lügen.mp4"},
@@ -317,12 +378,12 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 		{name: "a carriage-return folder", a: "Serie/Season\r01/01 - Der Wald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a leading-space folder", a: "Serie/ Season 01/01 - Der Wald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a doubled-space German folder", a: "Serie/Staffel  01/01 - Der Wald.mp4", b: "Serie/Staffel 01/01 - Der Wald.mp4"},
-		{name: "a directional-override folder", a: "Serie/Season 01 - Die ‮" + "Anfänge/01 - Der Wald.mp4", b: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4"},
+		{name: "a directional-override folder", a: "Serie/Season 01 - Die " + bidiOverride + "Anfänge/01 - Der Wald.mp4", b: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4"},
 		{name: "a decomposed folder", a: "Serie/Season 01 - " + decomposed + "/01 - Die Nacht.mp4", b: "Serie/Season 01 - " + composed + "/01 - Die Nacht.mp4"},
 		{name: "a grapheme-joiner folder", a: "Serie/Season 01 - " + spliced + "/01 - Die Nacht.mp4", b: "Serie/Season 01 - " + composed + "/01 - Die Nacht.mp4"},
 		// NFC cuts a run of more than 30 combining marks with a U+034F of its
 		// own, so 31 marks draw like 30, a joiner and one more.
-		{name: "a run of marks past the stream-safe limit", a: "Serie/Season 01/01 - x" + strings.Repeat("̖", 31) + ".mp4", b: "Serie/Season 01/01 - x" + strings.Repeat("̖", 30) + "͏̖.mp4"},
+		{name: "a run of marks past the stream-safe limit", a: "Serie/Season 01/01 - x" + strings.Repeat(combiningGraveBelow, 31) + ".mp4", b: "Serie/Season 01/01 - x" + strings.Repeat(combiningGraveBelow, 30) + combiningGraphemeJoiner + combiningGraveBelow + ".mp4"},
 	}
 
 	// rendered is a whole escaped path as the household sees it: each folder

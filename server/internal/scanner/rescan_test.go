@@ -191,16 +191,17 @@ import (
 // The claimants of episode slot 2 in the lookalike-file scenarios (#419), the
 // extension-twin scenario (#423), the separator-twin scenario (#429), the
 // zero-width-space scenario (#424) and the withheld-slot scenarios (#426). The
-// non-ASCII runes are written as literals, so each constant's comment names
-// them by code point: a diff or an editor may not show them, and a reviewer
-// has to be able to check them.
+// invisible runes are spliced in from the named constants below rather than
+// written raw: a diff or an editor may not show a raw one, and an editor that
+// stripped or normalized it would silently change what the scenario tests
+// (#432).
 const (
 	// episodeTwo is "02 - Lügen.mp4" with a precomposed U+00FC.
 	episodeTwo = "02 - Lügen.mp4"
 	// episodeTwoTwin draws the same: a plain "u", U+034F COMBINING GRAPHEME
 	// JOINER, then U+0308 COMBINING DIAERESIS. It sorts before episodeTwo, and
 	// unlike a plain decomposed spelling no filesystem folds it into episodeTwo.
-	episodeTwoTwin = "02 - Lu͏̈gen.mp4"
+	episodeTwoTwin = "02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4"
 	// episodeTwoExtensionTwin is episodeTwo under .m4v (#423): the app shows
 	// the two identically, and it sorts first because "4" is below "p".
 	episodeTwoExtensionTwin = "02 - Lügen.m4v"
@@ -212,7 +213,23 @@ const (
 	// spliced in before the dot. It draws the same and sorts after episodeTwo,
 	// and under the old scrub its report path would have been episodeTwo's own
 	// (#424).
-	episodeTwoZeroWidthTwin = "02 - Lügen​.mp4"
+	episodeTwoZeroWidthTwin = "02 - Lügen" + zeroWidthSpace + ".mp4"
+)
+
+// The runes the twins above and lookalikeSeriesFolder below are built from,
+// one per code point. None of them shows as itself in a diff — two draw
+// nothing, and the diaeresis draws onto the letter before it — so each is
+// named, and a reviewer reads what a twin carries rather than trusting bytes
+// nobody can see.
+const (
+	// combiningGraphemeJoiner is U+034F COMBINING GRAPHEME JOINER: it draws
+	// nothing and composes with nothing.
+	combiningGraphemeJoiner = string(rune(0x034F))
+	// combiningDiaeresis is U+0308 COMBINING DIAERESIS, the mark a decomposed
+	// "ü" puts after its "u".
+	combiningDiaeresis = string(rune(0x0308))
+	// zeroWidthSpace is U+200B ZERO WIDTH SPACE.
+	zeroWidthSpace = string(rune(0x200B))
 )
 
 // The report paths of the twins above, as naming.EscapeLookalikePath writes
@@ -238,12 +255,11 @@ const (
 )
 
 // lookalikeSeriesFolder is the series folder of the lookalike-series scenario
-// (#414): "Dark" with U+034F COMBINING GRAPHEME JOINER appended, built from
-// its code point rather than written as a literal so a reviewer can see it.
-// It draws exactly like "Dark". A plain decomposed spelling would be the
-// commoner twin, but APFS folds it into the precomposed name on disk, while
-// no filesystem folds the joiner away.
-const lookalikeSeriesFolder = "Dark" + string(rune(0x034F))
+// (#414): "Dark" with combiningGraphemeJoiner appended. It draws exactly like
+// "Dark". A plain decomposed spelling would be the commoner twin, but APFS
+// folds it into the precomposed name on disk, while no filesystem folds the
+// joiner away.
+const lookalikeSeriesFolder = "Dark" + combiningGraphemeJoiner
 
 // withheldSlot is the state checkWithheldSlot holds a later scan to in the
 // episode-twin scenarios (#419, #423, #429): what the first scan indexed for
