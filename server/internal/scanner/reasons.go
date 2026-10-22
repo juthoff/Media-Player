@@ -380,6 +380,20 @@ const (
 	ReasonConfusableSeriesFolderIndexed = "this series folder's name looks the same as another series folder's in this library; this file is one the library currently plays"
 )
 
+// isSlotHeld reports whether reason is one of the findings the slot-held caps
+// count: an individual ReasonEpisodeSlotHeld, or the
+// ReasonEpisodeSlotHeldTruncated a folder's cap folded those into. Both the
+// per-folder cap in writeEpisodes (#298) and the per-root cap in
+// reconcileSeries (#464) ask this one predicate, so a new reason for a file
+// blocked on a held slot belongs here and cannot slip past either cap.
+//
+// ReasonEpisodeSlotHeldRootTruncated is deliberately absent: it is the per-root
+// cap's own overflow marker, appended after that cap has done its counting, so
+// counting it would make the cap count itself.
+func isSlotHeld(reason string) bool {
+	return reason == ReasonEpisodeSlotHeld || reason == ReasonEpisodeSlotHeldTruncated
+}
+
 // maxReasonRunes bounds a reason built from ffprobe's own diagnostic.
 //
 // Every other reason in this package and in internal/naming is a constant, so

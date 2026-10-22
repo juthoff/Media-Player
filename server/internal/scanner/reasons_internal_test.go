@@ -1,5 +1,6 @@
 // Tests for truncateReason, the bound reasons.go puts on the one report reason
-// this package does not write itself.
+// this package does not write itself, and for isSlotHeld, the predicate both
+// slot-held caps count by.
 //
 // Package scanner, not scanner_test, for the reason probe_internal_test.go and
 // runtime_internal_test.go give: the function is unexported, and every public
@@ -29,6 +30,11 @@
 //  4. a reason carrying invalid UTF-8 is still cut on the bound the range loop
 //     and utf8.RuneCountInString agree on — checks: the returned rune count and
 //     that no more of the string was kept than the bound allows
+//  5. isSlotHeld counts exactly the two findings the caps spend budget on —
+//     checks: the returned bool for ReasonEpisodeSlotHeld and
+//     ReasonEpisodeSlotHeldTruncated (true), and for
+//     ReasonEpisodeSlotHeldRootTruncated, naming.ReasonDuplicateEpisode,
+//     ReasonSeriesFolderTruncated and the empty string (false)
 //
 // Out of scope:
 //   - reasons.go:340, the bare `return reason` after the loop. It is
@@ -47,12 +53,18 @@
 //   - Which reasons get truncated at all, and where the bounded string is
 //     stored. classifyProbeFailure is the sole caller (probe.go), and
 //     probe_internal_test.go asserts on the reason it produces.
+//   - How the caps act on isSlotHeld's answer — the per-folder fold in
+//     writeEpisodes and the per-root cap in reconcileSeries. Their own tests in
+//     writeepisodes_internal_test.go and series_internal_test.go cover that;
+//     scenario 5 pins only which reasons the predicate admits.
 package scanner
 
 import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // TestTruncateReasonKeepsWhatFits covers scenario 1: the passthrough arm, at and
@@ -206,5 +218,72 @@ func TestTruncateReasonOnInvalidUTF8(t *testing.T) {
 	}
 	if !strings.HasPrefix(reason, got) {
 		t.Errorf("truncateReason returned %q, which is not a prefix of what it was given", got)
+	}
+}
+
+// TestIsSlotHeld covers scenario 5: the one predicate writeEpisodes' per-folder
+// cap and reconcileSeries' per-root cap both count by, so a reason it admits or
+// refuses wrongly would skew both caps the same way at once.
+func TestIsSlotHeld(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		reason string
+		want   bool
+	}{
+		{
+			name:   "an individual slot-held finding is counted",
+			reason: ReasonEpisodeSlotHeld,
+			want:   true,
+		},
+		{
+			// A folder's cap folds its individual findings into this one, and
+			// the per-root cap must still spend a unit on it, or crafted
+			// folders that each hit the per-folder cap would get past the
+			// per-root one (#464).
+			name:   "a folder's folded slot-held finding is counted",
+			reason: ReasonEpisodeSlotHeldTruncated,
+			want:   true,
+		},
+		{
+			// The per-root cap's own overflow marker, appended after the cap has
+			// counted. If it were counted, the cap would be counting itself.
+			name:   "the per-root overflow marker is not counted",
+			reason: ReasonEpisodeSlotHeldRootTruncated,
+			want:   false,
+		},
+		{
+			// A same-scan rival the parser rejected.
+			// ReasonEpisodeSlotHeldTruncated's own doc says this one is
+			// unaffected by the cap, so the fold must keep it.
+			name:   "a same-scan duplicate is not counted",
+			reason: naming.ReasonDuplicateEpisode,
+			want:   false,
+		},
+		{
+			// Like ReasonEpisodeSlotHeldTruncated, a folder-named aggregate. It
+			// is in the same report as the slot-held findings but is not one of
+			// them.
+			name:   "an unrelated folder-level reason is not counted",
+			reason: ReasonSeriesFolderTruncated,
+			want:   false,
+		},
+		{
+			name:   "an empty reason is not counted",
+			reason: "",
+			want:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned bool.
+			t.Parallel()
+
+			if got := isSlotHeld(tc.reason); got != tc.want {
+				t.Errorf("isSlotHeld(%q) = %t, want %t", tc.reason, got, tc.want)
+			}
+		})
 	}
 }

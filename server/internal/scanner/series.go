@@ -71,10 +71,11 @@ const maxSeriesFolderFiles = 5_000
 const maxEpisodeSlotHeldFindings = 50
 
 // maxRootEpisodeSlotHeldFindings bounds how many slot-held report entries one
-// reconcileSeries call — one library root, this run — keeps, counting both
-// ReasonEpisodeSlotHeld and ReasonEpisodeSlotHeldTruncated, before dropping the
-// rest behind a single ReasonEpisodeSlotHeldRootTruncated finding naming the
-// first series folder whose entries were dropped.
+// reconcileSeries call — one library root, this run — keeps, counting every
+// entry isSlotHeld matches (ReasonEpisodeSlotHeld and
+// ReasonEpisodeSlotHeldTruncated alike), before dropping the rest behind a
+// single ReasonEpisodeSlotHeldRootTruncated finding naming the first series
+// folder whose entries were dropped.
 //
 // maxEpisodeSlotHeldFindings alone bounds one folder, and a root can hold as
 // many folders as its owner likes. Since #427 every file in a renumbering
@@ -162,10 +163,10 @@ const maxRootEpisodeSlotHeldFindings = 50
 // by logWithheld, since a household only learns of it from the report and an
 // operator should not have to read that to find out (#443).
 //
-// The slot-held findings writeEpisodes returns per folder are capped again per
-// root, at maxRootEpisodeSlotHeldFindings, with one
-// ReasonEpisodeSlotHeldRootTruncated finding and a WARN line standing in for
-// whatever that cap drops (#464).
+// The slot-held findings writeEpisodes returns per folder — those isSlotHeld
+// matches — are capped again per root, at maxRootEpisodeSlotHeldFindings,
+// with one ReasonEpisodeSlotHeldRootTruncated finding and a WARN line standing
+// in for whatever that cap drops (#464).
 //
 // images are the thumbnails this scan cached, keyed by media file identifier.
 // Episodes take theirs through carryImage; the series takes one of its
@@ -346,7 +347,7 @@ func (s *Scanner) reconcileSeries(
 		for _, item := range episodeFindings {
 			// A folder's ReasonEpisodeSlotHeldTruncated spends one unit like any
 			// individual entry; anything else writeEpisodes returns bypasses the budget.
-			if item.reason == ReasonEpisodeSlotHeld || item.reason == ReasonEpisodeSlotHeldTruncated {
+			if isSlotHeld(item.reason) {
 				slotHeldEntries++
 				if slotHeldEntries > maxRootEpisodeSlotHeldFindings {
 					if overflowFolder == "" {
@@ -363,8 +364,9 @@ func (s *Scanner) reconcileSeries(
 	}
 
 	if slotHeldEntries > maxRootEpisodeSlotHeldFindings {
-		// findings counts report entries, not blocked files: a folder writeEpisodes
-		// folded adds one however many files it blocked (scenario 24 pins this).
+		// The "findings" attribute counts report entries, not blocked files: a folder
+		// writeEpisodes folded adds one however many files it blocked
+		// (series_internal_test.go scenario 24 pins this).
 		s.logger.WarnContext(ctx, "one library root produced more held-episode-slot findings than this scan will report individually",
 			"library", lib.Name, "findings", slotHeldEntries, "limit", maxRootEpisodeSlotHeldFindings)
 		// Folder-named rather than pathless: scanRoot's dedupeFindings keeps the
@@ -1170,8 +1172,8 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 //
 // That fold bounds one call, which is one series folder, and nothing here
 // knows about any other. reconcileSeries counts what every call for one root
-// returns — the individual ReasonEpisodeSlotHeld entries and the folded
-// ReasonEpisodeSlotHeldTruncated alike — against
+// returns that isSlotHeld matches — the individual ReasonEpisodeSlotHeld
+// entries and the folded ReasonEpisodeSlotHeldTruncated alike — against
 // maxRootEpisodeSlotHeldFindings, so a slot-held finding this returns can
 // still be dropped from the report behind that root's one
 // ReasonEpisodeSlotHeldRootTruncated finding (#464). A
@@ -1262,27 +1264,21 @@ func (s *Scanner) writeEpisodes(
 				if isSameScanRival(holder, held, item.episode, parsedPaths) {
 					reason = naming.ReasonDuplicateEpisode
 				}
-				if reason == ReasonEpisodeSlotHeld {
+				// Of the reasons isSlotHeld accepts, only ReasonEpisodeSlotHeld can
+				// occur in this batch; the folder aggregate is added by the fold below.
+				if isSlotHeld(reason) {
 					slotHeld++
 				}
 				findings = append(findings, finding{item.path, reason})
 			}
-			// #298: more than maxEpisodeSlotHeldFindings blocked files reporting
-			// ReasonEpisodeSlotHeld would be the flood a dot-rename plus a
-			// same-numbered replacement folder can cheaply produce, up to
-			// maxSeriesFolderFiles of them — the same shape
-			// ReasonSeriesFolderTruncated already avoids for reconcileSeries'
-			// own cap. Every individual ReasonEpisodeSlotHeld finding is
-			// withdrawn past that count and replaced by one folder-named
-			// ReasonEpisodeSlotHeldTruncated finding instead; a
-			// naming.ReasonDuplicateEpisode finding in the same blocked batch
-			// is left standing either way, since it is not what this cap
-			// bounds. reconcileSeries counts whatever this returns, aggregate
-			// included, against maxRootEpisodeSlotHeldFindings as well (#464).
+			// #298: a dot-rename plus a same-numbered replacement folder can cheaply
+			// block up to maxSeriesFolderFiles files. Past maxEpisodeSlotHeldFindings,
+			// every slot-held finding is withdrawn for the one aggregate, not just
+			// those beyond it; duplicate findings stay.
 			if slotHeld > maxEpisodeSlotHeldFindings {
 				aggregated := make([]finding, 0, len(findings)-slotHeld+1)
 				for _, item := range findings {
-					if item.reason != ReasonEpisodeSlotHeld {
+					if !isSlotHeld(item.reason) {
 						aggregated = append(aggregated, item)
 					}
 				}
