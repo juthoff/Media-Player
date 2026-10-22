@@ -132,7 +132,7 @@ func TestIncumbentReason(t *testing.T) {
 
 			if got := incumbentReason(tc.item, current, index); got != tc.want {
 				t.Errorf("incumbentReason(%+v) = %q, want %q — the Indexed variant is how a "+
-					"household tells which of two identical-looking files the library plays, so "+
+					"household tells which of two lookalike files the library plays, so "+
 					"marking the wrong one invites deleting the episode", tc.item, got, tc.want)
 			}
 		})

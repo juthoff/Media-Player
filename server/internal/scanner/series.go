@@ -1058,7 +1058,7 @@ func slotHolders(index rootIndex) map[episodeSlot]slotHolder {
 // naming.ClaimSeriesFolders' unmatched entries: its own, except that a
 // lookalike claimant already backing an episode in the index is reported
 // under the matching *Indexed reason, so the household can tell which of two
-// identical-looking paths the library plays (#424, #414).
+// lookalike paths the library plays (#424, #414, #430).
 //
 // index is the snapshot loadRoot took before this scan wrote anything, which is
 // still the truth here: a withheld slot, season or series is exactly the case

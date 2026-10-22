@@ -57,7 +57,8 @@ const (
 
 	// ReasonConfusableEpisode is any file claiming an episode slot whose winning
 	// file has a lookalike — another file in the same season folder resolving
-	// to the same number under a name that renders the same, such as "01 -
+	// to the same number under a name that renders the same, or that differs
+	// only in what the app never shows or shows alike, such as "01 -
 	// Die Anfänge.mp4" beside "01 - Die Anfänge.mp4". Neither name can be
 	// trusted over the other, so every claimant is reported, including a third,
 	// plainly different file: nothing is written for the slot, and what an
@@ -68,8 +69,10 @@ const (
 	// its number or punctuation at the title's edges, such as "02 - Lügen-.mp4"
 	// beside "02 - Lügen.mp4" (#429). The scanner reports each claimant's path
 	// escaped through EscapeLookalikePath, and the one the index already plays
-	// under its own Indexed variant of this reason (#424).
-	ReasonConfusableEpisode = "two files in this season claim this episode number under names that look the same"
+	// under its own Indexed variant of this reason (#424). The text names the
+	// extension, padding and punctuation twins outright, because on the share
+	// they look plainly different (#430).
+	ReasonConfusableEpisode = "two files in this season claim this episode number under names that look the same or differ only by extension, leading zeros or punctuation around the title"
 
 	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a
 	// season number another folder already took, which is what a series holding

@@ -120,6 +120,9 @@
 //     one (#425) — checks: the Path and Reason of the two leading entries, in
 //     path order, len(Report.Unmatched), Report.Truncated, the whole of
 //     Report.droppedByTier, and kept plus dropped against the number offered
+//  16. each Indexed lookalike reason beside its internal/naming base (#430) —
+//     checks: the Indexed value equals the base value plus "; this file is one
+//     the library currently plays", word for word
 //
 // Out of scope:
 //   - A true end-to-end scenario driving a real Scanner.Scan (rather than
@@ -1947,6 +1950,52 @@ const (
 	lookalikeTwinPath = "Extras/zz-lookalike-twin.mkv"
 )
 
+// lookalikeReasonPairs is every lookalike reason internal/naming declares
+// beside this package's Indexed variant of it — the three pairs
+// TestReportAddUnmatchedKeepsLookalikePair plants behind a junk flood and
+// TestLookalikeIndexedReasonsExtendBase holds in step with one another. Both
+// run in parallel over this one slice, so neither may reorder or append to it.
+var lookalikeReasonPairs = []struct {
+	// name labels the pair in the subtest name.
+	name string
+	// base is the reason internal/naming records for the withheld twin.
+	base string
+	// indexed is this package's variant of base for the claimant the
+	// library already plays.
+	indexed string
+}{
+	{name: "episode", base: naming.ReasonConfusableEpisode, indexed: ReasonConfusableEpisodeIndexed},
+	{name: "season folder", base: naming.ReasonConfusableSeasonFolder, indexed: ReasonConfusableSeasonFolderIndexed},
+	{name: "series folder", base: naming.ReasonConfusableSeriesFolder, indexed: ReasonConfusableSeriesFolderIndexed},
+}
+
+// indexedReasonSuffix is the clause every Indexed lookalike reason in
+// reasons.go appends to its internal/naming base, stated once here so
+// TestLookalikeIndexedReasonsExtendBase checks each literal against it.
+const indexedReasonSuffix = "; this file is one the library currently plays"
+
+// TestLookalikeIndexedReasonsExtendBase covers #430: each Indexed lookalike
+// reason in reasons.go is a hand-copied literal of its internal/naming base
+// plus indexedReasonSuffix, so rewording a base reason without its Indexed
+// variant would leave the two claimants of one pair explaining themselves in
+// different words. See scenario 16 in the file header.
+func TestLookalikeIndexedReasonsExtendBase(t *testing.T) {
+	t.Parallel()
+
+	for _, pair := range lookalikeReasonPairs {
+		t.Run(pair.name, func(t *testing.T) {
+			// Attributes checked: the Indexed reason's value against its
+			// naming base plus indexedReasonSuffix.
+			t.Parallel()
+
+			if want := pair.base + indexedReasonSuffix; pair.indexed != want {
+				t.Errorf("Indexed reason = %q, want %q — the Indexed variant must be its naming "+
+					"base reason word for word, plus %q (#430)", pair.indexed, want, indexedReasonSuffix)
+			}
+		})
+	}
+}
+
 // TestReportAddUnmatchedKeepsLookalikePair covers #425 for each of the three
 // lookalike pairs: both claimants survive a report full of junk, whether the
 // junk shares their root or an earlier one filled the report first. See
@@ -1958,19 +2007,7 @@ func TestReportAddUnmatchedKeepsLookalikePair(t *testing.T) {
 	// that way.
 	const limit = maxReportUnmatched
 
-	pairs := []struct {
-		// name labels the pair in the subtest name.
-		name string
-		// base is the reason internal/naming records for the withheld twin.
-		base string
-		// indexed is this package's variant of base for the claimant the
-		// library already plays.
-		indexed string
-	}{
-		{name: "episode", base: naming.ReasonConfusableEpisode, indexed: ReasonConfusableEpisodeIndexed},
-		{name: "season folder", base: naming.ReasonConfusableSeasonFolder, indexed: ReasonConfusableSeasonFolderIndexed},
-		{name: "series folder", base: naming.ReasonConfusableSeriesFolder, indexed: ReasonConfusableSeriesFolderIndexed},
-	}
+	pairs := lookalikeReasonPairs
 
 	layouts := []struct {
 		// name labels the layout in the subtest name.

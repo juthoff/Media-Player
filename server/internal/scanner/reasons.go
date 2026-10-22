@@ -354,12 +354,15 @@ const (
 	// claimant of the withheld slot that already backs an episode in the index —
 	// a file the library plays today, which the withholding leaves in place
 	// (#419). Ordinarily that is exactly one claimant; after a renumbering both
-	// can be, see incumbentReason. The claimants' paths draw alike, so without this a household
-	// deleting "the duplicate" by hand could delete the real file and hand the
-	// slot to its twin on the next scan (#424). Chosen by incumbentReason; the
-	// text names no path, by this table's own rule, and must follow any rewording
-	// of naming.ReasonConfusableEpisode (#430).
-	ReasonConfusableEpisodeIndexed = "two files in this season claim this episode number under names that look the same; this file is one the library currently plays"
+	// can be, see incumbentReason. Nothing in the claimants' paths says which
+	// one plays — they draw alike, or differ only by an extension or padding
+	// the app never shows or punctuation it shows under the same title — so
+	// without this a household deleting "the duplicate" by hand could delete
+	// the real file and hand the slot to its twin on the next scan (#424).
+	// Chosen by incumbentReason; the text names no path, by this table's own
+	// rule, and is naming.ReasonConfusableEpisode word for word plus its own
+	// closing clause, so it must follow any rewording of that reason (#430).
+	ReasonConfusableEpisodeIndexed = "two files in this season claim this episode number under names that look the same or differ only by extension, leading zeros or punctuation around the title; this file is one the library currently plays"
 
 	// ReasonConfusableSeasonFolderIndexed is naming.ReasonConfusableSeasonFolder
 	// for a file below a withheld season folder that already backs an episode in
