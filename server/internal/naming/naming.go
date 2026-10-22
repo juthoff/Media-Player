@@ -920,9 +920,10 @@ func isHangulFiller(r rune) bool {
 //
 //   - every rune renderedName drops — controls, format characters other than
 //     the prepended concatenation marks, which draw and so are left as they
-//     are (#421), the two joiners, U+034F COMBINING GRAPHEME JOINER, the variation selectors and the
-//     Hangul fillers;
-//   - whitespace other than U+0020 SPACE, which renderedName reads as a space;
+//     are (#421), the two joiners, U+034F COMBINING GRAPHEME JOINER, the
+//     variation selectors and the other default-ignorable code points;
+//   - whitespace other than U+0020 SPACE, and the Hangul fillers, which
+//     renderedName reads as a space;
 //   - a U+0020 that renderedName or renderedFileName would collapse or trim: at
 //     either end of a segment, beside another space, or beside the dot before a
 //     file's extension;
@@ -931,7 +932,7 @@ func isHangulFiller(r rune) bool {
 //     is not NFC on its own — so "a" plus U+0308 shows as a\u{308} while the
 //     precomposed "ä" of an ordinary path is left alone;
 //   - a combining mark directly after an escape, which would otherwise draw on
-//     the escape's closing brace.
+//     the escape's closing brace — and so a whole run of marks after one.
 //
 // What is left of each segment is its own renderedName, so two claimants that
 // differ anywhere at all differ in something that is drawn. It is applied to
@@ -940,24 +941,85 @@ func isHangulFiller(r rune) bool {
 // ordinary name everywhere else, and escaping it would make every such row
 // harder to read for no gain.
 func EscapeLookalikePath(p string) string {
-	type token struct {
-		r       rune
-		start   int
-		width   int
-		invalid bool
-		escape  bool
+	tokens := escapeTokens(p)
+	// INVARIANT: the passes only set escape, never read it, so their order is free;
+	// all must finish before the loop below, whose combining-mark rule reads it.
+	markDroppedRunes(tokens)
+	markNonNFCSegments(p, tokens)
+	markEdgeSpaces(tokens)
+
+	var b strings.Builder
+	b.Grow(len(p))
+	// The largest value written is U+10FFFF, six hexadecimal digits.
+	var hex [8]byte
+	for k, t := range tokens {
+		// Written back to tokens, not just to the copy t, so the next mark reads
+		// this one as escaped and a whole run of marks after an escape follows it.
+		if !t.escape && k > 0 && tokens[k-1].escape && unicode.Is(unicode.M, t.r) {
+			tokens[k].escape = true
+			t.escape = true
+		}
+		switch {
+		case t.invalid:
+			b.WriteString(`\x{`)
+			b.Write(appendUpperHex(hex[:0], uint64(p[t.start])))
+			b.WriteByte('}')
+		case t.escape:
+			b.WriteString(`\u{`)
+			b.Write(appendUpperHex(hex[:0], uint64(t.r)))
+			b.WriteByte('}')
+		default:
+			b.WriteString(p[t.start : t.start+t.width])
+		}
 	}
 
-	tokens := make([]token, 0, utf8.RuneCountInString(p))
+	return b.String()
+}
+
+// escapeToken is one rune of the path EscapeLookalikePath is given, or one
+// byte of it that decodes as no rune, along with whether it is to be written
+// as an escape. A token only points into the path, so the path must outlive
+// the slice; the slice lives for one EscapeLookalikePath call.
+type escapeToken struct {
+	// r is the decoded rune; utf8.RuneError when invalid is set.
+	r rune
+	// start is the token's byte offset into the path.
+	start int
+	// width is how many bytes of the path the token covers; always 1 when
+	// invalid is set.
+	width int
+	// invalid is set for a byte that decodes as no rune, which is written as
+	// \x{HEX} of that byte and never as \u{HEX}.
+	invalid bool
+	// escape is set once the token is to be written as an escape rather than
+	// raw: by a marking pass, or by EscapeLookalikePath for a combining mark
+	// after an escape. It is always set alongside invalid, so a mark after an
+	// undecodable byte is escaped too; invalid then picks \x{HEX} over \u{HEX}.
+	escape bool
+}
+
+// escapeTokens splits p into one escapeToken per rune, and per byte that
+// decodes as no rune. An invalid byte starts out marked for escape, so the
+// combining-mark rule sees it as one; every other token starts out raw for the
+// marking passes to decide.
+func escapeTokens(p string) []escapeToken {
+	tokens := make([]escapeToken, 0, utf8.RuneCountInString(p))
 	for i := 0; i < len(p); {
 		r, width := utf8.DecodeRuneInString(p[i:])
 		// Width 1 is what separates an undecodable byte from a genuine U+FFFD,
 		// which decodes three bytes wide and draws itself.
 		invalid := r == utf8.RuneError && width == 1
-		tokens = append(tokens, token{r: r, start: i, width: width, invalid: invalid, escape: invalid})
+		tokens = append(tokens, escapeToken{r: r, start: i, width: width, invalid: invalid, escape: invalid})
 		i += width
 	}
+	return tokens
+}
 
+// markDroppedRunes marks for escape every token renderedName would drop or
+// read as a plain space — and every backslash, so that a backslash in the
+// result always opens an escape. It must cover renderedName's rune map
+// exactly; a rune added there needs adding here.
+func markDroppedRunes(tokens []escapeToken) {
 	for k := range tokens {
 		r := tokens[k].r
 		// INVARIANT: covers renderedName's drop predicate (its Hangul fillers fall
@@ -967,16 +1029,23 @@ func EscapeLookalikePath(p string) string {
 			tokens[k].escape = true
 		}
 	}
+}
 
-	// Decomposed text: walk the NFC segments, the spans normalisation works on
-	// independently, and escape inside any that NFC would change.
+// markNonNFCSegments marks for escape the decomposed text in p: it walks the
+// NFC segments, the spans normalisation works on independently, and in any
+// segment NFC would change marks every rune after the first, and the first
+// too when it is not NFC on its own. A segment that opens on a combining mark
+// past the start of p, the tail of a run norm cut at the stream-safe limit, is
+// marked whole even though it is NFC by itself. tokens must be
+// escapeTokens(p).
+func markNonNFCSegments(p string, tokens []escapeToken) {
 	k := 0
 	for i := 0; i < len(p); {
 		// With atEOF set, a non-empty input always yields a boundary at least
 		// one byte in, so n is never zero and the loop always advances.
 		n := norm.NFC.NextBoundaryInString(p[i:], true)
 		segment := p[i : i+n]
-		first := k
+		segmentFirst := k
 		for k < len(tokens) && tokens[k].start < i+n {
 			k++
 		}
@@ -988,18 +1057,21 @@ func EscapeLookalikePath(p string) string {
 		if forced || !norm.NFC.IsNormalString(segment) {
 			// The whole tail, not just the runes NFC rewrites: twins can differ in
 			// mark order alone, which canonical reordering draws identically.
-			for j := first; j < k; j++ {
-				if forced || j > first || !norm.NFC.IsNormalString(p[tokens[j].start:tokens[j].start+tokens[j].width]) {
+			for j := segmentFirst; j < k; j++ {
+				if forced || j > segmentFirst || !norm.NFC.IsNormalString(p[tokens[j].start:tokens[j].start+tokens[j].width]) {
 					tokens[j].escape = true
 				}
 			}
 		}
 		i += n
 	}
+}
 
-	// Spaces renderedName would trim or collapse, segment by segment. Only the
-	// last segment is a file name, so only there does the dot before the
-	// extension count as an edge, matching renderedFileName.
+// markEdgeSpaces marks for escape the U+0020 spaces renderedName would trim or
+// collapse, path segment by path segment, splitting on '/'. Only the last
+// segment is a file name, so only there does the dot before the extension
+// count as an edge, matching renderedFileName.
+func markEdgeSpaces(tokens []escapeToken) {
 	segmentStart := 0
 	for end := 0; end <= len(tokens); end++ {
 		if end < len(tokens) && tokens[end].r != '/' {
@@ -1030,31 +1102,22 @@ func EscapeLookalikePath(p string) string {
 		}
 		segmentStart = end + 1
 	}
+}
 
-	var b strings.Builder
-	b.Grow(len(p))
-	for k, t := range tokens {
-		// Written back to tokens, not just to the copy t, so the next mark reads
-		// this one as escaped and a whole run of marks after an escape follows it.
-		if !t.escape && k > 0 && tokens[k-1].escape && unicode.Is(unicode.M, t.r) {
-			tokens[k].escape = true
-			t.escape = true
-		}
-		switch {
-		case t.invalid:
-			b.WriteString(`\x{`)
-			b.WriteString(strings.ToUpper(strconv.FormatUint(uint64(p[t.start]), 16)))
-			b.WriteByte('}')
-		case t.escape:
-			b.WriteString(`\u{`)
-			b.WriteString(strings.ToUpper(strconv.FormatUint(uint64(t.r), 16)))
-			b.WriteByte('}')
-		default:
-			b.WriteString(p[t.start : t.start+t.width])
+// appendUpperHex appends v to dst in upper-case hexadecimal with no leading
+// zeros, the spelling EscapeLookalikePath's escapes promise, and returns the
+// extended slice. It writes into the caller's buffer rather than returning a
+// string, so an escape allocates nothing when dst has room;
+// TestAppendUpperHex holds it to that.
+func appendUpperHex(dst []byte, v uint64) []byte {
+	start := len(dst)
+	dst = strconv.AppendUint(dst, v, 16)
+	for i := start; i < len(dst); i++ {
+		if 'a' <= dst[i] && dst[i] <= 'f' {
+			dst[i] -= 'a' - 'A'
 		}
 	}
-
-	return b.String()
+	return dst
 }
 
 // seasonSegments splits a path below a series folder into its season folder and

@@ -58,6 +58,10 @@
 //     escapes that together spell a rune, a \x completing a raw lead byte or
 //     leading into a raw continuation byte, a raw byte that decodes as no
 //     rune, and a raw combining mark after a \u or a \x escape
+//  6. appendUpperHex spells an escape's value and costs no allocation (#435)
+//     — checks: the appended bytes for zero, a single letter digit, 0xFF,
+//     U+200B and U+10FFFF, that what the buffer already held is kept, and
+//     that appending U+10FFFF into an [8]byte allocates nothing
 //
 // Out of scope: which report rows the escape is applied to and what happens
 // to them afterwards — internal/scanner's dedupe_internal_test.go and
@@ -608,6 +612,49 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 				"share one report row", p, escaped, decoded)
 		}
 	})
+}
+
+// TestAppendUpperHex pins the spelling appendUpperHex gives an escape and that
+// writing it into a buffer with room allocates nothing. See scenario 6 in the
+// file header.
+//
+// The allocation is measured on appendUpperHex alone, not through
+// EscapeLookalikePath: that call allocates about once per rune inside
+// norm.NFC.IsNormalString, which would drown a per-escape allocation and make
+// any comparison between paths depend on x/text. Not parallel:
+// testing.AllocsPerRun counts the whole process's allocations, so a test
+// running beside it would inflate the number.
+func TestAppendUpperHex(t *testing.T) {
+	// Attributes checked: the appended bytes, that what dst already held is
+	// kept, and testing.AllocsPerRun of the largest value into an [8]byte.
+
+	tests := []struct {
+		name string
+		// dst is what the buffer holds before the call.
+		dst string
+		// v is the value appended.
+		v uint64
+		// want is the whole buffer afterwards.
+		want string
+	}{
+		{name: "zero is a lone digit", v: 0, want: "0"},
+		{name: "a single letter digit is upper-case", v: 0xA, want: "A"},
+		{name: "the largest stray byte", v: 0xFF, want: "FF"},
+		{name: "no leading zero", v: 0x200B, want: "200B"},
+		{name: "the largest rune", v: 0x10FFFF, want: "10FFFF"},
+		{name: "what dst held is kept and left as it is", dst: `\u{ab`, v: 0xCD, want: `\u{abCD`},
+	}
+	for _, tc := range tests {
+		if got := string(appendUpperHex([]byte(tc.dst), tc.v)); got != tc.want {
+			t.Errorf("%s: appendUpperHex(%q, %#x) = %q, want %q", tc.name, tc.dst, tc.v, got, tc.want)
+		}
+	}
+
+	var buf [8]byte
+	if allocs := testing.AllocsPerRun(100, func() { _ = appendUpperHex(buf[:0], 0x10FFFF) }); allocs != 0 {
+		t.Errorf("appendUpperHex into an [8]byte allocates %v times, want 0 — each escape "+
+			"EscapeLookalikePath writes would allocate again", allocs)
+	}
 }
 
 // decodeLookalikeEscapes inverts EscapeLookalikePath: \u{HEX} becomes the rune
