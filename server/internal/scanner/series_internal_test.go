@@ -195,6 +195,15 @@
 //     naming that last folder in place of its own dropped
 //     ReasonEpisodeSlotHeldTruncated; and the findings attribute of the WARN
 //     line in each case, which counts every slot-held entry, kept or not
+//  25. two lookalike claimants of one written slot that each back an episode
+//     row of their own, after a renumber wrote the second one a slot above
+//     the first, are both reported as indexed (#436) — checks: after the pass
+//     that writes the twin, the exact findings and that the twin backs
+//     episode 4; after the pass that brings the original back, the exact
+//     findings, ReasonConfusableEpisodeIndexed for both claimants and
+//     ReasonEpisodeSlotHeld for the sibling the original's row blocks, and
+//     each claimant's stored Episode.SeasonNumber, EpisodeNumber and
+//     AbsoluteNumber
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -2087,12 +2096,12 @@ func rescan(t *testing.T, s *Scanner, lib library.Library, current map[string]li
 	return findings
 }
 
-// darkWithAbsoluteSeasonTwo is the first scan scenarios 18 through 20 share:
-// season 1 written 1, 2 and 3, and season 2 written 5 and 6, which continues
-// season 1's count and so is read as absolute — stored as episodes 2 and 3,
-// with 5 and 6 kept as their AbsoluteNumber. Scenario 21 checks its own first
-// scan against it too, since the stored rows do not record which spelling of
-// the season folder wrote them.
+// darkWithAbsoluteSeasonTwo is the first scan scenarios 18 through 20 and 25
+// share: season 1 written 1, 2 and 3, and season 2 written 5 and 6, which
+// continues season 1's count and so is read as absolute — stored as episodes 2
+// and 3, with 5 and 6 kept as their AbsoluteNumber. Scenario 21 checks its own
+// first scan against it too, since the stored rows do not record which
+// spelling of the season folder wrote them.
 var darkWithAbsoluteSeasonTwo = []storedSeasonWant{
 	{
 		number:   1,
@@ -2168,6 +2177,115 @@ func TestWriteEpisodesReportsStaleWithheldHolderAsSlotHeld(t *testing.T) {
 	// are withheld, so every row is the first scan's. Season 1's third row
 	// stands too, since this fixture runs no removal pass.
 	checkStoredSeasons(t, s, lib, darkWithAbsoluteSeasonTwo)
+}
+
+// storedEpisodeOf reads back the episode row file backs, as loadRoot sees it
+// after the passes so far, and whether there is one at all.
+func storedEpisodeOf(t *testing.T, s *Scanner, lib library.Library, file library.MediaFile) (library.Episode, bool) {
+	t.Helper()
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index to read %q's episode row: %v", file.RelativePath, err)
+	}
+	episode, backs := index.episodes[file.ID]
+	return episode, backs
+}
+
+// TestWriteEpisodesMarksBothRenumberedClaimantsIndexed covers #436: two
+// lookalike claimants of one slot, each backing its own episode row, are both
+// reported as one the library currently plays. See scenario 25 in the file
+// header.
+//
+// Two passes after darkWithAbsoluteSeasonTwo's first scan set it up. The
+// second drops season 1's third file and swaps "06 - Folge.mp4" for its twin
+// "06 - Folge.m4v": season 2's anchor falls from 3 to 2, so the twin, the only
+// 06 this pass sees, is written to episode 4 — while 05, wanting episode 3,
+// finds the old 06's row still there. The third puts the original 06 back
+// under its old identifier, so the two read-alike names withhold written slot
+// 6 and parse neither. Each still backs a row, one at episode 3 and one at 4,
+// so deleting either would take an episode away: neither may be reported as
+// the idle copy.
+func TestWriteEpisodesMarksBothRenumberedClaimantsIndexed(t *testing.T) {
+	// Attributes checked: the twin's episode row after the second pass, the
+	// exact findings of the third — ReasonConfusableEpisodeIndexed for both 06
+	// claimants and 05's ReasonEpisodeSlotHeld — and each claimant's stored
+	// Episode.SeasonNumber, EpisodeNumber and AbsoluteNumber after it.
+	t.Parallel()
+
+	s, lib, current := indexDarkWithAbsoluteSeasonTwo(t)
+
+	const (
+		heldPath = "Dark/Season 2/06 - Folge.mp4"
+		twinPath = "Dark/Season 2/06 - Folge.m4v"
+	)
+	held := current[heldPath]
+
+	// Season 1 shrinking lowers season 2's anchor, so written 6 now lands on
+	// episode 4: the twin's row must sit in a different slot from held's episode 3.
+	delete(current, "Dark/Season 1/03 - Folge.mp4")
+	// With both 06 files present the pair withholds slot 6 and neither is
+	// written, so the twin can only get a row of its own while held is absent.
+	delete(current, heldPath)
+	addSeasonFile(t, s, lib, current, twinPath)
+	twin := current[twinPath]
+
+	second := rescan(t, s, lib, current)
+	wantSecond := []finding{{"Dark/Season 2/05 - Folge.mp4", ReasonEpisodeSlotHeld}}
+	if !slices.Equal(second, wantSecond) {
+		t.Errorf("the second scan reports %v, want %v — 05 is renumbered into episode 3, which "+
+			"the absent 06's row still holds", second, wantSecond)
+	}
+	if got, backs := storedEpisodeOf(t, s, lib, twin); !backs || got.EpisodeNumber != 4 {
+		t.Fatalf("after the second pass %q backs episode %d (row present: %t), want episode 4 — "+
+			"the third pass is only about two claimants that both play", twinPath,
+			got.EpisodeNumber, backs)
+	}
+
+	// rescan runs no removal pass, so held's media_file row, and with it the
+	// episode 3 row, outlived its absence; same identifier means it still backs it.
+	// A real scan reaches the same state by another route: it tombstones the
+	// vanished file, keeps its episode row, and resurrects the same identifier
+	// when the file comes back at its old path (applyProbes, #98).
+	current[heldPath] = held
+
+	findings := rescan(t, s, lib, current)
+
+	want := []finding{
+		{twinPath, ReasonConfusableEpisodeIndexed},
+		{heldPath, ReasonConfusableEpisodeIndexed},
+		{"Dark/Season 2/05 - Folge.mp4", ReasonEpisodeSlotHeld},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("the third scan reports %v, want %v — both 06 claimants back an episode row of "+
+			"their own, so both are files the library currently plays, and reporting either as "+
+			"the idle copy invites deleting an episode", findings, want)
+	}
+
+	claimants := []struct {
+		// file is the claimant's media_file row, under the identifier its
+		// episode row references.
+		file library.MediaFile
+		// episode is the stored episode number its row is expected to sit at.
+		episode int
+	}{
+		{file: held, episode: 3},
+		{file: twin, episode: 4},
+	}
+	for _, c := range claimants {
+		got, backs := storedEpisodeOf(t, s, lib, c.file)
+		if !backs {
+			t.Errorf("%q backs no episode row after the third pass, want season 2 episode %d — a "+
+				"withheld claimant's row is left as it was", c.file.RelativePath, c.episode)
+			continue
+		}
+		if got.SeasonNumber != 2 || got.EpisodeNumber != c.episode ||
+			got.AbsoluteNumber == nil || *got.AbsoluteNumber != 6 {
+			t.Errorf("%q backs season %d episode %d (absolute %v), want season 2 episode %d "+
+				"(absolute 6)", c.file.RelativePath, got.SeasonNumber, got.EpisodeNumber,
+				got.AbsoluteNumber, c.episode)
+		}
+	}
 }
 
 // TestWriteEpisodesReportsStaleDuplicateLoserHolderAsSlotHeld covers #427 for

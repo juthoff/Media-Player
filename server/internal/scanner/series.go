@@ -1073,8 +1073,9 @@ func slotHolders(index rootIndex) map[episodeSlot]slotHolder {
 // slot after a renumbering is still marked, and is still a file whose
 // deletion would take something away from the library — so two claimants of
 // one slot can both be marked, which is why the reasons say "one the library
-// currently plays" rather than "the one". On a first scan nothing is indexed,
-// so nothing is marked.
+// currently plays" rather than "the one" (#436; pinned end to end through a
+// renumber by TestWriteEpisodesMarksBothRenumberedClaimantsIndexed). On a
+// first scan nothing is indexed, so nothing is marked.
 func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile, index rootIndex) string {
 	var indexed string
 	switch item.Reason {

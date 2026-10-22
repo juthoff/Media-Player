@@ -1,7 +1,7 @@
 // Tests for incumbentReason, which picks the reason a lookalike claimant of a
 // withheld series folder, season or episode slot is reported under: its own, or
 // the scanner's *Indexed variant when the file already backs an episode in the
-// index (#424, #414).
+// index (#424, #414, #436).
 //
 // Package scanner, not scanner_test: incumbentReason is unexported, and the
 // combinations below — a file present without an episode row, a path the walk
@@ -25,6 +25,10 @@
 //     lookalike one — checks: the returned reason passes through unchanged
 //  6. a lookalike series-folder claimant that backs an episode (#414) —
 //     checks: the returned reason is ReasonConfusableSeriesFolderIndexed
+//  7. two lookalike claimants of one slot that each back an episode row of
+//     their own, at different episode numbers after a renumber, for the
+//     episode and the season-folder reason (#436) — checks: the returned
+//     reason for each claimant is the matching *Indexed reason
 //
 // Out of scope: how ParseSeries decides a slot is withheld (internal/naming's
 // numbering_test.go) and what the report then does with the reason
@@ -38,8 +42,9 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
-// TestIncumbentReason pins which lookalike claimant is reported as the one the
-// library currently plays. See the file header for the scenario list.
+// TestIncumbentReason pins when a lookalike claimant is reported as one the
+// library currently plays — which can be both claimants of one slot. See the
+// file header for the scenario list.
 func TestIncumbentReason(t *testing.T) {
 	t.Parallel()
 
@@ -134,6 +139,71 @@ func TestIncumbentReason(t *testing.T) {
 				t.Errorf("incumbentReason(%+v) = %q, want %q — the Indexed variant is how a "+
 					"household tells which of two lookalike files the library plays, so "+
 					"marking the wrong one invites deleting the episode", tc.item, got, tc.want)
+			}
+		})
+	}
+
+	// #436: the shape a renumber leaves behind. Both 06 files of an absolute
+	// season were written 6, the one at episode 3 before season 1 lost a file
+	// and the other at episode 4 after, so each backs a row of its own and the
+	// two now withhold one written slot between them. incumbentReason asks
+	// about one item at a time, so this table guards against it turning to the
+	// slot rather than the file; that only one claimant stays marked after a
+	// real renumber is caught by
+	// TestWriteEpisodesMarksBothRenumberedClaimantsIndexed.
+	const (
+		heldPath = "Dark/Season 2/06 - Folge.mp4"
+		twinPath = "Dark/Season 2/06 - Folge.m4v"
+		heldID   = "file-held"
+		twinID   = "file-twin"
+	)
+	// written is the number both files were named with, which an absolute
+	// season keeps as each row's AbsoluteNumber.
+	written := 6
+	bothCurrent := map[string]library.MediaFile{
+		heldPath: {ID: heldID, RelativePath: heldPath},
+		twinPath: {ID: twinID, RelativePath: twinPath},
+	}
+	bothIndex := rootIndex{
+		episodes: map[string]library.Episode{
+			heldID: {MediaFileID: heldID, SeasonID: "season-2", EpisodeNumber: 3, AbsoluteNumber: &written},
+			twinID: {MediaFileID: twinID, SeasonID: "season-2", EpisodeNumber: 4, AbsoluteNumber: &written},
+		},
+	}
+
+	pairs := []struct {
+		// name is the subtest's name.
+		name string
+		// reason is the lookalike reason both claimants are withheld under.
+		reason string
+		// want is the reason each claimant is expected to be reported under.
+		want string
+	}{
+		{
+			name:   "both episode claimants of one slot backing episodes are indexed",
+			reason: naming.ReasonConfusableEpisode,
+			want:   ReasonConfusableEpisodeIndexed,
+		},
+		{
+			name:   "both season-folder claimants of one slot backing episodes are indexed",
+			reason: naming.ReasonConfusableSeasonFolder,
+			want:   ReasonConfusableSeasonFolderIndexed,
+		},
+	}
+
+	for _, tc := range pairs {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: incumbentReason's returned reason for each of
+			// the two claimants.
+			t.Parallel()
+
+			for _, path := range []string{heldPath, twinPath} {
+				item := naming.Unmatched{Path: path, Reason: tc.reason}
+				if got := incumbentReason(item, bothCurrent, bothIndex); got != tc.want {
+					t.Errorf("incumbentReason(%+v) = %q, want %q — both claimants back an "+
+						"episode row, so either one's deletion takes an episode away and "+
+						"neither may be reported as the idle copy", item, got, tc.want)
+				}
 			}
 		})
 	}
