@@ -66,6 +66,13 @@ the module — `../contracts/openapi.yaml`, `../tools/generate.sh`,
 module root from its cache key while still caching the result. A bare `go test ./...` reports a
 stale pass after a contract edit.
 
+`go test` runs a fuzz target's seeds and nothing more, and no make target fuzzes. To explore beyond
+the seeds of the module's one fuzz target, run
+`go test -C server -fuzz '^FuzzEscapeLookalikePath$' ./internal/naming` until interrupted or for a
+set `-fuzztime`; a failing input lands in that package's `testdata/fuzz/`, and every later run
+replays it. Everything else the fuzzer finds interesting is kept in the build cache, where
+`go clean -cache` does not reach it: `go clean -fuzzcache` does.
+
 ## The module-root tests
 
 Three `package server_test` files sit at the module root rather than inside a package, because their

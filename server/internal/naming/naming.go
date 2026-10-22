@@ -833,7 +833,8 @@ func renderedEpisodeName(name string) string {
 // claimants it calls lookalikes read apart in the scan report. A rune newly
 // dropped or folded here must be escaped there as well;
 // escape_internal_test.go's TestEscapeCoversRenderedName sweeps the code space
-// to keep the two in step.
+// to keep the two in step, and FuzzEscapeLookalikePath checks whole paths,
+// where runes that are harmless one at a time can interact (#434).
 func renderedName(name string) string {
 	// dropsFromTitle spares whitespace controls, so a carriage return survives
 	// this map for strings.Fields to turn into the space it draws as, rather

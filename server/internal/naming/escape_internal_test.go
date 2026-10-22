@@ -35,6 +35,29 @@
 //     for every rune r such that renderedName changes "a"+r+"b" or "x"+r,
 //     EscapeLookalikePath of that string does not contain r raw and is a fixed
 //     point of renderedName, and how many such runes the sweep found
+//  4. the escape holds its guarantees for any path, not just one rune at a
+//     time (#434) — fuzzed from seeds for 31 combining marks, one past the
+//     stream-safe limit, and their joiner twin, the grapheme-joiner episode
+//     twin, an invalid byte, a literal "\u{9}", a backslash, a space after a
+//     leading dot, a space before a dot in a folder, a genuine U+FFFD, the
+//     empty path, 61 marks, which norm cuts twice, a mark after an invalid
+//     byte and after a slash, a space before the extension dot, and a Hangul
+//     filler beside a no-break space — checks: the result is valid UTF-8, every segment is a
+//     fixed point of renderedName and the last also of renderedFileName, and
+//     decodeLookalikeEscapes gives back the input byte for byte, which alone
+//     shows no two paths share an escaped spelling
+//  5. decodeLookalikeEscapes accepts only the escape spellings
+//     EscapeLookalikePath promises, so scenario 4's round trip also checks
+//     that the escape writes nothing else (#434) — checks: the decoded
+//     string for plain text, an escaped backslash, U+0000, U+10FFFF, the
+//     bytes 0xFF and 0x80 and a mix of them; and that an error is returned
+//     for a lone trailing backslash, an unknown escape letter, a \u with no
+//     brace, an unclosed brace, empty braces, lower-case hexadecimal, a
+//     leading zero, a \x naming a valid ASCII byte or a value past 0xFF, a
+//     surrogate, a value past U+10FFFF and a non-hexadecimal digit, \x
+//     escapes that together spell a rune, a \x completing a raw lead byte or
+//     leading into a raw continuation byte, a raw byte that decodes as no
+//     rune, and a raw combining mark after a \u or a \x escape
 //
 // Out of scope: which report rows the escape is applied to and what happens
 // to them afterwards — internal/scanner's dedupe_internal_test.go and
@@ -42,8 +65,11 @@
 package naming
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -484,5 +510,287 @@ func TestEscapeCoversRenderedName(t *testing.T) {
 	if found < minFound {
 		t.Errorf("the sweep found %d strings renderedName changes, want at least %d — the "+
 			"assertions above ran over far fewer runes than renderedName folds", found, minFound)
+	}
+}
+
+// FuzzEscapeLookalikePath asserts EscapeLookalikePath's guarantees on
+// arbitrary paths. See scenario 4 in the file header.
+//
+// Fuzzed rather than swept because TestEscapeCoversRenderedName places one rune
+// at a time, and the defect it could not see was an interaction between many:
+// NFC breaks a run of more than 30 combining marks with a U+034F of its own,
+// while each of the two segments norm splits that run into is already NFC on
+// its own — which only a review caught (#434). The seeds are the cases that
+// have already mattered, and a plain go test runs nothing but them. From the
+// repository root,
+//
+//	go test -C server -fuzz '^FuzzEscapeLookalikePath$' ./internal/naming
+//
+// explores beyond them until interrupted or -fuzztime runs out, and saves any
+// failing input under testdata/fuzz/FuzzEscapeLookalikePath, where every later
+// go test replays it.
+func FuzzEscapeLookalikePath(f *testing.F) {
+	const (
+		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a mark
+		// with no precomposed partner, so a run of them stays a run.
+		combiningGraveBelow = string(rune(0x0316))
+		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
+		// with nothing.
+		combiningGraphemeJoiner = string(rune(0x034F))
+		// combiningDiaeresis is U+0308, the mark a decomposed "ü" puts after
+		// its "u".
+		combiningDiaeresis = string(rune(0x0308))
+		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
+		// draws itself.
+		replacementChar = string(rune(0xFFFD))
+		// hangulFiller is U+3164 HANGUL FILLER, a letter that draws blank.
+		hangulFiller = string(rune(0x3164))
+		// noBreakSpace is U+00A0, whitespace renderedName reads as a space.
+		noBreakSpace = string(rune(0x00A0))
+	)
+
+	for _, seed := range []string{
+		// The stream-safe case and its twin: 31 marks, and 30 marks, a joiner
+		// and one more, which NFC renders alike.
+		"x" + strings.Repeat(combiningGraveBelow, 31),
+		"Serie/Season 01/01 - x" + strings.Repeat(combiningGraveBelow, 30) +
+			combiningGraphemeJoiner + combiningGraveBelow + ".mp4",
+		"Dark/Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4",
+		"Lu\xFFgen.mp4",
+		`Lu\u{9}gen.mp4`,
+		`AC\DC.mp4`,
+		"Dark/. x",
+		"Dark/Season 01 - Dr .No/01 - Pilot.mp4",
+		"Lu" + replacementChar + "gen.mp4",
+		"",
+		// Two stream-safe cuts in one run.
+		"x" + strings.Repeat(combiningGraveBelow, 61),
+		"Lu\xFF" + combiningDiaeresis + "gen.mp4",
+		"Dark/" + combiningDiaeresis + "Season 01/01 - Pilot.mp4",
+		"Dark/Season 01/01 - Pilot .mp4",
+		"Lu" + hangulFiller + "gen" + noBreakSpace + ".mp4",
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, p string) {
+		// Attributes checked: that EscapeLookalikePath's result is valid
+		// UTF-8; that every segment of it is a fixed point of renderedName and
+		// the last also of renderedFileName; and that decoding it gives back p
+		// byte for byte.
+		escaped := EscapeLookalikePath(p)
+
+		if !utf8.ValidString(escaped) {
+			t.Fatalf("EscapeLookalikePath(%q) = %q, which is not valid UTF-8 — the report "+
+				"row would carry bytes the API cannot encode", p, escaped)
+		}
+
+		segments := strings.Split(escaped, "/")
+		for i, segment := range segments {
+			if got := renderedName(segment); got != segment {
+				t.Errorf("segment %q of EscapeLookalikePath(%q) renders as %q — the escape left "+
+					"something renderedName still folds away", segment, p, got)
+			}
+			if i == len(segments)-1 {
+				if got := renderedFileName(segment); got != segment {
+					t.Errorf("file name %q of EscapeLookalikePath(%q) renders as %q — the escape "+
+						"left something renderedFileName still folds away", segment, p, got)
+				}
+			}
+		}
+
+		decoded, err := decodeLookalikeEscapes(escaped)
+		if err != nil {
+			t.Fatalf("EscapeLookalikePath(%q) = %q, which does not decode: %v", p, escaped, err)
+		}
+		if decoded != p {
+			t.Errorf("EscapeLookalikePath(%q) = %q decodes to %q — two different paths could "+
+				"share one report row", p, escaped, decoded)
+		}
+	})
+}
+
+// decodeLookalikeEscapes inverts EscapeLookalikePath: \u{HEX} becomes the rune
+// it names and \x{HEX} the byte, and everything else is copied as it is.
+//
+// It returns an error for any escape EscapeLookalikePath's doc does not let it
+// write: a backslash that opens no \u{ or \x{, an unclosed brace, hexadecimal
+// that is empty, lower-case or has a leading zero, a \u naming a surrogate or
+// a value past U+10FFFF, and a \x naming anything outside 0x80 to 0xFF, the
+// bytes that are not valid UTF-8 on their own. It also refuses a \x byte that
+// is part of a valid rune once decoded — \x{C3}\x{A4} spells "ä", which the
+// escape writes as itself or as \u{E4} — and a raw byte that decodes as no
+// rune, which the escape would have written as \x, and a raw combining mark
+// directly after an escape, which would draw on its closing brace. That
+// strictness is what
+// lets FuzzEscapeLookalikePath's round trip check how the escape is spelled,
+// not only that it can be undone. A raw rune that should have been escaped is
+// still copied without complaint; the fuzz target's renderedName check is the
+// one that catches it.
+func decodeLookalikeEscapes(s string) (string, error) {
+	var b []byte
+	// byteEscaped marks the bytes of b that came from a \x escape, so the walk
+	// after decoding can tell an escaped stray byte from a raw one.
+	var byteEscaped []bool
+	for i := 0; i < len(s); {
+		if s[i] != '\\' {
+			b = append(b, s[i])
+			byteEscaped = append(byteEscaped, false)
+			i++
+			continue
+		}
+
+		if i+2 >= len(s) || (s[i+1] != 'u' && s[i+1] != 'x') || s[i+2] != '{' {
+			return "", fmt.Errorf("backslash at %d opens no escape", i)
+		}
+		hexLen := strings.IndexByte(s[i+3:], '}')
+		if hexLen < 0 {
+			return "", fmt.Errorf("escape at %d is never closed", i)
+		}
+		hex := s[i+3 : i+3+hexLen]
+		if hex == "" || strings.ToUpper(hex) != hex || (len(hex) > 1 && hex[0] == '0') {
+			return "", fmt.Errorf("escape at %d spells %q, not canonical hexadecimal", i, hex)
+		}
+		value, err := strconv.ParseUint(hex, 16, 32)
+		if err != nil {
+			return "", fmt.Errorf("escape at %d: %w", i, err)
+		}
+
+		if s[i+1] == 'x' {
+			if value < utf8.RuneSelf || value > 0xFF {
+				return "", fmt.Errorf("\\x escape at %d names %#x, which is no stray byte", i, value)
+			}
+			b = append(b, byte(value))
+			byteEscaped = append(byteEscaped, true)
+		} else {
+			if value > utf8.MaxRune || !utf8.ValidRune(rune(value)) {
+				return "", fmt.Errorf("\\u escape at %d names %#x, which is no rune", i, value)
+			}
+			before := len(b)
+			b = utf8.AppendRune(b, rune(value))
+			// Unmarked: a valid rune's first byte is never a continuation byte, so
+			// the walk below decodes it whole, never joined to an adjacent \x byte.
+			for range len(b) - before {
+				byteEscaped = append(byteEscaped, false)
+			}
+		}
+		// Past the three-byte `\u{` or `\x{` opener, the digits and the brace.
+		i += 3 + hexLen + 1
+
+		// A mark straight after the closing brace would draw on it, so the escape
+		// writes such a mark escaped too.
+		if i < len(s) && s[i] != '\\' {
+			if r, _ := utf8.DecodeRuneInString(s[i:]); unicode.Is(unicode.M, r) {
+				return "", fmt.Errorf("raw mark %U follows the escape that ends at %d", r, i-1)
+			}
+		}
+	}
+
+	// A \x byte is a stray only in context: on its own each of 0x80 to 0xFF is
+	// invalid, but beside another it may complete a rune.
+	for j := 0; j < len(b); {
+		r, width := utf8.DecodeRune(b[j:])
+		if r == utf8.RuneError && width == 1 {
+			if !byteEscaped[j] {
+				return "", fmt.Errorf("decoded byte %d, %#x, is no rune but was not escaped", j, b[j])
+			}
+		} else {
+			for k := j; k < j+width; k++ {
+				if byteEscaped[k] {
+					return "", fmt.Errorf("decoded byte %d, %#x, came from a \\x escape but is part of %U",
+						k, b[k], r)
+				}
+			}
+		}
+		j += width
+	}
+	return string(b), nil
+}
+
+// TestDecodeLookalikeEscapes pins decodeLookalikeEscapes to the escape
+// spellings EscapeLookalikePath promises. See scenario 5 in the file header.
+//
+// FuzzEscapeLookalikePath only ever feeds the decoder what EscapeLookalikePath
+// wrote, so it reaches none of the rejections. Were they lost, the round trip
+// would still pass, and still show that no two paths share an escaped spelling,
+// after the escape began writing \u{041} or \x{41} — breaking the one spelling
+// its doc promises with nothing to notice.
+func TestDecodeLookalikeEscapes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// The runes below are spliced in by name rather than written raw, as in
+		// TestEscapeLookalikePath (#432).
+
+		// nul is U+0000, the smallest value \u{...} can name.
+		nul = string(rune(0x0))
+		// maxRune is U+10FFFF, the largest value \u{...} can name; a
+		// noncharacter that draws nothing.
+		maxRune = string(rune(0x10FFFF))
+		// combiningDiaeresis is U+0308, a mark that draws on whatever precedes
+		// it.
+		combiningDiaeresis = string(rune(0x0308))
+	)
+
+	tests := []struct {
+		name string
+		// in is the escaped string handed to the decoder.
+		in string
+		// want is the decoded string; unread when wantErr is set.
+		want string
+		// wantErr is whether in holds a backslash sequence EscapeLookalikePath
+		// never writes, which the decoder must refuse.
+		wantErr bool
+	}{
+		{name: "plain text is copied as it is", in: "Dark/Season 01/01 - Pilot.mp4", want: "Dark/Season 01/01 - Pilot.mp4"},
+		{name: "an escaped backslash", in: `AC\u{5C}DC`, want: `AC\DC`},
+		{name: "a lone zero names U+0000", in: `a\u{0}b`, want: "a" + nul + "b"},
+		{name: "the largest rune", in: `\u{10FFFF}`, want: maxRune},
+		{name: "the largest stray byte", in: `Lu\x{FF}gen`, want: "Lu\xFFgen"},
+		{name: "the smallest stray byte", in: `\x{80}`, want: "\x80"},
+		{name: "rune and byte escapes mixed with text", in: `a\u{5C}u{9}b\x{FF}c`, want: "a\\u{9}b\xFFc"},
+
+		{name: "a lone trailing backslash", in: `Lu\`, wantErr: true},
+		{name: "an unknown escape letter", in: `\q{41}`, wantErr: true},
+		{name: "a rune escape with no brace", in: `\u41`, wantErr: true},
+		{name: "an unclosed brace", in: `\u{41`, wantErr: true},
+		{name: "empty braces", in: `\u{}`, wantErr: true},
+		{name: "lower-case hexadecimal", in: `\u{1f}`, wantErr: true},
+		{name: "a leading zero", in: `\u{041}`, wantErr: true},
+		{name: "a byte escape naming a valid ASCII byte", in: `\x{7F}`, wantErr: true},
+		{name: "a byte escape naming a value past one byte", in: `\x{100}`, wantErr: true},
+		{name: "a surrogate", in: `\u{D800}`, wantErr: true},
+		{name: "a value past the largest rune", in: `\u{110000}`, wantErr: true},
+		{name: "a non-hexadecimal digit", in: `\u{G}`, wantErr: true},
+		{name: "byte escapes that together spell a rune", in: `\x{C3}\x{A4}`, wantErr: true},
+		{name: "a byte escape completing a raw lead byte", in: "\xC3" + `\x{A4}`, wantErr: true},
+		{name: "a byte escape led into a raw continuation byte", in: `\x{C3}` + "\xA4", wantErr: true},
+		{name: "a raw stray byte", in: "Lu\xFFgen", wantErr: true},
+		{name: "a raw mark after a rune escape", in: `Lu\u{34F}` + combiningDiaeresis + "gen", wantErr: true},
+		{name: "a raw mark after a byte escape", in: `Lu\x{FF}` + combiningDiaeresis + "gen", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: decodeLookalikeEscapes' decoded string, or
+			// that it returns an error.
+			t.Parallel()
+
+			got, err := decodeLookalikeEscapes(tc.in)
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("decodeLookalikeEscapes(%q) = %q, want an error — accepting a "+
+						"spelling the escape never writes would let it start writing one with "+
+						"nothing to notice", tc.in, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decodeLookalikeEscapes(%q) returned %v, want %q", tc.in, err, tc.want)
+			}
+			if got != tc.want {
+				t.Errorf("decodeLookalikeEscapes(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }
