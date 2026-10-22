@@ -245,6 +245,65 @@ const (
 // no filesystem folds the joiner away.
 const lookalikeSeriesFolder = "Dark" + string(rune(0x034F))
 
+// withheldSlot is the state checkWithheldSlot holds a later scan to in the
+// episode-twin scenarios (#419, #423, #429): what the first scan indexed for
+// Dark's only season, and the report a twin of episode 2 must produce.
+type withheldSlot struct {
+	// db is the index the scans write.
+	db *storage.DB
+	// libraryID is the root the series sits under, whose report is compared.
+	libraryID string
+	// seriesID is Dark's Series.ID.
+	seriesID string
+	// season is the first scan's only season row. Its ID is what a later scan
+	// must keep; the episode count is held to two, the fixture's own.
+	season library.Season
+	// episodes are the first scan's episode rows, in the order episodesOf
+	// returns them.
+	episodes []library.Episode
+	// report is the root's wanted report as unmatchedPairs renders it, so
+	// sorted: the twin's entry and the original's, and nothing else.
+	report []string
+	// twin names the second claimant for the failure message — "a lookalike
+	// file", say — since each scenario's twin is a different kind of lookalike.
+	twin string
+}
+
+// checkWithheldSlot asserts the state every scan after a twin appears must
+// leave: the first scan's season and episode rows intact — episode 2 still on
+// the original file — and both claimants of slot 2 reported for the collision.
+// scan names the run for the failure message.
+func checkWithheldSlot(t *testing.T, slot withheldSlot, scan string) {
+	t.Helper()
+
+	seasons := seasonsOf(t, slot.db, slot.seriesID)
+	// The twin has its own media_file row but holds no slot, so the count stays
+	// at the fixture's two episodes even though the season folder now has three files.
+	if len(seasons) != 1 || seasons[0].ID != slot.season.ID || seasons[0].EpisodeCount != 2 {
+		t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
+			"with both episodes — a withheld slot writes nothing, so it removes nothing either",
+			scan, seasons, slot.season.ID)
+	}
+
+	episodes := episodesOf(t, slot.db, slot.seriesID)
+	if len(episodes) != len(slot.episodes) {
+		t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — %s must not "+
+			"take a household's indexed episode away", scan, episodes, slot.episodes, slot.twin)
+	}
+	for i, episode := range episodes {
+		if episode.ID != slot.episodes[i].ID || episode.MediaFileID != slot.episodes[i].MediaFileID {
+			t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
+				"same file, so the slot still plays what the household put there",
+				scan, i, episode, slot.episodes[i])
+		}
+	}
+
+	if got := unmatchedPairs(unmatchedFor(t, slot.db, slot.libraryID)); !slices.Equal(got, slot.report) {
+		t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
+			"original included, and nothing else", scan, got, slot.report)
+	}
+}
+
 // TestRescan checks how a scan reconciles a library that changed. See the file
 // header for the scenario list.
 func TestRescan(t *testing.T) {
@@ -1301,49 +1360,25 @@ func TestRescan(t *testing.T) {
 		// filesystem keeps the two names apart.
 		writeMedia(t, series, "Dark/Season 01/"+episodeTwoTwin, defaultFiller)
 
-		// The twin's path escaped, the original's raw under the Indexed
+		// The first scan's rows, and the report every later scan must leave:
+		// the twin's path escaped, the original's raw under the Indexed
 		// variant, since it is the file episode 2 still plays from (#424).
-		wantReport := []string{
-			"Dark/Season 01/" + episodeTwoTwinEscaped + ": " + naming.ReasonConfusableEpisode,
-			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
-		}
-		// checkWithheldSlot asserts the state every later scan must leave: the
-		// first scan's season and episode rows intact — episode 2 still on the
-		// original file — and both claimants of slot 2 reported for the
-		// collision. scan names the run for the failure message.
-		checkWithheldSlot := func(t *testing.T, scan string) {
-			t.Helper()
-
-			seasons := seasonsOf(t, db, dark.ID)
-			if len(seasons) != 1 || seasons[0].ID != before[0].ID || seasons[0].EpisodeCount != 2 {
-				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
-					"with both episodes — a withheld slot writes nothing, so it removes nothing either",
-					scan, seasons, before[0].ID)
-			}
-
-			episodes := episodesOf(t, db, dark.ID)
-			if len(episodes) != len(episodesBefore) {
-				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — a lookalike "+
-					"file must not take a household's indexed episode away", scan, episodes,
-					episodesBefore)
-			}
-			for i, episode := range episodes {
-				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
-					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
-						"same file, so the slot still plays what the household put there",
-						scan, i, episode, episodesBefore[i])
-				}
-			}
-
-			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
-				t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
-					"original included, and nothing else", scan, got, wantReport)
-			}
+		slot := withheldSlot{
+			db:        db,
+			libraryID: roots[0].ID,
+			seriesID:  dark.ID,
+			season:    before[0],
+			episodes:  episodesBefore,
+			report: []string{
+				"Dark/Season 01/" + episodeTwoTwinEscaped + ": " + naming.ReasonConfusableEpisode,
+				"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
+			},
+			twin: "a lookalike file",
 		}
 
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 2})
-		checkWithheldSlot(t, "the rescan that added the lookalike")
+		checkWithheldSlot(t, slot, "the rescan that added the lookalike")
 		// Walked and probed like any other file, and reported rather than
 		// refused, so it has its row.
 		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoTwin)
@@ -1355,13 +1390,13 @@ func TestRescan(t *testing.T) {
 		// as updated, exactly as scan_test.go's full-scan scenario shows.
 		status = runScan(t, s, scanner.Request{Full: true})
 		checkCounts(t, status.Counts, counts{seen: 3, updated: 3, unmatched: 2})
-		checkWithheldSlot(t, "a full rescan")
+		checkWithheldSlot(t, slot, "a full rescan")
 
 		// Nothing changed on disk: the withheld state is stable rather than
 		// churning.
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
-		checkWithheldSlot(t, "an unchanged rescan")
+		checkWithheldSlot(t, slot, "an unchanged rescan")
 	})
 
 	t.Run("an extension twin beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
@@ -1403,60 +1438,36 @@ func TestRescan(t *testing.T) {
 
 		writeMedia(t, series, "Dark/Season 01/"+episodeTwoExtensionTwin, defaultFiller)
 
-		// An extension twin has nothing to escape — the difference is drawn —
-		// so only the original's reason changes, to the Indexed variant (#424).
-		wantReport := []string{
-			"Dark/Season 01/" + episodeTwoExtensionTwin + ": " + naming.ReasonConfusableEpisode,
-			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
-		}
-		// checkWithheldSlot asserts the state both later scans must leave: the
-		// first scan's season and episode rows intact, episode 2 still on the
-		// .mp4, and both claimants of slot 2 reported. scan names the run for
-		// the failure message.
-		checkWithheldSlot := func(t *testing.T, scan string) {
-			t.Helper()
-
-			seasons := seasonsOf(t, db, dark.ID)
-			if len(seasons) != 1 || seasons[0].ID != before[0].ID || seasons[0].EpisodeCount != 2 {
-				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
-					"with both episodes — a withheld slot writes nothing, so it removes nothing either",
-					scan, seasons, before[0].ID)
-			}
-
-			episodes := episodesOf(t, db, dark.ID)
-			if len(episodes) != len(episodesBefore) {
-				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — a twin under "+
-					"another extension must not take a household's indexed episode away", scan,
-					episodes, episodesBefore)
-			}
-			for i, episode := range episodes {
-				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
-					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
-						"same file, so the slot still plays what the household put there",
-						scan, i, episode, episodesBefore[i])
-				}
-			}
-
-			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
-				t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
-					"original included, and nothing else", scan, got, wantReport)
-			}
+		// The first scan's rows, and the report every later scan must leave. An
+		// extension twin has nothing to escape — the difference is drawn — so
+		// only the original's reason changes, to the Indexed variant (#424).
+		slot := withheldSlot{
+			db:        db,
+			libraryID: roots[0].ID,
+			seriesID:  dark.ID,
+			season:    before[0],
+			episodes:  episodesBefore,
+			report: []string{
+				"Dark/Season 01/" + episodeTwoExtensionTwin + ": " + naming.ReasonConfusableEpisode,
+				"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
+			},
+			twin: "a twin under another extension",
 		}
 
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 2})
-		checkWithheldSlot(t, "the rescan that added the twin")
+		checkWithheldSlot(t, slot, "the rescan that added the twin")
 		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoExtensionTwin)
 
 		// A full rescan re-reads every file and must reach the same answer, as
 		// in the scenario above.
 		status = runScan(t, s, scanner.Request{Full: true})
 		checkCounts(t, status.Counts, counts{seen: 3, updated: 3, unmatched: 2})
-		checkWithheldSlot(t, "a full rescan")
+		checkWithheldSlot(t, slot, "a full rescan")
 
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
-		checkWithheldSlot(t, "an unchanged rescan")
+		checkWithheldSlot(t, slot, "an unchanged rescan")
 	})
 
 	t.Run("a separator twin beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
@@ -1496,60 +1507,36 @@ func TestRescan(t *testing.T) {
 
 		writeMedia(t, series, "Dark/Season 01/"+episodeTwoSeparatorTwin, defaultFiller)
 
-		// A separator twin has nothing to escape — the hyphen is drawn on the
+		// The first scan's rows, and the report every later scan must leave. A
+		// separator twin has nothing to escape — the hyphen is drawn on the
 		// share, and only the app's title drops it — so only the original's
 		// reason changes, to the Indexed variant (#424).
-		wantReport := []string{
-			"Dark/Season 01/" + episodeTwoSeparatorTwin + ": " + naming.ReasonConfusableEpisode,
-			"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
-		}
-		// checkWithheldSlot asserts the state every later scan must leave: the
-		// first scan's season and episode rows intact, episode 2 still on the
-		// original, and both claimants of slot 2 reported. scan names the run
-		// for the failure message.
-		checkWithheldSlot := func(t *testing.T, scan string) {
-			t.Helper()
-
-			seasons := seasonsOf(t, db, dark.ID)
-			if len(seasons) != 1 || seasons[0].ID != before[0].ID || seasons[0].EpisodeCount != 2 {
-				t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
-					"with both episodes — a withheld slot writes nothing, so it removes nothing either",
-					scan, seasons, before[0].ID)
-			}
-
-			episodes := episodesOf(t, db, dark.ID)
-			if len(episodes) != len(episodesBefore) {
-				t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — a twin the app "+
-					"shows under the same title must not take a household's indexed episode away", scan,
-					episodes, episodesBefore)
-			}
-			for i, episode := range episodes {
-				if episode.ID != episodesBefore[i].ID || episode.MediaFileID != episodesBefore[i].MediaFileID {
-					t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
-						"same file, so the slot still plays what the household put there",
-						scan, i, episode, episodesBefore[i])
-				}
-			}
-
-			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Equal(got, wantReport) {
-				t.Errorf("after %s, the root reports %q, want %q — both claimants of the slot, the "+
-					"original included, and nothing else", scan, got, wantReport)
-			}
+		slot := withheldSlot{
+			db:        db,
+			libraryID: roots[0].ID,
+			seriesID:  dark.ID,
+			season:    before[0],
+			episodes:  episodesBefore,
+			report: []string{
+				"Dark/Season 01/" + episodeTwoSeparatorTwin + ": " + naming.ReasonConfusableEpisode,
+				"Dark/Season 01/" + episodeTwo + ": " + scanner.ReasonConfusableEpisodeIndexed,
+			},
+			twin: "a twin the app shows under the same title",
 		}
 
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, added: 1, unmatched: 2})
-		checkWithheldSlot(t, "the rescan that added the twin")
+		checkWithheldSlot(t, slot, "the rescan that added the twin")
 		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoSeparatorTwin)
 
 		// A full rescan re-reads every file and must reach the same answer.
 		status = runScan(t, s, scanner.Request{Full: true})
 		checkCounts(t, status.Counts, counts{seen: 3, updated: 3, unmatched: 2})
-		checkWithheldSlot(t, "a full rescan")
+		checkWithheldSlot(t, slot, "a full rescan")
 
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, unmatched: 2})
-		checkWithheldSlot(t, "an unchanged rescan")
+		checkWithheldSlot(t, slot, "an unchanged rescan")
 	})
 
 	t.Run("a zero-width twin beside an indexed episode is reported under a path that tells the two apart", func(t *testing.T) {
@@ -1789,9 +1776,7 @@ func TestRescan(t *testing.T) {
 			}
 			for i, season := range seasons {
 				was := seasonsBefore[i]
-				if season.ID != was.ID || season.Number != was.Number || season.FolderName != was.FolderName ||
-					season.NumberingMode != was.NumberingMode || season.EpisodeCount != was.EpisodeCount ||
-					!season.UpdatedAt.Equal(was.UpdatedAt) {
+				if !sameSeasonRow(season, was) {
 					t.Errorf("after %s, season %d is %+v, want the first scan's %+v — a withheld slot "+
 						"must leave the forced numbering mode standing", scan, i, season, was)
 				}
@@ -1804,11 +1789,7 @@ func TestRescan(t *testing.T) {
 			}
 			for i, episode := range episodes {
 				was := episodesBefore[i]
-				if episode.ID != was.ID || episode.MediaFileID != was.MediaFileID ||
-					episode.SeasonID != was.SeasonID || episode.SeasonNumber != was.SeasonNumber ||
-					episode.EpisodeNumber != was.EpisodeNumber ||
-					!equal(episode.AbsoluteNumber, was.AbsoluteNumber) || episode.Title != was.Title ||
-					!episode.UpdatedAt.Equal(was.UpdatedAt) {
+				if !sameEpisodeRow(episode, was) {
 					t.Errorf("after %s, episode %d is %+v (absolute %s), want the first scan's %+v "+
 						"(absolute %s) — renumbered under detected numbering, the season's episodes "+
 						"would move off the slots the household forced", scan, i, episode,
@@ -1936,9 +1917,7 @@ func TestRescan(t *testing.T) {
 					seasonsBefore)
 			}
 			was := seasonsBefore[0]
-			if season := seasons[0]; season.ID != was.ID || season.Number != was.Number ||
-				season.FolderName != was.FolderName || season.NumberingMode != was.NumberingMode ||
-				season.EpisodeCount != was.EpisodeCount || !season.UpdatedAt.Equal(was.UpdatedAt) {
+			if season := seasons[0]; !sameSeasonRow(season, was) {
 				t.Errorf("after %s, Dark's season is %+v, want the first scan's %+v", scan, season, was)
 			}
 
@@ -1949,11 +1928,7 @@ func TestRescan(t *testing.T) {
 			}
 			for i, episode := range episodes {
 				was := episodesBefore[i]
-				if episode.ID != was.ID || episode.MediaFileID != was.MediaFileID ||
-					episode.SeasonID != was.SeasonID || episode.SeasonNumber != was.SeasonNumber ||
-					episode.EpisodeNumber != was.EpisodeNumber ||
-					!equal(episode.AbsoluteNumber, was.AbsoluteNumber) || episode.Title != was.Title ||
-					!episode.UpdatedAt.Equal(was.UpdatedAt) {
+				if !sameEpisodeRow(episode, was) {
 					t.Errorf("after %s, episode %d is %+v, want the first scan's %+v", scan, i, episode, was)
 				}
 			}

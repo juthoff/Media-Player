@@ -49,6 +49,18 @@
 //     checks: that New still succeeds, Status.State, Status.Error,
 //     Status.Report, the five counters, and that the rows an earlier scan wrote
 //     are all still there
+//  4. sameSeasonRow tells a rewritten season row from the one a scan left —
+//     checks: that a change to each of ID, Number, FolderName, NumberingMode,
+//     EpisodeCount and UpdatedAt makes it report false, that a change to
+//     SeriesID, Title or AddedAt does not, and that UpdatedAt read back in
+//     another location still counts as the same instant
+//  5. sameEpisodeRow tells a rewritten episode row from the one a scan left —
+//     checks: that a change to each of ID, MediaFileID, SeasonID, SeasonNumber,
+//     EpisodeNumber, AbsoluteNumber (set, cleared or renumbered), Title and
+//     UpdatedAt makes it report false, that a change to SeriesID,
+//     DurationSeconds, ImageID or AddedAt does not, that an equal
+//     AbsoluteNumber behind a different pointer still matches, and that two
+//     rows both leaving AbsoluteNumber unset match
 //
 // Out of scope:
 //   - The indexing itself, which scan_test.go and rescan_test.go drive.
@@ -1322,6 +1334,31 @@ func equal[T comparable](got, want *T) bool {
 	return *got == *want
 }
 
+// sameSeasonRow reports whether a season row reads back as the one a previous
+// scan left, judged on its ID, Number, FolderName, NumberingMode, EpisodeCount
+// and UpdatedAt — compared in one place so a scenario that holds a season still
+// (#426) cannot check fewer of them than another. SeriesID, Title and AddedAt
+// are not compared; a caller that needs them asserts them itself. UpdatedAt
+// goes through Equal rather than ==, which would also compare the time.Time's
+// location and monotonic reading.
+func sameSeasonRow(got, want library.Season) bool {
+	return got.ID == want.ID && got.Number == want.Number && got.FolderName == want.FolderName &&
+		got.NumberingMode == want.NumberingMode && got.EpisodeCount == want.EpisodeCount &&
+		got.UpdatedAt.Equal(want.UpdatedAt)
+}
+
+// sameEpisodeRow is sameSeasonRow for an episode row: its ID, its place in the
+// season, the file it plays, its title and UpdatedAt. AbsoluteNumber is
+// compared by value, with nil on both sides a match. SeriesID,
+// DurationSeconds, ImageID and AddedAt are not compared; a caller that needs
+// them asserts them itself.
+func sameEpisodeRow(got, want library.Episode) bool {
+	return got.ID == want.ID && got.MediaFileID == want.MediaFileID &&
+		got.SeasonID == want.SeasonID && got.SeasonNumber == want.SeasonNumber &&
+		got.EpisodeNumber == want.EpisodeNumber && equal(got.AbsoluteNumber, want.AbsoluteNumber) &&
+		got.Title == want.Title && got.UpdatedAt.Equal(want.UpdatedAt)
+}
+
 // TestNew checks how a Scanner is built and what it reports before and without
 // a usable ffprobe. See the file header for the scenario list.
 func TestNew(t *testing.T) {
@@ -1532,6 +1569,150 @@ func TestNew(t *testing.T) {
 		if probes := fake.probes(t); len(probes) != 1 {
 			t.Errorf("ffprobe was run %d times, want the one probe of the first scan — the "+
 				"second scanner has no ffprobe to run at all", len(probes))
+		}
+	})
+}
+
+// TestSameSeasonRow proves sameSeasonRow compares every field it claims to and
+// none it claims to leave out. It is a test of a test helper, as
+// TestSkipFloodNameGuardsItsOwnPaddingWidth is, because the #426 scenarios
+// lean on it: a field it silently stopped comparing would let a rewritten
+// season row through every one of them. See the file header for the scenario
+// list.
+func TestSameSeasonRow(t *testing.T) {
+	t.Parallel()
+
+	// One instant, and the same instant as another location reads it back —
+	// the case == would get wrong and Equal must not.
+	updated := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
+	title := "Die Reise"
+	// base is a season row with every field set, so that zeroing or changing
+	// any one of them is a difference the predicate can see.
+	base := library.Season{
+		ID:            "season-1",
+		SeriesID:      "series-1",
+		Number:        1,
+		FolderName:    "Staffel 01",
+		Title:         &title,
+		NumberingMode: library.NumberingAbsolute,
+		EpisodeCount:  2,
+		AddedAt:       updated.Add(-time.Hour),
+		UpdatedAt:     updated,
+	}
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// mutate changes the copy of base handed to the predicate as got.
+		mutate func(*library.Season)
+		// want is what sameSeasonRow(got, base) must report.
+		want bool
+	}{
+		{"an identical row matches", func(*library.Season) {}, true},
+		{"another ID does not match", func(s *library.Season) { s.ID = "season-2" }, false},
+		{"another Number does not match", func(s *library.Season) { s.Number = 2 }, false},
+		{"another FolderName does not match", func(s *library.Season) { s.FolderName = "Season 01" }, false},
+		{"another NumberingMode does not match", func(s *library.Season) { s.NumberingMode = library.NumberingSeasonRelative }, false},
+		{"another EpisodeCount does not match", func(s *library.Season) { s.EpisodeCount = 3 }, false},
+		{"a later UpdatedAt does not match", func(s *library.Season) { s.UpdatedAt = updated.Add(time.Second) }, false},
+		{"UpdatedAt in another location still matches", func(s *library.Season) { s.UpdatedAt = updated.In(time.FixedZone("CET", 3600)) }, true},
+		{"another SeriesID is not compared", func(s *library.Season) { s.SeriesID = "series-2" }, true},
+		{"a missing Title is not compared", func(s *library.Season) { s.Title = nil }, true},
+		{"another AddedAt is not compared", func(s *library.Season) { s.AddedAt = updated.Add(-2 * time.Hour) }, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: sameSeasonRow's verdict for base against a copy
+			// differing in the one field the subtest names.
+			t.Parallel()
+
+			got := base
+			tc.mutate(&got)
+			if verdict := sameSeasonRow(got, base); verdict != tc.want {
+				t.Errorf("sameSeasonRow(%+v, %+v) = %t, want %t", got, base, verdict, tc.want)
+			}
+		})
+	}
+}
+
+// TestSameEpisodeRow is TestSameSeasonRow for sameEpisodeRow, with the
+// optional AbsoluteNumber compared by value rather than by pointer. See the
+// file header for the scenario list.
+func TestSameEpisodeRow(t *testing.T) {
+	t.Parallel()
+
+	updated := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
+	absolute, duration, image := 2, 3600.0, "image-1"
+	// base is an episode row with every field set, optional ones included, so
+	// that clearing or changing any one of them is a difference the predicate
+	// can see.
+	base := library.Episode{
+		ID:              "episode-1",
+		SeriesID:        "series-1",
+		SeasonID:        "season-1",
+		MediaFileID:     "file-1",
+		SeasonNumber:    2,
+		EpisodeNumber:   1,
+		AbsoluteNumber:  &absolute,
+		Title:           "Lügen",
+		DurationSeconds: &duration,
+		ImageID:         &image,
+		AddedAt:         updated.Add(-time.Hour),
+		UpdatedAt:       updated,
+	}
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// mutate changes the copy of base handed to the predicate as got.
+		mutate func(*library.Episode)
+		// want is what sameEpisodeRow(got, base) must report.
+		want bool
+	}{
+		{"an identical row matches", func(*library.Episode) {}, true},
+		{"another ID does not match", func(e *library.Episode) { e.ID = "episode-2" }, false},
+		{"another MediaFileID does not match", func(e *library.Episode) { e.MediaFileID = "file-2" }, false},
+		{"another SeasonID does not match", func(e *library.Episode) { e.SeasonID = "season-2" }, false},
+		{"another SeasonNumber does not match", func(e *library.Episode) { e.SeasonNumber = 1 }, false},
+		{"another EpisodeNumber does not match", func(e *library.Episode) { e.EpisodeNumber = 2 }, false},
+		{"a cleared AbsoluteNumber does not match", func(e *library.Episode) { e.AbsoluteNumber = nil }, false},
+		{"another AbsoluteNumber does not match", func(e *library.Episode) { other := 3; e.AbsoluteNumber = &other }, false},
+		{"the same AbsoluteNumber behind another pointer matches", func(e *library.Episode) { same := absolute; e.AbsoluteNumber = &same }, true},
+		{"another Title does not match", func(e *library.Episode) { e.Title = "Lügen -" }, false},
+		{"a later UpdatedAt does not match", func(e *library.Episode) { e.UpdatedAt = updated.Add(time.Second) }, false},
+		{"UpdatedAt in another location still matches", func(e *library.Episode) { e.UpdatedAt = updated.In(time.FixedZone("CET", 3600)) }, true},
+		{"another SeriesID is not compared", func(e *library.Episode) { e.SeriesID = "series-2" }, true},
+		{"a missing DurationSeconds is not compared", func(e *library.Episode) { e.DurationSeconds = nil }, true},
+		{"a missing ImageID is not compared", func(e *library.Episode) { e.ImageID = nil }, true},
+		{"another AddedAt is not compared", func(e *library.Episode) { e.AddedAt = updated.Add(-2 * time.Hour) }, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: sameEpisodeRow's verdict for base against a
+			// copy differing in the one field the subtest names.
+			t.Parallel()
+
+			got := base
+			tc.mutate(&got)
+			if verdict := sameEpisodeRow(got, base); verdict != tc.want {
+				t.Errorf("sameEpisodeRow(%+v, %+v) = %t, want %t", got, base, verdict, tc.want)
+			}
+		})
+	}
+
+	// base set AbsoluteNumber, so the table never reaches the case where both
+	// rows leave it unset — the season-relative episode every non-absolute
+	// season holds, and the one equal's nil-against-nil branch exists for.
+	t.Run("an AbsoluteNumber unset on both rows matches", func(t *testing.T) {
+		// Attributes checked: sameEpisodeRow's verdict for two rows that both
+		// leave AbsoluteNumber nil.
+		t.Parallel()
+
+		want := base
+		want.AbsoluteNumber = nil
+		got := want
+		if !sameEpisodeRow(got, want) {
+			t.Errorf("sameEpisodeRow(%+v, %+v) = false, want true", got, want)
 		}
 	})
 }
