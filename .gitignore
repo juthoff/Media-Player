@@ -62,10 +62,11 @@ node_modules/
 /server/data/
 
 # Secrets. Covers the credential-shaped paths from the Read deny list in
-# .claude/settings.json and from .claude/hooks/guard-local-only-staging.sh, so
-# git refuses them even when a hook is not in play. Keep the three lists in
-# step: a path that only one of them knows about is a path that can be
-# committed.
+# .claude/settings.json, from .claude/hooks/guard-local-only-staging.sh and
+# from .rgignore (which .claude/hooks/block-sensitive-paths.sh reads, and which
+# keeps rg out of them), so git refuses them even when a hook is not in play.
+# Keep the four lists in step: a path that only one of them knows about is a
+# path that can be read or committed.
 .env
 .env.*
 # A local server configuration file. The README documents a `streaming.signingKey`

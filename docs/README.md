@@ -67,9 +67,10 @@ the reason [`../ios/README.md`](../ios/README.md) is useful despite documenting 
 - **Build output** — `bin/`, `web/dist/`, `server/internal/webui/dist/` — gets nothing. None of it
   is tracked.
 - **A subdirectory already covered by its parent as part of a set.** `.claude/agents/`,
-  `.claude/commands/`, `.claude/hooks/` and `.claude/bin/` are documented together in
+  `.claude/skills/`, `.claude/rules/`, `.claude/jq/`, `.claude/hooks/` (with its `lib/` and
+  `test/`) and `.claude/bin/` are documented together in
   [`../.claude/README.md`](../.claude/README.md), because they are one configuration read as one
-  thing; splitting them into four would fragment it. Likewise `packages/api-client/src/`, which its
+  thing; splitting them up would fragment it. Likewise `packages/api-client/src/`, which its
   own package README already covers. The rule is one README per *unit*, not per
   node. The test is simple: if the README you are about to write would mostly say "see the parent",
   the parent was enough — and if the parent cannot explain the subdirectory without ballooning, it

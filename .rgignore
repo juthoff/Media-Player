@@ -1,0 +1,25 @@
+# Credential-shaped paths rg must never search and Claude must never read.
+#
+# This is the fourth credential list, beside .gitignore's "Secrets" block, the Read deny list in
+# .claude/settings.json and the staging guard .claude/hooks/guard-local-only-staging.sh. Keep the
+# four in step: a path only one of them knows about is a path that can leak past the other three.
+# .claude/hooks/block-sensitive-paths.sh reads this file and denies any Bash command that names
+# one of these patterns or an existing file matching one; rg honours it on its own.
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+*.smbcredentials
+secrets/
+**/addon/options.json
+deploy/addon/**/options.json
+/config.yaml
+/config.yml
+/server/config.yaml
+/server/config.yml
+*.local.yaml
+*.local.yml

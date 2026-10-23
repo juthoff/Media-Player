@@ -51,7 +51,10 @@ GitHub issues on the repository `origin` points at. Always discover current stat
 `.claude/bin/gh` before acting — never assume what is or isn't already tracked.
 
 - List open follow-ups: `.claude/bin/gh issue list --state open --limit 200`
-- Search before creating (dedupe): `.claude/bin/gh issue list --search "<keywords> in:title,body" --state all`
+- Search before creating (dedupe): a multi-word `--search "…"` needs quotes the shell rules refuse,
+  so list and filter instead:
+  `.claude/bin/gh issue list --state all --limit 200 --json number,state,title,body | jq -f .claude/jq/issue-lines.jq | grep -i -e <keyword> -e <keyword>`
+  (one `-e` per keyword; `.` stands in for a space inside a phrase).
 - View one: `.claude/bin/gh issue view <number>`
 
 ### Labels
@@ -75,9 +78,10 @@ Use labels so issues stay filterable. Apply, per issue:
   `bug`, `enhancement`, `tests`.
 
 Run `.claude/bin/gh label list` before applying labels — it is the authority on what exists, and the set above
-may have grown. If a label genuinely does not exist yet, create it first (`.claude/bin/gh label create
-"<name>" --color <hex> --description "<desc>"`). Reuse existing labels rather than inventing
-near-duplicates.
+may have grown. If a label genuinely does not exist yet, create it first
+(`.claude/bin/gh label create <name> --color <hex>`; label names here carry no spaces, so no quotes
+are needed, and a description with spaces cannot be passed under the shell rules — leave it off and
+mention that in the report). Reuse existing labels rather than inventing near-duplicates.
 
 ### Milestones
 
@@ -99,9 +103,13 @@ a previous run** — milestones get added, renamed, retitled and closed, and a s
 wrong routing and a failed command. Start every add operation with:
 
 ```sh
-.claude/bin/gh api repos/:owner/:repo/milestones \
-  --jq '.[] | "\(.number)\t\(.title)\topen=\(.open_issues)\t\(.description // "")"'
+.claude/bin/gh api repos/juthoff/Media-Player/milestones | jq -f .claude/jq/milestones.jq
 ```
+
+The repository is named literally: `settings.json` denies the `:owner/:repo` and `{owner}/{repo}`
+placeholder forms, and the jq program lives in a tracked file because the shell rules refuse the
+quotes an inline `--jq '…'` needs. The program prints one line per milestone: number, title, open
+issue count and description.
 
 Two things to take from that output:
 
@@ -112,7 +120,8 @@ Two things to take from that output:
   covers ("ffprobe inspection, path and episode-number parsing, incremental scanner, thumbnails"),
   so match the follow-up against those descriptions rather than against any categorisation in this
   file. If a milestone has no description, fall back to its issues:
-  `.claude/bin/gh issue list --milestone "<title>" --state all --limit 50`.
+  `.claude/bin/gh issue list --milestone <number> --state all --limit 50` (the number, since the
+  title has spaces and quotes are refused).
 
 Add `--state open` to the API call if you want to exclude closed milestones; a closed milestone is
 almost never the right home for new work.
@@ -146,8 +155,8 @@ You cannot prompt the user directly — your report is your only channel — so:
 2. **Put an explicit question in your report**, at the top, not buried in a list. Name the issue,
    give the two or three candidate milestones by exact title, say in one line what each choice would
    imply about when the work happens, and state your own recommendation.
-3. **Include the ready-to-run command** so answering is one paste:
-   `.claude/bin/gh issue edit <number> --milestone "<exact title>"`.
+3. **Include the ready-to-run command** so answering is one paste. The user is not bound by the
+   hooks, so the plain form is fine here: `gh issue edit <number> --milestone "<exact title>"`.
 
 The agent that called you is responsible for putting that question to the user, so make it
 self-contained — assume the reader has not seen the rest of your reasoning.
@@ -155,21 +164,37 @@ self-contained — assume the reader has not seen the rest of your reasoning.
 Assign it at creation time rather than in a second pass, using a title straight from the fetch:
 
 ```sh
-.claude/bin/gh issue create --title "…" --body-file - \
-  --label "area:infra" --label "priority:medium" --milestone "<exact title from the fetch>"
+.claude/bin/gh api -X POST repos/juthoff/Media-Player/issues --input <tmp>/issue.json
 ```
+
+where `<tmp>/issue.json` was written with the Write tool into a listed temp subdirectory (or the
+session scratchpad) and reads, for example:
+
+```json
+{
+  "title": "[Server] Confine thumbnail cache paths to the cache root",
+  "body": "…full body…\n\n**Done when:** …",
+  "labels": ["area:server", "priority:medium"],
+  "milestone": 3
+}
+```
+
+`milestone` is the **number** from the fetch (the REST API takes the number, not the title). See
+**Passing text with spaces** below for why every create, edit and comment goes through a JSON file
+rather than `--title "…"`.
 
 **Then read it back. A zero exit code is not evidence the milestone stuck** — it is evidence the
 command ran, and the two are not the same claim. Check what is actually on the issue before you
 report anything about it:
 
 ```sh
-.claude/bin/gh issue view <number> --json number,milestone \
-  --jq '"\(.number)\t\(.milestone.title // "NO MILESTONE")"'
+.claude/bin/gh issue view <number> --json number,milestone | jq -f .claude/jq/issue-milestone.jq
 ```
 
-An issue that comes back `NO MILESTONE` is one to fix before reporting, not one to report as done:
-`.claude/bin/gh issue edit <number> --milestone "<exact title>"`, then read it back again. This
+(The program prints `<number>\t<milestone title>`, or `NO MILESTONE`.) An issue that comes back
+`NO MILESTONE` is one to fix before reporting, not one to report as done:
+`.claude/bin/gh api -X PATCH repos/juthoff/Media-Player/issues/<number> --input <tmp>/milestone.json`
+with `{"milestone": <number from the fetch>}`, then read it back again. This
 costs one extra call per issue, and it is the whole difference between reporting a milestone you
 set and reporting one you assumed.
 
@@ -188,6 +213,46 @@ continuing.
   criterion, so match that. Preserve any "Flagged by …" attribution and cross-reference related
   items (link sibling issues by `#number` once known).
 
+### Passing text with spaces
+
+The shell rules (see the last section) refuse `'` and `"` outside heredoc bodies, so a title, a
+milestone title, a comment or a close reason can never travel as a quoted CLI argument. Every
+operation that carries free text therefore goes through a JSON file written with the Write tool
+into a listed temp subdirectory (or this session's scratchpad) and `gh api … --input <file>`:
+
+| Operation | Call |
+|---|---|
+| Create | `.claude/bin/gh api -X POST repos/juthoff/Media-Player/issues --input <tmp>/issue.json` — `title`, `body`, `labels`, `milestone` (number) |
+| Edit title / milestone / labels | `.claude/bin/gh api -X PATCH repos/juthoff/Media-Player/issues/<n> --input <tmp>/patch.json` |
+| Comment | `.claude/bin/gh issue comment <n> --body-file <tmp>/comment.md` (or a `<<'EOF'` heredoc with `--body-file -`) |
+| Close | `.claude/bin/gh api -X PATCH repos/juthoff/Media-Player/issues/<n> --input <tmp>/close.json` with `{"state": "closed", "state_reason": "completed"}` or `"not_planned"`; comment first |
+| Reopen | `.claude/bin/gh issue reopen <n>` |
+| Attach as sub-issue | `.claude/bin/gh api -X POST repos/juthoff/Media-Player/issues/<parent>/sub_issues --input <tmp>/sub.json` with `{"sub_issue_id": <database id>}` — the `id` field (not `number`) from the create response or from `gh api repos/juthoff/Media-Player/issues/<m>` |
+| List sub-issues | `.claude/bin/gh api repos/juthoff/Media-Player/issues/<n>/sub_issues \| jq -f .claude/jq/issue-lines.jq` |
+
+Label-only and flag-only calls (`gh issue list`, `gh issue view`, `gh label list`,
+`gh issue reopen`) stay on the plain CLI. The repository is always named literally —
+`settings.json` denies the `:owner/:repo` and `{owner}/{repo}` placeholders.
+
+## Parent issue (sub-issues)
+
+A follow-up that is left over from the issue currently being worked is filed as a **sub-issue** of
+it, so the parent shows what remains open. Unrelated follow-ups stay standalone.
+
+- **Find the parent:** use the issue number the caller gives you. Otherwise take it from
+  `git branch --show-current` when the name matches `<type>/issue-<n>-<slug>`. Otherwise there is
+  no parent.
+- **Attach** when the follow-up is remaining scope of the parent or a direct consequence of it: a
+  deferred part, an edge case it left open, cleanup its change made necessary.
+- **Keep standalone** when it is an unrelated finding that merely surfaced during the work (a
+  different area or concern). When unsure, keep it standalone and say so in the report.
+- A closed parent (e.g. after the merge) is fine to attach to; it keeps the history traceable.
+- Never reparent an issue that already has a different parent — report it instead. Check with
+  `.claude/bin/gh api repos/juthoff/Media-Player/issues/<m>/parent` (404 means none).
+- A sub-issue's body starts with `Follow-up from #<n>.` and it still gets its own labels and its
+  own milestone — being a sub-issue does not exempt it from **Milestones**.
+- What is still open under a parent: the **List sub-issues** call above.
+
 ## Operations
 
 You perform one of three operations per request. Determine which from the caller's intent.
@@ -195,33 +260,34 @@ You perform one of three operations per request. Determine which from the caller
 ### 1. Add a follow-up → open an issue
 
 A new piece of deferred work surfaced. Before opening:
-- **Dedupe**: search existing open *and* closed issues (`.claude/bin/gh issue list --search …
-  --state all`) for one covering the same thing. If an open one exists, refine it
-  (`.claude/bin/gh issue edit`) instead of duplicating, and report that. If a closed one is being
-  reopened, prefer `.claude/bin/gh issue reopen`.
-- Open it with `.claude/bin/gh issue create --title "<title>" --body "<body>" --label "area:…"
-  --label "priority:…" --milestone "<exact milestone title>"` (add type labels as fitting). Pass
-  the body via `--body-file -` (heredoc) when it is long or contains backticks, to avoid
-  shell-quoting hazards. **The `--milestone` flag is not optional** — see **Milestones** for how to
-  pick one and for the narrow case where omitting it is defensible.
-- Report the new issue number, URL, labels and milestone.
+- **Dedupe**: list open *and* closed issues and grep them (see **The source of truth**) for one
+  covering the same thing. If an open one exists, refine it (PATCH, see **Passing text with
+  spaces**) instead of duplicating, and report that. If a closed one is being reopened, prefer
+  `.claude/bin/gh issue reopen`. If the existing issue belongs under the parent (see **Parent
+  issue**) and has no parent of its own, attach it with the **Attach as sub-issue** call.
+- Open it with the **Create** call: `title`, `body`, `labels` (one `area:*`, one `priority:*`,
+  type labels as fitting) and `milestone` in the JSON file. **The milestone is not optional** — see
+  **Milestones** for how to pick one and for the narrow case where omitting it is defensible. When
+  it belongs under the parent, start the body with `Follow-up from #<n>.` and attach it with the
+  **Attach as sub-issue** call right after creating it.
+- Report the new issue number, URL, labels, milestone, and `sub-issue of #<n>` or `standalone`.
 
 ### 2. Remove a follow-up (no longer relevant) → close as not-planned
 
-The item is obsolete, was decided against, or duplicates another. Close it with a reason:
-`.claude/bin/gh issue close <number> --reason "not planned" --comment "<why obsolete>"`. For a true
-duplicate, reference the survivor (`--comment "Duplicate of #<n>"`). State which issue you
-closed and why. No commit for a plain removal.
+The item is obsolete, was decided against, or duplicates another. Comment why (**Comment** call;
+for a true duplicate, `Duplicate of #<n>`), then close it as not planned (**Close** call with
+`"state_reason": "not_planned"`). State which issue you closed and why. No commit for a plain
+removal.
 
 ### 3. Complete a follow-up → close + prepare a commit
 
 The deferred work was actually done by the caller. Then:
 1. Prepare and create the commit that captures the completed work (see **Committing**).
-2. Close the issue, referencing the commit:
-   `.claude/bin/gh issue close <number> --reason completed --comment "Done in <short-sha>: <subject>"`.
-   (You may instead let a `Closes #<number>` trailer in the commit body auto-close it once
-   merged — but since this repo commits locally without an immediate PR/merge, prefer an
-   explicit `.claude/bin/gh issue close` so the issue closes now. Do not rely on the trailer alone.)
+2. Close the issue, referencing the commit: a **Comment** `Done in <short-sha>: <subject>`, then
+   `.claude/bin/gh issue close <number> --reason completed` (no free text, so the plain CLI is
+   fine). (You may instead let a `Closes #<number>` trailer in the commit body auto-close it once
+   merged — but since this repo commits locally without an immediate PR/merge, prefer the explicit
+   close so the issue closes now. Do not rely on the trailer alone.)
 
 ## Committing
 
@@ -257,8 +323,8 @@ report — do not retry the identical command.
 
 - Confirm auth and target repo once per session if uncertain: `gh auth status`,
   `.claude/bin/gh repo view --json nameWithOwner`.
-- For multi-line / backtick-heavy bodies, always use `--body-file -` with a heredoc rather
-  than `--body "..."` to avoid the shell mangling backticks and `$`.
+- Bodies, titles and comments never travel as quoted arguments — see **Passing text with
+  spaces**. A `<<'EOF'` heredoc into `--body-file -` is the one inline form the hooks accept.
 - If a `gh` command fails (rate limit, missing label, auth), report the exact error and what
   you tried — do not silently retry the identical command.
 
@@ -272,3 +338,29 @@ Report tightly:
 - For a completion: the commit hash and subject, the files staged, and that the issue was closed.
 - Anything ambiguous you had to decide, and any item you declined to add as a duplicate (name
   the existing issue number).
+- For every issue created: `sub-issue of #<n>` or `standalone`, and the reason when you kept an
+  item standalone because you were unsure.
+
+## Temporary files and shell rules
+
+- **Temporary files:** this repo's project tmp dir is `/private/tmp/claude-<uid>/<project path with
+  every / replaced by ->` — on this machine
+  `/private/tmp/claude-501/-Users-someone-git-Media-Player` — with an alias under `/tmp/`. Write
+  only in a subdirectory of it that is listed in `.claude/tmp-subdirs.allow`, or in this session's
+  own `<session-id>/scratchpad`. Name the subdirectory in the plan first; the edit that adds it to
+  the list is the approval. Create it with a literal `mkdir -p`, never `mktemp`, and never touch
+  anything there you did not create. `tmp-dir-guard.sh` refuses writes anywhere else under `/tmp`,
+  `/private/tmp` or `/var/folders`. The JSON files this agent feeds to `gh api --input` live there.
+- **Shell rules (hook-enforced):** no `cd`, `pushd` or `popd` — pass the directory to the tool
+  (`git -C <dir>`, `go -C server`, `npm -w <workspace>`) or use absolute paths. No shell variables
+  (`x=…`, `export`, `$HOME`) and no `for`/`while`/`until` loops: literal paths and values, one call
+  per item. No inline code (`node -e`, `python3 -c`, `perl -e`, `bash -c`, `| sh`, a heredoc into
+  an interpreter, `eval`, `source`): write the program to a listed temp file with the Write tool
+  and run it by its literal path. No redirects or `tee` into files outside the project tmp dir, no
+  `find -exec`/`-delete`, no `nvm`. In addition this repo refuses any `'` or `"` outside a heredoc
+  body, any `*`, `?` or `[`, a backslash before whitespace, `sed` and `awk` in any form, a path
+  outside the repository or the project tmp dir, and `{` followed by a quote. The escape hatches
+  are a quoted-delimiter heredoc (`<<'EOF'`) for text with spaces, quotes or JSON, `jq -f <file>`
+  for a jq program, and `gh api --input <file>` for request bodies. The commit message goes
+  through `git commit -F - <<'EOF'`. Prefer the Read/Grep/Glob tools, `rg`, `cut`, `head`, `tail`
+  and `jq`. See the "Shell rules" section of CLAUDE.md.

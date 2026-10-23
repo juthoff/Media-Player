@@ -41,17 +41,74 @@ basis so `go test -race` can run at all.
 `make generate` needs `npm ci` to have run first — the TypeScript generator is a workspace
 devDependency, not something the script installs.
 
-Bash commands use no shell variables, no loops and no quotes — literal paths and values, one call
-per item, a heredoc for text with spaces or newlines, or the Read/Grep/Glob tools.
-`.claude/hooks/deny-variables-and-loops.sh` and `.claude/hooks/deny-quotes.sh` enforce it.
-`permissions.blockReadsOutsideWorkingDirectories` prompts on any command it cannot analyze, so
-there is also no backslash-escaped whitespace, no glob character (`*`, `?`, `[`), no `sed` or `awk`,
-no path outside the repository or the scratchpad, and no `{` followed by a quote outside a
-quoted-delimiter heredoc — JSON goes in `<<'EOF'`. A search is
-`grep -n -e word -e two.words <literal paths>`, with `.` standing in for a space; a line range is
-the Read tool with an offset; a rename is the Edit tool; module source is `go -C server doc`.
-`deny-escaped-whitespace.sh`, `deny-globs.sh`, `deny-sed-awk.sh`, `deny-outside-paths.sh` and
-`deny-brace-quote.sh` enforce that.
+## Shell rules
+
+Every Bash command is checked by the hooks in `.claude/hooks/` before it runs. They exist because
+`permissions.blockReadsOutsideWorkingDirectories` prompts on any command it cannot analyze, and
+because quoted text is where inline programs hide. The rules, each enforced by a named hook:
+
+- **No `cd`, `pushd` or `popd`** (`block-cd.sh`). Use `go -C server`, `git -C`, `npm -w` and
+  absolute paths.
+- **No shell variables, assignments or loops** (`no-shell-variables.sh`): no `$NAME`, `${…}`,
+  `NAME=value` in command position, `for`/`while`/`until`, `export`/`read`/`let`/`mapfile`.
+  Literal paths and values, one call per item.
+- **No inline code** (`block-inline-code.sh`): no `node -e`, `python -c`, `perl -e`, `bash -c`,
+  `eval`, `source`, no interpreter reading its program from stdin, no `curl … | sh`. Code goes into
+  a file under the project tmp dir with the Write tool and runs by its literal path.
+- **No shapes that prompt** (`block-prompt-shapes.sh`): redirects and `tee` only to `/dev/null`
+  or under the project tmp dir, no `find -exec`/`-delete`, no `nvm`.
+- **No quotes** (`deny-quotes.sh`): no `'` or `"` anywhere outside a heredoc body. A commit
+  message is `git commit -F - <<'EOF'`, an issue body `--body-file - <<'EOF'`.
+- **No globs** (`deny-globs.sh`): no `*`, `?` or `[`. Files are named literally; `grep -r`
+  searches a directory; `rg -t go` narrows by type.
+- **No backslash-escaped whitespace** (`deny-escaped-whitespace.sh`): a space in a pattern is `.`,
+  terms go in separate `-e` flags.
+- **No `sed` or `awk`** (`deny-sed-awk.sh`): a line range is the Read tool with an offset, a
+  replacement is the Edit tool. jq programs live in files under `.claude/jq/` and run as
+  `jq -f <file>`; `--jq` is never used.
+- **No paths outside the repository or the project tmp dir** (`deny-outside-paths.sh`,
+  `tmp-dir-guard.sh`): no `~`, no `..`, no `/tmp/x`, no `mktemp`. Module source is
+  `go -C server doc <pkg>` or `go -C server list -m -json <mod>`.
+- **No `{` followed by a quote** outside a quoted-delimiter heredoc (`deny-brace-quote.sh`): JSON
+  goes in `<<'EOF'` or in a file redirected with `<`.
+- **Credential paths are never read** (`block-sensitive-paths.sh`): the globs in `.rgignore` —
+  the same set `.gitignore`, the Read deny list and `guard-local-only-staging.sh` know — are
+  refused on the command line, and `rg --no-ignore` is refused with them.
+- **Data files under a `scripts/` folder are never opened** (`block-scripts-data-reads.sh`);
+  only code and `.md` there are.
+
+**Temporary files** live only in this repo's project tmp dir,
+`/private/tmp/claude-<uid>/<project dir with / as ->` (alias under `/tmp/`), and inside it only in
+the session's own `<session-id>/scratchpad` or in a subdirectory listed in
+`.claude/tmp-subdirs.allow`. A new subdirectory is named in the plan first and then added to that
+file; the edit is the approval. Scratch scripts written there may not contain loops or path
+variables (`scratch-script-guard.sh`); a `tsc`/`tsx` run on listed paths is pre-approved
+(`allow-scratch-ts.sh`).
+
+`make test-hooks` runs every case in `.claude/hooks/test/cases.jsonl` through its hook; a hook
+change adds a case first.
+
+## Skills, agents and hooks
+
+The issue workflows are skills under `.claude/skills/`: `/next-issue`, `/finish-issue`,
+`/ship-issue`, `/next-server-issue`, `/next-frontend-issue`, `/next-refactor-issue`, and `/tdd`,
+which every one of them calls to implement. **Work is test-first**: `/tdd` dispatches
+`test-author` in RED mode, the tests must fail for the right reason, then the smallest green change,
+then refactor, then `make test` and `make build`. Path-scoped conventions load from
+`.claude/rules/` when a matching file is in play.
+
+Read-only agents (`go-best-practices`, `typescript-best-practices`, `security-review`) may run in
+parallel in one message. **An agent that writes always runs alone**, after the previous one has
+returned. Follow-ups are GitHub issues, filed by `followup-tracker` as sub-issues of the issue being
+worked, each with a milestone. Merges to `main` go through `guard-pr-merge.sh`: red or pending checks
+are refused, `--auto` and `--admin` are refused, a green merge still asks every time.
+
+The Stop hook `review-nudge.sh` reviews what this session edited (recorded by
+`record-session-edit.sh`) once per session, with blanket pre-approval: the read-only reviewers in
+parallel, then `test-author` for any source that changed without a test, `doc-author` and
+`maintenance-reviewer` one at a time in IMPLEMENT mode, then every finding fixed in place. Nothing
+it finds is filed as an issue. The whole configuration is described in
+[`.claude/README.md`](.claude/README.md).
 
 ## Status
 

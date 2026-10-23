@@ -1,8 +1,15 @@
 # Claude Code configuration
 
-Shared, tracked configuration for Claude Code: the subagents, the slash commands, the permission
-set and the hooks. It is committed deliberately, so that every clone gets the same review agents and
-the same guards rather than whatever each machine happens to have configured.
+Shared, tracked configuration for Claude Code: the subagents, the skills, the path-scoped rules, the
+permission set and the hooks. It is committed deliberately, so that every clone gets the same review
+agents and the same guards rather than whatever each machine happens to have configured.
+
+The configuration mirrors the one in the maintainer's other repository (`~/git/sibling`): the *process*
+rules — test-first work through `/tdd`, a pre-approved review pipeline on Stop, a temp-directory
+allow-list, parser-based Bash guards, a merge gate, sub-issue follow-ups — are the same; the
+*content* (Go and npm instead of pnpm, `server/` and `web/` instead of `apps/`, milestones, the
+`.claude/bin/gh` shim) is this repository's. The deliberate differences are listed under
+[Design](#design).
 
 Two things under here are per-machine and must never be committed — see **Local-only** below.
 
@@ -11,80 +18,102 @@ Two things under here are per-machine and must never be committed — see **Loca
 | Path | |
 |---|---|
 | `settings.json` | Permissions and hook registration. Tracked. |
-| `agents/` | Eight subagent definitions. Markdown with YAML frontmatter (`name`, `description`, `tools`, `model`). |
-| `commands/` | Five slash commands — the issue workflows. |
-| `hooks/` | Ten shell hooks, wired up in `settings.json`. |
+| `agents/` | Nine subagent definitions. Markdown with YAML frontmatter (`name`, `description`, `tools`, `model`). |
+| `skills/` | Seven skills, one `SKILL.md` per directory: the six issue workflows and `/tdd`. |
+| `rules/` | Path-scoped conventions (`server.md`, `web.md`, `contract.md`) loaded when a matching file is in play. |
+| `jq/` | The jq programs the skills and agents run with `jq -f`, because `--jq '…'` needs quotes and quotes are refused. |
+| `hooks/` | Twenty-two shell hooks, wired up in `settings.json`; `hooks/lib/` holds the perl and shell helpers they share; `hooks/test/` is their test suite. |
+| `tmp-subdirs.allow` | The approved scratch subdirectories under the project tmp dir. Tracked: it is the record of what was approved and why. |
 | `bin/gh` | A `gh` wrapper that pins the GitHub account to the owner of `origin`. |
 | `settings.local.json` | **Local-only.** Per-machine tool approvals. Gitignored. |
 | `scheduled_tasks.lock` | **Local-only.** Runtime state. Gitignored. |
 
+The repository root also carries `.rgignore`: the credential globs that `block-sensitive-paths.sh`
+refuses on a command line and that `rg` skips on its own.
+
 ## How the hooks work
 
-| Event | Hook | |
+Every hook reads the tool call as JSON on stdin (with `jq`), decides, and answers with a
+`permissionDecision` — or, for the Stop hook, with `{"decision":"block"}`. Order matters only in that
+the first decision wins; the deny-only hooks are independent of one another.
+
+### `PreToolUse(Bash)`, in registration order
+
+| Hook | Direction | |
 |---|---|---|
-| `PreToolUse(Bash)`, only when the command matches `git *` | `guard-local-only-staging.sh` | **Only ever denies.** Blocks staging the two local-only files, blocks credential-shaped paths, and blocks broad adds (`git add .`, `-A`, `--all`) that would sweep in whatever happens to be dirty. |
-| `PreToolUse(Bash)` | `deny-cd.sh` | **Only ever denies.** Blocks `cd` and `pushd` in command position. Once a command changes directory, `blockReadsOutsideWorkingDirectories` can't check the relative paths after it and refuses the call, so commands use absolute paths, `go -C server`, `git -C`, or the Read/Grep/Glob tools. Quoting isn't parsed, so a `; cd` inside a quoted string is also denied. |
-| `PreToolUse(Bash)` | `deny-variables-and-loops.sh` | **Only ever denies.** Blocks shell variables and loops: any `$NAME` or `${…}` expansion (environment variables included), any assignment or `export`/`local`/`declare`/`read` in command position, and `for`/`while`/`until`/`select`. `blockReadsOutsideWorkingDirectories` can't resolve run-time values without running the command, so it refuses the call; commands use literal paths and values, one call per item, or the Read/Grep/Glob tools instead. Single-quoted strings and quoted-delimiter heredoc bodies (`<<'EOF'`) are never expanded by the shell, so they are skipped — `awk '{print $NF}'` passes — and `$(…)`, `$((…))`, `$?` and `$1` pass. Double quotes aren't parsed, so a `; for` inside a double-quoted string is also denied. Since `deny-quotes.sh` refuses quotes outright, the single-quote exemption now only matters inside heredoc bodies. |
-| `PreToolUse(Bash)` | `deny-quotes.sh` | **Only ever denies.** Blocks any `'` or `"` in a Bash command. A quoted string is where an inline `bash -c`/`python -c`/`perl -e` program or an awk/sed script hides, and neither the permission rules nor the other hooks parse quoting. Heredocs are the escape hatch: each heredoc's delimiter quoting and body are skipped (`<<'EOF'`, `<<"EOF"`, `<<EOF`, `<<-EOF`), so a commit message goes through `git commit -F - <<'EOF'`. Here-strings (`<<<`) get no exemption. |
-| `PreToolUse(Bash)` | `deny-escaped-whitespace.sh` | **Only ever denies.** Blocks a backslash before a space or tab (`func\ beatsClaim`) and a backslash-newline glued to a word. With quotes refused, escaping is the obvious way to put a space in a pattern, and it is exactly what `blockReadsOutsideWorkingDirectories` can't analyze, so it prompted. A space is matched with `.`, terms go in separate `-e` flags, and patterns that need real spaces go through `grep -f - <file> <<EOF`. An ordinary ` \` line continuation and heredoc bodies pass. |
-| `PreToolUse(Bash)` | `deny-globs.sh` | **Only ever denies.** Blocks `*`, `?` and `[` anywhere outside a heredoc body. The shell may expand them into file names before the command runs, so the read block can't know what is read: `-name x*`, `--include=*.go` and `[[:space:]]` all prompted. `$?`, `$*` and `$#` pass. Files are named literally, `grep -r` searches a directory without `--include`, `gh api` takes `-X GET -f key=value` instead of a `?query`, and `--json` output is read without `--jq`. |
-| `PreToolUse(Bash)` | `deny-sed-awk.sh` | **Only ever denies.** Blocks `sed`, `awk` and `gawk` in command position, after a pipe and behind `xargs`/`env`/`exec` included. Their scripts can open and write any file, so the read block can't vet them. Line ranges go through the Read tool with an offset and replacements through the Edit tool. |
-| `PreToolUse(Bash)` | `deny-outside-paths.sh` | **Only ever denies.** Blocks a path token starting with `~`, any `..` component, and an absolute path outside the project directory, the `/private/tmp/claude-`/`/tmp/claude-` scratchpad and `/dev/`. The read block refuses those with no way to approve them; the deny names the token and points at `go -C server doc`/`list -m -json` for module source, or `/add-dir`. URLs (`https://…`) and `HEAD~1` are not path tokens. |
-| `PreToolUse(Bash)` | `deny-brace-quote.sh` | **Only ever denies.** Blocks a `{` immediately followed by `"` or `'` anywhere except the body of a quoted-delimiter heredoc. Claude Code's analyzer reads `{"` as possible brace-expansion obfuscation and the read block then prompts; JSON piped into a hook through an unquoted `<<EOF` prompted every time, because `deny-quotes.sh` exempts heredoc bodies. JSON goes in `<<'EOF'`, whose body the shell never expands, or in a scratchpad file redirected with `<`. |
-| `PreToolUse(Edit\|Write)` | `allow-tracked-source-edits.sh` | **Only ever allows.** Auto-approves an edit when the target is a recognised source or config type *and* is already tracked by git. New files and unrecognised types fall through to the normal permission flow. |
-| `Stop` | `review-nudge.sh` | Inspects the working tree when a task finishes and, if reviewable source changed, blocks the stop to tell the main agent which subagents to dispatch, in the fixed order below. Each agent is asked for **at most once per session**: the hook reads the session transcript to see which have already run. |
+| `block-sensitive-paths.sh` | deny | A command that names a credential path — any token matching a glob in `.rgignore`, or an existing file one matches — and `rg`/`grep` run with `--no-ignore`, `-u` or `--ignore-files=`, which would bypass that file. |
+| `block-scripts-data-reads.sh` | deny | Reading a data file under any `scripts/` path component (also for Read and Grep). Code (`.sh .go .ts .tsx .js .mjs .cjs`) and `.md` pass; `rg` over such a directory must be narrowed with `-t go`/`-t ts`. |
+| `block-cd.sh` | deny | `cd`, `pushd` or `popd` in command position, including after `{` and inside `$(…)`. Heredoc bodies and quoted strings are stripped first, so a commit message that says "cd" passes. |
+| `no-shell-variables.sh` | deny | `$NAME` and `${…}` outside single quotes, assignments in command position, `export`/`read`/`let`/`mapfile`/`set -a`, loops (also after `then`/`else`), env prefixes whose value is a path, and the same checks again on the payload of `bash -c`. |
+| `block-inline-code.sh` | deny | Inline programs no other hook can see into: interpreter eval flags (`node -e`, `python -c`, `perl -e`, `bash -c`, …), an interpreter reading its program from stdin, `eval`, `source`, awk's `system`/`getline`/pipes/`print >`, sed's `e`/`w` commands. Rules in `lib/inline-code-check.pl`. |
+| `block-prompt-shapes.sh` | deny | Shapes that make `blockReadsOutsideWorkingDirectories` prompt: a redirect or `tee` anywhere but `/dev/*` or under `/private/tmp/claude-<uid>/`, `sed` other than a print-only `sed -n`, `awk`, `nvm`, `find -exec`/`-delete`. Rules in `lib/prompt-shape-check.pl`. |
+| `tmp-dir-guard.sh` | allow / ask / deny | Temp paths. Under the project tmp dir: reads are allowed; writes are allowed in a listed subdirectory or the session's own scratchpad and otherwise ask. Any other `/tmp`, `/private/tmp` or `/var/folders` path is denied, as is `mktemp`. Also runs for Read and Edit/Write. |
+| `allow-scratch-ts.sh` | allow | A single `tsc`/`tsx` run (`npx`, `npm exec`, `node_modules/.bin`) whose paths are all listed in `tmp-subdirs.allow`. |
+| `guard-local-only-staging.sh` (`git *` only) | deny | Staging `settings.local.json` or `scheduled_tasks.lock`, credential-shaped paths, and broad adds (`git add .`, `-A`, `--all`). |
+| `ensure-gh-account.sh` (`git *` and `gh *`) | deny | A `git push`/`fetch`/`pull`/`ls-remote` or any `gh` call (except `gh auth`) when neither the owner of `origin` nor the active account has a `gh` token — the case where `gh` would answer 404 and exit 0. |
+| `guard-pr-merge.sh` | deny / ask | The merge gate that branch protection would be: `gh pr merge --auto`/`--admin` is denied, every `gh api` merge path (REST `merge`, `merge-async`, GraphQL `mergePullRequest`, …) is denied, red or pending checks are denied naming the checks, and a green merge still **asks**, so no allow rule or `/loop` can make a merge silent. |
+| `deny-quotes.sh` | deny | Any `'` or `"` outside a heredoc body. |
+| `deny-escaped-whitespace.sh` | deny | A backslash before a space or tab, or a backslash-newline glued to a word. |
+| `deny-globs.sh` | deny | `*`, `?` or `[` anywhere outside a heredoc body. |
+| `deny-sed-awk.sh` | deny | `sed`, `awk` or `gawk` in command position, behind `xargs`/`env`/`exec` included. |
+| `deny-outside-paths.sh` | deny | A `~` path, a `..` component, or an absolute path outside the project, the `/private/tmp/claude-*` scratch root and `/dev/`. |
+| `deny-brace-quote.sh` | deny | `{` immediately followed by a quote outside a quoted-delimiter heredoc body. |
 
-`review-nudge.sh` is the consequential one. It filters out generated trees, `node_modules`, build
-output, `.d.ts`/`.min.js`/`.map`, `.claude/*` and test files, works out which languages were touched,
-and then asks for the agents in [the fixed order](#agent-order): `test-author`, `doc-author`,
-`maintenance-reviewer`, the read-only reviewers (`go-best-practices` only if `.go` changed,
-`typescript-best-practices` only if `.ts`/`.tsx` changed, `security-review` always),
-`followup-tracker`. The
-steps are renumbered after the ones already dispatched are dropped.
+### Other events
 
-It asks for each of those **once per session, not once per stop**. The hook fires on every turn end
-while the tree is dirty, and its `stop_hook_active` guard only covers the one continuation the block
-itself triggers — the next turn, whether a user reply or a task notification from a background
-subagent finishing, arrives against a tree that is still uncommitted. Keyed on the tree alone, the
-hook re-armed on every completion and the same batch was dispatched over and over; the batch's own
-edits were what kept the tree dirty. So the hook now scans the session transcript (the
-`transcript_path` in its input) for `Agent` tool calls and drops every `subagent_type` that has
-already been dispatched — by an earlier nudge or by a slash command's own review step. When nothing
-is left to ask for it stays silent; a missing transcript degrades to nudging everything, never to
-silence.
-
-### Agent order
-
-The hook and every command call the agents in one fixed order:
-
-| # | Agent | Writes? | Runs |
+| Event | Hook | Direction | |
 |---|---|---|---|
-| 1 | `Explore` | no | plan mode, may fan out |
-| 2 | `Plan` | no | plan mode |
-| 3 | `test-author` | yes | alone |
-| 4 | `doc-author` | yes | alone |
-| 5 | `maintenance-reviewer` | yes | alone |
-| 6 | `go-best-practices` · `typescript-best-practices` · `security-review` | no | together, in one message; findings applied after |
-| 7 | `followup-tracker` | yes (GitHub issues) | alone |
-| 8 | `commit-planner`, then `git commit` | no | alone, commands only — the commit is last |
+| `PreToolUse(Edit\|Write)` | `tmp-dir-guard.sh` | allow / ask / deny | As above, for the target path. |
+| `PreToolUse(Edit\|Write)` | `scratch-script-guard.sh` | deny | A script written under the project tmp dir (`.sh .py .js .mjs .cjs .ts .tsx .go .pl .pm .rb`) that contains a loop or builds a path in a variable — the two things the Bash guards cannot check once the script runs. |
+| `PreToolUse(Edit\|Write)` | `allow-tracked-source-edits.sh` | allow | An edit to a recognised source or config type that git already tracks. New files, unknown types and the generated trees fall through to the normal flow. |
+| `PreToolUse(Read)` | `tmp-dir-guard.sh` | allow / deny | Reads under the project tmp dir pass; other temp paths are refused. |
+| `PreToolUse(Read\|Grep)` | `block-scripts-data-reads.sh` | deny | As above. |
+| `PostToolUse(Edit\|Write)` | `format-on-edit.sh` | — | `gofmt -w` on a `.go` file; `prettier --write` on `.ts/.tsx/.css/.json/.md` under `web/` or `packages/` when the workspace has prettier installed. Skips the generated trees; never fails the edit. |
+| `PostToolUse(Edit\|Write\|…)` | `record-session-edit.sh` | — | Appends the repo-relative path to `<tmp dir>/session-edits/<session-id>.txt`, so the Stop hook knows which files *this* session changed. |
+| `Stop` | `review-nudge.sh` | block | The review pipeline, below. |
 
-**An agent that can write never runs at the same time as another agent.** The writers start in plan
-mode, but once a plan is approved they implement it, and two writers implementing at once edit the
-same files from stale reads. So a writer is always the only Agent call in its message, and the next
-agent starts only after it has returned. Only the read-only reviewers share a message.
+### The Stop pipeline
 
-The order itself: every writer runs first, so the read-only reviewers form one batch at the end and
-review the finished change — tests, docs and inline comments included. `followup-tracker` follows
-them because it records what every earlier agent deferred, the reviewers' unaddressed findings
-among them, and the commit comes after that, so it can cite the new follow-up issues and nothing
-writes to the tree once it is made. `doc-author` and
-`maintenance-reviewer` are still lane-split **by position** (doc comments attached to declarations
-belong to the first, comments inside function bodies to the second), so the later one never
-rewrites the earlier one's work.
+`review-nudge.sh` fires when the main agent finishes a turn. It intersects the dirty working tree with
+this session's edit log (another session's or the user's uncommitted work is left alone), drops
+generated trees, `node_modules`, build output, `.claude/*` and test files, and works out which
+languages were touched. A package whose source changed with no test change in the same package
+(`server`, `web`, or one `packages/<name>`) is a **TDD gap**. It then blocks the stop once with a
+reminder that runs **with blanket pre-approval**:
+
+1. **Batch A, in parallel, one message:** `go-best-practices` (if `.go` changed),
+   `typescript-best-practices` (if `.ts`/`.tsx` changed), `security-review` (always). Read-only, so
+   they cannot conflict. Each gets the same fixed brief — changed files, diff base, the original
+   requirement verbatim — and nothing about how the change came about.
+2. **Writers, one at a time, each after the previous has returned:** `test-author` (only for the
+   non-exempt TDD-gap files, IMPLEMENT mode), `doc-author` (IMPLEMENT, every symbol),
+   `maintenance-reviewer` (IMPLEMENT, every comment candidate).
+3. **Triage:** the main agent fixes every Batch A finding itself, after the last writer has returned
+   so its edits cannot race theirs.
+
+Nothing the pipeline finds is filed as a GitHub issue; `followup-tracker` is not part of it. The
+hook stays silent once the pipeline has run in a session (it reads the transcript for the
+`maintenance-reviewer` dispatch), and silent when the session edited nothing.
+
+### `tmp-subdirs.allow`
+
+The only temp location is the project tmp dir, derived by `lib/allow-list.sh` as
+`/private/tmp/claude-<uid>/<project dir with / replaced by ->` (alias under `/tmp/`), and inside it
+only the session's own `<session-id>/scratchpad` and the subdirectories listed in that file. A new
+one is named in the plan first and then added, with a one-line reason; the edit is the approval.
+Absolute entries elsewhere under the scratch root pre-approve `tsc`/`tsx` runs only.
+
+### Tests
+
+`make test-hooks` runs `hooks/test/run-cases.sh`: every line of `hooks/test/cases.jsonl` is a hook
+input plus an `expect` (`deny`, `ask`, `allow`, `block` or `pass`), fed to the named hook with
+`CLAUDE_PROJECT_DIR` derived from the script's own location. The tokens `PROJECT_DIR`, `TMP_ROOT`,
+`TMP_ROOT_ALIAS`, `TMP_PREFIX` and `TMP_ALIAS` in a case are substituted per machine, so the suite is
+clone-portable. A hook change adds a case first and watches it fail.
 
 ## `bin/gh`
 
-Always call `.claude/bin/gh`, never bare `gh` — every command file says so. The exception is
+Always call `.claude/bin/gh`, never bare `gh` — every skill and agent says so. The exception is
 `gh auth …`, which has to stay unpinned.
 
 `gh` resolves its account from `~/.config/gh/hosts.yml`, not from the repository. On a private repo
@@ -92,45 +121,101 @@ an unauthorised account gets a **404 while `gh` still exits 0**, so a caller rea
 repository full of them — a silent wrong answer, which is the worst kind. The wrapper parses the
 owner out of `git remote get-url origin` (https, ssh and scp forms), looks the token up with
 `gh auth token --user <owner>`, and execs `gh` with `GH_TOKEN` set for that one invocation. On a
-single-account machine it falls through to the active account.
+single-account machine it falls through to the active account. `ensure-gh-account.sh` is the
+hook-side check of the same thing.
+
+GitHub API paths are written with the literal slug `juthoff/Media-Player`: `settings.json` denies
+`:owner`/`{owner}` placeholders, which resolve against the active account rather than `origin`.
 
 ## The agents
 
-Read-only reviewers: `go-best-practices`, `typescript-best-practices`, `security-review`. Plan-mode
-authors that write only after approval: `test-author`, `doc-author`, `maintenance-reviewer`. Two
-that own an artifact: `commit-planner` (proposes commits, never runs `git add` or `git commit`) and
-`followup-tracker` (owns open follow-ups as GitHub issues).
+Read-only reviewers: `go-best-practices`, `typescript-best-practices`, `security-review`. Authors that
+plan first: `test-author` (with a RED mode for `/tdd`), `doc-author`, `maintenance-reviewer`. Two that
+own an artifact: `commit-planner` (proposes commits, never runs `git add` or `git commit`) and
+`followup-tracker` (owns open follow-ups as GitHub issues, filed as sub-issues of the issue being
+worked, each with a milestone). One auditor: `refactor-auditor`, which reads the whole inspected set
+against the module, workspace and deployment configuration, writes a categorised report to the
+`refactor-audit` scratch subdirectory, and files issues only after the caller approves.
 
 Each carries the project's real constraints rather than generic advice — no cgo and a `linux/arm64`
 cross-compile for the Go reviewer; the Pi's single NIC carrying every byte twice for anything
-performance-shaped; named attacker profiles on a home LAN for the security reviewer.
+performance-shaped; named attacker profiles on a home LAN for the security reviewer — and each ends
+with the same **Temporary files and shell rules** section, which is the shell-rules section of
+`CLAUDE.md` restated for an agent.
 
 `agents/doc-author.md` is where this repository's **code** documentation standard lives: every
 declaration documented, exported and unexported alike. It is the longest file here and the one to
-read before writing doc comments.
+read before writing doc comments. In PLAN mode it auto-applies the trivial tier (an added doc
+comment on an exported constant, type or utility whose example follows from the signature);
+`maintenance-reviewer` likewise auto-applies its weak tier. Everything else waits for approval —
+except inside the Stop pipeline and the skills, which dispatch the writers pre-approved.
 
-## The commands
+### Agent order
 
-`next-issue`, `next-server-issue`, `next-frontend-issue`, `finish-issue`, `ship-issue`. All share
-one skeleton: enter plan mode as the very first action, pick and investigate the issue, write a plan,
-get it approved, then solve → test → document → comment internals → review → file follow-ups →
-commit → push → PR → close (or merge, in `ship-issue`).
+**An agent that can write never runs at the same time as another agent.** Two writers implementing
+at once edit the same files from stale reads, so a writer is always the only Agent call in its
+message and the next agent starts only after it has returned. Only the read-only reviewers share a
+message. Two orders are in force:
 
-Every agent in a command run is invoked **at most once per issue**, in [the fixed
-order](#agent-order), which each command repeats in its own "Agent order" section.
-`maintenance-reviewer` runs once, alone, in implement mode, before the review step — it is the one
-reviewer that writes, so it goes ahead of the batch rather than in it, and it is never called a
-second time to apply what it proposed.
+| Where | Order |
+|---|---|
+| Stop pipeline | Batch A read-only reviewers → `test-author` (TDD gap only) → `doc-author` → `maintenance-reviewer` → main-agent triage |
+| Issue skills | `Explore`/`Plan` → `/tdd` (`test-author` RED, then green, then refactor) → `doc-author` → Batch A read-only reviewers → `maintenance-reviewer` → `commit-planner` → `git commit` → push, PR, close → `followup-tracker` (with the issue number as parent) |
 
-Scope routing is explicit in the two narrow ones: if an issue needs a contract change it is **not**
-server-only and **not** frontend-only, because the other client's types regenerate with it. That is
-a `/next-issue` run.
+`doc-author` and `maintenance-reviewer` are lane-split **by position** (doc comments attached to
+declarations belong to the first, comments inside function bodies to the second), so the later one
+never rewrites the earlier one's work.
+
+## The skills
+
+`next-issue`, `next-server-issue`, `next-frontend-issue`, `next-refactor-issue`, `finish-issue`,
+`ship-issue`, and `tdd`, which the other six call to implement. The issue skills share one skeleton:
+pick and investigate the issue, write a plan whose sections include **Test-first scenarios**, get it
+approved, then `/tdd` → document → review → plan the commit → commit → push → PR → close (or merge,
+in `ship-issue`) → file the follow-ups `commit-planner` listed, as sub-issues. `next-issue`, `finish-issue` and `next-refactor-issue` enter plan
+mode as their first action; `ship-issue` does not and branches automatically; `next-server-issue` and
+`next-frontend-issue` do not and confirm the branch name explicitly. Push, PR and merge always ask,
+and never proceed on silence.
+
+`/tdd <behaviour or file>` runs one red → green → refactor cycle and leaves the result uncommitted:
+`test-author` in RED mode writes tests that must fail for the right reason, the smallest change makes
+them pass, the refactor ends with `make test` and `make build`. Docs-only, config-only and pure
+refactors (green before and after) are the exemptions.
+
+Issue selection is this repository's: `priority:high` first, then the lowest `M<n>` milestone, then
+priority, then age, computed by `jq/rank-issues.jq`; `blocked` issues are skipped. Scope routing is
+explicit in the two narrow skills: an issue that needs a contract change is **not** server-only and
+**not** frontend-only, because the other client's types regenerate with it. That is a `/next-issue`
+run. Follow-ups become sub-issues of the worked issue and keep the required milestone; the commit
+message cites them.
+
+The nine programs in `jq/` are the skills' and agents' only jq: `unassigned.jq` and `actionable.jq`
+replace the quoted `--search` filters (nobody assigned and not `blocked`; assigned to me and not
+`blocked`), `server-only.jq` and `frontend-only.jq` are the scope filters, `rank-issues.jq` sorts
+what is left, `milestones.jq` prints number, title, open count and description of every milestone,
+`open-sub-issues.jq` counts a parent's open sub-issues, `issue-lines.jq` prints one issue per line
+and `issue-milestone.jq` reads a milestone back after it was set. Each file's header comment names
+its callers and the `gh` command whose output it expects.
+
+Text with spaces never travels as a quoted argument: commit messages go through
+`git commit -F - <<'EOF'`, issue and PR bodies through `--body-file - <<'EOF'`, and anything with no
+file flag through `.claude/bin/gh api … --input <json file>`.
+
+## The rules
+
+`rules/server.md`, `rules/web.md` and `rules/contract.md` carry a `paths:` list in their frontmatter
+and load only when a matching file is in play: the Go constraints for `server/**`, the PWA
+constraints for `web/**` and `packages/**`, and the contract-first rule for the contract and both
+generated trees. They restate what the directory READMEs already say, in the place the model reads
+when it edits there.
 
 ## Design
 
 **Each hook does exactly one thing in one direction.** `allow-tracked-source-edits.sh` only allows;
-`guard-local-only-staging.sh` only denies. A hook that could do both would make "why did that
-prompt?" unanswerable without reading the script.
+`guard-local-only-staging.sh` only denies. The two that answer more than one way
+(`tmp-dir-guard.sh`, `guard-pr-merge.sh`) say in their header which answer each case gets. A hook
+that could do both without saying so would make "why did that prompt?" unanswerable without reading
+the script.
 
 **Generated trees are excluded from auto-allow on purpose.** `server/internal/api/gen/**` and
 `packages/api-client/src/generated/**` still prompt, so an accidental hand-edit to a file that
@@ -138,18 +223,36 @@ prompt?" unanswerable without reading the script.
 api-client exclusion covers only `src/generated/` — that package's `package.json`, `tsconfig.json`,
 `src/index.ts` and `README.md` are hand-maintained.
 
-**Three credential lists must be kept in step.** `.gitignore`, the `Read` deny list in
-`settings.json`, and the path list in `guard-local-only-staging.sh` cover the same paths by
-different mechanisms. A path only one of them knows about is a path that can leak past the other
-two.
+**Four credential lists must be kept in step.** `.gitignore`, the `Read` deny list in
+`settings.json`, the path list in `guard-local-only-staging.sh` and `.rgignore` cover the same paths
+by different mechanisms. A path only one of them knows about is a path that can leak past the other
+three.
 
-**The generated-tree rule has four enforcement points and no enforcement.** The hook here,
-`.gitattributes`, `.gitignore`'s "deliberately NOT ignored" block, and
+**The generated-tree rule has five enforcement points and no enforcement.** The hook here,
+`rules/contract.md`, `.gitattributes`, `.gitignore`'s "deliberately NOT ignored" block, and
 [`../docs/architecture.md`](../docs/architecture.md) all state it; nothing actually prevents the
-edit. Changing where a generated tree lives means updating all four.
+edit. Changing where a generated tree lives means updating all five.
+
+**Where this deliberately differs from `~/git/sibling`:**
+
+- The six literal deny hooks (`deny-quotes`, `deny-globs`, `deny-escaped-whitespace`,
+  `deny-sed-awk`, `deny-outside-paths`, `deny-brace-quote`) are kept on top of the parser-based
+  guards. They are the stricter regime; the ht `awk:*` and `sed -n:*` allow rules are therefore left
+  out of `settings.json`, since they would be inert.
+- `.claude/` is tracked, so the staging guard refuses only the two local-only files, not the whole
+  directory.
+- Commit trailers follow the git log, `Co-Authored-By` included; ht's no-attribution rule is not
+  adopted.
+- The Stop hook nudges **once per session**, not on every stop: the pipeline's own edits keep the tree
+  dirty and the log populated, so keyed on those alone it re-armed on every completion.
+- The project tmp dir is derived, not hard-coded, because this configuration is shared.
+- `guard-pr-merge.sh` denies the `merge-async` endpoint along with every other `gh api` merge. A PR
+  that GitHub routes through its stacked-PR merge path therefore has to be merged by the user, or
+  not stacked in the first place.
+- No Storybook check: the PWA has no Storybook.
 
 ## Not covered here
 
 The repository's own conventions — directory READMEs, the documentation division of labour, the
 house style — are in [`../docs/README.md`](../docs/README.md), and the short version every session
-loads is [`../CLAUDE.md`](../CLAUDE.md).
+loads is [`../CLAUDE.md`](../CLAUDE.md), whose **Shell rules** section is the one the agents cite.

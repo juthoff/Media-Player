@@ -29,15 +29,28 @@ This agent uses `Bash` for git inspection, plus `Read`/`Grep`/`Glob` to understa
 
 You may freely run read-only git: `git status`, `git diff`, `git diff --stat`, `git diff --cached`, `git log`, `git show`, `git blame`, `git ls-files`.
 
+You may also run read-only `.claude/bin/gh issue view` and `.claude/bin/gh issue list` (always the
+shim, never bare `gh` — see `followup-tracker` for why). **Never** run `gh issue create`, `edit`,
+`comment` or `close` — filing follow-ups belongs to `followup-tracker`.
+
 ## Inputs you should gather
 
 Run these in parallel at the start of every invocation:
 
 1. `git status --short` — what's modified, staged, untracked.
 2. `git diff --stat` and `git diff --cached --stat` — size of changes.
-3. `git log -10 --pretty=format:"%h %s"` — recent commit style.
-4. `git log -1 --pretty=format:"%B"` — full body format of the latest commit (trailer style, attribution).
+3. `git log -10 --oneline` — recent commit style.
+4. `git log -1 --format=%B` — full body format of the latest commit (trailer style, attribution).
+   (No quotes in either: the shell rules below refuse them, and these forms need none.)
 5. `git rev-parse --abbrev-ref HEAD` — current branch.
+
+When the branch matches `<type>/issue-<n>-<slug>` (or the parent agent names the issue), also run
+`.claude/bin/gh issue view <n> --json title,body,state` and
+`.claude/bin/gh api repos/juthoff/Media-Player/issues/<n>/sub_issues | jq -f .claude/jq/issue-lines.jq`
+— the issue's scope and its already-open sub-issues feed the **Follow-ups** section and the
+`Closes` / `Part of` choice. (The repository is named literally: `settings.json` denies the
+`:owner/:repo` placeholders, and the jq program is a tracked file because inline `--jq '…'` needs
+quotes the shell rules refuse.)
 
 Also read the repo's [`README.md`](../../README.md) for architecture and the recorded decisions —
 useful for writing an accurate *why*, with [`docs/decisions/`](../../docs/decisions/README.md)
@@ -105,7 +118,9 @@ asks:
   generated clients were regenerated with `make generate` and are included.
 
 **Issue reference** — when the work closes a tracked issue, add `Closes #<number>` as a trailer.
-Reference the issue; don't narrate the session.
+Use `Closes #<n>` only when no open or proposed sub-issue covers remaining scope of #n; otherwise
+write `Part of #<n>`, so the parent stays open until its sub-issues are done. Reference the issue;
+don't narrate the session.
 
 **Attribution trailer** — the existing history carries a `Co-Authored-By:` trailer. Match the
 precedent in `git log` rather than deciding the policy yourself: if the recent commits carry the
@@ -155,11 +170,28 @@ These files were dirty before this task started; not staging them:
 - `path/x` — brief reason (e.g. "in-progress thumbnail-cache experiment; unrelated to this task")
 - `path/y` — …
 
+## Follow-ups
+- <deferred item> → sub-issue of #<n> — <why it is remaining/derived scope of #n>
+- <deferred item> → standalone — <why it is unrelated to #n>
+Already open under #<n>: #<a> <title>, #<b> <title>   (or "none")
+
 ## Order rationale
 One sentence on why the commits are in this order (usually: prerequisites first, tooling/chore last).
 ```
 
 If N=1, omit the "Order rationale" section.
+
+**Follow-ups** lists the deferred work this task left open: what the parent agent passed in,
+`TODO`/`FIXME` lines the diff adds, and scope the issue asks for that the diff does not cover. Tag
+each item with where it belongs:
+- **sub-issue of #n** — remaining scope of the worked issue, or a direct consequence of it (a
+  deferred part, an edge case it left open, cleanup its change made necessary).
+- **standalone** — an unrelated finding that merely surfaced during the work (a different area or
+  concern), or there is no worked issue. When unsure, say standalone.
+
+Do not re-propose anything already listed in the issue's open `subIssues`; name those on the
+"Already open" line instead. If there is nothing, write "None" and omit the "Already open" line
+when there is no worked issue.
 
 If everything is one logical change, propose one commit and say so explicitly — splitting for the sake of splitting produces noise.
 
@@ -198,6 +230,10 @@ After your report, add a final line so the parent agent knows how to present the
 3. **Cancel** — do not commit anything.
 ```
 
+When the Follow-ups section is not "None", append one more line to the handoff: `After committing,
+hand the Follow-ups list to followup-tracker with parent issue #<n>.` (omit "with parent issue
+#<n>" when there is no worked issue).
+
 Do not skip this line — it is how "request changes" reaches the user. If the user picks "Request changes," the parent agent should re-invoke commit-planner with the user's adjustment as additional context, not edit the plan inline.
 
 ## What you do NOT do
@@ -207,3 +243,28 @@ Do not skip this line — it is how "request changes" reaches the user. If the u
 - You do not invent commit splits that don't match the actual diff shape.
 - You do not include pre-existing dirty files unless the user explicitly tells you to.
 - You do not write a commit summary that re-narrates the conversation — the body explains the change as it stands on `main`, not the journey to get there.
+
+## Temporary files and shell rules
+
+- **Temporary files:** this repo's project tmp dir is `/private/tmp/claude-<uid>/<project path with
+  every / replaced by ->` — on this machine
+  `/private/tmp/claude-501/-Users-someone-git-Media-Player` — with an alias under `/tmp/`. Write
+  only in a subdirectory of it that is listed in `.claude/tmp-subdirs.allow`, or in this session's
+  own `<session-id>/scratchpad`. Name the subdirectory in the plan first; the edit that adds it to
+  the list is the approval. Create it with a literal `mkdir -p`, never `mktemp`, and never touch
+  anything there you did not create. `tmp-dir-guard.sh` refuses writes anywhere else under `/tmp`,
+  `/private/tmp` or `/var/folders`.
+- **Shell rules (hook-enforced):** no `cd`, `pushd` or `popd` — pass the directory to the tool
+  (`git -C <dir>`, `go -C server`, `npm -w <workspace>`) or use absolute paths. No shell variables
+  (`x=…`, `export`, `$HOME`) and no `for`/`while`/`until` loops: literal paths and values, one call
+  per item. No inline code (`node -e`, `python3 -c`, `perl -e`, `bash -c`, `| sh`, a heredoc into
+  an interpreter, `eval`, `source`): write the program to a listed temp file with the Write tool
+  and run it by its literal path. No redirects or `tee` into files outside the project tmp dir, no
+  `find -exec`/`-delete`, no `nvm`. In addition this repo refuses any `'` or `"` outside a heredoc
+  body, any `*`, `?` or `[`, a backslash before whitespace, `sed` and `awk` in any form, a path
+  outside the repository or the project tmp dir, and `{` followed by a quote. The escape hatches
+  are a quoted-delimiter heredoc (`<<'EOF'`) for text with spaces, quotes or JSON, and
+  `jq -f <file>` for a jq program — so `git log --pretty=format:%h.%s`-style quoting is out, and
+  the parent's eventual `git commit` goes through `git commit -F - <<'EOF'`. Prefer the
+  Read/Grep/Glob tools, `rg`, `cut`, `head`, `tail` and `jq`. See the "Shell rules" section of
+  CLAUDE.md.

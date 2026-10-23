@@ -1,0 +1,32 @@
+# Temp directories Claude may use without a prompt. Name each one in the plan first, then add it
+# here; the edit to this file is the approval. Read by .claude/hooks/lib/allow-list.sh.
+#
+# Relative entries are subdirectories of this repo's project tmp dir, which the hooks derive as
+# /private/tmp/claude-<uid>/<project dir with / replaced by -> (on the machine this was written
+# on: /private/tmp/claude-501/-Users-someone-git-Media-Player; the same entry also covers the
+# /tmp/claude-<uid>/... alias). Write/Edit/Bash writes there are pre-approved, and tsc/tsx runs on
+# them are pre-approved (allow-scratch-ts.sh). The current session's own <session_id>/scratchpad
+# is always writable and needs no entry.
+#
+# Absolute entries may name any directory under /private/tmp/claude-<uid>/ (or /tmp/claude-<uid>/).
+# They pre-approve only tsc/tsx runs (allow-scratch-ts.sh); writes there still prompt.
+# Claude Code's own state is never accepted: /private/tmp/claude-<uid> itself, bash-edit-diff,
+# cache-break-state-*, and any tasks/ or tool-results/ folder.
+#
+# This file is tracked: it is the record of which scratch locations were approved and why.
+
+# test fixtures for .claude/hooks/test/cases.jsonl (no directory behind them)
+630713f3-5753-4e0b-bd30-6f5027f4b9b4/scratchpad/hook-fixtures
+/private/tmp/claude-501/ts-scratch-example
+# the next two are deliberately refused by allow-list.sh; the cases prove it
+/private/tmp/claude-501/bash-edit-diff
+/private/tmp/claude-501
+
+# Per-session list of files edited via Edit/Write (record-session-edit.sh), read by the Stop hook
+session-edits
+
+# Coverage profiles written by test-author (go test -coverprofile, vitest --coverage)
+coverage
+
+# refactor-auditor agent: plan copy, audit reports and coverage ledgers
+refactor-audit

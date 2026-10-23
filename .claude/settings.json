@@ -8,6 +8,19 @@
       "Bash(ls:*)",
       "Bash(rg:*)",
       "Bash(grep:*)",
+      "Bash(sort:*)",
+      "Bash(uniq:*)",
+      "Bash(cut:*)",
+      "Bash(tr:*)",
+      "Bash(xargs grep:*)",
+      "Bash(xargs rg:*)",
+      "Bash(tree:*)",
+      "Bash(file:*)",
+      "Bash(od:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(jq:*)",
       "Bash(go build:*)",
       "Bash(go test:*)",
       "Bash(go vet:*)",
@@ -16,6 +29,9 @@
       "Bash(go list:*)",
       "Bash(go -C server doc:*)",
       "Bash(go -C server list:*)",
+      "Bash(go -C server test:*)",
+      "Bash(go -C server vet:*)",
+      "Bash(go -C server build:*)",
       "Bash(go env:*)",
       "Bash(go version)",
       "Bash(gofmt:*)",
@@ -27,12 +43,18 @@
       "Bash(npm ci)",
       "Bash(npm audit:*)",
       "Bash(npm ls:*)",
+      "Bash(npm outdated:*)",
+      "Bash(npm exec tsc:*)",
+      "Bash(npm exec tsx:*)",
       "Bash(npx vitest:*)",
       "Bash(npx tsc:*)",
+      "Bash(npx tsx:*)",
+      "Bash(node_modules/.bin/tsc:*)",
       "Bash(npx openapi-typescript:*)",
       "Bash(oapi-codegen:*)",
       "Bash(ffprobe:*)",
       "Bash(docker buildx build:*)",
+      "Bash(.claude/hooks/test/run-cases.sh)",
       "Bash(git status:*)",
       "Bash(git log:*)",
       "Bash(git diff:*)",
@@ -59,10 +81,45 @@
       "Bash(gh issue reopen:*)",
       "Bash(gh search issues:*)",
       "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh run list:*)",
+      "Bash(gh run view:*)",
       "Bash(gh label list:*)",
       "Bash(gh api user:*)",
       "Bash(gh api repos/:*)",
       "Bash(gh repo view:*)"
+    ],
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/.env-*)",
+      "Read(**/*.env)",
+      "Read(**/secrets/**)",
+      "Read(**/*.key)",
+      "Read(**/*.pem)",
+      "Read(**/*.pfx)",
+      "Read(**/*.p12)",
+      "Read(**/*.crt)",
+      "Read(**/.npmrc)",
+      "Read(**/id_rsa)",
+      "Read(**/id_rsa.pub)",
+      "Read(**/id_rsa*)",
+      "Read(**/id_ed25519*)",
+      "Read(**/*.smbcredentials)",
+      "Read(**/.smbcredentials)",
+      "Read(deploy/addon/**/options.json)",
+      "Read(**/addon/options.json)",
+      "Bash(curl:*)",
+      "Bash(/usr/bin/curl:*)",
+      "Bash(command curl*)",
+      "Bash(env *curl *)",
+      "Bash(xargs *curl*)",
+      "Bash(gh api *{owner}*)",
+      "Bash(gh api *{repo}*)",
+      "Bash(gh api *:owner*)",
+      "Bash(gh api *:repo*)"
     ],
     "ask": [
       "Bash(git branch -d:*)",
@@ -74,24 +131,11 @@
       "Bash(git remote rm:*)",
       "Bash(git remote set-url:*)",
       "Bash(git remote rename:*)",
+      "Bash(git remote prune:*)",
       "Bash(go mod tidy:*)",
       "Bash(go get:*)",
       "Bash(npm install:*)",
       "Bash(npm i:*)"
-    ],
-    "deny": [
-      "Read(**/.env)",
-      "Read(**/.env.*)",
-      "Read(**/secrets/**)",
-      "Read(**/*.key)",
-      "Read(**/*.pem)",
-      "Read(**/*.pfx)",
-      "Read(**/id_rsa)",
-      "Read(**/id_rsa.pub)",
-      "Read(**/*.smbcredentials)",
-      "Read(**/.smbcredentials)",
-      "Read(deploy/addon/**/options.json)",
-      "Read(**/addon/options.json)"
     ]
   },
   "hooks": {
@@ -101,85 +145,92 @@
         "hooks": [
           {
             "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/block-sensitive-paths.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/block-scripts-data-reads.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/block-cd.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/no-shell-variables.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/block-inline-code.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/block-prompt-shapes.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/tmp-dir-guard.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/allow-scratch-ts.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-local-only-staging.sh",
             "if": "Bash(git *)",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+          },
           {
             "type": "command",
-            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-cd.sh",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/ensure-gh-account.sh",
+            "if": "Bash(git *)",
+            "timeout": 10
+          },
           {
             "type": "command",
-            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-variables-and-loops.sh",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/ensure-gh-account.sh",
+            "if": "Bash(gh *)",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-pr-merge.sh",
+            "timeout": 30
+          },
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-quotes.sh",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+          },
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-escaped-whitespace.sh",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+          },
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-globs.sh",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+          },
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-sed-awk.sh",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+          },
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-outside-paths.sh",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
+          },
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/deny-brace-quote.sh",
@@ -192,7 +243,59 @@
         "hooks": [
           {
             "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/tmp-dir-guard.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/scratch-script-guard.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/allow-tracked-source-edits.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/tmp-dir-guard.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/block-scripts-data-reads.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/format-on-edit.sh",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/record-session-edit.sh",
             "timeout": 5
           }
         ]

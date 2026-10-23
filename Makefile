@@ -50,8 +50,8 @@ BINARY     := $(BIN_DIR)/mediaserver
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate build build-server build-web build-linux-arm64 \
-        test test-server test-race test-web typecheck-web check-binaries fmt \
-        fmt-check vet tidy run clean
+        test test-server test-race test-web test-hooks typecheck-web \
+        check-binaries fmt fmt-check vet tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
 # Adding a target without such a comment hides it from this list.
@@ -200,6 +200,16 @@ test-web:
 	else \
 	  echo "npm not found — skipping web tests"; \
 	fi
+
+# The Claude Code hooks under .claude/hooks are guards on what the agent may run;
+# a guard that silently stopped guarding is worse than none, so they have a
+# table-driven suite of their own (.claude/hooks/test/cases.jsonl, one JSON case
+# per line naming a hook, a tool input and the decision it must produce). Kept
+# out of the `test` gate because it needs jq and perl rather than the Go or npm
+# toolchain, and because the hooks are not shipped.
+## test-hooks: run the Claude Code hook cases in .claude/hooks/test
+test-hooks:
+	@bash .claude/hooks/test/run-cases.sh
 
 # .gitignore only helps for the paths it anticipates, so this checks what git
 # actually tracks. The logic lives in a script rather than a recipe so it can
