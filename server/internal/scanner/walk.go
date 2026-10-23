@@ -453,21 +453,21 @@ const maxPrunedBytes = maxWalkedBytes
 // dedupeFindings later adds inside the one budget. For a path with nothing to
 // escape, almost every path a household has, the width is the raw length.
 //
-// The escaper is run for its length alone, and what it builds is dropped
-// here: a tokens slice and the written string, on the order of 30 bytes per
-// rune, plus whatever its NFC segment checks allocate along the way — once
-// per byte for ASCII text, until #490 gives those a fast path — none of it
-// retained. That is transient allocation inside a walk that is bounded on
-// every axis and spends its time in the filesystem, so it is paid rather
-// than replicated — a cheaper width that re-derived which runes
-// escape would be a second copy of naming's rules to keep in step with the
-// first, and a context-free over-approximation that charged every rune the
-// lookalike form escapes only in context (a space at a segment's edge, a mark
-// after an escape) at its escaped width would bill every space in an ordinary
+// naming.EscapedLookalikeWidth runs the escaper's own marking passes and sums
+// what they would write, so the width is read off naming's rules rather than
+// off a second copy of them kept in step by hand, and no string is built to
+// be measured and dropped (#490). What it does build is one tokens slice,
+// about 32 bytes per rune, released at once; its NFC segment checks allocate
+// nothing for ASCII text and once for each segment holding anything else.
+// That is transient allocation inside a walk that is bounded on every axis and
+// spends its time in the filesystem, so it is paid rather than approximated — a
+// context-free over-approximation that charged every rune the lookalike form
+// escapes only in context (a space at a segment's edge, a mark after an
+// escape) at its escaped width would bill every space in an ordinary
 // library's names six times over, and every mark of a decomposed one, and
 // could trip the budget on a large library with nothing to escape at all.
 func reportedWidth(relPath string) int {
-	return len(naming.EscapeLookalikePath(relPath))
+	return naming.EscapedLookalikeWidth(relPath)
 }
 
 // maxWalkedIrregular bounds how many non-regular entries one root's walk will

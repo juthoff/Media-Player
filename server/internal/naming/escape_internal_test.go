@@ -26,7 +26,9 @@
 //     leading and trailing spaces in a folder and in the file name, a space
 //     either side of the extension dot, and a space before a dot in a folder
 //     or at the front of a file name, which stay raw; a Kelvin sign, a Greek
-//     question mark and decomposed Hangul jamo, which NFC folds; a combining
+//     question mark and decomposed Hangul jamo, which NFC folds; a "<" followed
+//     by U+0338, which composes onto it, and a lone mark after an ASCII letter
+//     that NFC leaves alone, which stays raw (#490); a combining
 //     mark past norm's 30-mark stream-safe limit; a backslash
 //     and a literal "\u{9}" in a name; an invalid byte and a genuine U+FFFD;
 //     a combining mark after an escape, after an invalid byte, and a letter
@@ -47,8 +49,9 @@
 //     twin, an invalid byte, a literal "\u{9}", a backslash, a space after a
 //     leading dot, a space before a dot in a folder, a genuine U+FFFD, the
 //     empty path, 61 marks, which norm cuts twice, a mark after an invalid
-//     byte and after a slash, a space before the extension dot, and a Hangul
-//     filler beside a no-break space — checks: the result is valid UTF-8,
+//     byte and after a slash, a space before the extension dot, a Hangul
+//     filler beside a no-break space, and the two ASCII-then-mark shapes the
+//     fast path of #490 turns on — checks: the result is valid UTF-8,
 //     every segment is a fixed point of renderedName and the last also of
 //     renderedFileName, decodeLookalikeEscapes gives back the input byte
 //     for byte, which alone shows no two paths share an escaped spelling, and
@@ -108,8 +111,17 @@
 //  12. the width bounds hold after an escape for every rune (#493) — checks:
 //     for every rune r, that p = U+001F+r satisfies len(p) <=
 //     len(EscapeControlAndBidi(p)) <= len(EscapeLookalikePath(p)) <= 6*len(p),
-//     which reaches writeEscapes' mark-after-an-escape rule for every
-//     combining mark in the code space
+//     which reaches markMarksAfterEscapes for every combining mark in the
+//     code space
+//  13. EscapeLookalikePath and EscapedLookalikeWidth cost a fixed number of
+//     allocations on an all-ASCII path, whatever its length (#490) — checks:
+//     the result of each, and testing.AllocsPerRun of each on a short path
+//     and on one more than eight times longer: the two counts equal, and pinned
+//     at two for EscapeLookalikePath and one for EscapedLookalikeWidth
+//  14. EscapedLookalikeWidth is the width EscapeLookalikePath writes (#490) —
+//     checks: EscapedLookalikeWidth(p) equals len(EscapeLookalikePath(p)) for
+//     every path scenarios 4, 10, 11 and 12 hold to the width bounds, asserted
+//     in checkEscapeWidths beside them
 //
 // Out of scope: which report rows either escape is applied to and what
 // happens to them afterwards — internal/scanner's dedupe_internal_test.go and
@@ -180,6 +192,9 @@ func TestEscapeLookalikePath(t *testing.T) {
 		replacementChar = string(rune(0xFFFD))
 		// combiningAcute is U+0301 COMBINING ACUTE ACCENT.
 		combiningAcute = string(rune(0x0301))
+		// combiningLongSolidusOverlay is U+0338 COMBINING LONG SOLIDUS OVERLAY,
+		// which composes forward with "<" into U+226E NOT LESS-THAN.
+		combiningLongSolidusOverlay = string(rune(0x0338))
 	)
 
 	tests := []struct {
@@ -187,6 +202,25 @@ func TestEscapeLookalikePath(t *testing.T) {
 		in   string
 		want string
 	}{
+		{
+			// An ASCII starter is a segment of its own only when the next byte
+			// is ASCII too; here the mark after it composes onto it, so the
+			// pair is one segment NFC changes and the mark is written out
+			// (#490).
+			name: "a less-than sign followed by a long solidus overlay",
+			in:   "a <" + combiningLongSolidusOverlay + " b",
+			want: `a <\u{338} b`,
+		},
+		{
+			// The pair is already NFC, so nothing is written out. Read as a
+			// segment of its own, the mark would open a segment past the start
+			// of the path and be escaped as a stream-safe cut; only the look at
+			// the byte after the "u" keeps it in the same segment as the letter
+			// (#490).
+			name: "a mark after an ASCII letter that NFC leaves alone stays raw",
+			in:   "Lu" + combiningGraveBelow + "gen.mp4",
+			want: "Lu" + combiningGraveBelow + "gen.mp4",
+		},
 		{
 			// renderedName keeps the mark, so there is no difference for the
 			// escape to write out, and the row reads as the household typed it.
@@ -395,13 +429,18 @@ func TestEscapeLookalikePath(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: EscapeLookalikePath's returned string.
+			// Attributes checked: EscapeLookalikePath's returned string, and that
+			// EscapedLookalikeWidth agrees with its length.
 			t.Parallel()
 
 			if got := EscapeLookalikePath(tc.in); got != tc.want {
 				t.Errorf("EscapeLookalikePath(%q) = %q, want %q — a difference left raw lets two "+
 					"claimants of a withheld slot draw alike in the report, and one escaped for "+
 					"nothing makes an ordinary name harder to read", tc.in, got, tc.want)
+			}
+			if got := EscapedLookalikeWidth(tc.in); got != len(tc.want) {
+				t.Errorf("EscapedLookalikeWidth(%q) = %d, want %d — the walk would charge a width "+
+					"the report row is not written at", tc.in, got, len(tc.want))
 			}
 		})
 	}
@@ -600,6 +639,9 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		hangulFiller = string(rune(0x3164))
 		// noBreakSpace is U+00A0, whitespace renderedName reads as a space.
 		noBreakSpace = string(rune(0x00A0))
+		// combiningLongSolidusOverlay is U+0338, a mark that composes onto the
+		// ASCII "<" before it.
+		combiningLongSolidusOverlay = string(rune(0x0338))
 	)
 
 	for _, seed := range []string{
@@ -622,6 +664,10 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		"Dark/" + combiningDiaeresis + "Season 01/01 - Pilot.mp4",
 		"Dark/Season 01/01 - Pilot .mp4",
 		"Lu" + hangulFiller + "gen" + noBreakSpace + ".mp4",
+		// The two shapes the ASCII fast path turns on (#490): an ASCII starter a
+		// mark composes onto, and one a mark leaves in NFC.
+		"a <" + combiningLongSolidusOverlay + " b",
+		"Lu" + combiningGraveBelow + "gen.mp4",
 	} {
 		f.Add(seed)
 	}
@@ -630,8 +676,9 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		// Attributes checked: that EscapeLookalikePath's result is valid
 		// UTF-8; that every segment of it is a fixed point of renderedName and
 		// the last also of renderedFileName; that decoding it gives back p
-		// byte for byte; and the width bounds len(p) <=
-		// len(EscapeControlAndBidi(p)) <= len(escaped) <= 6*len(p).
+		// byte for byte; the width bounds len(p) <=
+		// len(EscapeControlAndBidi(p)) <= len(escaped) <= 6*len(p); and that
+		// EscapedLookalikeWidth(p) is len(escaped).
 		escaped := EscapeLookalikePath(p)
 		checkEscapeWidths(t, p, EscapeControlAndBidi(p), escaped)
 
@@ -670,11 +717,15 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 // file header.
 //
 // The allocation is measured on appendUpperHex alone, not through
-// EscapeLookalikePath: that call allocates about once per rune inside
-// norm.NFC.IsNormalString, which would drown a per-escape allocation and make
-// any comparison between paths depend on x/text. Not parallel:
-// testing.AllocsPerRun counts the whole process's allocations, so a test
-// running beside it would inflate the number.
+// EscapeLookalikePath. Before #490 that call allocated about once per rune
+// inside norm.NFC.IsNormalString, which would have drowned a per-escape
+// allocation. It no longer does for ASCII, but most runes the escape writes
+// out — a zero-width space, a combining mark — are not ASCII, and the segment
+// around one still pays norm's allocation, so measuring appendUpperHex on its
+// own keeps this test independent of x/text altogether.
+//
+// Not parallel: testing.AllocsPerRun counts the whole process's allocations,
+// so a test running beside it would inflate the number.
 func TestAppendUpperHex(t *testing.T) {
 	// Attributes checked: the appended bytes, that what dst already held is
 	// kept, and testing.AllocsPerRun of the largest value into an [8]byte.
@@ -1077,6 +1128,75 @@ func TestEscapeControlAndBidiFastPath(t *testing.T) {
 	}
 }
 
+// TestEscapeLookalikePathASCIIAllocs asserts the lookalike escape and its width
+// cost a fixed number of allocations on a path with nothing to escape. See
+// scenario 13 in the file header.
+//
+// internal/scanner's walk measures every file path it keeps (#490), and before
+// that change norm.NFC.IsNormalString allocated once per byte of an ASCII
+// path, so the walk paid in proportion to every byte it charged. The long path
+// is more than eight times the short one, nested several folders deep in plain
+// ASCII with nothing to escape, so the two counts can only differ by a cost
+// that grows with the path.
+//
+// Not parallel: testing.AllocsPerRun counts the whole process's allocations,
+// so a test running beside it would inflate the number.
+func TestEscapeLookalikePathASCIIAllocs(t *testing.T) {
+	// Attributes checked: EscapeLookalikePath's result and
+	// EscapedLookalikeWidth's width for each path; testing.AllocsPerRun of
+	// each on both paths, the short and long counts equal, and pinned at two
+	// and one.
+	// Both must stay pure ASCII with nothing to escape, hence "Gespraech", and long
+	// more than eight times short, or the counts measure something else.
+	const (
+		short = "Dark/Season 01/01 - Pilot.mp4"
+		long  = "Serien/Deutsch/Mystery und Science Fiction/Dark/Staffel 01/Extras und Bonusmaterial/" +
+			"Interviews mit dem Ensemble/Hinter den Kulissen der Produktion/Die Darsteller im Gespraech/" +
+			"Teil Eins der Reihe/Season 01/01 - Pilot und Auftakt der Serie in Winden.mp4"
+	)
+	paths := []string{short, long}
+
+	// escapeAllocs and widthAllocs hold one count per path, in the order of
+	// paths.
+	escapeAllocs := make([]float64, len(paths))
+	widthAllocs := make([]float64, len(paths))
+	for i, p := range paths {
+		var got string
+		escapeAllocs[i] = testing.AllocsPerRun(100, func() { got = EscapeLookalikePath(p) })
+		if got != p {
+			t.Errorf("EscapeLookalikePath(%q) = %q, want it unchanged", p, got)
+		}
+
+		var width int
+		widthAllocs[i] = testing.AllocsPerRun(100, func() { width = EscapedLookalikeWidth(p) })
+		if width != len(p) {
+			t.Errorf("EscapedLookalikeWidth(%q) = %d, want %d, the path's own length", p, width, len(p))
+		}
+	}
+
+	if escapeAllocs[0] != escapeAllocs[1] {
+		t.Errorf("EscapeLookalikePath allocates %v times on a %d-byte path and %v on a %d-byte one, "+
+			"want the same — a cost that grows with the path is paid again for every byte the walk "+
+			"charges", escapeAllocs[0], len(short), escapeAllocs[1], len(long))
+	}
+	if widthAllocs[0] != widthAllocs[1] {
+		t.Errorf("EscapedLookalikeWidth allocates %v times on a %d-byte path and %v on a %d-byte one, "+
+			"want the same — a cost that grows with the path is paid again for every byte the walk "+
+			"charges", widthAllocs[0], len(short), widthAllocs[1], len(long))
+	}
+
+	for i, p := range paths {
+		if escapeAllocs[i] != 2 {
+			t.Errorf("EscapeLookalikePath(%q) allocates %v times, want 2 — the tokens slice and the "+
+				"builder's buffer, grown once to the path's length", p, escapeAllocs[i])
+		}
+		if widthAllocs[i] != 1 {
+			t.Errorf("EscapedLookalikeWidth(%q) allocates %v times, want 1 — the tokens slice alone; "+
+				"the width needs no string", p, widthAllocs[i])
+		}
+	}
+}
+
 // FuzzEscapeControlAndBidi asserts EscapeControlAndBidi's guarantees on
 // arbitrary paths, and that its form never meets EscapeLookalikePath's. See
 // scenario 10 in the file header.
@@ -1117,8 +1237,9 @@ func FuzzEscapeControlAndBidi(f *testing.F) {
 		// Attributes checked: that EscapeControlAndBidi's result is valid UTF-8
 		// and a fixed point of StripControlAndBidi; that decoding it gives back
 		// p byte for byte; that it equals EscapeLookalikePath(q) or
-		// EscapeControlAndBidi(q) only when p equals q; and the width bounds
-		// len(p) <= len(escaped) <= len(EscapeLookalikePath(p)) <= 6*len(p).
+		// EscapeControlAndBidi(q) only when p equals q; the width bounds
+		// len(p) <= len(escaped) <= len(EscapeLookalikePath(p)) <= 6*len(p);
+		// and that EscapedLookalikeWidth(p) is the lookalike form's length.
 		escaped := EscapeControlAndBidi(p)
 		checkEscapeWidths(t, p, escaped, EscapeLookalikePath(p))
 
@@ -1163,13 +1284,23 @@ func FuzzEscapeControlAndBidi(f *testing.F) {
 // written in, hold the width bounds EscapeControlAndBidi's doc promises:
 // len(p) <= len(ordinary) <= len(lookalike) <= 6*len(p). Taking both forms
 // rather than computing them lets each caller reuse the one it already holds.
+// It also fails t unless EscapedLookalikeWidth(p) is len(lookalike), scenario
+// 14, so every path held to the bounds is held to that too.
 //
 // Each end is load-bearing for internal/scanner's walk (#493), which charges
 // a path at its written width: the floor keeps the raw copy inside the charge,
 // the middle lets one lookalike charge stand for both forms, and the ceiling
-// is the most a byte budget can be multiplied by.
+// is the most a byte budget can be multiplied by. The walk reads that width
+// off EscapedLookalikeWidth rather than the string (#490), so the bounds only
+// reach the walk through the equality.
 func checkEscapeWidths(t *testing.T, p, ordinary, lookalike string) {
 	t.Helper()
+
+	if got := EscapedLookalikeWidth(p); got != len(lookalike) {
+		t.Errorf("EscapedLookalikeWidth(%q) = %d, but EscapeLookalikePath writes %q, %d bytes — "+
+			"the walk's byte budget would be charged a width the report row does not have",
+			p, got, lookalike, len(lookalike))
+	}
 
 	if len(ordinary) < len(p) {
 		t.Errorf("EscapeControlAndBidi(%q) = %q is %d bytes, narrower than the %d of the path itself "+
@@ -1275,8 +1406,8 @@ func TestEscapeWidths(t *testing.T) {
 //
 // Shaped like TestEscapeCoversRenderedName and swept for its reason. A
 // control first, rather than "a" as there, so every combining mark in the
-// code space meets writeEscapes' mark-after-an-escape rule, the one place a
-// rune neither form would escape on its own is written as an escape anyway.
+// code space meets markMarksAfterEscapes, the one place a rune neither form
+// would escape on its own is written as an escape anyway.
 // Surrogates are skipped because string(rune) turns them into U+FFFD.
 func TestEscapeWidthsAcrossCodeSpace(t *testing.T) {
 	t.Parallel()

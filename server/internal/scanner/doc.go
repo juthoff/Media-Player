@@ -816,10 +816,11 @@
 // the machine without the count ever being reached. maxWalkedBytes is what
 // makes the assumption unnecessary. It charges each ordinary file path at the
 // wider of the two widths dedupeFindings can write it at,
-// naming.EscapeLookalikePath's, rather than at its width on disk — up to six
-// times as much for a name made of control bytes — so the escaped copy the
-// report keeps beside the raw one is inside the bound rather than up to six
-// times past it (#493). maxPrunedBytes charges a pruned subtree's path the
+// naming.EscapeLookalikePath's, read off naming.EscapedLookalikeWidth without
+// building the string, rather than at its width on disk — up to six times as
+// much for a name made of control bytes — so the escaped copy the report
+// keeps beside the raw one is inside the bound rather than up to six times
+// past it (#493). maxPrunedBytes charges a pruned subtree's path the
 // same way, at naming.EscapeControlAndBidi's width, the one form such a row
 // is written in.
 //

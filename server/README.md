@@ -71,8 +71,9 @@ fuzz targets, both in `internal/naming`: `FuzzEscapeLookalikePath` holds the loo
 its guarantees, and `FuzzEscapeControlAndBidi` holds the ordinary-row escape to its own and keeps the
 two forms disjoint. Both also check the width bounds `internal/scanner`'s walk charges its byte
 budgets by — neither form narrower than the path, the lookalike form never narrower than the ordinary
-one, and neither past six times the path's length. `go test -fuzz` takes one target at a time, so to
-explore beyond their seeds run
+one, and neither past six times the path's length — and hold `EscapedLookalikeWidth`, the width the
+walk actually reads, to the length of the lookalike form it stands for. `go test -fuzz` takes one
+target at a time, so to explore beyond their seeds run
 
 ```sh
 go test -C server -fuzz '^FuzzEscapeLookalikePath$' ./internal/naming

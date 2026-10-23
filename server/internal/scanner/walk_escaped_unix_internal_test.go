@@ -243,7 +243,10 @@ func TestWalkChargesEscapedFilePaths(t *testing.T) {
 
 // escapedFileWidths sums the width naming.EscapeLookalikePath writes each of
 // result.files' paths at — what reportedWidth charges them, recomputed from
-// the paths the walk kept rather than read back from the walk.
+// the paths the walk kept rather than read back from the walk. It measures the
+// written string on purpose rather than calling naming.EscapedLookalikeWidth,
+// the function reportedWidth itself calls, so it checks the walk's charge
+// against the form a report row is actually written in.
 func escapedFileWidths(result walkResult) int {
 	total := 0
 	for _, f := range result.files {
