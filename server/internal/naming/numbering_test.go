@@ -909,9 +909,6 @@ func TestParseSeriesNumbering(t *testing.T) {
 			composedAnfaenge   = "Die Anf" + precomposedADiaeresis + "nge"
 			decomposedAnfaenge = "Die Anfa" + combiningDiaeresis + "nge"
 			splicedAnfaenge    = "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"
-			// enDash is U+2013 EN DASH, one of the separators trimmed off a
-			// title's edges, named so it cannot be mistaken for a hyphen (#429).
-			enDash = string(rune(0x2013))
 		)
 
 		tests := []struct {

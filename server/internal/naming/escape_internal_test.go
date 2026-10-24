@@ -155,11 +155,9 @@ func TestEscapeLookalikePath(t *testing.T) {
 		// draws nothing, draws onto the character before it, or draws exactly
 		// like a plainer character, so none reads as itself in a diff, and one
 		// an editor stripped or normalized would silently change what its case
-		// tests (#432).
+		// tests (#432). precomposedADiaeresis and combiningDiaeresis are
+		// confusable_internal_test.go's, declared at file scope there.
 
-		// combiningDiaeresis is U+0308, the mark a decomposed "ä" puts after
-		// its "a".
-		combiningDiaeresis = string(rune(0x0308))
 		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
 		// with nothing.
 		combiningGraphemeJoiner = string(rune(0x034F))
@@ -242,8 +240,8 @@ func TestEscapeLookalikePath(t *testing.T) {
 			// The precomposed spelling of an ordinary German title draws what
 			// it is, so there is nothing to write out.
 			name: "an NFC title is unchanged",
-			in:   "Dark/Staffel 01/01 - Die Anfänge.mp4",
-			want: "Dark/Staffel 01/01 - Die Anfänge.mp4",
+			in:   "Dark/Staffel 01/01 - Die Anf" + precomposedADiaeresis + "nge.mp4",
+			want: "Dark/Staffel 01/01 - Die Anf" + precomposedADiaeresis + "nge.mp4",
 		},
 		{
 			name: "the empty path is unchanged",
@@ -299,8 +297,8 @@ func TestEscapeLookalikePath(t *testing.T) {
 			// renderedName reads it as a space; written raw, it would look
 			// like one.
 			name: "a Hangul filler standing in for a space",
-			in:   "Die" + hangulFiller + "Anfänge",
-			want: `Die\u{3164}Anf` + "ä" + `nge`,
+			in:   "Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge",
+			want: `Die\u{3164}Anf` + precomposedADiaeresis + `nge`,
 		},
 		{
 			name: "a no-break space",
@@ -456,9 +454,6 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 		// The runes below are spliced in by name rather than written raw, as in
 		// TestEscapeLookalikePath (#432).
 
-		// combiningDiaeresis is U+0308, the mark a decomposed "ä" puts after
-		// its "a".
-		combiningDiaeresis = string(rune(0x0308))
 		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
 		// with nothing.
 		combiningGraphemeJoiner = string(rune(0x034F))
@@ -472,7 +467,7 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	)
 
 	const (
-		composed   = "Die Anfänge"
+		composed   = "Die Anf" + precomposedADiaeresis + "nge"
 		decomposed = "Die Anfa" + combiningDiaeresis + "nge"
 		spliced    = "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"
 	)
@@ -496,7 +491,7 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 		{name: "a carriage-return folder", a: "Serie/Season\r01/01 - Der Wald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a leading-space folder", a: "Serie/ Season 01/01 - Der Wald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a doubled-space German folder", a: "Serie/Staffel  01/01 - Der Wald.mp4", b: "Serie/Staffel 01/01 - Der Wald.mp4"},
-		{name: "a directional-override folder", a: "Serie/Season 01 - Die " + bidiOverride + "Anfänge/01 - Der Wald.mp4", b: "Serie/Season 01 - Die Anfänge/01 - Der Wald.mp4"},
+		{name: "a directional-override folder", a: "Serie/Season 01 - Die " + bidiOverride + "Anf" + precomposedADiaeresis + "nge/01 - Der Wald.mp4", b: "Serie/Season 01 - Die Anf" + precomposedADiaeresis + "nge/01 - Der Wald.mp4"},
 		{name: "a decomposed folder", a: "Serie/Season 01 - " + decomposed + "/01 - Die Nacht.mp4", b: "Serie/Season 01 - " + composed + "/01 - Die Nacht.mp4"},
 		{name: "a grapheme-joiner folder", a: "Serie/Season 01 - " + spliced + "/01 - Die Nacht.mp4", b: "Serie/Season 01 - " + composed + "/01 - Die Nacht.mp4"},
 		// NFC cuts a run of more than 30 combining marks with a U+034F of its
@@ -629,9 +624,6 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
 		// with nothing.
 		combiningGraphemeJoiner = string(rune(0x034F))
-		// combiningDiaeresis is U+0308, the mark a decomposed "ü" puts after
-		// its "u".
-		combiningDiaeresis = string(rune(0x0308))
 		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
 		// draws itself.
 		replacementChar = string(rune(0xFFFD))
@@ -877,9 +869,6 @@ func TestDecodeLookalikeEscapes(t *testing.T) {
 		// maxRune is U+10FFFF, the largest value \u{...} can name; a
 		// noncharacter that draws nothing.
 		maxRune = string(rune(0x10FFFF))
-		// combiningDiaeresis is U+0308, a mark that draws on whatever precedes
-		// it.
-		combiningDiaeresis = string(rune(0x0308))
 	)
 
 	tests := []struct {
@@ -980,9 +969,6 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		// arabicNumberSign is U+0600, a Prepended_Concatenation_Mark: category
 		// Cf, yet it draws, so StripControlAndBidi keeps it (#421).
 		arabicNumberSign = string(rune(0x0600))
-		// combiningDiaeresis is U+0308, the mark a decomposed "ä" puts after
-		// its "a".
-		combiningDiaeresis = string(rune(0x0308))
 		// combiningAcute is U+0301 COMBINING ACUTE ACCENT.
 		combiningAcute = string(rune(0x0301))
 		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
@@ -996,7 +982,7 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		want string
 	}{
 		{name: "a plain path is unchanged", in: "Dark/Season 01/01 - Pilot.mp4", want: "Dark/Season 01/01 - Pilot.mp4"},
-		{name: "an NFC title is unchanged", in: "Dark/Staffel 01/01 - Die Anfänge.mp4", want: "Dark/Staffel 01/01 - Die Anfänge.mp4"},
+		{name: "an NFC title is unchanged", in: "Dark/Staffel 01/01 - Die Anf" + precomposedADiaeresis + "nge.mp4", want: "Dark/Staffel 01/01 - Die Anf" + precomposedADiaeresis + "nge.mp4"},
 		{name: "the empty path is unchanged", in: "", want: ""},
 
 		{name: "a right-to-left override", in: "Filme/Blade " + bidiOverride + "Runner.mkv", want: `Filme/Blade \u{202E}Runner.mkv`},
@@ -1115,7 +1101,7 @@ func TestEscapeControlAndBidiCoversStrip(t *testing.T) {
 func TestEscapeControlAndBidiFastPath(t *testing.T) {
 	// Attributes checked: the returned string, and testing.AllocsPerRun of the
 	// call.
-	for _, p := range []string{"Dark/Season 01/01 - Pilot.mp4", "Dark/Staffel 01/01 - Die Anfänge.mp4"} {
+	for _, p := range []string{"Dark/Season 01/01 - Pilot.mp4", "Dark/Staffel 01/01 - Die Anf" + precomposedADiaeresis + "nge.mp4"} {
 		var got string
 		allocs := testing.AllocsPerRun(100, func() { got = EscapeControlAndBidi(p) })
 		if got != p {
@@ -1218,9 +1204,6 @@ func FuzzEscapeControlAndBidi(f *testing.F) {
 		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
 		// draws itself.
 		replacementChar = string(rune(0xFFFD))
-		// combiningDiaeresis is U+0308, the mark a decomposed "ü" puts after
-		// its "u".
-		combiningDiaeresis = string(rune(0x0308))
 	)
 
 	for _, seed := range [][2]string{
@@ -1335,9 +1318,6 @@ func TestEscapeWidths(t *testing.T) {
 		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a
 		// two-byte mark with no precomposed partner, written \u{316}.
 		combiningGraveBelow = string(rune(0x0316))
-		// combiningDiaeresis is U+0308, the mark a decomposed "ü" puts after
-		// its "u".
-		combiningDiaeresis = string(rune(0x0308))
 	)
 
 	tests := []struct {

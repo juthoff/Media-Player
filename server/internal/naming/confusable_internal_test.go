@@ -174,13 +174,37 @@ import (
 	"testing"
 )
 
+// Runes several tests in this package build their cases from, named so that an
+// editor cannot normalise a pasted literal into its twin and erase the very
+// difference a case is about. naming_test.go's set lives in the external test
+// package and cannot be seen from here.
+const (
+	// precomposedADiaeresis is U+00E4, the single-rune "ä" NFC produces.
+	precomposedADiaeresis = string(rune(0x00E4))
+	// combiningDiaeresis is U+0308, the mark a decomposed "ä" carries after
+	// its plain "a" — the spelling a Mac writes over SMB (#406).
+	combiningDiaeresis = string(rune(0x0308))
+	// cyrillicSmallA is U+0430, a homoglyph of Latin "a" with no canonical
+	// decomposition: NFC keeps it, so only a confusables fold or the script
+	// check scoped to one episode slot (#439) tells it apart.
+	cyrillicSmallA = string(rune(0x0430))
+	// enDash is U+2013 EN DASH, one of the separators trimmed off a title's
+	// edges, named so it cannot be mistaken for a hyphen (#429).
+	enDash = string(rune(0x2013))
+	// thinSpace is U+2009 THIN SPACE: whitespace to strings.Fields and so to
+	// renderedName, but not the ASCII space normalizeSeparators looks for
+	// before it leaves a title's dots alone (#429).
+	thinSpace = string(rune(0x2009))
+)
+
 // TestRenderedName pins what renderedName counts as the same on screen. See
 // scenario 1 in the file header.
 func TestRenderedName(t *testing.T) {
 	t.Parallel()
 
 	// In-package constants for an in-package file: naming_test.go's set lives
-	// in the external test package and cannot be seen from here.
+	// in the external test package and cannot be seen from here. The runes
+	// shared across this package's tests are the file-level block above.
 	const (
 		carriageReturn     = string(rune(0x000D))
 		tab                = string(rune(0x0009))
@@ -192,17 +216,9 @@ func TestRenderedName(t *testing.T) {
 		bidiOverride       = string(rune(0x202E))
 		byteOrderMark      = string(rune(0xFEFF))
 		startOfHeading     = string(rune(0x0001))
-		// precomposedADiaeresis is U+00E4, the single-rune "ä" NFC produces.
-		precomposedADiaeresis = string(rune(0x00E4))
-		// combiningDiaeresis is U+0308, the mark a decomposed "ä" carries
-		// after its plain "a" — the spelling a Mac writes over SMB (#406).
-		combiningDiaeresis = string(rune(0x0308))
 		// kelvinSign is U+212A, whose canonical decomposition is a plain
 		// Latin K, so NFC itself folds it.
 		kelvinSign = string(rune(0x212A))
-		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" with no
-		// canonical decomposition: only a confusables fold would merge it.
-		cyrillicSmallA = string(rune(0x0430))
 		// fullwidthDigitZero is U+FF10, a compatibility variant of "0" that
 		// NFKC would fold and NFC deliberately does not.
 		fullwidthDigitZero = string(rune(0xFF10))
@@ -346,8 +362,8 @@ func TestRenderedName(t *testing.T) {
 		},
 		{
 			name: "non-ASCII letters in a title are kept",
-			in:   "Staffel 01 - Die Anfänge",
-			want: "Staffel 01 - Die Anfänge",
+			in:   "Staffel 01 - Die Anf" + precomposedADiaeresis + "nge",
+			want: "Staffel 01 - Die Anf" + precomposedADiaeresis + "nge",
 		},
 		{
 			// Dropped rather than turned into a space: a zero-width space
@@ -494,23 +510,12 @@ func TestConfusableCollision(t *testing.T) {
 		// tab is U+0009, which sorts below a space and draws as one.
 		tab            = string(rune(0x0009))
 		zeroWidthSpace = string(rune(0x200B))
-		// precomposedADiaeresis is U+00E4, the single-rune "ä".
-		precomposedADiaeresis = string(rune(0x00E4))
-		// combiningDiaeresis is U+0308, which follows a plain "a" in the
-		// decomposed spelling of "ä" (#406).
-		combiningDiaeresis = string(rune(0x0308))
-		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" that NFC keeps.
-		cyrillicSmallA = string(rune(0x0430))
 		// combiningGraphemeJoiner is U+034F, which draws nothing and, spliced
 		// between a letter and its mark, blocks composition (#413).
 		combiningGraphemeJoiner = string(rune(0x034F))
 		// hangulFiller is U+3164, which most fonts draw as a blank the width
 		// of a space.
 		hangulFiller = string(rune(0x3164))
-		// thinSpace is U+2009 THIN SPACE: whitespace to strings.Fields and so
-		// to renderedName, but not the ASCII space normalizeSeparators looks
-		// for before it leaves a title's dots alone (#429).
-		thinSpace = string(rune(0x2009))
 		// arabicEndOfAyah is U+06DD, a category Cf mark that draws (#421).
 		arabicEndOfAyah = string(rune(0x06DD))
 		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
@@ -920,22 +925,6 @@ func seasonFilesFor(t *testing.T, names ...string) []seasonFile {
 func TestConfusableCollisionOnTitles(t *testing.T) {
 	t.Parallel()
 
-	const (
-		// precomposedADiaeresis is U+00E4, the single-rune "ä".
-		precomposedADiaeresis = string(rune(0x00E4))
-		// combiningDiaeresis is U+0308, which follows a plain "a" in the
-		// decomposed spelling of "ä" (#406).
-		combiningDiaeresis = string(rune(0x0308))
-		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" that NFC keeps.
-		cyrillicSmallA = string(rune(0x0430))
-		// enDash is U+2013 EN DASH, one of the separators trimmed off a
-		// title's edges.
-		enDash = string(rune(0x2013))
-		// thinSpace is U+2009 THIN SPACE, whitespace that normalizeSeparators
-		// does not count as the space that keeps a title's dots.
-		thinSpace = string(rune(0x2009))
-	)
-
 	tests := []struct {
 		name  string
 		files []string
@@ -1098,14 +1087,6 @@ func TestConfusableCollisionOnTitles(t *testing.T) {
 // part of the name. See scenario 8 in the file header.
 func TestSeasonFileViews(t *testing.T) {
 	t.Parallel()
-
-	const (
-		// precomposedADiaeresis is U+00E4, the single-rune "ä".
-		precomposedADiaeresis = string(rune(0x00E4))
-		// combiningDiaeresis is U+0308, which follows a plain "a" in the
-		// decomposed spelling of "ä" (#406).
-		combiningDiaeresis = string(rune(0x0308))
-	)
 
 	tests := []struct {
 		name                 string
@@ -1424,11 +1405,6 @@ func TestClaimSeriesFolders(t *testing.T) {
 	t.Parallel()
 
 	const (
-		// precomposedADiaeresis is U+00E4, the single-rune "ä".
-		precomposedADiaeresis = string(rune(0x00E4))
-		// combiningDiaeresis is U+0308, which follows a plain "a" in the
-		// decomposed spelling of "ä" a Mac writes over SMB (#406).
-		combiningDiaeresis = string(rune(0x0308))
 		// combiningGraphemeJoiner is U+034F, which draws nothing and blocks
 		// composition when spliced before the diaeresis (#413).
 		combiningGraphemeJoiner = string(rune(0x034F))
@@ -1445,8 +1421,6 @@ func TestClaimSeriesFolders(t *testing.T) {
 		zeroWidthSpace = string(rune(0x200B))
 		// tab is U+0009, which draws as a space.
 		tab = string(rune(0x0009))
-		// cyrillicSmallA is U+0430, a homoglyph of Latin "a" that NFC keeps.
-		cyrillicSmallA = string(rune(0x0430))
 		// fullwidthCapitalD is U+FF24, a compatibility variant of "D" that
 		// draws visibly wider and that NFC deliberately does not fold.
 		fullwidthCapitalD = string(rune(0xFF24))
@@ -1657,8 +1631,6 @@ func TestScriptTwins(t *testing.T) {
 		// cyrillicSmallIe is U+0435, the homoglyph of Latin "e" #439 was
 		// reported for.
 		cyrillicSmallIe = string(rune(0x0435))
-		// cyrillicSmallA is U+0430, a homoglyph of Latin "a".
-		cyrillicSmallA = string(rune(0x0430))
 		// cyrillicCapitalEs is U+0421, which draws like Latin "C".
 		cyrillicCapitalEs = string(rune(0x0421))
 		// cyrillicSmallEr is U+0440, which draws like Latin "p".
@@ -1881,10 +1853,9 @@ func TestMixedScripts(t *testing.T) {
 		// cyrillicSmallDottedI is U+0456 CYRILLIC SMALL LETTER
 		// BYELORUSSIAN-UKRAINIAN I, which draws like Latin "i".
 		cyrillicSmallDottedI = string(rune(0x0456))
-		// cyrillicCapitalEs, cyrillicSmallA and cyrillicSmallEr are U+0421,
-		// U+0430 and U+0440; together they draw like "Cap".
+		// cyrillicCapitalEs and cyrillicSmallEr are U+0421 and U+0440; with
+		// cyrillicSmallA between them they draw like "Cap".
 		cyrillicCapitalEs = string(rune(0x0421))
-		cyrillicSmallA    = string(rune(0x0430))
 		cyrillicSmallEr   = string(rune(0x0440))
 		// combiningAcuteAccent is U+0301, a mark of the Inherited pseudo-script
 		// that belongs to whichever letter it follows.

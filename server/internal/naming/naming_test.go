@@ -136,7 +136,8 @@ import (
 // combiningDiaeresis, cyrillicSmallA and heavyBlackHeart are none of these
 // either: visible letters, marks and symbols, named only because a case built
 // from them is about which encoding of a letter it carries, and an editor that
-// normalised a pasted literal would erase exactly that difference.
+// normalised a pasted literal would erase exactly that difference. enDash is
+// a visible separator, named only so a reviewer cannot read it as a hyphen.
 // combiningGraphemeJoiner, variationSelector16, variationSelector17 and the
 // four Hangul fillers draw nothing yet are not category Cf, so the title
 // rules keep them between letters while the lookalike rule drops them (#413);
@@ -271,6 +272,9 @@ const (
 	// stays two runes after NFC and draws like the one-rune "é": a twin one
 	// rune longer than the title it imitates (#439).
 	combiningAcuteAccent = string(rune(0x0301))
+	// enDash is U+2013 EN DASH, one of the separators trimmed off a title's
+	// edges, named so it cannot be mistaken for a hyphen (#429).
+	enDash = string(rune(0x2013))
 	// combiningGraphemeJoiner is U+034F COMBINING GRAPHEME JOINER: a
 	// Default_Ignorable_Code_Point that is category Mn rather than Cf, so the
 	// title rules keep it, yet it draws nothing. Spliced between a plain "a"
