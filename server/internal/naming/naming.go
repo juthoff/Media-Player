@@ -696,25 +696,53 @@ func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct
 	return withheld, unmatched
 }
 
-// RendersLikeAny reports whether name renders the same as any name in among —
-// the comparison ClaimSeriesFolders groups series folders by. The scanner asks
-// it of a series folder an earlier scan indexed and this scan no longer found,
-// against the folders this scan withheld: an indexed folder renamed to a third
-// lookalike spelling while the twin stands still belongs to the withheld
-// series, and its rows are kept with the rest of it (#443).
-func RendersLikeAny(name string, among map[string]struct{}) bool {
-	if len(among) == 0 {
+// RenderedSet is a set of names held as their renderings — what
+// ClaimSeriesFolders groups series folders by — so asking RendersLikeAny of it
+// costs one rendering of the name asked about and one lookup, however many
+// names the set holds. It is opaque so that nothing but NewRenderedSet can put a
+// key in it: a raw name stored there would compare by spelling, not rendering.
+// The zero value is an empty set, and a built set never changes, so it is safe
+// to copy and to read from several goroutines.
+type RenderedSet struct {
+	// renderings holds renderedName of every name the set was built from.
+	renderings map[string]struct{}
+}
+
+// NewRenderedSet renders every name in names once and returns the set of
+// renderings. It keeps no reference to names, so a later change to the map
+// does not reach the set. A nil or empty names yields the zero RenderedSet.
+func NewRenderedSet(names map[string]struct{}) RenderedSet {
+	if len(names) == 0 {
+		return RenderedSet{}
+	}
+
+	renderings := make(map[string]struct{}, len(names))
+	for name := range names {
+		renderings[renderedName(name)] = struct{}{}
+	}
+
+	return RenderedSet{renderings: renderings}
+}
+
+// RendersLikeAny reports whether name renders the same as any of the names
+// among was built from — the comparison ClaimSeriesFolders groups series
+// folders by. The scanner asks it of the series folder of a row this scan no
+// longer found, when this scan did not group that folder, against the folders
+// this scan withheld: a withheld folder renders like itself, and an indexed
+// folder renamed to a third lookalike spelling while the twin stands still
+// belongs to the withheld series, so its rows are kept with the rest of it
+// (#443).
+//
+// It renders name alone, and not even that when among is empty — the common
+// case, a root with no lookalike series folders at all.
+func RendersLikeAny(name string, among RenderedSet) bool {
+	if len(among.renderings) == 0 {
 		return false
 	}
 
-	rendered := renderedName(name)
-	for other := range among {
-		if renderedName(other) == rendered {
-			return true
-		}
-	}
+	_, ok := among.renderings[renderedName(name)]
 
-	return false
+	return ok
 }
 
 // confusableCollision reports whether any of claimants other than winner

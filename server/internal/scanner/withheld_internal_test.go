@@ -22,7 +22,7 @@
 //     a row in a withheld episode slot; a row in another slot of the same
 //     season, asked second so the folder's parse is read from the cache; a
 //     row in a folder that withheld nothing; a second row in the third
-//     spelling, read from the render-alike cache; and rows in a withheld slot
+//     spelling, held and counted like the first; and rows in a withheld slot
 //     of an absolutely numbered season stored as resolved today, as written
 //     under an ambiguous reading, and against an older anchor, all matched on
 //     the number as written, beside a row in another slot of that season
@@ -170,8 +170,8 @@ func TestSeriesPlanHolds(t *testing.T) {
 			want:    false,
 		},
 		{
-			// Asked after the third-spelling row above, so the folder's
-			// render-alike verdict is read from the plan's cache.
+			// A second row below the third spelling is held too, and
+			// counted in kept on its own.
 			name:    "a second row in the third spelling",
 			path:    "Fringe" + zeroWidthSpace + "/Season 1/02 - Alt.mp4",
 			episode: &library.Episode{SeasonNumber: 1, EpisodeNumber: 2},

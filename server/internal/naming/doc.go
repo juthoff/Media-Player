@@ -421,9 +421,11 @@
 // Withholding is reported back as scopes as well as rows: ParseSeries names the
 // season numbers and episode slots it withheld in ParsedSeries.WithheldSeasons
 // and WithheldEpisodes, and RendersLikeAny asks the series-folder comparison of
-// one name against a set. A caller that indexed something there earlier can
-// then tell a season or episode withheld from one the household removed, and
-// keep its rows while the collision stands rather than drop them (#443).
+// one name against a RenderedSet, whose names NewRenderedSet rendered once, so
+// each question renders only the name asked about. A caller that indexed
+// something there earlier can then tell a season or episode withheld from one
+// the household removed, and keep its rows while the collision stands rather
+// than drop them (#443).
 //
 // Two kinds of near-twin are deliberately not folded. A letter from another
 // script that merely looks the same, a Cyrillic "а" for a Latin "a", is a

@@ -1,6 +1,7 @@
 // Tests for what ParseSeries reports as withheld (#443) — ParsedSeries'
-// WithheldSeasons and WithheldEpisodes — and for RendersLikeAny, the
-// comparison the scanner asks of a series folder it no longer found.
+// WithheldSeasons and WithheldEpisodes — and for RendersLikeAny and the
+// RenderedSet it looks names up in, the comparison the scanner asks of the
+// series folder of a row it no longer found.
 //
 // The scanner keeps an indexed row standing while its season or slot is
 // withheld, and it can only tell "withheld" from "emptied by the household"
@@ -25,12 +26,21 @@
 //     across two seasons handed in out of order, listed by season and then
 //     episode; a slot in an absolute season, listed under its season-relative
 //     number; and a withheld season beside a withheld slot in another one
-//  2. RendersLikeAny compares a name against a set by rendering — checks: the
-//     returned bool for a nil and an empty set, the name itself in the set, a
+//  2. RendersLikeAny compares a name against a RenderedSet by rendering —
+//     checks: the returned bool for the zero RenderedSet, a set built from a
+//     nil map and one built from an empty map, the name itself in the set, a
 //     composed name against its decomposed twin, a grapheme-joiner twin, a
 //     zero-width-space spelling against a set holding two other spellings, a
 //     set of unrelated names, a case-only difference, a Cyrillic homoglyph,
-//     and the empty name
+//     and the empty name against a set of one name and against an empty set
+//  3. a RenderedSet is a snapshot of the map it was built from — checks: the
+//     returned bool for a name added to that map after construction, which
+//     the set does not hold, and for a lookalike of a name deleted from it,
+//     which the set still does
+//  4. asking a set costs the same whatever its size — checks: the returned
+//     bool, false, and testing.AllocsPerRun of RendersLikeAny against a set of
+//     1 name and a set of 256, equal for a name that renders as written and
+//     for one carrying a rune the rendering drops
 //
 // Out of scope: which runes count as rendering alike, confusable_internal_test.go's
 // table, and what the scanner does with the answer, scanner's
@@ -38,6 +48,7 @@
 package naming_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -220,51 +231,61 @@ func TestParseSeriesWithheldScopes(t *testing.T) {
 	}
 }
 
+// nameSet builds the map NewRenderedSet takes from names. It hands back nil
+// when names is nil, so a row of a table can leave its names unset to build
+// from a nil map and write []string{} to build from an empty one.
+func nameSet(names ...string) map[string]struct{} {
+	if names == nil {
+		return nil
+	}
+
+	among := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		among[name] = struct{}{}
+	}
+	return among
+}
+
 // TestRendersLikeAny checks the comparison the scanner asks of a series folder
 // it no longer found. See scenario 2 in the file header.
 func TestRendersLikeAny(t *testing.T) {
 	t.Parallel()
 
-	// zeroWidthSpace is U+200B, category Cf, which draws nothing.
-	zeroWidthSpace := string(rune(0x200B))
-
-	// set builds the set RendersLikeAny takes.
-	set := func(names ...string) map[string]struct{} {
-		among := make(map[string]struct{}, len(names))
-		for _, name := range names {
-			among[name] = struct{}{}
-		}
-		return among
-	}
-
 	tests := []struct {
 		name  string
 		input string
-		among map[string]struct{}
-		want  bool
+		// among is the names the set is built from, nil for a nil map.
+		among []string
+		// zero asks the zero RenderedSet instead of one built from among.
+		zero bool
+		want bool
 	}{
-		{name: "a nil set", input: "Dark", among: nil, want: false},
-		{name: "an empty set", input: "Dark", among: set(), want: false},
-		{name: "the name itself", input: "Dark", among: set("Lost", "Dark"), want: true},
+		{name: "the zero set", input: "Dark", zero: true, want: false},
+		{name: "a set built from a nil map", input: "Dark", among: nil, want: false},
+		{name: "an empty set", input: "Dark", among: []string{}, want: false},
+		{name: "the name itself", input: "Dark", among: []string{"Lost", "Dark"}, want: true},
 		{
 			name:  "a composed name against its decomposed twin",
 			input: "Die Anf" + precomposedADiaeresis + "nge",
-			among: set("Die Anfa" + combiningDiaeresis + "nge"),
+			among: []string{"Die Anfa" + combiningDiaeresis + "nge"},
 			want:  true,
 		},
-		{name: "a grapheme-joiner twin", input: "Dark", among: set("Dark" + combiningGraphemeJoiner), want: true},
+		{name: "a grapheme-joiner twin", input: "Dark", among: []string{"Dark" + combiningGraphemeJoiner}, want: true},
 		{
 			// The rename the scanner asks this for: neither the indexed
 			// spelling nor this one is in the set, which holds the other two.
 			name:  "a third spelling against a set of two others",
-			input: "Dark" + zeroWidthSpace,
-			among: set("Dark", "Dark"+combiningGraphemeJoiner),
+			input: "Dark" + formatZeroWidthSpace,
+			among: []string{"Dark", "Dark" + combiningGraphemeJoiner},
 			want:  true,
 		},
-		{name: "unrelated names", input: "Dark", among: set("Lost", "Fringe"), want: false},
-		{name: "a case-only difference", input: "dark", among: set("Dark"), want: false},
-		{name: "a Cyrillic homoglyph", input: "D" + cyrillicSmallA + "rk", among: set("Dark"), want: false},
-		{name: "the empty name", input: "", among: set("Dark"), want: false},
+		{name: "unrelated names", input: "Dark", among: []string{"Lost", "Fringe"}, want: false},
+		// The rendering folds neither case nor script, so these two stay distinct
+		// series; the package doc's "two kinds of near-twin" says why for a script.
+		{name: "a case-only difference", input: "dark", among: []string{"Dark"}, want: false},
+		{name: "a Cyrillic homoglyph", input: "D" + cyrillicSmallA + "rk", among: []string{"Dark"}, want: false},
+		{name: "the empty name", input: "", among: []string{"Dark"}, want: false},
+		{name: "the empty name against an empty set", input: "", among: []string{}, want: false},
 	}
 
 	for _, tc := range tests {
@@ -272,10 +293,122 @@ func TestRendersLikeAny(t *testing.T) {
 			// Attributes checked: the bool RendersLikeAny returns.
 			t.Parallel()
 
-			if got := naming.RendersLikeAny(tc.input, tc.among); got != tc.want {
-				t.Errorf("RendersLikeAny(%q, %q) = %v, want %v — a false negative tombstones the rows "+
-					"of a series renamed to a lookalike while its twin stands; a false positive keeps "+
-					"rows the household deleted", tc.input, tc.among, got, tc.want)
+			among := naming.RenderedSet{}
+			if !tc.zero {
+				among = naming.NewRenderedSet(nameSet(tc.among...))
+			}
+
+			if got := naming.RendersLikeAny(tc.input, among); got != tc.want {
+				t.Errorf("RendersLikeAny(%q, a set of %q) = %v, want %v — a false negative tombstones "+
+					"the rows of a series renamed to a lookalike while its twin stands; a false positive "+
+					"keeps rows the household deleted", tc.input, tc.among, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRenderedSetIsASnapshot checks that a RenderedSet holds the names it was
+// built from, not the map they came in. See scenario 3 in the file header.
+func TestRenderedSetIsASnapshot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// source is the names in the map the set is built from.
+		source []string
+		// change edits that map after the set is built.
+		change func(names map[string]struct{})
+		input  string
+		want   bool
+	}{
+		{
+			name:   "a name added to the map afterwards",
+			source: []string{"Lost"},
+			change: func(names map[string]struct{}) { names["Dark"] = struct{}{} },
+			input:  "Dark",
+			want:   false,
+		},
+		{
+			// Asked in a lookalike spelling, so a set that only kept the map's
+			// keys and compared them byte for byte could not answer true either.
+			name:   "a name deleted from the map afterwards",
+			source: []string{"Dark"},
+			change: func(names map[string]struct{}) { delete(names, "Dark") },
+			input:  "Dark" + combiningGraphemeJoiner,
+			want:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the bool RendersLikeAny returns after the
+			// source map changed.
+			t.Parallel()
+
+			names := nameSet(tc.source...)
+			among := naming.NewRenderedSet(names)
+			tc.change(names)
+
+			if got := naming.RendersLikeAny(tc.input, among); got != tc.want {
+				t.Errorf("RendersLikeAny(%q) = %v after the source map changed, want %v — the set "+
+					"built from %q must answer for the names it was built from, whatever the map holds "+
+					"now (#447)", tc.input, got, tc.want, tc.source)
+			}
+		})
+	}
+}
+
+// TestRendersLikeAnyAllocsIndependentOfTheSet asserts that asking a set of 256
+// names costs no more allocations than asking a set of one. See scenario 4 in
+// the file header.
+//
+// The scanner asks RendersLikeAny once for every vanished row whose series
+// folder it did not group, against every folder the scan withheld (#447).
+// Rendering a name allocates, so a set that rendered its names again on each
+// call would pay in proportion to its size every time it was asked; one
+// rendered once at construction pays for the name asked and a lookup alone. Neither input renders like a name in
+// either set, so no call can return early and hide what the rest of the set
+// would have cost.
+//
+// Not parallel: testing.AllocsPerRun counts the whole process's allocations,
+// so a test running beside it would inflate the number.
+func TestRendersLikeAnyAllocsIndependentOfTheSet(t *testing.T) {
+	// small and large are built here, outside every measured closure, so the
+	// counts are of RendersLikeAny alone.
+	small := naming.NewRenderedSet(nameSet("Lost 000"))
+	names := make([]string, 256)
+	for i := range names {
+		names[i] = fmt.Sprintf("Lost %03d", i)
+	}
+	large := naming.NewRenderedSet(nameSet(names...))
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "a name that renders as written", input: "Dark"},
+		{name: "a name with a rune the rendering drops", input: "Dark" + formatZeroWidthSpace},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the bool RendersLikeAny returns against
+			// each set, and testing.AllocsPerRun of the call against each, the
+			// two counts equal.
+			var gotSmall, gotLarge bool
+			smallAllocs := testing.AllocsPerRun(100, func() { gotSmall = naming.RendersLikeAny(tc.input, small) })
+			largeAllocs := testing.AllocsPerRun(100, func() { gotLarge = naming.RendersLikeAny(tc.input, large) })
+
+			if gotSmall || gotLarge {
+				t.Fatalf("RendersLikeAny(%q) = %v against 1 name and %v against %d, want false for both — "+
+					"the input must render like none of them, or the counts below measure an early exit",
+					tc.input, gotSmall, gotLarge, len(names))
+			}
+			if smallAllocs != largeAllocs {
+				t.Errorf("RendersLikeAny(%q) allocates %v times against a set of 1 name and %v against "+
+					"a set of %d, want the same — a count that grows with the set means its names are "+
+					"rendered again on every call rather than once when it is built (#447)",
+					tc.input, smallAllocs, largeAllocs, len(names))
 			}
 		})
 	}

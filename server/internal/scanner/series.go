@@ -508,6 +508,14 @@ type seriesPlan struct {
 	// withheld is naming.ClaimSeriesFolders' set of lookalike series folders,
 	// already taken out of folders.
 	withheld map[string]struct{}
+	// withheldRendered is withheld rendered once. holds looks up the series
+	// folder of every vanished row this scan did not group in it, through
+	// naming.RendersLikeAny; it is the zero set when nothing was withheld.
+	// Rendered per question instead, it would cost every withheld name once
+	// for every such row — a cost a share writer can scale by planting more
+	// twins. What is left is one rendering of the folder name per row, which
+	// no twin count changes, so the answer is not cached per folder (#447).
+	withheldRendered naming.RenderedSet
 	// skipped is the top-level segment of every entry in scanRoot's
 	// skippedSet: a folder with a pruned or dot-renamed subtree below it.
 	skipped map[string]struct{}
@@ -531,12 +539,6 @@ type seriesPlan struct {
 	// withheld seasons and slots rather than the whole parse, so a mass
 	// deletion does not hold every folder's parse in memory at once.
 	scopes map[string]withheldScope
-	// lookalike caches naming.RendersLikeAny's answer per vanished series
-	// folder against withheld, filled lazily by holds. Asked per row it would
-	// render every withheld name once for every row kept below a folder, on
-	// every scan the collision stands — a cost a share writer can scale by
-	// planting more twins; per folder it is paid once per scan.
-	lookalike map[string]bool
 	// kept counts the vanished rows holds told the removal pass to keep, for
 	// logWithheld's warning. Zero on a root whose removal pass was skipped,
 	// since holds is never asked there.
@@ -621,7 +623,6 @@ func (s *Scanner) planSeries(
 		overrides:     s.numberingOverrides[lib.Name],
 		index:         index,
 		scopes:        make(map[string]withheldScope),
-		lookalike:     make(map[string]bool),
 	}
 
 	for _, relPath := range slices.Sorted(maps.Keys(current)) {
@@ -655,6 +656,7 @@ func (s *Scanner) planSeries(
 
 	withheld, lookalikes := naming.ClaimSeriesFolders(plan.folders)
 	plan.withheld = withheld
+	plan.withheldRendered = naming.NewRenderedSet(withheld)
 	for _, item := range lookalikes {
 		plan.findings = append(plan.findings, finding{item.Path, incumbentReason(item, current, index)})
 	}
@@ -757,20 +759,13 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 	// the first two keep its rows. A grouped folder can never render like a
 	// withheld one, since ClaimSeriesFolders compared it against them and would
 	// have withheld it too, so RendersLikeAny is asked of ungrouped folders alone.
+	// A withheld folder renders like itself, so the one lookup answers both.
 	if _, grouped := p.folders[folder]; !grouped {
-		_, withheld := p.withheld[folder]
-		if !withheld {
-			rendersLike, cached := p.lookalike[folder]
-			if !cached {
-				rendersLike = naming.RendersLikeAny(folder, p.withheld)
-				p.lookalike[folder] = rendersLike
-			}
-			withheld = rendersLike
-		}
-		if withheld {
+		held := naming.RendersLikeAny(folder, p.withheldRendered)
+		if held {
 			p.kept++
 		}
-		return withheld
+		return held
 	}
 
 	scope, cached := p.scopes[folder]
