@@ -429,7 +429,11 @@
 // each question renders only the name asked about. A caller that indexed
 // something there earlier can then tell a season or episode withheld from one
 // the household removed, and keep its rows while the collision stands rather
-// than drop them (#443).
+// than drop them (#443). Each lookalike row also names its collision in
+// Unmatched.Collision — the group it was withheld with and the file or folder
+// claiming within it — since a row explains itself only beside its rivals, and
+// a caller that has to cap its rows can then keep or drop a group whole
+// (#458).
 //
 // Two kinds of near-twin are deliberately not folded. A letter from another
 // script that merely looks the same, a Cyrillic "а" for a Latin "a", is a

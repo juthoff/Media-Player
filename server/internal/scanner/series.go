@@ -282,6 +282,7 @@ func (s *Scanner) reconcileSeries(
 		parsed, unmatched := plan.parse(folder)
 		for _, item := range unmatched {
 			findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
+			plan.noteCollision(item)
 		}
 		withheldSeasons += len(parsed.WithheldSeasons)
 		withheldSlots += len(parsed.WithheldEpisodes)
@@ -495,9 +496,9 @@ func (s *Scanner) logWithheld(ctx context.Context, lib library.Library, series, 
 //
 // Built by planSeries once per series root per scan and discarded with it; a
 // movie root has none, and a nil *seriesPlan holds nothing. Not safe for
-// concurrent use: holds fills scopes and counts kept as it goes, which is
-// sound only because removeVanished and reconcileSeries run one after the
-// other within a single scanRoot call.
+// concurrent use: holds fills scopes and counts kept as it goes, and
+// noteCollision fills collisions, which is sound only because removeVanished
+// and reconcileSeries run one after the other within a single scanRoot call.
 type seriesPlan struct {
 	// folders maps each series folder to the paths below it, relative to the
 	// folder, that are handed to naming.ParseSeries — in path order, cut at
@@ -534,6 +535,15 @@ type seriesPlan struct {
 	// root, then one row per capped folder, then the files of every withheld
 	// series folder.
 	findings []finding
+	// collisions maps the reported path of every lookalike row this plan
+	// produced — planSeries' withheld series folders and reconcileSeries' parses
+	// — to the group it collided with, for Report.addUnmatched to keep each
+	// group whole at the report cap (#458). The key is the escaped path
+	// dedupeFindings writes the row at, not the raw one every other field here
+	// holds. Filled by noteCollision; nil until the first lookalike row. The
+	// parses holds makes are not noted, since reconcileSeries parses the same
+	// folders again and notes each row then.
+	collisions map[string]naming.Collision
 	// index is the snapshot loadRoot took, which says which episode a stored
 	// row backs.
 	index rootIndex
@@ -666,6 +676,7 @@ func (s *Scanner) planSeries(
 	plan.withheldRendered = naming.NewRenderedSet(withheld)
 	for _, item := range lookalikes {
 		plan.findings = append(plan.findings, finding{item.Path, incumbentReason(item, current, index)})
+		plan.noteCollision(item)
 	}
 	for folder := range withheld {
 		delete(plan.folders, folder)
@@ -694,6 +705,36 @@ func (p *seriesPlan) withheldFolders() map[string]struct{} {
 		return nil
 	}
 	return p.withheld
+}
+
+// noteCollision records item's lookalike group under the path dedupeFindings
+// will report it at, and ignores an item that collided with nothing.
+//
+// The key is naming.EscapeLookalikePath of the raw path because every
+// lookalike reason, incumbentReason's Indexed variants among them, is written
+// through that escape — so it is exactly the library.UnmatchedFile.Path
+// Report.addUnmatched later looks the row up by. A row that loses
+// dedupeFindings' first-wins rule to another reason still leaves its key here;
+// unmatchedUnits ignores it, since only a row in tierLookalike is looked up.
+func (p *seriesPlan) noteCollision(item naming.Unmatched) {
+	if item.Collision == (naming.Collision{}) {
+		return
+	}
+	if p.collisions == nil {
+		p.collisions = make(map[string]naming.Collision)
+	}
+	p.collisions[naming.EscapeLookalikePath(item.Path)] = item.Collision
+}
+
+// lookalikeCollisions is the plan's collisions, or nil for a movie root's nil
+// plan, which has no lookalike groups — the convention withheldFolders follows.
+// It is what scanRoot returns beside its unmatched rows; the map is the plan's
+// own, so a caller reads it and never writes to it.
+func (p *seriesPlan) lookalikeCollisions() map[string]naming.Collision {
+	if p == nil {
+		return nil
+	}
+	return p.collisions
 }
 
 // truncated is the truncated argument folder is parsed under: true when any of

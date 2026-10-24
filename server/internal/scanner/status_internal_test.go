@@ -128,6 +128,15 @@
 //     twoClaimantPhrases, which commit to exactly two claimants or to more than
 //     two, since every claimant of a withheld slot, season or series group
 //     carries it, a lone pair and a third plainly different one alike
+//  18. lookalike groups at the cap, offered with the collisions that tag their
+//     rows (#458): a pair straddling the cap inside tierLookalike, a later
+//     root's operational entry evicting a pair at the tail, a three-claimant
+//     slot that can buy only one slot, a folder pair whose first folder alone
+//     outnumbers the cap, and a group of more claimants than the cap — checks:
+//     that every group has none or all of its claimants in the report, the
+//     ranks and Unmatched pairing, len(Report.Unmatched), Report.Truncated, the
+//     whole of Report.droppedByTier, kept plus dropped against offered, and
+//     named Paths present, absent and leading
 //
 // Out of scope:
 //   - A true end-to-end scenario driving a real Scanner.Scan (rather than
@@ -225,7 +234,7 @@ func unmatchedBatchOf(next *int, n int, reason string) []library.UnmatchedFile {
 // the point — it counts, and the count is the root sequence number.
 func offerRoot(r *Report, name string, files []library.UnmatchedFile) {
 	r.Libraries = append(r.Libraries, LibrarySummary{Name: name, Type: library.TypeMovie})
-	r.addUnmatched(files)
+	r.addUnmatched(files, nil)
 }
 
 // rootOffer is one root's findings: a flood of entries at Extras/%05d.txt paths
@@ -417,7 +426,7 @@ func TestReportAddUnmatched(t *testing.T) {
 			for _, size := range tc.contributions {
 				batch := unmatchedBatch(&next, size)
 				offered = append(offered, batch...)
-				report.addUnmatched(batch)
+				report.addUnmatched(batch, nil)
 			}
 
 			if got := len(report.Unmatched); got != tc.wantKept {
@@ -451,7 +460,7 @@ func TestReportCloneCarriesTruncated(t *testing.T) {
 	// invisible to any test that only reads the report the scan built.
 	next := 0
 	var report Report
-	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched+1))
+	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched+1), nil)
 
 	copied := report.clone()
 	if copied == nil {
@@ -1680,7 +1689,7 @@ func TestReportAddUnmatchedBoundsResponseSize(t *testing.T) {
 	for i := range files {
 		files[i] = library.UnmatchedFile{Path: craftedPath, Reason: ReasonUnplayableExtension}
 	}
-	report.addUnmatched(files)
+	report.addUnmatched(files, nil)
 
 	if got := len(report.Unmatched); got != maxReportUnmatched {
 		t.Fatalf("the report holds %d entries, want %d — the entry cap is what the byte ceiling "+
@@ -1733,7 +1742,7 @@ func TestReportAddUnmatchedRankTieKeepsIncumbent(t *testing.T) {
 
 	next := 0
 	var report Report
-	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched))
+	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched), nil)
 	if report.Truncated {
 		t.Fatalf("the report is already truncated at exactly maxReportUnmatched entries")
 	}
@@ -1747,7 +1756,7 @@ func TestReportAddUnmatchedRankTieKeepsIncumbent(t *testing.T) {
 	// what makes the two entries distinguishable below without changing their
 	// rank.
 	const tieReason = "a tied candidate, distinguishable only by this Reason"
-	report.addUnmatched([]library.UnmatchedFile{{Path: worstPath, Reason: tieReason}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: worstPath, Reason: tieReason}}, nil)
 
 	if got := len(report.Unmatched); got != maxReportUnmatched {
 		t.Fatalf("len(report.Unmatched) = %d after a tied offer, want %d — a tie must not grow the "+
@@ -1775,13 +1784,13 @@ func TestReportAddUnmatchedInsertsAtBothRangeEnds(t *testing.T) {
 		{Path: "Extras/m1.txt", Reason: ReasonUnplayableExtension},
 		{Path: "Extras/m2.txt", Reason: ReasonUnplayableExtension},
 		{Path: "Extras/m3.txt", Reason: ReasonUnplayableExtension},
-	})
+	}, nil)
 
 	// Sorts ahead of every kept entry: the binary search must return index 0.
-	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/a-first.txt", Reason: ReasonUnplayableExtension}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/a-first.txt", Reason: ReasonUnplayableExtension}}, nil)
 	// Sorts behind every kept entry, including the one just inserted at index
 	// 0: the binary search must return len(ranks).
-	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/z-last.txt", Reason: ReasonUnplayableExtension}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/z-last.txt", Reason: ReasonUnplayableExtension}}, nil)
 
 	want := []string{"Extras/a-first.txt", "Extras/m1.txt", "Extras/m2.txt", "Extras/m3.txt", "Extras/z-last.txt"}
 	if got := unmatchedPaths(report.Unmatched); !slices.Equal(got, want) {
@@ -1825,14 +1834,14 @@ func TestReportRanksStayPairedWithUnmatched(t *testing.T) {
 
 	var report Report
 
-	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/b.txt", Reason: ReasonUnplayableExtension}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/b.txt", Reason: ReasonUnplayableExtension}}, nil)
 	checkRanksPairWithUnmatched(t, "after the first insert", &report)
 
-	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/d.txt", Reason: ReasonUnplayableExtension}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/d.txt", Reason: ReasonUnplayableExtension}}, nil)
 	checkRanksPairWithUnmatched(t, "after a second insert", &report)
 
 	next := 0
-	report.addUnmatched(unmatchedBatchOf(&next, maxReportUnmatched-2, ReasonUnplayableExtension))
+	report.addUnmatched(unmatchedBatchOf(&next, maxReportUnmatched-2, ReasonUnplayableExtension), nil)
 	checkRanksPairWithUnmatched(t, "after filling to the cap", &report)
 	if report.Truncated {
 		t.Fatalf("the report is truncated at exactly the cap")
@@ -1840,7 +1849,7 @@ func TestReportRanksStayPairedWithUnmatched(t *testing.T) {
 
 	// Evict: tierRootEscape outranks tierOrdinary regardless of path, so this
 	// beats every entry filled above it, including the current worst.
-	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/planted.mkv", Reason: ReasonNotRegularFile}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/planted.mkv", Reason: ReasonNotRegularFile}}, nil)
 	checkRanksPairWithUnmatched(t, "after an eviction", &report)
 	if !report.Truncated {
 		t.Fatalf("the report is not truncated after an eviction past the cap")
@@ -1851,7 +1860,7 @@ func TestReportRanksStayPairedWithUnmatched(t *testing.T) {
 	// this candidate ranks behind the current worst entry and neither slice
 	// should change shape.
 	beforeLen := len(report.Unmatched)
-	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/zzz-reject.txt", Reason: ReasonUnplayableExtension}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/zzz-reject.txt", Reason: ReasonUnplayableExtension}}, nil)
 	checkRanksPairWithUnmatched(t, "after a rejected candidate", &report)
 	if len(report.Unmatched) != beforeLen {
 		t.Fatalf("len(report.Unmatched) changed from %d to %d on a rejected candidate",
@@ -1878,7 +1887,7 @@ func TestReportAddUnmatchedOrdersNonASCIIPaths(t *testing.T) {
 		{Path: "Extras/Straße.txt", Reason: ReasonUnplayableExtension},
 	}
 	var report Report
-	report.addUnmatched(files)
+	report.addUnmatched(files, nil)
 
 	want := unmatchedPaths(files)
 	slices.Sort(want)
@@ -1899,18 +1908,18 @@ func TestReportCloneIsIndependentAfterFurtherWrites(t *testing.T) {
 
 	next := 0
 	var report Report
-	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched))
+	report.addUnmatched(unmatchedBatch(&next, maxReportUnmatched), nil)
 
 	copied := report.clone()
 	wantLen := len(copied.Unmatched)
 	wantFirst := copied.Unmatched[0].Path
 	wantLast := copied.Unmatched[wantLen-1].Path
 
-	// An eviction on the original, past the clone: slices.Insert on
-	// report.Unmatched[:worst] is documented to reuse spare capacity rather
-	// than allocate, which is exactly the case worth pinning explicitly
+	// An eviction on the original, past the clone: evictTail reslices
+	// report.Unmatched shorter and slices.Insert then reuses that spare
+	// capacity rather than allocate, which is exactly the case worth pinning explicitly
 	// rather than trusting slices.Clone's own independence by inference.
-	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/zz-after-clone.txt", Reason: ReasonNotRegularFile}})
+	report.addUnmatched([]library.UnmatchedFile{{Path: "Extras/zz-after-clone.txt", Reason: ReasonNotRegularFile}}, nil)
 
 	if got := len(copied.Unmatched); got != wantLen {
 		t.Errorf("len(copied.Unmatched) = %d after a further write to the original, want %d unchanged",
@@ -2163,5 +2172,316 @@ func TestReportAddUnmatchedKeepsLookalikePair(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// lookalikeBatch is one root's findings beside the collisions scanRoot hands
+// back with them, keyed by the Path of each lookalike row the way scanRoot
+// keys them.
+type lookalikeBatch struct {
+	// files are the root's findings, in whatever order a case builds them;
+	// TestReportAddUnmatchedKeepsLookalikeClaimantsTogether sorts them by path
+	// before offering, as dedupeFindings would.
+	files []library.UnmatchedFile
+	// collisions tags every row of files that belongs to a lookalike group.
+	// Nil for a root with none, which is what scanRoot returns for one.
+	collisions map[string]naming.Collision
+}
+
+// add appends one finding, tagged with collision unless collision is zero.
+func (b *lookalikeBatch) add(path, reason string, collision naming.Collision) {
+	b.files = append(b.files, library.UnmatchedFile{Path: path, Reason: reason})
+	if collision == (naming.Collision{}) {
+		return
+	}
+	if b.collisions == nil {
+		b.collisions = make(map[string]naming.Collision)
+	}
+	b.collisions[path] = collision
+}
+
+// claimant appends n rows of reason for one claimant of group, each at the
+// path format spells for a counter starting at zero.
+func (b *lookalikeBatch) claimant(group, claimant, format string, n int, reason string) {
+	for i := range n {
+		b.add(fmt.Sprintf(format, i), reason, naming.Collision{Group: group, Claimant: claimant})
+	}
+}
+
+// filler appends n untagged rows of reason, each at the path format spells
+// for a counter starting at zero.
+func (b *lookalikeBatch) filler(format string, n int, reason string) {
+	for i := range n {
+		b.add(fmt.Sprintf(format, i), reason, naming.Collision{})
+	}
+}
+
+// checkLookalikeGroupsWhole fails the test for every group in collisions of
+// which the report holds some claimants but not all — the half of a pair #458
+// is about, a row naming a lookalike with nothing beside it to compare. A
+// claimant counts as present when at least one of its rows is kept.
+func checkLookalikeGroupsWhole(t *testing.T, r *Report, collisions map[string]naming.Collision) {
+	t.Helper()
+
+	// present maps each group to each of its claimants, and that to whether
+	// the report holds any row of it.
+	present := make(map[string]map[string]bool)
+	for _, collision := range collisions {
+		if present[collision.Group] == nil {
+			present[collision.Group] = make(map[string]bool)
+		}
+		present[collision.Group][collision.Claimant] = false
+	}
+	for _, entry := range r.Unmatched {
+		if collision, ok := collisions[entry.Path]; ok {
+			present[collision.Group][collision.Claimant] = true
+		}
+	}
+
+	for _, group := range slices.Sorted(maps.Keys(present)) {
+		var kept, lost []string
+		for _, claimant := range slices.Sorted(maps.Keys(present[group])) {
+			if present[group][claimant] {
+				kept = append(kept, claimant)
+			} else {
+				lost = append(lost, claimant)
+			}
+		}
+		if len(kept) > 0 && len(lost) > 0 {
+			t.Errorf("lookalike group %q keeps claimants %q and drops %q — a household shown one "+
+				"claimant of a group has nothing to tell it apart from (#458)", group, kept, lost)
+		}
+	}
+}
+
+// TestReportAddUnmatchedKeepsLookalikeClaimantsTogether covers #458: a full
+// report admits or drops a lookalike group's claimants together. See scenario
+// 18 in the file header.
+func TestReportAddUnmatchedKeepsLookalikeClaimantsTogether(t *testing.T) {
+	t.Parallel()
+
+	// Stated as maxReportUnmatched for the reason the tables above state it
+	// that way.
+	const limit = maxReportUnmatched
+
+	// episodeGroup tags a claimant of the episode slot whose first claimant
+	// is first, the way naming tags a withheld slot's rows.
+	episodeGroup := func(first, claimant string) naming.Collision {
+		return naming.Collision{Group: first, Claimant: claimant}
+	}
+
+	tests := []struct {
+		name string
+		// roots builds what each root in turn offers.
+		roots func() []lookalikeBatch
+		// wantLen is how many entries the report holds afterwards.
+		wantLen int
+		// wantDropped is the whole of Report.droppedByTier afterwards.
+		wantDropped [tierCount]int
+		// wantLeading is the Path of each entry at the head of the report.
+		wantLeading []string
+		// wantPresent and wantAbsent are Paths that must be, and must not be,
+		// in the report afterwards.
+		wantPresent []string
+		wantAbsent  []string
+	}{
+		{
+			// The bug as reported. The flood is a series-folder pair whose
+			// rows sort between the two claimants of an episode slot, so a
+			// cap applied row by row keeps a- and drops z-, and the household
+			// reads a lookalike warning with no twin beside it. Kept whole,
+			// the pair costs the flood one row of its tail.
+			name: "a pair straddling the cap inside the lookalike tier",
+			roots: func() []lookalikeBatch {
+				var b lookalikeBatch
+				b.add("a-lookalike.mkv", ReasonConfusableEpisodeIndexed,
+					episodeGroup("a-lookalike.mkv", "a-lookalike.mkv"))
+				b.claimant("m/x", "m/x", "m/x/%05d.mp4", limit-2, naming.ReasonConfusableSeriesFolder)
+				b.claimant("m/x", "m/y", "m/y/%05d.mp4", 1, naming.ReasonConfusableSeriesFolder)
+				b.add("z-lookalike.mkv", naming.ReasonConfusableEpisode,
+					episodeGroup("a-lookalike.mkv", "z-lookalike.mkv"))
+				return []lookalikeBatch{b}
+			},
+			wantLen:     limit,
+			wantDropped: [tierCount]int{tierLookalike: 1},
+			wantPresent: []string{"a-lookalike.mkv", "z-lookalike.mkv", "m/x/00000.mp4", "m/y/00000.mp4", "m/x/00496.mp4"},
+			wantAbsent:  []string{"m/x/00497.mp4"},
+		},
+		{
+			// An operational entry needs one slot and the pair at the tail is
+			// one unit of two, so both claimants go and one slot stays empty
+			// rather than a lone claimant staying in it.
+			name: "a later root's operational entry evicts a tail pair whole",
+			roots: func() []lookalikeBatch {
+				var first lookalikeBatch
+				first.filler("Extras/%05d.txt", limit-2, ReasonSubtreeUnreadable)
+				first.add("Extras/zz-a.mkv", ReasonConfusableEpisodeIndexed,
+					episodeGroup("Extras/zz-a.mkv", "Extras/zz-a.mkv"))
+				first.add("Extras/zz-b.mkv", naming.ReasonConfusableEpisode,
+					episodeGroup("Extras/zz-a.mkv", "Extras/zz-b.mkv"))
+				var second lookalikeBatch
+				second.add(plantedUnreadable, ReasonSubtreeUnreadable, naming.Collision{})
+				return []lookalikeBatch{first, second}
+			},
+			wantLen:     limit - 1,
+			wantDropped: [tierCount]int{tierLookalike: 2},
+			wantPresent: []string{plantedUnreadable, "Extras/00000.txt", "Extras/00497.txt"},
+			wantAbsent:  []string{"Extras/zz-a.mkv", "Extras/zz-b.mkv"},
+		},
+		{
+			// The slot the evicted pair left empty is not up for grabs by
+			// anything ranking behind that pair: the report keeps the best
+			// rows offered, so junk taking it would show an operator ordinary
+			// files kept while lookalike rows were counted as dropped.
+			name: "the slot a tail pair's eviction frees does not go to junk",
+			roots: func() []lookalikeBatch {
+				var first lookalikeBatch
+				first.filler("Extras/%05d.txt", limit-2, ReasonSubtreeUnreadable)
+				first.add("Extras/zz-a.mkv", ReasonConfusableEpisodeIndexed,
+					episodeGroup("Extras/zz-a.mkv", "Extras/zz-a.mkv"))
+				first.add("Extras/zz-b.mkv", naming.ReasonConfusableEpisode,
+					episodeGroup("Extras/zz-a.mkv", "Extras/zz-b.mkv"))
+				var second lookalikeBatch
+				second.add(plantedUnreadable, ReasonSubtreeUnreadable, naming.Collision{})
+				var third lookalikeBatch
+				third.add("Extras/junk.txt", ReasonUnplayableExtension, naming.Collision{})
+				return []lookalikeBatch{first, second, third}
+			},
+			wantLen:     limit - 1,
+			wantDropped: [tierCount]int{tierLookalike: 2, tierOrdinary: 1},
+			wantPresent: []string{plantedUnreadable},
+			wantAbsent:  []string{"Extras/zz-a.mkv", "Extras/zz-b.mkv", "Extras/junk.txt"},
+		},
+		{
+			// A full report with one junk entry below the lookalike tier can
+			// make room for one claimant, not three. Admitting the first
+			// alone would be the half-group again, so the group is refused
+			// and the junk entry keeps its slot.
+			name: "a three-claimant slot that can buy only one slot is refused whole",
+			roots: func() []lookalikeBatch {
+				var first lookalikeBatch
+				first.filler("Extras/%05d.txt", limit-1, ReasonSubtreeUnreadable)
+				first.add("Extras/zz-junk.txt", ReasonUnplayableExtension, naming.Collision{})
+				var second lookalikeBatch
+				const head = "Dark/Season 01/02 - a.mp4"
+				for _, claimant := range []string{head, "Dark/Season 01/02 - b.mp4", "Dark/Season 01/02 - c.mp4"} {
+					second.add(claimant, naming.ReasonConfusableEpisode, episodeGroup(head, claimant))
+				}
+				return []lookalikeBatch{first, second}
+			},
+			wantLen:     limit,
+			wantDropped: [tierCount]int{tierLookalike: 3},
+			wantPresent: []string{"Extras/zz-junk.txt"},
+			wantAbsent:  []string{"Dark/Season 01/02 - a.mp4", "Dark/Season 01/02 - b.mp4", "Dark/Season 01/02 - c.mp4"},
+		},
+		{
+			// A decomposed folder of hundreds of files beside its one-file
+			// twin: each folder's first row is admitted together, ahead of
+			// the rest of the first folder's, so both folders are shown and
+			// it is the big folder's tail that pays.
+			name: "a folder pair whose first folder alone outnumbers the cap",
+			roots: func() []lookalikeBatch {
+				var b lookalikeBatch
+				b.claimant("F1", "F1", "F1/%05d.mp4", 600, naming.ReasonConfusableSeriesFolder)
+				b.claimant("F1", "F2", "F2/%05d.mp4", 1, naming.ReasonConfusableSeriesFolder)
+				return []lookalikeBatch{b}
+			},
+			wantLen:     limit,
+			wantDropped: [tierCount]int{tierLookalike: 101},
+			wantLeading: []string{"F1/00000.mp4", "F2/00000.mp4", "F1/00001.mp4"},
+			wantPresent: []string{"F1/00498.mp4"},
+			wantAbsent:  []string{"F1/00499.mp4", "F1/00599.mp4"},
+		},
+		{
+			// More claimants than the report can hold at all. No subset of
+			// them is the group, so none is shown and every one is counted.
+			name: "a group of more claimants than the cap is absent entirely",
+			roots: func() []lookalikeBatch {
+				var b lookalikeBatch
+				const head = "Extras/c00000.mkv"
+				for i := range limit + 1 {
+					claimant := fmt.Sprintf("Extras/c%05d.mkv", i)
+					b.add(claimant, naming.ReasonConfusableEpisode, episodeGroup(head, claimant))
+				}
+				return []lookalikeBatch{b}
+			},
+			wantLen:     0,
+			wantDropped: [tierCount]int{tierLookalike: limit + 1},
+			wantAbsent:  []string{"Extras/c00000.mkv", "Extras/c00500.mkv"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: every group's claimants all present or all
+			// absent, the pairing of ranks with Unmatched, len(Report.Unmatched),
+			// Report.Truncated, the whole of Report.droppedByTier, kept plus
+			// dropped against offered, and the leading, present and absent Paths.
+			t.Parallel()
+
+			var report Report
+			offered := 0
+			collisions := make(map[string]naming.Collision)
+			for i, batch := range tc.roots() {
+				slices.SortFunc(batch.files, func(a, b library.UnmatchedFile) int {
+					return strings.Compare(a.Path, b.Path)
+				})
+				offered += len(batch.files)
+				maps.Copy(collisions, batch.collisions)
+				report.Libraries = append(report.Libraries,
+					LibrarySummary{Name: fmt.Sprintf("Library %d", i), Type: library.TypeSeries})
+				report.addUnmatched(batch.files, batch.collisions)
+			}
+
+			checkRanksPairWithUnmatched(t, tc.name, &report)
+			checkLookalikeGroupsWhole(t, &report, collisions)
+
+			if got := len(report.Unmatched); got != tc.wantLen {
+				t.Errorf("the report holds %d entries, want %d", got, tc.wantLen)
+			}
+			// Every row here offers more than the report can hold.
+			if !report.Truncated {
+				t.Error("Report.Truncated = false, want true — something offered was left out")
+			}
+			if report.droppedByTier != tc.wantDropped {
+				t.Errorf("Report.droppedByTier = [%s], want [%s] — a group refused or evicted whole "+
+					"is counted row by row in its own tier",
+					showDropped(report.droppedByTier), showDropped(tc.wantDropped))
+			}
+			dropped := 0
+			for _, count := range report.droppedByTier {
+				dropped += count
+			}
+			if kept := len(report.Unmatched); kept+dropped != offered {
+				t.Errorf("the report keeps %d entries and counts %d dropped, want them to sum to the "+
+					"%d offered", kept, dropped, offered)
+			}
+
+			for i, want := range tc.wantLeading {
+				if i >= len(report.Unmatched) {
+					t.Errorf("Report.Unmatched has no entry %d, want %q", i, want)
+					continue
+				}
+				if got := report.Unmatched[i].Path; got != want {
+					t.Errorf("Report.Unmatched[%d].Path = %q, want %q — a group's claimants are "+
+						"ranked together, ahead of the rest of their rows", i, got, want)
+				}
+			}
+
+			kept := make(map[string]bool, len(report.Unmatched))
+			for _, entry := range report.Unmatched {
+				kept[entry.Path] = true
+			}
+			for _, want := range tc.wantPresent {
+				if !kept[want] {
+					t.Errorf("%q is not in the report, and should be", want)
+				}
+			}
+			for _, notWant := range tc.wantAbsent {
+				if kept[notWant] {
+					t.Errorf("%q is in the report, and should not be", notWant)
+				}
+			}
+		})
 	}
 }

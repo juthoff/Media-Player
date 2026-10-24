@@ -574,7 +574,7 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 
 		s.beginRoot(root)
 
-		summary, unmatched, err := s.scanRoot(s.ctx, root, mode, produced)
+		summary, unmatched, collisions, err := s.scanRoot(s.ctx, root, mode, produced)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				// Recorded as blocking here too, not left to runErr alone:
@@ -594,7 +594,7 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 		// Order matters: addUnmatched ranks this batch by currentRoot(), which is
 		// len(Libraries)-1, so this root's summary has to land in Libraries first.
 		report.Libraries = append(report.Libraries, summary)
-		report.addUnmatched(unmatched)
+		report.addUnmatched(unmatched, collisions)
 		// INVARIANT: the list caps, the count does not. finishRoot is given this
 		// root's own findings, never len(report.Unmatched), or #27's cap would
 		// silently understate the total the household is shown.

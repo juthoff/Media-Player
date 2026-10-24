@@ -408,7 +408,7 @@ func TestScanAllSweepBlocking(t *testing.T) {
 		// produced is passed and then ignored: what it gains is
 		// thumbnail_test.go's subject, and this Scanner has no thumbnailer to
 		// put anything in it.
-		_, _, writeErr := fixture.scanner.scanRoot(
+		_, _, _, writeErr := fixture.scanner.scanRoot(
 			fixture.scanner.ctx, unregisteredRoot(t), scanMode{}, map[string]struct{}{})
 		if writeErr == nil {
 			t.Fatal("scanRoot() over a root whose identifier names no library row returned no " +
@@ -434,7 +434,7 @@ func TestScanAllSweepBlocking(t *testing.T) {
 			_ = os.Chmod(healthy.Path, 0o700)
 		})
 
-		_, _, walkErr := fixture.scanner.scanRoot(
+		_, _, _, walkErr := fixture.scanner.scanRoot(
 			fixture.scanner.ctx, healthy, scanMode{}, map[string]struct{}{})
 		if walkErr == nil {
 			t.Fatal("scanRoot() over a root with no read bit returned no error; there is " +
@@ -484,7 +484,7 @@ func TestScanAllSweepBlocking(t *testing.T) {
 
 		var untouched *rootUntouchedError
 		produced := map[string]struct{}{}
-		_, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
+		_, _, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
 		if err == nil {
 			t.Fatal("scanRoot() over an unreadable root with a closed index returned no " +
 				"error; there is nothing to classify")
@@ -526,7 +526,7 @@ func TestScanAllSweepBlocking(t *testing.T) {
 
 		var untouched *rootUntouchedError
 		produced := map[string]struct{}{}
-		_, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
+		_, _, _, err := fixture.scanner.scanRoot(fixture.scanner.ctx, healthy, scanMode{}, produced)
 		if err == nil {
 			t.Fatal("scanRoot() over a healthy root with a closed index returned no error; " +
 				"there is nothing to classify")

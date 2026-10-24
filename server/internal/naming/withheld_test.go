@@ -41,14 +41,25 @@
 //     bool, false, and testing.AllocsPerRun of RendersLikeAny against a set of
 //     1 name and a set of 256, equal for a name that renders as written and
 //     for one carrying a rune the rendering drops
+//  5. every lookalike row names the group it collided in and the claimant it
+//     belongs to (#458) — checks: Unmatched.Collision for every row ParseSeries
+//     returns, by Path, for two withheld episode slots, each its own Group,
+//     its first claimant's path, with each file its own Claimant; a lookalike
+//     season-folder pair of two files each, one Group, the series folder
+//     joined to the winning season folder, with one Claimant per folder; and
+//     a duplicate episode, a duplicate season folder, a file with no season
+//     folder and one with no episode number, each carrying the zero Collision
 //
 // Out of scope: which runes count as rendering alike, confusable_internal_test.go's
 // table, and what the scanner does with the answer, scanner's
-// TestWithheldScopesKeepVanishedRows and withheld_internal_test.go.
+// TestWithheldScopesKeepVanishedRows and withheld_internal_test.go. The series
+// level's Collision, which ClaimSeriesFolders fills rather than ParseSeries, is
+// confusable_internal_test.go's TestClaimSeriesFolders.
 package naming_test
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -226,6 +237,118 @@ func TestParseSeriesWithheldScopes(t *testing.T) {
 			if !slices.Equal(placed, tc.wantPlaced) {
 				t.Errorf("Seasons are numbered %v, want %v — withholding a scope must not change "+
 					"what is placed beside it", placed, tc.wantPlaced)
+			}
+		})
+	}
+}
+
+// TestParseSeriesTagsLookalikeClaimants checks Unmatched.Collision on what
+// ParseSeries reports. See scenario 5 in the file header.
+//
+// The scanner's report cap admits or drops a lookalike group's claimants
+// together, and Collision is the only thing that says which rows form a group
+// and which of them belong to one claimant. A row left untagged is capped on
+// its own, which is how a report came to show one half of a pair (#458).
+func TestParseSeriesTagsLookalikeClaimants(t *testing.T) {
+	t.Parallel()
+
+	// precomposedUDiaeresis is U+00FC, the single-rune "ü" most clients write.
+	precomposedUDiaeresis := string(rune(0x00FC))
+
+	tests := []struct {
+		name  string
+		files []string
+		// want is every row ParseSeries must report, by its root-relative
+		// Path, with the Collision it must carry.
+		want map[string]naming.Collision
+	}{
+		{
+			// The twins spelt with a plain letter and a combining mark sort
+			// first in each slot, so each is its slot's Group.
+			name: "two withheld episode slots",
+			files: []string{
+				"Season 01/01 - Geheimnisse.mp4",
+				"Season 01/02 - L" + precomposedUDiaeresis + "gen.mp4",
+				"Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4",
+				"Season 01/03 - Anf" + precomposedADiaeresis + "nge.mp4",
+				"Season 01/03 - Anfa" + combiningDiaeresis + "nge.mp4",
+			},
+			want: map[string]naming.Collision{
+				"Serie/Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4": {
+					Group:    "Serie/Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4",
+					Claimant: "Serie/Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4",
+				},
+				"Serie/Season 01/02 - L" + precomposedUDiaeresis + "gen.mp4": {
+					Group:    "Serie/Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4",
+					Claimant: "Serie/Season 01/02 - L" + precomposedUDiaeresis + "gen.mp4",
+				},
+				"Serie/Season 01/03 - Anfa" + combiningDiaeresis + "nge.mp4": {
+					Group:    "Serie/Season 01/03 - Anfa" + combiningDiaeresis + "nge.mp4",
+					Claimant: "Serie/Season 01/03 - Anfa" + combiningDiaeresis + "nge.mp4",
+				},
+				"Serie/Season 01/03 - Anf" + precomposedADiaeresis + "nge.mp4": {
+					Group:    "Serie/Season 01/03 - Anfa" + combiningDiaeresis + "nge.mp4",
+					Claimant: "Serie/Season 01/03 - Anf" + precomposedADiaeresis + "nge.mp4",
+				},
+			},
+		},
+		{
+			// Neither folder carries a title, so the earlier name, the one
+			// with the leading space, wins the number and names the Group.
+			// The claimant is the folder, not the file: both files below one
+			// folder stand or fall together.
+			name: "a lookalike season-folder pair with two files each",
+			files: []string{
+				"Season 01/01 - Der Wald.mp4",
+				"Season 01/02 - Die Nacht.mp4",
+				" Season 01/01 - Kopie.mp4",
+				" Season 01/02 - Mehr.mp4",
+				"Season 02/01 - Die Insel.mp4",
+			},
+			want: map[string]naming.Collision{
+				"Serie/Season 01/01 - Der Wald.mp4":  {Group: "Serie/ Season 01", Claimant: "Serie/Season 01"},
+				"Serie/Season 01/02 - Die Nacht.mp4": {Group: "Serie/ Season 01", Claimant: "Serie/Season 01"},
+				"Serie/ Season 01/01 - Kopie.mp4":    {Group: "Serie/ Season 01", Claimant: "Serie/ Season 01"},
+				"Serie/ Season 01/02 - Mehr.mp4":     {Group: "Serie/ Season 01", Claimant: "Serie/ Season 01"},
+			},
+		},
+		{
+			// None of these collided with a lookalike, so none of them may
+			// be held back with a group it does not belong to.
+			name: "rows that are not lookalikes",
+			files: []string{
+				"Season 01/01 - Der Wald.mp4",
+				"Season 01/01 - Kopie.mp4",
+				"Staffel 01/01 - Anders.mp4",
+				"Season 01/Bonus.mp4",
+				"Trailer.mp4",
+			},
+			want: map[string]naming.Collision{
+				"Serie/Season 01/01 - Kopie.mp4":   {},
+				"Serie/Staffel 01/01 - Anders.mp4": {},
+				"Serie/Season 01/Bonus.mp4":        {},
+				"Serie/Trailer.mp4":                {},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the Path and Collision of every row
+			// ParseSeries reports.
+			t.Parallel()
+
+			series, unmatched := naming.ParseSeries("Serie", tc.files, false, naming.Override{})
+			checkSeriesInvariants(t, tc.files, series, unmatched)
+
+			got := make(map[string]naming.Collision, len(unmatched))
+			for _, row := range unmatched {
+				got[row.Path] = row.Collision
+			}
+			if len(got) != len(unmatched) || !maps.Equal(got, tc.want) {
+				t.Errorf("Collision by Path = %q, want %q — a lookalike row's Group names the slot, "+
+					"season or series it collided over and its Claimant the file or folder it stands "+
+					"or falls with; every other row carries none (#458)", got, tc.want)
 			}
 		})
 	}

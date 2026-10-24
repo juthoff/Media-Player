@@ -253,7 +253,7 @@ const (
 	// maxSeriesFolderFiles of them — cheap to reproduce, and before this fix
 	// each one earned its own ReasonEpisodeSlotHeld finding, a flood large
 	// enough to evict genuinely different tierOperational findings from a full
-	// report through unmatchedRank.compare's own (root, path) tiebreak,
+	// report through unmatchedRank.compare's own (root, anchor, path) tiebreak,
 	// including the one ReasonDirectoryRenamed finding that is the only
 	// report-visible trace of the dot-rename that armed it.
 	//

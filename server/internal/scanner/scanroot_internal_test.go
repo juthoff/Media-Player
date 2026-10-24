@@ -1,8 +1,9 @@
 // Tests for the three failures scanRoot passes back up rather than absorbing,
-// and for what scanAll then does with a root that reports a cancellation.
+// for what scanAll then does with a root that reports a cancellation, and for
+// the lookalike collisions scanRoot hands back beside its unmatched rows.
 //
 // Package scanner, not scanner_test. Each of the three is a bare
-// `return summary, nil, err` in the middle of a pass whose earlier steps all
+// `return summary, nil, nil, err` in the middle of a pass whose earlier steps all
 // succeeded, so reaching one from outside means a fault landing between two
 // database calls in a running scan — which no black-box scenario can place. The
 // two mechanisms here can:
@@ -41,6 +42,12 @@
 //     rather than leaving a rewritten series claiming it has not changed —
 //     checks: the error unwraps to context.Canceled and that the override line
 //     the cancellation hangs off was written
+//  6. scanRoot hands back the collision of every lookalike row it reports
+//     (#458), for a series root holding an episode pair, a season-folder pair
+//     and a series-folder pair, and for a movie root — checks: the returned
+//     collisions map whole, keyed by each row's escaped Path, with each
+//     Group and Claimant; that the Path of every unmatched row in
+//     tierLookalike is a key in it; and that a movie root's map is nil
 //
 // Out of scope:
 //   - removeVanished's failure, in scanRoot's removal switch. It is the one
@@ -61,6 +68,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,7 +199,7 @@ func TestScanRootAbandonsARootWhoseProbesCannotBeParsed(t *testing.T) {
 	s := scanningScanner(t, db, proberPrinting(t, "not the document ffprobe prints\n"),
 		discardingLogger(), t.Context())
 
-	_, unmatched, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
+	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
 	if !errors.Is(err, media.ErrMalformedOutput) {
 		t.Fatalf("scanRoot() against an unparseable ffprobe = %v, want an error unwrapping to "+
 			"media.ErrMalformedOutput — an ffprobe that is not the one this package was written "+
@@ -246,7 +254,7 @@ func TestScanRootFailsWhenTheScanIsCancelledBeforeTheTitles(t *testing.T) {
 		t.Fatalf("staging the loose thumbnail cache directory: %v", err)
 	}
 
-	_, _, err := s.scanRoot(ctx, lib, scanMode{}, map[string]struct{}{})
+	_, _, _, err := s.scanRoot(ctx, lib, scanMode{}, map[string]struct{}{})
 	if !handler.hasFired() {
 		t.Fatal("the thumbnail cache directory's own warning was never written, so the scan was " +
 			"never cancelled and this scenario asserted nothing — the line it hangs off has " +
@@ -359,7 +367,7 @@ func TestScanRootFailsWhenTheScanIsCancelledBeforeTheReportIsStored(t *testing.T
 	handler := &cancelOnLine{prefix: "removed empty seasons and series", fire: cancel}
 	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), slog.New(handler), ctx)
 
-	_, _, err = s.scanRoot(ctx, lib, scanMode{}, map[string]struct{}{})
+	_, _, _, err = s.scanRoot(ctx, lib, scanMode{}, map[string]struct{}{})
 	if !handler.hasFired() {
 		t.Fatal("the prune's own line was never written, so the scan was never cancelled and this " +
 			"scenario asserted nothing — either nothing was pruned or the line has been reworded")
@@ -438,5 +446,130 @@ func TestReconcileSeriesFailsWhenTheStampIsCancelled(t *testing.T) {
 			"context.Canceled — a series whose episodes were rewritten but whose timestamp was "+
 			"not is a library a client's \"has anything changed\" question would answer wrongly "+
 			"about, so the pass has to fail rather than carry on", err)
+	}
+}
+
+// TestScanRootTagsEveryLookalikeClaimant covers scenario 6: the collisions
+// scanRoot returns are what Report.addUnmatched groups a lookalike's rows by,
+// so a lookalike row missing from them is capped on its own and can leave its
+// twin alone in the report (#458).
+func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// combiningGraphemeJoiner is U+034F, which draws nothing and which no
+		// filesystem folds away, so a name with it stays a second name on disk
+		// that renders like the first.
+		combiningGraphemeJoiner = string(rune(0x034F))
+
+		// episodeTwin draws like episode, and sorts ahead of it on its plain
+		// "u", so it is the slot's first claimant.
+		episode     = "Dark/Season 01/02 - Lügen.mp4"
+		episodeTwin = "Dark/Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4"
+		// seriesTwin is the Fringe folder with the joiner appended.
+		seriesTwin = "Fringe" + combiningGraphemeJoiner
+	)
+
+	tests := []struct {
+		name  string
+		kind  library.Type
+		files []string
+		// want maps each lookalike row's raw Path to its Collision; the test
+		// escapes the keys the way the rows' own Paths are. Nil means the
+		// returned map must be nil.
+		want map[string]naming.Collision
+	}{
+		{
+			name: "a series root with an episode, a season-folder and a series-folder pair",
+			kind: library.TypeSeries,
+			files: []string{
+				"Dark/Season 01/01 - Geheimnisse.mp4",
+				episode,
+				episodeTwin,
+				"Lost/Season 01/01 - Absturz.mp4",
+				// renderedName trims the leading space, so this folder draws like
+				// "Season 01" while sorting ahead of it.
+				"Lost/ Season 01/01 - Kopie.mp4",
+				"Fringe/Season 01/01 - Pilot.mp4",
+				seriesTwin + "/Season 01/01 - Pilot.mp4",
+			},
+			want: map[string]naming.Collision{
+				episodeTwin: {Group: episodeTwin, Claimant: episodeTwin},
+				episode:     {Group: episodeTwin, Claimant: episode},
+				// Neither season folder carries a title, so the earlier name wins
+				// the number and names the group.
+				"Lost/Season 01/01 - Absturz.mp4":        {Group: "Lost/ Season 01", Claimant: "Lost/Season 01"},
+				"Lost/ Season 01/01 - Kopie.mp4":         {Group: "Lost/ Season 01", Claimant: "Lost/ Season 01"},
+				"Fringe/Season 01/01 - Pilot.mp4":        {Group: "Fringe", Claimant: "Fringe"},
+				seriesTwin + "/Season 01/01 - Pilot.mp4": {Group: "Fringe", Claimant: seriesTwin},
+			},
+		},
+		{
+			// A movie root has no series plan and so nothing to group.
+			name:  "a movie root",
+			kind:  library.TypeMovie,
+			files: []string{"Casablanca (1942).mp4"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the returned collisions map whole, the Path of
+			// every unmatched row in tierLookalike against its keys, and whether
+			// the map is nil.
+			t.Parallel()
+
+			root := t.TempDir()
+			for _, relPath := range tc.files {
+				full := filepath.Join(root, filepath.FromSlash(relPath))
+				if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+					t.Fatalf("staging the folder of %s: %v", relPath, err)
+				}
+				if err := os.WriteFile(full, smallMP4(), 0o644); err != nil {
+					t.Fatalf("staging %s: %v", relPath, err)
+				}
+			}
+
+			db := liveIndex(t)
+			lib := registeredRoot(t, db, "Bibliothek", tc.kind, root)
+			s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), discardingLogger(), t.Context())
+
+			_, unmatched, collisions, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
+			if err != nil {
+				t.Fatalf("scanRoot() = %v, want nil", err)
+			}
+
+			if tc.want == nil {
+				if collisions != nil {
+					t.Errorf("scanRoot() returned collisions %q for a movie root, want nil", collisions)
+				}
+				return
+			}
+
+			want := make(map[string]naming.Collision, len(tc.want))
+			for raw, collision := range tc.want {
+				want[naming.EscapeLookalikePath(raw)] = collision
+			}
+			if !maps.Equal(collisions, want) {
+				t.Errorf("scanRoot() collisions = %q, want %q — each lookalike row's escaped Path names "+
+					"the group it collided in and the claimant it stands or falls with", collisions, want)
+			}
+
+			lookalikes := 0
+			for _, row := range unmatched {
+				if unmatchedPriority(row.Reason) != tierLookalike {
+					continue
+				}
+				lookalikes++
+				if _, ok := collisions[row.Path]; !ok {
+					t.Errorf("the lookalike row %q (%q) has no collision — the report cap would admit "+
+						"or drop it apart from its twin", row.Path, row.Reason)
+				}
+			}
+			if lookalikes != len(want) {
+				t.Errorf("scanRoot() reported %d lookalike rows, want %d — the fixture no longer "+
+					"stages the three pairs this scenario is about", lookalikes, len(want))
+			}
+		})
 	}
 }

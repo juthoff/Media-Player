@@ -255,6 +255,13 @@
 //     row and no Report.Unmatched entry carries the raw twin name, and the
 //     Reason of the rows of the first file below the twin and of the plain
 //     folder's file (naming.ReasonConfusableSeriesFolder)
+//  29. a lookalike series folder's flood keeps its twin's one row in the
+//     report — #458 end to end: "Dark" with a combining grapheme joiner
+//     inside it, holding six hundred files whose escaped rows sort first,
+//     beside a plain "Dark" holding one. Checks: Status.State and
+//     Status.Error, Counts.Unmatched, len(Report.Unmatched),
+//     Report.Truncated, and that the plain folder's file is in the report
+//     under naming.ReasonConfusableSeriesFolder
 //
 // Out of scope:
 //   - The HTTP layer that maps these onto 202, 409 and 404. That mapping ships
@@ -1331,6 +1338,72 @@ func TestStatus(t *testing.T) {
 				t.Errorf("Report.Unmatched carries the raw twin name under %q, want it escaped as %q",
 					entry.Reason, lookalikeSeriesFolderEscaped)
 			}
+		}
+	})
+
+	t.Run("a lookalike series folder's flood keeps its twin's one row in the report", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Counts.Unmatched,
+		// len(Report.Unmatched), Report.Truncated, and that the plain folder's
+		// one file is in Report.Unmatched under naming.ReasonConfusableSeriesFolder.
+		t.Parallel()
+
+		// #458 end to end. The twin spells "Dark" with a combining grapheme
+		// joiner inside it, so its escaped rows sort ahead of "Dark/": six
+		// hundred of them fill the report before the plain folder's one file
+		// is offered, and capped row by row the household is warned about a
+		// lookalike folder whose twin the report never names.
+		//
+		// Restated as a literal for the reason the cap scenario above gives.
+		const reportCap = 500
+		const twinFiles = 600
+		const pilot = "Dark/Season 01/01 - Pilot.mp4"
+		twin := "Dar" + combiningGraphemeJoiner + "k"
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+
+		series := writeTree(t, pilot)
+		for i := range twinFiles {
+			writeUnder(t, series, fmt.Sprintf("%s/%05d.mp4", twin, i), nil)
+		}
+
+		seedRoots(t, db, library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		// Sixteen at a time for the reason the numbering-cap scenario measured.
+		s := scannerFrom(t, scanner.Options{
+			DB:               db,
+			Prober:           fake.prober(t),
+			Extensions:       indexedExtensions,
+			Logger:           discardLogger(),
+			ProbeConcurrency: 16,
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Report == nil || status.Counts == nil {
+			t.Fatal("Status.Report or Status.Counts = nil after a completed scan")
+		}
+		if got, want := status.Counts.Unmatched, twinFiles+1; got != want {
+			t.Errorf("Counts.Unmatched = %d, want %d — every file below both spellings is withheld", got, want)
+		}
+		if got := len(status.Report.Unmatched); got != reportCap {
+			t.Errorf("Report.Unmatched holds %d entries, want %d", got, reportCap)
+		}
+		if !status.Report.Truncated {
+			t.Error("Report.Truncated = false for a run that offered more than the cap, want true")
+		}
+
+		found := false
+		for _, entry := range status.Report.Unmatched {
+			if entry.Path == pilot && entry.Reason == naming.ReasonConfusableSeriesFolder {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Report.Unmatched carries no %q row under %q — the twin's flood pushed the one "+
+				"folder it is a lookalike of out of the report, leaving a warning with nothing to "+
+				"compare it against (#458)", pilot, naming.ReasonConfusableSeriesFolder)
 		}
 	})
 

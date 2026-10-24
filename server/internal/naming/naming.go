@@ -457,7 +457,11 @@ type seasonClaim struct {
 // anchor; the caller must skip resolving it but still chain off its highest.
 // Every number withheld that way also comes back in withheld, ascending — read
 // off the claims rather than the groups, since a withheld number whose files
-// yield no episode number has no group at all.
+// yield no episode number has no group at all. Each of those rows carries a
+// Collision whose Group is the series folder joined to the season folder
+// beatsClaim picked, and whose Claimant is the series folder joined to the
+// file's own season folder, so every file below one folder shares a claimant.
+// Every other row this function reports carries the zero Collision.
 //
 // The groups come back in map order, which is randomised. Ordering them is the
 // caller's job, which is what makes the season order a property of ParseSeries
@@ -517,7 +521,10 @@ func groupBySeason(seriesFolder string, filePaths []string) (groups []*seasonGro
 		// zero claim would report every file as a duplicate.
 		claim := claims[number]
 		if claim.confusable {
-			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonConfusableSeasonFolder})
+			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonConfusableSeasonFolder, Collision: Collision{
+				Group:    path.Join(seriesFolder, claim.folderName),
+				Claimant: path.Join(seriesFolder, folderName),
+			}})
 			withholdSeason(bySeason, number, fileName)
 
 			continue
@@ -677,31 +684,37 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // a library root can hold far more series than a series holds season folders.
 //
 // withheld is nil when no two folders render alike, which is every scan of a
-// library without a collision: only the first name seen per rendering is
+// library without a collision: only the smallest name seen per rendering is
 // remembered, and the set is not allocated until a second name turns up. A
 // caller can hand it on as it is, since a lookup in a nil map answers false.
+//
+// Every row carries a Collision: its Group is the byte-smallest folder name
+// in its rendering class, so the group a pair is reported under does not
+// depend on map order, and its Claimant is the folder the file sits below.
+// Both are raw names, unescaped like Path.
 func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct{}, unmatched []Unmatched) {
-	firstByRendering := make(map[string]string, len(folders))
+	// The smallest name per rendering rather than the first seen, so the Group
+	// a collision is reported under does not depend on map order.
+	leastByRendering := make(map[string]string, len(folders))
 	for name := range folders {
 		rendered := renderedName(name)
-		first, seen := firstByRendering[rendered]
+		least, seen := leastByRendering[rendered]
 		if !seen {
-			firstByRendering[rendered] = name
+			leastByRendering[rendered] = name
 			continue
 		}
 		if withheld == nil {
 			withheld = make(map[string]struct{})
 		}
-		// Map order decides which name is remembered as first, but every name
-		// sharing a rendering is withheld either way, so the set does not
-		// depend on it.
-		withheld[first] = struct{}{}
+		withheld[least] = struct{}{}
 		withheld[name] = struct{}{}
+		leastByRendering[rendered] = min(least, name)
 	}
 
 	for name := range withheld {
+		collision := Collision{Group: leastByRendering[renderedName(name)], Claimant: name}
 		for _, below := range folders[name] {
-			unmatched = append(unmatched, Unmatched{Path: name + "/" + below, Reason: ReasonConfusableSeriesFolder})
+			unmatched = append(unmatched, Unmatched{Path: name + "/" + below, Reason: ReasonConfusableSeriesFolder, Collision: collision})
 		}
 	}
 
@@ -1606,7 +1619,10 @@ func seasonFolderOf(filePath string) (seasonPath, string, bool) {
 // (confusableCollision) — its name whole, its name with the extension and
 // padding set aside, or the title the app shows for it: then every claimant of
 // the slot is reported as ReasonConfusableEpisode and none is placed (#419,
-// #423, #429). Those slots come back in withheld, ascending by episode number
+// #423, #429). Each such row carries a Collision whose Group is the path of
+// the slot's first claimant in path order — the file that would have won —
+// and whose Claimant is the row's own path; duplicate losers carry the zero
+// Collision. Those slots come back in withheld, ascending by episode number
 // and carrying the number their claimants wrote — returned even
 // when the season itself is nil, since a caller that indexed the slot earlier
 // needs to know it was withheld rather than emptied (#443).
@@ -1706,7 +1722,10 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season
 		// that picks a winner can be won on purpose by a twin that renders the
 		// same, so no claimant is trusted and nothing is written for the slot.
 		if withheldSlot[number] {
-			unmatched = append(unmatched, Unmatched{Path: file.path, Reason: ReasonConfusableEpisode})
+			unmatched = append(unmatched, Unmatched{Path: file.path, Reason: ReasonConfusableEpisode, Collision: Collision{
+				Group:    claimants[number][0].path,
+				Claimant: file.path,
+			}})
 
 			continue
 		}

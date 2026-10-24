@@ -208,6 +208,15 @@ type rootIndex struct {
 // way through has still put real files on disk that the sweep must not treat as
 // orphans.
 //
+// The collisions it returns map the Path of every lookalike row in the
+// unmatched it returns — the escaped Path, as stored — to the group that row
+// collided with, so the scan report can admit or drop each group whole at its
+// cap (#458); the caller hands both to Report.addUnmatched together. They are
+// nil for a movie root, for a root with no lookalikes, and on every error
+// return. A key can also name a row that dedupeFindings kept under another,
+// earlier reason; addUnmatched groups only rows in tierLookalike, so such a
+// key groups nothing.
+//
 // An error return is not one thing. The empty-root guard and a probe pass —
 // both reached only once the index has already been read — come back wrapped
 // in rootUntouchedError, and protectIndexed has by then already added this
@@ -226,7 +235,7 @@ func (s *Scanner) scanRoot(
 	lib library.Library,
 	mode scanMode,
 	produced map[string]struct{},
-) (LibrarySummary, []library.UnmatchedFile, error) {
+) (LibrarySummary, []library.UnmatchedFile, map[string]naming.Collision, error) {
 	summary := LibrarySummary{LibraryID: lib.ID, Name: lib.Name, Type: lib.Type}
 
 	walked, err := s.walkRoot(ctx, lib)
@@ -245,7 +254,7 @@ func (s *Scanner) scanRoot(
 		// rootUntouchedError.
 		files, listErr := s.db.MediaFiles().ListByLibrary(ctx, lib.ID)
 		if listErr == nil {
-			return summary, nil, untouched(s.imageIDKey, produced, files, err)
+			return summary, nil, nil, untouched(s.imageIDKey, produced, files, err)
 		}
 		// The read will not answer either, so there is nothing to protect by
 		// and nothing distinguishes this root's untitled frames from ones a
@@ -257,7 +266,7 @@ func (s *Scanner) scanRoot(
 		// says the index read was the reason the sweep stayed off too.
 		s.logger.WarnContext(ctx, "could not read the index to protect a root's frames after its walk failed",
 			"library", lib.Name, "error", listErr)
-		return summary, nil, err
+		return summary, nil, nil, err
 	}
 	// Retained entries count too: a file the walk could not stat is still a file
 	// on the mount, and the empty-root guard below turns on this being zero.
@@ -285,7 +294,7 @@ func (s *Scanner) scanRoot(
 	// resurrected one. ADR 0011 accepts this as the cost of the retention
 	// window closing mid-scan, not a bug in the ordering here.
 	if reaped, err := s.db.MediaFiles().ReapTombstoned(ctx, lib.ID, time.Now().Add(-mediaFileReapAfter)); err != nil {
-		return summary, nil, err
+		return summary, nil, nil, err
 	} else if reaped > 0 {
 		s.logger.InfoContext(ctx, "reaped tombstoned files", "library", lib.ID, "count", reaped)
 	}
@@ -299,7 +308,7 @@ func (s *Scanner) scanRoot(
 		// what failed, so there is nothing to protect by. Left unwrapped:
 		// blocking, on the same reasoning as the walk's own failed-index case
 		// above.
-		return summary, nil, err
+		return summary, nil, nil, err
 	}
 
 	// Built once and shared with removeVanished and planSeries below,
@@ -538,7 +547,7 @@ func (s *Scanner) scanRoot(
 			// Fires before removeVanished ever runs, so nothing has been
 			// deleted yet; see rootUntouchedError. index.files is already in
 			// hand, so untouched spares this root's untitled frames too.
-			return summary, nil, untouched(s.imageIDKey, produced, index.files, errRootEmptied)
+			return summary, nil, nil, untouched(s.imageIDKey, produced, index.files, errRootEmptied)
 		}
 		// Logged before anything is deleted rather than after, so that a run
 		// interrupted partway through the removal still left the record of what
@@ -578,7 +587,7 @@ func (s *Scanner) scanRoot(
 		// in applyProbes, which an error here means was never reached. See
 		// rootUntouchedError. index.files is already in hand, so untouched
 		// spares this root's untitled frames too.
-		return summary, nil, untouched(s.imageIDKey, produced, index.files, err)
+		return summary, nil, nil, untouched(s.imageIDKey, produced, index.files, err)
 	}
 
 	current, present, probeFindings, err := s.applyProbes(ctx, lib, walked, index, probes, &summary)
@@ -586,7 +595,7 @@ func (s *Scanner) scanRoot(
 		// applyProbes is the first pass in this function that writes
 		// (MediaFiles().UpsertMany), so from here down a failure can have
 		// left rows behind and is never wrapped in rootUntouchedError.
-		return summary, nil, err
+		return summary, nil, nil, err
 	}
 
 	// A series root's plan is built before the removal pass, because that pass
@@ -663,7 +672,7 @@ func (s *Scanner) scanRoot(
 	default:
 		removed, survivors, err = s.removeVanished(ctx, index, present, skippedSet, plan, &summary)
 		if err != nil {
-			return summary, nil, err
+			return summary, nil, nil, err
 		}
 	}
 
@@ -705,7 +714,7 @@ func (s *Scanner) scanRoot(
 		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images)
 	}
 	if err != nil {
-		return summary, nil, err
+		return summary, nil, nil, err
 	}
 
 	// The accumulation order is what the deduplication below preserves: a file
@@ -752,9 +761,9 @@ func (s *Scanner) scanRoot(
 	unmatched := attribute(lib.ID, time.Now(), dedupeFindings(findings, plan.withheldFolders()))
 
 	if err := s.db.UnmatchedFiles().ReplaceForLibrary(ctx, lib.ID, unmatched); err != nil {
-		return summary, nil, err
+		return summary, nil, nil, err
 	}
-	return summary, unmatched, nil
+	return summary, unmatched, plan.lookalikeCollisions(), nil
 }
 
 // untouched spares this root's already-cached, untitled frames on files'
@@ -1486,7 +1495,10 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // literally named "Lügen\u{200B}.mp4" — can take a lookalike row's place, and
 // no two ordinary rows can collide on (library_id, path) inside
 // ReplaceForLibrary (#488). A scrub could promise neither, since dropping a
-// character is exactly what turns two names into one.
+// character is exactly what turns two names into one. The lookalike form is
+// also the key seriesPlan.noteCollision files each lookalike row's
+// naming.Collision under, so the collisions scanRoot returns find these rows
+// by the Path written here; the two have to escape alike.
 //
 // Findings are reduced to one per raw path before either form is applied, so a
 // file reported twice — a probe failure that kept its row, then a lookalike

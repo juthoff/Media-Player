@@ -195,4 +195,34 @@ type Unmatched struct {
 	// Reason is one of this package's Reason constants, saying why the file
 	// could not be placed in terms a person reading a scan report can act on.
 	Reason string
+	// Collision names the lookalike group this row was withheld with, and is the
+	// zero value on every row that is not a lookalike claimant. Each lookalike
+	// row explains itself only beside its rivals, so a consumer that has to drop
+	// rows can use it to drop a group whole rather than half (#458). Unlike Path
+	// and Reason it has no column in library.UnmatchedFile: it is never stored
+	// or served, only carried beside the row while a report is assembled.
+	Collision Collision
+}
+
+// Collision ties a lookalike row to the rows it collided with: every claimant
+// of one episode slot, season number or series rendering shares a Group, and
+// every row of one claimant shares a Claimant.
+//
+// Both are raw, root-relative paths, never escaped. Group is the path of an
+// anchor picked deterministically from the collision — the slot's first
+// claimant file, the season folder that won the number, or the smallest series
+// folder name in the rendering — so the three kinds cannot share one: each
+// anchor sits at a different depth below the library root.
+//
+// It is a plain comparable value: the zero Collision means the row collided
+// with nothing, and two rows belong to one claimant exactly when their
+// Collisions are equal.
+type Collision struct {
+	// Group identifies the collision: the same string on every row of every
+	// claimant of one slot, season number or series rendering.
+	Group string
+	// Claimant identifies the name doing the claiming within Group: the file
+	// for an episode slot, the season folder for a season number, the series
+	// folder for a series rendering. Every row below one claimant shares it.
+	Claimant string
 }

@@ -185,7 +185,9 @@ type Report struct {
 	// Unmatched is what the run could not classify: one entry per path per
 	// root, each with its reason, ordered by unmatchedPriority's tier first,
 	// then by the order the roots were walked, then by path within a root, so
-	// that two scans of an unchanged library produce the same report. It
+	// that two scans of an unchanged library produce the same report. The one
+	// exception is a lookalike group's core: each claimant's first row sorts
+	// beside the group's first row (see unmatchedRank's anchor). It
 	// holds the highest-priority maxReportUnmatched of them rather than a
 	// simple prefix, and Truncated says whether anything was left out. Add to
 	// it with addUnmatched rather than appending directly, or both the cap
@@ -198,7 +200,7 @@ type Report struct {
 	// eviction are decided against, can still run longer; only the copy a
 	// report hands to a client is cut short.
 	Unmatched []library.UnmatchedFile
-	// ranks holds unmatchedRank(reason, root sequence) for each entry in
+	// ranks holds unmatchedRank(reason, root sequence, anchor) for each entry in
 	// Unmatched, at the same index, so addUnmatched can compare a new
 	// candidate against what Unmatched already holds without recomputing a
 	// reason's priority or losing track of which root an already-kept entry
@@ -206,6 +208,14 @@ type Report struct {
 	// caller: clone leaves it out of the copy it returns, since nothing reads
 	// a report's ranks once addUnmatched will never be called on it again.
 	ranks []unmatchedRank
+	// floor is the best rank of any row this report has dropped or evicted,
+	// meaningful only once floored is set. admit turns away whatever ranks
+	// behind it, because a whole-unit eviction can leave slots free that a
+	// lower-ranked row must not take: Unmatched stays the best rows offered,
+	// never junk kept while something ahead of it was counted as dropped.
+	// Bookkeeping like ranks, and left out of clone's copy for the same reason.
+	floor   unmatchedRank
+	floored bool
 	// Truncated is whether Unmatched stopped short of the true total because it
 	// hit maxReportUnmatched.
 	//
@@ -311,10 +321,12 @@ func truncateUnmatchedPath(path string) string {
 //
 // priority groups reasons by operator interest (see unmatchedPriority);
 // root breaks ties between reasons of equal interest by the order roots were
-// walked, matching Libraries' own order; path breaks ties within one root the
-// same way dedupeFindings already orders a root's own findings. Comparing on
-// all three, in this order, is what makes a full report's survivors — and
-// their order — the same across two scans of an unchanged set of roots.
+// walked, matching Libraries' own order; anchor and then path break ties
+// within one root the same way dedupeFindings already orders a root's own
+// findings, anchor only differing from path on the rows of a lookalike core
+// after its head. Comparing on all four, in this order, is what makes a full
+// report's survivors — and their order — the same across two scans of an
+// unchanged set of roots.
 type unmatchedRank struct {
 	// priority is the tier unmatchedPriority put the reason in — one of
 	// tierRootEscape, tierProbeCeiling, tierOperational, tierLookalike or
@@ -324,6 +336,10 @@ type unmatchedRank struct {
 	// library identifier. A root that fails is never numbered (see
 	// currentRoot), so this means nothing compared across two different runs.
 	root int
+	// anchor is the path the entry sorts at: its own path, except on a row of a
+	// lookalike group's core, which sorts at the group's best path so the whole
+	// core stays one contiguous block that is kept or evicted together (#458).
+	anchor string
 	// path is the entry's own relative path, unique within a root because
 	// dedupeFindings keeps at most one finding per path per root.
 	path string
@@ -389,7 +405,16 @@ func (a unmatchedRank) compare(b unmatchedRank) int {
 	if a.root != b.root {
 		return cmp.Compare(a.root, b.root)
 	}
+	if a.anchor != b.anchor {
+		return cmp.Compare(a.anchor, b.anchor)
+	}
 	return cmp.Compare(a.path, b.path)
+}
+
+// sameAnchor reports whether a and b sort at one anchor of one tier and root:
+// rows of the same lookalike core, when either carries a borrowed anchor.
+func (a unmatchedRank) sameAnchor(b unmatchedRank) bool {
+	return a.priority == b.priority && a.root == b.root && a.anchor == b.anchor
 }
 
 // less reports whether a ranks ahead of b: whether a would be kept over b if
@@ -523,8 +548,10 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // rows out of the report, leaving only a count in droppedByTier. The Indexed
 // variants move with their base reasons: they say which claimant the library
 // plays, which tells the rows apart without making any worth more than the
-// others, so a group stays ordered by path within the tier the way it always
-// was.
+// others. Within the tier a group is no longer ordered by path alone, though:
+// addUnmatched keeps each claimant's first row together with its rivals' as
+// one block, admitted or evicted whole, because a row naming a lookalike with
+// its partner cut away at the cap has nothing to be compared against (#458).
 //
 // The tier sits below tierOperational rather than in it, because lookalike
 // rows arrive in bulk without anyone trying: a series folder a Mac wrote
@@ -535,7 +562,8 @@ func (a unmatchedRank) less(b unmatchedRank) bool {
 // capped that reason either, because an aggregate stand-in would withdraw the
 // per-file Indexed rows that tell a household which file to delete (#424).
 // What remains is the same risk #291 accepts one tier up, twice over: one
-// group's flood can still crowd another group's rows out within this tier, and a
+// group's flood can still crowd another group out within this tier — whole,
+// never down to one claimant — and a
 // flood of files built to hit ffprobe's ceilings, ranked in tierProbeCeiling,
 // can still evict every lookalike row at no more cost than the ordinary junk
 // this tier now outranks. droppedByTier's WARN log surfaces either when it
@@ -592,6 +620,16 @@ func unmatchedPriority(reason string) int {
 // itself never grows past the cap while a run is still in progress, however
 // many roots offer junk before the one that matters arrives.
 //
+// What is placed, dropped or evicted is a unit from unmatchedUnits: one row,
+// or one lookalike group's core — each claimant's best row — which is kept or
+// dropped whole, so a full report never shows one claimant of a group without
+// the rest (#458). A claimant's further rows compete one by one behind its
+// core, and are dropped outright once the core is turned away; since each of
+// them ranks behind the core, an eviction always reaches them before it, so
+// none outlives its core either. collisions is scanRoot's map from a row's
+// escaped Path to its group, consulted only for rows in tierLookalike; nil
+// groups nothing.
+//
 // Each root's files arrive already deduplicated and ordered by path
 // (dedupeFindings), and roots are visited in a fixed order, so root is
 // r.currentRoot() at the time of the call — the same root order Libraries
@@ -620,51 +658,220 @@ func unmatchedPriority(reason string) int {
 // synchronized, so a caller adding concurrency across roots would need to
 // serialize this too.
 //
-// f.Path is bounded to maxUnmatchedPathRunes right here, after rank is built
-// from the candidate's full path and before the (possibly shorter) copy ever
-// reaches Unmatched — so ranking, eviction and droppedByTier all still see
+// f.Path is bounded to maxUnmatchedPathRunes as unmatchedUnits builds the
+// units, after rank is built from the candidate's full path and after its
+// collision is looked up by that path, and before the (possibly shorter) copy
+// ever reaches Unmatched — so ranking, eviction and droppedByTier all still see
 // the same (root, path) dedupeFindings already guaranteed unique, and only
 // what a client is handed is cut short. See maxUnmatchedPathRunes's own doc
 // for why the bound has to land this late rather than any earlier.
-func (r *Report) addUnmatched(files []library.UnmatchedFile) {
-	root := r.currentRoot()
-	for _, f := range files {
-		rank := unmatchedRank{priority: unmatchedPriority(f.Reason), root: root, path: f.Path}
-		f.Path = truncateUnmatchedPath(f.Path)
-
-		// INVARIANT: ranks[i] describes Unmatched[i] for every i. Both branches
-		// below insert into, or reslice, the two slices together at the same
-		// index and to the same length, or the report starts pairing a kept
-		// file with another entry's reason.
-		if len(r.ranks) < maxReportUnmatched {
-			i, _ := slices.BinarySearchFunc(r.ranks, rank, unmatchedRank.compare)
-			r.ranks = slices.Insert(r.ranks, i, rank)
-			r.Unmatched = slices.Insert(r.Unmatched, i, f)
+func (r *Report) addUnmatched(files []library.UnmatchedFile, collisions map[string]naming.Collision) {
+	refused := map[string]bool{}
+	for _, unit := range unmatchedUnits(files, collisions, r.currentRoot()) {
+		// An extra of a group whose core was turned away is dropped with it:
+		// a claimant's later rows mean nothing without the core row that names
+		// it beside its rivals.
+		if unit.group != "" && !unit.core && refused[unit.group] {
+			r.Truncated = true
+			r.droppedByTier[tierLookalike] += len(unit.ranks)
 			continue
 		}
+		if !r.admit(unit) && unit.core {
+			refused[unit.group] = true
+		}
+	}
+}
 
-		// A full report drops something on every further offer, whether the
-		// candidate itself or an incumbent it displaces, so this holds either
-		// way rather than being one of two coincidentally identical branches.
-		worst := len(r.ranks) - 1
+// unmatchedUnit is what addUnmatched admits or turns away in one piece: a
+// single row, or the core of one lookalike group — each claimant's best-ranked
+// row, which only make sense side by side (#458).
+type unmatchedUnit struct {
+	// ranks and files are the unit's rows, paired by index and sorted by rank,
+	// so ranks[0] is the head the unit is placed and compared by.
+	ranks []unmatchedRank
+	files []library.UnmatchedFile
+	// group is the naming.Collision.Group of a lookalike row's group, set on
+	// its core and on each of its extras alike; empty for any other row.
+	group string
+	// core is whether this unit is group's core rather than one of its extras.
+	core bool
+}
+
+// unmatchedUnits splits one root's files into the units addUnmatched admits,
+// sorted by head rank so a group's core is always offered before its extras.
+//
+// Only a row unmatchedPriority puts in tierLookalike is looked up in
+// collisions: dedupeFindings keeps the first finding per path, so a path whose
+// lookalike row lost to another reason must not drag that row into the group.
+// A claimant lost that way is simply missing from its group's core, which is a
+// loss dedupe decides, not the cap.
+//
+// Every core row carries its group's best path as its anchor, so the core
+// sorts as one contiguous block at that path and nothing else can rank inside
+// it; every other row's anchor is its own path, which leaves its order exactly
+// what it was before groups existed.
+//
+// root is the sequence number every rank is built with, addUnmatched's
+// r.currentRoot(). The ranks keep each row's full path, while the files carry
+// it already cut to maxUnmatchedPathRunes, the copy a report hands out.
+func unmatchedUnits(files []library.UnmatchedFile, collisions map[string]naming.Collision, root int) []unmatchedUnit {
+	ranks := make([]unmatchedRank, len(files))
+	cut := make([]library.UnmatchedFile, len(files))
+	grouped := make([]naming.Collision, len(files))
+	// bestRowByClaimant maps each claimant, a whole Collision, to the index of
+	// its best row; anchors maps each group to its best path overall, the least
+	// of those.
+	bestRowByClaimant := map[naming.Collision]int{}
+	anchors := map[string]string{}
+	for i, f := range files {
+		priority := unmatchedPriority(f.Reason)
+		ranks[i] = unmatchedRank{priority: priority, root: root, anchor: f.Path, path: f.Path}
+		cut[i] = f
+		cut[i].Path = truncateUnmatchedPath(f.Path)
+		collision, ok := collisions[f.Path]
+		if !ok || priority != tierLookalike {
+			continue
+		}
+		grouped[i] = collision
+		if j, seen := bestRowByClaimant[collision]; !seen || f.Path < files[j].Path {
+			bestRowByClaimant[collision] = i
+		}
+		if anchor, seen := anchors[collision.Group]; !seen || f.Path < anchor {
+			anchors[collision.Group] = f.Path
+		}
+	}
+
+	units := make([]unmatchedUnit, 0, len(files))
+	cores := map[string]int{}
+	for i, f := range cut {
+		group := grouped[i].Group
+		if group == "" || bestRowByClaimant[grouped[i]] != i {
+			// A single row's unit views its own element of ranks and cut
+			// rather than allocating two slices per row; the full slice
+			// expression caps each view so nothing appends through it.
+			units = append(units, unmatchedUnit{ranks: ranks[i : i+1 : i+1], files: cut[i : i+1 : i+1], group: group})
+			continue
+		}
+		// INVARIANT: the group's least path is always some claimant's best row, so
+		// the core's head keeps anchor == path — the test evictTail tells a head by.
+		ranks[i].anchor = anchors[group]
+		u, seen := cores[group]
+		if !seen {
+			u = len(units)
+			cores[group] = u
+			units = append(units, unmatchedUnit{group: group, core: true})
+		}
+		units[u].ranks = append(units[u].ranks, ranks[i])
+		units[u].files = append(units[u].files, f)
+	}
+
+	for _, u := range cores {
+		sortUnit(&units[u])
+	}
+	slices.SortStableFunc(units, func(a, b unmatchedUnit) int { return a.ranks[0].compare(b.ranks[0]) })
+	return units
+}
+
+// sortUnit orders a core's rows by rank, keeping each file beside its own
+// rank, so its head is the group's anchor row.
+func sortUnit(u *unmatchedUnit) {
+	order := make([]int, len(u.ranks))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return u.ranks[a].compare(u.ranks[b]) })
+	ranks := make([]unmatchedRank, len(order))
+	files := make([]library.UnmatchedFile, len(order))
+	for i, j := range order {
+		ranks[i], files[i] = u.ranks[j], u.files[j]
+	}
+	u.ranks, u.files = ranks, files
+}
+
+// admit places unit in the report whole, evicting whole units from the worst
+// end to make room, or turns it away whole when the rows ranking strictly
+// behind its head and the free slots together cannot hold it. It reports
+// whether the unit was kept.
+//
+// A unit whose head ranks behind the report's floor is turned away even with
+// slots free: those slots were freed by evicting a block whole, and the rows
+// that block held outrank it (see Report.floor).
+//
+// Strictly behind is what keeps a rank tie with the incumbent: an equal
+// candidate is turned away rather than evicting its twin. Every unit behind
+// the head is wholly behind it, since a core block shares one anchor that no
+// other row's rank can fall inside, so eviction never reaches a row the head
+// does not outrank.
+func (r *Report) admit(unit unmatchedUnit) bool {
+	head, size := unit.ranks[0], len(unit.ranks)
+	if r.floored && head.compare(r.floor) > 0 {
+		r.droppedByTier[head.priority] += size
+		return false
+	}
+	if size > maxReportUnmatched-len(r.ranks) {
+		// Something is dropped either way from here — the unit itself or an
+		// incumbent it displaces — so this holds whichever branch follows.
 		r.Truncated = true
-		if !rank.less(r.ranks[worst]) {
+		// ahead counts the kept rows that rank level with or ahead of head; the
+		// unit can only ever have the slots past them.
+		ahead, _ := slices.BinarySearchFunc(r.ranks, head, func(kept, target unmatchedRank) int {
+			if kept.compare(target) <= 0 {
+				return -1
+			}
+			return 1
+		})
+		if size > maxReportUnmatched-ahead {
 			// INVARIANT: unmatchedPriority only ever returns a tier below
 			// tierCount, which is what bounds this index — a tier declared past
-			// that sentinel panics here.
-			r.droppedByTier[rank.priority]++
-			continue
+			// that sentinel panics here. A unit's rows all share its head's tier.
+			r.droppedByTier[head.priority] += size
+			r.noteDropped(head)
+			return false
 		}
-		// [:worst] is the eviction: dropping the worst-ranked entry makes the
-		// room, and Insert reuses that spare capacity rather than allocating, so
-		// both slices land back at exactly the cap. The count is charged to the
-		// entry being evicted, not the arriving candidate — see addUnmatched's
-		// own doc on droppedByTier — so it is read off r.ranks[worst] before
-		// that slot is overwritten below.
-		r.droppedByTier[r.ranks[worst].priority]++
-		i, _ := slices.BinarySearchFunc(r.ranks[:worst], rank, unmatchedRank.compare)
-		r.ranks = slices.Insert(r.ranks[:worst], i, rank)
-		r.Unmatched = slices.Insert(r.Unmatched[:worst], i, f)
+		for size > maxReportUnmatched-len(r.ranks) {
+			r.evictTail()
+		}
+	}
+
+	// INVARIANT: ranks[i] describes Unmatched[i] for every i. Both slices are
+	// inserted into, and evictTail reslices them, together at the same index
+	// and to the same length, or the report starts pairing a kept file with
+	// another entry's reason.
+	i, _ := slices.BinarySearchFunc(r.ranks, head, unmatchedRank.compare)
+	r.ranks = slices.Insert(r.ranks, i, unit.ranks...)
+	r.Unmatched = slices.Insert(r.Unmatched, i, unit.files...)
+	return true
+}
+
+// evictTail drops the worst-ranked unit the report keeps: its last row, or the
+// whole core block that row closes. Each evicted row is charged to its own
+// tier — see addUnmatched's doc on droppedByTier.
+//
+// A row whose anchor is its own path is a unit of one, which is how a core's
+// head row reads too; only a row past a core's head carries a borrowed anchor,
+// so the block is found by walking back from such a row over every row
+// sharing its anchor.
+func (r *Report) evictTail() {
+	start := len(r.ranks) - 1
+	last := r.ranks[start]
+	if last.anchor != last.path {
+		for start > 0 && r.ranks[start-1].sameAnchor(last) {
+			start--
+		}
+	}
+	for _, rank := range r.ranks[start:] {
+		r.droppedByTier[rank.priority]++
+	}
+	r.noteDropped(r.ranks[start])
+	r.ranks = r.ranks[:start]
+	r.Unmatched = r.Unmatched[:start]
+}
+
+// noteDropped records that a row ranked at rank was dropped or evicted, making
+// it the floor when it ranks ahead of every row dropped before.
+func (r *Report) noteDropped(rank unmatchedRank) {
+	if !r.floored || rank.less(r.floor) {
+		r.floor, r.floored = rank, true
 	}
 }
 

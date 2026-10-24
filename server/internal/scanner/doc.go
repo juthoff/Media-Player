@@ -789,7 +789,10 @@
 // row as well (#444; see escapesAsLookalike). The lookalike rows, base and Indexed
 // at every level, rank ahead of ordinary unmatched files in a capped report,
 // so a flood of unparseable files beside a lookalike pair cannot push its
-// explanation out (#425; see unmatchedPriority).
+// explanation out (#425; see unmatchedPriority). Within that tier the cap
+// keeps or drops a collision's claimants together, by the naming.Collision
+// each row carries, so a report never shows one claimant of a group without
+// the rest (#458; see addUnmatched).
 //
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile
@@ -913,7 +916,7 @@
 // finding — and because that reason is correctly tierOperational (#268's
 // fix, the same tier ReasonDirectoryRenamed holds), a large enough flood of
 // it could evict genuinely different tierOperational signals from a full
-// report through unmatchedRank.compare's own (root, path) tiebreak,
+// report through unmatchedRank.compare's own (root, anchor, path) tiebreak,
 // including the one ReasonDirectoryRenamed finding that is the only
 // report-visible trace of the dot-rename that armed the flood in the first
 // place. #298 closes it: past maxEpisodeSlotHeldFindings blocked files in

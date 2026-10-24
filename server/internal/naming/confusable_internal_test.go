@@ -117,13 +117,16 @@
 //  9. ClaimSeriesFolders withholds every series folder that renders like
 //     another and reports each file below it (#414) — checks: the exact
 //     withheld set, and the exact unmatched rows — each Path the folder
-//     joined back on unescaped, each Reason ReasonConfusableSeriesFolder, in
-//     byte-sorted order across folders — for a composed folder beside its
+//     joined back on unescaped, each Reason ReasonConfusableSeriesFolder, each
+//     Collision naming the folder as Claimant and the byte-smallest name of
+//     its rendering class as Group (#458), in byte-sorted order across
+//     folders — for a composed folder beside its
 //     decomposed (NFC/NFD) twin, a combining grapheme joiner before the
 //     diaeresis, a variation selector-16 appended, a Mongolian free
 //     variation selector, a Hangul filler for the space, a tab for the space,
 //     a trailing space and a zero-width space, a three-way group beside an
-//     unrelated folder that stays out, and a twin with no files below it,
+//     unrelated folder that stays out, two rendering classes in one root,
+//     each its own Group, and a twin with no files below it,
 //     which is still withheld but adds no row; and nothing withheld or
 //     reported for a case-only difference, a Cyrillic homoglyph, fullwidth
 //     letters, a single folder, an empty and a nil map — the withheld map
@@ -1542,10 +1545,17 @@ func TestClaimSeriesFolders(t *testing.T) {
 		lies  = "Season 01/02 - L" + precomposedADiaeresis + "gen.mp4"
 	)
 
-	// row builds one expected unmatched entry under the reason every row of
-	// this function carries.
-	row := func(path string) Unmatched {
-		return Unmatched{Path: path, Reason: ReasonConfusableSeriesFolder}
+	// row builds the expected unmatched entry for the file below sits at in
+	// folder, under the reason every row of this function carries. Its
+	// Collision names folder as the claimant and group as the group: the
+	// byte-smallest name in folder's rendering class, so the group does not
+	// depend on map order (#458).
+	row := func(group, folder, below string) Unmatched {
+		return Unmatched{
+			Path:      folder + "/" + below,
+			Reason:    ReasonConfusableSeriesFolder,
+			Collision: Collision{Group: group, Claimant: folder},
+		}
 	}
 
 	tests := []struct {
@@ -1566,7 +1576,7 @@ func TestClaimSeriesFolders(t *testing.T) {
 			name:          "a composed folder beside its decomposed twin",
 			folders:       map[string][]string{composed: {pilot}, decomposed: {pilot}},
 			wantWithheld:  []string{composed, decomposed},
-			wantUnmatched: []Unmatched{row(decomposed + "/" + pilot), row(composed + "/" + pilot)},
+			wantUnmatched: []Unmatched{row(decomposed, decomposed, pilot), row(decomposed, composed, pilot)},
 		},
 		{
 			name: "a combining grapheme joiner before the diaeresis",
@@ -1576,15 +1586,19 @@ func TestClaimSeriesFolders(t *testing.T) {
 			},
 			wantWithheld: []string{composed, "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"},
 			wantUnmatched: []Unmatched{
-				row("Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge/" + pilot),
-				row(composed + "/" + pilot),
+				row("Die Anfa"+combiningGraphemeJoiner+combiningDiaeresis+"nge",
+					"Die Anfa"+combiningGraphemeJoiner+combiningDiaeresis+"nge", pilot),
+				row("Die Anfa"+combiningGraphemeJoiner+combiningDiaeresis+"nge", composed, pilot),
 			},
 		},
 		{
-			name:          "a variation selector-16 appended",
-			folders:       map[string][]string{composed: {pilot}, composed + variationSelector16: {pilot}},
-			wantWithheld:  []string{composed, composed + variationSelector16},
-			wantUnmatched: []Unmatched{row(composed + "/" + pilot), row(composed + variationSelector16 + "/" + pilot)},
+			name:         "a variation selector-16 appended",
+			folders:      map[string][]string{composed: {pilot}, composed + variationSelector16: {pilot}},
+			wantWithheld: []string{composed, composed + variationSelector16},
+			wantUnmatched: []Unmatched{
+				row(composed, composed, pilot),
+				row(composed, composed+variationSelector16, pilot),
+			},
 		},
 		{
 			name: "a Mongolian free variation selector after the first word",
@@ -1594,8 +1608,8 @@ func TestClaimSeriesFolders(t *testing.T) {
 			},
 			wantWithheld: []string{composed, "Die" + mongolianFreeVariationSelector1 + " Anf" + precomposedADiaeresis + "nge"},
 			wantUnmatched: []Unmatched{
-				row(composed + "/" + pilot),
-				row("Die" + mongolianFreeVariationSelector1 + " Anf" + precomposedADiaeresis + "nge/" + pilot),
+				row(composed, composed, pilot),
+				row(composed, "Die"+mongolianFreeVariationSelector1+" Anf"+precomposedADiaeresis+"nge", pilot),
 			},
 		},
 		{
@@ -1608,8 +1622,8 @@ func TestClaimSeriesFolders(t *testing.T) {
 			},
 			wantWithheld: []string{composed, "Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge"},
 			wantUnmatched: []Unmatched{
-				row(composed + "/" + pilot),
-				row("Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge/" + pilot),
+				row(composed, composed, pilot),
+				row(composed, "Die"+hangulFiller+"Anf"+precomposedADiaeresis+"nge", pilot),
 			},
 		},
 		{
@@ -1621,11 +1635,15 @@ func TestClaimSeriesFolders(t *testing.T) {
 				composed:                       {pilot},
 				composed + braillePatternBlank: {pilot},
 			},
-			wantWithheld:  []string{composed, composed + braillePatternBlank},
-			wantUnmatched: []Unmatched{row(composed + "/" + pilot), row(composed + braillePatternBlank + "/" + pilot)},
+			wantWithheld: []string{composed, composed + braillePatternBlank},
+			wantUnmatched: []Unmatched{
+				row(composed, composed, pilot),
+				row(composed, composed+braillePatternBlank, pilot),
+			},
 		},
 		{
-			// A tab sorts below a space, so the twin's rows come first.
+			// A tab sorts below a space, so the twin's rows come first and the
+			// twin is the group.
 			name: "a tab standing in for the space",
 			folders: map[string][]string{
 				composed: {pilot},
@@ -1633,15 +1651,18 @@ func TestClaimSeriesFolders(t *testing.T) {
 			},
 			wantWithheld: []string{composed, "Die" + tab + "Anf" + precomposedADiaeresis + "nge"},
 			wantUnmatched: []Unmatched{
-				row("Die" + tab + "Anf" + precomposedADiaeresis + "nge/" + pilot),
-				row(composed + "/" + pilot),
+				row("Die"+tab+"Anf"+precomposedADiaeresis+"nge", "Die"+tab+"Anf"+precomposedADiaeresis+"nge", pilot),
+				row("Die"+tab+"Anf"+precomposedADiaeresis+"nge", composed, pilot),
 			},
 		},
 		{
+			// The twin's rows sort first, but the plain name is the shorter
+			// one and so the group: the group is the smallest name, not the
+			// owner of the first row.
 			name:          "a trailing space",
 			folders:       map[string][]string{composed: {pilot}, composed + " ": {pilot}},
 			wantWithheld:  []string{composed, composed + " "},
-			wantUnmatched: []Unmatched{row(composed + " /" + pilot), row(composed + "/" + pilot)},
+			wantUnmatched: []Unmatched{row(composed, composed+" ", pilot), row(composed, composed, pilot)},
 		},
 		{
 			name: "a zero-width space inside a word",
@@ -1651,8 +1672,8 @@ func TestClaimSeriesFolders(t *testing.T) {
 			},
 			wantWithheld: []string{composed, "Die Anf" + zeroWidthSpace + precomposedADiaeresis + "nge"},
 			wantUnmatched: []Unmatched{
-				row(composed + "/" + pilot),
-				row("Die Anf" + zeroWidthSpace + precomposedADiaeresis + "nge/" + pilot),
+				row(composed, composed, pilot),
+				row(composed, "Die Anf"+zeroWidthSpace+precomposedADiaeresis+"nge", pilot),
 			},
 		},
 		{
@@ -1674,21 +1695,40 @@ func TestClaimSeriesFolders(t *testing.T) {
 			},
 			wantWithheld: []string{composed, composed + " ", decomposed},
 			wantUnmatched: []Unmatched{
-				row(decomposed + "/" + pilot),
-				row(composed + " /" + pilot),
-				row(composed + "/" + pilot),
-				row(composed + "/" + lies),
+				row(decomposed, decomposed, pilot),
+				row(decomposed, composed+" ", pilot),
+				row(decomposed, composed, pilot),
+				row(decomposed, composed, lies),
+			},
+		},
+		{
+			// Two groups in one root, each named by its own smallest member,
+			// so the scanner can tell the claimants of one from the other's.
+			name: "two rendering classes in one root",
+			folders: map[string][]string{
+				composed:     {pilot},
+				decomposed:   {pilot},
+				"Dark":       {pilot},
+				"Dark" + " ": {pilot},
+			},
+			wantWithheld: []string{composed, decomposed, "Dark", "Dark "},
+			wantUnmatched: []Unmatched{
+				row("Dark", "Dark ", pilot),
+				row("Dark", "Dark", pilot),
+				row(decomposed, decomposed, pilot),
+				row(decomposed, composed, pilot),
 			},
 		},
 		{
 			// The scanner never builds an empty entry — a folder enters its
 			// map only through a file below it — so this pins the function's
 			// own contract: a name handed in is compared and withheld whether
-			// or not anything sits below it, and contributes no row.
+			// or not anything sits below it, and contributes no row. It still
+			// counts toward the group, which it names.
 			name:          "a twin with no files below it",
 			folders:       map[string][]string{composed: {pilot}, decomposed: {}},
 			wantWithheld:  []string{composed, decomposed},
-			wantUnmatched: []Unmatched{row(composed + "/" + pilot)},
+			wantUnmatched: []Unmatched{row(decomposed, composed, pilot)},
 		},
 		{
 			// Case is drawn on screen, so the two are told apart.
@@ -1720,7 +1760,8 @@ func TestClaimSeriesFolders(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: whether the withheld map is nil, the withheld
-			// set's keys, and the unmatched rows' Path, Reason and order.
+			// set's keys, and the unmatched rows' Path, Reason, Collision and
+			// order.
 			t.Parallel()
 
 			withheld, unmatched := ClaimSeriesFolders(tc.folders)
@@ -1743,8 +1784,9 @@ func TestClaimSeriesFolders(t *testing.T) {
 
 			if !slices.Equal(unmatched, tc.wantUnmatched) {
 				t.Errorf("unmatched = %q, want %q — every file below a withheld folder must be reported "+
-					"once under its unescaped root-relative path, sorted by path, and nothing else",
-					unmatched, tc.wantUnmatched)
+					"once under its unescaped root-relative path, sorted by path, and nothing else, "+
+					"each naming its folder as the claimant and its class's smallest name as the "+
+					"group (#458)", unmatched, tc.wantUnmatched)
 			}
 		})
 	}
