@@ -506,7 +506,10 @@ type seriesPlan struct {
 	// capped is every folder that had paths cut at maxSeriesFolderFiles.
 	capped map[string]struct{}
 	// withheld is naming.ClaimSeriesFolders' set of lookalike series folders,
-	// already taken out of folders.
+	// already taken out of folders. It is nil when no two folders render alike,
+	// so it must only ever be read. scanRoot hands it to dedupeFindings through
+	// withheldFolders, and dedupeFindings writes a capped one's truncation row
+	// in the lookalike form its files are written in.
 	withheld map[string]struct{}
 	// withheldRendered is withheld rendered once. holds looks up the series
 	// folder of every vanished row this scan did not group in it, through
@@ -602,7 +605,11 @@ type writtenSlot struct {
 // Lookalike series folders are taken out of the grouping before anything else
 // reads it, so neither ParseSeries nor the override lookup ever sees them: each
 // is withheld whole and every file below it is reported instead (#414). A
-// capped folder is compared on its name like any other and withheld the same.
+// capped folder is compared on its name like any other and withheld the same:
+// its first maxSeriesFolderFiles files are reported one by one, and its
+// truncation row stands for the rest. That row's path stays raw here like
+// every other; dedupeFindings writes it in the lookalike form once scanRoot
+// hands it withheld (#444).
 //
 // It parses nothing itself and writes nothing: the per-folder parse happens
 // later, through parse, either lazily for the removal pass's holds or for
@@ -678,6 +685,15 @@ func (s *Scanner) planSeries(
 	}
 
 	return plan
+}
+
+// withheldFolders is the plan's withheld set, or nil for a movie root's nil
+// plan, which withholds nothing — the same nil-plan convention holds follows.
+func (p *seriesPlan) withheldFolders() map[string]struct{} {
+	if p == nil {
+		return nil
+	}
+	return p.withheld
 }
 
 // truncated is the truncated argument folder is parsed under: true when any of

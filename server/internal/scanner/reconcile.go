@@ -749,7 +749,7 @@ func (s *Scanner) scanRoot(
 	// "unreachable in practice" grounds that fallback is already accepted on,
 	// not because the two are known never to coincide.
 	findings := slices.Concat(walked.findings, probeFindings, parseFindings, renameFindings, pruneFindings)
-	unmatched := attribute(lib.ID, time.Now(), dedupeFindings(findings))
+	unmatched := attribute(lib.ID, time.Now(), dedupeFindings(findings, plan.withheldFolders()))
 
 	if err := s.db.UnmatchedFiles().ReplaceForLibrary(ctx, lib.ID, unmatched); err != nil {
 		return summary, nil, err
@@ -1470,12 +1470,16 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // naming.StripControlAndBidi.
 //
 // The path is escaped, not scrubbed, because it is also the row's key. A
-// lookalike finding — escapesPath's reasons — goes through
-// naming.EscapeLookalikePath (#424), which writes out every difference the
-// eye would miss, so two claimants that draw alike keep two rows that do not.
-// Every other path goes through naming.EscapeControlAndBidi, which writes
+// lookalike finding — escapesPath's reasons, and the truncation row of a
+// capped series folder in withheld (see escapesAsLookalike) — goes through
+// naming.EscapeLookalikePath (#424, #444), which writes out every difference
+// the eye would miss, so two claimants that draw alike keep two rows that do
+// not. Every other path goes through naming.EscapeControlAndBidi, which writes
 // out what a scrub would remove, a backslash and a byte that is not valid
-// UTF-8, and leaves everything else as it is. Both forms reorder nothing and are
+// UTF-8, and leaves everything else as it is. withheld is the series root's
+// naming.ClaimSeriesFolders set, as seriesPlan.withheldFolders hands it over;
+// it is nil for a movie root and for a series root with no lookalike folders,
+// and then only the reason decides the form. Both forms reorder nothing and are
 // injective, and they spell their escapes the same way, so two distinct
 // on-disk paths never share a stored path, within one form or across the two:
 // no ordinary row — a symlink named like a claimant plus a U+200E, or a file
@@ -1487,8 +1491,9 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // Findings are reduced to one per raw path before either form is applied, so a
 // file reported twice — a probe failure that kept its row, then a lookalike
 // claim on the same file — keeps its first reason and one row, rather than one
-// row per form.
-func dedupeFindings(findings []finding) []finding {
+// row per form. That holds for a withheld folder's own name too: a walk row
+// about it, queued ahead of its truncation row, keeps the ordinary form.
+func dedupeFindings(findings []finding, withheld map[string]struct{}) []finding {
 	seenRaw := make(map[string]struct{}, len(findings))
 	unique := make([]finding, 0, len(findings))
 
@@ -1502,7 +1507,7 @@ func dedupeFindings(findings []finding) []finding {
 		// decoding, so distinct raw paths never meet here and seenRaw alone keeps
 		// unmatched_file's (library_id, path) index. The round trips in
 		// FuzzEscapeLookalikePath and FuzzEscapeControlAndBidi carry that.
-		if escapesPath(item.reason) {
+		if escapesAsLookalike(item, withheld) {
 			item.path = naming.EscapeLookalikePath(item.path)
 		} else {
 			item.path = naming.EscapeControlAndBidi(item.path)
@@ -1515,11 +1520,38 @@ func dedupeFindings(findings []finding) []finding {
 	return unique
 }
 
+// escapesAsLookalike reports whether dedupeFindings writes item's path through
+// naming.EscapeLookalikePath: under one of escapesPath's reasons, or as the
+// ReasonSeriesFolderTruncated row of a folder in withheld. A capped lookalike
+// folder's first files are reported under the lookalike reason, and its
+// truncation row would otherwise draw exactly like its twin's name — or like
+// the twin's own truncation row, when both are capped (#444).
+//
+// Only the truncation row takes it. Every other row that names a withheld
+// folder — a ReasonSubtreeUnreadable for the folder itself, whose handle
+// failed partway through its read — keeps the ordinary form, which is the
+// width maxPrunedBytes charges a pruned path at. Queued ahead of the
+// truncation row, that row also wins dedupeFindings' first-wins rule, so a
+// decomposed twin pair can still show two rows that draw alike there; the
+// per-file rows below each twin still read apart (#494).
+func escapesAsLookalike(item finding, withheld map[string]struct{}) bool {
+	if escapesPath(item.reason) {
+		return true
+	}
+	if item.reason != ReasonSeriesFolderTruncated {
+		return false
+	}
+	_, held := withheld[item.path]
+	return held
+}
+
 // escapesPath reports whether a finding with this reason has its path written
 // through naming.EscapeLookalikePath rather than naming.EscapeControlAndBidi:
 // the three lookalike reasons naming withholds an episode slot, a season or a
-// series under, and this package's variants of them for the claimant the
-// library already plays (#424, #414).
+// series under, and this package's variants of them for a claimant the
+// library already plays (#424, #414). It decides on the reason alone; the
+// truncation row of a withheld folder needs the folder set too, which is why
+// dedupeFindings asks escapesAsLookalike rather than this.
 func escapesPath(reason string) bool {
 	switch reason {
 	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder, naming.ReasonConfusableSeriesFolder,

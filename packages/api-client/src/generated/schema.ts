@@ -1454,10 +1454,12 @@ export interface components {
              *     or when series folders in one library are named alike, no
              *     claimant is given it, and every claimant is reported, including
              *     one whose name is plainly different: a claimant file under its own
-             *     path, a claimant folder as one entry per file below it. A series
-             *     folder too large to list is the exception, reported once as a
-             *     series-folder truncation instead. Each claimant's path is written
-             *     with every difference the eye would miss spelled out: a character
+             *     path, a claimant folder as one entry per file below it. A claimant
+             *     series folder holding more files than one scan will number is
+             *     reported that way for its first files, and once more as a
+             *     series-folder truncation standing for the rest. Each claimant's
+             *     path, that truncation's folder path included, is written with
+             *     every difference the eye would miss spelled out: a character
              *     that draws nothing, draws as a space, or is part of a decomposed
              *     spelling, and a plain space the app would collapse or trim,
              *     appears as `\u{HEX}`, a byte that is not valid UTF-8 as

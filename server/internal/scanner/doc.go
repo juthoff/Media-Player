@@ -769,11 +769,12 @@
 // still colliding with each other once the household deletes the original
 // outright, they keep the whole deleted series listed, cached frames and all,
 // until one of them goes. Either beats losing an episode and its progress to a
-// rename the household cannot see the cause of. An operator hears of it from one WARN
-// per series root, counts only — series, seasons, slots and rows kept, never
-// names, since the names are what draw alike (see logWithheld). Once the twin
-// is gone nothing is withheld, the next scan tombstones whatever really left,
-// and the usual retention window before its slot is freed starts then (#375).
+// rename the household cannot see the cause of. An operator hears of it from
+// one WARN per series root, counts only — series, seasons, slots and rows
+// kept, never names, since the names are what draw alike (see logWithheld).
+// Once the twin is gone nothing is withheld, the next scan tombstones whatever
+// really left, and the usual retention window before its slot is freed starts
+// then (#375).
 //
 // Withholding alone would leave the household with two report rows that draw
 // alike and no way to tell which file to keep. So the claimant whose file
@@ -784,10 +785,11 @@
 // than the naming.EscapeControlAndBidi every other row takes: the lookalike
 // form writes out whatever the two names differ by, so each keeps a row that
 // reads apart from the other (#424; see incumbentReason and dedupeFindings).
-// Both rows, base and Indexed at every level, rank ahead of ordinary
-// unmatched files in a capped report, so a flood of unparseable files beside
-// a lookalike pair cannot push its explanation out (#425; see
-// unmatchedPriority).
+// A withheld series folder too large to number takes it for its truncation
+// row as well (#444; see escapesAsLookalike). The lookalike rows, base and Indexed
+// at every level, rank ahead of ordinary unmatched files in a capped report,
+// so a flood of unparseable files beside a lookalike pair cannot push its
+// explanation out (#425; see unmatchedPriority).
 //
 // Peak memory still scales with the largest root — the walk's file list, the
 // index's rows for that root held in more than one live copy as the reconcile

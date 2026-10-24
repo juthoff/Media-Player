@@ -204,6 +204,18 @@
 //     ReasonEpisodeSlotHeld for the sibling the original's row blocks, and
 //     each claimant's stored Episode.SeasonNumber, EpisodeNumber and
 //     AbsoluteNumber
+//  26. two lookalike series folders that are both past maxSeriesFolderFiles
+//     — a composed and a decomposed "Die Anfänge", and "Dark" beside "Dark"
+//     plus a zero-width space — each keep a truncation row that reads apart
+//     from the other's once dedupeFindings is handed the plan's withheld set
+//     (#444) — checks: plan.withheld holds both folders, plan.findings carries
+//     both ReasonSeriesFolderTruncated rows under their raw folder names in
+//     folder order, and after reconcileSeries and dedupeFindings the two
+//     truncation rows' escaped paths, their order, and that they differ
+//  27. seriesPlan.withheldFolders hands over the plan's withheld set and is
+//     safe on a nil plan — checks: the returned map is nil for a nil
+//     *seriesPlan and for a plan that withheld nothing, and holds exactly
+//     the plan's withheld folders otherwise
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -3635,4 +3647,139 @@ func TestReconcileSeriesLookalikeFolders(t *testing.T) {
 			t.Errorf("log = %s, want the one unmatched line to name %q", written, "Ghost Series")
 		}
 	})
+}
+
+// TestReconcileSeriesCappedLookalikeFolders covers the report rows two capped
+// lookalike series folders leave behind (#444). See scenario 26 in the file
+// header.
+//
+// Each folder holds one file past the cap, so each earns a folder-named
+// ReasonSeriesFolderTruncated row; both are withheld, so each is also a
+// lookalike claimant. The truncation row is the one row of the pair whose path
+// is the bare folder name, and the one dedupeFindings could not tell was a
+// lookalike from its reason alone.
+func TestReconcileSeriesCappedLookalikeFolders(t *testing.T) {
+	t.Parallel()
+
+	// Named limit rather than cap, which is a builtin the rows would
+	// otherwise shadow — the same restatement TestReconcileSeriesFolderCap
+	// makes.
+	const limit = maxSeriesFolderFiles
+
+	tests := []struct {
+		name string
+		// twins are the two folders' raw names, in either order.
+		twins [2]string
+		// wantEscaped is the truncation rows' paths after dedupeFindings, in
+		// the order it returns them.
+		wantEscaped []string
+	}{
+		{
+			// The #444 case: the ordinary escape leaves decomposed text as
+			// written, so without the withheld set the two rows draw alike.
+			name:        "a composed folder beside its decomposed twin",
+			twins:       [2]string{composedSeriesFolder, decomposedSeriesFolder},
+			wantEscaped: []string{decomposedSeriesFolderEscaped, composedSeriesFolder},
+		},
+		{
+			// Already apart before #444, since the ordinary escape writes a
+			// zero-width space out too; kept so that the fix is seen to leave it so.
+			name:        "a folder beside its zero-width-space twin",
+			twins:       [2]string{"Dark", "Dark" + zeroWidthSpace},
+			wantEscaped: []string{"Dark", `Dark\u{200B}`},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the keys of plan.withheld, the paths of the
+			// ReasonSeriesFolderTruncated rows in plan.findings and their order,
+			// and the same rows' paths and order after reconcileSeries and
+			// dedupeFindings, and that the two differ.
+			t.Parallel()
+
+			s, lib := reconciler(t)
+			current := seriesFolders(lib.ID, map[string]int{tc.twins[0]: limit + 1, tc.twins[1]: limit + 1})
+
+			// planSeries is called directly rather than through reconcile, because
+			// the plan's withheld set is what scanRoot hands dedupeFindings.
+			plan := s.planSeries(lib, current, false, false, nil, rootIndex{})
+
+			wantRaw := slices.Sorted(slices.Values(tc.twins[:]))
+			if got := slices.Sorted(maps.Keys(plan.withheld)); !slices.Equal(got, wantRaw) {
+				t.Fatalf("plan.withheld = %q, want %q — a capped folder is compared on its name "+
+					"like any other", got, wantRaw)
+			}
+			// planSeries itself leaves the paths raw: the escape belongs to
+			// dedupeFindings alone, and a path escaped twice would decode wrong.
+			if got := truncatedFolders(plan.findings); !slices.Equal(got, wantRaw) {
+				t.Errorf("plan.findings' truncation rows = %q, want the raw folder names %q in folder order",
+					got, wantRaw)
+			}
+
+			var summary LibrarySummary
+			findings, err := s.reconcileSeries(t.Context(), lib, plan, current, nil, rootIndex{}, nil, &summary)
+			if err != nil {
+				t.Fatalf("reconcileSeries over %d files: %v", len(current), err)
+			}
+
+			got := truncatedFolders(dedupeFindings(findings, plan.withheldFolders()))
+			if !slices.Equal(got, tc.wantEscaped) {
+				t.Errorf("the stored truncation rows read %q, want %q — a capped twin's row has to "+
+					"read apart from the other spelling's, like every file below it does", got, tc.wantEscaped)
+			}
+			if len(got) == 2 && got[0] == got[1] {
+				t.Errorf("both truncation rows read %q — the household cannot tell which folder each "+
+					"one names", got[0])
+			}
+		})
+	}
+}
+
+// TestSeriesPlanWithheldFolders pins what seriesPlan.withheldFolders hands
+// scanRoot for dedupeFindings. See scenario 27 in the file header.
+func TestSeriesPlanWithheldFolders(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// plan is the receiver, nil for a movie root's plan.
+		plan *seriesPlan
+		// want is nil when the plan must hand over no set at all.
+		want map[string]struct{}
+	}{
+		{
+			// A movie root has no plan, and scanRoot asks it all the same.
+			name: "a nil plan",
+			plan: nil,
+			want: nil,
+		},
+		{
+			name: "a plan that withheld nothing",
+			plan: &seriesPlan{},
+			want: nil,
+		},
+		{
+			name: "a plan that withheld a pair",
+			plan: &seriesPlan{withheld: map[string]struct{}{composedSeriesFolder: {}, decomposedSeriesFolder: {}}},
+			want: map[string]struct{}{composedSeriesFolder: {}, decomposedSeriesFolder: {}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: whether the returned map is nil, and its keys.
+			t.Parallel()
+
+			got := tc.plan.withheldFolders()
+			if (got == nil) != (tc.want == nil) {
+				t.Errorf("withheldFolders() == nil is %t, want %t", got == nil, tc.want == nil)
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("withheldFolders() = %v, want %v — dedupeFindings escapes a capped "+
+					"folder's row by this set, so a folder missing from it draws like its twin",
+					slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(tc.want)))
+			}
+		})
+	}
 }

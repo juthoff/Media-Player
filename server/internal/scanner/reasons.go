@@ -23,11 +23,13 @@ import "unicode/utf8"
 // and ReasonDirectoryRenamed below carry a directory's own relative path — the
 // one the walk skipped, or found dot-renamed, rather than any file inside it,
 // since nothing inside was ever enumerated to have a path of its own this run.
-// The file's own path is written as it is, with control and bidi characters
-// spelled out through naming.EscapeControlAndBidi (#488), except under the
-// three lookalike reasons and their *Indexed variants below, where it is
-// escaped through naming.EscapeLookalikePath so the claimants of a withheld
-// slot read apart (#424; see dedupeFindings).
+// Whichever it carries, a path is written as it is, with control and bidi
+// characters spelled out through naming.EscapeControlAndBidi (#488), except
+// under the three lookalike reasons and their *Indexed variants below, where
+// it is escaped through naming.EscapeLookalikePath so the claimants of a
+// withheld slot read apart (#424; see dedupeFindings). A
+// ReasonSeriesFolderTruncated row naming a withheld lookalike folder is
+// escaped that way too (#444; see escapesAsLookalike).
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
@@ -207,7 +209,11 @@ const (
 	// its path is the folder's name rather than any one file's. What it costs
 	// is much less, though — those files were walked, probed and indexed before
 	// the grouping ever saw them, so they keep their rows and stay playable, and
-	// only their season and episode numbers are missing.
+	// only their season and episode numbers are missing. A capped folder
+	// withheld for a lookalike name has its path written through
+	// naming.EscapeLookalikePath, like the rows of the files below it, so its
+	// row reads apart from its twin's name, and from the twin's own truncation
+	// row when both are capped (#444).
 	ReasonSeriesFolderTruncated = "this series folder holds more files than one scan will number at once"
 
 	// ReasonEpisodeSlotHeld is a file whose newly-resolved episode number

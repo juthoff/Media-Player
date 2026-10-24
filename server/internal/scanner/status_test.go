@@ -247,6 +247,14 @@
 //     Unmatched, len(Report.Unmatched), Report.Truncated, the Path and Reason
 //     of the two leading entries and of the first junk entry after them, and
 //     the truncation WARN log's per-tier keys — every one present — and counts
+//  28. a lookalike series folder past the numbering cap keeps a truncation row
+//     that reads apart from its twin's name — #444 end to end: "Dark" plus a
+//     combining grapheme joiner, with one file past the cap, beside a plain
+//     "Dark". Checks: Status.State, the Reason of the unmatched_file row at the
+//     escaped twin name (ReasonSeriesFolderTruncated), that no unmatched_file
+//     row and no Report.Unmatched entry carries the raw twin name, and the
+//     Reason of the rows of the first file below the twin and of the plain
+//     folder's file (naming.ReasonConfusableSeriesFolder)
 //
 // Out of scope:
 //   - The HTTP layer that maps these onto 202, 409 and 404. That mapping ships
@@ -1247,6 +1255,82 @@ func TestStatus(t *testing.T) {
 		if !rescan.Report.Truncated {
 			t.Error("Report.Truncated = false on the rescan of a root that is still past both " +
 				"caps, want true")
+		}
+	})
+
+	t.Run("a capped lookalike series folder's truncation row is escaped like its files", func(t *testing.T) {
+		// Attributes checked: Status.State, the Reason of the unmatched_file row
+		// at lookalikeSeriesFolderEscaped, the absence of any row and any report
+		// entry at the raw lookalikeSeriesFolder, and the Reason of the rows of
+		// the first file below the capped twin and of the plain folder's one file.
+		t.Parallel()
+
+		// #444 end to end. The twin is "Dark" plus a combining grapheme joiner,
+		// which the ordinary escape leaves as written: a decomposed spelling
+		// would be the commoner twin, but APFS folds it into the composed name
+		// on disk, and a zero-width-space twin is already told apart. Only the
+		// twin is past the cap, so its truncation row is the one bare folder
+		// name in the report — and the one row a household would read as plain
+		// "Dark" without the fix.
+		//
+		// Restated as a literal for the reason the scenario above gives.
+		const folderCap = 5000
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+
+		series := writeTree(t, "Dark/Season 01/01 - Pilot.mp4")
+		for i := range folderCap + 1 {
+			writeUnder(t, series, fmt.Sprintf("%s/%05d.mp4", lookalikeSeriesFolder, i), nil)
+		}
+
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		// Sixteen at a time for the reason the scenario above measured.
+		s := scannerFrom(t, scanner.Options{
+			DB:               db,
+			Prober:           fake.prober(t),
+			Extensions:       indexedExtensions,
+			Logger:           discardLogger(),
+			ProbeConcurrency: 16,
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+
+		byPath := make(map[string]string)
+		for _, row := range unmatchedFor(t, db, roots[0].ID) {
+			byPath[row.Path] = row.Reason
+		}
+
+		// The files below both spellings are lookalike rows already; the
+		// truncation row has to read the same way they do.
+		for path, want := range map[string]string{
+			"Dark/Season 01/01 - Pilot.mp4":             naming.ReasonConfusableSeriesFolder,
+			lookalikeSeriesFolderEscaped + "/00000.mp4": naming.ReasonConfusableSeriesFolder,
+		} {
+			if got := byPath[path]; got != want {
+				t.Errorf("the unmatched row for %q reads %q, want %q", path, got, want)
+			}
+		}
+		if got, want := byPath[lookalikeSeriesFolderEscaped], scanner.ReasonSeriesFolderTruncated; got != want {
+			t.Errorf("the unmatched row for %q reads %q, want %q — the capped twin's truncation row "+
+				"has to spell out the joiner, as every file below the twin does", lookalikeSeriesFolderEscaped, got, want)
+		}
+		if reason, found := byPath[lookalikeSeriesFolder]; found {
+			t.Errorf("the index holds an unmatched row at the raw twin name reading %q — it draws "+
+				"exactly like %q, so the household cannot tell which folder was capped", reason, "Dark")
+		}
+		for _, entry := range status.Report.Unmatched {
+			if entry.Path == lookalikeSeriesFolder {
+				t.Errorf("Report.Unmatched carries the raw twin name under %q, want it escaped as %q",
+					entry.Reason, lookalikeSeriesFolderEscaped)
+			}
 		}
 	})
 

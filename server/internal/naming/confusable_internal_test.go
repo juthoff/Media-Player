@@ -125,7 +125,10 @@
 //     unrelated folder that stays out, and a twin with no files below it,
 //     which is still withheld but adds no row; and nothing withheld or
 //     reported for a case-only difference, a Cyrillic homoglyph, fullwidth
-//     letters, a single folder, an empty and a nil map
+//     letters, a single folder, an empty and a nil map — the withheld map
+//     itself nil whenever nothing collides and non-nil whenever something
+//     does, so the scanner can hand it on without allocating one per root
+//     (#444)
 //  10. drawsNothing holds for whitespace, the two kept joiners and the
 //     ignorables beyond category Cf, and isVariationSelector for the
 //     variation selectors alone (#420) — checks: both returned bools for each
@@ -1443,7 +1446,9 @@ func TestClaimSeriesFolders(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
+		name string
+		// folders is ClaimSeriesFolders' argument: each series folder name
+		// mapped to the paths below it, relative to that folder.
 		folders map[string][]string
 		// wantWithheld is compared as a set, so its order is free; nil means
 		// no folder is withheld.
@@ -1599,11 +1604,19 @@ func TestClaimSeriesFolders(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Attributes checked: the withheld set's keys, and the unmatched
-			// rows' Path, Reason and order.
+			// Attributes checked: whether the withheld map is nil, the withheld
+			// set's keys, and the unmatched rows' Path, Reason and order.
 			t.Parallel()
 
 			withheld, unmatched := ClaimSeriesFolders(tc.folders)
+
+			// Nil exactly when nothing collides: a root with no lookalike pair,
+			// which is nearly every root, then costs the scanner no map per scan,
+			// while a collision always hands it a set to look the folders up in.
+			if wantNil := len(tc.wantWithheld) == 0; (withheld == nil) != wantNil {
+				t.Errorf("withheld == nil is %t, want %t — nothing colliding returns a nil map, and "+
+					"a collision returns a non-nil one", withheld == nil, wantNil)
+			}
 
 			gotWithheld := slices.Sorted(maps.Keys(withheld))
 			wantWithheld := slices.Sorted(slices.Values(tc.wantWithheld))

@@ -670,24 +670,33 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // spelling is trusted over the other. The folders are grouped by renderedName
 // in one pass rather than asking confusableCollision of each in turn, since
 // a library root can hold far more series than a series holds season folders.
+//
+// withheld is nil when no two folders render alike, which is every scan of a
+// library without a collision: only the first name seen per rendering is
+// remembered, and the set is not allocated until a second name turns up. A
+// caller can hand it on as it is, since a lookup in a nil map answers false.
 func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct{}, unmatched []Unmatched) {
-	byRendering := make(map[string][]string, len(folders))
+	firstByRendering := make(map[string]string, len(folders))
 	for name := range folders {
 		rendered := renderedName(name)
-		byRendering[rendered] = append(byRendering[rendered], name)
-	}
-
-	withheld = make(map[string]struct{})
-	for _, names := range byRendering {
-		if len(names) < 2 {
+		first, seen := firstByRendering[rendered]
+		if !seen {
+			firstByRendering[rendered] = name
 			continue
 		}
+		if withheld == nil {
+			withheld = make(map[string]struct{})
+		}
+		// Map order decides which name is remembered as first, but every name
+		// sharing a rendering is withheld either way, so the set does not
+		// depend on it.
+		withheld[first] = struct{}{}
+		withheld[name] = struct{}{}
+	}
 
-		for _, name := range names {
-			withheld[name] = struct{}{}
-			for _, below := range folders[name] {
-				unmatched = append(unmatched, Unmatched{Path: name + "/" + below, Reason: ReasonConfusableSeriesFolder})
-			}
+	for name := range withheld {
+		for _, below := range folders[name] {
+			unmatched = append(unmatched, Unmatched{Path: name + "/" + below, Reason: ReasonConfusableSeriesFolder})
 		}
 	}
 
@@ -1112,11 +1121,13 @@ func isHangulFiller(r rune) bool {
 }
 
 // EscapeLookalikePath rewrites a path reported under ReasonConfusableEpisode,
-// ReasonConfusableSeasonFolder or ReasonConfusableSeriesFolder so that every
-// difference renderedName folds away is written out where a reader can see it
-// (#424, #414). Shown as they are, the claimants of a withheld slot draw
-// identically — that is why the slot was withheld — and a household tidying up
-// "the duplicate" by hand cannot tell which file it is about to delete.
+// ReasonConfusableSeasonFolder or ReasonConfusableSeriesFolder — and, in
+// internal/scanner, the truncation row of a withheld series folder too large
+// to number (#444) — so that every difference renderedName folds away is
+// written out where a reader can see it (#424, #414). Shown as they are, the
+// claimants of a withheld slot draw identically — that is why the slot was
+// withheld — and a household tidying up "the duplicate" by hand cannot tell
+// which file it is about to delete.
 //
 // A rune is written as \u{HEX}, in upper-case hexadecimal without padding, and a
 // byte that is not valid UTF-8 as \x{HEX}. A backslash in the path is always
@@ -1143,7 +1154,7 @@ func isHangulFiller(r rune) bool {
 //
 // What is left of each segment is its own renderedName, so two claimants that
 // differ anywhere at all differ in something that is drawn. It is applied to
-// the lookalike reasons only, not to every reported path: a path a Mac wrote
+// the lookalike rows only, not to every reported path: a path a Mac wrote
 // decomposed, or a Persian name with a zero-width non-joiner in it, is an
 // ordinary name everywhere else, and escaping it would make every such row
 // harder to read for no gain. Every other reported path is written through
