@@ -872,10 +872,9 @@ func scrubExtensionBoundary(s string) string {
 // the non-empty requirement, a suffix that evaporates entirely under
 // scrubbing — dropped control characters, dropped invalid bytes, or both —
 // would count as "an extension of nothing" and take the dot down with it;
-// every caller trims
-// titleSeparators from its result regardless, so in practice the requirement
-// only changes what happens to that dot, never to a character a household
-// actually typed.
+// every caller trims titleSeparators from its result regardless, so in
+// practice the requirement only changes what happens to that dot, never to a
+// character a household actually typed.
 //
 // The length bound is what #312 and #334 close a leak against: a control or
 // bidi/format character that StripControlAndBidi drops outright cannot push
@@ -887,18 +886,18 @@ func scrubExtensionBoundary(s string) string {
 // such a character: StripControlAndBidi keeps it because it draws, so a mark
 // beside the dot is charged toward the bound like any visible rune and can
 // push a real extension past it (#421) — a cost with no reachable caller,
-// since the scanner admits only a clean configured extension, as below.
-// #336 closes the same leak for a
-// single invalid UTF-8 byte, left behind by exactly the kind of legacy,
-// non-UTF-8-aware SMB client that would produce one:
-// scrubExtensionBoundary charges it nothing, the same as a dropped control
-// character, rather than the three bytes StripControlAndBidi's own U+FFFD
-// substitution would have charged it. That charge is independent per byte
-// and position-independent within the suffix — every invalid byte in it is
-// dropped, not just a trailing one — and it applies identically whether the
-// byte reaches this function raw (ParseSeries' path, which hands stripExtension
-// the unscrubbed filename) or already substituted into a literal U+FFFD by a
-// caller's own pre-scrub (ParseMovie's path, at naming.go:59) —
+// since the scanner admits only a clean configured extension, as below. #336
+// closes the same leak for a single invalid UTF-8 byte, left behind by
+// exactly the kind of legacy, non-UTF-8-aware SMB client that would produce
+// one: scrubExtensionBoundary charges it nothing, the same as a dropped
+// control character, rather than the three bytes StripControlAndBidi's own
+// U+FFFD substitution would have charged it. That charge is independent per
+// byte and position-independent within the suffix — every invalid byte in it
+// is dropped, not just a trailing one — and it applies identically whether
+// the byte reaches this function raw (ParseSeries' path, which hands
+// stripExtension the unscrubbed filename) or already substituted into a
+// literal U+FFFD by a caller's own pre-scrub (ParseMovie's path, through the
+// StripControlAndBidi call it wraps around stripExtension's argument) —
 // scrubExtensionBoundary cannot tell those two origins apart, which is what
 // makes the fix reach both call sites without either needing its own case.
 // The same non-distinction applies to a filename that carries a validly-
@@ -957,9 +956,9 @@ func scrubExtensionBoundary(s string) string {
 // where StripControlAndBidi's own pre-scrub can only have shortened it
 // first. Either way, a zero-cost run long enough to matter would have to sit
 // before that dot, where it is title text this function never looks at. The
-// gap would only be live if this package
-// were ever called directly on input from somewhere other than that walk —
-// a boundary this package doesn't have and shouldn't grow speculatively.
+// gap would only be live if this package were ever called directly on input
+// from somewhere other than that walk — a boundary this package doesn't have
+// and shouldn't grow speculatively.
 //
 // Only the suffix is scrubbed for this: dot is found on the base as this
 // function received it, and base[:dot] — everything returned on the passing

@@ -26,13 +26,14 @@
 //     repetition covers both
 //
 // Out of scope:
-//   - thumbnail.go:403, the Stat of a descriptor tightenThumbnailDir has just
+//   - The file.Stat tightenThumbnailDir makes of a descriptor it has just
 //     opened successfully. fstat(2) on a valid directory descriptor has no
 //     failure mode a test can stage without a fault-injecting filesystem.
-//   - thumbnail.go:421, the fchmod on that same descriptor. It fails only for a
-//     directory this process can open but not chmod — a read-only mount, or an
-//     owner other than the test process — neither of which is portable staging,
-//     and the second of which a suite running as root could not observe anyway.
+//   - tightenThumbnailDir's file.Chmod, the fchmod on that same descriptor. It
+//     fails only for a directory this process can open but not chmod — a
+//     read-only mount, or an owner other than the test process — neither of
+//     which is portable staging, and the second of which a suite running as
+//     root could not observe anyway.
 //   - What a successful extraction caches. That is thumbnail_test.go's, driven
 //     end to end with a real cache directory.
 package scanner
@@ -91,10 +92,10 @@ func TestTightenThumbnailDirLeavesADirectoryItCannotOpen(t *testing.T) {
 
 	dir := t.TempDir()
 
-	// A regular file where a directory is expected. O_DIRECTORY refuses it,
-	// which is the same refusal a path that is not there at all produces one
-	// line earlier and is easier to stage than a mode the test process must not
-	// already be able to ignore.
+	// A regular file where a directory is expected. O_DIRECTORY refuses it at
+	// tightenThumbnailDir's os.OpenFile, the same call a path that is not there
+	// at all fails, and it is easier to stage than a mode the test process must
+	// not already be able to ignore.
 	file := filepath.Join(dir, "not-a-directory")
 	if err := os.WriteFile(file, []byte("cache\n"), 0o640); err != nil {
 		t.Fatalf("staging the file standing where a cache directory would be: %v", err)

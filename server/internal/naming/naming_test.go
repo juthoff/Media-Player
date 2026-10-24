@@ -1619,10 +1619,10 @@ func TestParseMovie(t *testing.T) {
 			{
 				// The load-bearing case for this whole fix, not just an
 				// extra one: ParseMovie pre-scrubs the whole base with
-				// StripControlAndBidi before stripExtension ever runs
-				// (naming.go:59), so by the time scrubExtensionBoundary
-				// looks at this suffix, the raw invalid byte from the case
-				// above has already become a validly-encoded U+FFFD.
+				// StripControlAndBidi before stripExtension ever runs, so
+				// by the time scrubExtensionBoundary looks at this suffix,
+				// the raw invalid byte from the case above has already
+				// become a validly-encoded U+FFFD.
 				// scrubExtensionBoundary cannot tell that origin apart from
 				// a name that carried a genuine U+FFFD from the start — both
 				// decode to the same rune — so this proves the fix reaches
@@ -1667,15 +1667,15 @@ func TestParseMovie(t *testing.T) {
 			{
 				// The leak #338 closes, and the one #336 left open behind it.
 				// U+200D is one of the two runes StripControlAndBidi
-				// deliberately declines to drop, so ParseMovie's own pre-scrub
-				// (naming.go:59) hands stripExtension the joiner intact and the
-				// raw suffix is "mp4" plus its three bytes — 6, one past
-				// maxExtensionLength — which used to fold the literal ".mp4"
-				// text into the title. scrubExtensionBoundary now charges the
-				// joiner nothing, the same as a dropped control character
-				// (#312/#334) and the same as an invalid byte (#336), so the
-				// extension is recognised and the year still comes out
-				// alongside it.
+				// deliberately declines to drop, so ParseMovie's own
+				// StripControlAndBidi pre-scrub hands stripExtension the
+				// joiner intact and the raw suffix is "mp4" plus the
+				// joiner's three bytes — 6, one past maxExtensionLength —
+				// which used to fold the literal ".mp4" text into the title.
+				// scrubExtensionBoundary now charges the joiner nothing, the
+				// same as a dropped control character (#312/#334) and the
+				// same as an invalid byte (#336), so the extension is
+				// recognised and the year still comes out alongside it.
 				name: "a zero-width joiner right after the real extension",
 				path: "Blade Runner (1982).mp4" + zeroWidthJoiner,
 				want: "Blade Runner",

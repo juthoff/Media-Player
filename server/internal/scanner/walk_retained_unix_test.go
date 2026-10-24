@@ -54,24 +54,28 @@
 //     to observe otherwise
 //
 // Out of scope:
-//   - walk.go:1087's root-frame arm, the first batched read of the root's own
+//   - walkRoot's root-frame arm, the first batched read of the root's own
 //     directory failing. It is the third of the three steps that establish a
 //     root, and a platform that refuses the fixture refuses it at the second —
 //     the directory open — so the walk never reaches the read. Measured on
-//     darwin, where that is what happens, walk.go:976 is the arm scenario 3
-//     covers and walk.go:1087-1101 is the one it does not.
-//   - Whichever of walk.go:1114 and walk.go:1343 the platform under test does
-//     not reach. They are alternative responses to one fault, chosen by the
-//     filesystem rather than by anything in this package, and no fixture can
-//     make one system take the other's branch. Measured on darwin, where the
-//     batched read is refused, walk.go:1343-1348 is the uncovered one; on a
-//     filesystem whose directory read reports entry types it is the other way
-//     round, and reconcile.go:332 — the retained half of the rename check's
-//     evidence — goes with it.
-//   - walk.go:830, :1169 and :1292, the three ReasonPathNotRelative fallbacks.
-//     Every path they guard is built by joining onto the root the walk itself
-//     opened, which walk.go documents as unreachable in practice;
-//     relativeto_internal_test.go asserts the refusal itself directly instead.
+//     darwin, where that is what happens, the openDirInRoot(root, ".") arm is
+//     the one scenario 3 covers and the len(stack) == 1 read-failure arm is the
+//     one it does not.
+//   - Whichever of walkRoot's two responses to an unsearchable interior
+//     directory the platform under test does not reach: the skipSubtree call
+//     on that directory's failed batched read, and the entry.Info failure that
+//     retains a file inside it. They are alternative responses to one fault,
+//     chosen by the filesystem rather than by anything in this package, and no
+//     fixture can make one system take the other's branch. Measured on darwin,
+//     where the batched read is refused, the entry.Info arm is the uncovered
+//     one; on a filesystem whose directory read reports entry types it is the
+//     other way round, and scanRoot's walked.retained loop in the rename check
+//     — the retained half of that check's evidence — goes with it.
+//   - walkRoot's three ReasonPathNotRelative fallbacks: in skipSubtree, in the
+//     irregular-entry check, and for an ordinary file. Every path they guard
+//     is built by joining onto the root the walk itself opened, which walk.go
+//     documents as unreachable in practice; relativeto_internal_test.go
+//     asserts the refusal itself directly instead.
 package scanner
 
 import (

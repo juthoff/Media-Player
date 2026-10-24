@@ -24,11 +24,13 @@
 //     frame and a directory named exactly like one survive the sweep
 //
 // Out of scope:
-//   - sweep.go:255, the mid-sweep cancellation break. It needs a cancellation
-//     landing after the referenced-set read and before the loop's first regular
-//     entry: an already-cancelled context fails the read instead and returns at
-//     sweep.go:219, and there is no seam between the two to release a gate at.
-//     A wall-clock race would make the scenario flaky rather than reliable.
+//   - sweepThumbnails' ctx.Err() break, the mid-sweep cancellation inside its
+//     unlink loop. It needs a cancellation landing after the referenced-set
+//     read and before the loop's first regular entry: an already-cancelled
+//     context fails the ReferencedIDs read instead and returns before the
+//     cache is ever listed, and there is no seam between the two to release a
+//     gate at. A wall-clock race would make the scenario flaky rather than
+//     reliable.
 //   - Which frames are orphaned, which is the index's question and is driven end
 //     to end in thumbnail_test.go.
 package scanner

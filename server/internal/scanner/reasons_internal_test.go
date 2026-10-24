@@ -37,19 +37,20 @@
 //     ReasonSeriesFolderTruncated and the empty string (false)
 //
 // Out of scope:
-//   - reasons.go:340, the bare `return reason` after the loop. It is
-//     unreachable: control only arrives there having passed the guard on
-//     line 329, which means utf8.RuneCountInString(reason) > maxReasonRunes,
-//     and `for offset := range reason` yields exactly one iteration per rune
-//     counted the same way — the Go spec's range-over-string yields one
-//     iteration per rune, with each byte of invalid UTF-8 counted as one
-//     RuneError, which is the identical accounting utf8.RuneCountInString
-//     performs. So the loop always reaches an iteration where runes ==
-//     maxReasonRunes and returns from inside. The statement is there because
-//     Go requires the function to terminate, not because any input reaches it.
-//     status.go:292 is the same statement in truncateUnmatchedPath, unreachable
-//     for the identical reason, and TestTruncateUnmatchedPath in
-//     status_internal_test.go leaves it uncovered on the same grounds.
+//   - truncateReason's bare `return reason` after its loop. It is
+//     unreachable: control only arrives there having passed the guard the
+//     function opens with, which means utf8.RuneCountInString(reason) >
+//     maxReasonRunes, and `for offset := range reason` yields exactly one
+//     iteration per rune counted the same way — the Go spec's
+//     range-over-string yields one iteration per rune, with each byte of
+//     invalid UTF-8 counted as one RuneError, which is the identical
+//     accounting utf8.RuneCountInString performs. So the loop always reaches
+//     an iteration where runes == maxReasonRunes and returns from inside. The
+//     statement is there because Go requires the function to terminate, not
+//     because any input reaches it. truncateUnmatchedPath's closing
+//     `return path` is the same statement, unreachable for the identical
+//     reason, and TestTruncateUnmatchedPath in status_internal_test.go leaves
+//     it uncovered on the same grounds.
 //   - Which reasons get truncated at all, and where the bounded string is
 //     stored. classifyProbeFailure is the sole caller (probe.go), and
 //     probe_internal_test.go asserts on the reason it produces.
@@ -194,7 +195,8 @@ func TestTruncateReasonCutsWhatDoesNot(t *testing.T) {
 }
 
 // TestTruncateReasonOnInvalidUTF8 covers scenario 4 on its own, because the
-// accounting it rests on is the whole reason reasons.go:340 is unreachable.
+// accounting it rests on is the whole reason truncateReason's final return is
+// unreachable.
 //
 // ffprobe's own -show_error string is not guaranteed to be valid UTF-8 — it is
 // whatever libavutil rendered from a file this household did not necessarily
