@@ -16,9 +16,11 @@
 // comes back at all, and that nothing downstream of it runs.
 //
 // The staging in TestReconcileSeriesPropagatesEachPassFailure is the interesting
-// part. reconcileSeries makes four database calls in sequence, and a closed
-// index fails the first one it reaches — so reaching the second, third and
-// fourth means arranging for the ones before them to make no call at all. Each
+// part. Four of reconcileSeries' database calls — the series, season and
+// episode writes and the prune — are in reach here (the stamp between the last
+// two is not; see Out of scope), and a closed index fails the first one it
+// reaches — so reaching the second, third and fourth means arranging for the
+// ones before them to make no call at all. Each
 // of upsertSeries, upsertSeason and pendingEpisodes returns early when the index
 // already agrees with what the scan would write, and the rows that make them
 // agree are built from naming.ParseSeries' own output rather than hand-spelled,
@@ -34,10 +36,10 @@
 //     membership of the retained path in the returned present set, that it is
 //     absent from the returned current map, and that no report entry was
 //     written for it
-//  4. each of reconcileSeries' four database passes propagates its own failure
-//     — checks: the returned error and findings, with the index staged so that
-//     the series write, the season write, the episode write and the prune are
-//     each in turn the first call the pass actually makes
+//  4. each of the four reconcileSeries database passes in reach propagates its
+//     own failure — checks: the returned error and findings, with the index
+//     staged so that the series write, the season write, the episode write and
+//     the prune are each in turn the first call the pass actually makes
 //  5. a scan request cannot be resolved against an index that will not answer —
 //     checks: the returned error, the roots slice and the every-root flag
 //  6. an episode whose file is not in the scan's own file map is skipped rather
@@ -129,6 +131,9 @@ func seriesLibrary() library.Library {
 	}
 }
 
+// TestReconcileMoviesPropagatesAWriteFailure covers scenario 1: one film whose
+// row cannot be written fails the movie pass outright, with no findings beside
+// the error, so a dead index cannot pass for a completed scan.
 func TestReconcileMoviesPropagatesAWriteFailure(t *testing.T) {
 	// Attributes checked: the returned error and the returned findings.
 	t.Parallel()
@@ -152,6 +157,11 @@ func TestReconcileMoviesPropagatesAWriteFailure(t *testing.T) {
 	}
 }
 
+// TestRemoveVanishedDoesNotCountARefusedDeletion covers scenario 2: a stored
+// row the walk no longer found, whose tombstone write the index refuses, comes
+// back as an error with neither the removed nor the surviving rows reported
+// and FilesRemoved left at zero. Each of the three is something a later step would
+// otherwise act on as if the batch had committed.
 func TestRemoveVanishedDoesNotCountARefusedDeletion(t *testing.T) {
 	// Attributes checked: the returned error, both returned slices, and
 	// LibrarySummary.FilesRemoved.
@@ -181,6 +191,10 @@ func TestRemoveVanishedDoesNotCountARefusedDeletion(t *testing.T) {
 	}
 }
 
+// TestApplyProbesMarksARetainedPathPresent covers scenario 3: a name the walk
+// listed but could not stat is kept in the present set, so the removal pass
+// does not delete its title over one unreadable file, yet it gets no row in
+// current and no second finding of its own.
 func TestApplyProbesMarksARetainedPathPresent(t *testing.T) {
 	// Attributes checked: membership of the retained path in the returned
 	// present set, its absence from the returned current map, and the returned
@@ -234,9 +248,9 @@ func TestApplyProbesMarksARetainedPathPresent(t *testing.T) {
 	}
 }
 
-// TestReconcileSeriesPropagatesEachPassFailure covers scenario 4: the four
-// database calls reconcileSeries makes in order, each one reached by making
-// every call before it a no-op.
+// TestReconcileSeriesPropagatesEachPassFailure covers scenario 4: the four of
+// reconcileSeries' database calls in reach here, in the order it makes them,
+// each one reached by making every call before it a no-op.
 func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 	t.Parallel()
 
@@ -295,7 +309,11 @@ func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 	}
 
 	tests := []struct {
-		name  string
+		// name is the subtest name, saying which write the closed index refuses.
+		name string
+		// index is what the pass sees as already stored: the prefix of the
+		// staged rows that turns every call before the one under test into a
+		// no-op.
 		index rootIndex
 		// pass names the database call the scenario expects to be the first one
 		// reconcileSeries actually reaches, for a failure message that says
@@ -358,6 +376,10 @@ func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 	}
 }
 
+// TestResolveRootsPropagatesAnIndexFailure covers scenario 5: a scan of every
+// root cannot be resolved against an index that will not list its libraries,
+// and the failure carries no roots and no every-root flag, since that flag is
+// what would licence the thumbnail sweep.
 func TestResolveRootsPropagatesAnIndexFailure(t *testing.T) {
 	// Attributes checked: the returned error, the returned roots and the
 	// every-root flag.
@@ -380,6 +402,10 @@ func TestResolveRootsPropagatesAnIndexFailure(t *testing.T) {
 	}
 }
 
+// TestPendingEpisodesSkipsAnEpisodeWithNoIndexedFile covers scenario 6: an
+// episode the parser placed at a path the scan's file map has no row for is
+// left out of the write queue, so no episode row is ever written without a
+// file to play from.
 func TestPendingEpisodesSkipsAnEpisodeWithNoIndexedFile(t *testing.T) {
 	// Attributes checked: the length of the queue pendingEpisodes returns.
 	//
@@ -407,6 +433,10 @@ func TestPendingEpisodesSkipsAnEpisodeWithNoIndexedFile(t *testing.T) {
 	}
 }
 
+// TestSeriesImageIgnoresAnEpisodeWithNoIndexedFile covers scenario 7: a series
+// none of whose episodes has a row in the file map drops the image it had
+// stored rather than keeping it, which is what lets the sweep collect a frame
+// nothing can still be shown to own.
 func TestSeriesImageIgnoresAnEpisodeWithNoIndexedFile(t *testing.T) {
 	// Attributes checked: the pointer seriesImage returns.
 	t.Parallel()
@@ -433,8 +463,9 @@ func TestSeriesImageIgnoresAnEpisodeWithNoIndexedFile(t *testing.T) {
 // reads, for the scenarios that need one without a probe behind it.
 //
 // Declared here rather than in the thumbnail file because both use it, and kept
-// minimal on purpose: only what runtimeOf, media.ExtractableContainer and
-// media.DecodableGeometry actually consult.
+// minimal on purpose: what runtimeOf, media.ExtractableContainer and
+// media.DecodableGeometry consult, the selected video stream thumbnailAll
+// checks for, and the size and modification time a thumbnail id is derived from.
 func mediaFileWithRuntime(id, relPath string) library.MediaFile {
 	seconds := 1500.0
 	// The normalised container internal/media stores, not the raw
@@ -442,6 +473,8 @@ func mediaFileWithRuntime(id, relPath string) library.MediaFile {
 	// compares against the former.
 	container := "mp4"
 	width, height := 320, 240
+	// Non-nil on purpose: thumbnailAll also skips a row with no selected video
+	// stream (#207), the one skip assertExtractable has no media predicate for.
 	streamIndex := 0
 	return library.MediaFile{
 		ID:               id,
@@ -461,8 +494,10 @@ func mediaFileWithRuntime(id, relPath string) library.MediaFile {
 //
 // The thumbnail pass has four separate reasons to pass over a file, and a
 // fixture that trips one of them would make a scenario about cancellation
-// quietly assert nothing. Checked against internal/media's own predicates
-// rather than restated here.
+// quietly assert nothing. The three with a predicate behind them are checked
+// against runtimeOf and internal/media's own rather than restated here; the
+// fourth, a row with no selected video stream, is ruled out by
+// mediaFileWithRuntime always setting one.
 func assertExtractable(t *testing.T, file library.MediaFile) {
 	t.Helper()
 

@@ -82,15 +82,31 @@ import (
 // that it fired, so a prefix that stops matching fails loudly rather than
 // quietly passing.
 type cancelOnLine struct {
+	// prefix is the start of the message that triggers fire. Matched against
+	// the message alone, never the attributes, and compared case-sensitively.
 	prefix string
-	fire   func()
-	once   sync.Once
-	mu     sync.Mutex
-	fired  bool
+	// fire is what runs on the first match; every scenario passes the cancel
+	// of the context it hands the scan.
+	fire func()
+	// once makes fire run for the first matching record only, however many
+	// times the line is written and from however many goroutines.
+	once sync.Once
+	// mu guards fired. Every current trigger line is written on the goroutine
+	// that called the scan, but the scan's workers log through this handler
+	// too, so a future trigger written by one of them must not race hasFired.
+	mu sync.Mutex
+	// fired records that a matching record arrived. Set before fire runs, so
+	// it is true by the time the cancellation can be observed.
+	fired bool
 }
 
+// Enabled returns true at every level, so no record is filtered out before
+// Handle sees it — the trigger lines include warnings and info alike.
 func (h *cancelOnLine) Enabled(context.Context, slog.Level) bool { return true }
 
+// Handle runs fire, once, for the first record whose message starts with
+// prefix. It writes nothing, matching or not: the records are a trigger here,
+// not output anyone reads.
 func (h *cancelOnLine) Handle(_ context.Context, record slog.Record) error {
 	if strings.HasPrefix(record.Message, h.prefix) {
 		h.once.Do(func() {
@@ -103,8 +119,13 @@ func (h *cancelOnLine) Handle(_ context.Context, record slog.Record) error {
 	return nil
 }
 
+// WithAttrs discards the attributes and returns the receiver, so a record
+// written through a derived logger still reaches the same prefix match and
+// the same fired flag.
 func (h *cancelOnLine) WithAttrs([]slog.Attr) slog.Handler { return h }
 
+// WithGroup ignores the group and returns the receiver, for the same reason
+// as WithAttrs: a fresh handler would carry a fired flag no scenario reads.
 func (h *cancelOnLine) WithGroup(string) slog.Handler { return h }
 
 // hasFired reports whether the line the scenario is waiting on was ever
@@ -153,6 +174,11 @@ func scanningScanner(t *testing.T, db *storage.DB, prober *media.Prober,
 	}
 }
 
+// TestScanRootAbandonsARootWhoseProbesCannotBeParsed covers scenario 1: an
+// ffprobe printing something other than its document fails the root as
+// media.ErrMalformedOutput wrapped in *rootUntouchedError, and the index holds
+// no media_file row for it afterwards. The wrapper is the claim scanAll passes
+// on to the sweep, so the row count is what keeps it honest.
 func TestScanRootAbandonsARootWhoseProbesCannotBeParsed(t *testing.T) {
 	// Attributes checked: the error against media.ErrMalformedOutput and
 	// against *rootUntouchedError, and the number of media_file rows for the
@@ -191,6 +217,10 @@ func TestScanRootAbandonsARootWhoseProbesCannotBeParsed(t *testing.T) {
 	}
 }
 
+// TestScanRootFailsWhenTheScanIsCancelledBeforeTheTitles covers scenario 2: a
+// cancellation released by the thumbnail cache directory's warning, which sits
+// after the removal pass and before the title pass, fails the root with
+// context.Canceled rather than letting it report a library it never wrote.
 func TestScanRootFailsWhenTheScanIsCancelledBeforeTheTitles(t *testing.T) {
 	// Attributes checked: the error against context.Canceled, and whether the
 	// line the cancellation hangs off was written at all.
@@ -229,6 +259,11 @@ func TestScanRootFailsWhenTheScanIsCancelledBeforeTheTitles(t *testing.T) {
 	}
 }
 
+// TestScanAllRecordsACancelledRootAsAnInterruption covers scenario 3: the same
+// cancellation as scenario 2, discovered by the root rather than by scanAll's
+// check before it, is recorded as failureInterrupted and leaves no summary for
+// that root in the report. Without scanAll's context.Canceled check after
+// scanRoot returns, the run would read as a broken mount.
 func TestScanAllRecordsACancelledRootAsAnInterruption(t *testing.T) {
 	// Attributes checked: the failure string scanAll returns, the number of
 	// library summaries in the report, and whether the cancelling line fired.
@@ -270,6 +305,11 @@ func TestScanAllRecordsACancelledRootAsAnInterruption(t *testing.T) {
 	}
 }
 
+// TestScanRootFailsWhenTheScanIsCancelledBeforeTheReportIsStored covers
+// scenario 4: a cancellation released by prune's line, after every title write,
+// still fails the root with context.Canceled, and the root's unmatched entries
+// are not stored. Every title is in place by then, so only the error tells a
+// caller that the run's account of what could not be placed is missing.
 func TestScanRootFailsWhenTheScanIsCancelledBeforeTheReportIsStored(t *testing.T) {
 	// Attributes checked: the error against context.Canceled, whether the
 	// prune's line fired, and the unmatched_file rows for the root afterwards.
@@ -340,9 +380,9 @@ func TestScanRootFailsWhenTheScanIsCancelledBeforeTheReportIsStored(t *testing.T
 	}
 }
 
-// TestReconcileSeriesFailsWhenTheStampIsCancelled covers the fourth of
-// reconcileSeries' own database calls: the timestamp it moves on every series
-// this run changed.
+// TestReconcileSeriesFailsWhenTheStampIsCancelled covers scenario 5: the
+// fourth of reconcileSeries' own database calls, the timestamp it moves on
+// every series this run changed.
 //
 // It has no scenario of its own in indexfailure_internal_test.go because it
 // cannot have one: the loop only runs for a series some earlier pass already
