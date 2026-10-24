@@ -949,7 +949,9 @@ func renderedName(name string) string {
 // bites because none of these runes is whitespace. renderedName tests
 // isHangulFiller first, so the fillers it matches are read as a space there
 // rather than dropped. drawsNothing reads it too, so the title rules count
-// the same runes as rendering as nothing (#420).
+// the same runes as rendering as nothing (#420), and through drawsNothing so
+// does scrubExtensionBoundary, which charges them nothing at an extension
+// boundary (#452).
 func ignorableBeyondFormat(r rune) bool {
 	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }

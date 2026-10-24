@@ -103,7 +103,11 @@
 //     words, which is trimmed off with them (#420), and a prepended
 //     concatenation mark inside the title or as all that follows the number,
 //     which is kept, beside an interlinear annotation anchor, which is still
-//     dropped (#421) — checks: ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
+//     dropped (#421), and a rune that draws nothing — a Hangul filler, a
+//     variation selector, a braille blank — trailing the real extension,
+//     which is charged nothing so the extension still comes off, while a
+//     no-break space after it keeps the suffix spaced (#452) — checks:
+//     ParsedEpisode.Title, ParsedEpisode.EpisodeNumber
 //  9. a whole series comes back as a tree keyed by path — checks: every field of
 //     ParsedSeries, ParsedSeason and ParsedEpisode, plus Unmatched
 //
@@ -1964,6 +1968,91 @@ func TestParseSeriesEpisodeNames(t *testing.T) {
 				name:      "a zero-width joiner inside the title, away from the extension boundary",
 				file:      "01 - Der" + zeroWidthJoiner + "Wald.mp4",
 				wantTitle: "Der" + zeroWidthJoiner + "Wald",
+			},
+			{
+				// #452, as it was reported. U+3164 is a letter by category, so
+				// neither StripControlAndBidi nor dropsFromTitle removes it, and
+				// the joiner carve-out above does not name it either: the raw
+				// suffix is "mp4" plus the filler's three bytes, one past
+				// maxExtensionLength, and the episode came back titled
+				// "Der Wald.mp4". The filler draws nothing, so at the boundary it
+				// has to be charged nothing the same as the joiner is.
+				name:      "a Hangul filler appended right after the real extension",
+				file:      "01 - Der Wald.mp4" + hangulFiller,
+				wantTitle: "Der Wald",
+			},
+			{
+				// #452: the halfwidth form arrives the same way and must be
+				// charged nothing by the same rule, or a fix naming U+3164 alone
+				// would still leak ".mkv" here.
+				name:      "a halfwidth Hangul filler appended right after the real extension",
+				file:      "01 - Der Wald.mkv" + halfwidthHangulFiller,
+				wantTitle: "Der Wald",
+			},
+			{
+				// #452: a variation selector is a mark rather than a letter, and
+				// draws nothing on its own after a plain letter like "4", so the
+				// fix has to reach past the Hangul fillers to every rune the
+				// title rules already treat as drawing nothing.
+				name:      "a variation selector appended right after the real extension",
+				file:      "01 - Der Wald.mp4" + variationSelector16,
+				wantTitle: "Der Wald",
+			},
+			{
+				// #452: the braille blank is not default-ignorable at all, only a
+				// glyph every font draws empty (#451), so a fix keyed on the
+				// Unicode property alone would pass the rows above and still
+				// leak ".mp4" here.
+				name:      "a braille pattern blank appended right after the real extension",
+				file:      "01 - Der Wald.mp4" + braillePatternBlank,
+				wantTitle: "Der Wald",
+			},
+			{
+				// #452, the same bound the joiner rows pin: "mpeg2" plus the
+				// filler is 8 raw bytes and exactly maxExtensionLength without
+				// it, so recognising it proves the filler is charged zero rather
+				// than the suffix being let through whatever its length.
+				name:      "a filler suffix dropping to exactly the extension-length bound",
+				file:      "01 - Der Wald.mpeg2" + hangulFiller,
+				wantTitle: "Der Wald",
+			},
+			{
+				// #452, one valid byte past that bound: "mpeg24" is six bytes on
+				// its own, so charging the filler nothing cannot rescue it. The
+				// segment stays title text, and the filler at its end comes off
+				// as a dangling edge the way the joiner does in its own row.
+				name:      "a filler suffix one valid byte past the extension-length bound",
+				file:      "01 - Der Wald.mpeg24" + hangulFiller,
+				wantTitle: "Der Wald.mpeg24",
+			},
+			{
+				// #452: a dot-segment of nothing but a filler scrubs to empty, and
+				// an empty suffix is not an extension, so the segment reaches the
+				// title and the trim takes the filler and the dot off its end.
+				// The same answer the joiner-only segment above gets, for the
+				// same two reasons.
+				name:      "a filler alone as the only dot-segment, read as title text, then trimmed as a dangling edge",
+				file:      "01 - Der Wald." + hangulFiller,
+				wantTitle: "Der Wald",
+			},
+			{
+				// #452 and #338 compose: a joiner and a filler trailing the same
+				// extension are both charged nothing in one pass, so a fix that
+				// dropped only the last rune of the suffix would leak ".mp4" here.
+				name:      "a joiner and a filler at the same boundary",
+				file:      "01 - Der Wald.mp4" + zeroWidthJoiner + hangulFiller,
+				wantTitle: "Der Wald",
+			},
+			{
+				// The guard #452's fix must not cross: whitespace is still
+				// measured at the boundary (#339), so a no-break space after the
+				// filler keeps the suffix spaced and the segment title text. A
+				// fix that asked drawsNothing whole, its whitespace clause
+				// included, would strip ".mp4" here, and with it every
+				// "Mr. Rob" case #339 protects.
+				name:      "a filler and a no-break space after the extension, still a spaced suffix",
+				file:      "01 - Der Wald.mp4" + hangulFiller + noBreakSpace,
+				wantTitle: "Der Wald.mp4",
 			},
 			{
 				// #339, on the path that hands stripExtension the raw

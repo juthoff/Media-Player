@@ -70,8 +70,11 @@
 //     rather than on the bytes it arrived as — checks: ParsedMovie.Title,
 //     ParsedMovie.Year, over an invalid UTF-8 byte appended right after the
 //     real extension (#336) and a kept zero-width joiner appended in the same
-//     place (#338), the two characters the boundary test charges nothing that
-//     the title rules themselves do not remove
+//     place (#338), two characters the boundary test charges nothing that
+//     the title rules themselves do not remove, and every other rune that
+//     draws nothing trailing the same place — a Hangul filler, a variation
+//     selector, the combining grapheme joiner, a blank glyph — while a filler
+//     ahead of letters in the segment is still measured (#452)
 //  11. a whitespace character at the extension boundary that is neither a
 //     literal space nor a tab still makes the suffix a spaced one, so the
 //     dot-segment is title text rather than an extension — checks:
@@ -1825,6 +1828,126 @@ func TestParseMovie(t *testing.T) {
 				path: "فیلم.ب" + zeroWidthNonJoiner + "ی",
 				want: "فیلم",
 				year: nil,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: ParsedMovie.Title, ParsedMovie.Year.
+				t.Parallel()
+
+				movie, unmatched := naming.ParseMovie(tc.path)
+				if unmatched != nil {
+					t.Fatalf("ParseMovie(%q) reported %q, want a film", tc.path, unmatched.Reason)
+				}
+				if movie.Title != tc.want {
+					t.Errorf("ParsedMovie.Title = %q, want %q", movie.Title, tc.want)
+				}
+				if !equalPtr(movie.Year, tc.year) {
+					t.Errorf("ParsedMovie.Year = %s, want %s", showPtr(movie.Year), showPtr(tc.year))
+				}
+			})
+		}
+	})
+
+	t.Run("a rune that draws nothing at the extension boundary, charged nothing like a joiner", func(t *testing.T) {
+		t.Parallel()
+
+		// #452. The joiner carve-out (#338) covered the two Cf runes
+		// StripControlAndBidi keeps, but the title rules know a wider set that
+		// draws nothing and is not Cf — the Hangul fillers, the variation
+		// selectors, the combining grapheme joiner, and the blank glyphs — and
+		// every one of them survives the pre-scrub and used to be measured at
+		// the boundary, pushing a real extension past maxExtensionLength and
+		// into the title. Only a trailing run of them is discounted.
+		tests := []struct {
+			name string
+			path string
+			want string
+			year *int
+		}{
+			{
+				// #452's own rune: U+3164 is a letter by category, so nothing
+				// upstream removes it, and "mp4" plus its three bytes is one
+				// past the bound.
+				name: "a Hangul filler right after the real extension",
+				path: "Blade Runner (1982).mp4" + hangulFiller,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// #452: a supplementary-plane variation selector, four bytes on
+				// its own, so a rule written against the U+FE0x block alone
+				// would leak ".mp4" here.
+				name: "a supplementary variation selector right after the real extension",
+				path: "Blade Runner (1982).mp4" + variationSelector17,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// #452: the braille blank is not default-ignorable, only drawn
+				// empty (#451), so a fix keyed on the Unicode property would
+				// miss it.
+				name: "a braille pattern blank right after the real extension",
+				path: "Blade Runner (1982).mp4" + braillePatternBlank,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// #452: the other blank glyph #451 names, outside the Basic
+				// Multilingual Plane, so naming the braille blank alone is not
+				// enough.
+				name: "a musical null notehead right after the real extension",
+				path: "Blade Runner (1982).mp4" + musicalNullNotehead,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// #452 at the bound: "mpeg2" is exactly maxExtensionLength once
+				// the combining grapheme joiner's two bytes are charged nothing,
+				// so recognising it proves the rune costs zero rather than the
+				// length test being dropped.
+				name: "a combining grapheme joiner suffix dropping to exactly the extension-length bound",
+				path: "Blade Runner (1982).mpeg2" + combiningGraphemeJoiner,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// #452: the same bound with the rune the issue was reported for.
+				name: "a Hangul filler suffix dropping to exactly the extension-length bound",
+				path: "Blade Runner (1982).mpeg2" + hangulFiller,
+				want: "Blade Runner",
+				year: ptr(1982),
+			},
+			{
+				// #452: a dot-segment of nothing but a filler scrubs to empty,
+				// and an empty suffix is not an extension, so the segment is
+				// title text and the trim takes the filler and the dot off its
+				// end — the same answer the non-joiner gets in #338's block.
+				name: "a Hangul filler as the only dot-segment, read as title text, then trimmed as a dangling edge",
+				path: "Der Räuber Hotzenplotz." + hangulFiller,
+				want: "Der Räuber Hotzenplotz",
+				year: nil,
+			},
+			{
+				// #452 charges nothing only for what trails the suffix. A filler
+				// typed as a stand-in for the space after a dot sits ahead of
+				// "Rob", so it is still measured and the segment stays title
+				// text; dropping it anywhere in the suffix would read "Rob" as
+				// a three-byte extension and title the film "Mr".
+				name: "a Hangul filler standing in for the space after a dot, still title text",
+				path: "Mr." + hangulFiller + "Rob",
+				want: "Mr " + hangulFiller + "Rob",
+				year: nil,
+			},
+			{
+				// The same filler between two runs of letters: only a trailing
+				// run is discounted, so this six-byte segment stays too long
+				// for an extension (#452).
+				name: "a Hangul filler inside a short dot-segment, not trailing it",
+				path: "Blade Runner (1982).mp" + hangulFiller + "4",
+				want: "Blade Runner .mp" + hangulFiller + "4",
+				year: ptr(1982),
 			},
 		}
 

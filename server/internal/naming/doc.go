@@ -65,7 +65,9 @@
 // has left one stray invalid byte after it (#336). "Unspaced" means any
 // Unicode whitespace, not only a literal space or tab, so "Mr.\nRob" reads
 // as the title it is rather than as an extension a newline happened to sit
-// inside (#339).
+// inside (#339). A rune that draws nothing — a Hangul filler, a variation
+// selector, a blank braille cell — is discounted there too, so "mp4" followed
+// by one is still an extension rather than part of the title (#452).
 //
 // A year is recognised only inside brackets — (1982) or [1982] — and only when
 // removing it leaves a title behind. A bare four-digit token at the end of a
@@ -492,7 +494,11 @@
 // dropping them, since nothing visible is standing beside them there (#382),
 // and the trim at a title's two edges takes one off with the separators, since
 // what stands beside it there is on one side only (#387). See stripExtension's
-// own doc for the full reasoning behind the boundary carve-out.
+// own doc for the full reasoning behind the boundary carve-out. Every other
+// non-whitespace rune that draws nothing is discounted there too, but only
+// when it trails the suffix (#452): StripControlAndBidi keeps those runes
+// everywhere, and a Hangul filler ahead of letters, as in "Mr." + U+3164 +
+// "Rob", is a space stand-in in a title rather than noise after an extension.
 //
 // The scrubbed suffix's length is bounded; the raw suffix behind it is not
 // (#340). A run of characters the boundary scrub drops at zero cost, ahead

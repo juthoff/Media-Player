@@ -300,8 +300,8 @@ func titleAfterNumber(rest string) string {
 // marks draw a visible sign, so keeping them is what stops two names that
 // render differently from scrubbing to the same title or the same lookalike
 // key. Factored out of StripControlAndBidi so scrubExtensionBoundary's own
-// scrub — StripControlAndBidi's rule plus two more things it drops — cannot silently
-// drift from it: before this existed, the two functions each open-coded the
+// scrub — StripControlAndBidi's rule plus three more things it drops —
+// cannot silently drift from it: before this existed, the two functions each open-coded the
 // same three branches, and nothing would have caught a future edit landing in
 // only one of them. The two kept joiners stay kept here regardless — this
 // function is the title-preserving rule every caller but
@@ -621,6 +621,8 @@ func visiblyEmpty(s string) bool {
 // It is the one predicate visiblyEmpty, trimTitle and markControlAndBidi
 // share, so what a title counts as invisible, what comes off its edges and
 // what a series-folder fallback marks cannot drift apart.
+// scrubExtensionBoundary shares it too, through uncountedAtBoundary, so what
+// trails an extension at no charge follows the same set (#452).
 func drawsNothing(r rune) bool {
 	return unicode.IsSpace(r) || isKeptJoiner(r) || ignorableBeyondFormat(r) || isBlankGlyph(r)
 }
@@ -631,11 +633,12 @@ func drawsNothing(r rune) bool {
 // ink. Both are category So, neither default-ignorable nor whitespace, so no
 // other clause of drawsNothing reaches them, yet a name of nothing but either
 // renders as the same blank tile a Hangul filler does — which is what lists of
-// characters for faking an empty name offer them for (#451). No stdlib table
-// singles them out, hence the switch. U+16FE4 KHITAN SMALL SCRIPT FILLER is
-// left out deliberately: it is a combining mark that a shaper draws as a
-// dotted circle when nothing precedes it, and few fonts cover the script at
-// all, so on its own it is rarely blank.
+// characters for faking an empty name offer them for (#451); for the same
+// reason scrubExtensionBoundary charges them nothing after a real extension
+// (#452). No stdlib table singles them out, hence the switch. U+16FE4 KHITAN
+// SMALL SCRIPT FILLER is left out deliberately: it is a combining mark that a
+// shaper draws as a dotted circle when nothing precedes it, and few fonts
+// cover the script at all, so on its own it is rarely blank.
 func isBlankGlyph(r rune) bool {
 	switch r {
 	case 0x2800, 0x1D159:
@@ -833,7 +836,7 @@ func yearBracket(c byte) (byte, bool) {
 	}
 }
 
-// scrubExtensionBoundary is StripControlAndBidi's rule plus two more things
+// scrubExtensionBoundary is StripControlAndBidi's rule plus three more things
 // it drops. The first is a byte that is not valid UTF-8 at all. strings.Map
 // decodes such a byte as U+FFFD and hands that to the mapping function
 // exactly as it would a genuinely-encoded U+FFFD already in s — the two are
@@ -855,12 +858,25 @@ func yearBracket(c byte) (byte, bool) {
 // actually type here", and both an invalid byte and a joiner answer "nothing
 // countable" the same way a dropped control character already does.
 //
-// A prepended concatenation mark is not a third carve-out: dropsFromTitle
-// keeps it and so does this, because it draws a visible sign and is
+// The third is a trailing run of the runes uncountedAtBoundary names — a
+// Hangul filler, U+034F, a variation selector, a blank glyph (#452).
+// StripControlAndBidi keeps them, and trimTitle only takes them off an edge
+// once the extension has already been judged, so a single U+3164 after "mp4"
+// used to push the suffix past maxExtensionLength and leave ".mp4" in the
+// title. Unlike the first two, these come off the end only: a filler is also
+// typed as a stand-in for a space, and one ahead of letters — "Mr." + U+3164
+// + "Rob" — is part of a title, which dropping it anywhere would cut down to
+// "Mr". The trim runs after the drops above, so a joiner or an invalid byte
+// interleaved with a trailing run does not shield it. Whitespace is never
+// trimmed here: stripExtension's space test has to see a space, or a
+// suffix like "Mr. Rob" would read as unspaced (#339).
+//
+// A prepended concatenation mark is not among them: dropsFromTitle keeps it
+// and so does this, because it draws a visible sign and is
 // therefore something a household typed, charged toward maxExtensionLength
 // like any other visible rune (#421).
 func scrubExtensionBoundary(s string) string {
-	return strings.Map(func(r rune) rune {
+	scrubbed := strings.Map(func(r rune) rune {
 		// r == utf8.RuneError catches a raw invalid byte on ParseSeries'
 		// path and a U+FFFD ParseMovie's own pre-scrub already substituted
 		// for one on its — strings.Map cannot tell those apart by the time
@@ -876,6 +892,26 @@ func scrubExtensionBoundary(s string) string {
 
 		return r
 	}, s)
+
+	// INVARIANT: trailing only, and after the drops above; folding this into
+	// the map would cut "Mr." + U+3164 + "Rob" down to "Mr" (#452).
+	return strings.TrimRightFunc(scrubbed, uncountedAtBoundary)
+}
+
+// uncountedAtBoundary reports whether r is a rune drawsNothing names that is
+// not whitespace — a kept joiner, a default-ignorable outside Cf that
+// ignorableBeyondFormat names, or a blank glyph isBlankGlyph names — and so
+// costs nothing when it trails an extension (#452). Asking drawsNothing,
+// rather than listing its clauses, keeps the boundary in step with what a
+// title counts as invisible. The whitespace clause is held back because
+// stripExtension's space test has to see a space, or a no-break space after
+// "mp4" would read as unspaced (#339). The joiners are already gone by the
+// time scrubExtensionBoundary trims, so including them here is harmless. A
+// variation selector is discounted here even though trimTitle keeps one with
+// the rune before it: after "mp4" it only restyles the "4", and nobody names a
+// file for the emoji form of a digit.
+func uncountedAtBoundary(r rune) bool {
+	return drawsNothing(r) && !unicode.IsSpace(r)
 }
 
 // stripExtension removes the final dot-suffix from a base name.
@@ -905,11 +941,11 @@ func scrubExtensionBoundary(s string) string {
 // parser could tell an unspaced dotted extension from an unspaced dotted
 // title by position alone — "Blade.Runner" would lose "Runner" to it. Without
 // the non-empty requirement, a suffix that evaporates entirely under
-// scrubbing — dropped control characters, dropped invalid bytes, or both —
-// would count as "an extension of nothing" and take the dot down with it;
-// every caller trims titleSeparators from its result regardless, so in
-// practice the requirement only changes what happens to that dot, never to a
-// character a household actually typed.
+// scrubbing — dropped control characters, dropped invalid bytes, runes that
+// draw nothing, or any mix of them — would count as "an extension of
+// nothing" and take the dot down with it; every caller trims titleSeparators
+// from its result regardless, so in practice the requirement only changes
+// what happens to that dot, never to a character a household actually typed.
 //
 // The length bound is what #312 and #334 close a leak against: a control or
 // bidi/format character that StripControlAndBidi drops outright cannot push
@@ -971,6 +1007,12 @@ func scrubExtensionBoundary(s string) string {
 // case ever reaches this function through the scanner's own walk, so this is
 // a second-layer trade a caller outside that walk would need to weigh, not a
 // live one today.
+//
+// #452 extends the boundary to the other non-whitespace runes drawsNothing
+// names, but only as a trailing run, so it does not widen what counts as an
+// extension the way the joiner carve-out does: a Hangul filler standing in
+// for the space after a dot — "Mr." + U+3164 + "Rob" — is still charged,
+// and the segment stays title text.
 //
 // The raw suffix carries no length bound of its own, only the scrubbed one
 // checked above (#340): a run of characters scrubExtensionBoundary drops at

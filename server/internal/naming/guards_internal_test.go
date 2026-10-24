@@ -89,6 +89,13 @@
 //     isPrependedConcatenationMark's verdicts and StripControlAndBidi's
 //     returned string for the interlinear annotation controls and the Egyptian
 //     hieroglyph format controls
+//  10. a real extension followed by a rune that draws nothing, or that every
+//     title drops, is still read as that extension, while one followed by
+//     whitespace or a rune that draws stays charged for it (#452) — checks:
+//     scrubExtensionBoundary's returned string for "mp4" plus every rune
+//     across the code space. ParseMovie and ParseSeries reach the boundary
+//     end to end too, one rune at a time; this sweep is the one place the
+//     whole set is held against drawsNothing
 //
 // Out of scope: two blocks this file used to list as unreachable are reached
 // end to end since #419, and so are asserted there rather than here:
@@ -479,6 +486,38 @@ func TestTrimCoversEverythingVisiblyEmpty(t *testing.T) {
 				"invisible, so a title of nothing but it has to trim away to nothing, or the "+
 				"visiblyEmpty call downstream of every trimTitle site stops being the backstop "+
 				"its comment says it is", r, got, "")
+		}
+	}
+}
+
+// TestExtensionBoundaryDiscountsWhatDrawsNothing pins the set of runes a
+// trailing "mp4" survives at no charge (#452): everything dropsFromTitle
+// drops, an invalid byte's U+FFFD, and every rune drawsNothing names except
+// whitespace, which #339's space test has to keep seeing. The expected set is
+// spelled out from drawsNothing here rather than read through
+// uncountedAtBoundary, so a helper narrowed to fewer clauses fails this sweep
+// instead of quietly shrinking what it checks. The whole code space is swept,
+// surrogates skipped, for the reasons TestTrimCoversEverythingVisiblyEmpty
+// gives.
+func TestExtensionBoundaryDiscountsWhatDrawsNothing(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: scrubExtensionBoundary's returned string for "mp4"
+	// followed by every single rune.
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+
+		discounted := r == utf8.RuneError || dropsFromTitle(r) || (drawsNothing(r) && !unicode.IsSpace(r))
+		got := scrubExtensionBoundary("mp4" + string(r))
+		if discounted && got != "mp4" {
+			t.Errorf("scrubExtensionBoundary(%q + %U) = %q, want %q — the rune draws nothing or is "+
+				"dropped from every title, so it must not be charged against maxExtensionLength", "mp4", r, got, "mp4")
+		}
+		if !discounted && got == "mp4" {
+			t.Errorf("scrubExtensionBoundary(%q + %U) = %q, want the rune kept — it draws, or is "+
+				"whitespace the space test has to see", "mp4", r, got)
 		}
 	}
 }
