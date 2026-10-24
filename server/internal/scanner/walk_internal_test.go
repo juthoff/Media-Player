@@ -2998,9 +2998,10 @@ func buildOverDeepChain(t *testing.T, root, top string) string {
 }
 
 // countdownContext cancels itself once its Err method has been called more
-// than limit times, so a test can force a walk to stop at a deterministic
-// point in its traversal without depending on timing. Every other method
-// delegates to the embedded Context.
+// than limit times, so a test can force a walk, or the removal pass's loop, to
+// stop at a deterministic point without depending on timing. Every other method
+// delegates to the embedded Context, so only code that polls Err sees the
+// cancellation; Done never closes on its account.
 type countdownContext struct {
 	context.Context
 	// calls is how many times Err has been called so far.

@@ -1,10 +1,13 @@
 // Tests for how the removal pass asks a series plan whether a vanished row sits
 // in a scope a lookalike name withheld (#443): seriesPlan.holds, branch by
-// branch, and removeVanished with and without a plan.
+// branch, removeVanished with and without a plan, and the context check
+// removeVanished makes before each of those questions (#446).
 //
 // Package scanner, not scanner_test: holds and removeVanished are unexported,
-// and two of holds' answers — a nil plan, and a root-level row that backs an
-// episode — cannot be staged through a directory on disk at all. The end-to-end
+// two of holds' answers — a nil plan, and a root-level row that backs an
+// episode — cannot be staged through a directory on disk at all, and a
+// cancellation landing between two particular questions needs the pass's own
+// context in hand rather than a running scan's. The end-to-end
 // claims, a deletion or rename inside a withheld series, season or slot keeping
 // its row and its progress, are tombstone_test.go's TestWithheldScopesKeepVanishedRows.
 //
@@ -31,6 +34,11 @@
 //  3. removeVanished with a nil plan, as a movie root has, tombstones every
 //     vanished row exactly as before #443 — checks: the same attributes as 2
 //     over the same staging
+//  4. removeVanished stops before the next folder parse once the scan is
+//     cancelled, tombstoning and counting nothing (#446) — checks: the error
+//     returned unwraps to context.Canceled, the removed and survivors slices
+//     are nil, the folders seriesPlan.scopes cached, LibrarySummary.FilesRemoved,
+//     seriesPlan.kept, and each vanished row's stored MediaFile.DeletedAt
 //
 // Out of scope: which names count as lookalikes, internal/naming's subject,
 // and logWithheld's line, which TestWithheldScopesKeepVanishedRows asserts
@@ -38,6 +46,9 @@
 package scanner
 
 import (
+	"context"
+	"errors"
+	"maps"
 	"slices"
 	"testing"
 
@@ -322,17 +333,6 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 		return removed, survivors
 	}
 
-	// deletedAt reports whether the stored row at relPath is tombstoned.
-	deletedAt := func(t *testing.T, s *Scanner, lib library.Library, relPath string) bool {
-		t.Helper()
-
-		file, err := s.db.MediaFiles().GetByLocation(t.Context(), lib.ID, relPath)
-		if err != nil {
-			t.Fatalf("reading %q: %v", relPath, err)
-		}
-		return file.DeletedAt != nil
-	}
-
 	t.Run("a plan withholding the series keeps the episode's row and tombstones the rest", func(t *testing.T) {
 		// Attributes checked: the removed and survivors paths,
 		// LibrarySummary.FilesRemoved, seriesPlan.kept, and each vanished row's
@@ -394,4 +394,90 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestRemoveVanishedStopsParsingOnCancellation pins that a cancelled scan
+// stops the removal pass before its next folder parse rather than parsing every
+// series folder that lost a row on the way to a TombstoneMany that cannot
+// commit anyway (#446). See scenario 4 in the file header.
+func TestRemoveVanishedStopsParsingOnCancellation(t *testing.T) {
+	// Attributes checked: the error returned, the removed and survivors
+	// slices, the keys of seriesPlan.scopes, LibrarySummary.FilesRemoved,
+	// seriesPlan.kept, and each vanished row's MediaFile.DeletedAt.
+	t.Parallel()
+
+	folders := []string{"Alpha", "Bravo", "Charlie", "Delta"}
+
+	s, lib := reconciler(t)
+	current := make(map[string]library.MediaFile)
+	for _, folder := range folders {
+		seasonEpisodes(t, s, lib, current, folder+"/Season 1", 1, 2)
+	}
+	reconcile(t, s, lib, current)
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index: %v", err)
+	}
+	if len(index.episodes) != 8 {
+		t.Fatalf("the first pass stored %d episodes, want two for each of the four series", len(index.episodes))
+	}
+
+	// Each folder keeps its episode 1, so all four stay grouped and none is
+	// withheld: every vanished episode 2 is a row holds must parse its folder
+	// to answer for.
+	rescan := make(map[string]library.MediaFile, len(folders))
+	present := make(presentPaths, len(folders))
+	for _, folder := range folders {
+		relPath := folder + "/Season 1/01 - Folge.mp4"
+		rescan[relPath] = current[relPath]
+		present[relPath] = struct{}{}
+	}
+	plan := s.planSeries(lib, rescan, false, false, nil, index)
+
+	// Two Err calls pass and the third reports the cancellation. index.files
+	// is ordered by path, a present episode 1 is passed over before the check,
+	// and so the calls land on Alpha's and Bravo's episode 2, then Charlie's.
+	ctx := &countdownContext{Context: t.Context(), limit: 2}
+
+	var summary LibrarySummary
+	removed, survivors, err := s.removeVanished(ctx, index, present, nil, plan, &summary)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("removeVanished() error = %v, want context.Canceled — the scan was cancelled before "+
+			"Charlie's row was asked about, and a parse past that point is work nothing will use", err)
+	}
+	if removed != nil || survivors != nil {
+		t.Errorf("removeVanished() = %d removed, %d survivors, want both nil — a pass that stopped "+
+			"partway has no complete partition to hand on", len(removed), len(survivors))
+	}
+	if got, want := slices.Sorted(maps.Keys(plan.scopes)), []string{"Alpha", "Bravo"}; !slices.Equal(got, want) {
+		t.Errorf("seriesPlan.scopes holds %q, want %q — each cached folder is one ParseSeries call, and "+
+			"none should run once the context reports the cancellation", got, want)
+	}
+	if summary.FilesRemoved != 0 {
+		t.Errorf("LibrarySummary.FilesRemoved = %d, want 0 — nothing was tombstoned, so nothing "+
+			"may be counted as removed", summary.FilesRemoved)
+	}
+	if plan.kept != 0 {
+		t.Errorf("seriesPlan.kept = %d, want 0 — none of the four folders withheld anything", plan.kept)
+	}
+	for _, folder := range folders {
+		relPath := folder + "/Season 1/02 - Folge.mp4"
+		if deletedAt(t, s, lib, relPath) {
+			t.Errorf("%q is tombstoned, want it live — a cancelled pass must not reach TombstoneMany", relPath)
+		}
+	}
+}
+
+// deletedAt reports whether the stored row at relPath is tombstoned, failing
+// the test if the row cannot be read at all.
+func deletedAt(t *testing.T, s *Scanner, lib library.Library, relPath string) bool {
+	t.Helper()
+
+	file, err := s.db.MediaFiles().GetByLocation(t.Context(), lib.ID, relPath)
+	if err != nil {
+		t.Fatalf("reading %q: %v", relPath, err)
+	}
+	return file.DeletedAt != nil
 }

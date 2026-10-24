@@ -732,6 +732,10 @@ func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatch
 // false, and the next scan tombstones what is gone.
 //
 // A nil plan, as a movie root has, holds nothing.
+//
+// It takes no context, though a question may cost a ParseSeries call, because
+// removeVanished reads its own before each question (#446): holds stays a
+// predicate, with no error for a false answer to be told apart from.
 func (p *seriesPlan) holds(stored library.MediaFile) bool {
 	if p == nil {
 		return false

@@ -1259,6 +1259,13 @@ func (s *Scanner) applyProbes(
 // the retention window before MediaFileRepo.ReapTombstoned frees its slot
 // starts (#375).
 //
+// ctx is read before plan is asked about each row that reaches it — every
+// vanished row not already settled by the three free checks, whether or not
+// its folder still needs parsing — and its error is returned as is, with nil
+// removed and survivors, before anything is tombstoned or counted into
+// summary.FilesRemoved. A cancelled scan so costs at most the folder already
+// being parsed rather than every folder that lost a row (#446).
+//
 // It must not be called for a root whose walk was truncated or whose
 // pruned-byte budget ran out. Its whole judgement — absent from present, not
 // under a skipped prefix, not already tombstoned, therefore newly vanished —
@@ -1300,7 +1307,16 @@ func (s *Scanner) removeVanished(
 		}
 		// Asked last, since it is the only check that may parse a series
 		// folder: a row in a scope withheld for a lookalike name has nothing
-		// to replace it while the collision stands, so it stays (#443).
+		// to replace it while the collision stands, so it stays (#443). The
+		// context is read first, for every row that gets this far rather than
+		// only those whose folder is not yet cached, because that parse is the
+		// one CPU-bound step in this loop: a cancelled scan stops within one
+		// folder of it rather than parsing every folder that lost a row before
+		// TombstoneMany notices, or never noticing at all when every vanished
+		// row is held and there is nothing to tombstone (#446).
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if plan.holds(stored) {
 			survivors = append(survivors, stored)
 			continue

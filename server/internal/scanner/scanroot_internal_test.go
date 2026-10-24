@@ -45,9 +45,12 @@
 // Out of scope:
 //   - removeVanished's failure, in scanRoot's removal switch. It is the one
 //     pass with no log line before it and none between it and the write it
-//     follows, so neither mechanism above reaches it: an ffprobe fault fails
-//     earlier and a cancellation has nowhere to be released from. Named rather
-//     than left silent.
+//     follows, so neither mechanism above reaches that arm: an ffprobe fault
+//     fails earlier and a cancellation has nowhere to be released from. Named
+//     rather than left silent. removeVanished's own cancellation check (#446)
+//     is pinned directly by scenario 4 of withheld_internal_test.go instead, and
+//     scanRoot only passes that error up unwrapped, so what is left unreached
+//     here is a bare return.
 //   - The pruned-byte-budget arm of scanRoot's empty-root warning. It needs a
 //     root that both walks to nothing and spends maxWalkedBytes on the
 //     subtrees it skipped, which is a walk-shaped fixture rather than a
