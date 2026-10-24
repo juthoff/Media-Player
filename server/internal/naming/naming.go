@@ -142,7 +142,9 @@ type Override struct {
 // coming back ReasonConfusableEpisode, and a season left with no episode at
 // all still anchors the next from the numbers written on its files (#419). A
 // twin under the same name with only a different extension or padding counts as
-// a lookalike too, since the app shows neither (#423).
+// a lookalike too, since the app shows neither (#423), and so does one whose
+// title differs from the winner's only by letters of another script, or a
+// winner whose own title is spliced from two scripts (#439).
 //
 // Both kinds of withholding are reported back, not only through the unmatched
 // files: WithheldSeasons and WithheldEpisodes name the season numbers and slots
@@ -377,9 +379,9 @@ type seasonGroup struct {
 // off its name.
 //
 // INVARIANT: every field is derived from path, so two values are equal exactly
-// when they describe the same file. confusableCollision relies on that to set
-// the winner aside by value; a field that could differ between two copies of
-// one file would change which claimants it compares.
+// when they describe the same file. confusableCollision and scriptTwinCollision
+// rely on that to set the winner aside by value; a field that could differ
+// between two copies of one file would change which claimants they compare.
 type seasonFile struct {
 	// path is the file's path relative to the library root.
 	path string
@@ -413,7 +415,9 @@ func (f seasonFile) shownWithoutExtension() string {
 // because the title is neither in NFC nor stripped of every rune that draws
 // nothing — the title scrub keeps the two joiners between letters, a combining
 // grapheme joiner and a variation selector — so a decomposed or joiner-spliced
-// twin still folds here.
+// twin still folds here. It is also the title scriptTwinCollision and
+// mixedScripts read, so the script rules judge exactly what the app would show
+// rather than invisible runes a twin could pad its title with (#439).
 func (f seasonFile) shownInApp() string {
 	return renderedName(f.title)
 }
@@ -720,7 +724,9 @@ func RendersLikeAny(name string, among map[string]struct{}) bool {
 // of the files in one season folder claiming one episode slot, asked once per
 // view: shownOnShare (#419), shownWithoutExtension, which folds the extension
 // and the number's padding (#423), and shownInApp, which compares the title
-// alone (#429).
+// alone (#429). Two further checks follow those three for an episode slot,
+// scriptTwinCollision and mixedScripts, because renderedName folds no scripts
+// and so none of the three views sees a twin spelled in another one (#439).
 //
 // The winner is set aside by value, not by what it renders to. For a folder
 // name that is its bytes; for a seasonFile it is the whole record, so what is
@@ -745,6 +751,26 @@ func confusableCollision[T comparable](winner T, claimants []T, render func(T) s
 
 	return slices.ContainsFunc(claimants, func(claimant T) bool {
 		return claimant != winner && render(claimant) == rendered
+	})
+}
+
+// scriptTwinCollision reports whether any of claimants other than winner
+// carries a title that is a script twin of winner's — see scriptTwins — and so
+// reads the same in the app although it renders differently. It is the fourth
+// check resolve puts to the files claiming one episode slot, after the three
+// confusableCollision views (#439).
+//
+// Only the title view is compared. A twin whose title is identical to the
+// winner's is already confusableCollision's under shownInApp, and an extension,
+// padding or separator difference is folded out of the title before it gets
+// here, so a second view would find nothing the first does not. The winner is
+// set aside by value exactly as confusableCollision sets it aside, and for the
+// same reason: a copy of the winner's own path is not a twin.
+func scriptTwinCollision(winner seasonFile, claimants []seasonFile) bool {
+	rendered := winner.shownInApp()
+
+	return slices.ContainsFunc(claimants, func(claimant seasonFile) bool {
+		return claimant != winner && scriptTwins(rendered, claimant.shownInApp())
 	})
 }
 
@@ -880,6 +906,158 @@ func renderedName(name string) string {
 // the same runes as rendering as nothing (#420).
 func ignorableBeyondFormat(r rune) bool {
 	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// scriptTwins reports whether a and b, two titles already put through
+// renderedName, differ from each other only by letters of another script: the
+// same number of runes, and at every position where they differ, a letter on
+// each side, each from a script of its own, and the two scripts not the same.
+// "Lügen" and "Lügеn" with a Cyrillic е are twins; so are "Cap" and the
+// all-Cyrillic "Сар". Two equal titles are not twins — that pair is
+// confusableCollision's — and neither are titles of different length, titles
+// differing in a digit or a punctuation mark, which belong to no script, or
+// titles differing within one script: "Lugen" beside "Lügen", or a change of
+// case, both of which read apart on screen.
+//
+// It is a comparison of scripts position by position, not the Unicode
+// confusables table, which this package does not carry. So it reaches further
+// than a homoglyph: "Dark" and "Дark" are twins although nobody would mistake
+// the one letter for the other. Inside one episode slot that is accepted — the
+// two files can never both be indexed, so the only question is whether the
+// byte-first one may win, and a title spelled in two scripts is reason enough
+// to say no (#439). It also reaches less far than the table: a twin whose rune
+// count differs after NFC, or one that swaps a letter within the same script
+// as well, is left to mixedScripts, which catches it when it is the winner;
+// a lookalike wholly within one script, an "l" for an "I", is decided on
+// bytes as before.
+func scriptTwins(a, b string) bool {
+	if a == b {
+		return false
+	}
+
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) != len(rb) {
+		return false
+	}
+
+	for i, x := range ra {
+		y := rb[i]
+		if x == y {
+			continue
+		}
+
+		if !unicode.IsLetter(x) || !unicode.IsLetter(y) {
+			return false
+		}
+
+		sx, sy := scriptOf(x), scriptOf(y)
+		if sx == nil || sy == nil || sx == sy {
+			return false
+		}
+	}
+
+	return true
+}
+
+// scriptOf is the script table r belongs to — unicode.Latin, unicode.Cyrillic,
+// unicode.Han and so on, the values of unicode.Scripts — or nil when it belongs
+// to none in particular: a rune of the Common or Inherited pseudo-scripts,
+// which hold the ASCII digits, most punctuation and the shared combining
+// diacritics, or one the tables do not know. Those two are set aside because a
+// rune in them is shared across scripts, and scriptTwins and mixedScripts must
+// not count it as a script of its own; a combining acute takes the script of
+// the letter it sits on, which mixedScripts sees in that letter.
+//
+// Every rune is in at most one script table, so the order Go ranges over the
+// map in cannot change the answer. The sweep costs one range lookup per script
+// table per rune, paid only for the letters of titles in an episode slot with
+// more than one claimant, after the three cheaper views have found nothing;
+// there is no reason to shortcut it.
+func scriptOf(r rune) *unicode.RangeTable {
+	for _, table := range unicode.Scripts {
+		// INVARIANT: unicode.Scripts holds the same pointers as unicode.Latin and the
+		// rest, so scripts compare by identity here and in restrictiveScriptSets.
+		if table == unicode.Common || table == unicode.Inherited {
+			continue
+		}
+
+		if unicode.Is(table, r) {
+			return table
+		}
+	}
+
+	return nil
+}
+
+// mixedScripts reports whether title, already put through renderedName,
+// spells its letters in more than one script, beyond the combinations a
+// language ordinarily writes in. "Lügеn" with a Cyrillic е among Latin letters
+// is mixed; so is "Cafе́", where the acute is a mark belonging to no script and
+// the Cyrillic letter under it is what mixes the title. A title wholly in one
+// script is not, however much it draws like a title in another — "Сар" beside
+// "Cap" is scriptTwins' to catch — and neither is one whose scripts are
+// written together as a matter of course: Japanese sets Han, Hiragana and
+// Katakana side by side with a Latin acronym or two, Korean Hangul with Han,
+// Chinese Han with Bopomofo, the three combinations UTS #39 recommends
+// allowing (restrictiveScriptSets). Digits, punctuation and spaces belong to no
+// script and never count.
+//
+// It is the second question resolve puts to the title of an episode slot's
+// byte-first claimant. The first, scriptTwins, pairs that title with another
+// claimant's position by position, and a spelling one rune longer, or one that
+// swaps a letter within Latin as well as across scripts, slips past it; a
+// title made of two scripts is suspect in a slot on its own account, with no
+// pairing needed (#439). A household's title legitimately in two scripts is
+// withheld with it when another file claims the same slot — reported, not
+// lost, and with the duplicate removed it comes back.
+func mixedScripts(title string) bool {
+	var scripts []*unicode.RangeTable
+	for _, r := range title {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+
+		script := scriptOf(r)
+		if script == nil || slices.Contains(scripts, script) {
+			continue
+		}
+		scripts = append(scripts, script)
+	}
+
+	if len(scripts) < 2 {
+		return false
+	}
+
+	for _, allowed := range restrictiveScriptSets {
+		if withinSet(scripts, allowed) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// withinSet reports whether every script in scripts is one of allowed, which
+// is what makes a title's scripts one of restrictiveScriptSets' combinations
+// rather than a mix.
+func withinSet(scripts, allowed []*unicode.RangeTable) bool {
+	return !slices.ContainsFunc(scripts, func(script *unicode.RangeTable) bool {
+		return !slices.Contains(allowed, script)
+	})
+}
+
+// restrictiveScriptSets are the script combinations UTS #39's Highly
+// Restrictive level lets one identifier mix: Latin with the scripts Japanese,
+// Chinese and Korean are written in, since each of those languages mixes them
+// in ordinary text. A title whose scripts all fall within one of these sets is
+// not mixed to mixedScripts. Latin is in every set because an acronym, a
+// name or a format tag in Latin letters is ordinary in all three; no set
+// pairs Latin with Cyrillic or Greek, where a single swapped letter is the
+// lookalike #439 is about.
+var restrictiveScriptSets = [][]*unicode.RangeTable{
+	{unicode.Latin, unicode.Han, unicode.Hiragana, unicode.Katakana},
+	{unicode.Latin, unicode.Han, unicode.Bopomofo},
+	{unicode.Latin, unicode.Han, unicode.Hangul},
 }
 
 // isVariationSelector reports whether r is a variation selector — U+FE00 to
@@ -1441,9 +1619,21 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season
 		// the others miss: stripExtension keeps a suffix with whitespace in it,
 		// so "01 - Pilot.mp4 " is titled "Pilot mp4" and caught only by the
 		// first, and renderedEpisodeName's doc gives a pair only the second sees.
+		// The fourth catches a title spelled with letters of another script,
+		// "02  Lügеn.mp4" with a Cyrillic е and a doubled space that sorts it
+		// below "02 - Lügen.mp4", which none of the three sees because
+		// renderedName folds no scripts; the fifth asks the winner's title alone
+		// whether it is spliced from two scripts, which catches the twin the
+		// fourth cannot pair with the winner's — one rune longer, or swapping
+		// a letter within Latin as well (#439). Both run last, being the only
+		// ones that look a rune up in the script tables, and the fifth asks
+		// nothing of the other claimants, so a lookalike pair behind a plain
+		// winner is still two duplicates here as well.
 		if len(files) > 1 && (confusableCollision(files[0], files, seasonFile.shownOnShare) ||
 			confusableCollision(files[0], files, seasonFile.shownWithoutExtension) ||
-			confusableCollision(files[0], files, seasonFile.shownInApp)) {
+			confusableCollision(files[0], files, seasonFile.shownInApp) ||
+			scriptTwinCollision(files[0], files) ||
+			mixedScripts(files[0].shownInApp())) {
 			withheldSlot[number] = true
 			// resolveNumber maps each written number to one slot, so every
 			// claimant here wrote the same number and the first one speaks for all.

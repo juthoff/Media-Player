@@ -247,9 +247,30 @@ const (
 	// its composed twin (#406, #419).
 	combiningDiaeresis = string(rune(0x0308))
 	// cyrillicSmallA is U+0430 CYRILLIC SMALL LETTER A: a homoglyph of Latin
-	// "a" with no canonical decomposition, so the lookalike rule — canonical
-	// composition only — deliberately does not count it (#406).
+	// "a" with no canonical decomposition, so the library-wide lookalike rule —
+	// canonical composition only — deliberately does not count it (#406),
+	// while the script check scoped to one episode slot does (#439).
 	cyrillicSmallA = string(rune(0x0430))
+	// cyrillicSmallIe is U+0435 CYRILLIC SMALL LETTER IE, the homoglyph of
+	// Latin "e" #439 was reported for.
+	cyrillicSmallIe = string(rune(0x0435))
+	// cyrillicCapitalEs is U+0421 CYRILLIC CAPITAL LETTER ES, which draws like
+	// Latin "C".
+	cyrillicCapitalEs = string(rune(0x0421))
+	// cyrillicSmallEr is U+0440 CYRILLIC SMALL LETTER ER, which draws like
+	// Latin "p". With cyrillicCapitalEs and cyrillicSmallA it spells a title
+	// wholly in Cyrillic that draws like "Cap" (#439).
+	cyrillicSmallEr = string(rune(0x0440))
+	// cyrillicSmallDottedI is U+0456 CYRILLIC SMALL LETTER BYELORUSSIAN-UKRAINIAN
+	// I, which draws like Latin "i". Paired with a Latin capital "I" standing in
+	// for an "l" it spells a title the positional script comparison alone would
+	// not catch, since one of the two differences is within Latin (#439).
+	cyrillicSmallDottedI = string(rune(0x0456))
+	// combiningAcuteAccent is U+0301 COMBINING ACUTE ACCENT. Cyrillic has no
+	// precomposed small ie with an acute, so cyrillicSmallIe followed by it
+	// stays two runes after NFC and draws like the one-rune "é": a twin one
+	// rune longer than the title it imitates (#439).
+	combiningAcuteAccent = string(rune(0x0301))
 	// combiningGraphemeJoiner is U+034F COMBINING GRAPHEME JOINER: a
 	// Default_Ignorable_Code_Point that is category Mn rather than Cf, so the
 	// title rules keep it, yet it draws nothing. Spliced between a plain "a"

@@ -5,10 +5,14 @@
 // reads as a space instead, renderedFileName and renderedEpisodeName, its two
 // renderings of an episode file name (#419, #423), seasonFile's three views of
 // a slot's claimant that resolve compares by (#429), drawsNothing and
-// isVariationSelector, the title rules' reading of that same set (#420), and
+// isVariationSelector, the title rules' reading of that same set (#420),
 // confusableCollision,
 // which asks whether a season number's winning folder, or an episode slot's
-// winning file, has a lookalike among the other names claiming it.
+// winning file, has a lookalike among the other names claiming it, and
+// scriptTwins and scriptTwinCollision, which ask the same of an episode slot's
+// winning title for a claimant differing from it only by letters of another
+// script, and mixedScripts, which asks whether that winning title spells its
+// letters in more than one script itself (#439).
 //
 // Package naming, not naming_test. numbering_test.go drives both end to end
 // through ParseSeries, one folder shape per row, and that is where the
@@ -131,6 +135,30 @@
 //     selectors, the rune past U+FE0F, the reserved ignorable past the
 //     supplementary selectors (which draws nothing but selects nothing), a
 //     zero-width space, a braille blank, a heart and a letter
+//  11. scriptTwins holds for two rendered titles of one rune count that differ
+//     only where both runes are letters of different scripts (#439) — checks:
+//     the returned bool, asked both ways round, for the issue's Cyrillic "e",
+//     a Greek omicron, a title wholly in Cyrillic, a Cyrillic letter that does
+//     not even look like the Latin one, and a Cyrillic letter beside a Han
+//     ideograph, all twins; and identical titles, another rune count, a
+//     diaeresis within one script, a case difference, a digit for a letter,
+//     punctuation at the differing position, a cross-script difference beside
+//     a same-script one and two empty titles, which are not
+//  12. scriptTwinCollision reports a claimant that is a script twin of the
+//     slot's winner (#439) — checks: the returned bool, with the first file
+//     the winner, for the issue's pair, a twin beside a third plainly
+//     different claimant, the Cyrillic spelling as the winner; and nothing for
+//     a twin pair behind a plain winner, the same file twice, one title under
+//     two extensions and a same-script difference
+//  13. mixedScripts holds for a rendered title whose letters come from more
+//     than one script outside UTS #39's recommended combinations (#439) —
+//     checks: the returned bool for the issue's title, a Cyrillic letter under
+//     a combining acute among Latin ones, a Cyrillic dotted i beside a Latin
+//     capital I, a Greek omicron among Latin letters and a Cyrillic word
+//     beside a Han ideograph, all mixed; and a title wholly in Latin, wholly in
+//     Cyrillic, Japanese kana and ideographs with a Latin acronym, Han and
+//     Hangul with Latin, digits and punctuation only and an empty title,
+//     which are not
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -1001,6 +1029,8 @@ func TestConfusableCollisionOnTitles(t *testing.T) {
 			want:  false,
 		},
 		{
+			// Rendering does not fold scripts, so this view keeps the pair
+			// apart; it is scriptTwinCollision's to catch (#439).
 			name:  "a Cyrillic homoglyph in the title",
 			files: []string{"01 - Der Wald.mp4", "01 - Der W" + cyrillicSmallA + "ld.mp4"},
 			want:  false,
@@ -1613,6 +1643,343 @@ func TestClaimSeriesFolders(t *testing.T) {
 				t.Errorf("unmatched = %q, want %q — every file below a withheld folder must be reported "+
 					"once under its unescaped root-relative path, sorted by path, and nothing else",
 					unmatched, tc.wantUnmatched)
+			}
+		})
+	}
+}
+
+// TestScriptTwins pins which pairs of rendered titles count as differing only
+// by letters of another script (#439). See scenario 11 in the file header.
+func TestScriptTwins(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// cyrillicSmallIe is U+0435, the homoglyph of Latin "e" #439 was
+		// reported for.
+		cyrillicSmallIe = string(rune(0x0435))
+		// cyrillicSmallA is U+0430, a homoglyph of Latin "a".
+		cyrillicSmallA = string(rune(0x0430))
+		// cyrillicCapitalEs is U+0421, which draws like Latin "C".
+		cyrillicCapitalEs = string(rune(0x0421))
+		// cyrillicSmallEr is U+0440, which draws like Latin "p".
+		cyrillicSmallEr = string(rune(0x0440))
+		// cyrillicCapitalDe is U+0414, which draws nothing like Latin "D":
+		// the rule is about script, not about looking alike.
+		cyrillicCapitalDe = string(rune(0x0414))
+		// greekSmallOmicron is U+03BF, a homoglyph of Latin "o".
+		greekSmallOmicron = string(rune(0x03BF))
+		// hanCat is U+732B, a Han ideograph, a letter of a third script.
+		hanCat = string(rune(0x732B))
+	)
+
+	tests := []struct {
+		name string
+		a    string
+		b    string
+		want bool
+	}{
+		{
+			name: "the issue's titles",
+			a:    "Lügen",
+			b:    "Lüg" + cyrillicSmallIe + "n",
+			want: true,
+		},
+		{
+			name: "a Greek omicron for a Latin o",
+			a:    "Dot",
+			b:    "D" + greekSmallOmicron + "t",
+			want: true,
+		},
+		{
+			// Every position differs, and at every one the letters are of
+			// different scripts.
+			name: "an all-Cyrillic lookalike",
+			a:    "Cap",
+			b:    cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr,
+			want: true,
+		},
+		{
+			// A positional script comparison, not a confusables table: the
+			// two do not look alike, and still count.
+			name: "a lookalike that is not a homoglyph",
+			a:    "Dark",
+			b:    cyrillicCapitalDe + "ark",
+			want: true,
+		},
+		{
+			name: "two letters of unrelated scripts",
+			a:    cyrillicSmallA,
+			b:    hanCat,
+			want: true,
+		},
+		{
+			// Equal titles are the render-equality views' to catch, not this
+			// rule's.
+			name: "identical titles",
+			a:    "Lügen",
+			b:    "Lügen",
+			want: false,
+		},
+		{
+			name: "another rune count",
+			a:    "Der Wald",
+			b:    "Der W" + cyrillicSmallA + "lde",
+			want: false,
+		},
+		{
+			name: "a diaeresis within one script",
+			a:    "Lugen",
+			b:    "Lügen",
+			want: false,
+		},
+		{
+			name: "a case difference",
+			a:    "Der Wald",
+			b:    "der wald",
+			want: false,
+		},
+		{
+			// Digits are Common, so they belong to no script to differ in.
+			name: "a digit for a letter",
+			a:    "1",
+			b:    "l",
+			want: false,
+		},
+		{
+			name: "punctuation at the differing position",
+			a:    "Der Wald",
+			b:    "Der-Wald",
+			want: false,
+		},
+		{
+			// One differing position across scripts is not enough when
+			// another differs within one script: the household can see the o.
+			name: "a cross-script and a same-script difference together",
+			a:    "Dark",
+			b:    cyrillicCapitalDe + "ork",
+			want: false,
+		},
+		{
+			name: "two empty titles",
+			a:    "",
+			b:    "",
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: scriptTwins' returned bool, asked both ways
+			// round.
+			t.Parallel()
+
+			if got := scriptTwins(tc.a, tc.b); got != tc.want {
+				t.Errorf("scriptTwins(%q, %q) = %t, want %t — a true withholds an episode slot, so a "+
+					"wrong answer either indexes a twin from another script or hides a real episode",
+					tc.a, tc.b, got, tc.want)
+			}
+			if got := scriptTwins(tc.b, tc.a); got != tc.want {
+				t.Errorf("scriptTwins(%q, %q) = %t, want %t — the rule must not depend on which "+
+					"title is the winner's", tc.b, tc.a, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestScriptTwinCollision pins when an episode slot's winner has a claimant
+// whose title differs from its own only by letters of another script (#439).
+// See scenario 12 in the file header.
+func TestScriptTwinCollision(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// cyrillicSmallIe is U+0435, the homoglyph of Latin "e" #439 was
+		// reported for.
+		cyrillicSmallIe = string(rune(0x0435))
+		// cyrillicCapitalDe is U+0414, a Cyrillic letter standing where a
+		// Latin "D" is written.
+		cyrillicCapitalDe = string(rune(0x0414))
+	)
+
+	tests := []struct {
+		name  string
+		files []string
+		want  bool
+	}{
+		{
+			// The doubled space sorts the Cyrillic spelling first in resolve;
+			// here the Latin one is named winner, and the twin still counts.
+			name:  "the issue's pair",
+			files: []string{"02 - Lügen.mp4", "02  Lüg" + cyrillicSmallIe + "n.mp4"},
+			want:  true,
+		},
+		{
+			name:  "a twin beside a third plainly different claimant",
+			files: []string{"01 - Dark.mp4", "01 - Pilot.mp4", "01 - " + cyrillicCapitalDe + "ark.mp4"},
+			want:  true,
+		},
+		{
+			name:  "the Cyrillic spelling as the winner",
+			files: []string{"01 - " + cyrillicCapitalDe + "ark.mp4", "01 - Pilot.mp4", "01 - Dark.mp4"},
+			want:  true,
+		},
+		{
+			// Only the winner's twins count, as with confusableCollision: the
+			// app shows "Pilot" for the slot, which nothing else resembles.
+			name:  "a twin pair behind a plain winner",
+			files: []string{"01 - Pilot.mp4", "01 - Dark.mp4", "01 - " + cyrillicCapitalDe + "ark.mp4"},
+			want:  false,
+		},
+		{
+			// Two copies of one path carry one title, so the equal-title guard
+			// answers before the set-aside by value is ever reached; the row
+			// pins that guard, since no title can tell the copies apart.
+			name:  "the same file twice",
+			files: []string{"01 - Dark.mp4", "01 - Dark.mp4"},
+			want:  false,
+		},
+		{
+			// Equal titles are confusableCollision's to catch; this rule
+			// answers only for titles that differ.
+			name:  "one title under two extensions",
+			files: []string{"01 - Dark.mkv", "01 - Dark.mp4"},
+			want:  false,
+		},
+		{
+			name:  "a same-script difference",
+			files: []string{"02 - Lugen.mp4", "02 - Lügen.mp4"},
+			want:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: scriptTwinCollision's returned bool, with
+			// the first file the winner.
+			t.Parallel()
+
+			files := seasonFilesFor(t, tc.files...)
+			if got := scriptTwinCollision(files[0], files); got != tc.want {
+				t.Errorf("scriptTwinCollision(%q, %q) = %t, want %t — a true withholds the episode "+
+					"slot and reports every claimant, so a wrong answer either indexes a title spelled "+
+					"in another script or hides a real episode", files[0].name, tc.files, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestMixedScripts pins which rendered titles spell their letters in more than
+// one script, the second question resolve puts to a slot's winning title
+// (#439). See scenario 13 in the file header.
+func TestMixedScripts(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// cyrillicSmallIe is U+0435, the homoglyph of Latin "e" #439 was
+		// reported for.
+		cyrillicSmallIe = string(rune(0x0435))
+		// cyrillicSmallDottedI is U+0456 CYRILLIC SMALL LETTER
+		// BYELORUSSIAN-UKRAINIAN I, which draws like Latin "i".
+		cyrillicSmallDottedI = string(rune(0x0456))
+		// cyrillicCapitalEs, cyrillicSmallA and cyrillicSmallEr are U+0421,
+		// U+0430 and U+0440; together they draw like "Cap".
+		cyrillicCapitalEs = string(rune(0x0421))
+		cyrillicSmallA    = string(rune(0x0430))
+		cyrillicSmallEr   = string(rune(0x0440))
+		// combiningAcuteAccent is U+0301, a mark of the Inherited pseudo-script
+		// that belongs to whichever letter it follows.
+		combiningAcuteAccent = string(rune(0x0301))
+		// greekSmallOmicron is U+03BF, which draws like Latin "o".
+		greekSmallOmicron = string(rune(0x03BF))
+		// hanCat is U+732B, the ideograph for a cat; hiraganaNo is U+306E and
+		// katakanaNe is U+30CD, the kana a Japanese title mixes with it.
+		hanCat     = string(rune(0x732B))
+		hiraganaNo = string(rune(0x306E))
+		katakanaNe = string(rune(0x30CD))
+		// hangulGa is U+AC00, the first precomposed Hangul syllable.
+		hangulGa = string(rune(0xAC00))
+	)
+
+	tests := []struct {
+		name  string
+		title string
+		want  bool
+	}{
+		{
+			name:  "the issue's title",
+			title: "Lüg" + cyrillicSmallIe + "n",
+			want:  true,
+		},
+		{
+			// The acute is Inherited and so belongs to no script of its own;
+			// the Cyrillic letter under it is what mixes the title.
+			name:  "a Cyrillic letter under a combining acute among Latin ones",
+			title: "Caf" + cyrillicSmallIe + combiningAcuteAccent,
+			want:  true,
+		},
+		{
+			name:  "a Cyrillic dotted i beside a Latin capital I",
+			title: "L" + cyrillicSmallDottedI + "ttIe",
+			want:  true,
+		},
+		{
+			name:  "a Greek omicron among Latin letters",
+			title: "D" + greekSmallOmicron + "t",
+			want:  true,
+		},
+		{
+			// Two scripts outside every recommended combination mix, whether
+			// or not any letter imitates another.
+			name:  "a Cyrillic word beside a Han ideograph",
+			title: cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + " " + hanCat,
+			want:  true,
+		},
+		{
+			name:  "a title wholly in Latin",
+			title: "Lügen",
+			want:  false,
+		},
+		{
+			// Wholly Cyrillic is one script, however much it draws like "Cap";
+			// that pair is scriptTwins' to catch.
+			name:  "a title wholly in Cyrillic",
+			title: cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr,
+			want:  false,
+		},
+		{
+			// Japanese is written in three scripts at once, and a Latin word
+			// or acronym beside them is ordinary: UTS #39's recommended
+			// combination, not a mix.
+			name:  "Han, Hiragana, Katakana and Latin together",
+			title: hanCat + hiraganaNo + katakanaNe + " TV",
+			want:  false,
+		},
+		{
+			name:  "Han and Hangul with Latin",
+			title: hanCat + hangulGa + " TV",
+			want:  false,
+		},
+		{
+			name:  "digits and punctuation only",
+			title: "1984 - 2",
+			want:  false,
+		},
+		{
+			name:  "an empty title",
+			title: "",
+			want:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: mixedScripts' returned bool.
+			t.Parallel()
+
+			if got := mixedScripts(tc.title); got != tc.want {
+				t.Errorf("mixedScripts(%q) = %t, want %t — a true withholds the episode slot the "+
+					"title's file would win, so a wrong answer either indexes a title spliced from "+
+					"two scripts or hides a real episode", tc.title, got, tc.want)
 			}
 		})
 	}

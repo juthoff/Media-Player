@@ -36,7 +36,7 @@
 //     that won it, Unmatched.Path and Unmatched.Reason for the ones that did
 //     not, ParsedSeason.Episodes length
 //  6. files that render the same claiming one episode slot (#419, #423,
-//     #429) — checks: ParsedSeason.Number, ParsedSeason.NumberingMode,
+//     #429, #439) — checks: ParsedSeason.Number, ParsedSeason.NumberingMode,
 //     ParsedEpisode.Path, ParsedEpisode.EpisodeNumber,
 //     ParsedEpisode.AbsoluteNumber, Unmatched.Path and Unmatched.Reason: when
 //     the slot's byte-first file has a lookalike — a decomposed letter, a
@@ -48,11 +48,16 @@
 //     title because it differs only in the separator after the number —
 //     "01- ", "01. ", an en dash — in punctuation at the title's edges — a
 //     trailing dot or hyphen, a leading hyphen — or, titleless, in a
-//     dangling separator (#429) — every claimant, a third plainly
-//     different file included, is reported ReasonConfusableEpisode and the
-//     slot is left empty, while a plain winner beside a lookalike pair, a
-//     case-only difference in the title, punctuation inside the title and a
-//     Cyrillic homoglyph stay ordinary duplicates; an absolute season with one
+//     dangling separator (#429) — or one whose title differs only by letters
+//     of another script, a Cyrillic small ie for a Latin "e" or a title spelled
+//     wholly in Cyrillic, or whose own title spells its letters in two scripts,
+//     a Cyrillic small ie carrying a combining acute or a Cyrillic dotted i
+//     beside a Latin capital I for an "l" (#439) — every claimant, a third
+//     plainly different file included, is reported ReasonConfusableEpisode and
+//     the slot is left empty, while a plain winner beside a lookalike pair, a
+//     case-only difference in the title, punctuation inside the title, a
+//     letter difference within one script and a mixed-script loser of another
+//     length behind a plain winner stay ordinary duplicates; an absolute season with one
 //     withheld slot keeps its mode, and a season whose every
 //     slot is withheld yields no season yet still anchors the next one — except
 //     on a truncated call or for season zero — and a series whose only season
@@ -1435,13 +1440,17 @@ func TestParseSeriesNumbering(t *testing.T) {
 				},
 			},
 			{
-				// A Cyrillic "а" is a different letter that merely looks the same;
-				// recognising it needs confusables data this package does not
-				// carry, so the Latin spelling keeps the slot on bytes.
-				name: "a Cyrillic homoglyph twin stays an ordinary duplicate",
+				// The case #439 was reported for. The doubled space after the
+				// number sorts below " - ", so the spelling with a Cyrillic
+				// small ie is the byte-first claimant and would win the slot outright;
+				// a title that differs from the winner's only by letters of
+				// another script is one the app cannot tell apart, so neither
+				// file is placed.
+				name: "a cross-script twin sorting below the separator is withheld",
 				files: []string{
 					"Season 01/01 - Der Wald.mp4",
-					"Season 01/01 - Der W" + cyrillicSmallA + "ld.mp4",
+					"Season 01/02 - Lügen.mp4",
+					"Season 01/02  Lüg" + cyrillicSmallIe + "n.mp4",
 				},
 				wantSeasons: []seasonWant{{
 					number: 1,
@@ -1451,7 +1460,110 @@ func TestParseSeriesNumbering(t *testing.T) {
 					},
 				}},
 				wantUnmatched: []naming.Unmatched{
-					{Path: "Serie/Season 01/01 - Der W" + cyrillicSmallA + "ld.mp4", Reason: naming.ReasonDuplicateEpisode},
+					{Path: "Serie/Season 01/02  Lüg" + cyrillicSmallIe + "n.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// Every letter of the second title is Cyrillic, yet the two
+				// draw alike, so the only slot is withheld and the series comes
+				// back with no seasons (#439).
+				name: "an all-Cyrillic lookalike title is withheld",
+				files: []string{
+					"Season 01/01 - Cap.mp4",
+					"Season 01/01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + ".mp4",
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Cap.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + ".mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A diaeresis is a difference within one script that a household
+				// can see, so the script check leaves it alone and the plain
+				// spelling keeps the slot on bytes (#439).
+				name: "a same-script letter difference stays an ordinary duplicate",
+				files: []string{
+					"Season 01/02 - Lugen.mp4",
+					"Season 01/02 - Lügen.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 2, path: "Serie/Season 01/02 - Lugen.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/02 - Lügen.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// The comparison is positional: a Cyrillic small a in a title one
+				// letter longer is not a twin. The title mixing two scripts is the
+				// loser's, and only the winner's is asked, so the Latin spelling
+				// keeps the slot on bytes (#439).
+				name: "a cross-script title of another length stays an ordinary duplicate",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/01 - Der W" + cyrillicSmallA + "lde.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/01 - Der W" + cyrillicSmallA + "lde.mp4", Reason: naming.ReasonDuplicateEpisode},
+				},
+			},
+			{
+				// A Cyrillic small ie with a combining acute has no precomposed
+				// form, so the twin is one rune longer than "Café" and the
+				// positional comparison cannot pair them. Its title spells its
+				// letters in two scripts, though, and it is the byte-first
+				// claimant, so the slot is withheld all the same (#439).
+				name: "a mixed-script winner one rune longer is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Café.mp4",
+					"Season 01/02  Caf" + cyrillicSmallIe + combiningAcuteAccent + ".mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/02  Caf" + cyrillicSmallIe + combiningAcuteAccent + ".mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Café.mp4", Reason: naming.ReasonConfusableEpisode},
+				},
+			},
+			{
+				// A Cyrillic dotted i for the "i" and a Latin capital "I" for the
+				// first "l": the second swap is within Latin, so position by
+				// position the two titles are not twins, but the winner's title
+				// mixes scripts and the slot is withheld (#439).
+				name: "a mixed-script winner with a same-script swap is withheld",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01/02 - Little.mp4",
+					"Season 01/02  L" + cyrillicSmallDottedI + "ttIe.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number: 1,
+					mode:   library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01/02  L" + cyrillicSmallDottedI + "ttIe.mp4", Reason: naming.ReasonConfusableEpisode},
+					{Path: "Serie/Season 01/02 - Little.mp4", Reason: naming.ReasonConfusableEpisode},
 				},
 			},
 			{

@@ -67,7 +67,14 @@ const (
 	// as "002 - Lügen.m4v" beside "02 - Lügen.mp4" (#423), and so is one the
 	// app shows under the same title, differing only by the separator after
 	// its number or punctuation at the title's edges, such as "02 - Lügen-.mp4"
-	// beside "02 - Lügen.mp4" (#429). The scanner reports each claimant's path
+	// beside "02 - Lügen.mp4" (#429). So is one whose title differs from the
+	// winner's only by letters of another script, "02  Lügеn.mp4" with a
+	// Cyrillic е, and every claimant of a slot whose winner's title is spliced
+	// from two scripts, such as "02  LіttIe.mp4" (#439). The text is unchanged
+	// for those: it says the names "look the same", which such a pair does to
+	// the household, and rewording it would ripple into the scanner's Indexed
+	// variant, the contract's description and every row already persisted, the
+	// cost the header above warns of. The scanner reports each claimant's path
 	// escaped through EscapeLookalikePath, and the one the index already plays
 	// under its own Indexed variant of this reason (#424). The text names the
 	// extension, padding and punctuation twins outright, because on the share

@@ -723,7 +723,10 @@
 // the same way, and the indexed row stays just the same (#423). So is one
 // differing only by the separator after its number or punctuation at the edge
 // of its title, "02 - Lügen-.mp4", which the app shows under the same title
-// (#429). Keeping the row means keeping its slot too: if the same scan
+// (#429). So is one whose title differs only by letters of another script,
+// "02  Lügеn.mp4" with a Cyrillic е, or a winner whose own title is spliced
+// from two scripts; naming decides both, and no step here changes (#439).
+// Keeping the row means keeping its slot too: if the same scan
 // renumbers the season, a sibling whose new number lands on that slot is
 // blocked by the withheld row and reported ReasonEpisodeSlotHeld, not as a
 // duplicate of a file it never shared a number with (#427).

@@ -18,8 +18,10 @@
 //     both are nil; a lookalike season-folder pair; one whose files yield no
 //     episode number, which leaves no group behind and is still listed; two
 //     withheld seasons handed in out of order, listed ascending; a withheld
-//     slot beside a placed episode; a season whose every slot is withheld, so
-//     the season itself is absent and the slot still listed; withheld slots
+//     slot beside a placed episode; a slot withheld because one claimant's
+//     title differs only by a letter of another script (#439); a season whose
+//     every slot is withheld, so the season itself is absent and the slot
+//     still listed; withheld slots
 //     across two seasons handed in out of order, listed by season and then
 //     episode; a slot in an absolute season, listed under its season-relative
 //     number; and a withheld season beside a withheld slot in another one
@@ -111,6 +113,19 @@ func TestParseSeriesWithheldScopes(t *testing.T) {
 				"Season 01/01 - Geheimnisse.mp4",
 				"Season 01/02 - L" + precomposedUDiaeresis + "gen.mp4",
 				"Season 01/" + twinLies,
+			},
+			wantEpisodes: []naming.EpisodeSlot{{Season: 1, Episode: 2, Written: 2}},
+			wantPlaced:   []int{1},
+		},
+		{
+			// The twin differs only by a Cyrillic letter, and the doubled
+			// space puts it first on bytes; the slot is withheld all the same,
+			// so the scanner must hear of it like any other withheld slot (#439).
+			name: "a slot withheld for a cross-script twin",
+			files: []string{
+				"Season 01/01 - Geheimnisse.mp4",
+				"Season 01/02 - L" + precomposedUDiaeresis + "gen.mp4",
+				"Season 01/02  L" + precomposedUDiaeresis + "g" + cyrillicSmallIe + "n.mp4",
 			},
 			wantEpisodes: []naming.EpisodeSlot{{Season: 1, Episode: 2, Written: 2}},
 			wantPlaced:   []int{1},

@@ -350,9 +350,16 @@
 // "01 - Der Wald.mp4", the app reading dots and underscores in a title with no
 // space as spaces. Files carrying nothing but the number, "02.mp4" beside
 // "02 - .mp4", show no title at all and so withhold the slot between them
-// (#429). Case within the title is on screen, so "01 - pilot.mp4" beside
-// "01 - Pilot.mp4" stays an ordinary duplicate, and so does punctuation inside
-// it: "01 - Der-Wald.mp4" beside "01 - Der Wald.mp4".
+// (#429). So does a twin whose title differs from the winner's only by letters
+// of another script, "02  Lügеn.mp4" with a Cyrillic е, its doubled space
+// sorting it below "02 - Lügen.mp4", and so does a winner whose own title is
+// spliced from two scripts, "02  Cafе́.mp4" or "02  LіttIe.mp4", which the
+// position-by-position comparison cannot pair with the plain spelling. Both
+// rules compare scripts, not glyphs, so "Dark" beside "Дark" withholds the slot
+// as well, while an "l" written for an "I" within Latin does not (#439). Case
+// within the title is on screen, so "01 - pilot.mp4" beside "01 - Pilot.mp4"
+// stays an ordinary duplicate, and so does punctuation inside it:
+// "01 - Der-Wald.mp4" beside "01 - Der Wald.mp4".
 //
 // Two folders claiming one season number are the same problem a level up, which
 // is what a series holding both "Season 1" and "Staffel 01" produces. There the
@@ -396,14 +403,20 @@
 // keep their variation selectors either way; only the comparison drops them.
 // Every rule in this paragraph and the next applies to file names claiming one
 // episode slot and to series folder names exactly as it does to folder names
-// claiming one season; only the extension, padding and title folds above are
-// for files alone.
+// claiming one season; only the extension, padding and title folds above, and
+// the two script rules, are for files claiming one episode slot alone.
 //
 // Reported as they are, the claimants would draw alike in the scan report too,
 // so EscapeLookalikePath writes out whatever this comparison folds away that
 // draws nothing — an extension, padding or separator twin already reads apart;
 // internal/scanner applies it to every lookalike row and marks the claimant the
-// index already plays (#424).
+// index already plays (#424). It writes out only what that comparison folds, and
+// no script is folded, so a pure cross-script pair still draws alike in the
+// report: "01 - Cap.mp4" beside "01 - Сар.mp4" yields two rows that read the
+// same, told apart only by which one carries the Indexed reason, if either does.
+// A pair that also differs in something folded, like the doubled space of
+// "02  Lügеn.mp4", reads apart through that. Escaping letters outside a path's
+// dominant script would close the gap and is a follow-up of #439.
 //
 // Withholding is reported back as scopes as well as rows: ParseSeries names the
 // season numbers and episode slots it withheld in ParsedSeries.WithheldSeasons
@@ -412,14 +425,39 @@
 // then tell a season or episode withheld from one the household removed, and
 // keep its rows while the collision stands rather than drop them (#443).
 //
-// Two kinds of near-twin are deliberately not folded, and such a pair stays an
-// ordinary duplicate decided as any other. A letter from another script that
-// merely looks the same, a Cyrillic "а" for a Latin "a", is a different
-// character: recognising it as a lookalike needs the Unicode confusables data
-// this package does not carry, and a mixed-script library has every right to
-// both. A compatibility variant, such as a fullwidth letter or a superscript,
-// is one compatibility folding (NFKC) would merge, but it looks different on
-// screen, and a household can tell the two names apart.
+// Two kinds of near-twin are deliberately not folded. A letter from another
+// script that merely looks the same, a Cyrillic "а" for a Latin "a", is a
+// different character: renderedName folds no scripts, recognising such a
+// letter as a lookalike needs the Unicode confusables data this package does
+// not carry, and a mixed-script library has every right to two series folders
+// "Cap" and "Сар". A compatibility variant, such as a fullwidth letter or a
+// superscript, is one compatibility folding (NFKC) would merge, but it looks
+// different on screen, and a household can tell the two names apart; that
+// pair stays an ordinary duplicate everywhere.
+//
+// The script rule has one scoped exception: the files claiming one episode
+// slot (#439). Those claimants can never both be indexed, so the only question
+// is whether the byte-first one may win, and withholding costs a legitimate
+// pair no more than a report row each — removing the duplicate brings the
+// episode back. Two questions are put to the winner's title there, neither of
+// them a UTS #39 skeleton. The first is positional: another claimant's title
+// has the same number of runes, and at every position where the two differ
+// both runes are letters of two different scripts, the Common and Inherited
+// pseudo-scripts counting as none. The second is mixed script: the winner's
+// own title spells its letters in more than one script, beyond the
+// combinations UTS #39's Highly Restrictive level allows — Latin with Han,
+// Hiragana and Katakana, Latin with Han and Bopomofo, Latin with Han and
+// Hangul. Both over-approximate on purpose: "Dark" beside "Дark" is withheld
+// though nobody would confuse the letters, two legitimately different titles
+// of equal length in unrelated scripts are withheld rather than decided on
+// bytes, and a legitimate two-script winner title, a Cyrillic title with a
+// Latin word in it, is withheld beside a plain duplicate — reported, not lost.
+// They under-approximate too: a lookalike within one script, an "l" for an "I"
+// or a "1" for an "l", is still decided on bytes. Two folders claiming one
+// season number would fit the same slot argument, but are a separate decision
+// and left as they are; series folders can both be indexed, and
+// ClaimSeriesFolders groups them by a rendered map key that a pairwise
+// positional check cannot be. Both are tracked as a follow-up of #439.
 //
 // A path handed in twice counts as two files, so the second one is reported as
 // a duplicate of the first — identical bytes are the same name, never a
