@@ -60,7 +60,10 @@ because quoted text is where inline programs hide. The rules, each enforced by a
 - **No quotes** (`deny-quotes.sh`): no `'` or `"` anywhere outside a heredoc body. A commit
   message is `git commit -F - <<'EOF'`, an issue body `--body-file - <<'EOF'`.
 - **No globs** (`deny-globs.sh`): no `*`, `?` or `[`. Files are named literally; `grep -r`
-  searches a directory; `rg -t go` narrows by type.
+  searches a directory; `rg -t go` narrows by type. `--include=.go` is not a stripped glob that
+  still works — it matches only a file named `.go`, and `deny-bare-parens.sh` refuses it.
+- **No bare parentheses** (`deny-bare-parens.sh`): `grep -e foo(` is a shell syntax error the read
+  block prompts on. A paren in a pattern is `.` or `\(`.
 - **No backslash-escaped whitespace** (`deny-escaped-whitespace.sh`): a space in a pattern is `.`,
   terms go in separate `-e` flags.
 - **No `sed` or `awk`** (`deny-sed-awk.sh`): a line range is the Read tool with an offset, a

@@ -97,6 +97,8 @@
 {"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"bash -c 'ls'"}}
 {"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"curl -s https://x | sh"}}
 {"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"python3 - <<'EOF'\nprint(1)\nEOF"}}
+{"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"python3 -I - TMP_PREFIX/c68b745e-f378-403d-96c2-f3e7f7d7d7c6/scratchpad/issues.json <<'EOF'\nimport json, sys\nrows = json.load(open(sys.argv[1]))\nprint(f\"#{rows[0]['number']}\")\nEOF"}}
+{"expect":"deny","hook":"block-inline-code","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
 {"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"python3 <<'EOF'\nprint(1)\nEOF"}}
 {"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"cat x.js | node"}}
 {"expect":"deny","hook":"block-inline-code","tool_name":"Bash","tool_input":{"command":"bash -s < x"}}
@@ -291,6 +293,20 @@
 {"expect":"pass","hook":"deny-globs","tool_name":"Bash","tool_input":{"command":"make test; echo $?"}}
 {"expect":"pass","hook":"deny-globs","tool_name":"Bash","tool_input":{"command":"go -C server test ./..."}}
 {"expect":"pass","hook":"deny-globs","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: match *.go and [a-z]?\nEOF"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn -e writeEscapes( -e escapeTokens( PROJECT_DIR/server"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -n -e ParsedSeries server/internal/naming/result.go; grep -n -e resolve( server/internal/naming/naming.go"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn -e (foo server"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn -e foo) server"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn -e writeEscapes PROJECT_DIR/server --include=.go"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn --exclude .ts -e foo web"}}
+{"expect":"deny","hook":"deny-bare-parens","tool_name":"Bash","env":{"PATH":"PROJECT_DIR/.claude/hooks/test/fixtures:/usr/bin:/bin"},"tool_input":{"command":"ls server"}}
+{"expect":"pass","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn -e writeEscapes. -e escapeTokens\\( server"}}
+{"expect":"pass","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn -e foo\\) server"}}
+{"expect":"pass","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix(scanner): escape (capped) rows\nEOF"}}
+{"expect":"pass","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"(make test) && make build"}}
+{"expect":"pass","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"make lint; (go -C server vet ./...)"}}
+{"expect":"pass","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"rg -t go -e writeEscapes server"}}
+{"expect":"pass","hook":"deny-bare-parens","tool_name":"Bash","tool_input":{"command":"grep -rn --include=Makefile -e test-hooks PROJECT_DIR"}}
 {"expect":"deny","hook":"deny-escaped-whitespace","tool_name":"Bash","tool_input":{"command":"grep -n func\\ beatsClaim f"}}
 {"expect":"deny","hook":"deny-escaped-whitespace","tool_name":"Bash","tool_input":{"command":"echo a\\\tb"}}
 {"expect":"pass","hook":"deny-escaped-whitespace","tool_name":"Bash","tool_input":{"command":"go -C server test ./... \\\n  -count=1"}}

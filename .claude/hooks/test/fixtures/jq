@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#
+# Stand-in for a broken `jq` in the fail-closed cases: put first on PATH, it fails every call the way
+# a missing or crashing jq would. Proves a deny hook that cannot read its input denies rather than
+# exiting non-zero, which Claude Code treats as a non-blocking error that lets the call through to a
+# permission prompt.
+#
+exit 1

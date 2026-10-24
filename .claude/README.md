@@ -37,6 +37,11 @@ Every hook reads the tool call as JSON on stdin (with `jq`), decides, and answer
 `permissionDecision` — or, for the Stop hook, with `{"decision":"block"}`. Order matters only in that
 the first decision wins; the deny-only hooks are independent of one another.
 
+A hook that exits non-zero is a non-blocking error to Claude Code: the call goes on to the normal
+permission flow as if the hook had not run. `block-inline-code.sh` and `deny-bare-parens.sh` therefore
+fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
+`hooks/test/fixtures/jq` stub, put first on `PATH`, is how their cases prove it.
+
 ### `PreToolUse(Bash)`, in registration order
 
 | Hook | Direction | |
@@ -55,6 +60,7 @@ the first decision wins; the deny-only hooks are independent of one another.
 | `deny-quotes.sh` | deny | Any `'` or `"` outside a heredoc body. |
 | `deny-escaped-whitespace.sh` | deny | A backslash before a space or tab, or a backslash-newline glued to a word. |
 | `deny-globs.sh` | deny | `*`, `?` or `[` anywhere outside a heredoc body. |
+| `deny-bare-parens.sh` | deny | A `(` outside command position, substitution or a keyword (`grep -e foo(`), a `)` with nothing open, and `--include`/`--exclude` given a bare extension (`--include=.go`, a glob with its `*` stripped). Escaped or quoted parens pass. Rules in `lib/paren-check.pl`. |
 | `deny-sed-awk.sh` | deny | `sed`, `awk` or `gawk` in command position, behind `xargs`/`env`/`exec` included. |
 | `deny-outside-paths.sh` | deny | A `~` path, a `..` component, or an absolute path outside the project, the `/private/tmp/claude-*` scratch root and `/dev/`. |
 | `deny-brace-quote.sh` | deny | `{` immediately followed by a quote outside a quoted-delimiter heredoc body. |
