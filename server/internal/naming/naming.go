@@ -256,13 +256,14 @@ func anchorsNext(number int, truncated bool) bool {
 //
 // The result is never empty, and never made only of characters this package
 // recognises as invisible. A pass-through and two fallback stages, each
-// reached only when the one before it yielded nothing that renders: a folder name that parses to no title falls
-// back to itself scrubbed and collapsed, and one that is nothing but characters
-// this package would elsewhere strip, trim or collapse — the two kept zero-width
-// joiners among them, whitespace of every kind, and the default-ignorables
-// outside category Cf such as the Hangul fillers — leaves even that rendering
-// as nothing and falls back to itself marked instead of stripped or collapsed,
-// one U+FFFD per rune (#382, #386, #420). A folder named in a no-break space, a
+// reached only when the one before it yielded nothing that renders: a folder
+// name that parses to no title falls back to itself scrubbed and collapsed,
+// and one that is nothing but characters this package would elsewhere strip,
+// trim or collapse — the two kept zero-width joiners among them, whitespace of
+// every kind, the default-ignorables outside category Cf such as the Hangul
+// fillers, and the blank glyphs — leaves even that rendering as nothing and
+// falls back to itself marked instead of stripped or collapsed, one U+FFFD per
+// rune (#382, #386, #420, #451). A folder named in a no-break space, a
 // bare space or a Hangul filler alone therefore comes back as a mark that draws
 // as something, not as a blank tile. ParsedSeries.Title's doc carries the same
 // chain from the field's side, and ParsedMovie.Title's says why a series,
@@ -287,19 +288,20 @@ func seriesTitle(folder, parsedTitle string) string {
 	// (#387) and which parseTitleAndYear refuses whatever is left of (#342),
 	// and so does one named only in the Hangul fillers or the other
 	// default-ignorables outside category Cf, which the trim takes on the
-	// same terms (#420). A series always has a folder to show, so it falls
-	// back to the folder name scrubbed and collapsed rather than indexed
-	// under a blank, which would sort first in the title index and render as
-	// an unclickable tile. Collapsed through strings.Fields the same as every
-	// other title in this package: a folder of nothing but whitespace-control
-	// characters leaves nothing behind once those are recognised as the
-	// separators they are, which is exactly the blank tile this fallback
-	// exists to avoid. A
-	// folder of nothing but kept joiners or those default-ignorables comes out
-	// of this scrub non-empty by design — neither is dropped, and neither is
-	// whitespace for strings.Fields — and still renders as nothing, which is
-	// why the test below asks visiblyEmpty rather than != "" and routes such a
-	// folder on to the marking (#382, #420).
+	// same terms (#420), and so does one named only in the blank glyphs
+	// isBlankGlyph names, which it takes as well (#451). A series always has
+	// a folder to show, so it falls back to the folder name scrubbed and
+	// collapsed rather than indexed under a blank, which would sort first in
+	// the title index and render as an unclickable tile. Collapsed through
+	// strings.Fields the same as every other title in this package: a folder
+	// of nothing but whitespace-control characters leaves nothing behind once
+	// those are recognised as the separators they are, which is exactly the
+	// blank tile this fallback exists to avoid. A folder of nothing but kept
+	// joiners, those default-ignorables or the blank glyphs comes out of this
+	// scrub non-empty by design — none is dropped, and none is whitespace for
+	// strings.Fields — and still renders as nothing, which is why the test
+	// below asks visiblyEmpty rather than != "" and routes such a folder on to
+	// the marking (#382, #420, #451).
 	title := strings.Join(strings.Fields(StripControlAndBidi(folder)), " ")
 	if !visiblyEmpty(title) {
 		return title
@@ -309,21 +311,24 @@ func seriesTitle(folder, parsedTitle string) string {
 	// scrub and this is the one fallback that marks rather than removes —
 	// every caller elsewhere in this package can afford to drop these
 	// characters because something else in the name survives to be the
-	// title, and here nothing does. Marked rather than kept verbatim: an unterminated
-	// directional override reorders whatever renders after it, not just the
-	// characters inside the string it came from, so a folder that is a bidi
-	// override alone would still spoof its own surroundings if it reached a
-	// client unmarked. The joiners are marked here too, the one place in the
-	// package they are marked rather than kept as content or trimmed off an
-	// edge (#387): a title of one joiner is the same invisible tile an empty
-	// one would be, and with nothing visible beside it there is no word for
-	// the marking to corrupt (#382). So is whitespace, control or not, the one
+	// title, and here nothing does. Marked rather than kept verbatim: an
+	// unterminated directional override reorders whatever renders after it,
+	// not just the characters inside the string it came from, so a folder that
+	// is a bidi override alone would still spoof its own surroundings if it
+	// reached a client unmarked. The joiners are marked here too, the one
+	// place in the package they are marked rather than kept as content or
+	// trimmed off an edge (#387): a title of one joiner is the same invisible
+	// tile an empty one would be, and with nothing visible beside it there is
+	// no word for the marking to corrupt (#382). So is whitespace, control or
+	// not, the one
 	// place in the package it is marked rather than collapsed: a folder named
 	// in a lone space, no-break or otherwise, has nothing for that space to
 	// keep apart, and left standing it is the blank tile this fallback exists
-	// to avoid (#386). So, last, is a default-ignorable outside category Cf —
-	// a Hangul filler, U+034F, a lone variation selector: content beside a
-	// letter elsewhere, it has nothing here to sit beside (#420).
+	// to avoid (#386). So is a default-ignorable outside category Cf — a
+	// Hangul filler, U+034F, a lone variation selector: content beside a
+	// letter elsewhere, it has nothing here to sit beside (#420). So, last, is
+	// a blank glyph such as U+2800 BRAILLE PATTERN BLANK: a symbol that draws
+	// an empty cell, left standing it is that same blank tile (#451).
 	//
 	// folder rather than title, and only safe because this line stands behind
 	// the return above: title is folder scrubbed and collapsed, so nothing
@@ -879,7 +884,10 @@ func renderedEpisodeName(name string) string {
 // and trims them off its edges (drawsNothing, #420). The
 // Hangul fillers are the exception within that set: most fonts draw them as a
 // blank with width, so they count as whitespace here rather than vanishing, and
-// "Die" plus U+3164 plus "Anfänge" compares as "Die Anfänge". Case is
+// "Die" plus U+3164 plus "Anfänge" compares as "Die Anfänge". The blank
+// glyphs isBlankGlyph names are read as a space the same way, since the title
+// rules count them as drawing nothing and two folders whose titles come out
+// identical must compare as lookalikes (#451). Case is
 // deliberately left alone: "season 01" and "Season 01" look different, and stay
 // an ordinary duplicate.
 //
@@ -904,8 +912,9 @@ func renderedName(name string) string {
 	// than being dropped and gluing "Season\r01" into "Season01" (#399).
 	// A Hangul filler is checked before the drop because ignorableBeyondFormat
 	// also matches it; mapped to a space, strings.Fields collapses it below.
+	// A blank glyph is read as a space on the same terms (#451).
 	dropped := strings.Map(func(r rune) rune {
-		if isHangulFiller(r) {
+		if isHangulFiller(r) || isBlankGlyph(r) {
 			return ' '
 		}
 
@@ -1138,8 +1147,8 @@ func isHangulFiller(r rune) bool {
 //     the prepended concatenation marks, which draw and so are left as they
 //     are (#421), the two joiners, U+034F COMBINING GRAPHEME JOINER, the
 //     variation selectors and the other default-ignorable code points;
-//   - whitespace other than U+0020 SPACE, and the Hangul fillers, which
-//     renderedName reads as a space;
+//   - whitespace other than U+0020 SPACE, the Hangul fillers and the blank
+//     glyphs isBlankGlyph names (#451), which renderedName reads as a space;
 //   - a U+0020 that renderedName or renderedFileName would collapse or trim: at
 //     either end of a segment, beside another space, or beside the dot before a
 //     file's extension;
@@ -1379,10 +1388,11 @@ func escapeTokens(p string) []escapeToken {
 func markDroppedRunes(tokens []escapeToken) {
 	for k := range tokens {
 		r := tokens[k].r
-		// INVARIANT: covers renderedName's drop predicate (its Hangul fillers fall
-		// under ignorableBeyondFormat); TestEscapeCoversRenderedName fails on drift.
+		// INVARIANT: covers renderedName's rune map (its Hangul fillers fall
+		// under ignorableBeyondFormat, its blank glyphs are named here);
+		// TestEscapeCoversRenderedName fails on drift.
 		if r == '\\' || dropsFromTitle(r) || isKeptJoiner(r) || ignorableBeyondFormat(r) ||
-			(unicode.IsSpace(r) && r != ' ') {
+			isBlankGlyph(r) || (unicode.IsSpace(r) && r != ' ') {
 			tokens[k].escape = true
 		}
 	}

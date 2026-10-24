@@ -29,7 +29,7 @@
 //     joiner's place or between two of them, which the collapse ahead of the
 //     year rule takes care of before the trim ever sees it (#391), and for a
 //     Hangul filler in the joiner's place, which keeps the year as the title
-//     the same way (#420)
+//     the same way (#420), as a braille pattern blank there does (#451)
 //  3. a name that is already spaced is left alone, nothing is stripped as a
 //     release tag, and a trailing dot-segment that is not an extension is kept —
 //     checks: ParsedMovie.Title, ParsedMovie.Year
@@ -40,7 +40,9 @@
 //     zero-width joiners, which survive stripping but render as nothing
 //     (#342), and ones made of nothing but each of the four Hangul fillers, a
 //     combining grapheme joiner, a variation selector-16 or -17, two fillers
-//     either side of a space, or a filler beside a joiner (#420) — checks:
+//     either side of a space, or a filler beside a joiner (#420), and ones
+//     made of nothing but a braille pattern blank or a musical null notehead,
+//     glyphs that draw as a blank (#451) — checks:
 //     Unmatched.Reason, Unmatched.Path, ParsedMovie.Title
 //  6. a path that is not below the library root — checks: Unmatched.Reason,
 //     Unmatched.Path being empty rather than a piece of a mount point,
@@ -56,7 +58,8 @@
 //     one is, the zero-width joiner and non-joiner are the one pair left
 //     alone between two letters but trimmed at either end of a title along
 //     with the separators they would otherwise shield (#387), a Hangul filler
-//     at either end is trimmed the same way, a variation selector after a
+//     at either end is trimmed the same way, as is a braille pattern blank,
+//     which is kept between two letters (#451), a variation selector after a
 //     dangling separator goes with it while one after a heart or a kanji is
 //     kept as the content it is, before a bracketed year as well (#420), a
 //     prepended concatenation mark is kept in a title though it is category Cf
@@ -144,6 +147,9 @@ import (
 // a title made only of them is no title, and one at a title's edge comes off
 // with the separators (#420) — except a variation selector after a rune that
 // stays, which is content choosing that rune's presentation.
+// braillePatternBlank and musicalNullNotehead are not default-ignorable at
+// all, but are drawn as a blank, and the title rules treat them as the
+// fillers are treated (#451).
 const (
 	// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE, which renders everything
 	// after it in reverse until something ends it.
@@ -308,6 +314,17 @@ const (
 	// halfwidthHangulFiller is U+FFA0 HALFWIDTH HANGUL FILLER, hangulFiller's
 	// halfwidth form.
 	halfwidthHangulFiller = string(rune(0xFFA0))
+	// braillePatternBlank is U+2800 BRAILLE PATTERN BLANK, the braille cell with
+	// no dots raised: a symbol (So) by category and not default-ignorable by
+	// property, so nothing Unicode says marks it as invisible, yet every font
+	// that has it draws a blank, and a title of nothing but it rendered as a
+	// blank tile (#451).
+	braillePatternBlank = string(rune(0x2800))
+	// musicalNullNotehead is U+1D159 MUSICAL SYMBOL NULL NOTEHEAD, the other
+	// blank glyph the title rules name: a symbol outside the Basic Multilingual
+	// Plane that draws nothing, so a rule naming the braille blank alone would
+	// index a title of it (#451).
+	musicalNullNotehead = string(rune(0x1D159))
 	// arabicNumberSign is U+0600 ARABIC NUMBER SIGN, a Prepended_Concatenation_Mark:
 	// category Cf like formatZeroWidthSpace, yet it draws a sign spanning the
 	// digits after it, so the title rules keep it (#421).
@@ -795,6 +812,16 @@ func TestParseMovie(t *testing.T) {
 				want: "(1982)",
 				year: nil,
 			},
+			{
+				// The filler row above for a blank glyph (#451): a symbol by
+				// category, so nothing scrubs or collapses it, and before
+				// drawsNothing named it the year was lifted and the film titled
+				// with the blank.
+				name: "a braille pattern blank beside a bracketed year, which keeps the year and loses the blank",
+				path: braillePatternBlank + " (1982).mp4",
+				want: "(1982)",
+				year: nil,
+			},
 		}
 
 		for _, tc := range tests {
@@ -1109,6 +1136,22 @@ func TestParseMovie(t *testing.T) {
 				path:     hangulFiller + zeroWidthJoiner + ".mp4",
 				wantPath: hangulFiller + zeroWidthJoiner + ".mp4",
 			},
+			{
+				// The #451 report: not default-ignorable, so no rule built on
+				// that property sees it, yet drawn as a blank, and a film titled
+				// with it alone rendered as a blank tile.
+				name:     "a name that is nothing but a braille pattern blank",
+				path:     braillePatternBlank + ".mp4",
+				wantPath: braillePatternBlank + ".mp4",
+			},
+			{
+				// The other blank glyph, outside the Basic Multilingual Plane: a
+				// fix naming U+2800 alone would pass the row above and still
+				// index this.
+				name:     "a name that is nothing but a musical null notehead",
+				path:     musicalNullNotehead + ".mp4",
+				wantPath: musicalNullNotehead + ".mp4",
+			},
 		}
 
 		for _, tc := range tests {
@@ -1408,6 +1451,29 @@ func TestParseMovie(t *testing.T) {
 				name: "a leading Hangul filler shielding the separator behind it",
 				path: hangulFiller + " - Der Wald.mp4",
 				want: "Der Wald",
+				year: nil,
+			},
+			{
+				// The filler rows above for a blank glyph (#451): left standing
+				// it shielded the separator from the trim the same way.
+				name: "a trailing braille pattern blank shielding the separator in front of it",
+				path: "Der Wald - " + braillePatternBlank + ".mp4",
+				want: "Der Wald",
+				year: nil,
+			},
+			{
+				name: "a leading braille pattern blank shielding the separator behind it",
+				path: braillePatternBlank + " - Der Wald.mp4",
+				want: "Der Wald",
+				year: nil,
+			},
+			{
+				// The guard on the two rows above: the trim takes the blank at an
+				// edge only, and between two letters it is left as written, as a
+				// filler or a joiner there is.
+				name: "a braille pattern blank between two letters, kept as written",
+				path: "Der" + braillePatternBlank + "Wald.mp4",
+				want: "Der" + braillePatternBlank + "Wald",
 				year: nil,
 			},
 			{

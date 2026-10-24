@@ -44,9 +44,10 @@ const (
 const titleSeparators = " -–—_.:"
 
 // trimTitle trims titleSeparators and every rune drawsNothing names — the two
-// kept zero-width joiners, every rune unicode.IsSpace reports, and the
-// default-ignorable runes outside category Cf — from either end of s, and is
-// the one trim every title-building site uses.
+// kept zero-width joiners, every rune unicode.IsSpace reports, the
+// default-ignorable runes outside category Cf, and the blank glyphs
+// isBlankGlyph names (#451) — from either end of s, and is the one trim every
+// title-building site uses.
 //
 // The default-ignorables are in it for the reason the joiners are, below: a
 // Hangul filler between "07 - " and the words shielded the dash exactly as a
@@ -149,12 +150,13 @@ var separatorReplacer = strings.NewReplacer(".", " ", "_", " ")
 // The title comes back empty for a name that had nothing else in it — nothing
 // but separators or whitespace, nothing but the characters StripControlAndBidi
 // removes, or nothing but the runes it keeps that still draw nothing: the two
-// zero-width joiners, and the default-ignorables outside category Cf such as
-// the Hangul fillers. The trim below takes those off alongside the separators
-// (trimTitle, #387, #391, #420), and visiblyEmpty is the backstop for them
-// rather than the thing that catches them here (#342). What that means is the
-// caller's to decide: ParseMovie reports the file as unmatched, ParseSeries
-// falls back to the folder name through seriesTitle.
+// zero-width joiners, the default-ignorables outside category Cf such as
+// the Hangul fillers, and the blank glyphs isBlankGlyph names. The trim below
+// takes those off alongside the separators (trimTitle, #387, #391, #420,
+// #451), and visiblyEmpty is the backstop for them rather than the thing that
+// catches them here (#342). What that means is the caller's to decide:
+// ParseMovie reports the file as unmatched, ParseSeries falls back to the
+// folder name through seriesTitle.
 func parseTitleAndYear(name string) (string, *int) {
 	// Stripped before anything else runs, not after: extractYear's bracketed-
 	// year probe is a fixed-width scan from the bracket, and a bidi character
@@ -176,13 +178,13 @@ func parseTitleAndYear(name string) (string, *int) {
 
 	// A backstop here rather than the test that catches an invisible title.
 	// The collapse above runs before the trim, and the trim's cutset is every
-	// rune this discounts plus the separators (#387, #391, #420), so a name of
-	// nothing but joiners, whitespace or the default-ignorables outside
-	// category Cf — a Hangul filler, U+034F, a lone variation selector — is ""
-	// by here, the whitespace twice over. Kept regardless, because refusing
-	// the invisible tile ReasonNoTitle exists to refuse (#342) is this
-	// function's own contract, not something to leave resting on either of
-	// those staying as it is.
+	// rune this discounts plus the separators (#387, #391, #420, #451), so a
+	// name of nothing but joiners, whitespace, the default-ignorables outside
+	// category Cf — a Hangul filler, U+034F, a lone variation selector — or
+	// the blank glyphs isBlankGlyph names is "" by here, the whitespace twice
+	// over. Kept regardless, because refusing the invisible tile ReasonNoTitle
+	// exists to refuse (#342) is this function's own contract, not something
+	// to leave resting on either of those staying as it is.
 	//
 	// nil rather than year, and not only for tidiness. extractYear applies
 	// the same test to what a bracketed year leaves behind, so year is
@@ -238,10 +240,10 @@ func normalizeSeparators(name string) string {
 // leadingNumber and parseSeasonFolder use to build theirs: scrubbed of
 // control and bidi-formatting characters, trimmed of separators and of every
 // rune that draws nothing (drawsNothing — the two kept zero-width joiners,
-// whitespace of any kind and the default-ignorables outside category Cf), and
-// with dots and underscores normalised to spaces. It returns "" for a
-// remainder that renders as nothing, never a string that looks empty but is
-// not — trim first, collapse second is why.
+// whitespace of any kind, the default-ignorables outside category Cf and the
+// blank glyphs, #451), and with dots and underscores normalised to spaces. It
+// returns "" for a remainder that renders as nothing, never a string that
+// looks empty but is not — trim first, collapse second is why.
 //
 // Scrubbed before the trim, not after: a control or bidi character sitting
 // right at either end would otherwise block the trim from reaching a real
@@ -425,11 +427,12 @@ func dropsFromTitle(r rune) bool {
 // The result is empty for a name that was nothing but the characters this
 // removes outright; it is not empty for a name that was nothing but invalid
 // UTF-8, which comes back as a run of U+FFFD instead, nor for one that was
-// nothing but the two kept joiners or the default-ignorables outside category
-// Cf — a Hangul filler, U+034F, a variation selector — which come back exactly
-// as they went in. Nor is it empty for a name of nothing but a prepended
-// concatenation mark, but that one needs no answer: a mark draws, so it is a
-// real, non-empty title that no trim or visiblyEmpty test refuses (#421).
+// nothing but the two kept joiners, the default-ignorables outside category
+// Cf — a Hangul filler, U+034F, a variation selector — or the blank glyphs
+// (#451), which come back exactly as they went in. Nor is it empty for a name
+// of nothing but a prepended concatenation mark, but that one needs no
+// answer: a mark draws, so it is a real, non-empty title that no trim or
+// visiblyEmpty test refuses (#421).
 // Each of the other three already has an answer further down. An
 // empty result is what a name of nothing but separators leaves behind anyway;
 // a run of U+FFFD is treated as a title rather than as empty; and a name of
@@ -478,12 +481,13 @@ func StripControlAndBidi(s string) string {
 // them; unlike the marks they draw nothing, which is why every rule below
 // treats them as invisible. scrubExtensionBoundary goes the
 // other way and drops them, since its scrub has no title to preserve (#338).
-// drawsNothing reads it as one of its three clauses, beside whitespace and the
-// default-ignorables outside category Cf (#420), and through drawsNothing it
-// serves three more purposes at once. markControlAndBidi marks the joiners
-// along with everything else it is handed — the rest of Cf, the controls,
-// whitespace of every kind and those default-ignorables — because by the time
-// it runs nothing visible is left for them to join (#382, #386). visiblyEmpty
+// drawsNothing reads it as one of its four clauses, beside whitespace, the
+// default-ignorables outside category Cf (#420) and the blank glyphs (#451),
+// and through drawsNothing it serves three more purposes at once.
+// markControlAndBidi marks the joiners along with everything else it is
+// handed — the rest of Cf, the controls, whitespace of every kind and those
+// default-ignorables — because by the time it runs nothing visible is left
+// for them to join (#382, #386). visiblyEmpty
 // neither keeps, drops nor marks: it asks of a finished title, of what a
 // bracketed year would leave behind, and of what each series-side site built,
 // whether runes like a joiner are all that is left (#342, #382). trimTitle
@@ -512,8 +516,9 @@ func isPrependedConcatenationMark(r rune) bool {
 }
 
 // visiblyEmpty reports whether s renders as nothing: every rune in it is one
-// drawsNothing names — whitespace, one of the two kept joiners, or a
-// default-ignorable rune outside category Cf.
+// drawsNothing names — whitespace, one of the two kept joiners, a
+// default-ignorable rune outside category Cf, or a blank glyph isBlankGlyph
+// names.
 //
 // It is asked at every site that turns a scrubbed remainder into a title,
 // always of text that has already been through StripControlAndBidi and
@@ -530,8 +535,9 @@ func isPrependedConcatenationMark(r rune) bool {
 // non-empty here like any letter (#421) — and the whitespace collapse and
 // the trim take what is left at the edges. So the only things that can still
 // be in such a string without showing are the runes StripControlAndBidi keeps
-// that draw nothing — the two joiners and the default-ignorables outside
-// category Cf (#420) — and the spaces standing between them.
+// that draw nothing — the two joiners, the default-ignorables outside
+// category Cf (#420) and the blank glyphs (#451) — and the spaces standing
+// between them.
 //
 // How much of that is actually reachable differs by site. Since trimTitle's
 // cutset became every rune this predicate discounts, through the drawsNothing
@@ -554,11 +560,13 @@ func isPrependedConcatenationMark(r rune) bool {
 // — the Hangul fillers, U+034F COMBINING GRAPHEME JOINER, a variation
 // selector with nothing to select — survives StripControlAndBidi and draws
 // nothing of its own, so a title of nothing but those is as empty as one of
-// nothing but joiners and is discounted here through drawsNothing (#420). A
-// rune outside that property that a font nevertheless draws as blank —
-// U+2800 BRAILLE PATTERN BLANK — is a glyph as far as this package can tell,
-// and a title of nothing but one still goes through: the same line
-// StripControlAndBidi draws in refusing to be a general Unicode sanitiser.
+// nothing but joiners and is discounted here through drawsNothing (#420).
+// Beyond that property the package goes only as far as the symbols isBlankGlyph
+// names, whose glyph is empty by design — U+2800 BRAILLE PATTERN BLANK above
+// all (#451). Any other rune a font merely happens to draw blank is a glyph as
+// far as this package can tell, and a title of nothing but one still goes
+// through: the same line StripControlAndBidi draws in refusing to be a general
+// Unicode sanitiser.
 //
 // The joiners are kept as content beside a letter, not as a title on their
 // own: a Persian or Indic word carries them between its letters, and losing
@@ -571,9 +579,9 @@ func isPrependedConcatenationMark(r rune) bool {
 // (#387), and nothing at a trimmed edge is out of its reach any more, a
 // no-break space (#391) or a Hangul filler (#420) included; what is left for
 // this predicate is the remainder nobody trimmed, seriesTitle's, and the
-// empty string. What a
-// caller does with a true answer is its own: a film is reported, a series
-// folder is marked instead, a season or episode title is simply absent (#382).
+// empty string. What a caller does with a true answer is its own: a film is
+// reported, a series folder is marked instead, a season or episode title is
+// simply absent (#382).
 //
 // The empty string is visibly empty too, trivially, which is what lets every
 // caller ask this in place of a test for "" rather than beside one.
@@ -600,19 +608,41 @@ func visiblyEmpty(s string) bool {
 
 // drawsNothing reports whether r is a rune StripControlAndBidi keeps that
 // nevertheless renders as nothing of its own: whitespace, one of the two kept
-// joiners, or one of the default-ignorable runes outside category Cf that
+// joiners, one of the default-ignorable runes outside category Cf that
 // ignorableBeyondFormat names — a Hangul filler, a combining grapheme joiner,
-// a variation selector (#420). The Cf part of the default-ignorable set is not
-// here because StripControlAndBidi drops it before any title rule looks. Nor
-// are the Cf runes StripControlAndBidi keeps outside that set, the prepended
+// a variation selector (#420) — or a blank glyph isBlankGlyph names (#451).
+// The Cf part of the default-ignorable set is not here because
+// StripControlAndBidi drops it before any title rule looks. Nor are the Cf
+// runes StripControlAndBidi keeps outside that set, the prepended
 // concatenation marks: each draws a visible sign, so a title of nothing but
-// one renders and is not empty (#421).
+// one renders and is not empty (#421). The fourth clause, isBlankGlyph, takes
+// the few ordinary symbols whose glyph is empty by design.
 //
 // It is the one predicate visiblyEmpty, trimTitle and markControlAndBidi
 // share, so what a title counts as invisible, what comes off its edges and
 // what a series-folder fallback marks cannot drift apart.
 func drawsNothing(r rune) bool {
-	return unicode.IsSpace(r) || isKeptJoiner(r) || ignorableBeyondFormat(r)
+	return unicode.IsSpace(r) || isKeptJoiner(r) || ignorableBeyondFormat(r) || isBlankGlyph(r)
+}
+
+// isBlankGlyph reports whether r is one of the symbols whose glyph is drawn
+// empty on purpose: U+2800 BRAILLE PATTERN BLANK, the braille cell with no
+// dots raised, and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD, a notehead with no
+// ink. Both are category So, neither default-ignorable nor whitespace, so no
+// other clause of drawsNothing reaches them, yet a name of nothing but either
+// renders as the same blank tile a Hangul filler does — which is what lists of
+// characters for faking an empty name offer them for (#451). No stdlib table
+// singles them out, hence the switch. U+16FE4 KHITAN SMALL SCRIPT FILLER is
+// left out deliberately: it is a combining mark that a shaper draws as a
+// dotted circle when nothing precedes it, and few fonts cover the script at
+// all, so on its own it is rarely blank.
+func isBlankGlyph(r rune) bool {
+	switch r {
+	case 0x2800, 0x1D159:
+		return true
+	default:
+		return false
+	}
 }
 
 // markControlAndBidi replaces every rune in s this package treats as
@@ -625,15 +655,17 @@ func drawsNothing(r rune) bool {
 // collapses through strings.Fields or trims off an edge (#391), plus the
 // default-ignorables outside category Cf — the Hangul fillers, U+034F, a
 // variation selector — that StripControlAndBidi keeps as well and the trim
-// takes off an edge (#420). It covers the union of what StripControlAndBidi
-// removes and what visiblyEmpty discounts, on purpose — and one class more,
-// the prepended concatenation marks StripControlAndBidi keeps, which the
-// blanket Cf test takes as well. That excess is unreachable rather than a
-// carve-out to add: a mark draws, so a folder holding one never passes the
-// caller's visiblyEmpty guard and never reaches here (#421). The visiblyEmpty half
-// is shared rather than copied — both read drawsNothing, so widening that
-// widens this in the same edit — while the StripControlAndBidi half is still
-// spelled out here, and a class that scrub starts dropping has to be added
+// takes off an edge (#420), plus the blank glyphs isBlankGlyph names, kept and
+// trimmed on the same terms (#451). It covers the union of what
+// StripControlAndBidi removes and what visiblyEmpty discounts, on purpose —
+// and one class more, the prepended concatenation marks StripControlAndBidi
+// keeps, which the blanket Cf test takes as well. That excess is unreachable
+// rather than a carve-out to add: a mark draws, so a folder holding one never
+// passes the caller's visiblyEmpty guard and never reaches here (#421). The
+// visiblyEmpty half is shared rather than copied — both read drawsNothing, so
+// widening that widens this in the same edit — while the StripControlAndBidi
+// half is still spelled out here, and a class that scrub starts dropping has
+// to be added
 // here too, or a folder made only of the new rune comes back from here still
 // rendering as nothing. A sweep of the whole code space in
 // guards_internal_test.go is there to catch either half drifting (#386).
@@ -665,9 +697,10 @@ func drawsNothing(r rune) bool {
 // coming back as that same blank (#386). A Hangul filler, U+034F or a lone
 // variation selector still in s is marked on the same terms: kept as content
 // beside a letter elsewhere, it has nothing here to sit beside, and left
-// standing it is that blank too (#420). On the one path that reaches this,
-// every rune of s meets one of the three tests above — that is what the
-// caller's visiblyEmpty guard establishes — so what comes back is one U+FFFD
+// standing it is that blank too (#420), and so is a blank glyph isBlankGlyph
+// names (#451). On the one path that reaches this, every rune of s meets one
+// of the three tests above — that is what the caller's visiblyEmpty guard
+// establishes — so what comes back is one U+FFFD
 // per rune of the folder, spaces and all. That is a precondition, not a
 // property of the function — pointed at text that still renders, it would
 // mark the joiners inside a Persian or Indic word, the selector after an
@@ -714,7 +747,8 @@ func markControlAndBidi(s string) string {
 // so a joiner followed by "(1982)" keeps the bracketed year as its title too,
 // rather than lifting it out and leaving nothing that renders behind. A
 // Hangul filler or another default-ignorable outside category Cf in the
-// joiner's place is held to it as well (#420).
+// joiner's place is held to it as well (#420), and so is a blank glyph such
+// as U+2800 BRAILLE PATTERN BLANK (#451).
 //
 // "Survives" is measured after the trim, and that trim reaches through a
 // joiner, or any other rune that draws nothing, to the separator behind it
@@ -765,7 +799,8 @@ func extractYear(name string) (string, *int) {
 		// reached here — and the trim covers every whitespace rune
 		// regardless (#391). A Hangul filler or another default-ignorable
 		// outside category Cf in the joiner's place comes off the same way,
-		// since the trim's cutset is drawsNothing (#420). The bracketed year
+		// since the trim's cutset is drawsNothing (#420), and so does a blank
+		// glyph such as U+2800 BRAILLE PATTERN BLANK (#451). The bracketed year
 		// stays the title exactly as "(1982)" on its own does (#342), and
 		// this test is the backstop for that rather than what decides it.
 		//

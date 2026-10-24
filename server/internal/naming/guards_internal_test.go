@@ -27,7 +27,8 @@
 //     here stays because it is the one place the rune-for-rune rule — joiners,
 //     an override, both ends of the control range, whitespace of every kind
 //     whether it is a control character or not, a non-joiner format character,
-//     the default-ignorables outside category Cf (#420), an ordinary rune and
+//     the default-ignorables outside category Cf (#420), a blank glyph
+//     (#451), an ordinary rune and
 //     a space beside ordinary text — is pinned together,
 //     where the end-to-end rows cover one shape at a time.
 //   - seasonGroup.resolve's empty-folder answer needs a group with no files,
@@ -49,8 +50,9 @@
 //     a directional override, the C0 and C1 ends of the control range, a
 //     whitespace control character, a non-control space, an ideographic
 //     space, a non-bidi format character, a Hangul filler, a combining
-//     grapheme joiner and a supplementary variation selector (#420), and
-//     ordinary runes with a space between them
+//     grapheme joiner and a supplementary variation selector (#420), a
+//     braille pattern blank (#451), and ordinary runes with a space between
+//     them
 //  4. a season folder that collected no file yields no season — checks: the
 //     *ParsedSeason and the []Unmatched seasonGroup.resolve returns, with and
 //     without an anchor and a forced mode
@@ -252,6 +254,9 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 		combiningGraphemeJoiner = string(rune(0x034F))
 		// variationSelector17 is U+E0100, a supplementary variation selector.
 		variationSelector17 = string(rune(0xE0100))
+		// braillePatternBlank is U+2800, a symbol (So) by category and not
+		// default-ignorable, yet drawn as a blank (#451).
+		braillePatternBlank = string(rune(0x2800))
 	)
 
 	tests := []struct {
@@ -343,6 +348,14 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 			want: replacementChar,
 		},
 		{
+			// Outside Default_Ignorable_Code_Point altogether, so no ignorable
+			// test reaches it: marked only because drawsNothing names the blank
+			// glyphs. A folder of one used to come back as the blank (#451).
+			name: "a braille pattern blank",
+			in:   braillePatternBlank,
+			want: replacementChar,
+		},
+		{
 			// The predicate on its own, both ways at once: an ordinary rune
 			// passes through untouched and the space between two of them does
 			// not. This is not a shape ParseSeries ever produces — the function
@@ -383,9 +396,10 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 // runes only; this is what turns the hand-sync into a failing test when
 // someone widens what the scrub drops and forgets the marking, or splits the
 // shared predicate apart again. A widening of the visiblyEmpty half has
-// happened once already: #420 added the default-ignorables outside category Cf — the
+// happened twice already: #420 added the default-ignorables outside category Cf — the
 // Hangul fillers, U+034F and the variation selectors — through drawsNothing,
-// and this sweep is what held the two together across that change.
+// and #451 the blank glyphs isBlankGlyph names, and this sweep is what held
+// the two together across both changes.
 //
 // The whole code space is swept rather than a sample, because the cost is a
 // few million cheap calls and the alternative is guessing which block the next
@@ -421,19 +435,21 @@ func TestMarkingCoversEverythingInvisible(t *testing.T) {
 
 // TestTrimCoversEverythingVisiblyEmpty pins the second relation trimTitle's
 // cutset rests on: every rune visiblyEmpty discounts — the two kept
-// zero-width joiners, every unicode.IsSpace rune and, since #420, every
-// default-ignorable rune outside category Cf — is also a rune trimTitle
-// removes, so a string of nothing but such runes trims to "" regardless of how
-// many there are or how they interleave (#387, #391, #420). Five comments
-// across this package call a visiblyEmpty call downstream of trimTitle a pure
-// backstop on the strength of that inclusion holding; nothing but prose held
-// it before this test, the same shape TestMarkingCoversEverythingInvisible
-// guards for markControlAndBidi. Both now read drawsNothing, so the inclusion
-// is shared code rather than a hand-sync, but the trim reaches it through a
-// right edge with a rule of its own and could be split from it again. Widen
-// visiblyEmpty or narrow the trim without the other following, and this is
-// what fails rather than five stale comments going undetected. #420 was such a widening, and the variation
-// selectors are the one place the two do not share a predicate outright: a
+// zero-width joiners, every unicode.IsSpace rune, since #420 every
+// default-ignorable rune outside category Cf and since #451 the blank glyphs
+// isBlankGlyph names — is also a rune trimTitle removes, so a string of
+// nothing but such runes trims to "" regardless of how many there are or how
+// they interleave (#387, #391, #420, #451). Five comments across this package
+// call a visiblyEmpty call downstream of trimTitle a pure backstop on the
+// strength of that inclusion holding; nothing but prose held it before this
+// test, the same shape TestMarkingCoversEverythingInvisible guards for
+// markControlAndBidi. Both now read drawsNothing, so the inclusion is shared
+// code rather than a hand-sync, but the trim reaches it through a right edge
+// with a rule of its own and could be split from it again. Widen visiblyEmpty
+// or narrow the trim without the other following, and this is what fails
+// rather than five stale comments going undetected. #420 and #451 were such
+// widenings, and the variation selectors are the one place the two do not
+// share a predicate outright: a
 // selector at the right edge comes off only with the rune before it, so a
 // lone selector here is taken by the left pass, and the right edge's own rule
 // is pinned by TestTrimKeepsAVariationSelectorWithItsBase.

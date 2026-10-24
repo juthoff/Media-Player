@@ -35,7 +35,10 @@
 //     (#420) — a folder of two Hangul fillers, of one choseong filler, of a
 //     variation selector-16, or of a filler, a space and a joiner, each marked
 //     one U+FFFD per rune, beside a heart with its emoji selector, which is a
-//     title and keeps the selector; and a folder carrying a prepended
+//     title and keeps the selector; and for the blank glyphs that are not
+//     default-ignorable at all (#451) — a folder of a braille pattern blank,
+//     or of a musical null notehead beside one, each marked one U+FFFD per
+//     rune; and a folder carrying a prepended
 //     concatenation mark, or named in one alone, which keeps it as a title
 //     rather than dropping it or marking it (#421)
 //  2. a series folder that is not a single directory below the root is refused
@@ -453,7 +456,29 @@ func TestParseSeriesTitle(t *testing.T) {
 			year:       nil,
 		},
 		{
-			// The guard the four rows above stand behind: the heart renders, so
+			// The #451 shape on the series side. A braille pattern blank is a
+			// symbol by category and not default-ignorable, so neither scrub nor
+			// strings.Fields takes it, and the folder-name fallback handed it
+			// back as the title, a blank tile; drawn as a blank, it has to be
+			// discounted and marked the way a filler is.
+			name:       "a folder named in a braille pattern blank alone",
+			folder:     braillePatternBlank,
+			wantFolder: braillePatternBlank,
+			want:       replacementChar,
+			year:       nil,
+		},
+		{
+			// Both blank glyphs side by side, one outside the Basic
+			// Multilingual Plane: one mark per rune, so neither may be left
+			// standing as the blank it draws.
+			name:       "a folder named in a musical null notehead and a braille pattern blank",
+			folder:     musicalNullNotehead + braillePatternBlank,
+			wantFolder: musicalNullNotehead + braillePatternBlank,
+			want:       replacementChar + replacementChar,
+			year:       nil,
+		},
+		{
+			// The guard the six rows above stand behind: the heart renders, so
 			// parseTitleAndYear yields a title, no fallback runs, and the
 			// selector after the heart is kept as the emoji form it chooses.
 			name:       "a folder whose title ends in a heart and its emoji selector",

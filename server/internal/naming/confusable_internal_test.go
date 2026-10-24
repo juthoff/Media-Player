@@ -6,7 +6,8 @@
 // renderings of an episode file name (#419, #423), seasonFile's three views of
 // a slot's claimant that resolve compares by (#429), drawsNothing and
 // isVariationSelector, the title rules' reading of that same set (#420),
-// confusableCollision,
+// isBlankGlyph, the glyphs drawsNothing adds to it that Unicode does not call
+// invisible (#451), confusableCollision,
 // which asks whether a season number's winning folder, or an episode slot's
 // winning file, has a lookalike among the other names claiming it, and
 // scriptTwins and scriptTwinCollision, which ask the same of an episode slot's
@@ -129,15 +130,17 @@
 //     itself nil whenever nothing collides and non-nil whenever something
 //     does, so the scanner can hand it on without allocating one per root
 //     (#444)
-//  10. drawsNothing holds for whitespace, the two kept joiners and the
-//     ignorables beyond category Cf, and isVariationSelector for the
-//     variation selectors alone (#420) — checks: both returned bools for each
-//     of drawsNothing's three clauses, a selector from each of the three
+//  10. drawsNothing holds for whitespace, the two kept joiners, the
+//     ignorables beyond category Cf and the blank glyphs (#451), and
+//     isVariationSelector for the variation selectors alone (#420) — checks:
+//     both returned bools for each of drawsNothing's four clauses, the braille
+//     blank and the null notehead included, a selector from each of the three
 //     Variation_Selector blocks with both edges of the supplementary one, and
 //     neighbours that must stay out: the Cf rune between the Mongolian
 //     selectors, the rune past U+FE0F, the reserved ignorable past the
 //     supplementary selectors (which draws nothing but selects nothing), a
-//     zero-width space, a braille blank, a heart and a letter
+//     zero-width space, the braille pattern past the blank, the notehead
+//     below the null one, the Khitan filler, a heart and a letter
 //  11. scriptTwins holds for two rendered titles of one rune count that differ
 //     only where both runes are letters of different scripts (#439) — checks:
 //     the returned bool, asked both ways round, for the issue's Cyrillic "e",
@@ -162,6 +165,13 @@
 //     Cyrillic, Japanese kana and ideographs with a Latin acronym, Han and
 //     Hangul with Latin, digits and punctuation only and an empty title,
 //     which are not
+//  14. isBlankGlyph holds for the braille pattern blank and the musical null
+//     notehead and nothing else (#451) — checks: the returned bool for each,
+//     the code points either side of each, the Khitan small script filler,
+//     which is left out on purpose, a Hangul filler, a space and a letter;
+//     and, for each rune it holds for, that ignorableBeyondFormat,
+//     unicode.IsSpace and the category Cf test all refuse it, so the clause
+//     names something no other clause of drawsNothing does
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -175,6 +185,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"unicode"
 )
 
 // Runes several tests in this package build their cases from, named so that an
@@ -244,6 +255,9 @@ func TestRenderedName(t *testing.T) {
 		// halfwidthHangulFiller is U+FFA0, hangulFiller's halfwidth form,
 		// read as a space the same way.
 		halfwidthHangulFiller = string(rune(0xFFA0))
+		// braillePatternBlank is U+2800, a symbol (So) whose glyph is the
+		// empty braille cell, read as a space like the fillers (#451).
+		braillePatternBlank = string(rune(0x2800))
 		// khmerVowelInherentAq is U+17B4, a Khmer mark Unicode lists as
 		// ignorable because it draws nothing.
 		khmerVowelInherentAq = string(rune(0x17B4))
@@ -465,6 +479,19 @@ func TestRenderedName(t *testing.T) {
 		{
 			name: "a halfwidth Hangul filler beside a space collapses into it",
 			in:   "Season" + halfwidthHangulFiller + " 01",
+			want: "Season 01",
+		},
+		{
+			// The title rules count a braille blank as drawing nothing
+			// (#451), so the comparison has to as well, or two folders whose
+			// titles come out identical are never compared as lookalikes.
+			name: "a braille pattern blank standing where a space would be",
+			in:   "Season 01 - Die" + braillePatternBlank + "Anf" + precomposedADiaeresis + "nge",
+			want: "Season 01 - Die Anf" + precomposedADiaeresis + "nge",
+		},
+		{
+			name: "a trailing braille pattern blank collapses away",
+			in:   "Season 01" + braillePatternBlank,
 			want: "Season 01",
 		},
 		{
@@ -1316,13 +1343,17 @@ func TestDrawsNothingAndIsVariationSelector(t *testing.T) {
 		wantDraws   bool
 		wantVariant bool
 	}{
-		// Each of drawsNothing's three clauses on its own.
+		// Each of drawsNothing's four clauses on its own.
 		{name: "U+0020 SPACE, by unicode.IsSpace", r: 0x0020, wantDraws: true},
 		{name: "U+00A0 NO-BREAK SPACE, by unicode.IsSpace", r: 0x00A0, wantDraws: true},
 		{name: "U+200C ZERO WIDTH NON-JOINER, a kept joiner", r: 0x200C, wantDraws: true},
 		{name: "U+200D ZERO WIDTH JOINER, a kept joiner", r: 0x200D, wantDraws: true},
 		{name: "U+3164 HANGUL FILLER, an ignorable beyond Cf", r: 0x3164, wantDraws: true},
 		{name: "U+034F COMBINING GRAPHEME JOINER, an ignorable beyond Cf", r: 0x034F, wantDraws: true},
+		// Not default-ignorable, yet their glyph is empty by design, so a
+		// title of nothing but one is as empty as a filler's (#451).
+		{name: "U+2800 BRAILLE PATTERN BLANK, a blank glyph", r: 0x2800, wantDraws: true},
+		{name: "U+1D159 MUSICAL SYMBOL NULL NOTEHEAD, a blank glyph", r: 0x1D159, wantDraws: true},
 		// The variation selectors, in each of their three blocks: ignorable,
 		// so drawsNothing, and the only runes isVariationSelector accepts.
 		{name: "U+180B MONGOLIAN FREE VARIATION SELECTOR ONE", r: 0x180B, wantDraws: true, wantVariant: true},
@@ -1335,7 +1366,12 @@ func TestDrawsNothingAndIsVariationSelector(t *testing.T) {
 		{name: "U+FE10, just past the variation selectors", r: 0xFE10},
 		{name: "U+E01F0, reserved ignorable just past the supplementary selectors", r: 0xE01F0, wantDraws: true},
 		{name: "U+200B ZERO WIDTH SPACE, category Cf and dropped by the scrub instead", r: 0x200B},
-		{name: "U+2800 BRAILLE PATTERN BLANK, a glyph as far as Unicode says", r: 0x2800},
+		// The blank glyphs' neighbours draw dots and noteheads, and the Khitan
+		// filler is left out on purpose: a combining mark a shaper draws as a
+		// dotted circle when it stands alone (#451).
+		{name: "U+2801 BRAILLE PATTERN DOTS-1, just past the braille blank", r: 0x2801},
+		{name: "U+1D158 MUSICAL SYMBOL NOTEHEAD BLACK, just below the null notehead", r: 0x1D158},
+		{name: "U+16FE4 KHITAN SMALL SCRIPT FILLER, deliberately not a blank glyph", r: 0x16FE4},
 		{name: "U+2764 HEAVY BLACK HEART", r: 0x2764},
 		{name: "a Latin letter", r: 'a'},
 	}
@@ -1401,6 +1437,70 @@ func TestIsHangulFiller(t *testing.T) {
 	}
 }
 
+// TestIsBlankGlyph pins the curated set of glyphs drawsNothing names although
+// Unicode does not call them invisible (#451), and that each stays a clause of
+// its own rather than one an earlier clause already covers. See scenario 14 in
+// the file header.
+func TestIsBlankGlyph(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		r    rune
+		want bool
+	}{
+		{name: "U+2800 BRAILLE PATTERN BLANK", r: 0x2800, want: true},
+		{name: "U+1D159 MUSICAL SYMBOL NULL NOTEHEAD", r: 0x1D159, want: true},
+		// Neighbours: the arrows before the braille block, the patterns with a
+		// dot raised, the noteheads either side of the null one, which all
+		// draw, and the Khitan filler, left out on purpose as a combining mark
+		// a shaper draws as a dotted circle when it stands alone.
+		{name: "U+27FF LONG RIGHTWARDS SQUIGGLE ARROW, just below the braille block", r: 0x27FF, want: false},
+		{name: "U+2801 BRAILLE PATTERN DOTS-1, just past the blank", r: 0x2801, want: false},
+		{name: "U+1D158 MUSICAL SYMBOL NOTEHEAD BLACK, just below the null notehead", r: 0x1D158, want: false},
+		{name: "U+1D15A MUSICAL SYMBOL CLUSTER NOTEHEAD WHITE, just past it", r: 0x1D15A, want: false},
+		{name: "U+16FE4 KHITAN SMALL SCRIPT FILLER, deliberately left out", r: 0x16FE4, want: false},
+		// Runes drawsNothing's other clauses own: counting them here as well
+		// would blur which clause names them.
+		{name: "U+3164 HANGUL FILLER, an ignorable beyond Cf", r: 0x3164, want: false},
+		{name: "U+0020 SPACE", r: 0x0020, want: false},
+		{name: "a Latin letter", r: 'a', want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: isBlankGlyph's returned bool, and for each
+			// rune it accepts, ignorableBeyondFormat's, unicode.IsSpace's and
+			// the category Cf test's verdicts.
+			t.Parallel()
+
+			if got := isBlankGlyph(tc.r); got != tc.want {
+				t.Errorf("isBlankGlyph(%U) = %t, want %t — a true makes a title of nothing but this "+
+					"rune no title and trims it off either edge, so a blank it misses is indexed as a "+
+					"blank tile and a glyph it wrongly catches is eaten off a title", tc.r, got, tc.want)
+			}
+			if !tc.want {
+				return
+			}
+			// A blank glyph another clause already names makes this one
+			// redundant, and one that is category Cf is StripControlAndBidi's
+			// to drop before drawsNothing ever looks.
+			if ignorableBeyondFormat(tc.r) {
+				t.Errorf("ignorableBeyondFormat(%U) = true — the rune is default-ignorable after all, "+
+					"so drawsNothing names it already and the blank-glyph clause is not needed for it", tc.r)
+			}
+			if unicode.IsSpace(tc.r) {
+				t.Errorf("unicode.IsSpace(%U) = true — the rune is whitespace, so drawsNothing names it "+
+					"already and the blank-glyph clause is not needed for it", tc.r)
+			}
+			if unicode.Is(unicode.Cf, tc.r) {
+				t.Errorf("unicode.Is(unicode.Cf, %U) = true — the rune is a format character, which "+
+					"StripControlAndBidi drops before any title rule asks drawsNothing", tc.r)
+			}
+		})
+	}
+}
+
 // TestClaimSeriesFolders pins which series folders a library root withholds as
 // lookalikes and what it reports for them (#414). See scenario 9 in the file
 // header.
@@ -1420,6 +1520,9 @@ func TestClaimSeriesFolders(t *testing.T) {
 		// hangulFiller is U+3164, which most fonts draw as a blank the width
 		// of a space.
 		hangulFiller = string(rune(0x3164))
+		// braillePatternBlank is U+2800, whose glyph is the empty braille
+		// cell (#451).
+		braillePatternBlank = string(rune(0x2800))
 		// zeroWidthSpace is U+200B, category Cf, which draws nothing.
 		zeroWidthSpace = string(rune(0x200B))
 		// tab is U+0009, which draws as a space.
@@ -1508,6 +1611,18 @@ func TestClaimSeriesFolders(t *testing.T) {
 				row(composed + "/" + pilot),
 				row("Die" + hangulFiller + "Anf" + precomposedADiaeresis + "nge/" + pilot),
 			},
+		},
+		{
+			// Both folders parse to the title "Die Anfänge", the blank trimmed
+			// off its edge (#451); left uncompared they would be two tiles
+			// under one title.
+			name: "a braille pattern blank appended",
+			folders: map[string][]string{
+				composed:                       {pilot},
+				composed + braillePatternBlank: {pilot},
+			},
+			wantWithheld:  []string{composed, composed + braillePatternBlank},
+			wantUnmatched: []Unmatched{row(composed + "/" + pilot), row(composed + braillePatternBlank + "/" + pilot)},
 		},
 		{
 			// A tab sorts below a space, so the twin's rows come first.

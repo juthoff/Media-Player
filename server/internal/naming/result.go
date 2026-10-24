@@ -38,15 +38,17 @@ type ParsedSeries struct {
 	// without anything moving.
 	FolderName string
 	// Title is the display title parsed from the folder name. It is never empty
-	// and never a string this package recognises as rendering as nothing (a
-	// blank-drawing glyph outside Unicode's default-ignorable set, U+2800, still
-	// goes through), and the fallback that keeps it that way (seriesTitle) has
-	// two stages: a folder whose name is nothing but separators parses to
-	// nothing and falls back to the folder name with its control and
-	// bidi-formatting characters stripped and its whitespace collapsed; a folder
-	// whose name is nothing but those characters, nothing but whitespace,
-	// nothing but the two zero-width joiners the stripping keeps, or nothing but
-	// default-ignorable runes such as the Hangul fillers (#420), leaves even
+	// and never a string this package recognises as rendering as nothing (since
+	// #451 that includes the blank glyphs isBlankGlyph names, U+2800 BRAILLE
+	// PATTERN BLANK and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD; a glyph a font
+	// merely happens to draw blank still goes through), and the fallback that
+	// keeps it that way (seriesTitle) has two stages: a folder whose name is
+	// nothing but separators parses to nothing and falls back to the folder name
+	// with its control and bidi-formatting characters stripped and its
+	// whitespace collapsed; a folder whose name is nothing but those characters,
+	// nothing but whitespace, nothing but the two zero-width joiners the
+	// stripping keeps, nothing but default-ignorable runes such as the Hangul
+	// fillers (#420), or nothing but the blank glyphs (#451), leaves even
 	// that visibly empty and falls back to the folder name marked rather than
 	// stripped or collapsed — one U+FFFD per rune, joiners and spaces included —
 	// since a title may not be empty here the way it may be for a film (#382,

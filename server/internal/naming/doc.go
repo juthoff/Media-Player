@@ -119,11 +119,13 @@
 // that is only whitespace, a no-break or an ideographic space as much as a
 // plain one. So does one that is only default-ignorable runes the scrub
 // keeps — a Hangul filler, a combining grapheme joiner, a variation selector
-// with nothing to select — which draw nothing of their own (#420); a glyph a
-// font merely happens to draw blank, U+2800 BRAILLE PATTERN BLANK, is outside
-// that and still counts as a title. At either edge of a title the same
-// reasoning trims a joiner outright, and whitespace of any kind and those
-// default-ignorables with it, along with the dangling separators any of them
+// with nothing to select — which draw nothing of their own (#420), and so
+// does one that is only the symbols drawn empty by design, U+2800 BRAILLE
+// PATTERN BLANK and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD (#451). Any other
+// glyph a font merely happens to draw blank is outside that and still counts
+// as a title. At either edge of a title the same reasoning trims a joiner
+// outright, and whitespace of any kind, those default-ignorables and those
+// blank glyphs with it, along with the dangling separators any of them
 // would otherwise shield from the trim: an edge joiner has a neighbour on one
 // side only, so it joins nothing and renders as nothing (#387), and a
 // no-break space or a Hangul filler there renders as nothing just the same

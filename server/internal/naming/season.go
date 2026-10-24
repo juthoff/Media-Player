@@ -41,10 +41,11 @@ const numberSeparators = " \t-–—_."
 // cutLeadingDigits nothing to read — dropping the folder as a season entirely
 // rather than merely mis-trimming it (#395).
 //
-// Unlike trimTitle's cutset it has no isKeptJoiner clause, and that is the
-// point rather than drift: a zero-width joiner between the word and its digits
-// is not skipped, so parseSeasonFolder declines the folder instead of reading
-// it as a season it may not be.
+// Unlike trimTitle's cutset it has no isKeptJoiner clause, nor drawsNothing's
+// default-ignorables or blank glyphs (#451), and that is the point rather than
+// drift: a zero-width joiner or a U+2800 BRAILLE PATTERN BLANK between the
+// word and its digits is not skipped, so parseSeasonFolder declines the folder
+// instead of reading it as a season it may not be.
 func isNumberSeparator(r rune) bool {
 	return strings.ContainsRune(numberSeparators, r) || unicode.IsSpace(r)
 }
