@@ -486,16 +486,11 @@ func (s *Scanner) run(roots []library.Library, mode scanMode, done chan struct{}
 	// nil report — the deployment with no ffprobe — always comes with a
 	// failure string, but nothing here should depend on that staying true.
 	if report != nil && report.Truncated {
-		// Nothing fails if a tier added in status.go is not named here — and
-		// this log is the only place the breakdown surfaces, since the
-		// contract carries none of it. status_test.go checks only the keys its
-		// droppedByTierLog declares, so a new tier is added there as well as here.
+		// The per-tier keys come from tierLogKeys, so a tier added in
+		// status.go is logged without touching this call; the tierCount doc
+		// lists what else a new tier needs.
 		s.logger.WarnContext(s.ctx, "the scan report dropped unmatched entries past its cap",
-			"rootEscape", report.droppedByTier[tierRootEscape],
-			"probeCeiling", report.droppedByTier[tierProbeCeiling],
-			"operational", report.droppedByTier[tierOperational],
-			"lookalike", report.droppedByTier[tierLookalike],
-			"ordinary", report.droppedByTier[tierOrdinary])
+			report.droppedByTierAttrs()...)
 	}
 
 	if failure != "" {

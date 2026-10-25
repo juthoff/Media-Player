@@ -3899,6 +3899,19 @@ func dropLogKeys() []string {
 	return keys
 }
 
+// TestDropLogKeysMatchTierLogKeys holds droppedByTierLog to the keys run logs:
+// decodeDropLog checks the WARN only for the fields that struct declares, so a
+// tier added to tierLogKeys without a field here would otherwise go unchecked.
+func TestDropLogKeysMatchTierLogKeys(t *testing.T) {
+	t.Parallel()
+
+	got, want := dropLogKeys(), scanner.TierLogKeys[:]
+	if !slices.Equal(got, want) {
+		t.Errorf("droppedByTierLog declares keys %q, want %q in tier order — "+
+			"every tier run logs needs a field there", got, want)
+	}
+}
+
 // findDropLog returns the truncation WARN the recorder holds, failing the test
 // when there is none.
 func findDropLog(t *testing.T, recorder *logRecorder) logRecord {

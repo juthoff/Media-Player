@@ -137,6 +137,11 @@
 //     ranks and Unmatched pairing, len(Report.Unmatched), Report.Truncated, the
 //     whole of Report.droppedByTier, kept plus dropped against offered, and
 //     named Paths present, absent and leading
+//  19. the WARN log key per tier and the attributes built from them (#459) —
+//     checks: tierLogKeys holds a non-empty key for every tier and no key
+//     twice, and droppedByTierAttrs returns 2*tierCount elements alternating
+//     each tier's tierLogKeys entry with its Report.droppedByTier count, in
+//     tier order
 //
 // Out of scope:
 //   - A true end-to-end scenario driving a real Scanner.Scan (rather than
@@ -925,25 +930,108 @@ func TestReportAddUnmatchedPriority(t *testing.T) {
 	}
 }
 
-// tierNames labels each tier for a failure message, indexed the way
-// Report.droppedByTier is, so a row that fails says which tier was charged
-// rather than printing five bare numbers whose positions the reader has to
-// count.
-var tierNames = [tierCount]string{
-	tierRootEscape:   "root escape",
-	tierProbeCeiling: "probe ceiling",
-	tierOperational:  "operational",
-	tierLookalike:    "lookalike",
-	tierOrdinary:     "ordinary junk",
-}
-
-// showDropped renders a droppedByTier array against tierNames.
+// showDropped renders a droppedByTier array against tierLogKeys, so a row that
+// fails says which tier was charged rather than printing five bare numbers
+// whose positions the reader has to count.
 func showDropped(dropped [tierCount]int) string {
 	parts := make([]string, 0, tierCount)
 	for tier, count := range dropped {
-		parts = append(parts, fmt.Sprintf("%s %d", tierNames[tier], count))
+		parts = append(parts, fmt.Sprintf("%s %d", tierLogKeys[tier], count))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// TestTierLogKeys covers the WARN log key each tier's dropped count is logged
+// under, and the attribute list droppedByTierAttrs builds from them. See
+// scenario 19 in the file header.
+func TestTierLogKeys(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// check is the subtest's assertion, run against the package's own
+		// tierLogKeys rather than against literal key strings, so renaming a
+		// key is a change to status.go alone.
+		check func(t *testing.T)
+	}{
+		{
+			// A tier with an empty key would log its count under "" — present
+			// in the line, unreadable to anyone searching for it.
+			name: "every tier has a non-empty key",
+			check: func(t *testing.T) {
+				// Attributes checked: tierLogKeys[tier] for every tier
+				for tier := range tierCount {
+					if tierLogKeys[tier] == "" {
+						t.Errorf("tierLogKeys[%d] is empty — every tier needs a log key", tier)
+					}
+				}
+			},
+		},
+		{
+			// Two tiers sharing a key would make the second overwrite or
+			// shadow the first in any handler that reads attributes by key.
+			name: "no two tiers share a key",
+			check: func(t *testing.T) {
+				// Attributes checked: the set of tierLogKeys values
+				seen := make(map[string]int, tierCount)
+				for tier := range tierCount {
+					key := tierLogKeys[tier]
+					if first, ok := seen[key]; ok {
+						t.Errorf("tierLogKeys[%d] = %q, the same key as tierLogKeys[%d]",
+							tier, key, first)
+						continue
+					}
+					seen[key] = tier
+				}
+			},
+		},
+		{
+			// Distinct counts per tier, so a pairing that shifted one tier
+			// over would put the wrong number beside a key and fail.
+			name: "droppedByTierAttrs pairs each key with its own tier's count, in tier order",
+			check: func(t *testing.T) {
+				// Attributes checked: len of the result, each even element's
+				// string value against tierLogKeys[tier], each odd element's
+				// int value against Report.droppedByTier[tier]
+				var report Report
+				for tier := range tierCount {
+					report.droppedByTier[tier] = 10*tier + 7
+				}
+
+				attrs := report.droppedByTierAttrs()
+
+				if len(attrs) != 2*tierCount {
+					t.Fatalf("len(droppedByTierAttrs()) = %d, want %d (a key and a count per tier)",
+						len(attrs), 2*tierCount)
+				}
+				for tier := range tierCount {
+					key, ok := attrs[2*tier].(string)
+					if !ok {
+						t.Errorf("droppedByTierAttrs()[%d] = %#v (%T), want the string key for tier %d",
+							2*tier, attrs[2*tier], attrs[2*tier], tier)
+					} else if key != tierLogKeys[tier] {
+						t.Errorf("droppedByTierAttrs()[%d] = %q, want tierLogKeys[%d] = %q",
+							2*tier, key, tier, tierLogKeys[tier])
+					}
+					count, ok := attrs[2*tier+1].(int)
+					if !ok {
+						t.Errorf("droppedByTierAttrs()[%d] = %#v (%T), want the int count for tier %d",
+							2*tier+1, attrs[2*tier+1], attrs[2*tier+1], tier)
+					} else if count != report.droppedByTier[tier] {
+						t.Errorf("droppedByTierAttrs()[%d] = %d, want droppedByTier[%d] = %d",
+							2*tier+1, count, tier, report.droppedByTier[tier])
+					}
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.check(t)
+		})
+	}
 }
 
 // TestReportAddUnmatchedDroppedByTier covers which tier a truncated report's

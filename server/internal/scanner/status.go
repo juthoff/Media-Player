@@ -389,9 +389,35 @@ const (
 	// is why it has to stay last. A new tier must be declared before it, and
 	// doing so renumbers every tier below the insertion point — including the
 	// literals in status_internal_test.go's unmatchedPriorityCases table, which
-	// asserts unmatchedPriority's return by number rather than by name.
+	// asserts unmatchedPriority's return by number rather than by name. A new
+	// tier also needs its key in tierLogKeys, which TestTierLogKeys enforces,
+	// and a field in status_test.go's droppedByTierLog, which
+	// TestDropLogKeysMatchTierLogKeys enforces.
 	tierCount
 )
+
+// tierLogKeys names each tier in the WARN a run logs when its report came back
+// truncated, indexed the way Report.droppedByTier is. That log is the only
+// place the per-tier breakdown surfaces — the contract carries none of it — so
+// a tier left out here would compile to an empty key, which TestTierLogKeys
+// refuses.
+var tierLogKeys = [tierCount]string{
+	tierRootEscape:   "rootEscape",
+	tierProbeCeiling: "probeCeiling",
+	tierOperational:  "operational",
+	tierLookalike:    "lookalike",
+	tierOrdinary:     "ordinary",
+}
+
+// droppedByTierAttrs returns r.droppedByTier as slog key/value pairs, one per
+// tier in tier order, keyed by tierLogKeys.
+func (r *Report) droppedByTierAttrs() []any {
+	attrs := make([]any, 0, 2*tierCount)
+	for tier, key := range tierLogKeys {
+		attrs = append(attrs, key, r.droppedByTier[tier])
+	}
+	return attrs
+}
 
 // compare orders a against b in unmatchedRank's own sort order — the cmp
 // convention: negative when a ranks ahead of b, positive when b ranks ahead
