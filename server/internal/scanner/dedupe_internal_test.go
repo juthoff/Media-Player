@@ -20,9 +20,9 @@
 //  2. distinct paths all survive, in path order rather than argument order —
 //     checks: the returned slice's order.
 //  3. two pathless findings collapse the same as any other repeated path —
-//     checks: the returned slice's length and which reason survived, using the
-//     same two reasons reconcile.go's own dedupeFindings comment names as the
-//     ones a single walk can plausibly produce together.
+//     checks: the returned slice's length and which reason survived, using
+//     ReasonPathNotRelative and ReasonWalkTruncated, the two pathless reasons
+//     a single walk can plausibly produce together.
 //  4. a bidi-formatting override is escaped in a surviving path and a control
 //     character stripped from a surviving reason — checks: the
 //     returned finding's path, which spells U+202E as \u{202E}, and its
@@ -72,6 +72,16 @@
 //     truncation row whose folder is not, under a nil set, for a withheld
 //     folder's name under ReasonSubtreeUnreadable, and for an ordinary reason
 //     — checks: the returned bool.
+//  15. a zero-width-space twin's ReasonEpisodeSlotHeldTruncated row, queued
+//     ahead of the renamed-directory findings, no longer suppresses the
+//     ReasonDirectoryRenamed row of the folder whose scrubbed path it shares
+//     (#471 route 1, fixed in #488) — checks: the returned slice's length,
+//     each path, each reason and their order.
+//  16. an earlier finding whose raw path scrubs to the overflow folder's no
+//     longer suppresses that folder's ReasonEpisodeSlotHeldRootTruncated
+//     stand-in, whether the earlier row is a ReasonNotRegularFile or a
+//     naming.ReasonNoSeasonFolder (#471 route 2, fixed in #488) — checks: the
+//     returned slice's length, each path, each reason and their order.
 package scanner
 
 import (
@@ -246,8 +256,8 @@ func TestEscapesPath(t *testing.T) {
 }
 
 // TestDedupeFindings pins the collapse, the reason scrub, both path escapes
-// and the lookalike precedence table-wise. See scenarios 1 to 9 and 11 to 13
-// in the file header.
+// and the lookalike precedence table-wise. See scenarios 1 to 9, 11 to 13, 15
+// and 16 in the file header.
 func TestDedupeFindings(t *testing.T) {
 	// Attributes checked: the returned slice's length, order and which
 	// reason survived a collapse.
@@ -290,10 +300,10 @@ func TestDedupeFindings(t *testing.T) {
 		},
 		{
 			name: "two pathless findings collapse like any other repeated path",
-			// The order the comment on dedupeFindings itself gives: a walk
-			// can only record a non-relative path before it stops at its own
-			// bound, never after, so the non-relative finding is queued
-			// first and the truncation notice is the one dropped here.
+			// The order walkRoot appends them in: a walk can only record a
+			// non-relative path before it stops at its own bound, never after,
+			// so the non-relative finding is queued first and the truncation
+			// notice is the one dropped here.
 			in: []finding{
 				{path: "", reason: naming.ReasonPathNotRelative},
 				{path: "", reason: ReasonWalkTruncated},
@@ -576,6 +586,55 @@ func TestDedupeFindings(t *testing.T) {
 			withheld: bothSpellings,
 			want: []finding{
 				{path: decomposedSeriesFolder, reason: ReasonSubtreeUnreadable},
+			},
+		},
+		{
+			// #471 route 1: reconcile.go concatenates the walk, probe and parse
+			// findings ahead of renameFindings, so the twin's aggregate row is
+			// seen first. When the seen-set keyed on the scrubbed path, the twin
+			// scrubbed to "Dark" and the dot-renamed folder's row was dropped as
+			// a repeat — the one row that explains why its titles were left as
+			// they were. Keyed on the raw path, both keep a row (#488), and
+			// "Dark" being a prefix of the escaped twin puts it first.
+			name: "a zero-width-space twin's aggregate row no longer suppresses a dot-renamed folder's row",
+			in: []finding{
+				{path: "Dark" + zeroWidthSpace, reason: ReasonEpisodeSlotHeldTruncated},
+				{path: "Dark", reason: ReasonDirectoryRenamed},
+			},
+			want: []finding{
+				{path: "Dark", reason: ReasonDirectoryRenamed},
+				{path: `Dark\u{200B}`, reason: ReasonEpisodeSlotHeldTruncated},
+			},
+		},
+		{
+			// #471 route 2: the root stand-in is appended after the folders'
+			// own findings, so when the seen-set keyed on the scrubbed path any
+			// earlier row whose raw path scrubbed to the overflow folder's took
+			// its key, and the report lost the one row saying it had stopped
+			// naming slot-held files. Keyed on the raw path, both keep a row
+			// (#488), and "Foo" being a prefix of the escaped row puts it first.
+			name: "an earlier not-a-regular-file row sharing the overflow folder's scrubbed path no longer suppresses the root stand-in",
+			in: []finding{
+				{path: "Foo" + zeroWidthSpace, reason: ReasonNotRegularFile},
+				{path: "Foo", reason: ReasonEpisodeSlotHeldRootTruncated},
+			},
+			want: []finding{
+				{path: "Foo", reason: ReasonEpisodeSlotHeldRootTruncated},
+				{path: `Foo\u{200B}`, reason: ReasonNotRegularFile},
+			},
+		},
+		{
+			// The same route through a parse finding: a file lying directly in
+			// the series root is a naming.ReasonNoSeasonFolder row, queued just
+			// as early.
+			name: "an earlier no-season-folder row sharing the overflow folder's scrubbed path no longer suppresses the root stand-in",
+			in: []finding{
+				{path: "Foo" + zeroWidthSpace, reason: naming.ReasonNoSeasonFolder},
+				{path: "Foo", reason: ReasonEpisodeSlotHeldRootTruncated},
+			},
+			want: []finding{
+				{path: "Foo", reason: ReasonEpisodeSlotHeldRootTruncated},
+				{path: `Foo\u{200B}`, reason: naming.ReasonNoSeasonFolder},
 			},
 		},
 	}

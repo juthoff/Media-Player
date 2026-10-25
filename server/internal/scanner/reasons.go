@@ -309,9 +309,10 @@ const (
 	// which comes first, the same trade that reason's path already makes with
 	// ReasonEpisodeSlotHeldTruncated, and the WARN line reconcileSeries logs
 	// still records the overflow. A symlink or root-level file named as the
-	// folder plus a zero-width character keeps a row of its own beside it,
-	// since dedupeFindings escapes that character rather than removing it
-	// (#488, which closed #471's route).
+	// folder plus a zero-width character, though queued ahead of this finding,
+	// does not take its place: dedupeFindings keys on the raw path and escapes
+	// that character rather than removing it, so both keep a row (#488, which
+	// closed #471's second route).
 	ReasonEpisodeSlotHeldRootTruncated = "this library blocked more files on another file's held episode slot than one scan will report individually; the report stops naming them at this series folder"
 
 	// ReasonSubtreeUnreadable is a directory below the root the walk could not

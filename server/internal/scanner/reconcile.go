@@ -735,7 +735,7 @@ func (s *Scanner) scanRoot(
 	// That argument covers raw paths only, which is all it needs to: a live
 	// folder whose name differs from a dot-renamed one only by a character the
 	// eye would miss keeps its own entry, since dedupeFindings escapes that
-	// character rather than removing it (#488, which closed #471's route).
+	// character rather than removing it (#488, which closed #471's first route).
 	//
 	// parseFindings can still hold both a ReasonSeriesFolderTruncated and a
 	// ReasonEpisodeSlotHeldTruncated finding for the same folder — its own cap
