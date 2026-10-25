@@ -301,12 +301,16 @@
 // (maxSeriesFolderFiles' own cap, a removal pass scanRoot skipped outright,
 // or a subtree the walk skipped — see writeEpisodes' own doc), or against the
 // old row of a file naming withheld or rejected this scan that a renumber of
-// its season left in a slot it no longer contends for (#427). The outcome
-// is identical to the naming case just above — the row is never at risk,
-// because it is the write that failed rather than anything about the name —
-// but the mechanism is not, which is why the two are two different reasons,
-// ReasonEpisodeSlotHeld and naming.ReasonDuplicateEpisode, in two different
-// report tiers rather than one (#268). What being
+// its season left in a slot it no longer contends for (#427), or against the
+// old row of a sibling writeEpisodes did queue and try to renumber, whose own
+// write was blocked, directly or further up the chain, by one of those rows —
+// a holder the scan touched but could not renumber, which is why the reason's
+// text does not call it untouched (#468). The outcome is identical to the
+// naming case just above — the row is never at risk, because it is the write
+// that failed rather than anything about the name — but the mechanism is not,
+// which is why the two are two different reasons, ReasonEpisodeSlotHeld and
+// naming.ReasonDuplicateEpisode, in two different report tiers rather than
+// one (#268). What being
 // indexed and being reported never rule out, between them, is each other —
 // what they do rule out is a file that is neither: no row, no report entry,
 // gone in a way nothing downstream can detect. The

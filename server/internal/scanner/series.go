@@ -1221,8 +1221,14 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // the walk pruned is absent from current the same way a season is (see
 // planSeries' skipped parameter) — every case, the file never enters this
 // queue, so if some other file's target slot is the one it holds, that link
-// of the chain cannot free. Made more likely to fire by #230's and #267's own
-// fixes: a season this run reclassifies from absolute to ambiguous has every
+// of the chain cannot free. A file naming withheld or rejected this run is the
+// same kind of link from the other side: it was parsed, but never queued, so
+// its old row keeps a slot a renumbered sibling now wants (#427). A stalled
+// link does not stop at the file behind it, either — the queued sibling it
+// blocks keeps its own old row, which can block the next sibling in turn, so
+// a file reported here may be held by a row this loop did try to renumber
+// (#468). Made more likely to fire by #230's and #267's own fixes: a season
+// this run reclassifies from absolute to ambiguous has every
 // one of its episodes renumbered from its resolved number back to the number
 // as written, which is exactly the kind of bulk shift this stall can catch on.
 //
@@ -1343,6 +1349,8 @@ func (s *Scanner) writeEpisodes(
 			// nothing this loop did can have moved the true holder out from
 			// under this pre-write snapshot. isSameScanRival then judges each
 			// loser by that holder: a same-scan rival, or a row left standing.
+			// A queued sibling whose own move was blocked never wrote, so the
+			// snapshot still names it at its old slot (#468).
 			findings := make([]finding, 0, len(blocked))
 			slotHeld := 0
 			for _, item := range blocked {
@@ -1395,8 +1403,10 @@ func (s *Scanner) writeEpisodes(
 // naming.ReasonDuplicateEpisode for the blocked file — the pre-#268 answer —
 // keeps one condition to one explanation rather than adding a second,
 // misleading one. A parsed holder with a different number as written is a
-// stale row left behind by a renumber, not a rival, and the blocked file gets
-// ReasonEpisodeSlotHeld too (#427).
+// stale row left behind by a renumber, not a rival — whether naming withheld
+// its file from the queue or writeEpisodes queued it and its own move was
+// blocked in turn — and the blocked file gets ReasonEpisodeSlotHeld too
+// (#427, #468).
 //
 // parsedPaths is taken as writeEpisodes takes it, unevaluated, and is called
 // only once a holder has passed the cheaper checks, so the set is still built

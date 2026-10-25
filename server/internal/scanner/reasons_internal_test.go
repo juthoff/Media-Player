@@ -1,6 +1,6 @@
 // Tests for truncateReason, the bound reasons.go puts on the one report reason
-// this package does not write itself, and for isSlotHeld, the predicate both
-// slot-held caps count by.
+// this package does not write itself, for isSlotHeld, the predicate both
+// slot-held caps count by, and for ReasonEpisodeSlotHeld's wording.
 //
 // Package scanner, not scanner_test, for the reason probe_internal_test.go and
 // runtime_internal_test.go give: the function is unexported, and every public
@@ -35,6 +35,9 @@
 //     ReasonEpisodeSlotHeldTruncated (true), and for
 //     ReasonEpisodeSlotHeldRootTruncated, naming.ReasonDuplicateEpisode,
 //     ReasonSeriesFolderTruncated and the empty string (false)
+//  6. ReasonEpisodeSlotHeld's wording holds for a renumbering-cascade holder as
+//     well as for one the scan never touched — checks: ReasonEpisodeSlotHeld
+//     word for word
 //
 // Out of scope:
 //   - truncateReason's bare `return reason` after its loop. It is
@@ -287,5 +290,30 @@ func TestIsSlotHeld(t *testing.T) {
 				t.Errorf("isSlotHeld(%q) = %t, want %t", tc.reason, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestReasonEpisodeSlotHeldWording covers scenario 6. Since #427 the row
+// holding a blocked file's slot can belong to a renumbering-cascade sibling: a
+// file writeEpisodes queued and tried to move, whose own move was blocked in
+// turn, so its old row still sits at the slot (see
+// maxRootEpisodeSlotHeldFindings' doc in series.go). The reason is API text
+// served as UnmatchedFile.reason, so it has to be true of that holder as well
+// as of one the scan never handed to the parser (#468).
+func TestReasonEpisodeSlotHeldWording(t *testing.T) {
+	// Attributes checked: ReasonEpisodeSlotHeld's text, word for word.
+	t.Parallel()
+
+	// Pinned whole, because the reason is persisted in unmatched_file.reason
+	// and a rewording leaves older rows reading differently — reasons.go's own
+	// rule for keeping the set visible. The pin also keeps out the falsehood
+	// #468 is about: the old text called the holder untouched, which tells the
+	// household the scan never looked at a cascade sibling it queued and tried.
+	const want = "the file's resolved episode number is still assigned to another file, " +
+		"which this scan did not or could not renumber"
+	if ReasonEpisodeSlotHeld != want {
+		t.Errorf("ReasonEpisodeSlotHeld = %q, want %q — the text must be true of a holder the "+
+			"scan never renumbered and of a cascade sibling whose own renumber was blocked",
+			ReasonEpisodeSlotHeld, want)
 	}
 }

@@ -1489,9 +1489,9 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 // not on its own what makes that a duplicate — both files wrote 1, so the
 // holder is a rival for this very slot rather than a stale row a renumber left
 // behind, which scenarios 18 through 21 cover (#427). Reporting Anfang with
-// ReasonEpisodeSlotHeld instead would tell the household a file this scan
-// "left untouched" is in its way, when the true answer is sitting in the very
-// same report.
+// ReasonEpisodeSlotHeld instead would tell the household a file this scan "did
+// not or could not renumber" is in its way, when the true answer is sitting in
+// the very same report.
 func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) {
 	t.Parallel()
 
@@ -1555,7 +1555,7 @@ func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) 
 		t.Errorf("the second scan reports %v, want %v — the file that lost the slot this scan is "+
 			"already a naming.ReasonDuplicateEpisode entry, and the file its stale row then blocks "+
 			"must carry the same reason rather than ReasonEpisodeSlotHeld's claim that a file this "+
-			"scan left untouched is in its way", findings, want)
+			"scan did not or could not renumber is in its way", findings, want)
 	}
 
 	// The loser was never queued, so its row is exactly as the first scan
@@ -1920,8 +1920,8 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 			"claim, not a same-scan episode duplicate, but it was still handed to naming.ParseSeries "+
 			"this run and wrote the same number, so the file its stale row then blocks must report "+
 			"naming.ReasonDuplicateEpisode "+
-			"rather than ReasonEpisodeSlotHeld's claim that a file this scan left untouched is in "+
-			"its way", findings, want)
+			"rather than ReasonEpisodeSlotHeld's claim that a file this scan did not or could not "+
+			"renumber is in its way", findings, want)
 	}
 
 	// The loser was never queued, so its row is exactly as the first scan

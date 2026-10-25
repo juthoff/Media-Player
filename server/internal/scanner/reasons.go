@@ -238,7 +238,17 @@ const (
 	// actually handed to the parser and having written the same episode number
 	// as the blocked file, and writeEpisodes reports that case with
 	// naming.ReasonDuplicateEpisode instead, the pre-#268 answer (#268, #427).
-	ReasonEpisodeSlotHeld = "the file's resolved episode number is held by another file this scan left untouched"
+	//
+	// The holder is not always a file this scan left alone. In a renumbering
+	// cascade the stale row blocks a sibling that writeEpisodes did queue and try
+	// to renumber; that sibling's blocked write leaves its own old row standing,
+	// and that row blocks the next sibling in turn (see
+	// maxRootEpisodeSlotHeldFindings). So the text says the holder is one this
+	// scan "did not or could not renumber" rather than one it never touched,
+	// which is true of both kinds of holder. It speaks of renumbering, not of
+	// rows or moving, because the household reads it: nothing on the read-only
+	// library mount moves, only the index's episode number does (#468).
+	ReasonEpisodeSlotHeld = "the file's resolved episode number is still assigned to another file, which this scan did not or could not renumber"
 
 	// ReasonEpisodeSlotHeldTruncated is not one file's own problem, the same
 	// way ReasonSeriesFolderTruncated is not: one series folder's writeEpisodes
