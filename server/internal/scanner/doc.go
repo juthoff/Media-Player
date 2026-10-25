@@ -703,6 +703,21 @@
 // rescan_test.go's own regression scenario for a folder rename that collides
 // with an already-indexed season (#333).
 //
+// The relabel carries the winning folder's NumberingMode as well as its
+// FolderName, so the losing folder's surviving rows can keep the
+// AbsoluteNumber they were written with under a season now stored as
+// season-relative. Their EpisodeNumber is still the season-relative slot they
+// play in, and no reader derives one field from the other. This is not a
+// season write that committed ahead of a failed episode write: a rescan of the
+// unchanged tree reproduces it exactly. It clears once the winning folder goes,
+// the season taking the losing folder's mode again. If the losing folder goes
+// instead, its files are tombstoned rather than deleted: their rows drop out of
+// every listing at once but keep their slots, AbsoluteNumber and all, until the
+// reap (ADR 0011, #375). Accepted with the rest of #333. Scenario 21 in
+// series_internal_test.go pins the unchanged reconcile and the winning folder's
+// removal; the losing folder's removal follows from the tombstone rules rather
+// than from a test of its own (#467).
+//
 // That in-place update is exactly what a folder named to win the tie-break by
 // its choice of invisible bytes would exploit — "Season\r01" sorts before
 // "Season 01" — so when the winning name has a lookalike that renders the

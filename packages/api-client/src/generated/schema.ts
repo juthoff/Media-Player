@@ -1168,8 +1168,12 @@ export interface components {
             episodeNumber: number;
             /**
              * @description The episode's position within the whole series, kept alongside the
-             *     season-relative number when the season is numbered absolutely. Null
-             *     otherwise.
+             *     season-relative number when the file's folder was numbered absolutely.
+             *     Null otherwise. This normally matches the season's `numberingMode`,
+             *     but when a second folder claims the same season number, the season
+             *     takes the winning folder's mode while the losing folder's episodes
+             *     keep theirs, so a `season-relative` season can list episodes that
+             *     carry one. Read it per episode, never inferred from the season.
              * @example 61
              */
             absoluteNumber?: number | null;

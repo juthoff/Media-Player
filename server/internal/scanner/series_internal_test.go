@@ -172,7 +172,9 @@
 //     than the file it blocks — checks: both losing-folder files report
 //     naming.ReasonDuplicateSeasonFolder, the blocked file
 //     ReasonEpisodeSlotHeld, and the stored season 2 mode and episode rows
-//     (#427)
+//     (#427); an unchanged third pass gives the same findings and rows, a
+//     fixed point rather than a pending write, and a fourth with the blocked
+//     file gone gives no findings and the first scan's absolute season (#467)
 //  22. episodeWritten reads the number as written off an episode row —
 //     checks: its return value for a row with an AbsoluteNumber and for one
 //     without
@@ -645,8 +647,9 @@ func seasonEpisodes(
 type storedSeasonWant struct {
 	// number is the season number the row is expected to carry.
 	number int
-	// mode is the numbering mode stored against it, which is the whole of what
-	// the index records about how its episode numbers were read.
+	// mode is the numbering mode stored against it: the season's own record of
+	// how its episode numbers were read, which a relabelled season's rows can
+	// disagree with (see storedEpisodeWant.absolute).
 	mode library.NumberingMode
 	// episodes are the episode rows below it, in stored order.
 	episodes []storedEpisodeWant
@@ -657,8 +660,9 @@ type storedEpisodeWant struct {
 	// number is the season-relative number the index stores and a client plays
 	// in order of.
 	number int
-	// absolute is the number the file was actually named with, kept only for a
-	// season read as an absolute count.
+	// absolute is the number the file was actually named with, kept when its
+	// folder was read as an absolute count. A season row relabelled by a
+	// winning folder can still sit above rows that carry one (#333, #467).
 	absolute *int
 }
 
@@ -2099,7 +2103,7 @@ func addSeasonFile(t *testing.T, s *Scanner, lib library.Library, current map[st
 	current[relPath] = stored
 }
 
-// rescan runs a second, complete pass over current against what the index
+// rescan runs a further, complete pass over current against what the index
 // holds after the first one, the shape every stale-holder scenario's second
 // scan takes: loadRoot, then planSeries and reconcileSeries over that index,
 // with no walk truncation, no skipped subtree and no removal pass.
@@ -2108,14 +2112,14 @@ func rescan(t *testing.T, s *Scanner, lib library.Library, current map[string]li
 
 	index, err := s.loadRoot(t.Context(), lib)
 	if err != nil {
-		t.Fatalf("loading the index between the two scans: %v", err)
+		t.Fatalf("loading the index before a rescan: %v", err)
 	}
 
 	var summary LibrarySummary
 	findings, err := s.reconcileSeries(t.Context(), lib, s.planSeries(lib, current, false, false, nil, index),
 		current, nil, index, nil, &summary)
 	if err != nil {
-		t.Fatalf("the second reconcileSeries: %v", err)
+		t.Fatalf("a rescan's reconcileSeries: %v", err)
 	}
 	return findings
 }
@@ -2123,9 +2127,10 @@ func rescan(t *testing.T, s *Scanner, lib library.Library, current map[string]li
 // darkWithAbsoluteSeasonTwo is the first scan scenarios 18 through 20 and 25
 // share: season 1 written 1, 2 and 3, and season 2 written 5 and 6, which
 // continues season 1's count and so is read as absolute — stored as episodes 2
-// and 3, with 5 and 6 kept as their AbsoluteNumber. Scenario 21 checks its own
-// first scan against it too, since the stored rows do not record which
-// spelling of the season folder wrote them.
+// and 3, with 5 and 6 kept as their AbsoluteNumber. Scenario 21 checks its
+// first and last scans against it too, since storedSeasonWant does not compare
+// FolderName, the one field that records which spelling of the season folder
+// wrote them.
 var darkWithAbsoluteSeasonTwo = []storedSeasonWant{
 	{
 		number:   1,
@@ -2410,10 +2415,17 @@ func TestWriteEpisodesReportsAbsoluteSameScanDuplicateAsSuch(t *testing.T) {
 // keep their rows. Season 2 now holds only Neu, written 3, which is queued for
 // episode 3 — held by Staffel's 06, which wrote 6. Parsed, but no rival for
 // that slot, so Neu is blocked rather than duplicated.
+//
+// That leaves season 2 stored as season-relative over rows still carrying
+// AbsoluteNumber 5 and 6. A third scan of the unchanged tree shows this is
+// stable rather than half-written, and a fourth with Neu gone shows it clears:
+// Staffel 02 wins season 2 back as absolute (#467).
 func TestWriteEpisodesReportsSeasonFolderLoserOfAnotherSlotAsSlotHeld(t *testing.T) {
 	// Attributes checked: the exact findings of the second reconcileSeries —
 	// both Staffel files' naming.ReasonDuplicateSeasonFolder and Neu's
-	// ReasonEpisodeSlotHeld — and the stored season 2 episode rows.
+	// ReasonEpisodeSlotHeld — and the stored season 2 mode and episode rows;
+	// the same findings and rows after an unchanged third pass; and no
+	// findings and darkWithAbsoluteSeasonTwo's rows after a fourth without Neu.
 	t.Parallel()
 
 	s, lib := reconciler(t)
@@ -2443,12 +2455,13 @@ func TestWriteEpisodesReportsSeasonFolderLoserOfAnotherSlotAsSlotHeld(t *testing
 			findings, want)
 	}
 
-	checkStoredSeasons(t, s, lib, []storedSeasonWant{
+	relabelled := []storedSeasonWant{
 		darkWithAbsoluteSeasonTwo[0],
 		{
-			// The season row now carries the winning folder and its mode, but
-			// its episodes are still the losing folder's stale rows: Neu's write
-			// never committed.
+			// The season row is keyed by number, so it takes the winning
+			// folder's FolderName and mode. The Staffel files lost the claim,
+			// were never queued, and keep their rows, absolute numbers and all
+			// (#333). Neu was refused as slot-held, so it has no row to add.
 			number: 2,
 			mode:   library.NumberingSeasonRelative,
 			episodes: []storedEpisodeWant{
@@ -2456,7 +2469,28 @@ func TestWriteEpisodesReportsSeasonFolderLoserOfAnotherSlotAsSlotHeld(t *testing
 				{number: 3, absolute: ptrTo(6)},
 			},
 		},
-	})
+	}
+	checkStoredSeasons(t, s, lib, relabelled)
+
+	// A relative season over absolute rows is a fixed point, not a write still
+	// in flight: an unchanged tree finds the season row already matching and
+	// Neu blocked by the same row, so the third scan changes nothing (#467).
+	if third := rescan(t, s, lib, current); !slices.Equal(third, want) {
+		t.Errorf("an unchanged third scan reports %v, want %v — the second scan's state is a fixed "+
+			"point, not a pending write", third, want)
+	}
+	checkStoredSeasons(t, s, lib, relabelled)
+
+	// Neu never got an episode row, so dropping it from current is all the
+	// removal this case needs — its media_file row, which a real scan's removal
+	// pass would tombstone, holds no slot:
+	// Staffel 02 is the only claimant again and reads as absolute once more.
+	delete(current, neu)
+	if fourth := rescan(t, s, lib, current); len(fourth) != 0 {
+		t.Errorf("the scan after Neu is gone reports %v, want nothing — Staffel 02 holds season 2 "+
+			"unopposed", fourth)
+	}
+	checkStoredSeasons(t, s, lib, darkWithAbsoluteSeasonTwo)
 }
 
 // TestEpisodeWritten covers the number writeEpisodes and holds compare an

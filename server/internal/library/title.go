@@ -158,8 +158,11 @@ type Episode struct {
 	// EpisodeNumber is the resolved episode number, always season-relative,
 	// whichever way the folder itself was numbered.
 	EpisodeNumber int
-	// AbsoluteNumber is the number as written on the file, kept only when the
-	// season is numbered absolutely. Nil otherwise.
+	// AbsoluteNumber is the number as written on the file, kept when the file's
+	// folder was numbered absolutely as the row was written, and nil otherwise.
+	// It normally matches the season's NumberingMode, but a season row a
+	// winning folder relabelled keeps the losing folder's rows, so a
+	// season-relative season can hold episodes that carry one.
 	AbsoluteNumber *int
 	// Title is the display title parsed from the filename.
 	Title string

@@ -137,7 +137,10 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 // EpisodeNumber is copied rather than computed: the scanner resolved it against
 // the season's numbering mode when it wrote the row, so what is stored is
 // already the season-relative number, with the number as written kept alongside
-// in AbsoluteNumber only where the season is numbered absolutely.
+// in AbsoluteNumber where the file's folder was numbered absolutely. That folder
+// normally gave the season its mode too, but a season row relabelled by a
+// winning folder can list episodes that still carry one, so AbsoluteNumber is
+// copied as stored, never derived from the season's mode.
 func episodeSummary(episode library.Episode) gen.EpisodeSummary {
 	return gen.EpisodeSummary{
 		Id:              episode.ID,
