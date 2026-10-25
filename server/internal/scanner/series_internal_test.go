@@ -133,8 +133,11 @@
 //     scan never found logs "matched no series folder" naming that series
 //     and no "matched no season" line; a season-level override naming a
 //     season its own series does not have logs "matched no season" naming
-//     that series and season and no "matched no series folder" line; and an
-//     override that matches both logs neither (#306)
+//     that series and season and no "matched no series folder" line; an
+//     override that matches both logs neither (#306); and a season-level
+//     override naming a season this scan withheld — by lookalike season
+//     folders or by every slot being withheld — logs no "matched no season"
+//     line for it (#461)
 //  17. two series folders whose names render the same — a composed and a
 //     decomposed (NFC/NFD) spelling of "Die Anfänge" — are withheld whole
 //     rather than indexed as two series (#414) — checks: on a first scan, the
@@ -2819,7 +2822,9 @@ func TestReconcileSeriesSlotHeldRootCapIgnoresFolderCount(t *testing.T) {
 // themselves — a series-wide default, a season-specific entry winning over it —
 // are naming's own subject, covered exhaustively in numbering_test.go's
 // scenario 10; what this file adds is that the key reconcileSeries looks up
-// with is the one Options.NumberingOverrides is documented to expect.
+// with is the one Options.NumberingOverrides is documented to expect. It also
+// pins the log lines logUnmatchedOverrides writes for an entry this scan never
+// matched; see scenario 16 in the file header.
 func TestReconcileSeriesNumberingOverride(t *testing.T) {
 	t.Parallel()
 
@@ -3024,7 +3029,7 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 		}
 	})
 
-	// The three subtests below cover #306: a configured override that never
+	// The next three subtests cover #306: a configured override that never
 	// matched a folder or a season during a scan is logged, once per entry,
 	// rather than left silent — and an override that did match logs nothing,
 	// which is what tells the two cases apart from the log alone.
@@ -3112,6 +3117,89 @@ func TestReconcileSeriesNumberingOverride(t *testing.T) {
 		if written := log.String(); strings.Contains(written, "matched no") {
 			t.Errorf("log = %s, want nothing about an unmatched override — this scan's own folder "+
 				"and season are exactly what the configured override names", written)
+		}
+	})
+
+	// #461: naming.ParsedSeries leaves a withheld season out of Seasons, so a
+	// season the scan found but would not place must still count as matched.
+	// Season 5 is in every row's override as the control — it exists nowhere, so
+	// its line is the one expected, and a log silenced altogether cannot pass.
+	t.Run("an override for a season this scan withheld is not logged as unmatched", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			// seed adds the row's files under "Dark", every one of them leaving
+			// season 1 withheld rather than placed.
+			seed func(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile)
+		}{
+			{
+				// The case as reported: the two spellings of season 1 render
+				// alike, so the season is withheld whole and the folder places
+				// nothing at all.
+				name: "lookalike season folders",
+				seed: func(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) {
+					seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+					seasonEpisodes(t, s, lib, current, "Dark/ Season 1", 1, 2)
+				},
+			},
+			{
+				// Two files whose names differ only by extension claim episode 1,
+				// so the slot is withheld as a lookalike and, being the season's
+				// only one, leaves the season in WithheldEpisodes alone.
+				name: "every episode slot withheld",
+				seed: func(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) {
+					seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1)
+					addSeasonFile(t, s, lib, current, "Dark/Season 1/01 - Folge.m4v")
+				},
+			},
+			{
+				// A placed season 2 gets the series written, so season 1 is missed
+				// by the per-season loop rather than by the early continue.
+				name: "withheld beside a placed season",
+				seed: func(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) {
+					seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+					seasonEpisodes(t, s, lib, current, "Dark/ Season 1", 1, 2)
+					seasonEpisodes(t, s, lib, current, "Dark/Season 2", 1, 2)
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the number of "matched no" lines logged, and
+				// the message and season the one expected line carries.
+				t.Parallel()
+
+				s, lib := reconciler(t)
+				var log strings.Builder
+				s.logger = slog.New(slog.NewJSONHandler(&log, nil))
+				s.numberingOverrides = map[string]map[string]naming.Override{
+					lib.Name: {
+						"Dark": {Seasons: map[int]library.NumberingMode{
+							1: library.NumberingSeasonRelative,
+							5: library.NumberingSeasonRelative,
+						}},
+					},
+				}
+
+				current := seriesFolders(lib.ID, nil)
+				tc.seed(t, s, lib, current)
+
+				reconcile(t, s, lib, current)
+
+				written := log.String()
+				if got := strings.Count(written, "matched no"); got != 1 {
+					t.Errorf("log = %s, want exactly one unmatched-override line (%d found) — season 1 "+
+						"is in this scan, only withheld, and the scan report already says why", written, got)
+				}
+				if !strings.Contains(written, `"msg":"a configured numbering override matched no season"`) {
+					t.Errorf("log = %s, want a line naming the unmatched season override", written)
+				}
+				if !strings.Contains(written, `"season":5`) {
+					t.Errorf("log = %s, want the unmatched line to name season 5", written)
+				}
+			})
 		}
 	})
 }

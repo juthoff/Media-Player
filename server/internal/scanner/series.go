@@ -261,7 +261,9 @@ func (s *Scanner) reconcileSeries(
 	// matchedSeries and matchedSeasons record which of overridesForLib's
 	// entries this scan actually consulted: a series folder name the loop
 	// below found among folders, and, within it, a season number
-	// naming.ParseSeries actually returned for that folder. Built alongside
+	// naming.ParseSeries returned for that folder — placed or withheld for a
+	// lookalike name, since a withheld season exists and the scan report
+	// already says why it went unwritten (#461). Built alongside
 	// the loop rather than after it, since only the loop knows which folders
 	// exist this scan and what they resolved to. logUnmatchedOverrides reads
 	// both once the loop ends to report the difference against
@@ -276,10 +278,13 @@ func (s *Scanner) reconcileSeries(
 	// them in path order, and ParseSeries sorts what it returns regardless.
 	for _, folder := range slices.Sorted(maps.Keys(folders)) {
 		override, hasOverride := overridesForLib[folder]
+		parsed, unmatched := plan.parse(folder)
 		if hasOverride {
 			matchedSeries[folder] = struct{}{}
+			// Before the empty-parse continue below: a folder whose only seasons
+			// were withheld places nothing, yet its override still matched them.
+			markMatchedSeasons(matchedSeasons, folder, override, parsed)
 		}
-		parsed, unmatched := plan.parse(folder)
 		for _, item := range unmatched {
 			findings = append(findings, finding{item.Path, incumbentReason(item, current, index)})
 			plan.noteCollision(item)
@@ -311,14 +316,6 @@ func (s *Scanner) reconcileSeries(
 		var queue []pendingEpisode
 
 		for _, season := range parsed.Seasons {
-			if hasOverride {
-				if _, wantsOverride := override.Seasons[season.Number]; wantsOverride {
-					if matchedSeasons[folder] == nil {
-						matchedSeasons[folder] = make(map[int]struct{}, len(override.Seasons))
-					}
-					matchedSeasons[folder][season.Number] = struct{}{}
-				}
-			}
 			if season.NumberingMode == library.NumberingAmbiguous {
 				ambiguous++
 				// Logged rather than reported: the contract's scan report counts
@@ -400,7 +397,9 @@ func (s *Scanner) reconcileSeries(
 // consulted this scan — a series overridesForLib names that no folder this
 // scan found matched, or, within an otherwise-matched series, a season
 // number its override names that no season naming.ParseSeries returned for
-// that folder matched.
+// that folder matched. A season ParseSeries withheld for a lookalike name
+// counts as returned, the same rule withheld series folders follow below
+// (#461).
 //
 // config.Library.NumberingOverrides' own doc, and README's "Episode
 // numbering" section, both call this "not an error": an override can
@@ -445,6 +444,38 @@ func (s *Scanner) logUnmatchedOverrides(
 					"library", lib.Name, "series", series, "season", number)
 			}
 		}
+	}
+}
+
+// markMatchedSeasons records in matched, under folder, every season number
+// override names that parsed accounts for: a season it placed, one withheld
+// because lookalike season folders claimed its number, or one whose episode
+// slots were withheld for lookalike files. Neither of the last two has to appear
+// in parsed.Seasons — a season whose every slot was withheld is named only in
+// parsed.WithheldEpisodes — so all three are read (#461).
+func markMatchedSeasons(
+	matched map[string]map[int]struct{},
+	folder string,
+	override naming.Override,
+	parsed naming.ParsedSeries,
+) {
+	mark := func(number int) {
+		if _, wanted := override.Seasons[number]; !wanted {
+			return
+		}
+		if matched[folder] == nil {
+			matched[folder] = make(map[int]struct{}, len(override.Seasons))
+		}
+		matched[folder][number] = struct{}{}
+	}
+	for _, season := range parsed.Seasons {
+		mark(season.Number)
+	}
+	for _, number := range parsed.WithheldSeasons {
+		mark(number)
+	}
+	for _, slot := range parsed.WithheldEpisodes {
+		mark(slot.Season)
 	}
 }
 
