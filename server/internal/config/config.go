@@ -351,11 +351,13 @@ type Runtime struct {
 	// server targets, not a value this project is confident enough in to
 	// enforce by default — see scanner's maxWalkedFiles doc for the
 	// arithmetic it backstops (a saturated root can cost the process on the
-	// order of 425 MB at peak). It covers this process alone: the ffprobe
-	// and ffmpeg children forked to inspect and extract frames carry their
-	// own, separate RLIMIT_AS ceiling from internal/memlimit, so this value
-	// is not the machine's whole footprint and setting it to the machine's
-	// RAM does not by itself rule out an OOM kill. Go has read the
+	// order of 510 MB of live heap at peak, and about 845 MB at worst-case
+	// path lengths before the index's own copy of those paths is counted).
+	// It covers this process alone: the ffprobe and ffmpeg children forked to
+	// inspect and extract frames carry their own, separate RLIMIT_AS ceiling
+	// from internal/memlimit, so this value is not the machine's whole
+	// footprint and setting it to the machine's RAM does not by itself rule
+	// out an OOM kill. Go has read the
 	// GOMEMLIMIT environment variable natively since 1.19; this field exists
 	// so the same ceiling can be set through this server's own configuration
 	// surface instead of a raw environment variable injected outside it.

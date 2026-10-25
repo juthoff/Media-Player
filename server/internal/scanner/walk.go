@@ -204,14 +204,21 @@ type walkResult struct {
 // holds every row twice over — files and byPath, both keyed off the same
 // library.MediaFile — and applyProbes' current map is a third copy of the
 // same struct. A struct copy aliases its pointees rather than duplicating
-// them, though, so what those three copies actually cost is three ~240-byte
-// struct headers each — three string headers, three time.Time values, an
-// int64, a bool and thirteen pointer fields, on a 64-bit build — and their
-// map bucket overhead, not three deep copies of the probe-derived data every
-// row also carries: on the order of 1.3 KB for the three of them together,
-// not per copy. The sorted path list series grouping works from and the
-// report's concatenate, deduplicate and attribute chain add more on top of
-// that, lighter per entry but not free.
+// them, though, so what those three copies actually cost is one ~250-byte
+// struct apiece — three string headers, three time.Time values, an int64, a
+// bool and fourteen pointer fields, on a 64-bit build — and their map table
+// overhead, not three deep copies of the probe-derived data every row also
+// carries. files is a slice and holds its struct inline; byPath and current
+// are maps, and a value that large is one a Swiss table (see below) keeps out
+// of line, so each of their entries is a 24-byte key-and-pointer slot plus
+// its own 256-byte allocation — about 875 bytes for the three copies
+// together at the emptier end of the load range priced below. This section
+// keeps the 1.3 KB it priced them at before Go 1.24, a deliberate round-up
+// rather than a re-derived figure, so the ceiling errs high on stages it does
+// not itemise. The sorted path list series grouping works from and the report's
+// concatenate, deduplicate and attribute chain add more on top of that,
+// lighter per entry but not free — on the order of 2 KB an entry all told,
+// the walk's own copy and its path included.
 //
 // #268 added three more maps live during that same window, all built once
 // per series root inside reconcileSeries. parsedPaths (map[string]struct{})
@@ -220,44 +227,76 @@ type walkResult struct {
 // from the same rootIndex, are sized to the file count and the episode count
 // respectively — an episode count that runs close to the file count for a
 // series root, so all three scale with the same N this section already
-// prices. Their keys and values are themselves aliases of strings loadRoot
-// and applyProbes already hold — a relative path, a MediaFile ID, a
-// SeasonID — the same aliasing the paragraph above relies on, so each entry
-// costs a small, fixed number of pointer-and-length headers plus the map's
-// own bucket overhead, not a second copy of any path's bytes. Priced the way
-// a Go map costs any small entry at its runtime-targeted load factor of 6.5
-// live entries per 8-slot bucket — a bucket spends 8 bytes of tophash, 8
-// slots' worth of key and value storage and one 8-byte overflow pointer,
-// divided across those 6.5 live slots — parsedPaths' entries (a 16-byte
-// string header key, a zero-byte value) run (8+8·16+8)/6.5 ≈ 22 bytes each;
-// pathByID's map[string]string entries (two 16-byte string headers) run
-// (8+8·16+8·16+8)/6.5 ≈ 42 bytes each; and holders' map[episodeSlot]slotHolder
-// entries — a 24-byte key (episodeSlot's own 16-byte string header plus its
-// 8-byte int) and a 24-byte value (slotHolder's path header plus its written
-// number, #427) — run (8+8·24+8·24+8)/6.5 ≈ 62 bytes each. Together that is on
-// the order of 126 bytes per entry, rounded up to 130. That bucket accounting
-// is the same "provisional, reasoned rather than measured" treatment the rest
-// of this figure already carries — see this doc's own close — not a
-// measurement of this build's actual map layout, which Go does not commit to
-// across releases.
+// prices. pathByID's and holders' keys and values are aliases of strings
+// loadRoot and applyProbes already hold — a relative path, a MediaFile ID, a
+// SeasonID — the same aliasing the paragraph above relies on. parsedPaths'
+// keys are not: each is built fresh as folder+"/"+below, so that map holds
+// one more raw copy of every parsed path's bytes — 300 bytes an entry at this
+// section's assumed path length, and never more in total than
+// maxWalkedBytes, since every one of them is an ordinary file path that
+// budget already charged.
+//
+// Beyond that copy, each entry costs a fixed number of pointer-and-length
+// headers plus the map's own table overhead. Since Go 1.24 a map is a set of
+// Swiss tables: groups of 8 slots, each group spending one 8-byte control
+// word beside its 8 slots of key and value storage, at a power-of-two
+// capacity that grows before it passes 7/8 full. A map made with a size
+// hint, as all three are, therefore sits anywhere between 7/16 and 7/8 full
+// depending on where N falls between two powers of two, and an entry costs
+// (8+8·slot)/(8·load) bytes. Priced at the emptier end, 7/16: parsedPaths'
+// entries — a 16-byte string header key and a zero-byte value, a slot that
+// comes to 24 bytes if the compiler pads the trailing zero-size value the way
+// it pads one ending a struct — run about 57 bytes each; pathByID's
+// map[string]string entries (two 16-byte string headers, a 32-byte slot)
+// about 75; and holders' map[episodeSlot]slotHolder entries — a 24-byte key
+// (episodeSlot's own 16-byte string header plus its 8-byte int) and a 24-byte
+// value (slotHolder's path header plus its written number, #427) — 112.
+// Together that is on the order of 245 bytes per entry, rounded up to 250,
+// and about half that for maps that happen to sit near full. The cost follows
+// the size hint rather than how many entries end up stored, and all three are
+// built lazily, only inside writeEpisodes' stall branch, so a scan that never
+// stalls pays none of it. That table accounting is the same "provisional,
+// reasoned rather than measured" treatment the rest of this figure already
+// carries — see this doc's own close — not a measurement of this build's
+// actual map layout, which Go does not commit to across releases.
 //
 // Summed across every stage a saturated root's entries are simultaneously
-// live in, one entry costs the process closer to 2.1 KB than the 300 bytes a
-// walk-stage-only estimate would suggest, and 200,000 of them cost it closer
-// to 425 MB at peak — a little over seven times a walk-stage-only estimate.
-// The escaped copy of each reported path that dedupeFindings adds beside the
-// raw one is priced by the byte bounds rather than here: maxWalkedBytes
-// charges every ordinary file path at that written width, maxPrunedBytes
-// every pruned subtree's, and maxWalkedIrregular is sized to cover an
-// irregular entry's (#493).
-// That still fits the roughly 1 GB this server has to work with on the Pi it
-// targets, but with meaningfully less room than a walk-stage estimate
-// implies: closer to 575 MB left for the rest of the Go process — the HTTP
-// server, SQLite — than the ~940 MB a 60 MB walk-stage estimate would
-// suggest. It says nothing about the
-// ffprobe and ffmpeg children forked concurrently, which live in a separate
-// address space bounded by their own RLIMIT_AS ceiling (internal/memlimit),
-// entirely outside this arithmetic. The number is chosen to be nowhere near a
+// live in — the ~2 KB above, the 250 bytes of map tables and parsedPaths'
+// 300-byte key copy — one entry costs the process closer to 2.55 KB than the
+// 300 bytes a walk-stage-only estimate would suggest, and 200,000 of them
+// cost it closer to 510 MB at peak — about eight and a half times a
+// walk-stage-only estimate.
+//
+// That figure assumes 300-byte paths. Longer ones are capped by the byte
+// bounds, and at their own worst case they cost this much: maxWalkedBytes
+// charges every ordinary file path at the width dedupeFindings writes its
+// report row at, so raw and escaped ordinary paths come to at most 128 MiB
+// between them; maxPrunedBytes caps a pruned subtree's raw and escaped copies
+// at another 128 MiB; and maxWalkedIrregular's 4,096 entries come to at most
+// 112 MiB, raw and escaped (#493). Those 368 MiB, plus up to 64 MiB more for
+// parsedPaths' copies, replace the 300 bytes per entry the figure above
+// assumes for a path rather than adding to them, so at worst-case path
+// lengths the byte-bounded total is about 390 MB of per-entry overhead plus
+// about 450 MB of path bytes (MB here is decimal: 432 MiB is about 453 MB) —
+// on the order of 845 MB. That is not a ceiling on the whole process:
+// rootIndex's own copy of each path, read back from SQLite rather than shared
+// with the walk's, is bounded by maxIndexedFiles' count alone, and that count
+// includes tombstoned rows an earlier walk wrote, so at the same PATH_MAX-scale
+// lengths those paths could add on the order of 800 MB more that none of these
+// byte bounds reach. These are live-heap figures, too: at the default
+// GOGC the heap may grow well past what is live before a collection runs,
+// which is what config.Runtime.MemoryLimitMiB exists to backstop.
+//
+// At the assumed path lengths that still fits the roughly 1 GB this server
+// has to work with on the Pi it targets, but with meaningfully less room than
+// a walk-stage estimate implies: closer to 490 MB left for the rest of the Go
+// process — the HTTP server, SQLite — than the ~940 MB a 60 MB walk-stage
+// estimate would suggest. At the byte-bounded worst case it fits on paper
+// only, with about 155 MB to spare before rootIndex's long paths are counted
+// at all. It says nothing about the ffprobe and ffmpeg
+// children forked concurrently, which live in a separate address space
+// bounded by their own RLIMIT_AS ceiling (internal/memlimit), entirely
+// outside this arithmetic. The number is chosen to be nowhere near a
 // real deployment's file count rather than measured against one — 200,000
 // files under a single library root is not a plausible household library on
 // this hardware to begin with — the same "provisional, reasoned rather than
@@ -268,8 +307,9 @@ type walkResult struct {
 // walk retains nothing at all for, and findings and retained paths are far
 // lighter than a probed library.MediaFile row, so a root deep in directories
 // or thin in matched media trips the bound while holding a fraction of what
-// the figure above assumes. Read 400 MB as the cost of the cap at full
-// saturation on real media, not the cost of an ordinary scan.
+// the figure above assumes. Read 510 MB — about 845 MB once every path the
+// byte bounds reach runs to its worst-case length — as the cost of the cap
+// at full saturation on real media, not the cost of an ordinary scan.
 //
 // It counts every entry the walk visits, not only the ones that reach
 // walkResult, and it counts them before the directory/file split and before the
@@ -525,9 +565,10 @@ func reportedWidth(relPath string) int {
 // dedupeFindings has written each through naming.EscapeControlAndBidi, up to
 // six times that in the stored report if every byte of every name needed
 // escaping (#493): 96 MiB, one and a half times maxWalkedBytes' own ceiling
-// rather than the quarter the raw figure suggests. That is still a tenth of
-// the roughly 1 GB this server has to work with, on top of whatever the
-// other two bounds may already be holding at their own worst case, and it
+// rather than the quarter the raw figure suggests. With the 16 MiB of raw
+// copies that is 112 MiB, a little over a tenth of the roughly 1 GB this
+// server has to work with, and part of the 368 MiB of worst-case path bytes
+// maxWalkedFiles' doc sums with the other two bounds' own. It
 // takes 4,096 symbolic links each named in control bytes out to PATH_MAX to
 // reach. The count is kept exempt from the byte budgets even so — charging
 // an irregular entry's written width against maxWalkedBytes is exactly what
