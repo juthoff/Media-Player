@@ -48,9 +48,9 @@
 //     — checks: the pointer seriesImage returns
 //
 // Out of scope:
-//   - loadRoot's reads after CountByLibrary: MediaFiles().ListByLibrary, then
-//     the movie list or the series, season and episode lists. Reaching one
-//     means failing the second, third, fourth or fifth query of a function
+//   - loadRoot's reads after CountByLibrary: MediaFiles().PathBytesByLibrary,
+//     MediaFiles().ListByLibrary, then the movie list or the series, season
+//     and episode lists. Reaching one means failing a later query of a function
 //     whose first query has already succeeded, and internal/storage
 //     exposes no per-repository fault injection: a closed *storage.DB and a
 //     cancelled context both fail at CountByLibrary, which is the branch

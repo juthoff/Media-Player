@@ -53,6 +53,10 @@
 //  52. a root's size is counted without listing its rows — checks:
 //     CountByLibrary against an unscanned root, a populated one, a second
 //     root's own count, and an identifier no root ever had
+//  165. a root's path bytes are summed without listing its rows — checks:
+//     PathBytesByLibrary against an unscanned root, a populated one whose
+//     multibyte path is charged its UTF-8 bytes rather than its runes, a
+//     second root's own sum, and an identifier no root ever had (#524)
 //  6. a movie is keyed on the file it plays from — checks: the returned ID and
 //     AddedAt across two writes, the updated Title, the nullable fields, and
 //     the order and filtering of List
@@ -1043,6 +1047,57 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("CountByLibrary() for an identifier no root ever had = %d, %v, want 0, nil — "+
 				"the same no-rows-no-error answer ListByLibrary gives, not an error the scan "+
 				"would abandon the root over", count, err)
+		}
+	})
+
+	t.Run("a root's path bytes are summed without listing its rows", func(t *testing.T) {
+		// Attributes checked: PathBytesByLibrary against a root holding no files,
+		// one holding ASCII and multibyte paths, a second root's own sum staying
+		// unaffected by the first's, and an identifier no root ever had.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		other := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), root.ID); err != nil || bytes != 0 {
+			t.Errorf("PathBytesByLibrary() for a root nothing has scanned yet = %d, %v, want 0, nil — "+
+				"this is every root's first scan, and scanner.loadRoot's byte bound has to read "+
+				"that as under the cap rather than as a failure", bytes, err)
+		}
+
+		// The multibyte path is what tells a byte sum from a rune count:
+		// SQLite's length() on TEXT counts characters, so a sum built on it
+		// would charge "Film-ü.mp4" 10 rather than the 11 bytes ListByLibrary
+		// actually allocates for it.
+		const multibyte = "Film-ü.mp4"
+		if len(multibyte) != 11 {
+			t.Fatalf("fixture %q is %d bytes, want 11 — the source file is no longer NFC UTF-8, "+
+				"and the rune-versus-byte claim below would test nothing", multibyte, len(multibyte))
+		}
+		paths := []string{"Film-0.mp4", "Film-1.mp4", multibyte}
+		var want int64
+		for _, path := range paths {
+			seedFile(t, db, root.ID, path)
+			want += int64(len(path))
+		}
+		seedFile(t, db, other.ID, "Serien-Datei.mp4")
+
+		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), root.ID); err != nil || bytes != want {
+			t.Errorf("PathBytesByLibrary() = %d, %v, want %d, nil — a sum that counted runes rather "+
+				"than bytes would undercharge every non-ASCII title, and one that included the "+
+				"other root's file would trip scanner.loadRoot's bound on the strength of a library "+
+				"it was never scanning (#524)", bytes, err, want)
+		}
+		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), other.ID); err != nil ||
+			bytes != int64(len("Serien-Datei.mp4")) {
+			t.Errorf("PathBytesByLibrary() for the second root = %d, %v, want %d, nil",
+				bytes, err, len("Serien-Datei.mp4"))
+		}
+		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), "lb_never_configured"); err != nil || bytes != 0 {
+			t.Errorf("PathBytesByLibrary() for an identifier no root ever had = %d, %v, want 0, nil — "+
+				"SUM over no rows is NULL, and that has to read back as zero, not as an error the "+
+				"scan would abandon the root over", bytes, err)
 		}
 	})
 

@@ -278,23 +278,24 @@ type walkResult struct {
 // assumes for a path rather than adding to them, so at worst-case path
 // lengths the byte-bounded total is about 390 MB of per-entry overhead plus
 // about 450 MB of path bytes (MB here is decimal: 432 MiB is about 453 MB) —
-// on the order of 845 MB. That is not a ceiling on the whole process:
-// rootIndex's own copy of each path, read back from SQLite rather than shared
-// with the walk's, is bounded by maxIndexedFiles' count alone, and that count
-// includes tombstoned rows an earlier walk wrote, so at the same PATH_MAX-scale
-// lengths those paths could add on the order of 800 MB more that none of these
-// byte bounds reach. These are live-heap figures, too: at the default
-// GOGC the heap may grow well past what is live before a collection runs,
-// which is what config.Runtime.MemoryLimitMiB exists to backstop.
+// on the order of 845 MB. rootIndex's own copy of each path, read back from
+// SQLite rather than shared with the walk's, comes on top of that, and its
+// count includes tombstoned rows an earlier walk wrote, so no walk's byte
+// bound reaches it; reconcile.go's maxIndexedBytes caps it separately at
+// another 64 MiB, about 67 MB, however long each path runs (#524), which
+// brings the byte-bounded worst case to about 912 MB. These are live-heap
+// figures, too: at the default GOGC the heap may grow well past what is live
+// before a collection runs, which is what config.Runtime.MemoryLimitMiB exists
+// to backstop.
 //
 // At the assumed path lengths that still fits the roughly 1 GB this server
 // has to work with on the Pi it targets, but with meaningfully less room than
 // a walk-stage estimate implies: closer to 490 MB left for the rest of the Go
 // process — the HTTP server, SQLite — than the ~940 MB a 60 MB walk-stage
 // estimate would suggest. At the byte-bounded worst case it fits on paper
-// only, with about 155 MB to spare before rootIndex's long paths are counted
-// at all. It says nothing about the ffprobe and ffmpeg
-// children forked concurrently, which live in a separate address space
+// only, with about 88 MB to spare once rootIndex's paths are counted at their
+// own bound. It says nothing about the ffprobe and ffmpeg children forked
+// concurrently, which live in a separate address space
 // bounded by their own RLIMIT_AS ceiling (internal/memlimit), entirely
 // outside this arithmetic. The number is chosen to be nowhere near a
 // real deployment's file count rather than measured against one — 200,000
@@ -307,7 +308,7 @@ type walkResult struct {
 // walk retains nothing at all for, and findings and retained paths are far
 // lighter than a probed library.MediaFile row, so a root deep in directories
 // or thin in matched media trips the bound while holding a fraction of what
-// the figure above assumes. Read 510 MB — about 845 MB once every path the
+// the figure above assumes. Read 510 MB — about 912 MB once every path the
 // byte bounds reach runs to its worst-case length — as the cost of the cap
 // at full saturation on real media, not the cost of an ordinary scan.
 //

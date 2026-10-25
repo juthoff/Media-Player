@@ -321,7 +321,8 @@ func (r *MediaFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]
 // has grown. See that package's maxIndexedFiles for what the count is checked
 // against and why. Unfiltered on deleted_at for the same reason ListByLibrary
 // is: it has to bound what that call is about to read, tombstoned rows and
-// all.
+// all. A count alone does not bound the bytes of that read; PathBytesByLibrary
+// is the byte half, checked right after this.
 func (r *MediaFileRepo) CountByLibrary(ctx context.Context, libraryID string) (int, error) {
 	var count int
 	err := r.db.reader.QueryRowContext(ctx,
@@ -330,6 +331,31 @@ func (r *MediaFileRepo) CountByLibrary(ctx context.Context, libraryID string) (i
 		return 0, fmt.Errorf("counting indexed files: %w", translate(err))
 	}
 	return count, nil
+}
+
+// PathBytesByLibrary returns how many bytes of relative path the index holds
+// under a root, tombstoned rows included, without materializing a row in Go.
+//
+// scanner.loadRoot checks this alongside CountByLibrary, before ListByLibrary,
+// because a count alone does not bound what that call decodes: every path it
+// returns is a fresh copy, and a row's path can run to many kilobytes. See that
+// package's maxIndexedBytes. octet_length rather than length, because length()
+// counts characters for TEXT. Both columns it reads live in
+// media_file_location_unique, so it is answered from that index alone — though
+// still by a scan over every path stored under the root, which is cheap next
+// to decoding and allocating each row, not free. Unfiltered on deleted_at for
+// the same reason CountByLibrary is.
+func (r *MediaFileRepo) PathBytesByLibrary(ctx context.Context, libraryID string) (int64, error) {
+	var total int64
+	// SUM over no rows is NULL, not 0; without the COALESCE every root's first
+	// scan would fail scanning NULL into an int64.
+	err := r.db.reader.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(OCTET_LENGTH(relative_path)), 0) FROM media_file WHERE library_id = ?`,
+		libraryID).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("summing indexed path bytes: %w", translate(err))
+	}
+	return total, nil
 }
 
 // Tombstone marks a file as no longer found, without deleting its row or

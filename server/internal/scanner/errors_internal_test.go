@@ -25,7 +25,11 @@
 //     sentinel, bare or wrapped, and leaks neither a path nor the
 //     underlying error's own text
 //  7. rootFailure renders the index-too-large sentence through the wrapper,
-//     naming what an operator has to do rather than inviting a plain rescan
+//     naming what an operator has to do rather than inviting a plain rescan,
+//     and no longer claiming the index holds "more files", since the cap is on
+//     stored path bytes as well as rows (#524)
+//  8. errRootIndexTooLarge's own message does not claim "more files" either
+//     (#524)
 package scanner
 
 import (
@@ -152,18 +156,24 @@ func TestRootFailure(t *testing.T) {
 		err     error
 		want    string
 		wantSub string
+		// notSub is text the sentence must not contain, or empty for none.
+		notSub string
 	}{
-		{"an unreadable root, bare", errRootUnreadable, "library root unreachable: Filme", ""},
+		{"an unreadable root, bare", errRootUnreadable, "library root unreachable: Filme", "", ""},
 		{"an unreadable root, wrapped", &rootUntouchedError{errRootUnreadable},
-			"library root unreachable: Filme", ""},
-		{"an emptied root, bare", errRootEmptied, "", "allowEmptyRoot"},
-		{"an emptied root, wrapped", &rootUntouchedError{errRootEmptied}, "", "allowEmptyRoot"},
-		{"a root whose index outgrew the cap, bare", errRootIndexTooLarge, "", "prune its excess rows"},
+			"library root unreachable: Filme", "", ""},
+		{"an emptied root, bare", errRootEmptied, "", "allowEmptyRoot", ""},
+		{"an emptied root, wrapped", &rootUntouchedError{errRootEmptied}, "", "allowEmptyRoot", ""},
+		// Since #524 the cap is on stored path bytes as well as on rows, so
+		// the sentence no longer claims the index holds "more files": a root
+		// refused for its bytes may hold far fewer files than the row cap.
+		{"a root whose index outgrew the cap, bare", errRootIndexTooLarge, "", "prune its excess rows",
+			"more files"},
 		{"a root whose index outgrew the cap, wrapped", &rootUntouchedError{errRootIndexTooLarge},
-			"", "prune its excess rows"},
-		{"a plain storage error, bare", errBoom, "the scan of Filme could not be completed", ""},
+			"", "prune its excess rows", "more files"},
+		{"a plain storage error, bare", errBoom, "the scan of Filme could not be completed", "", ""},
 		{"a plain storage error, wrapped", &rootUntouchedError{errBoom},
-			"the scan of Filme could not be completed", ""},
+			"the scan of Filme could not be completed", "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,6 +188,10 @@ func TestRootFailure(t *testing.T) {
 				t.Errorf("rootFailure(%v, %v) = %q, want it to contain %q",
 					lib, tc.err, got, tc.wantSub)
 			}
+			if tc.notSub != "" && strings.Contains(got, tc.notSub) {
+				t.Errorf("rootFailure(%v, %v) = %q, want it not to contain %q",
+					lib, tc.err, got, tc.notSub)
+			}
 			if strings.Contains(got, lib.Path) || strings.Contains(got, "/") {
 				t.Errorf("rootFailure(%v, %v) = %q, leaks a path — the contract requires that no "+
 					"message it serves names the mount point", lib, tc.err, got)
@@ -191,5 +205,20 @@ func TestRootFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRootIndexTooLargeMessage covers errRootIndexTooLarge's own text, which
+// scanAll logs verbatim. See scenario 8 in the file header.
+func TestRootIndexTooLargeMessage(t *testing.T) {
+	// Attributes checked: errRootIndexTooLarge.Error() does not claim the
+	// index holds "more files", since a root refused for its path bytes may
+	// hold far fewer rows than maxIndexedFiles (#524).
+	t.Parallel()
+
+	if got := errRootIndexTooLarge.Error(); strings.Contains(got, "more files") {
+		t.Errorf("errRootIndexTooLarge.Error() = %q, want it not to contain %q — the bound is on "+
+			"stored path bytes as well as rows, and an operator told a root holds too many files "+
+			"would go looking for files that are not there", got, "more files")
 	}
 }

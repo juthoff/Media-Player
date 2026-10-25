@@ -62,6 +62,9 @@
 //  135. counting a root's files against a closed index reports the pool, not a
 //     root holding nothing — checks: the error naming the counting step and the
 //     closed pool, and the count returned with it
+//  166. summing a root's path bytes against a closed index reports the pool, not
+//     a root holding nothing — checks: the error naming the summing step and the
+//     closed pool, and the sum returned with it (#524)
 //  136. tombstoning a file against a closed index is reported — checks: the error
 //     naming the tombstoning step and the closed pool
 //  137. a batch of tombstones the index refuses leaves every row live — checks:
@@ -528,6 +531,32 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 		}
 		if count != 0 {
 			t.Errorf("CountByLibrary() returned %d alongside %v, want 0", count, err)
+		}
+	})
+
+	t.Run("summing a root's path bytes against a closed index reports the pool", func(t *testing.T) {
+		// Attributes checked: the error naming the summing step and the closed pool,
+		// and the sum returned alongside it.
+		t.Parallel()
+
+		bytes, err := closedIndex(t).MediaFiles().PathBytesByLibrary(t.Context(), "lb_absent")
+
+		if err == nil {
+			t.Fatalf("PathBytesByLibrary() against a closed index = nil, want an error: the scanner "+
+				"bounds its own read on this sum, and a zero it believed would let it list a root "+
+				"of any size; it returned %d", bytes)
+		}
+		// The operation's own wording is a string match, not a sentinel: the
+		// wrap adds context around translate's error and exports nothing of its
+		// own, the same as every other step this file names.
+		if want := "summing indexed path bytes"; !strings.Contains(err.Error(), want) {
+			t.Errorf("PathBytesByLibrary() = %v, want the message to carry %q", err, want)
+		}
+		if want := "closed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("PathBytesByLibrary() = %v, want the message to say the pool was %q", err, want)
+		}
+		if bytes != 0 {
+			t.Errorf("PathBytesByLibrary() returned %d alongside %v, want 0", bytes, err)
 		}
 	})
 

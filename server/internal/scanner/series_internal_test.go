@@ -219,6 +219,14 @@
 //     safe on a nil plan — checks: the returned map is nil for a nil
 //     *seriesPlan and for a plan that withheld nothing, and holds exactly
 //     the plan's withheld folders otherwise
+//  28. an index whose stored relative paths spell exactly maxIndexedBytes of
+//     UTF-8 still loads whole, one more short path past that is refused
+//     rather than partially read, and stays refused on a second call, all far
+//     below maxIndexedFiles' row count — checks: loadRoot's error and
+//     index.files at the boundary, the zero rootIndex returned past it, and
+//     errors.Is against errRootIndexTooLarge on both the first and a repeated
+//     call; the paths are multibyte so a bound that counted runes rather than
+//     bytes would wrongly load the over-cap index (#524)
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -249,6 +257,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -3479,6 +3488,130 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 	// first one already paid the cost of finding out.
 	if _, err := s.loadRoot(t.Context(), lib); !errors.Is(err, errRootIndexTooLarge) {
 		t.Errorf("loadRoot() called again over the cap = %v, want errRootIndexTooLarge again — "+
+			"an ordinary rescan does not get a root past this bound on its own", err)
+	}
+}
+
+// byteCapRows is how many rows TestLoadRootRefusesAnIndexOverTheByteCap
+// spreads maxIndexedBytes across: few enough that the row count stays far
+// below maxIndexedFiles, so only the byte bound can be what refuses the read.
+const byteCapRows = 1024
+
+// multibytePath is a unique relative path for the ith row that is exactly
+// width bytes of UTF-8 long, spelled mostly in "ü" — two bytes, one rune each —
+// so its byte length is roughly twice its rune count.
+//
+// width must be at least the 14 bytes of its ASCII frame, "Film-NNNN-" and
+// ".mp4"; an odd remainder is made up with a single ASCII "x".
+func multibytePath(t *testing.T, i, width int) string {
+	t.Helper()
+
+	prefix := fmt.Sprintf("Film-%04d-", i)
+	const suffix = ".mp4"
+	fill := width - len(prefix) - len(suffix)
+	if fill < 0 {
+		t.Fatalf("multibytePath(%d, %d): width is below the %d-byte ASCII frame",
+			i, width, len(prefix)+len(suffix))
+	}
+	path := prefix + strings.Repeat("ü", fill/2) + strings.Repeat("x", fill%2) + suffix
+	if len(path) != width {
+		t.Fatalf("multibytePath(%d, %d) built %d bytes", i, width, len(path))
+	}
+	return path
+}
+
+// TestLoadRootRefusesAnIndexOverTheByteCap covers maxIndexedBytes (#524): the
+// boundary at which loadRoot still reads a root whole by the raw UTF-8 bytes
+// of its stored relative paths, and what it does one path past it, for an
+// index whose row count alone is nowhere near maxIndexedFiles. See scenario
+// 28 in the file header.
+func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
+	// Attributes checked: loadRoot's error and index.files at exactly
+	// maxIndexedBytes of stored path, then again one short path past it, and
+	// that a second call over the cap answers the same way rather than
+	// self-healing.
+	t.Parallel()
+
+	if byteCapRows+1 > maxIndexedFiles {
+		t.Fatalf("byteCapRows+1 = %d is past maxIndexedFiles = %d, so the row cap rather than "+
+			"the byte cap would be what this test observes", byteCapRows+1, maxIndexedFiles)
+	}
+
+	s, lib := reconciler(t)
+
+	// Seeded straight through Upsert for the reason the row-count test gives:
+	// the bound is about what loadRoot finds already indexed. A few long,
+	// "ü"-heavy paths reach the byte cap with a thousandth of the rows a
+	// walk-shaped fixture would need, and because each is about twice as
+	// many bytes as runes, the over-cap index below is only about half the
+	// cap in runes — a bound built on SQLite's character length() would load
+	// it, which is exactly the undercount #524 closes.
+	width := maxIndexedBytes / byteCapRows
+	seededBytes, seededRunes := 0, 0
+	for i := range byteCapRows {
+		w := width
+		if i == byteCapRows-1 {
+			w = maxIndexedBytes - seededBytes
+		}
+		path := multibytePath(t, i, w)
+		if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:    lib.ID,
+			RelativePath: path,
+			Playable:     true,
+		}); err != nil {
+			t.Fatalf("seeding file %d of %d: %v", i, byteCapRows, err)
+		}
+		seededBytes += len(path)
+		seededRunes += utf8.RuneCountInString(path)
+	}
+	if seededBytes != maxIndexedBytes {
+		t.Fatalf("seeded %d path bytes, want exactly maxIndexedBytes = %d", seededBytes, maxIndexedBytes)
+	}
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loadRoot() at exactly maxIndexedBytes of stored path = %v, want nil — the bound "+
+			"is a ceiling on what loadRoot will read, and an off-by-one here would refuse a root "+
+			"sitting exactly on it", err)
+	}
+	if len(index.files) != byteCapRows {
+		t.Fatalf("loadRoot() at exactly maxIndexedBytes of stored path returned %d files, want %d",
+			len(index.files), byteCapRows)
+	}
+
+	const overflow = "Film-one-byte-too-many.mp4"
+	if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: overflow,
+		Playable:     true,
+	}); err != nil {
+		t.Fatalf("seeding the row that crosses the byte cap: %v", err)
+	}
+	if runes := seededRunes + utf8.RuneCountInString(overflow); runes > maxIndexedBytes {
+		t.Fatalf("the over-cap index spells %d runes, past maxIndexedBytes = %d, so a rune-counting "+
+			"bound would refuse it too and the fixture no longer tells the two apart",
+			runes, maxIndexedBytes)
+	}
+
+	index, err = s.loadRoot(t.Context(), lib)
+	if !errors.Is(err, errRootIndexTooLarge) {
+		t.Fatalf("loadRoot() one path past maxIndexedBytes (%d bytes in %d rows) = %v, want "+
+			"errRootIndexTooLarge — #524's bound: an index whose paths alone would cost more "+
+			"than one scan's walk is allowed to spend has to refuse loudly rather than "+
+			"materialize them, however few rows that takes",
+			seededBytes+len(overflow), byteCapRows+1, err)
+	}
+	if len(index.files) != 0 || index.byPath != nil {
+		t.Errorf("loadRoot() over the byte cap returned an index of %d files (byPath nil: %v), want "+
+			"the zero rootIndex — anything else in it would mean the oversized read ran before "+
+			"the bound was checked", len(index.files), index.byPath == nil)
+	}
+
+	// The refusal does not self-heal, for the reason the row-count test
+	// gives: nothing scanRoot runs after a refused loadRoot can shrink the
+	// stored paths.
+	if _, err := s.loadRoot(t.Context(), lib); !errors.Is(err, errRootIndexTooLarge) {
+		t.Errorf("loadRoot() called again over the byte cap = %v, want errRootIndexTooLarge again — "+
 			"an ordinary rescan does not get a root past this bound on its own", err)
 	}
 }

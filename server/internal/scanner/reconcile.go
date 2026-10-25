@@ -272,8 +272,8 @@ func (s *Scanner) scanRoot(
 	// on the mount, and the empty-root guard below turns on this being zero.
 	summary.FilesSeen = len(walked.files) + len(walked.retained)
 
-	// Ahead of loadRoot's own count check, not gated behind this scan's own
-	// completeness the way removeVanished is. Reaping acts only on a
+	// Ahead of loadRoot's own count and byte checks, not gated behind this
+	// scan's own completeness the way removeVanished is. Reaping acts only on a
 	// deleted_at this root's own prior, already-vetted scans committed —
 	// nothing about whether *this* walk was truncated bears on whether a row
 	// tombstoned a month ago is still owed a resurrection window — so
@@ -285,7 +285,9 @@ func (s *Scanner) scanRoot(
 	// it would never run: the one thing meant to bound the count could not be
 	// reached because the count was already too high. Run first, the ceiling
 	// is measured against what a scan can still resurrect rather than
-	// against everything this root has ever tombstoned.
+	// against everything this root has ever tombstoned. The same holds for
+	// maxIndexedBytes: PathBytesByLibrary is just as unfiltered, so tombstoned
+	// paths alone could hold a root over the byte bound too (#524).
 	//
 	// Running first also means a file this very walk is about to find present
 	// can still lose to the reap if its tombstone happens to be old enough: the
@@ -905,7 +907,23 @@ func protectSurvivors(
 // describes, not an ordinary library's ordinary growth, plus at most
 // mediaFileReapAfter's own window of tombstoned rows still waiting to be
 // reaped.
+//
+// The count alone does not bound loadRoot's memory, since each row's path can
+// be kilobytes long; maxIndexedBytes is the byte half of the same bound.
 const maxIndexedFiles = maxWalkedFiles
+
+// maxIndexedBytes bounds how many bytes of relative path loadRoot will read
+// for one root — rootIndex's own copy of every path, decoded fresh from SQLite
+// rather than shared with the walk's (#524). Tied to maxWalkedBytes by
+// definition, as maxIndexedFiles is to maxWalkedFiles: the walk charges each
+// ordinary file's path at its escaped report width, never less than its raw
+// bytes, so one walk can write at most this many bytes of new rows, and a
+// root a single walk indexes in full never trips it. What can is the same as
+// for the count: rows a repeatedly truncated walk never pruned, plus up to
+// mediaFileReapAfter's window of tombstones, which count here exactly as they
+// do against maxIndexedFiles. byPath's keys share their bytes with files, so
+// the bytes are counted once.
+const maxIndexedBytes = maxWalkedBytes
 
 // mediaFileReapAfter is how long a tombstoned media_file row is kept before
 // MediaFileRepo.ReapTombstoned removes it for good, firing the cascade
@@ -932,25 +950,40 @@ const mediaFileReapAfter = 30 * 24 * time.Hour
 // loadRoot reads what the index already holds for a root, before anything is
 // written to it.
 //
-// The row count is checked first, and costs its own query: cheap against
-// media_file_location_unique's leading column, which answers without
-// decoding a single row, unlike everything below it. Past maxIndexedFiles,
-// loadRoot stops there and returns errRootIndexTooLarge instead of reading
-// anything else — see that sentinel's own doc for why, and maxIndexedFiles'
-// for what the bound is tied to.
+// The row count and the path bytes are checked first, a query each: both are
+// answered from media_file_location_unique without materializing a row in Go,
+// unlike everything below them. The count goes first so a root over it is
+// refused before anything is summed. Past maxIndexedFiles or maxIndexedBytes,
+// loadRoot logs which bound tripped and by how much, then stops there and
+// returns errRootIndexTooLarge instead of reading anything else — see that
+// sentinel's own doc for why the household-facing error carries neither, and
+// the two bounds' for what each is tied to.
 //
-// Every table below the count comes back in one query however large the root
-// is otherwise, which is what stops change detection from becoming a lookup
-// per file or per series: a series root costs four more queries — files,
-// series, seasons and episodes, each listed by library and grouped in Go —
-// and a movie root two, however many titles or files either of them holds
-// under the count's own ceiling.
+// Every table below those two checks comes back in one query however large
+// the root is otherwise, which is what stops change detection from becoming a
+// lookup per file or per series: a series root costs four more queries —
+// files, series, seasons and episodes, each listed by library and grouped in
+// Go — and a movie root two, however many titles or files either of them
+// holds under the two ceilings.
 func (s *Scanner) loadRoot(ctx context.Context, lib library.Library) (rootIndex, error) {
 	count, err := s.db.MediaFiles().CountByLibrary(ctx, lib.ID)
 	if err != nil {
 		return rootIndex{}, err
 	}
 	if count > maxIndexedFiles {
+		s.logger.WarnContext(ctx, "refusing to read a library root's index: it holds more rows than one scan will read",
+			"library", lib.ID, "rows", count, "maxRows", maxIndexedFiles)
+		return rootIndex{}, errRootIndexTooLarge
+	}
+	pathBytes, err := s.db.MediaFiles().PathBytesByLibrary(ctx, lib.ID)
+	if err != nil {
+		return rootIndex{}, err
+	}
+	if pathBytes > maxIndexedBytes {
+		// Logged with the row count too: pruning a byte trip back means finding
+		// the few rows with very long paths, not trimming rows at random.
+		s.logger.WarnContext(ctx, "refusing to read a library root's index: its paths run to more bytes than one scan will read",
+			"library", lib.ID, "rows", count, "pathBytes", pathBytes, "maxPathBytes", maxIndexedBytes)
 		return rootIndex{}, errRootIndexTooLarge
 	}
 
@@ -1633,8 +1666,8 @@ func rootFailure(lib library.Library, err error) string {
 		// An ordinary rescan does not get a root past this on its own — see
 		// errRootIndexTooLarge's own doc — so the sentence says what has to
 		// change rather than inviting a retry the way errRootEmptied's does.
-		return fmt.Sprintf("library root's index already holds more files than one scan will "+
-			"read, and rescanning it again will not shrink it; clear whatever is keeping its "+
+		return fmt.Sprintf("library root's index already holds more than one scan will read, "+
+			"and rescanning it again will not shrink it; clear whatever is keeping its "+
 			"scans truncated, or prune its excess rows directly: %s", lib.Name)
 	default:
 		return fmt.Sprintf("the scan of %s could not be completed", lib.Name)

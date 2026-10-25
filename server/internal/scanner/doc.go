@@ -111,9 +111,10 @@
 // without limit, even though no single scan ever indexes more than
 // maxWalkedFiles files. reconcile.go's own loadRoot is where that gets
 // closed, with a bound of its own rather than by changing either of these: past
-// maxIndexedFiles rows already indexed, it refuses to read the table at all —
-// see errRootIndexTooLarge — rather than materialize an ever-larger slice and
-// map into memory on every scan that follows. Unlike the two bounds just
+// maxIndexedFiles rows, or maxIndexedBytes of path across them, already
+// indexed, it refuses to read the table at all — see errRootIndexTooLarge —
+// rather than materialize an ever-larger slice and map into memory on every
+// scan that follows. Unlike the two bounds just
 // above, an ordinary rescan does not get a root past it on its own: nothing
 // below loadRoot runs for a root that trips it, so nothing removeVanished
 // would otherwise prune is ever pruned, and the root stays refused until
@@ -806,11 +807,12 @@
 // series folder that would hand more than maxSeriesFolderFiles paths to one
 // naming.ParseSeries call is truncated to that many, with one
 // ReasonSeriesFolderTruncated finding naming the folder; and a root whose
-// index already holds more than maxIndexedFiles rows — the one of the three
-// that bounds what a prior scan left behind rather than what this one visits
-// or groups — has loadRoot refuse the read outright, with errRootIndexTooLarge
-// rather than a finding, since by the time it would fire nothing has been
-// read to name a folder or a file from (#233). An operator who wants the Go
+// index already holds more than maxIndexedFiles rows, or more than
+// maxIndexedBytes of path across them — the one of the three that bounds what
+// a prior scan left behind rather than what this one visits or groups — has
+// loadRoot refuse the read outright, with errRootIndexTooLarge rather than a
+// finding, since by the time it would fire nothing has been read to name a
+// folder or a file from (#233, #524). An operator who wants the Go
 // runtime to apply a soft ceiling of its own rather than rely on this
 // reasoning can set one — see config.Runtime.MemoryLimitMiB, which bounds
 // this process and not the ffprobe children beside it.
@@ -995,15 +997,17 @@
 // root's scan once walkResult.prunedIncomplete is set — see its own doc, and
 // scanRoot's use of it alongside walkResult.truncated.
 //
-// All eight numbers are provisional — reasoned rather than measured on the Pi
-// this server targets, maxPrunedBytes and maxIndexedFiles among them only in
-// the sense that each is tied to another by definition rather than
-// independently reasoned (maxWalkedBytes and maxWalkedFiles, respectively) —
+// All eight numbers, and maxIndexedBytes beside them, are provisional —
+// reasoned rather than measured on the Pi this server targets, maxPrunedBytes,
+// maxIndexedFiles and maxIndexedBytes among them only in the sense that each
+// is tied to another by definition rather than independently reasoned
+// (maxWalkedBytes, maxWalkedFiles and maxWalkedBytes, respectively) —
 // but what they buy is not provisional: a root's report reaches
 // unmatched_repo.ReplaceForLibrary's write instead of the run dying somewhere
-// before it, at the same point on every retry, for ever. maxIndexedFiles is
-// the one exception to that last claim, deliberately: past it, loadRoot never
-// reaches a write, or a report, at all — see errRootIndexTooLarge — so what a
+// before it, at the same point on every retry, for ever. maxIndexedFiles, with
+// maxIndexedBytes, is the one exception to that last claim, deliberately: past
+// either, loadRoot never reaches a write, or a report, at all — see
+// errRootIndexTooLarge — so what a
 // root gets instead is the same repeated, named Status.Error every other
 // whole-root refusal in this package gives, not a report entry of its own.
 //

@@ -79,22 +79,26 @@ var errRootUnreadable = errors.New("scanner: a library root could not be read")
 var errRootEmptied = errors.New("scanner: a library root that held files walked to nothing")
 
 // errRootIndexTooLarge is what loadRoot returns when the index already holds
-// more media_file rows for one root than maxIndexedFiles allows, checked
-// before a single one of them is read.
+// more media_file rows for one root than maxIndexedFiles allows, or more bytes
+// of relative path than maxIndexedBytes does, both checked before a single row
+// is read.
 //
-// The index does not shrink on its own. Only removeVanished deletes a row,
-// and scanRoot skips that pass for any root whose walk was truncated or
-// whose pruned-byte budget ran out (walkResult.truncated,
-// walkResult.prunedIncomplete — see reconcile.go's "Nothing is dropped
-// silently" reasoning for why). A root a household, or whoever can write to
-// its share, keeps over either bound scan after scan therefore never has its
-// stale rows pruned back, and can accumulate them without limit across
-// repeated scans even though no single scan ever indexes more than
-// maxWalkedFiles files — the gap #233 closed. This sentinel is the backstop:
-// once the index already holds more rows than maxIndexedFiles allows,
-// loadRoot refuses to read the table at all, rather than materialize an
-// ever-larger slice and map into memory on every scan that follows, and
-// scanRoot's own probe-and-write pass never runs to grow it further either.
+// The index does not shrink on its own. Only removeVanished retires a row —
+// it tombstones it, and only a tombstoned row is ever reaped once
+// mediaFileReapAfter has passed — and scanRoot skips that pass for any root
+// whose walk was truncated or whose pruned-byte budget ran out
+// (walkResult.truncated, walkResult.prunedIncomplete — see reconcile.go's
+// "Nothing is dropped silently" reasoning for why). A root a household, or
+// whoever can write to its share, keeps over either bound scan after scan
+// therefore never has its stale rows pruned back, and can accumulate them
+// without limit across repeated scans even though no single scan ever indexes
+// more than maxWalkedFiles files or maxWalkedBytes of path — the gap #233
+// closed for the count and #524 for the bytes. This sentinel is the backstop:
+// once the index already holds more rows than maxIndexedFiles allows, or more
+// path bytes than maxIndexedBytes does, loadRoot refuses to read the table at
+// all, rather than materialize an ever-larger slice and map into memory on
+// every scan that follows, and scanRoot's own probe-and-write pass never runs
+// to grow it further either.
 //
 // Unlike a truncated walk, an ordinary rescan does not get a root past this
 // on its own: nothing below loadRoot ever runs again for a root that trips
@@ -102,11 +106,16 @@ var errRootEmptied = errors.New("scanner: a library root that held files walked 
 // scanning again means clearing whatever kept its walk truncated or its
 // pruned-byte budget spent, or pruning its excess rows directly — the same
 // trade errRootEmptied already makes for a different failure, where only an
-// explicit action gets a root unstuck rather than time alone.
+// explicit action gets a root unstuck rather than time alone. The byte half is
+// the cheaper of the two to reach: two truncated walks of paths near PATH_MAX
+// take some tens of thousands of files, where the count takes hundreds of
+// thousands, so a share anyone can write to reaches it far sooner. That trade
+// is the same one #233 accepted, at a lower price, not a new one.
 //
-// It carries no cause, the same as errRootUnreadable: the count that tripped
-// it is not the household's business, only that the root did.
-var errRootIndexTooLarge = errors.New("scanner: a library root's index holds more files than one scan will read")
+// It carries no cause, the same as errRootUnreadable: which bound tripped it,
+// and by how much, is not the household's business, only that the root did —
+// and the remedy is the same for either. loadRoot logs both for the operator.
+var errRootIndexTooLarge = errors.New("scanner: a library root's index holds more than one scan will read")
 
 // rootUntouchedError marks a scanRoot failure that happened before that
 // root's scan attempted a single database write: the empty-root guard, a

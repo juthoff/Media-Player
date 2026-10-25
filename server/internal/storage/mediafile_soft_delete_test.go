@@ -15,7 +15,7 @@
 //     is a separate query somebody has to have remembered to write.
 //   - The scanner's own reads must stay unfiltered, because they are what
 //     decides whether to resurrect a row at all. MediaFileRepo.Get,
-//     GetByLocation, ListByLibrary and CountByLibrary, MovieRepo's
+//     GetByLocation, ListByLibrary, CountByLibrary and PathBytesByLibrary, MovieRepo's
 //     ListIncludingTombstoned and EpisodeRepo's ListByLibraryIncludingTombstoned
 //     are pinned here for that reason — a filter added to any of them would be
 //     invisible to every other test in this package and would silently turn a
@@ -46,8 +46,8 @@
 //     unchanged across it, the error for an empty batch and for an identifier
 //     the index never held, and that a live row is left alone
 //  158. every read the scanner reconciles from stays unfiltered — checks:
-//     MediaFileRepo.Get, GetByLocation, ListByLibrary and CountByLibrary
-//     against a tombstoned row, MovieRepo.ListIncludingTombstoned and
+//     MediaFileRepo.Get, GetByLocation, ListByLibrary, CountByLibrary and
+//     PathBytesByLibrary against a tombstoned row, MovieRepo.ListIncludingTombstoned and
 //     EpisodeRepo.ListByLibraryIncludingTombstoned against theirs
 //  159. a film whose file is tombstoned leaves every listing a household can
 //     reach — checks: ErrNotFound from MovieRepo.Get, the identifiers
@@ -544,8 +544,8 @@ func TestMediaFileSoftDelete(t *testing.T) {
 	})
 
 	t.Run("every read the scanner reconciles from stays unfiltered", func(t *testing.T) {
-		// Attributes checked: MediaFileRepo.Get, GetByLocation, ListByLibrary
-		// and CountByLibrary against a tombstoned row, MovieRepo.
+		// Attributes checked: MediaFileRepo.Get, GetByLocation, ListByLibrary,
+		// CountByLibrary and PathBytesByLibrary against a tombstoned row, MovieRepo.
 		// ListIncludingTombstoned and EpisodeRepo.
 		// ListByLibraryIncludingTombstoned against theirs.
 		t.Parallel()
@@ -588,6 +588,13 @@ func TestMediaFileSoftDelete(t *testing.T) {
 		if count, err := db.MediaFiles().CountByLibrary(t.Context(), films.ID); err != nil || count != 1 {
 			t.Errorf("MediaFiles().CountByLibrary() = %d, %v; want 1, nil — it bounds the listing "+
 				"above, so the two have to agree on what a root holds", count, err)
+		}
+		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), films.ID); err != nil ||
+			bytes != int64(len("Manitu.mp4")) {
+			t.Errorf("MediaFiles().PathBytesByLibrary() = %d, %v; want %d, nil — it bounds the "+
+				"listing above by path bytes the way CountByLibrary does by rows, so a tombstoned "+
+				"row's path, which ListByLibrary still decodes, has to be charged too (#524)",
+				bytes, err, len("Manitu.mp4"))
 		}
 
 		films2, err := db.Movies().ListIncludingTombstoned(t.Context(), films.ID)
