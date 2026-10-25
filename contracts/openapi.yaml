@@ -2370,18 +2370,31 @@ components:
             segment and is never a resolved symlink target outside the root. The
             mount point is deliberately not disclosed.
 
-            Six reasons produce a value that does not name a file, and a client
-            that renders this as a link, or assumes it addresses something
-            playable, must check the reason before it does. A series-folder
-            truncation, an unreadable interior directory, one nested too
-            deep to walk, and one the scan found renamed to a hidden name
-            each carry a directory's own relative path instead — not a
-            single file's, because the condition belongs to the directory
-            rather than to anything under it. A walk truncation carries the
-            empty string: it reports a root too large to finish walking,
-            which no one name identifies. So does a path that resolved
-            outside its root, which is recorded rather than dropped
-            precisely because there is nothing safe to name it with.
+            Some reasons produce a value that does not name a file, and a
+            client that renders this as a link, or assumes it addresses
+            something playable, must check the reason before it does. A
+            series folder's own relative path is carried when that folder
+            holds more files than one scan will number, and when it blocked
+            more files on episode numbers still held by other files than one
+            scan reports individually; the same blocking counted across the
+            whole library carries the first series folder whose blocked files
+            went unreported, since that is where the report stops naming
+            them. A directory's own relative path is carried for an
+            unreadable interior directory, one nested too deep to walk, and
+            one the scan found renamed to a hidden name — that last under the
+            name it had before the rename, which no longer exists on disk.
+            Either way the value is not a single file's, because the
+            condition belongs to a folder, or for the library-wide count to
+            the whole library, rather than to any one file under it.
+
+            The empty string is carried where a finding stands for a whole
+            root that no one name identifies: a root too large to finish
+            walking, one where the scan pruned more than it could
+            individually protect and so removed nothing from it this run,
+            and one holding more symbolic links, devices, sockets or pipes
+            than one scan lists individually. So does a path that was not
+            below its library root at all, which is still reported, but
+            with no path, because nothing safe could name it.
 
             When more than one file or season folder claims one slot and at
             least two of their names look the same — or, for episodes, differ
@@ -2406,8 +2419,8 @@ components:
             `\x{HEX}`. Whitespace, the zero-width joiners, variation
             selectors and decomposed text are left as they are. A
             backslash in any path, not only these, is written as `\u{5C}`,
-            so a backslash in this
-            value always opens an escape and never comes from the name itself.
+            so a backslash in this value always opens an escape and never
+            comes from the name itself.
 
             The value is attacker-influenced: it is a filename off a shared drive,
             and whoever adds files chooses it. Render it as text. A UI that puts
@@ -2422,15 +2435,20 @@ components:
         reason:
           type: string
           description: |
-            Why it could not be indexed — no leading episode number, no season
-            folder, an unreadable file, one of the two bounds a scan applies to
-            an oversized root, a subdirectory the scan skipped rather than
-            walked into, or a directory the scan found renamed to a hidden
-            name and left standing rather than reconciled as removed. The
-            text is stable enough to show a household directly but is not an
-            enumeration to switch on; treat an unrecognised value as
-            displayable prose. It is the reason that says whether `path`
-            names a file, a directory, or nothing at all. Where the claimants
+            Why the scan could not place it — no leading episode number, no
+            season folder, an unreadable file, a path outside its library
+            root, one of the bounds a scan applies to an oversized library or
+            series folder (too large to walk, too many files to number, more
+            skipped folders than it can individually protect, more links or
+            devices than it will list, more files blocked on an already-held
+            episode number than it will report one by one), a subdirectory
+            the scan skipped rather than walked into, or a directory the scan
+            found renamed to a hidden name and left standing rather than
+            reconciled as removed. The text is stable enough to show a
+            household directly but is not an enumeration to switch on; treat
+            an unrecognised value as displayable prose. It is the reason that
+            says whether `path` names a file, a directory, or nothing at all.
+            Where the claimants
             to one episode or season number, or series folders named alike,
             are withheld because at least two of their names look alike, the
             reason names no count of them, since the same text reaches every
