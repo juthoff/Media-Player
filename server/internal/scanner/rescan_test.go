@@ -93,27 +93,27 @@
 //     leaves all of it as it was
 //  18. a lookalike file added beside an indexed episode withholds the slot
 //     rather than taking it (#419) — checks: the counters of four scans, an
-//     incremental, a full and an unchanged rescan among them; the season row's
-//     ID and EpisodeCount; every episode's ID and MediaFileID against the first
-//     scan's; every report entry's Path and Reason — the original under
-//     ReasonConfusableEpisodeIndexed, the twin under ReasonConfusableEpisode
-//     with its grapheme joiner and diaeresis escaped (#424); and the
-//     lookalike's media_file row. Alongside it, a lookalike pair already
-//     present at the first scan — checks: the counters, that neither claimant
-//     became episode 2, the report entries, both under ReasonConfusableEpisode
-//     since nothing is indexed yet, the twin's path escaped, and both
-//     claimants' media_file rows
+//     incremental, a full and an unchanged rescan among them; the season row
+//     and every episode row against the first scan's, whole as sameSeasonRow
+//     and sameEpisodeRow compare them; every report entry's Path and Reason —
+//     the original under ReasonConfusableEpisodeIndexed, the twin under
+//     ReasonConfusableEpisode with its grapheme joiner and diaeresis escaped
+//     (#424); and the lookalike's media_file row. Alongside it, a lookalike
+//     pair already present at the first scan — checks: the counters, that
+//     neither claimant became episode 2, the report entries, both under
+//     ReasonConfusableEpisode since nothing is indexed yet, the twin's path
+//     escaped, and both claimants' media_file rows
 //  19. a twin under another extension added beside an indexed episode
 //     withholds the slot rather than taking it (#423) — checks: the counters
 //     of four scans, an incremental, a full and an unchanged rescan among
-//     them; the season row's ID and EpisodeCount; every episode's ID and
-//     MediaFileID against the first scan's; every report entry's Path and
-//     Reason — the original under ReasonConfusableEpisodeIndexed, the twin
-//     under ReasonConfusableEpisode with nothing to escape; and the twin's
-//     media_file row. Alongside it, the same for a separator twin, a hyphen
-//     ending the title that the app trims off, so both claimants show as
-//     "Lügen" (#429) — checks: the same attributes, the twin again reported
-//     with nothing to escape
+//     them; the season row and every episode row against the first scan's,
+//     whole as sameSeasonRow and sameEpisodeRow compare them; every report
+//     entry's Path and Reason — the original under
+//     ReasonConfusableEpisodeIndexed, the twin under ReasonConfusableEpisode
+//     with nothing to escape; and the twin's media_file row. Alongside it, the
+//     same for a separator twin, a hyphen ending the title that the app trims
+//     off, so both claimants show as "Lügen" (#429) — checks: the same
+//     attributes, the twin again reported with nothing to escape
 //  20. a zero-width-space twin added beside an indexed episode keeps two
 //     report rows a household can tell apart (#424) — checks: the counters of
 //     three scans, the index's report entries by Path and Reason (the twin's
@@ -271,11 +271,13 @@ type withheldSlot struct {
 	libraryID string
 	// seriesID is Dark's Series.ID.
 	seriesID string
-	// season is the first scan's only season row. Its ID is what a later scan
-	// must keep; the episode count is held to two, the fixture's own.
+	// season is the first scan's only season row, which a later scan must leave
+	// as it found it on every field sameSeasonRow compares, episode count and
+	// UpdatedAt included.
 	season library.Season
 	// episodes are the first scan's episode rows, in the order episodesOf
-	// returns them.
+	// returns them, since a later scan's rows are matched to them by position
+	// and held to every field sameEpisodeRow compares.
 	episodes []library.Episode
 	// report is the root's wanted report as unmatchedPairs renders it, so
 	// sorted: the twin's entry and the original's, and nothing else.
@@ -286,19 +288,27 @@ type withheldSlot struct {
 }
 
 // checkWithheldSlot asserts the state every scan after a twin appears must
-// leave: the first scan's season and episode rows intact — episode 2 still on
-// the original file — and both claimants of slot 2 reported for the collision.
-// scan names the run for the failure message.
+// leave: the first scan's season and episode rows intact, whole rows as
+// sameSeasonRow and sameEpisodeRow judge them — so episode 2 still on the
+// original file — and both claimants of slot 2 reported for the collision.
+// scan names the run for the failure message. A wrong episode count is fatal,
+// since the per-row comparison would then pair the wrong rows.
 func checkWithheldSlot(t *testing.T, slot withheldSlot, scan string) {
 	t.Helper()
 
 	seasons := seasonsOf(t, slot.db, slot.seriesID)
-	// The twin has its own media_file row but holds no slot, so the count stays
-	// at the fixture's two episodes even though the season folder now has three files.
-	if len(seasons) != 1 || seasons[0].ID != slot.season.ID || seasons[0].EpisodeCount != 2 {
-		t.Errorf("after %s, Dark's seasons are %v, want the first scan's season row %q "+
-			"with both episodes — a withheld slot writes nothing, so it removes nothing either",
-			scan, seasons, slot.season.ID)
+	// The twin has its own media_file row but holds no slot, so the episode count
+	// stays the first scan's even though the season folder now has three files.
+	// Every row is held whole, UpdatedAt included: upsertSeason and
+	// episodeUnchanged skip writing a season or episode the scan finds as it
+	// was, and on an untouched file a full rescan's re-probe and thumbnail come
+	// out the same. UpdatedAt is stored to the second, so it catches a rewrite
+	// only when the scans straddle a second boundary; it backs up the other
+	// fields rather than proving on its own that no row was rewritten.
+	if len(seasons) != 1 || !sameSeasonRow(seasons[0], slot.season) {
+		t.Errorf("after %s, Dark's seasons are %+v, want the first scan's season row %+v "+
+			"untouched — a withheld slot writes nothing, so it removes nothing either",
+			scan, seasons, slot.season)
 	}
 
 	episodes := episodesOf(t, slot.db, slot.seriesID)
@@ -306,9 +316,11 @@ func checkWithheldSlot(t *testing.T, slot withheldSlot, scan string) {
 		t.Fatalf("after %s, Dark's episodes are %v, want the first scan's %v — %s must not "+
 			"take a household's indexed episode away", scan, episodes, slot.episodes, slot.twin)
 	}
+	// ListBySeries orders by season then episode number, one row per slot, so
+	// index i names the same slot in both scans once the lengths agree.
 	for i, episode := range episodes {
-		if episode.ID != slot.episodes[i].ID || episode.MediaFileID != slot.episodes[i].MediaFileID {
-			t.Errorf("after %s, episode %d is %+v, want the first scan's row %+v — same ID, "+
+		if !sameEpisodeRow(episode, slot.episodes[i]) {
+			t.Errorf("after %s, episode row %d is %+v, want the first scan's row %+v untouched — "+
 				"same file, so the slot still plays what the household put there",
 				scan, i, episode, slot.episodes[i])
 		}
@@ -1332,10 +1344,10 @@ func TestRescan(t *testing.T) {
 	})
 
 	t.Run("a lookalike file beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
-		// Attributes checked: Counts after each of four scans; the season row's
-		// ID and EpisodeCount; every episode's ID and MediaFileID against the
-		// first scan's; every report entry by path and Reason; and that the
-		// lookalike's file has a media_file row.
+		// Attributes checked: Counts after each of four scans; the season row
+		// and every episode row against the first scan's, field by field as
+		// sameSeasonRow and sameEpisodeRow compare them; every report entry by
+		// path and Reason; and that the lookalike's file has a media_file row.
 		//
 		// The episode-level counterpart to the scenario above (#419), and the
 		// one that sees most use: a combining grapheme joiner between the "u"
@@ -1416,10 +1428,10 @@ func TestRescan(t *testing.T) {
 	})
 
 	t.Run("an extension twin beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
-		// Attributes checked: Counts after each of four scans; the season row's
-		// ID and EpisodeCount; every episode's ID and MediaFileID against the
-		// first scan's; every report entry by path and Reason; and that the
-		// twin's file has a media_file row.
+		// Attributes checked: Counts after each of four scans; the season row
+		// and every episode row against the first scan's, field by field as
+		// sameSeasonRow and sameEpisodeRow compare them; every report entry by
+		// path and Reason; and that the twin's file has a media_file row.
 		//
 		// The #423 counterpart to the scenario above: "m4v" sorts below "mp4",
 		// and the app shows neither extension, so without the withholding rule
@@ -1487,10 +1499,10 @@ func TestRescan(t *testing.T) {
 	})
 
 	t.Run("a separator twin beside an indexed episode withholds the slot and keeps what was indexed", func(t *testing.T) {
-		// Attributes checked: Counts after each of four scans; the season row's
-		// ID and EpisodeCount; every episode's ID and MediaFileID against the
-		// first scan's; every report entry by path and Reason; and that the
-		// twin's file has a media_file row.
+		// Attributes checked: Counts after each of four scans; the season row
+		// and every episode row against the first scan's, field by field as
+		// sameSeasonRow and sameEpisodeRow compare them; every report entry by
+		// path and Reason; and that the twin's file has a media_file row.
 		//
 		// The #429 counterpart to the extension twin above: the trailing hyphen
 		// is trimmed off the title, so the app shows both files as "Lügen",
