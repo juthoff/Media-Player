@@ -51,13 +51,16 @@ const (
 	// ReasonDuplicateEpisode is a second file resolving to a slot another file
 	// in the same season already took. Only one of them can be indexed, because
 	// a season numbers each episode once. Never reported for a slot whose
-	// winning file has a lookalike: ReasonConfusableEpisode takes its place
-	// there, for the winner as well as the losers.
+	// winning file has a lookalike, or whose winner's title is spliced from
+	// scripts not normally used together: ReasonConfusableEpisode takes its
+	// place there, for the winner as well as the losers.
 	ReasonDuplicateEpisode = "another file in this season already has this episode number"
 
 	// ReasonConfusableEpisode is any file claiming an episode slot whose winning
-	// file has a lookalike — another file in the same season folder resolving
-	// to the same number under a name that renders the same, or that differs
+	// file has a lookalike, or whose winner's title mixes scripts not normally
+	// used together (see below). A lookalike is another file in the same season
+	// folder resolving to the same number under a name that renders the same,
+	// or that differs
 	// only in what the app never shows or shows alike, such as "01 -
 	// Die Anfänge.mp4" beside "01 - Die Anfänge.mp4". Neither name can be
 	// trusted over the other, so every claimant is reported, including a third,
@@ -70,46 +73,53 @@ const (
 	// beside "02 - Lügen.mp4" (#429). So is one whose title differs from the
 	// winner's only by letters of another script, "02  Lügеn.mp4" with a
 	// Cyrillic е, and every claimant of a slot whose winner's title is spliced
-	// from two scripts, such as "02  LіttIe.mp4" (#439). The text is unchanged
-	// for those: it says the names "look the same", which such a pair does to
-	// the household, and rewording it would ripple into the scanner's Indexed
-	// variant, the contract's description and every row already persisted, the
-	// cost the header above warns of. The scanner reports each claimant's path
-	// escaped through EscapeLookalikePath, and the one the index already plays
+	// from two scripts, such as "02  LіttIe.mp4" (#439). A script twin does
+	// look the same to the household, but a spliced winner needs no twin at
+	// all: beside it may stand only plainly different files, so the text names
+	// a title mixing writing systems as a cause of its own (#534). It says
+	// "titles" because the rule is asked of the title the app shows, and "not
+	// normally used together" because a Japanese title mixing Han and Kana, or
+	// one setting Han beside Latin, is never withheld for it. Rows an older
+	// build persisted keep the earlier text until a scan of their library gets
+	// as far as replacing its findings. The scanner reports each claimant's
+	// path escaped through EscapeLookalikePath, and the one the index already plays
 	// under its own Indexed variant of this reason (#424). The text names the
 	// extension, padding and punctuation twins outright, because on the share
 	// they look plainly different (#430). It names no count of claimants, and
 	// says only that at least two of the names are alike, because the same text
 	// reaches the third, plainly different file too (#475).
-	ReasonConfusableEpisode = "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title"
+	ReasonConfusableEpisode = "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title, or one of their titles mixes writing systems not normally used together"
 
 	// ReasonDuplicateSeasonFolder is a file below a second folder claiming a
 	// season number another folder already took, which is what a series holding
 	// both "Season 1" and "Staffel 01" produces. Never reported for a number
-	// whose winning folder has a lookalike: ReasonConfusableSeasonFolder takes
-	// its place there, for the winner's files as well as the losers'.
+	// whose winning folder has a lookalike, or whose titled winner's title is
+	// spliced from scripts not normally used together:
+	// ReasonConfusableSeasonFolder takes its place there, for the winner's
+	// files as well as the losers'.
 	ReasonDuplicateSeasonFolder = "another folder in this series already has this season number"
 
 	// ReasonConfusableSeasonFolder is a file below any folder claiming a season
-	// number whose winning folder has a lookalike — another folder whose name
-	// renders the same, such as "Season\r01" beside "Season 01". Neither name
-	// can be trusted over the other, so every claimant's files are reported,
+	// number whose winning folder has a lookalike, or whose titled winner's
+	// title mixes scripts not normally used together (see below). A lookalike
+	// is another folder whose name renders the same, such as "Season\r01"
+	// beside "Season 01". Neither name can be trusted over the other, so every
+	// claimant's files are reported,
 	// including a third, plainly different folder's: nothing is written for the
 	// season, and what an earlier scan indexed for it stays as it was (#399).
 	// So is a folder whose title differs from the titled winner's only by
 	// letters of another script, "Staffel 01 - Сар" with Cyrillic letters
 	// beside "Season 01 - Cap", and every claimant of a number whose titled
 	// winner's own title is spliced from two scripts (#502) — the episode
-	// slot's script rule, asked of titles rather than whole names. The text is
-	// unchanged for those, as ReasonConfusableEpisode's was for #439: a pair of
-	// script twins does look the same to the household, and rewording it would
-	// ripple into the scanner's Indexed variant, the contract's description and
-	// every row already persisted.
+	// slot's script rule, asked of titles rather than whole names, since the
+	// season word in front of a title is always Latin. As for
+	// ReasonConfusableEpisode, the text names a spliced title as a cause of its
+	// own, because such a winner is withheld with no lookalike beside it (#534).
 	// The scanner reports each file's path escaped through EscapeLookalikePath,
 	// and a file the index already plays under its own Indexed variant of this
 	// reason (#424). Like ReasonConfusableEpisode, the text names no count of
 	// claimants, so it stays true for the third folder's files (#475).
-	ReasonConfusableSeasonFolder = "more than one folder in this series claims this season number, and at least two of their names look the same"
+	ReasonConfusableSeasonFolder = "more than one folder in this series claims this season number, and at least two of their names look the same or one of their titles mixes writing systems not normally used together"
 
 	// ReasonConfusableSeriesFolder is a file below a series folder whose name
 	// renders the same as another series folder's in the same library — "Die

@@ -1132,8 +1132,10 @@ type ScanReport struct {
 	// whoever can write to the share, such as a symlink standing in for a
 	// file, ranks ahead of an ordinary read failure, which ranks ahead of
 	// a file withheld because names claiming its episode, season or
-	// series look the same, which ranks ahead of the bulk of ordinary
-	// naming and extension misses a household's own files produce — then
+	// series look the same, or because the title winning its episode or
+	// season mixes writing systems, which ranks ahead of the bulk of
+	// ordinary naming and extension misses a household's own files
+	// produce — then
 	// by library name, then by path.
 	// This is what keeps a flood of ordinary junk from pushing a rarer,
 	// more security-relevant entry out of a capped list. Stable across runs of
@@ -1680,13 +1682,14 @@ type UnmatchedFile struct {
 	// When more than one file or season folder claims one slot and at
 	// least two of their names look the same — or, for episodes, differ
 	// only by extension, leading zeros or punctuation around the title —
-	// or when series folders in one library are named alike, no
-	// claimant is given it, and every claimant is reported, including
-	// one whose name is plainly different: a claimant file under its own
-	// path, a claimant folder as one entry per file below it. A claimant
-	// series folder holding more files than one scan will number is
-	// reported that way for its first files, and once more as a
-	// series-folder truncation standing for the rest. Each claimant's
+	// or the title that would win it mixes writing systems not normally
+	// used together, or when series folders in one library are named
+	// alike, no claimant is given it, and every claimant is reported,
+	// including one whose name is plainly different: a claimant file
+	// under its own path, a claimant folder as one entry per file below
+	// it. A claimant series folder holding more files than one scan will
+	// number is reported that way for its first files, and once more as
+	// a series-folder truncation standing for the rest. Each claimant's
 	// path, that truncation's folder path included, is written with
 	// every difference the eye would miss spelled out: a character
 	// that draws nothing, draws as a space, or is part of a decomposed
@@ -1762,12 +1765,15 @@ type UnmatchedFile struct {
 	// household directly but is not an enumeration to switch on; treat
 	// an unrecognised value as displayable prose. It is the reason that
 	// says whether `path` names a file, a directory, or nothing at all.
-	// Where the claimants
-	// to one episode or season number, or series folders named alike,
-	// are withheld because at least two of their names look alike, the
-	// reason names no count of them, since the same text reaches every
-	// claimant, and it also marks each file the library currently
-	// plays, so the files it plays are kept when the rest are removed.
+	// Where the claimants to one episode or season number, or series
+	// folders named alike, are withheld because at least two of their
+	// names look alike, or, for an episode or season number, because the
+	// winning title mixes writing systems not normally used together
+	// even with no lookalike beside it, the reason says which of those
+	// may apply without saying which did, and names no count of
+	// claimants, since the same text reaches every claimant. It also
+	// marks each file the library currently plays, so the files it
+	// plays are kept when the rest are removed.
 	//
 	//
 	// Example: no season folder above the file

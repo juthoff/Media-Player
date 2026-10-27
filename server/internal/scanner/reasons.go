@@ -375,20 +375,26 @@ const (
 	// (#419). Ordinarily that is exactly one claimant; after a renumbering both
 	// can be, see incumbentReason. Nothing in the claimants' paths says which
 	// one plays — they draw alike, or differ only by an extension or padding
-	// the app never shows or punctuation it shows under the same title — so
+	// the app never shows or punctuation it shows under the same title, or the
+	// winner's title is spliced from scripts not normally used together and
+	// nothing in it marks the file as the one the index holds (#534) — so
 	// without this a household deleting "the duplicate" by hand could delete
 	// the real file and hand the slot to its twin on the next scan (#424).
 	// Chosen by incumbentReason; the text names no path, by this table's own
 	// rule, and is naming.ReasonConfusableEpisode word for word plus its own
 	// closing clause, so it must follow any rewording of that reason (#430).
-	ReasonConfusableEpisodeIndexed = "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title; this file is one the library currently plays"
+	ReasonConfusableEpisodeIndexed = "more than one file in this season claims this episode number, and at least two of their names look the same or differ only by extension, leading zeros or punctuation around the title, or one of their titles mixes writing systems not normally used together; this file is one the library currently plays"
 
 	// ReasonConfusableSeasonFolderIndexed is naming.ReasonConfusableSeasonFolder
 	// for a file below a withheld season folder that already backs an episode in
 	// the index. The reason is reported per file, not per folder, so every
-	// indexed file below the folder the library plays from carries it; see
-	// ReasonConfusableEpisodeIndexed.
-	ReasonConfusableSeasonFolderIndexed = "more than one folder in this series claims this season number, and at least two of their names look the same; this file is one the library currently plays"
+	// indexed file below the folder the library plays from carries it, including
+	// below a titled winner withheld only because its title is spliced from
+	// scripts not normally used together (#534); see
+	// ReasonConfusableEpisodeIndexed. The text is
+	// naming.ReasonConfusableSeasonFolder word for word plus the same closing
+	// clause, so it must follow any rewording of that reason (#430).
+	ReasonConfusableSeasonFolderIndexed = "more than one folder in this series claims this season number, and at least two of their names look the same or one of their titles mixes writing systems not normally used together; this file is one the library currently plays"
 
 	// ReasonConfusableSeriesFolderIndexed is naming.ReasonConfusableSeriesFolder
 	// for a file below a withheld series folder that already backs an episode in

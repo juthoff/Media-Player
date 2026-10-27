@@ -142,6 +142,12 @@
 //     twice, and droppedByTierAttrs returns 2*tierCount elements alternating
 //     each tier's tierLogKeys entry with its Report.droppedByTier count, in
 //     tier order
+//  20. each episode and season-folder lookalike reason, base and Indexed, read
+//     by a winner naming withholds only because its title mixes writing
+//     systems (#534) — checks: each value, lowercased, contains "mixes writing
+//     systems", since #439 and #502 withhold the slot with no lookalike beside
+//     it, and still contains "look the same" for the lookalike case it already
+//     covered
 //
 // Out of scope:
 //   - A true end-to-end scenario driving a real Scanner.Scan (rather than
@@ -2055,10 +2061,11 @@ const (
 // lookalikeReasonPairs is every lookalike reason internal/naming declares
 // beside this package's Indexed variant of it — the three pairs
 // TestReportAddUnmatchedKeepsLookalikePair plants behind a junk flood,
-// TestLookalikeIndexedReasonsExtendBase holds in step with one another and
-// TestLookalikeReasonsHoldForAnyClaimantCount reads for a count of claimants.
-// All three run in parallel over this one slice, so none may reorder or append
-// to it.
+// TestLookalikeIndexedReasonsExtendBase holds in step with one another,
+// TestLookalikeReasonsHoldForAnyClaimantCount reads for a count of claimants
+// and TestLookalikeReasonsCoverMixedScriptWinner reads for a winner withheld
+// for mixing scripts. All four run in parallel over this one slice, so none may
+// reorder or append to it.
 var lookalikeReasonPairs = []struct {
 	// name labels the pair in the subtest name.
 	name string
@@ -2067,10 +2074,17 @@ var lookalikeReasonPairs = []struct {
 	// indexed is this package's variant of base for the claimant the
 	// library already plays.
 	indexed string
+	// scriptRule records whether internal/naming also withholds this reason's
+	// slot for a winner whose title mixes scripts beyond UTS #39 Highly
+	// Restrictive with no lookalike claimant beside it (#439, #502), so the
+	// reason must explain that case as well as a lookalike.
+	scriptRule bool
 }{
-	{name: "episode", base: naming.ReasonConfusableEpisode, indexed: ReasonConfusableEpisodeIndexed},
-	{name: "season folder", base: naming.ReasonConfusableSeasonFolder, indexed: ReasonConfusableSeasonFolderIndexed},
-	{name: "series folder", base: naming.ReasonConfusableSeriesFolder, indexed: ReasonConfusableSeriesFolderIndexed},
+	{name: "episode", base: naming.ReasonConfusableEpisode, indexed: ReasonConfusableEpisodeIndexed, scriptRule: true},
+	{name: "season folder", base: naming.ReasonConfusableSeasonFolder, indexed: ReasonConfusableSeasonFolderIndexed, scriptRule: true},
+	// False by decision, not omission: naming applies no script rule to series
+	// folders, which have no slot to yield (#503; naming's doc.go).
+	{name: "series folder", base: naming.ReasonConfusableSeriesFolder, indexed: ReasonConfusableSeriesFolderIndexed, scriptRule: false},
 }
 
 // indexedReasonSuffix is the clause every Indexed lookalike reason in
@@ -2144,6 +2158,47 @@ func TestLookalikeReasonsHoldForAnyClaimantCount(t *testing.T) {
 							"series group carries this reason, a third one included, so it must not "+
 							"commit to two claimants (#475)", reason, phrase)
 					}
+				}
+			}
+		})
+	}
+}
+
+// TestLookalikeReasonsCoverMixedScriptWinner covers #534: since #439 and #502
+// internal/naming withholds an episode or season number also when the winning
+// title merely mixes writing systems beyond UTS #39 Highly Restrictive, with no
+// lookalike claimant beside it. A reason that speaks only of names looking the
+// same is then false for that winner, so every pair with scriptRule set must
+// name the mixed-script case in both its naming base and its Indexed variant,
+// and must still name the lookalike case it already covered. A pair without
+// scriptRule must not name it, since no such winner reaches that reason. See
+// scenario 20 in the file header.
+func TestLookalikeReasonsCoverMixedScriptWinner(t *testing.T) {
+	t.Parallel()
+
+	for _, pair := range lookalikeReasonPairs {
+		t.Run(pair.name, func(t *testing.T) {
+			// Attributes checked: the base and Indexed reasons' values,
+			// lowercased, against "mixes writing systems" and "look the same".
+			t.Parallel()
+
+			for _, reason := range []string{pair.base, pair.indexed} {
+				lower := strings.ToLower(reason)
+				if !pair.scriptRule {
+					if strings.Contains(lower, "mixes writing systems") {
+						t.Errorf("reason %q contains %q, but naming applies no script rule to this "+
+							"level (#503, #534)", reason, "mixes writing systems")
+					}
+					continue
+				}
+				if !strings.Contains(lower, "mixes writing systems") {
+					t.Errorf("reason %q does not contain %q — naming withholds a winner whose title "+
+						"mixes writing systems with no lookalike beside it, so the reason must say "+
+						"so (#502, #534)", reason, "mixes writing systems")
+				}
+				if !strings.Contains(lower, "look the same") {
+					t.Errorf("reason %q does not contain %q — the lookalike case this reason already "+
+						"covered must stay named beside the mixed-script one (#534)", reason, "look the same")
 				}
 			}
 		})

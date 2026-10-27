@@ -798,9 +798,11 @@
 // really left, and the usual retention window before its slot is freed starts
 // then (#375).
 //
-// Withholding alone would leave the household with two report rows that draw
-// alike and no way to tell which file to keep. So the claimant whose file
-// already backs an episode — at any of the three levels — is reported under
+// Withholding alone would leave the household with report rows that draw alike,
+// or, for a winner withheld only for mixing scripts, rows under one reason with
+// nothing marking the file the index holds, and either way no way to tell which
+// file to keep (#534). So the claimant whose file already backs an episode — at
+// any of the three levels — is reported under
 // ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed or
 // ReasonConfusableSeriesFolderIndexed instead of its base reason, and every
 // lookalike row's path is escaped through naming.EscapeLookalikePath rather
