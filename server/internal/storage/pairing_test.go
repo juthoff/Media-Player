@@ -25,8 +25,9 @@
 //
 // Scenarios:
 //  1. the migration adds both tables with the columns and indexes the flow
-//     rests on — checks: the column names of device and pairing_attempt, and
-//     the five index names 0002 declares
+//     rests on — checks: the column names of device and pairing_attempt,
+//     including 0005's open_addr and 0007's admin_issued, and the five index
+//     names 0002 declares
 //  2. an attempt is opened, approved and claimed exactly once — checks:
 //     PairingAttempt.ID's prefix, DeviceName, CreatedAt, ExpiresAt and
 //     Approved(); Device.ID's prefix, Name, CreatedAt and PairedAt after the
@@ -88,11 +89,43 @@
 //     it is neither ErrTooManyAttempts nor ErrCodeTaken, the zero attempt
 //     returned, and the rows behind the view afterwards
 //
+// Issued attempts — TestAdminIssuedPairing, issue #362. An operator holding the
+// admin token issues an attempt that is already approved and bound to no
+// address, so a household whose shared /64 a flooding device has filled can
+// still pair:
+//  18. an operator issues a pairing while both caps are full — checks: Open's
+//     error at the per-group and the global bound, PairingAttempt.ID's prefix,
+//     DeviceName, ExpiresAt, Approved() and DeviceID; Device.ID's prefix, Name
+//     and PairedAt; and the rows in pairing_attempt and device afterwards
+//  19. issued attempts are charged against neither cap — checks: Open's error
+//     from the issuing address and from a second one under a Global of two and
+//     a PerAddressGroup of one after three issues, Open's error once the two
+//     opened attempts fill Global, and the rows afterwards
+//  20. an issued attempt is claimed from any address but the empty one — checks,
+//     per claiming address: Claim's error and Device for the empty address and
+//     the rows after it; the Device.ID and PairedAt the claim from that address
+//     returns, the rows afterwards, ByToken for the claim's token, and a second
+//     Claim's error
+//  21. an issued attempt past its expiry is a miss, and the next write purges
+//     it — checks, per purging write: Claim's error at the expiry second, that
+//     write's error, and the issued row's presence afterwards
+//     21a. an unclaimed device goes with its expired attempt, and no other device
+//     does — checks: the device rows left after a purge for an issued and an
+//     approved device whose attempts expired, one already paired, and one whose
+//     issued attempt is still live
+//  22. approving cannot reach an issued attempt — checks: Approve's error for
+//     the issued attempt's own user code, the rows in device afterwards, and the
+//     Device.ID a later claim returns
+//  23. an attempt opened the ordinary way is not an issued one, before 0007 or
+//     after — checks: admin_issued for a row Open wrote, for a row written
+//     without the column, and for a row Issue wrote; Claim's error for the first
+//     two from a second address, and the rows and Device.ID of their claims
+//     from the address that opened them
+//
 // Out of scope:
 //   - The hashing itself, which happens in internal/auth. This layer is handed
 //     a string and stores it.
-//   - addrGroup's second error return, pairing_repo.go:552-554, where
-//     netip.Addr.Prefix(64) fails. It is reached only for an address the guard
+//   - addrGroup's second error return, where netip.Addr.Prefix(64) fails. It is reached only for an address the guard
 //     above it has already established is a real IPv6 address that is not
 //     IPv4-mapped, so its BitLen is 128 and a 64-bit prefix of it cannot be out
 //     of range. No input can reach the line; it is a guard against a future
@@ -296,13 +329,15 @@ func TestDevicePairing(t *testing.T) {
 			},
 			{
 				name: "pairing_attempt",
-				// open_addr is 0005's, appended by ALTER TABLE and therefore last.
-				// It is in this list rather than a scenario of its own because the
-				// column *existing* is what Claim's conditional delete names: an
-				// index that never took 0005 answers every claim with a fault, and
-				// one that took it under another name silently stops binding.
+				// open_addr is 0005's, appended by ALTER TABLE and therefore after
+				// the original columns; admin_issued is 0007's, appended the same
+				// way after it. Both are in this list rather than a scenario of
+				// their own because the column *existing* is what Claim's
+				// conditional delete names: an index that never took either
+				// answers every claim with a fault, and one that took it under
+				// another name silently stops binding — or stops exempting.
 				columns: []string{"id", "device_name", "user_code_hash", "device_code_hash",
-					"device_id", "created_at", "expires_at", "open_addr"},
+					"device_id", "created_at", "expires_at", "open_addr", "admin_issued"},
 				indexes: []string{"pairing_attempt_user_code_unique",
 					"pairing_attempt_device_code_unique", "pairing_attempt_expires_at"},
 			},
@@ -955,7 +990,7 @@ func TestDevicePairing(t *testing.T) {
 			         NULL,'`+storedBase+`','`+storedLater+`','`+otherOpenAddr+`')`,
 			`CREATE VIEW pairing_attempt AS
 			   SELECT id, device_name, user_code_hash, device_code_hash, device_id,
-			          created_at, expires_at, open_addr
+			          created_at, expires_at, open_addr, admin_issued
 			     FROM attempt_source`,
 			// The commit that lands in the gap. Dated past the purge's own cutoff
 			// so the statement that fired this cannot select the rows back and
@@ -1444,5 +1479,463 @@ func TestDevicePairing(t *testing.T) {
 					"leave no attempt charged against the cap", got, want)
 			}
 		})
+	})
+}
+
+// thirdOpenAddr is an address that is neither pairingOpenAddr nor
+// otherOpenAddr, for the scenarios that need a caller belonging to neither of
+// their groups. TEST-NET-3, so the three cannot be confused in a failure
+// message.
+const thirdOpenAddr = "203.0.113.5"
+
+// issueAttempt records an attempt the operator issued, with hashes derived from
+// label the way newAttempt derives them, and returns it with the device it
+// minted.
+func issueAttempt(
+	t *testing.T,
+	db *storage.DB,
+	label, addr string,
+	now time.Time,
+) (library.PairingAttempt, library.Device) {
+	t.Helper()
+
+	attempt, device, err := db.PairingAttempts().Issue(t.Context(), storage.NewPairingAttempt{
+		DeviceName:     label,
+		UserCodeHash:   "user-code-hash-" + label,
+		DeviceCodeHash: "device-code-hash-" + label,
+		ExpiresAt:      now.Add(pairingLifetime),
+		OpenAddr:       addr,
+	}, now)
+	if err != nil {
+		t.Fatalf("issuing the pairing attempt for %q: %v", label, err)
+	}
+	return attempt, device
+}
+
+// openLimited opens one attempt from addr under limits, with hashes derived
+// from label, and returns only the error: the scenarios below that use it are
+// about whether a bound refused, not about the attempt.
+func openLimited(
+	t *testing.T,
+	db *storage.DB,
+	label, addr string,
+	limits storage.OpenLimits,
+	now time.Time,
+) error {
+	t.Helper()
+
+	_, err := db.PairingAttempts().Open(t.Context(), storage.NewPairingAttempt{
+		DeviceName:     label,
+		UserCodeHash:   "user-code-hash-" + label,
+		DeviceCodeHash: "device-code-hash-" + label,
+		ExpiresAt:      now.Add(pairingLifetime),
+		OpenAddr:       addr,
+	}, limits, now)
+	return err
+}
+
+// TestAdminIssuedPairing checks the attempt an operator issues around both
+// caps on open attempts. See the file header, scenarios 18 to 23.
+func TestAdminIssuedPairing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an operator issues a pairing while both caps are full", func(t *testing.T) {
+		// Attributes checked: Open's error at the per-group and the global bound,
+		// PairingAttempt.ID, DeviceName, ExpiresAt, Approved() and DeviceID;
+		// Device.ID, Name and PairedAt; and the rows in pairing_attempt and
+		// device afterwards.
+		t.Parallel()
+
+		// Issue #362. On a household LAN every device shares one /64, so a
+		// single flooding host fills PerAddressGroup for all of them and #84's
+		// bound turns into the household's own lockout. The operator's way
+		// round it must not be subject to either count, or it is no way round.
+		db, path := openPairingIndex(t)
+		ctx := t.Context()
+
+		limits := storage.OpenLimits{Global: 2, PerAddressGroup: 1}
+		if err := openLimited(t, db, "flooder", pairingOpenAddr, limits, pairingBase); err != nil {
+			t.Fatalf("the first Open() = %v, want the attempt", err)
+		}
+		if err := openLimited(t, db, "neighbour", otherOpenAddr, limits, pairingBase); err != nil {
+			t.Fatalf("the second Open() = %v, want the attempt", err)
+		}
+		// The premise: both bounds are spent, so an ordinary attempt is refused
+		// from inside the flooded group and from outside it alike.
+		if err := openLimited(t, db, "same-group", pairingOpenAddr, limits, pairingBase); !errors.Is(
+			err, storage.ErrTooManyAttempts) {
+			t.Fatalf("Open() from %s = %v, want ErrTooManyAttempts — the scenario needs the "+
+				"per-group bound spent", pairingOpenAddr, err)
+		}
+		if err := openLimited(t, db, "elsewhere", thirdOpenAddr, limits, pairingBase); !errors.Is(
+			err, storage.ErrTooManyAttempts) {
+			t.Fatalf("Open() from %s = %v, want ErrTooManyAttempts — the scenario needs the "+
+				"global bound spent", thirdOpenAddr, err)
+		}
+
+		attempt, device, err := db.PairingAttempts().Issue(ctx, storage.NewPairingAttempt{
+			DeviceName:     "Flurdisplay",
+			UserCodeHash:   "user-code-hash-issued",
+			DeviceCodeHash: "device-code-hash-issued",
+			ExpiresAt:      pairingBase.Add(pairingLifetime),
+			OpenAddr:       pairingOpenAddr,
+		}, pairingBase)
+		if err != nil {
+			t.Fatalf("Issue() with both caps full = %v, want the attempt — the operator's path "+
+				"is the one neither count may close", err)
+		}
+
+		if !strings.HasPrefix(attempt.ID, library.PrefixPairing+"_") {
+			t.Errorf("PairingAttempt.ID = %q, want the %q prefix", attempt.ID, library.PrefixPairing)
+		}
+		if got, want := attempt.DeviceName, "Flurdisplay"; got != want {
+			t.Errorf("PairingAttempt.DeviceName = %q, want %q", got, want)
+		}
+		if got, want := attempt.ExpiresAt, storedTime(pairingBase.Add(pairingLifetime)); !got.Equal(want) {
+			t.Errorf("PairingAttempt.ExpiresAt = %s, want %s", got, want)
+		}
+		// Already approved: the operator issuing it is the approval, and there
+		// is no user code anyone could read aloud to give a second one.
+		if !attempt.Approved() {
+			t.Error("the issued attempt does not report Approved(); a device claiming it would " +
+				"be told to wait for an approval nobody can give")
+		}
+		if got, want := attempt.DeviceID, device.ID; got != want {
+			t.Errorf("PairingAttempt.DeviceID = %q, want %q — the device returned has to be the "+
+				"one the claim pairs", got, want)
+		}
+		if !strings.HasPrefix(device.ID, library.PrefixDevice+"_") {
+			t.Errorf("Device.ID = %q, want the %q prefix", device.ID, library.PrefixDevice)
+		}
+		if got, want := device.Name, "Flurdisplay"; got != want {
+			t.Errorf("Device.Name = %q, want %q", got, want)
+		}
+		if device.Paired() {
+			t.Errorf("Device.PairedAt = %s on issue, want nil until the token is collected",
+				device.PairedAt)
+		}
+
+		if got, want := countRows(t, path, "pairing_attempt"), 3; got != want {
+			t.Errorf("pairing_attempt holds %d rows, want %d — the two opened attempts and the "+
+				"issued one, with nothing evicted to make room", got, want)
+		}
+		if got, want := countRows(t, path, "device WHERE token_hash IS NULL"), 1; got != want {
+			t.Errorf("device holds %d rows with no token, want %d", got, want)
+		}
+	})
+
+	t.Run("issued attempts are charged against neither cap", func(t *testing.T) {
+		// Attributes checked: Open's error from the issuing address and from a
+		// second one after three issues, Open's error once the opened attempts
+		// fill Global, and the rows afterwards.
+		t.Parallel()
+
+		// The other half of #362's bargain. If issued rows counted, an operator
+		// pairing three devices in an evening would spend the household's
+		// ordinary allowance on their behalf.
+		db, path := openPairingIndex(t)
+
+		for _, label := range []string{"issued-one", "issued-two", "issued-three"} {
+			issueAttempt(t, db, label, pairingOpenAddr, pairingBase)
+		}
+
+		limits := storage.OpenLimits{Global: 2, PerAddressGroup: 1}
+		if err := openLimited(t, db, "opened-here", pairingOpenAddr, limits, pairingBase); err != nil {
+			t.Fatalf("Open() from %s after three issues = %v, want the attempt — three issued "+
+				"rows from this address are past both bounds if they are counted", pairingOpenAddr, err)
+		}
+		if err := openLimited(t, db, "opened-elsewhere", otherOpenAddr, limits, pairingBase); err != nil {
+			t.Fatalf("Open() from %s = %v, want the attempt", otherOpenAddr, err)
+		}
+		// The control: the bounds themselves still hold for ordinary attempts.
+		// Without it this scenario passes just as well against an Open that had
+		// stopped counting altogether.
+		if err := openLimited(t, db, "opened-past-global", thirdOpenAddr, limits, pairingBase); !errors.Is(
+			err, storage.ErrTooManyAttempts) {
+			t.Fatalf("Open() once two ordinary attempts fill Global = %v, want ErrTooManyAttempts", err)
+		}
+		if got, want := countRows(t, path, "pairing_attempt"), 5; got != want {
+			t.Errorf("pairing_attempt holds %d rows, want %d", got, want)
+		}
+	})
+
+	t.Run("an issued attempt is claimed from any address but the empty one", func(t *testing.T) {
+		t.Parallel()
+
+		// An issued code is a bearer capability: the operator hands it to the
+		// new device by whatever means, and that device's address is nothing the
+		// server could have known in advance. The empty address stays refused
+		// for the reason it always was — it is no address at all.
+		tests := []struct {
+			name string
+			// addr is the address the claim comes from.
+			addr string
+		}{
+			{name: "the address that issued it", addr: pairingOpenAddr},
+			{name: "a different IPv4 address", addr: otherOpenAddr},
+			{name: "an IPv6 address in an unrelated /64", addr: "2001:db8:9::7"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Claim's error and Device for the empty
+				// address and the rows after it; Device.ID and PairedAt from tc.addr,
+				// the rows afterwards, ByToken, and a second Claim's error.
+				t.Parallel()
+
+				db, path := openPairingIndex(t)
+				ctx := t.Context()
+
+				_, minted := issueAttempt(t, db, "issued", pairingOpenAddr, pairingBase)
+
+				refused, err := db.PairingAttempts().Claim(ctx,
+					"device-code-hash-issued", "token-hash-empty", "", pairingBase)
+				if !errors.Is(err, storage.ErrNotFound) {
+					t.Fatalf("Claim() of an issued attempt with the empty address = %v, want "+
+						"ErrNotFound", err)
+				}
+				if refused.ID != "" {
+					t.Errorf("Claim() returned %+v alongside %v, want the zero Device", refused, err)
+				}
+				if got, want := countRows(t, path, "pairing_attempt"), 1; got != want {
+					t.Fatalf("pairing_attempt holds %d rows after the refused claim, want %d", got, want)
+				}
+
+				claimed, err := db.PairingAttempts().Claim(ctx,
+					"device-code-hash-issued", "token-hash-issued", tc.addr, pairingBase)
+				if err != nil {
+					t.Fatalf("Claim() of an issued attempt from %s = %v, want the paired device",
+						tc.addr, err)
+				}
+				if got, want := claimed.ID, minted.ID; got != want {
+					t.Errorf("Claim returned device %q, want %q", got, want)
+				}
+				if claimed.PairedAt == nil {
+					t.Error("Device.PairedAt is nil after the claim that succeeded")
+				}
+				if got, want := countRows(t, path, "pairing_attempt"), 0; got != want {
+					t.Errorf("pairing_attempt holds %d rows after the claim, want %d", got, want)
+				}
+				if _, err := db.Devices().ByToken(ctx, "token-hash-issued"); err != nil {
+					t.Errorf("ByToken() = %v, want the device the claim paired", err)
+				}
+
+				// Unbound by address, but still single-use: whoever holds a copy of
+				// the code afterwards holds nothing.
+				if _, err := db.PairingAttempts().Claim(ctx,
+					"device-code-hash-issued", "token-hash-again", otherOpenAddr,
+					pairingBase); !errors.Is(err, storage.ErrNotFound) {
+					t.Errorf("a second Claim() of the issued attempt = %v, want ErrNotFound", err)
+				}
+			})
+		}
+	})
+
+	t.Run("an issued attempt past its expiry is a miss, and the next write purges it", func(t *testing.T) {
+		t.Parallel()
+
+		// Issuance has no cap, so expiry is the only thing that bounds how many
+		// issued rows exist. A row that outlived its deadline as a claimable code
+		// would be a capability with no end; one that outlived it as a row would
+		// be a table nothing ever shrinks.
+		tests := []struct {
+			name string
+			// write is the call that should purge the expired row, made at now.
+			write func(t *testing.T, db *storage.DB, now time.Time) error
+		}{
+			{
+				name: "a later Open",
+				write: func(t *testing.T, db *storage.DB, now time.Time) error {
+					return openLimited(t, db, "later-opened", pairingOpenAddr, storage.OpenLimits{}, now)
+				},
+			},
+			{
+				name: "a later Issue",
+				write: func(t *testing.T, db *storage.DB, now time.Time) error {
+					_, _, err := db.PairingAttempts().Issue(t.Context(), storage.NewPairingAttempt{
+						DeviceName:     "later-issued",
+						UserCodeHash:   "user-code-hash-later-issued",
+						DeviceCodeHash: "device-code-hash-later-issued",
+						ExpiresAt:      now.Add(pairingLifetime),
+						OpenAddr:       pairingOpenAddr,
+					}, now)
+					return err
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Claim's error at the expiry second, the
+				// write's error, and the issued row's presence afterwards.
+				t.Parallel()
+
+				db, path := openPairingIndex(t)
+				ctx := t.Context()
+
+				issueAttempt(t, db, "expired", pairingOpenAddr, pairingBase)
+
+				if _, err := db.PairingAttempts().Claim(ctx,
+					"device-code-hash-expired", "token-hash-expired", otherOpenAddr,
+					pairingBase.Add(pairingLifetime)); !errors.Is(err, storage.ErrNotFound) {
+					t.Errorf("Claim() of an issued attempt at its expiry second = %v, want ErrNotFound",
+						err)
+				}
+
+				later := pairingBase.Add(pairingLifetime + time.Second)
+				if err := tc.write(t, db, later); err != nil {
+					t.Fatalf("%s past the expiry = %v, want it to succeed", tc.name, err)
+				}
+				if got, want := countRows(t, path,
+					"pairing_attempt WHERE device_code_hash = 'device-code-hash-expired'"), 0; got != want {
+					t.Errorf("pairing_attempt still holds %d expired issued rows after %s, want %d",
+						got, tc.name, want)
+				}
+			})
+		}
+	})
+
+	t.Run("an unclaimed device goes with its expired attempt, and no other device does", func(t *testing.T) {
+		// Attributes checked: the device rows, by id, left after a purging write
+		// past one attempt's expiry — an issued and an approved device whose
+		// attempts expired unclaimed, one whose attempt is still live, and one
+		// already paired.
+		t.Parallel()
+
+		// A device minted for an attempt that then expires can never collect a
+		// token, so leaving it behind would put a row in listDevices that only a
+		// manual revoke ever clears. Issuance has no cap and an operator giving up
+		// on an issued code is the ordinary failure, so these would accumulate.
+		db, path := openPairingIndex(t)
+		ctx := t.Context()
+
+		_, expiredIssued := issueAttempt(t, db, "expired-issued", pairingOpenAddr, pairingBase)
+
+		newAttempt(t, db, "expired-approved", pairingBase)
+		expiredApproved, err := db.PairingAttempts().Approve(ctx, "user-code-hash-expired-approved", pairingBase)
+		if err != nil {
+			t.Fatalf("approving the attempt that will expire: %v", err)
+		}
+
+		_, paired := issueAttempt(t, db, "paired", pairingOpenAddr, pairingBase)
+		if _, err := db.PairingAttempts().Claim(ctx,
+			"device-code-hash-paired", "token-hash-paired", otherOpenAddr, pairingBase); err != nil {
+			t.Fatalf("claiming the device that stays paired: %v", err)
+		}
+
+		later := pairingBase.Add(pairingLifetime + time.Second)
+		_, live := issueAttempt(t, db, "live", pairingOpenAddr, later)
+
+		// The issue above ran its purge before minting "live", so it is the
+		// purging write this scenario is about.
+		for _, tc := range []struct {
+			name   string
+			id     string
+			remain int
+		}{
+			{"the issued device whose attempt expired", expiredIssued.ID, 0},
+			{"the approved device whose attempt expired", expiredApproved.ID, 0},
+			{"the device already paired", paired.ID, 1},
+			{"the device whose issued attempt is still live", live.ID, 1},
+		} {
+			if got := countRows(t, path, "device WHERE id = '"+tc.id+"'"); got != tc.remain {
+				t.Errorf("%s: device holds %d rows after the purge, want %d", tc.name, got, tc.remain)
+			}
+		}
+	})
+
+	t.Run("approving cannot reach an issued attempt", func(t *testing.T) {
+		// Attributes checked: Approve's error for the issued attempt's own user
+		// code, the rows in device afterwards, and the Device.ID a later claim
+		// returns.
+		t.Parallel()
+
+		// The issued attempt is approved at birth. A second approval minting a
+		// second device for it would leave an operator's list with a row no
+		// claim can ever pair.
+		db, path := openPairingIndex(t)
+		ctx := t.Context()
+
+		_, minted := issueAttempt(t, db, "issued", pairingOpenAddr, pairingBase)
+
+		if _, err := db.PairingAttempts().Approve(ctx, "user-code-hash-issued", pairingBase); !errors.Is(
+			err, storage.ErrConflict) {
+			t.Errorf("Approve() with the issued attempt's own user code = %v, want ErrConflict — "+
+				"it is already approved", err)
+		}
+		if got, want := countRows(t, path, "device"), 1; got != want {
+			t.Errorf("device holds %d rows after the refused approval, want %d", got, want)
+		}
+
+		claimed, err := db.PairingAttempts().Claim(ctx,
+			"device-code-hash-issued", "token-hash-issued", otherOpenAddr, pairingBase)
+		if err != nil {
+			t.Fatalf("Claim() after the refused approval = %v, want the paired device", err)
+		}
+		if got, want := claimed.ID, minted.ID; got != want {
+			t.Errorf("Claim returned device %q, want %q — the refused approval must not have "+
+				"changed which device the attempt names", got, want)
+		}
+	})
+
+	t.Run("an attempt opened the ordinary way is not an issued one, before 0007 or after", func(t *testing.T) {
+		// Attributes checked: admin_issued for a row Open wrote, for a row written
+		// without the column, and for a row Issue wrote; Claim's error for the
+		// first two from a second address; and the rows and Device.ID of their
+		// claims from the address that opened them.
+		t.Parallel()
+
+		// 0007 adds admin_issued with a default of 0, so an attempt in flight
+		// across the upgrade stays bound to its address exactly as #83 bound
+		// it. The exemption is for rows Issue writes and for nothing else.
+		db, path := openPairingIndex(t)
+		ctx := t.Context()
+
+		newAttempt(t, db, "opened", pairingBase)
+		// Written with the column list 0005 left, which is what an INSERT from a
+		// build before 0007 looks like.
+		runDirect(t, path,
+			`INSERT INTO pairing_attempt
+			   (id, device_name, user_code_hash, device_code_hash, device_id,
+			    created_at, expires_at, open_addr)
+			 VALUES ('pair_before_0007','Küche','user-code-hash-before-0007',
+			         'device-code-hash-before-0007',NULL,'`+storedBase+`','`+storedLater+`',
+			         '`+pairingOpenAddr+`')`)
+		issueAttempt(t, db, "issued", pairingOpenAddr, pairingBase)
+
+		if got, want := countRows(t, path, "pairing_attempt WHERE admin_issued = 0"), 2; got != want {
+			t.Fatalf("pairing_attempt holds %d rows with admin_issued = 0, want %d — the opened "+
+				"row and the one written before 0007", got, want)
+		}
+		if got, want := countRows(t, path, "pairing_attempt WHERE admin_issued = 1"), 1; got != want {
+			t.Fatalf("pairing_attempt holds %d rows with admin_issued = 1, want %d — the issued "+
+				"row and nothing else", got, want)
+		}
+
+		for _, label := range []string{"opened", "before-0007"} {
+			approved, err := db.PairingAttempts().Approve(ctx, "user-code-hash-"+label, pairingBase)
+			if err != nil {
+				t.Fatalf("Approve() for %q = %v, want the device it minted", label, err)
+			}
+
+			if _, err := db.PairingAttempts().Claim(ctx,
+				"device-code-hash-"+label, "token-hash-thief-"+label, otherOpenAddr,
+				pairingBase); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("Claim() of %q from %s = %v, want ErrNotFound — an attempt nobody issued "+
+					"is bound to the address that opened it (#83)", label, otherOpenAddr, err)
+			}
+
+			claimed, err := db.PairingAttempts().Claim(ctx,
+				"device-code-hash-"+label, "token-hash-"+label, pairingOpenAddr, pairingBase)
+			if err != nil {
+				t.Fatalf("Claim() of %q from %s = %v, want the paired device", label, pairingOpenAddr, err)
+			}
+			if got, want := claimed.ID, approved.ID; got != want {
+				t.Errorf("Claim of %q returned device %q, want %q", label, got, want)
+			}
+		}
+		if got, want := countRows(t, path, "pairing_attempt"), 1; got != want {
+			t.Errorf("pairing_attempt holds %d rows, want %d — only the issued one is left", got, want)
+		}
 	})
 }

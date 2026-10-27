@@ -1,0 +1,41 @@
+-- 0007_pairing_attempt_admin_issued.sql
+--
+-- What this changes: adds pairing_attempt.admin_issued, marking an attempt
+-- the operator opened through issuePairing rather than one a device opened
+-- through startPairing.
+--
+-- Why now: issue #362. The per-address-group cap #84 added cannot tell a
+-- flooding device from the household on the ordinary home LAN, where
+-- everyone shares one delegated /64 — a single device holding every slot in
+-- that group denies pairing to the rest, and no L3 signal separates the two.
+-- The way out is a path that does not go through the address dimension at
+-- all: someone holding the admin token opens an attempt that is already
+-- approved, and the device redeems its code through the existing claim.
+--
+-- An issued attempt differs from an opened one in exactly two places, and
+-- this flag is what both of them read:
+--
+--   * PairingRepo.Open's caps do not count it. It is minted by an
+--     authenticated operator, not by an unauthenticated caller, so it is not
+--     the resource those caps ration — and counting it would let the same
+--     flood that motivated it crowd it out of a later Open's arithmetic.
+--   * PairingRepo.Claim does not require the claiming address to match
+--     open_addr. The operator's address is not the new device's, so binding
+--     the two would make every issued code unclaimable. What #83's binding
+--     protected against — a captured code replayed from elsewhere — is
+--     reopened for these codes only, bounded by single use, the same short
+--     expiry, revocation of the returned device, and the admin token needed
+--     to mint one at all. ADR 0006 records the trade.
+--
+-- Ordering constraints: none — the column is added to the existing
+-- pairing_attempt table.
+--
+-- A flag rather than a sentinel in open_addr: '' already means "never
+-- claimable" (see 0005), and giving the same column a second meaning that is
+-- its opposite is how an invariant gets quietly inverted. Default 0, so every
+-- row from before this migration stays an ordinary, address-bound attempt.
+--
+-- The conventions of 0001 apply unchanged: STRICT, opaque TEXT identifiers,
+-- RFC 3339 UTC text timestamps, named unique indexes, and no triggers.
+ALTER TABLE pairing_attempt ADD COLUMN admin_issued INTEGER NOT NULL DEFAULT 0
+    CHECK (admin_issued IN (0, 1));

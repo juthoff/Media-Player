@@ -1,6 +1,6 @@
-// Tests for the five operations that issue, list and end a device token:
-// startPairing, claimPairing, approvePairing, listDevices and revokeDevice, plus
-// the rate limit in front of the three a caller with no credential can reach.
+// Tests for the six operations that issue, list and end a device token:
+// startPairing, claimPairing, approvePairing, issuePairing, listDevices and
+// revokeDevice, plus the rate limit in front of three of them.
 //
 // Package api_test, and every scenario drives the real handler with a real
 // authenticator over a real index in a t.TempDir(). Nothing below the handler is
@@ -118,6 +118,36 @@
 //     checks: the status code and Error.Code of more text/plain starts from one
 //     address than its rate limit allows, and the status code of the JSON start
 //     from that address after them
+//
+// Issued pairings — TestIssuePairing, issue #362. The operator calls
+// issuePairing with the admin token and gets back a device code that is already
+// approved and bound to no address, so a household whose shared /64 is full can
+// still pair. The #83 regression this exemption must not widen — an ordinary
+// approved attempt claimed from another address is a 404 — is scenario 24
+// above, unchanged:
+//  29. an operator pairs a device while the caps refuse everyone else, over two
+//     fixtures — one /64 holding its whole share, and the household ceiling
+//     reached across four — checks: the status of each startPairing and of the
+//     one refused; the 201, deviceCode against the contract's pattern,
+//     expiresAt, and device.id, name and the absence of pairedAt; the 200,
+//     DeviceToken.Token and Device.Id of the claim from another address;
+//     DeviceList.Total and its ids; and the status of a request carrying the
+//     token
+//  30. a caller without the admin token issues nothing — checks, per
+//     credential: the status code, and the rows in pairing_attempt and device
+//     before and after
+//  31. a device name the server will not take is refused — checks, per body:
+//     the status code, Error.Code, Error.Details and the rows in device
+//     afterwards; and that a name of exactly the maximum length is accepted
+//  32. an issued code is collected once, and revoking its device ends it —
+//     checks: the status and Error.Code of a second claim, and the 204 of the
+//     revocation and the status of a claim after it
+//  33. issuing is not rate-limited — checks: the status code of more issues
+//     from one address in one window than the pairing burst allows, and
+//     DeviceList.Total afterwards
+//  34. an issue the index cannot record hands out no code — checks: the status
+//     code, Error.Code, Error.Details, the operation the log names, and the
+//     absence of deviceCode, expiresAt and device from the body
 //
 // Out of scope:
 //   - Which credential each route requires, and what the refusals look like.
@@ -1826,5 +1856,515 @@ func TestPairingHandlers(t *testing.T) {
 		if got, want := issued.Device.Id, approved.Id; got != want {
 			t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
 		}
+	})
+}
+
+// operatorAddr is the RemoteAddr the operator issues pairings from: a host on
+// the LAN outside every /64 the scenarios below fill.
+const operatorAddr = "192.0.2.10:40000"
+
+// issuedPairing is the body issuePairing answers 201 with.
+//
+// A hand-written mirror of gen.IssuedPairing, kept from before the generated
+// tree carried the operation. Decoding into it still pins the wire field names
+// independently of the generated struct tags, so a rename in the contract that
+// regenerated both sides consistently would still fail here. Its device is the
+// contract's Device, the same object listDevices and approvePairing return.
+type issuedPairing struct {
+	// DeviceCode is the code the new device redeems through claimPairing.
+	DeviceCode string `json:"deviceCode"`
+	// ExpiresAt is when that code stops being accepted.
+	ExpiresAt time.Time `json:"expiresAt"`
+	// Device is the device the code will pair.
+	Device gen.Device `json:"device"`
+}
+
+// sendFromAs is sendFrom presenting exactly the credential it is given, which
+// may be none.
+func sendFromAs(
+	t *testing.T,
+	handler http.Handler,
+	method, target, body, authorization, remoteAddr string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	r := newBodyRequest(method, target, body, bodyContentType(body))
+	r.RemoteAddr = remoteAddr
+	if authorization != "" {
+		r.Header.Set("Authorization", authorization)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	return rec
+}
+
+// issuePairing asks the server, as the operator, to issue a pairing for a
+// device calling itself deviceName, and returns the recorded response without
+// asserting anything about it.
+func issuePairing(t *testing.T, handler http.Handler, deviceName string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	return sendFromAs(t, handler, http.MethodPost, "/api/v1/admin/pairing",
+		`{"deviceName":`+quote(deviceName)+`}`, "Bearer "+testAdminToken, operatorAddr)
+}
+
+// issueSession issues a pairing and returns what the server issued, failing
+// the test if it would not issue one.
+func issueSession(t *testing.T, handler http.Handler, deviceName string) issuedPairing {
+	t.Helper()
+
+	rec := issuePairing(t, handler, deviceName)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/admin/pairing = %d, want %d (body: %s)",
+			rec.Code, http.StatusCreated, rec.Body)
+	}
+	var issued issuedPairing
+	decodeJSON(t, rec, &issued)
+	return issued
+}
+
+// listedDevices reads the device list as the operator sees it.
+func listedDevices(t *testing.T, handler http.Handler) gen.DeviceList {
+	t.Helper()
+
+	rec := doAs(t, handler, http.MethodGet, "/api/v1/admin/devices", "Bearer "+testAdminToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/admin/devices = %d, want %d (body: %s)",
+			rec.Code, http.StatusOK, rec.Body)
+	}
+	var list gen.DeviceList
+	decodeJSON(t, rec, &list)
+	return list
+}
+
+// indexRows counts the rows of a table in the index at path, over a connection
+// of the test's own. It is how a scenario whose server answers every admin
+// request with 401 can still say that nothing was written.
+func indexRows(t *testing.T, path, table string) int {
+	t.Helper()
+
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("opening a second connection to the index: %v", err)
+	}
+	defer raw.Close()
+
+	var count int
+	if err := raw.QueryRowContext(t.Context(), `SELECT count(*) FROM `+table).Scan(&count); err != nil {
+		t.Fatalf("counting %s: %v", table, err)
+	}
+	return count
+}
+
+// addressesIn returns n distinct IPv6 addresses inside one /64, each as a
+// RemoteAddr with a port. prefix is that /64's leading hextets without a
+// trailing colon, such as "2001:db8:1", so every address shares one address
+// group under storage's grouping.
+func addressesIn(prefix string, n int) []string {
+	addrs := make([]string, 0, n)
+	for i := range n {
+		addrs = append(addrs, "["+prefix+"::a"+strconv.Itoa(i+1)+"]:40000")
+	}
+	return addrs
+}
+
+// TestIssuePairing checks the operator's pairing path around both caps on open
+// attempts. See the file header, scenarios 29 to 34.
+func TestIssuePairing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an operator pairs a device while the caps refuse everyone else", func(t *testing.T) {
+		t.Parallel()
+
+		// Issue #362's reproduction, at defaults. Every household device shares
+		// one delegated /64, so four attempts from it — a flooding host rotating
+		// SLAAC addresses, or four honest devices — refuse the fifth whoever it
+		// is; and sixteen across four blocks refuse anyone at all. The operator
+		// pairing a new device through issuePairing is what must still work in
+		// both.
+		var acrossFour []string
+		for _, prefix := range []string{"2001:db8:1", "2001:db8:2", "2001:db8:3", "2001:db8:4"} {
+			acrossFour = append(acrossFour, addressesIn(prefix, auth.DefaultMaxOpenAttemptsPerAddressGroup)...)
+		}
+
+		tests := []struct {
+			name string
+			// opened is the RemoteAddr of every startPairing that fills the caps.
+			opened []string
+			// refused is the RemoteAddr of the startPairing those leave no room for.
+			refused string
+		}{
+			{
+				name:    "one /64 holding its whole share",
+				opened:  addressesIn("2001:db8:1", auth.DefaultMaxOpenAttemptsPerAddressGroup),
+				refused: "[2001:db8:1::b]:40000",
+			},
+			{
+				name:    "the household ceiling reached across four /64s",
+				opened:  acrossFour,
+				refused: "[2001:db8:5::b]:40000",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status of each startPairing; the 201,
+				// deviceCode, expiresAt, device.id, device.name and pairedAt's
+				// absence; the 200, Token and Device.Id of the claim; Total and the
+				// listed ids; and the status of a request carrying the token.
+				t.Parallel()
+
+				handler := newHandler(t, api.Options{})
+
+				for _, addr := range tc.opened {
+					rec := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing",
+						`{"deviceName":"Somebody's phone"}`, addr)
+					if rec.Code != http.StatusCreated {
+						t.Fatalf("POST /api/v1/pairing from %s = %d, want %d (body: %s)",
+							addr, rec.Code, http.StatusCreated, rec.Body)
+					}
+				}
+				refused := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing",
+					`{"deviceName":"Hallway display"}`, tc.refused)
+				if refused.Code != http.StatusTooManyRequests {
+					t.Fatalf("POST /api/v1/pairing from %s = %d, want %d (body: %s) — the scenario "+
+						"needs ordinary pairing closed", tc.refused, refused.Code,
+						http.StatusTooManyRequests, refused.Body)
+				}
+
+				before := time.Now()
+				rec := issuePairing(t, handler, "Hallway display")
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("POST /api/v1/admin/pairing with ordinary pairing closed = %d, want %d "+
+						"(body: %s) — the operator's path is the one neither cap applies to",
+						rec.Code, http.StatusCreated, rec.Body)
+				}
+				var issued issuedPairing
+				decodeJSON(t, rec, &issued)
+
+				if !contractDeviceCode.MatchString(issued.DeviceCode) {
+					t.Errorf("deviceCode = %q, which the contract's pattern refuses — claimPairing "+
+						"would turn it away at the edge", issued.DeviceCode)
+				}
+				if !issued.ExpiresAt.After(before) || issued.ExpiresAt.After(before.Add(auth.MaxLifetime)) {
+					t.Errorf("expiresAt = %s, want a time after %s and no more than %s past it",
+						issued.ExpiresAt, before, auth.MaxLifetime)
+				}
+				if issued.Device.Id == "" {
+					t.Error("device.id is empty; it is how the operator revokes a code handed to the " +
+						"wrong device")
+				}
+				if got, want := issued.Device.Name, "Hallway display"; got != want {
+					t.Errorf("device.name = %q, want %q", got, want)
+				}
+				if device, ok := decodeObject(t, rec)["device"].(map[string]any); !ok {
+					t.Errorf("the response carries no device object: %s", rec.Body)
+				} else if value, present := device["pairedAt"]; present && value != nil {
+					t.Errorf("device.pairedAt = %v, want it absent until the code is claimed", value)
+				}
+
+				// From inside the flooded block and on an address that issued
+				// nothing: the code is the capability, not where it is presented.
+				claimed := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing/claim",
+					`{"deviceCode":`+quote(issued.DeviceCode)+`}`, "[2001:db8:1::c]:40000")
+				if claimed.Code != http.StatusOK {
+					t.Fatalf("POST /api/v1/pairing/claim with the issued code = %d, want %d (body: %s)",
+						claimed.Code, http.StatusOK, claimed.Body)
+				}
+				var token gen.DeviceToken
+				decodeJSON(t, claimed, &token)
+				if token.Token == "" {
+					t.Error("DeviceToken.Token is empty on the claim of an issued code")
+				}
+				if got, want := token.Device.Id, issued.Device.Id; got != want {
+					t.Errorf("DeviceToken.Device.Id = %q, want %q", got, want)
+				}
+
+				list := listedDevices(t, handler)
+				if got, want := list.Total, 2; got != want {
+					t.Errorf("DeviceList.Total = %d, want %d — the harness's device and the issued one",
+						got, want)
+				}
+				var listed bool
+				for _, device := range list.Items {
+					if device.Id == issued.Device.Id {
+						listed = true
+					}
+				}
+				if !listed {
+					t.Errorf("DeviceList.Items = %v, want it to carry the issued device %q",
+						list.Items, issued.Device.Id)
+				}
+
+				if next := doAs(t, handler, http.MethodGet, "/api/v1/movies",
+					"Bearer "+token.Token); next.Code != http.StatusOK {
+					t.Errorf("GET /api/v1/movies with the token the issued code paired = %d, want %d "+
+						"(body: %s)", next.Code, http.StatusOK, next.Body)
+				}
+			})
+		}
+	})
+
+	t.Run("a caller without the admin token issues nothing", func(t *testing.T) {
+		t.Parallel()
+
+		// Issuing mints an approved pairing, which is a device token one claim
+		// away. It is therefore the admin token's to ask for and nobody else's —
+		// a paired device included, which must not be able to vouch for another.
+		tests := []struct {
+			name string
+			// configured is the admin token the server holds, empty for none.
+			configured string
+			// authorization returns the header sent, given the harness's handler.
+			authorization func(t *testing.T, handler http.Handler) string
+			// want is the status the request is refused with.
+			want int
+		}{
+			{
+				name:          "no Authorization header at all",
+				configured:    testAdminToken,
+				authorization: func(*testing.T, http.Handler) string { return "" },
+				want:          http.StatusUnauthorized,
+			},
+			{
+				name:          "a wrong admin token",
+				configured:    testAdminToken,
+				authorization: func(*testing.T, http.Handler) string { return "Bearer not-the-admin-token" },
+				want:          http.StatusUnauthorized,
+			},
+			{
+				name:       "a paired device's token",
+				configured: testAdminToken,
+				authorization: func(t *testing.T, handler http.Handler) string {
+					return "Bearer " + harness(t, handler).deviceToken
+				},
+				want: http.StatusForbidden,
+			},
+			{
+				// The fail-closed deployment: no admin token configured refuses every
+				// administration request, so nothing can be issued either.
+				name:          "the admin token, against a server configured with none",
+				configured:    "",
+				authorization: func(*testing.T, http.Handler) string { return "Bearer " + testAdminToken },
+				want:          http.StatusUnauthorized,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, and the rows in
+				// pairing_attempt and device before and after.
+				t.Parallel()
+
+				db, path := openIndexAt(t)
+				credentials := newAuth(t, db, discardLogger(), auth.Options{AdminToken: tc.configured})
+				handler := newHandler(t, api.Options{DB: db, Auth: credentials})
+
+				attempts, devices := indexRows(t, path, "pairing_attempt"), indexRows(t, path, "device")
+
+				rec := sendFromAs(t, handler, http.MethodPost, "/api/v1/admin/pairing",
+					`{"deviceName":"Hallway display"}`, tc.authorization(t, handler), operatorAddr)
+				if rec.Code != tc.want {
+					t.Fatalf("POST /api/v1/admin/pairing with %s = %d, want %d (body: %s)",
+						tc.name, rec.Code, tc.want, rec.Body)
+				}
+				if got := indexRows(t, path, "pairing_attempt"); got != attempts {
+					t.Errorf("pairing_attempt holds %d rows after the refusal, want %d", got, attempts)
+				}
+				if got := indexRows(t, path, "device"); got != devices {
+					t.Errorf("device holds %d rows after the refusal, want %d", got, devices)
+				}
+			})
+		}
+	})
+
+	t.Run("a device name the server will not take is refused", func(t *testing.T) {
+		t.Parallel()
+
+		// The same two bounds startPairing enforces, on the same scrubbed name:
+		// this is the name the operator's device list will show, and an
+		// operator's own typo is no reason to store one blank or one that
+		// reorders itself on screen.
+		tests := []struct {
+			name string
+			body string
+			// detail is the field the refusal names, empty where a body that would
+			// not decode has no one field to blame.
+			detail string
+		}{
+			{
+				name:   "an empty name",
+				body:   `{"deviceName":""}`,
+				detail: "deviceName",
+			},
+			{
+				name:   "a name of only whitespace",
+				body:   `{"deviceName":"   "}`,
+				detail: "deviceName",
+			},
+			{
+				name:   "a name of only bidi-formatting characters, which scrubs to nothing",
+				body:   `{"deviceName":` + quote(rightToLeftOverride+leftToRightMark) + `}`,
+				detail: "deviceName",
+			},
+			{
+				name:   "a name one character past the contract's bound",
+				body:   `{"deviceName":"` + strings.Repeat("a", deviceNameMaxLength+1) + `"}`,
+				detail: "deviceName",
+			},
+			{
+				name: "a field the request object does not declare",
+				body: `{"deviceName":"Hallway display","deviceCode":"8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN"}`,
+			},
+			{
+				name: "a body that is not JSON at all",
+				body: `deviceName=Hallway display`,
+			},
+			{
+				name: "no body, which the operation requires",
+				body: ``,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, Error.Code, Error.Details and
+				// the rows in device afterwards.
+				t.Parallel()
+
+				db, path := openIndexAt(t)
+				handler := newHandler(t, api.Options{DB: db})
+
+				rec := sendFromAs(t, handler, http.MethodPost, "/api/v1/admin/pairing", tc.body,
+					"Bearer "+testAdminToken, operatorAddr)
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("POST /api/v1/admin/pairing = %d, want %d (body: %s)",
+						rec.Code, http.StatusBadRequest, rec.Body)
+				}
+				var body gen.Error
+				decodeJSON(t, rec, &body)
+				if got, want := body.Code, "invalid_request"; got != want {
+					t.Errorf("Error.Code = %q, want %q", got, want)
+				}
+				switch {
+				case tc.detail == "" && body.Details != nil:
+					t.Errorf("Error.Details = %q, want it omitted — a body that would not decode "+
+						"has no one field to blame", *body.Details)
+				case tc.detail != "" && (body.Details == nil || *body.Details != tc.detail):
+					t.Errorf("Error.Details = %v, want %q", body.Details, tc.detail)
+				}
+				// Only the harness's own device: a refused issue mints nothing.
+				if got, want := indexRows(t, path, "device"), 1; got != want {
+					t.Errorf("device holds %d rows after the refusal, want %d", got, want)
+				}
+			})
+		}
+
+		t.Run("a name of exactly the maximum length is accepted", func(t *testing.T) {
+			// Attributes checked: the status code for a name at the bound.
+			t.Parallel()
+
+			handler := newHandler(t, api.Options{})
+			if rec := issuePairing(t, handler, strings.Repeat("a", deviceNameMaxLength)); rec.Code != http.StatusCreated {
+				t.Errorf("POST /api/v1/admin/pairing with a %d-character name = %d, want %d (body: %s)",
+					deviceNameMaxLength, rec.Code, http.StatusCreated, rec.Body)
+			}
+		})
+	})
+
+	t.Run("an issued code is collected once, and revoking its device ends it", func(t *testing.T) {
+		t.Parallel()
+
+		// Bound to no address, an issued code is limited by being single-use,
+		// by its expiry and by the operator revoking the device it names. The
+		// first two leave a copy worth nothing once the real device has claimed;
+		// the third is how an operator takes back a code handed to the wrong
+		// device before it claims.
+		t.Run("a second claim is refused like an unknown code", func(t *testing.T) {
+			// Attributes checked: the 200 of the first claim, and the status code and
+			// Error.Code of the second.
+			t.Parallel()
+
+			handler := newHandler(t, api.Options{})
+			issued := issueSession(t, handler, "Hallway display")
+
+			if first := claimPairing(t, handler, issued.DeviceCode); first.Code != http.StatusOK {
+				t.Fatalf("the first claim = %d, want %d (body: %s)", first.Code, http.StatusOK, first.Body)
+			}
+			again := sendFrom(t, handler, http.MethodPost, "/api/v1/pairing/claim",
+				`{"deviceCode":`+quote(issued.DeviceCode)+`}`, "198.51.100.9:40000")
+			if again.Code != http.StatusNotFound {
+				t.Fatalf("the second claim of an issued code = %d, want %d (body: %s)",
+					again.Code, http.StatusNotFound, again.Body)
+			}
+			var body gen.Error
+			decodeJSON(t, again, &body)
+			if got, want := body.Code, "not_found"; got != want {
+				t.Errorf("Error.Code = %q, want %q", got, want)
+			}
+		})
+
+		t.Run("revoking the issued device before it claims takes the code with it", func(t *testing.T) {
+			// Attributes checked: the 204 of the revocation, and the status code of
+			// the claim after it.
+			t.Parallel()
+
+			handler := newHandler(t, api.Options{})
+			issued := issueSession(t, handler, "Hallway display")
+
+			if undo := doAs(t, handler, http.MethodDelete, "/api/v1/admin/devices/"+issued.Device.Id,
+				"Bearer "+testAdminToken); undo.Code != http.StatusNoContent {
+				t.Fatalf("revoking the issued device = %d, want %d (body: %s)",
+					undo.Code, http.StatusNoContent, undo.Body)
+			}
+			if claim := claimPairing(t, handler, issued.DeviceCode); claim.Code != http.StatusNotFound {
+				t.Errorf("claiming an issued code whose device was revoked = %d, want %d (body: %s)",
+					claim.Code, http.StatusNotFound, claim.Body)
+			}
+		})
+	})
+
+	t.Run("issuing is not rate-limited", func(t *testing.T) {
+		// Attributes checked: the status code of each issue, and DeviceList.Total
+		// afterwards.
+		t.Parallel()
+
+		// The pairing rate limit bounds guessing by callers with no credential,
+		// and the contract declares no 429 on this operation. An operator pairing
+		// a houseful of devices from one machine in one sitting is the case this
+		// path exists for. The clock is held still so every request falls in one
+		// window.
+		now := time.Now()
+		handler := newHandler(t, api.Options{Now: func() time.Time { return now }})
+
+		const issues = pairingBurst + 5
+		for i := range issues {
+			rec := issuePairing(t, handler, "Device "+strconv.Itoa(i+1))
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("issue %d of %d from one address in one window = %d, want %d (body: %s)",
+					i+1, issues, rec.Code, http.StatusCreated, rec.Body)
+			}
+		}
+		if got, want := listedDevices(t, handler).Total, issues+1; got != want {
+			t.Errorf("DeviceList.Total = %d, want %d — the harness's device and every issued one",
+				got, want)
+		}
+	})
+
+	t.Run("an issue the index cannot record hands out no code", func(t *testing.T) {
+		// Attributes checked: the status code, Error.Code, Error.Details, the
+		// operation the log names, and the absence of deviceCode, expiresAt and
+		// device from the body.
+		t.Parallel()
+
+		logger, recorded := capturingLogger()
+		handler := newHandler(t, api.Options{Logger: logger})
+
+		rec := sendWithUnreadableIndex(t, handler, http.MethodPost, "/api/v1/admin/pairing",
+			`{"deviceName":"Hallway display"}`, "Bearer "+testAdminToken)
+		assertInternalError(t, rec, recorded, "issuePairing")
+		// A code handed out for a row that was never written would be one the
+		// device claims until it gives up.
+		assertAbsent(t, rec, "deviceCode", "expiresAt", "device")
 	})
 }

@@ -56,7 +56,7 @@ the capability instead.
 Everything else is wired: `cmd/mediaserver` hands `api/` the open index, the scanner, the streamer
 and the authenticator, `startScan` is what asks the scanner to run, `createStreamUrl` and
 `streamMedia` are what ask the streamer to mint a signed URL and serve the bytes behind it, and the
-five pairing operations are what drive `auth/`.
+six pairing operations are what drive `auth/`.
 
 `auth/` and `streaming/` are the two halves of one problem, split by what a client can carry.
 `streaming/` secures the bytes with a signature inside a URL, because a video element will not

@@ -101,3 +101,14 @@ statements of fact in it do not hold as written.
   one gets, but an observer already able to spoof an address on the segment
   can claim from the victim's own. This record's original acceptance did not
   have that exposure in view.
+
+  [#362](https://github.com/juthoff/Media-Player/issues/362) gives back part
+  of that binding, deliberately and for one kind of code only. The
+  per-address-group cap cannot tell a flood from the household on a LAN that
+  shares one IPv6 `/64`, so `issuePairing` lets someone holding the admin
+  token open an already-approved attempt on a new device's behalf, outside
+  both caps. The operator is not the device that claims it, so that code is
+  not bound to an address: captured in transit, it can be claimed from
+  anywhere. It is bounded by single use, the same short expiry, revoking the
+  device the response names, and the admin token needed to mint one at all.
+  Attempts opened through `startPairing` keep the address binding unchanged.

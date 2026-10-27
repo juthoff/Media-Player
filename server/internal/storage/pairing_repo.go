@@ -17,21 +17,25 @@ import (
 // Both hash columns are absent, for the reason token_hash is absent from
 // deviceColumns: each is what a credential is matched against, the matching
 // happens in this package by looking a presented hash up, and nothing above has
-// any use for the stored value. open_addr is absent for the same reason: Claim
-// matches it against the claiming request's own address and nothing above ever
-// needs to read it back.
+// any use for the stored value. open_addr and admin_issued are absent for the
+// same reason: each is a predicate Claim and checkOpenLimits apply inside their
+// own queries, and nothing above ever needs to read either back.
 const pairingColumns = `id, device_name, device_id, created_at, expires_at`
 
-// NewPairingAttempt is what opening an attempt records.
+// NewPairingAttempt is what opening or issuing an attempt records — the
+// argument to both Open and Issue.
 //
 // A parameter object rather than a part-filled library.PairingAttempt, because
 // the two hashes it carries are exactly the fields that domain type refuses to
 // hold: they are credentials, and the type above this one is the one every other
 // layer sees.
 type NewPairingAttempt struct {
-	// DeviceName is the label the device gave for itself.
+	// DeviceName is the label the device gave for itself, or the one the
+	// operator gave it when the attempt is issued.
 	DeviceName string
-	// UserCodeHash is the hash of the code the device displays.
+	// UserCodeHash is the hash of the code the device displays. For an issued
+	// attempt nobody is shown a code, and this is the hash of a throwaway
+	// secret that exists only to fill the unique, required column.
 	UserCodeHash string
 	// DeviceCodeHash is the hash of the code the device keeps.
 	DeviceCodeHash string
@@ -40,7 +44,8 @@ type NewPairingAttempt struct {
 	// OpenAddr is the address the opening request came from, api.clientAddr's
 	// answer with the port already stripped. Claim requires an exact match
 	// against this before it will hand over a token — see 0005's migration
-	// comment and issue #83 for why.
+	// comment and issue #83 for why — except on an attempt Issue wrote, where
+	// it records the operator's address and binds nothing.
 	//
 	// Stored in clear where both codes beside it are hashed, and deliberately
 	// so: it is a predicate, not a credential, and hashing it would buy
@@ -62,24 +67,24 @@ type NewPairingAttempt struct {
 // this one constraint. Every other violation on this table is a fault.
 var ErrCodeTaken = errors.New("storage: user code already in use")
 
-// errEmptyOpenAddr reports that Open was asked to record an attempt with no
-// opening address.
+// errEmptyOpenAddr reports that Open or Issue was asked to record an attempt
+// with no opening address.
 //
 // Unexported: nothing above this package is meant to branch on it. A caller
-// reaching this has a bug — auth.Service.Start derives addr from a live
-// request and never has an empty one to offer — so the right response is
-// whatever internalError already does with an unrecognised error, not a new
-// case threaded through two more layers for a condition neither should see in
-// practice.
+// reaching this has a bug — auth.Service.Start and auth.Service.Issue both
+// derive addr from a live request and never have an empty one to offer — so
+// the right response is whatever internalError already does with an
+// unrecognised error, not a new case threaded through two more layers for a
+// condition neither should see in practice.
 var errEmptyOpenAddr = errors.New("storage: pairing attempt has no opening address")
 
-// PairingRepo reads and writes pairing attempts, and owns the two writes that
+// PairingRepo reads and writes pairing attempts, and owns the three writes that
 // span this table and device.
 //
-// Approve and Claim are here rather than on DeviceRepo because each has to
-// change both tables or neither: approving mints the device an attempt points
-// at, and claiming destroys the attempt and pairs that device in the same
-// breath. Splitting them would put a transaction in a signature, which nothing
+// Approve, Issue and Claim are here rather than on DeviceRepo because each has
+// to change both tables or neither: approving and issuing each mint the device
+// an attempt points at, and claiming destroys the attempt and pairs that device
+// in the same breath. Splitting them would put a transaction in a signature, which nothing
 // outside this package is meant to hold.
 type PairingRepo struct {
 	// db is the open index. Repositories hold nothing else: they are cheap
@@ -114,6 +119,11 @@ type PairingRepo struct {
 // discussion for why this is shipped as a partial mitigation rather than held
 // for a design that tells the two apart, which needs a signal address
 // grouping alone cannot supply.
+//
+// #362 routes around that residual rather than tuning it: Issue opens an
+// attempt on the operator's behalf, behind the admin token, which neither
+// limit applies to and neither counts. A flood can still deny the household
+// self-service pairing; it can no longer deny the operator.
 //
 // A named struct rather than two bare ints on Open's signature is deliberate:
 // two same-typed limits are exactly the shape a future transposition would
@@ -215,8 +225,9 @@ func (r *PairingRepo) Open(
 		}
 
 		// Approved-but-unclaimed attempts count too: the purge above took the
-		// expired rows and a claim deletes its own, so every row left is in
-		// flight, against either limit. This is the authoritative check — the
+		// expired rows and a claim deletes its own, so every row left that Issue
+		// did not write is in flight, against either limit. Issued rows never
+		// count (#362). This is the authoritative check — the
 		// one above ran on the reader pool before the purge and could have
 		// missed an attempt that has since expired out of its own count.
 		if err := checkOpenLimits(ctx, tx, opening.OpenAddr, limits, now); err != nil {
@@ -299,15 +310,8 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 			return ErrConflict
 		}
 
-		device = library.Device{
-			ID:        library.NewID(library.PrefixDevice),
-			Name:      attempt.DeviceName,
-			CreatedAt: now.UTC().Truncate(time.Second),
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO device (id, name, token_hash, created_at, paired_at, last_seen_at)
-			 VALUES (?, ?, NULL, ?, NULL, NULL)`,
-			device.ID, device.Name, formatTime(now)); err != nil {
+		device, err = mintDevice(ctx, tx, attempt.DeviceName, now)
+		if err != nil {
 			return err
 		}
 
@@ -335,15 +339,104 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 	return device, nil
 }
 
+// Issue records a pairing attempt that is already approved, on the operator's
+// behalf, and returns it with the device it will pair.
+//
+// It is the way around the residual OpenLimits documents (#362): on a home LAN
+// whose devices all share one /64, a flood can hold every slot Open will hand
+// out, and nothing at the address layer tells that flood apart from the
+// household. An issued attempt is minted by someone holding the admin token,
+// so neither limit applies to it and neither counts it — see checkOpenLimits —
+// and Claim accepts its device code from any address, since the operator who
+// asked for it is not the device that will redeem it.
+//
+// issuing.OpenAddr records the operator's address and binds nothing. It is
+// still required — an empty one is errEmptyOpenAddr, as on Open — so no fresh
+// row ever carries the ” 0005 reserves for rows that predate it, whichever
+// way the row was written. issuing.UserCodeHash is still stored,
+// because the column is unique and required; the caller is expected to hash
+// a throwaway secret nobody is shown, so no approval can ever name the row.
+//
+// Expired attempts are purged first, as Open does. The device and the attempt
+// are written in one transaction, so any failure leaves neither behind. Every
+// unique violation is a fault rather than ErrCodeTaken: both hashes come from
+// 128-bit secrets, so a collision is a broken entropy source, not something to
+// retry.
+func (r *PairingRepo) Issue(
+	ctx context.Context,
+	issuing NewPairingAttempt,
+	now time.Time,
+) (library.PairingAttempt, library.Device, error) {
+	// Ahead of the transaction for the same reason Open checks first: a bug
+	// path should not cost a write, and must not leave a minted device behind.
+	if issuing.OpenAddr == "" {
+		return library.PairingAttempt{}, library.Device{}, fmt.Errorf("issuing a pairing attempt: %w", errEmptyOpenAddr)
+	}
+
+	attempt := library.PairingAttempt{
+		ID:         library.NewID(library.PrefixPairing),
+		DeviceName: issuing.DeviceName,
+		CreatedAt:  now.UTC().Truncate(time.Second),
+		ExpiresAt:  issuing.ExpiresAt.UTC().Truncate(time.Second),
+	}
+	var device library.Device
+
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := purgeExpired(ctx, tx, now); err != nil {
+			return err
+		}
+
+		var err error
+		device, err = mintDevice(ctx, tx, issuing.DeviceName, now)
+		if err != nil {
+			return err
+		}
+		attempt.DeviceID = device.ID
+
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO pairing_attempt
+			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at, open_addr, admin_issued)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+			attempt.ID, attempt.DeviceName, issuing.UserCodeHash, issuing.DeviceCodeHash,
+			device.ID, formatTime(now), formatTime(attempt.ExpiresAt), issuing.OpenAddr)
+		return err
+	})
+	if err != nil {
+		return library.PairingAttempt{}, library.Device{}, fmt.Errorf("issuing a pairing attempt: %w", err)
+	}
+	return attempt, device, nil
+}
+
+// mintDevice inserts a device that has no token yet and returns it.
+//
+// Shared by Approve and Issue, the two writes that create the device an
+// attempt points at; it runs inside the caller's transaction so the device and
+// the attempt naming it land together or not at all.
+func mintDevice(ctx context.Context, tx *sql.Tx, name string, now time.Time) (library.Device, error) {
+	device := library.Device{
+		ID:        library.NewID(library.PrefixDevice),
+		Name:      name,
+		CreatedAt: now.UTC().Truncate(time.Second),
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO device (id, name, token_hash, created_at, paired_at, last_seen_at)
+		 VALUES (?, ?, NULL, ?, NULL, NULL)`,
+		device.ID, device.Name, formatTime(now)); err != nil {
+		return library.Device{}, err
+	}
+	return device, nil
+}
+
 // Claim consumes the approved attempt holding deviceCodeHash and pairs the
 // device it names with tokenHash, returning that device.
 //
 // The attempt is consumed by one conditional write. The DELETE names the hash,
 // requires an approval, requires the attempt to be unexpired, requires addr to
-// match the one Open recorded, and whether it returned a row is the whole
-// answer: a read, a check and a later write would let two concurrent claims
-// both succeed, which is exactly the outcome that leaves a stolen device code
-// working while the real device also works and nothing looks wrong.
+// match the one Open recorded (an attempt Issue wrote is exempt; see below),
+// and whether it returned a row is the whole answer: a read, a check and a
+// later write would let two concurrent claims both succeed, which is exactly
+// the outcome that leaves a stolen device code working while the real device
+// also works and nothing looks wrong.
 //
 // The address check is folded into that same conditional rather than tested
 // separately, for the same race-freedom reason and for what it does to a miss:
@@ -368,6 +461,11 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 // ErrNotFound: unknown, expired, an approved attempt claimed from the wrong
 // address, and already claimed are one answer on purpose, because telling them
 // apart tells a caller working through guesses which of them was close.
+//
+// An attempt Issue wrote is the exception to the address match: its open_addr
+// is the operator's, never the claiming device's, so it is claimed from any
+// non-empty address (#362). It is approved from birth, so it never reaches
+// claimMiss's pending branch and its misses are ErrNotFound like any other.
 func (r *PairingRepo) Claim(
 	ctx context.Context,
 	deviceCodeHash, tokenHash, addr string,
@@ -375,10 +473,11 @@ func (r *PairingRepo) Claim(
 ) (library.Device, error) {
 	var device library.Device
 
-	// An empty addr can never be an attempt's own: Open refuses one for the
-	// same reason. Rejected here rather than left to the equality check below
-	// so that a pre-0005 row's '' default can never be a live match, whatever
-	// a future caller passes.
+	// An empty addr can never be an attempt's own: Open and Issue both refuse
+	// one for the same reason. Rejected here rather than left to the equality
+	// check below so that a pre-0005 row's '' default can never be a live match,
+	// whatever a future caller passes. It is also the only thing holding an
+	// issued attempt, which skips that check, to a non-empty address.
 	if addr == "" {
 		return library.Device{}, fmt.Errorf("claiming a pairing attempt: %w", ErrNotFound)
 	}
@@ -388,10 +487,14 @@ func (r *PairingRepo) Claim(
 		// INVARIANT: never widen this to also match a stored '' — that is
 		// 0005's default for an attempt opened before the migration, kept
 		// deliberately unclaimable, and the addr == "" guard above only closes
-		// the other half of the same invariant (issue #83).
+		// the other half of the same invariant (issue #83). The one exemption
+		// from the address match is admin_issued, an attempt Issue wrote on the
+		// operator's behalf, whose open_addr is the operator's and so can never
+		// be the claiming device's (issue #362).
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM pairing_attempt
-			 WHERE device_code_hash = ? AND device_id IS NOT NULL AND expires_at > ? AND open_addr = ?
+			 WHERE device_code_hash = ? AND device_id IS NOT NULL AND expires_at > ?
+			   AND (open_addr = ? OR admin_issued = 1)
 			 RETURNING device_id`,
 			deviceCodeHash, formatTime(now), addr).Scan(&deviceID)
 
@@ -507,15 +610,33 @@ func (r *PairingRepo) Pending(ctx context.Context, deviceCodeHash string, now ti
 	return attempt, nil
 }
 
-// purgeExpired deletes every attempt past its expiry.
+// purgeExpired deletes every attempt past its expiry, along with the device an
+// approved or issued one minted if that device never collected its token.
 //
 // Deleting rather than filtering them out of each query is what the contract
 // asks for, and it is also what makes the user-code uniqueness rule mean what it
 // says: the index covers every row that exists, so it covers exactly the open
 // and approved-but-unclaimed set once the expired ones are gone.
+//
+// The device goes too because nothing can ever pair it once its attempt is
+// gone, and leaving it would keep an unpairable row in listDevices until an
+// operator revoked it by hand — the ordinary outcome of an issued code nobody
+// redeemed, and Issue has no cap to bound how many of those pile up (#362).
+// A device that already holds a token is untouched: its attempt was consumed
+// by the claim, so no expired attempt points at it.
 func purgeExpired(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	cutoff := formatTime(now)
+	// Devices first: deleting one cascades to the attempt naming it, and the
+	// attempt is the only record of which devices are this purge's to take.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM device
+		 WHERE token_hash IS NULL
+		   AND id IN (SELECT device_id FROM pairing_attempt
+		              WHERE expires_at <= ? AND device_id IS NOT NULL)`, cutoff); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx,
-		`DELETE FROM pairing_attempt WHERE expires_at <= ?`, formatTime(now))
+		`DELETE FROM pairing_attempt WHERE expires_at <= ?`, cutoff)
 	return err
 }
 
@@ -557,8 +678,10 @@ func addrGroup(addr string) string {
 
 // checkOpenLimits reports ErrTooManyAttempts once as many attempts already
 // exist as either of limits allows — so at most limits.Global coexist, and at
-// most limits.PerAddressGroup share addr's group — counted against every row
-// q can currently see as of now.
+// most limits.PerAddressGroup share addr's group — counted against every
+// unexpired row q can currently see as of now, except those Issue wrote. An
+// issued attempt is not what either limit rations, and counting it would let
+// the operator's own pairings crowd out a device's.
 //
 // Called twice, against two different queriers, and only one of them is
 // trusted. Both take the caller's one now and the same expires_at filter, so
@@ -581,7 +704,7 @@ func checkOpenLimits(ctx context.Context, q queryer, addr string, limits OpenLim
 	}
 
 	rows, err := q.QueryContext(ctx,
-		`SELECT open_addr FROM pairing_attempt WHERE expires_at > ?`, formatTime(now))
+		`SELECT open_addr FROM pairing_attempt WHERE expires_at > ? AND admin_issued = 0`, formatTime(now))
 	if err != nil {
 		return err
 	}

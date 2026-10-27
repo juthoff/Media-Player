@@ -10,8 +10,8 @@
 // works outside a secure context.
 //
 // Nothing above this package sees a token, a pairing code or a hash of either,
-// except in the one response that hands the codes out and the one that hands the
-// token over. internal/api asks a question — which device is this, may this
+// except in the responses that hand codes out — Start's, and Issue's — and the
+// one that hands the token over. internal/api asks a question — which device is this, may this
 // caller administer — and gets back a device or a refusal.
 //
 // # The flow, and why it issues two codes
@@ -23,6 +23,13 @@
 // admin token through [Service.Approve]; the device's next Claim then returns
 // its token. Collapsing them would make the string being read aloud the same
 // string that mints the credential.
+//
+// [Service.Issue] is the operator's side door into the same Claim. Someone
+// holding the admin token opens an attempt that is already approved and hands
+// its device code to the new device, which needs no user code because the
+// caller is the approver. It exists because neither cap below can tell a flood
+// from the household on a LAN sharing one /64 (#362), so an issued attempt is
+// exempt from both and is not bound to an address at Claim.
 //
 // Every bound on that flow is a requirement the contract states rather than a
 // precaution taken here, and each is met in one place:
@@ -53,9 +60,9 @@
 //
 // They are separate because a scan is the most expensive thing this server can
 // be asked to do and its report discloses the library's filesystem layout, and
-// because [Service.Approve] and [Service.Revoke] are what create and destroy
-// credentials: a device that could reach either could enrol itself a second one
-// or lock the household out of its own player.
+// because [Service.Approve], [Service.Issue] and [Service.Revoke] are what
+// create and destroy credentials: a device that could reach any of them could
+// enrol itself a second one or lock the household out of its own player.
 //
 // # What it does not do
 //
@@ -73,7 +80,8 @@
 // exist at once, whether bounded across the whole server or bounded per
 // caller: both are facts about the index rather than about a request in
 // flight, which is what makes them this package's rather than the rate
-// limiter's. See OpenLimits in internal/storage for why there are two.
+// limiter's. See OpenLimits in internal/storage for why there are two, and
+// [Service.Issue] for the attempts neither applies to.
 //
 // [ADR 0006]: https://github.com/juthoff/Media-Player/blob/main/docs/decisions/0006-lan-only-plain-http.md
 package auth

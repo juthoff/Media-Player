@@ -66,6 +66,11 @@
 //     checks: the error naming the opening step and the table, that it is
 //     neither ErrCodeTaken nor ErrTooManyAttempts, and the zero attempt returned
 //     with it
+//     77a. issuing an attempt with no address is refused the way opening one is
+//     — checks: the error naming the missing address, that it is neither
+//     ErrCodeTaken nor ErrTooManyAttempts, the zero attempt and Device
+//     returned with it, and that neither a pairing_attempt nor a device row
+//     was written
 //  78. a limit count that cannot run is reported rather than treated as a limit
 //     that was reached, at either of the two places Open counts, over two
 //     scenarios — "a cap the reader pool cannot count is not a cap that was
@@ -541,6 +546,55 @@ func TestPairingRepositoryFailures(t *testing.T) {
 		}
 		if attempt.ID != "" {
 			t.Errorf("Open() returned %+v alongside %v, want the zero attempt", attempt, err)
+		}
+	})
+
+	t.Run("an attempt cannot be issued without an address to record", func(t *testing.T) {
+		// Attributes checked: Issue's error and the condition its message names,
+		// the error against ErrCodeTaken and ErrTooManyAttempts, the attempt and
+		// Device returned alongside it, and the rows in pairing_attempt and device
+		// afterwards.
+		t.Parallel()
+
+		// An issued attempt binds nothing to the address it records, but '' is
+		// still the value 0005 reserves for rows that predate it, and a caller
+		// with no address to offer has a bug rather than a request. Issue refuses
+		// it the way Open does. It mints a device as well as an attempt, so the
+		// refusal has to leave neither behind: a device row with no attempt
+		// pointing at it is an entry in the operator's list no claim can pair.
+		db, path := openPairingIndex(t)
+
+		attempt, device, err := db.PairingAttempts().Issue(t.Context(), storage.NewPairingAttempt{
+			DeviceName:     "Wohnzimmer",
+			UserCodeHash:   "user-code-hash-addressless",
+			DeviceCodeHash: "device-code-hash-addressless",
+			ExpiresAt:      pairingBase.Add(pairingLifetime),
+		}, pairingBase)
+
+		if err == nil {
+			t.Fatalf("Issue() with no address = nil, want an error; it returned %+v and %+v",
+				attempt, device)
+		}
+		if want := "no opening address"; !strings.Contains(err.Error(), want) {
+			t.Errorf("Issue() = %v, want the message to carry %q, the refusal Open gives the "+
+				"same value", err, want)
+		}
+		if errors.Is(err, storage.ErrCodeTaken) || errors.Is(err, storage.ErrTooManyAttempts) {
+			t.Errorf("Issue() = %v, want neither ErrCodeTaken nor ErrTooManyAttempts: both tell "+
+				"the caller to try again, and a missing address will still be missing", err)
+		}
+		if attempt.ID != "" {
+			t.Errorf("Issue() returned %+v alongside %v, want the zero attempt", attempt, err)
+		}
+		if device.ID != "" {
+			t.Errorf("Issue() returned %+v alongside %v, want the zero Device", device, err)
+		}
+		if got, want := countRows(t, path, "pairing_attempt"), 0; got != want {
+			t.Errorf("pairing_attempt holds %d rows afterwards, want %d", got, want)
+		}
+		if got, want := countRows(t, path, "device"), 0; got != want {
+			t.Errorf("device holds %d rows afterwards, want %d — the refusal must not mint the "+
+				"device it would have issued to", got, want)
 		}
 	})
 
@@ -1136,10 +1190,10 @@ func TestPairingRepositoryFailures(t *testing.T) {
 		// migration that widened the column, or a restore from a schema that predates
 		// it, would leave behind.
 		//
-		// open_addr is carried over unchanged, including its default. Dropping it
-		// would make the claim's conditional delete fail on a missing column instead,
-		// which is a different fault and would take this scenario off the branch it
-		// is here for.
+		// open_addr and 0007's admin_issued are carried over unchanged, including
+		// their defaults. Dropping either would make the claim's conditional delete
+		// fail on a missing column instead, which is a different fault and would
+		// take this scenario off the branch it is here for.
 		runDirect(t, path,
 			`DROP TABLE pairing_attempt`,
 			`CREATE TABLE pairing_attempt (
@@ -1150,7 +1204,8 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			   device_id        TEXT REFERENCES device (id) ON DELETE CASCADE,
 			   created_at       TEXT NOT NULL,
 			   expires_at       TEXT,
-			   open_addr        TEXT NOT NULL DEFAULT ''
+			   open_addr        TEXT NOT NULL DEFAULT '',
+			   admin_issued     INTEGER NOT NULL DEFAULT 0 CHECK (admin_issued IN (0, 1))
 			 ) STRICT`,
 			`INSERT INTO pairing_attempt
 			   (id, device_name, user_code_hash, device_code_hash, device_id, created_at, expires_at)

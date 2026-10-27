@@ -736,6 +736,8 @@ func TestContract(t *testing.T) {
 			{"post", "/api/v1/admin/scan"},
 			{"get", "/api/v1/admin/scan/status"},
 			{"post", "/api/v1/admin/pairing/approve"},
+			// The operator's way round both caps on open attempts, issue #362.
+			{"post", "/api/v1/admin/pairing"},
 			{"get", "/api/v1/admin/devices"},
 			{"delete", "/api/v1/admin/devices/{id}"},
 		}
@@ -852,8 +854,8 @@ func TestContract(t *testing.T) {
 		// cannot require the credential they exist to hand out. The admin
 		// operations must name adminAuth rather than inherit the device token,
 		// because a device token must not be able to trigger a full rescan, read
-		// the scan report, learn which build is running, approve another device
-		// or revoke one.
+		// the scan report, learn which build is running, approve another device,
+		// issue one a pairing outright or revoke one.
 		//
 		// Without this scenario, an operation added with a stray `security: []`
 		// passes every other check in this file: it would have a route, an
@@ -875,6 +877,7 @@ func TestContract(t *testing.T) {
 			"startScan":      adminTok,
 			"getScanStatus":  adminTok,
 			"approvePairing": adminTok,
+			"issuePairing":   adminTok,
 			"listDevices":    adminTok,
 			"revokeDevice":   adminTok,
 		}
@@ -1177,9 +1180,10 @@ func TestContract(t *testing.T) {
 	t.Run("the pairing codes never travel in a path or a query", func(t *testing.T) {
 		t.Parallel()
 
-		// Every one of these three operations carries a live credential: the long
-		// deviceCode that redeems a token, and the short userCode that names the
-		// attempt an approver is about to bless. A path or query parameter is
+		// Every one of these four operations carries a live credential: the long
+		// deviceCode that redeems a token — which issuePairing hands out already
+		// approved — and the short userCode that names the attempt an approver is
+		// about to bless. A path or query parameter is
 		// written to an access log, a proxy log and a browser history by default,
 		// and this deployment runs plain HTTP over a LAN — so a code that reached a
 		// path would outlive the attempt's own expiry in a file nobody rotates.
@@ -1190,7 +1194,7 @@ func TestContract(t *testing.T) {
 		// deviceCode", because the defect this guards against is a parameter added
 		// later under a name nobody thought to forbid. A pairing operation that
 		// genuinely needs one has to delete this expectation deliberately.
-		codeCarrying := []string{"startPairing", "claimPairing", "approvePairing"}
+		codeCarrying := []string{"startPairing", "claimPairing", "approvePairing", "issuePairing"}
 
 		byId := make(map[string]operation)
 		for _, op := range operations(root) {

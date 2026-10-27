@@ -66,7 +66,9 @@ func withinBounds(value string, min, max int) bool {
 // Unauthenticated, and unavoidably so: a device with no token cannot present one
 // to ask for one. That makes this and ClaimPairing the widest surface in the
 // API, which is why they are the two routes the pairing rate limit covers and
-// why internal/auth caps how many attempts may be open at once.
+// why internal/auth caps how many attempts may be open at once. Those caps
+// cannot tell a flood from the household on a LAN sharing one /64;
+// IssuePairing is the operator's way around them (#362).
 //
 // The name that is stored is not always the name that was sent: it goes through
 // naming.StripControlAndBidi first, because it is the only thing an approver
@@ -90,35 +92,16 @@ func withinBounds(value string, min, max int) bool {
 // The response is the only time either code exists outside a hash, and nothing
 // logs it.
 func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
-	var request gen.PairingRequest
-	if !s.decodeBody(w, r, &request, "the request body could not be read as a pairing request") {
-		return
-	}
-	// Stripped and collapsed before either bound is checked, not after: a name of
-	// nothing but control, bidi-formatting or whitespace characters must answer
-	// the same "required" the contract promises for one that arrived empty, and
-	// the length this server enforces has to be the length an approver will
-	// actually see. strings.Fields does the collapsing and the trimming in one
-	// pass, so what auth.Start is handed below is also what was validated —
-	// nothing here computes a check on one string and stores another.
-	deviceName := strings.Join(strings.Fields(naming.StripControlAndBidi(request.DeviceName)), " ")
-	// The contract's minLength and maxLength, checked in the order that gives the
-	// more useful answer: an empty name is the likely client bug, an overlong one
-	// the likely paste. Neither message quotes what was sent.
-	if deviceName == "" {
-		s.invalid(w, r, "a device name is required", "deviceName")
-		return
-	}
-	if utf8.RuneCountInString(deviceName) > deviceNameMaxLength {
-		s.invalid(w, r, "the device name is too long", "deviceName")
+	deviceName, ok := s.pairingDeviceName(w, r)
+	if !ok {
 		return
 	}
 
 	session, err := s.auth.Start(r.Context(), deviceName, clientAddr(r))
 	switch {
 	case errors.Is(err, auth.ErrTooManyAttempts):
-		// The global cap rather than the per-address one, and answered with the
-		// same sentence the limiter uses. An unauthenticated caller who could tell
+		// An open-attempt cap rather than the per-address rate limit, and answered
+		// with the same sentence the limiter uses. An unauthenticated caller who could tell
 		// them apart could ask this endpoint whether the household is mid-pairing,
 		// which is the one thing worth knowing before trying to have an attempt
 		// approved in place of theirs.
@@ -144,6 +127,76 @@ func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// pairingDeviceName decodes a PairingRequest and returns the device name as it
+// will be stored, or answers 400 and reports false.
+//
+// Shared by StartPairing and IssuePairing, so the name an operator gives is
+// held to exactly the rules a device's own is: the approval screen and the
+// device list show both, and either could be the one that misrepresents a
+// device.
+func (s *Server) pairingDeviceName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var request gen.PairingRequest
+	if !s.decodeBody(w, r, &request, "the request body could not be read as a pairing request") {
+		return "", false
+	}
+	// Stripped and collapsed before either bound is checked, not after: a name of
+	// nothing but control, bidi-formatting or whitespace characters must answer
+	// the same "required" the contract promises for one that arrived empty, and
+	// the length this server enforces has to be the length an approver will
+	// actually see. strings.Fields does the collapsing and the trimming in one
+	// pass, so what the caller is handed is also what was validated — nothing
+	// here computes a check on one string and stores another.
+	deviceName := strings.Join(strings.Fields(naming.StripControlAndBidi(request.DeviceName)), " ")
+	// The contract's minLength and maxLength, checked in the order that gives the
+	// more useful answer: an empty name is the likely client bug, an overlong one
+	// the likely paste. Neither message quotes what was sent.
+	if deviceName == "" {
+		s.invalid(w, r, "a device name is required", "deviceName")
+		return "", false
+	}
+	if utf8.RuneCountInString(deviceName) > deviceNameMaxLength {
+		s.invalid(w, r, "the device name is too long", "deviceName")
+		return "", false
+	}
+	return deviceName, true
+}
+
+// IssuePairing opens an already-approved pairing attempt on a device's behalf
+// and returns the device code that redeems it.
+//
+// Behind adminAuth. It is the operator's way to pair a device while a flood
+// holds every slot StartPairing's caps allow — on a home LAN sharing one /64,
+// nothing at the address layer separates that flood from the household
+// (#362). The attempt is neither subject to nor counted by those caps, and
+// ClaimPairing accepts its code from any address, since the operator calling
+// this is not the device that will claim it.
+//
+// Not rate-limited, unlike ApprovePairing: no cap applies here, and a guess
+// at the admin token against this route is worth no more than one against
+// any other administration route that is not limited either. See
+// limitedPatterns.
+//
+// The response is the only time the device code exists outside a hash, and
+// nothing logs it.
+func (s *Server) IssuePairing(w http.ResponseWriter, r *http.Request) {
+	deviceName, ok := s.pairingDeviceName(w, r)
+	if !ok {
+		return
+	}
+
+	issued, err := s.auth.Issue(r.Context(), deviceName, clientAddr(r))
+	if err != nil {
+		s.internalError(w, r, err, "issuePairing")
+		return
+	}
+
+	s.writeJSON(w, r, http.StatusCreated, gen.IssuedPairing{
+		DeviceCode: issued.DeviceCode,
+		ExpiresAt:  issued.ExpiresAt,
+		Device:     deviceResponse(issued.Device),
+	})
+}
+
 // ClaimPairing collects the device token once a pairing attempt has been
 // approved.
 //
@@ -151,6 +204,10 @@ func (s *Server) StartPairing(w http.ResponseWriter, r *http.Request) {
 // has approved it and 200 exactly once when someone has. The attempt is consumed
 // by the response that carries the token, so a second call with the same code is
 // refused like any other unknown one.
+//
+// It also redeems a code IssuePairing handed an operator. That attempt is
+// approved from the start, so its first claim is the 200, and it is accepted
+// from any address (#362).
 //
 // 404 covers a code that never existed, one that expired, one approved but
 // presented from an address other than the one that opened it, and one
@@ -171,7 +228,8 @@ func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Must be the same derivation Start recorded, or every claim 404s (#83):
+	// Must be the same derivation Start recorded, or every claim on a
+	// StartPairing attempt 404s (#83) — an issued one is not address-bound.
 	// clientAddr is shared with the pairing rate limit, so a change to it for
 	// the limiter's sake breaks pairing too.
 	token, device, err := s.auth.Claim(r.Context(), claim.DeviceCode, clientAddr(r))
@@ -295,6 +353,8 @@ func (s *Server) ListDevices(w http.ResponseWriter, r *http.Request) {
 // well as a device that holds a token: approvePairing hands back an identifier
 // precisely so a mis-approval can be undone before the device it approved ever
 // polls, and an undo that left the attempt claimable would undo nothing.
+// issuePairing returns one for the same reason: revoking it withdraws an
+// issued code that has not been claimed yet.
 //
 // Idempotent only in effect, not in status. Revoking a device that is not there
 // answers 404, because the likeliest cause is the wrong identifier rather than a

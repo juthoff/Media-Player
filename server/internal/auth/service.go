@@ -56,7 +56,7 @@ const (
 	// device shares one delegated /64, this is the household's own ceiling
 	// and a flooding device inside it can still deny pairing to the rest —
 	// see storage.OpenLimits for why that residual is accepted rather than
-	// hidden.
+	// hidden, and Issue for the operator's way around it.
 	DefaultMaxOpenAttemptsPerAddressGroup = 4
 
 	// codeAttempts is how many times a colliding user code is regenerated before
@@ -303,6 +303,58 @@ func (s *Service) Start(ctx context.Context, deviceName, addr string) (Session, 
 	return Session{}, fmt.Errorf("auth: could not mint an unused pairing code in %d attempts", codeAttempts)
 }
 
+// Issued is a pairing attempt an operator opened on a device's behalf: already
+// approved, so the device's first claim collects its token.
+//
+// As with Session, this is the only time DeviceCode exists outside a hash, and
+// nothing logs an Issued.
+type Issued struct {
+	// DeviceCode is the code to hand to the new device for it to send to Claim.
+	DeviceCode string
+	// ExpiresAt is when it stops being accepted.
+	ExpiresAt time.Time
+	// Device is the device the token will be issued to, so the operator can
+	// revoke it before it is ever claimed.
+	Device library.Device
+}
+
+// Issue opens an already-approved pairing attempt for a device calling itself
+// deviceName, on behalf of an operator calling from addr.
+//
+// It exists for the case Start cannot serve (issue #362): on a home LAN whose
+// devices share one /64, a flood can hold every slot either cap allows and
+// nothing at the address layer tells it apart from the household. The caller
+// has already proved it holds the admin token, so neither cap applies to the
+// attempt and neither counts it, and Claim accepts its code from any address —
+// the operator asking is not the device that will redeem it.
+//
+// That makes the returned code a bearer credential until it is claimed or
+// expires, which is the same short lifetime a Start attempt has. Revoking the
+// returned device withdraws it sooner.
+//
+// addr is recorded and binds nothing; see storage.PairingRepo.Issue. There is
+// no retry: no user code is shown for this attempt, so the one stored is a
+// throwaway 128-bit secret that cannot collide in practice.
+func (s *Service) Issue(ctx context.Context, deviceName, addr string) (Issued, error) {
+	now := s.now()
+	deviceCode := newSecret()
+
+	attempt, device, err := s.db.PairingAttempts().Issue(ctx, storage.NewPairingAttempt{
+		DeviceName:     deviceName,
+		UserCodeHash:   hash(newSecret()),
+		DeviceCodeHash: hash(deviceCode),
+		ExpiresAt:      now.Add(s.lifetime),
+		OpenAddr:       addr,
+	}, now)
+	if err != nil {
+		return Issued{}, err
+	}
+
+	s.logger.InfoContext(ctx, "an administrator issued a pairing attempt",
+		"attempt", attempt.ID, "device", device.ID)
+	return Issued{DeviceCode: deviceCode, ExpiresAt: attempt.ExpiresAt, Device: device}, nil
+}
+
 // Pending is what a device is told while its attempt waits for approval.
 type Pending struct {
 	// ExpiresAt is when the attempt stops being claimable, unchanged from Start.
@@ -346,7 +398,8 @@ func (s *Service) Pending(ctx context.Context, deviceCode string) (Pending, erro
 // complete a claim from an address indistinguishable from the real device's.
 // An attempt still awaiting approval answers ErrPendingApproval from any
 // address; the binding takes effect where the token is handed over, not on
-// every poll.
+// every poll. An attempt from Issue is not bound at all: the operator's
+// address it recorded is never the claiming device's (issue #362).
 //
 // ErrPendingApproval means keep polling. ErrUnknownAttempt covers a code that
 // was never issued, one that expired, an approved one claimed from the wrong
@@ -421,7 +474,9 @@ func (s *Service) List(ctx context.Context) ([]library.Device, error) {
 //
 // It reaches an approved-but-unclaimed device too, which is what makes an
 // approval undoable: the attempt waiting on that device goes with it, so an undo
-// does not leave something still claimable.
+// does not leave something still claimable. The same holds for the device Issue
+// returns, which is how an operator withdraws an issued code before it is
+// claimed.
 //
 // Revocation does not reach a stream URL already signed for that device. Those
 // carry their own signature and are checked against the signing key rather than

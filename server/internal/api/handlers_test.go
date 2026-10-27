@@ -108,7 +108,7 @@
 //
 // Request bodies — TestRequestBodyGuards. Every operation that takes one goes
 // through the same reader, so its rules are asserted once against
-// upsertProgress and startScan, and the declared-type rule against all five:
+// upsertProgress and startScan, and the declared-type rule against all six:
 //  26. a body past the limit is refused even though it would otherwise be
 //     accepted — checks, on both operations: the status code, Error.Code, the
 //     position stored afterwards, and the requests the scanner was handed
@@ -127,8 +127,9 @@
 //     the scanner was handed
 //  31. a body is read only when it is declared as JSON — checks, per
 //     Content-Type and per body-reading operation (startPairing, claimPairing,
-//     approvePairing, upsertProgress, startScan): the status code, Error.Code
-//     when refused, and whether a stored position or a scan request followed
+//     approvePairing, issuePairing, upsertProgress, startScan): the status code,
+//     Error.Code when refused, and whether a stored position, a scan request or
+//     an issued device followed
 //  32. a scan body with nothing in it is no body whatever it is declared as —
 //     checks, per body and Content-Type: the status code, ScanStatus.State, and
 //     the LibraryIDs, Full and AllowEmptyRoot the scanner was handed; or, for a
@@ -2403,6 +2404,24 @@ func bodyEndpoints() []bodyEndpoint {
 					target:   "/api/v1/admin/pairing/approve",
 					body:     `{"userCode":` + quote(session.UserCode) + `}`,
 					accepted: http.StatusOK,
+				}
+			},
+		},
+		{
+			name: "issuePairing",
+			build: func(t *testing.T) bodyOperation {
+				handler := newHandler(t, api.Options{})
+				return bodyOperation{
+					handler:  handler,
+					method:   http.MethodPost,
+					target:   "/api/v1/admin/pairing",
+					body:     `{"deviceName":"Hallway display"}`,
+					accepted: http.StatusCreated,
+					// An issue mints its device on the spot, so a body that took
+					// effect is one more device than the harness paired.
+					tookEffect: func(t *testing.T) bool {
+						return listedDevices(t, handler).Total > 1
+					},
 				}
 			},
 		},

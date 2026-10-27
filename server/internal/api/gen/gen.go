@@ -197,8 +197,8 @@ type ContinueWatchingList struct {
 // recognise a device and revoke it. A null `pairedAt` is what distinguishes
 // the two states.
 type Device struct {
-	// Id The identifier `revokeDevice` takes. Minted when pairing completes,
-	// and never reused once the device is revoked, so an identifier seen in
+	// Id The identifier `revokeDevice` takes. Minted when an attempt is
+	// approved or issued, before the token is collected, and never reused once the device is revoked, so an identifier seen in
 	// a log always names the same device.
 	Id Id `json:"id"`
 
@@ -210,8 +210,9 @@ type Device struct {
 	// Example: 2026-08-16T21:04:52Z
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 
-	// Name The label the device gave at `startPairing`. Caller-supplied text
-	// that the server does not vouch for — render it as text.
+	// Name The label the device gave at `startPairing`, or the operator gave
+	// it at `issuePairing`. Caller-supplied text that the server does not
+	// vouch for — render it as text.
 	//
 	//
 	// Example: Living room iPad
@@ -219,8 +220,8 @@ type Device struct {
 
 	// PairedAt When pairing completed and the token was issued. Null for a device
 	// that has been approved but whose token has not been collected yet —
-	// `approvePairing` returns such a device so it can be revoked before it
-	// ever polls, and dating it before it exists would make it
+	// `approvePairing` and `issuePairing` return such a device so it can
+	// be revoked before it ever polls, and dating it before it exists would make it
 	// indistinguishable from one that had really paired.
 	//
 	//
@@ -544,6 +545,35 @@ type HealthStatusStatus string
 //
 // Example: mv_9f2c1a7b
 type Id = string
+
+// IssuedPairing A pairing attempt an operator opened through `issuePairing`: already
+// approved, so the device that presents `deviceCode` to `claimPairing`
+// receives its token on the first call. Carries the same server
+// requirements as `PairingSession` for `deviceCode` — at least 128 bits
+// from a cryptographic source, stored only as a hash, consumed by one
+// conditional write — minus the address binding, which an issued attempt
+// does not have.
+type IssuedPairing struct {
+	// Device The device the token will be issued to, so the operator can revoke
+	// it — and with it the unclaimed `deviceCode` — without waiting for it
+	// to appear in `listDevices`.
+	Device Device `json:"device"`
+
+	// DeviceCode The long secret to hand to the new device for it to send to
+	// `claimPairing`. Whoever presents it first, from any address,
+	// receives the token, so it is never put in a URL and never logged.
+	//
+	//
+	// Example: 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
+	DeviceCode string `json:"deviceCode"`
+
+	// ExpiresAt When `deviceCode` stops being accepted. The same short lifetime a
+	// `startPairing` attempt has.
+	//
+	//
+	// Example: 2026-08-16T20:20:00Z
+	ExpiresAt time.Time `json:"expiresAt"`
+}
 
 // ItemType The two kinds of title that can be played and can carry playback
 // progress. A series or a season is neither — only the episodes inside it
@@ -890,15 +920,16 @@ type PairingApproval struct {
 
 // PairingClaim The device's proof that it is the one that started this pairing attempt
 // — the code is necessary but not sufficient, since the request must also
-// come from the address that opened the attempt (see `startPairing`).
+// come from the address that opened the attempt (see `startPairing`). A
+// code from `issuePairing` is the one exception, and is sufficient alone.
 // Closed to unknown fields — a body that also names a user code is rejected
 // rather than ignored, since accepting both would let a caller redeem an
 // attempt using only the code that was displayed.
 type PairingClaim struct {
-	// DeviceCode The `deviceCode` from `startPairing`. Bounded here so a value that
-	// could not be one is refused at the edge rather than reaching a
-	// lookup; the length that matters is the entropy floor in
-	// `PairingSession`, which a document cannot express.
+	// DeviceCode The `deviceCode` from `startPairing` or `issuePairing`. Bounded
+	// here so a value that could not be one is refused at the edge rather
+	// than reaching a lookup; the length that matters is the entropy
+	// floor in `PairingSession`, which a document cannot express.
 	//
 	//
 	// Example: 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
@@ -921,9 +952,11 @@ type PairingPending struct {
 	PollIntervalSeconds int `json:"pollIntervalSeconds"`
 }
 
-// PairingRequest What a device says about itself when it starts pairing. Closed to unknown
-// fields: a body naming a device identifier, a token or a role is rejected
-// rather than quietly ignored, since none of those are a client's to choose.
+// PairingRequest What a device says about itself when it starts pairing, or what an
+// operator says about it when issuing a pairing on its behalf through
+// `issuePairing`. Closed to unknown fields: a body naming a device
+// identifier, a token or a role is rejected rather than quietly ignored,
+// since none of those are a client's to choose.
 type PairingRequest struct {
 	// DeviceName A label for this device, shown to whoever approves the pairing so
 	// they can tell which device they are letting in. Supplied by the
@@ -2004,6 +2037,9 @@ type StreamMediaParams struct {
 	IfNoneMatch *IfNoneMatchHeader `json:"If-None-Match,omitempty"`
 }
 
+// IssuePairingJSONRequestBody defines body for IssuePairing for application/json ContentType.
+type IssuePairingJSONRequestBody = PairingRequest
+
 // ApprovePairingJSONRequestBody defines body for ApprovePairing for application/json ContentType.
 type ApprovePairingJSONRequestBody = PairingApproval
 
@@ -2030,6 +2066,9 @@ type ServerInterface interface {
 	// GetServerInfo Read which build is running, how long it has been up, and whether it can stream
 	// (GET /api/v1/admin/info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
+	// IssuePairing Open an already-approved pairing attempt on a device's behalf
+	// (POST /api/v1/admin/pairing)
+	IssuePairing(w http.ResponseWriter, r *http.Request)
 	// ApprovePairing Approve a pairing attempt by its user code
 	// (POST /api/v1/admin/pairing/approve)
 	ApprovePairing(w http.ResponseWriter, r *http.Request)
@@ -2134,6 +2173,20 @@ func (siw *ServerInterfaceWrapper) GetServerInfo(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetServerInfo(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// IssuePairing operation middleware
+func (siw *ServerInterfaceWrapper) IssuePairing(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.IssuePairing(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2691,6 +2744,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/info", wrapper.GetServerInfo)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/scan", wrapper.StartScan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/scan/status", wrapper.GetScanStatus)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/pairing", wrapper.IssuePairing)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/pairing/approve", wrapper.ApprovePairing)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/devices", wrapper.ListDevices)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/admin/devices/{id}", wrapper.RevokeDevice)

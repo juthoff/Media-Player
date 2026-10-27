@@ -65,6 +65,11 @@ var openPatterns = map[string]bool{
 // so a limit that lived in ApprovePairing would only ever count callers who had
 // already authenticated — which is to say it would throttle the household and
 // not the attacker.
+//
+// issuePairing is deliberately absent though it sits beside approvePairing:
+// the contract gives it no 429, since no cap applies to it, and an admin-token
+// guess there is no cheaper than one against listDevices or revokeDevice,
+// which are not limited either.
 var limitedPatterns = map[string]bool{
 	"POST /api/v1/pairing":               true,
 	"POST /api/v1/pairing/claim":         true,

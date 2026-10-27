@@ -85,6 +85,25 @@
 //     a later claim from the starting address returns, and that that token
 //     authenticates
 //
+// Issued pairings — TestServiceIssue, issue #362. The operator, holding the
+// admin token, issues a pairing that is approved from the start and bound to no
+// address, so a household whose shared /64 is full can still pair. Scenarios
+// 18 to 23 are service_failures_test.go's, so the numbering resumes after them:
+//  24. an operator issues a pairing while Start is refused on the same /64 —
+//     checks: the fifth Start's error, Issued.DeviceCode against the contract's
+//     pattern, Issued.ExpiresAt, Issued.Device.Name, ID and PairedAt, and that
+//     List carries that device
+//  25. issued pairings hold no slot under either cap — checks: that Start
+//     returns a session after three Issues under a household ceiling of one,
+//     and the error of the Start after it
+//  26. the issued code is claimed from an address it was not issued from —
+//     checks: the token Claim returns, Device.ID, Name and PairedAt beside it,
+//     and the Device.ID that token resolves to
+//  27. an issued code is collected exactly once — checks: the second Claim's
+//     error and token, and that the first token still resolves afterwards
+//  28. an issued code is unknown once its lifetime is over — checks, one second
+//     before the expiry and at it: Claim's error
+//
 // Out of scope:
 //   - Which HTTP status each refusal becomes. internal/api decides that by
 //     matching on these sentinels, and api/pairing_test.go asserts the mapping.
@@ -1317,6 +1336,235 @@ func TestService(t *testing.T) {
 		}
 		if got, want := resolved.ID, approved.ID; got != want {
 			t.Errorf("Device() resolved to %q, want %q", got, want)
+		}
+	})
+}
+
+// issuedDeviceName is what the operator names a device they issue a pairing
+// for. Different from testDeviceName, so a device minted by Start can never be
+// mistaken for the issued one in a failure message.
+const issuedDeviceName = "Hallway display"
+
+// TestServiceIssue checks the pairing an operator issues around both caps on
+// open attempts. See the file header, scenarios 24 to 28.
+func TestServiceIssue(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an operator issues a pairing while Start is refused on the same /64", func(t *testing.T) {
+		// Attributes checked: the fifth Start's error, Issued.DeviceCode,
+		// ExpiresAt, Device.Name, Device.ID and Device.PairedAt, and the IDs List
+		// returns.
+		t.Parallel()
+
+		// The household #362 is about: every device shares one delegated /64, and
+		// four attempts from it — a flooding host's, or simply four devices'
+		// — spend DefaultMaxOpenAttemptsPerAddressGroup for all of them. Defaults
+		// throughout, because that is the deployment the residual exists in.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		for _, addr := range []string{"2001:db8:1::a1", "2001:db8:1::a2", "2001:db8:1::a3", "2001:db8:1::a4"} {
+			if _, err := service.Start(ctx, testDeviceName, addr); err != nil {
+				t.Fatalf("Start() from %s = %v, want a session", addr, err)
+			}
+		}
+		if _, err := service.Start(ctx, testDeviceName, "2001:db8:1::b"); !errors.Is(err, auth.ErrTooManyAttempts) {
+			t.Fatalf("Start() from a fifth address in the /64 = %v, want ErrTooManyAttempts — the "+
+				"scenario needs the group's share spent", err)
+		}
+
+		issued, err := service.Issue(ctx, issuedDeviceName, "2001:db8:1::c")
+		if err != nil {
+			t.Fatalf("Issue() from inside the full /64 = %v, want a pairing — the operator's path "+
+				"is the one neither cap applies to", err)
+		}
+		if !contractDeviceCode.MatchString(issued.DeviceCode) {
+			t.Errorf("Issued.DeviceCode = %q, which the contract's deviceCode pattern refuses — "+
+				"claimPairing would turn it away at the edge", issued.DeviceCode)
+		}
+		// The same lifetime an ordinary attempt gets. An issued code is a bearer
+		// capability until it is claimed, which makes its expiry the main thing
+		// bounding what a copy of it is worth.
+		if got, want := issued.ExpiresAt, baseTime.Add(auth.DefaultLifetime); !got.Equal(want) {
+			t.Errorf("Issued.ExpiresAt = %s, want %s", got, want)
+		}
+		if got, want := issued.Device.Name, issuedDeviceName; got != want {
+			t.Errorf("Issued.Device.Name = %q, want %q", got, want)
+		}
+		if issued.Device.ID == "" {
+			t.Error("Issued.Device.ID is empty; it is how the operator revokes a code they " +
+				"handed to the wrong device")
+		}
+		if issued.Device.Paired() {
+			t.Errorf("Issued.Device.PairedAt = %s, want nil until the code is claimed",
+				issued.Device.PairedAt)
+		}
+
+		devices, err := service.List(ctx)
+		if err != nil {
+			t.Fatalf("List() = %v, want the issued device among the rest", err)
+		}
+		var listed bool
+		for _, device := range devices {
+			if device.ID == issued.Device.ID {
+				listed = true
+			}
+		}
+		if !listed {
+			t.Errorf("List() = %v, want it to carry the issued device %q", devices, issued.Device.ID)
+		}
+	})
+
+	t.Run("issued pairings hold no slot under either cap", func(t *testing.T) {
+		// Attributes checked: that Start returns a session after three Issues
+		// under a household ceiling of one, and the error of the Start after it.
+		t.Parallel()
+
+		// A ceiling of one, so a single issued pairing that counted would close
+		// ordinary pairing outright.
+		service, _, _ := newService(t, auth.Options{
+			MaxOpenAttempts:                1,
+			MaxOpenAttemptsPerAddressGroup: 1,
+		})
+		ctx := t.Context()
+
+		for i := range 3 {
+			if _, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr); err != nil {
+				t.Fatalf("Issue() number %d = %v, want a pairing — issuance has no cap", i+1, err)
+			}
+		}
+		if _, err := service.Start(ctx, testDeviceName, testDeviceAddr); err != nil {
+			t.Fatalf("Start() after three issued pairings = %v, want a session — an issued "+
+				"pairing that counted would spend the household's allowance on the operator's "+
+				"behalf", err)
+		}
+		// The control: the ceiling is still one for ordinary attempts.
+		if _, err := service.Start(ctx, testDeviceName, otherDeviceAddr); !errors.Is(err, auth.ErrTooManyAttempts) {
+			t.Errorf("a second Start() under a ceiling of one = %v, want ErrTooManyAttempts", err)
+		}
+	})
+
+	t.Run("the issued code is claimed from an address it was not issued from", func(t *testing.T) {
+		// Attributes checked: the token Claim returns, Device.ID, Name and
+		// PairedAt, and the Device.ID that token resolves to.
+		t.Parallel()
+
+		// The operator issues from their own machine and hands the code to the
+		// new device, which claims from wherever it is. Binding the claim to the
+		// issuer's address, as #83 binds an ordinary one, would make the code
+		// unusable by the one device it is for.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		issued, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr)
+		if err != nil {
+			t.Fatalf("Issue() = %v, want a pairing", err)
+		}
+
+		token, device, err := service.Claim(ctx, issued.DeviceCode, otherDeviceAddr)
+		if err != nil {
+			t.Fatalf("Claim() of an issued code from %s = %v, want a token", otherDeviceAddr, err)
+		}
+		if token == "" {
+			t.Fatal("Claim() returned an empty token")
+		}
+		if got, want := device.ID, issued.Device.ID; got != want {
+			t.Errorf("Claim returned device %q, want %q — the issued device is the one the token "+
+				"goes to", got, want)
+		}
+		if got, want := device.Name, issuedDeviceName; got != want {
+			t.Errorf("Device.Name = %q, want %q", got, want)
+		}
+		if !device.Paired() {
+			t.Error("Device.PairedAt is nil after the token was collected")
+		}
+
+		resolved, err := service.Device(ctx, token)
+		if err != nil {
+			t.Fatalf("Device() = %v, want the device the issued code paired", err)
+		}
+		if got, want := resolved.ID, issued.Device.ID; got != want {
+			t.Errorf("Device() resolved to %q, want %q", got, want)
+		}
+	})
+
+	t.Run("an issued code is collected exactly once", func(t *testing.T) {
+		// Attributes checked: the second Claim's error and token, and the Device.ID
+		// the first token resolves to afterwards.
+		t.Parallel()
+
+		// Bound to no address, the code's single use is most of what limits a
+		// copy of it: whoever claims second gets nothing, and gets the same
+		// nothing an unknown code gets.
+		service, _, _ := newService(t, auth.Options{})
+		ctx := t.Context()
+
+		issued, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr)
+		if err != nil {
+			t.Fatalf("Issue() = %v, want a pairing", err)
+		}
+		token, _, err := service.Claim(ctx, issued.DeviceCode, otherDeviceAddr)
+		if err != nil {
+			t.Fatalf("the first Claim() = %v, want a token", err)
+		}
+
+		second, _, err := service.Claim(ctx, issued.DeviceCode, testDeviceAddr)
+		if !errors.Is(err, auth.ErrUnknownAttempt) {
+			t.Errorf("the second Claim() of an issued code = %v, want ErrUnknownAttempt", err)
+		}
+		if second != "" {
+			t.Errorf("the second Claim() returned the token %q, want none", second)
+		}
+
+		resolved, err := service.Device(ctx, token)
+		if err != nil {
+			t.Fatalf("Device() after the refused second claim = %v, want the paired device", err)
+		}
+		if got, want := resolved.ID, issued.Device.ID; got != want {
+			t.Errorf("Device() resolved to %q, want %q", got, want)
+		}
+	})
+
+	t.Run("an issued code is unknown once its lifetime is over", func(t *testing.T) {
+		t.Parallel()
+
+		const lifetime = 5 * time.Minute
+
+		tests := []struct {
+			name string
+			// elapsed is how far the clock moves between Issue and Claim.
+			elapsed time.Duration
+			// wantErr is the error Claim answers, nil for a token.
+			wantErr error
+		}{
+			{name: "one second before the expiry", elapsed: lifetime - time.Second},
+			{name: "at the expiry second", elapsed: lifetime, wantErr: auth.ErrUnknownAttempt},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Claim's error.
+				t.Parallel()
+
+				service, clock, _ := newService(t, auth.Options{Lifetime: lifetime})
+				ctx := t.Context()
+
+				issued, err := service.Issue(ctx, issuedDeviceName, testDeviceAddr)
+				if err != nil {
+					t.Fatalf("Issue() = %v, want a pairing", err)
+				}
+
+				clock.advance(tc.elapsed)
+				_, _, err = service.Claim(ctx, issued.DeviceCode, otherDeviceAddr)
+				switch {
+				case tc.wantErr == nil && err != nil:
+					t.Errorf("Claim() %s = %v, want a token — the deadline the operator was "+
+						"shown has not passed", tc.name, err)
+				case tc.wantErr != nil && !errors.Is(err, tc.wantErr):
+					t.Errorf("Claim() %s = %v, want %v — expired, unknown and already "+
+						"claimed are one answer", tc.name, err, tc.wantErr)
+				}
+			})
 		}
 	})
 }
