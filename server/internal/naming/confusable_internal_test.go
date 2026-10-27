@@ -207,86 +207,29 @@ import (
 	"unicode"
 )
 
-// Runes several tests in this package build their cases from, named so that an
-// editor cannot normalise a pasted literal into its twin and erase the very
-// difference a case is about. naming_test.go's set lives in the external test
-// package and cannot be seen from here.
-const (
-	// precomposedADiaeresis is U+00E4, the single-rune "ä" NFC produces.
-	precomposedADiaeresis = string(rune(0x00E4))
-	// combiningDiaeresis is U+0308, the mark a decomposed "ä" carries after
-	// its plain "a" — the spelling a Mac writes over SMB (#406).
-	combiningDiaeresis = string(rune(0x0308))
-	// cyrillicSmallA is U+0430, a homoglyph of Latin "a" with no canonical
-	// decomposition: NFC keeps it, so only a confusables fold or the script
-	// check scoped to one episode slot (#439) or one season number's folder
-	// titles (#502) tells it apart.
-	cyrillicSmallA = string(rune(0x0430))
-	// enDash is U+2013 EN DASH, one of the separators trimmed off a title's
-	// edges, named so it cannot be mistaken for a hyphen (#429).
-	enDash = string(rune(0x2013))
-	// thinSpace is U+2009 THIN SPACE: whitespace to strings.Fields and so to
-	// renderedName, but not the ASCII space normalizeSeparators looks for
-	// before it leaves a title's dots alone (#429).
-	thinSpace = string(rune(0x2009))
-)
-
 // TestRenderedName pins what renderedName counts as the same on screen. See
 // scenario 1 in the file header.
 func TestRenderedName(t *testing.T) {
 	t.Parallel()
 
-	// In-package constants for an in-package file: naming_test.go's set lives
-	// in the external test package and cannot be seen from here. The runes
-	// shared across this package's tests are the file-level block above.
+	// Only the runes no other test function uses are declared here; the ones
+	// shared across this package's internal tests are runes_internal_test.go's
+	// package-level block.
+	// naming_test.go's set lives in the external test package and cannot be
+	// seen from here.
 	const (
-		carriageReturn     = string(rune(0x000D))
-		tab                = string(rune(0x0009))
-		noBreakSpace       = string(rune(0x00A0))
-		ideographicSpace   = string(rune(0x3000))
-		zeroWidthSpace     = string(rune(0x200B))
-		zeroWidthNonJoiner = string(rune(0x200C))
-		zeroWidthJoiner    = string(rune(0x200D))
-		bidiOverride       = string(rune(0x202E))
-		byteOrderMark      = string(rune(0xFEFF))
-		startOfHeading     = string(rune(0x0001))
-		// kelvinSign is U+212A, whose canonical decomposition is a plain
-		// Latin K, so NFC itself folds it.
-		kelvinSign = string(rune(0x212A))
+		// byteOrderMark is U+FEFF ZERO WIDTH NO-BREAK SPACE, the byte order
+		// mark, category Cf.
+		byteOrderMark = string(rune(0xFEFF))
 		// fullwidthDigitZero is U+FF10, a compatibility variant of "0" that
 		// NFKC would fold and NFC deliberately does not.
 		fullwidthDigitZero = string(rune(0xFF10))
-		// combiningGraphemeJoiner is U+034F, a Default_Ignorable_Code_Point of
-		// category Mn rather than Cf: it draws nothing, and between a letter
-		// and its combining mark it blocks canonical composition (#413).
-		combiningGraphemeJoiner = string(rune(0x034F))
-		// variationSelector16 is U+FE0F VARIATION SELECTOR-16, which picks an
-		// emoji presentation for the rune before it and draws nothing itself.
-		variationSelector16 = string(rune(0xFE0F))
-		// variationSelector17 is U+E0100 VARIATION SELECTOR-17, the first of
-		// the supplementary selectors, outside the Basic Multilingual Plane.
-		variationSelector17 = string(rune(0xE0100))
-		// mongolianFreeVariationSelector1 is U+180B, a variation selector
-		// outside both the U+FE0x block and the supplementary range.
-		mongolianFreeVariationSelector1 = string(rune(0x180B))
-		// hangulFiller is U+3164, a letter (Lo) that renders as blank space
-		// without being whitespace by unicode.IsSpace.
-		hangulFiller = string(rune(0x3164))
 		// halfwidthHangulFiller is U+FFA0, hangulFiller's halfwidth form,
 		// read as a space the same way.
 		halfwidthHangulFiller = string(rune(0xFFA0))
-		// braillePatternBlank is U+2800, a symbol (So) whose glyph is the
-		// empty braille cell, read as a space like the fillers (#451).
-		braillePatternBlank = string(rune(0x2800))
 		// khmerVowelInherentAq is U+17B4, a Khmer mark Unicode lists as
 		// ignorable because it draws nothing.
 		khmerVowelInherentAq = string(rune(0x17B4))
-		// arabicEndOfAyah is U+06DD, a Prepended_Concatenation_Mark: category
-		// Cf, yet it draws the ornament a verse number sits inside (#421).
-		arabicEndOfAyah = string(rune(0x06DD))
-		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
-		// nothing, so it is dropped beside the marks that are kept (#421).
-		interlinearAnnotationAnchor = string(rune(0xFFF9))
 	)
 
 	tests := []struct {
@@ -316,12 +259,12 @@ func TestRenderedName(t *testing.T) {
 			// by the title scrub because it separates words, and collapsed here
 			// for the same reason.
 			name: "a carriage return in place of the space",
-			in:   "Season" + carriageReturn + "01",
+			in:   "Season" + controlCarriageReturn + "01",
 			want: "Season 01",
 		},
 		{
 			name: "a tab in place of the space",
-			in:   "Season" + tab + "01",
+			in:   "Season" + controlTab + "01",
 			want: "Season 01",
 		},
 		{
@@ -348,7 +291,7 @@ func TestRenderedName(t *testing.T) {
 		},
 		{
 			name: "a zero-width space inside the number",
-			in:   "Season 0" + zeroWidthSpace + "1",
+			in:   "Season 0" + formatZeroWidthSpace + "1",
 			want: "Season 01",
 		},
 		{
@@ -377,12 +320,12 @@ func TestRenderedName(t *testing.T) {
 			// A control character that is not also whitespace draws nothing
 			// and separates nothing, so it is dropped rather than collapsed.
 			name: "a C0 control character beside the space",
-			in:   "Season" + startOfHeading + " 01",
+			in:   "Season" + controlStartOfHeading + " 01",
 			want: "Season 01",
 		},
 		{
 			name: "nothing but runes that draw nothing",
-			in:   zeroWidthSpace + zeroWidthJoiner + " " + tab + bidiOverride,
+			in:   formatZeroWidthSpace + zeroWidthJoiner + " " + controlTab + bidiOverride,
 			want: "",
 		},
 		{
@@ -408,7 +351,7 @@ func TestRenderedName(t *testing.T) {
 			// touching, and that is a name that looks different from the
 			// spaced one.
 			name: "a zero-width space standing where a space would be",
-			in:   "Season" + zeroWidthSpace + "01",
+			in:   "Season" + formatZeroWidthSpace + "01",
 			want: "Season01",
 		},
 		{
@@ -555,24 +498,6 @@ func TestRenderedName(t *testing.T) {
 func TestConfusableCollision(t *testing.T) {
 	t.Parallel()
 
-	const (
-		carriageReturn = string(rune(0x000D))
-		// tab is U+0009, which sorts below a space and draws as one.
-		tab            = string(rune(0x0009))
-		zeroWidthSpace = string(rune(0x200B))
-		// combiningGraphemeJoiner is U+034F, which draws nothing and, spliced
-		// between a letter and its mark, blocks composition (#413).
-		combiningGraphemeJoiner = string(rune(0x034F))
-		// hangulFiller is U+3164, which most fonts draw as a blank the width
-		// of a space.
-		hangulFiller = string(rune(0x3164))
-		// arabicEndOfAyah is U+06DD, a category Cf mark that draws (#421).
-		arabicEndOfAyah = string(rune(0x06DD))
-		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
-		// nothing (#421).
-		interlinearAnnotationAnchor = string(rune(0xFFF9))
-	)
-
 	tests := []struct {
 		name   string
 		winner string
@@ -585,7 +510,7 @@ func TestConfusableCollision(t *testing.T) {
 		{
 			name:   "the winner beside a lookalike",
 			winner: "Season 01",
-			names:  []string{"Season 01", "Season" + carriageReturn + "01"},
+			names:  []string{"Season 01", "Season" + controlCarriageReturn + "01"},
 			want:   true,
 		},
 		{
@@ -593,8 +518,8 @@ func TestConfusableCollision(t *testing.T) {
 			// first, so the winner is as likely to be the odd one out as the
 			// plain one.
 			name:   "a spoofed winner beside the plain name",
-			winner: "Season" + carriageReturn + "01",
-			names:  []string{"Season" + carriageReturn + "01", "Season 01"},
+			winner: "Season" + controlCarriageReturn + "01",
+			names:  []string{"Season" + controlCarriageReturn + "01", "Season 01"},
 			want:   true,
 		},
 		{
@@ -627,7 +552,7 @@ func TestConfusableCollision(t *testing.T) {
 			// neither looks like the folder that owns the number.
 			name:   "a lookalike pair that does not involve the winner",
 			winner: "Season 01",
-			names:  []string{"Season 01", "Season 01 - Extras", "Season 01 - Ex" + zeroWidthSpace + "tras"},
+			names:  []string{"Season 01", "Season 01 - Extras", "Season 01 - Ex" + formatZeroWidthSpace + "tras"},
 			want:   false,
 		},
 		{
@@ -720,8 +645,8 @@ func TestConfusableCollision(t *testing.T) {
 		},
 		{
 			name:   "an episode file name with a tab for a space beside the plain spelling",
-			winner: "01 - Der" + tab + "Wald.mp4",
-			names:  []string{"01 - Der" + tab + "Wald.mp4", "01 - Der Wald.mp4"},
+			winner: "01 - Der" + controlTab + "Wald.mp4",
+			names:  []string{"01 - Der" + controlTab + "Wald.mp4", "01 - Der Wald.mp4"},
 			render: renderedFileName,
 			want:   true,
 		},
@@ -729,8 +654,8 @@ func TestConfusableCollision(t *testing.T) {
 			// Whitespace ending the stem sorts below the dot, so this twin
 			// wins by bytes, and its episode title is the same "Der Wald".
 			name:   "an episode file name with a tab before the extension beside the plain spelling",
-			winner: "01 - Der Wald" + tab + ".mp4",
-			names:  []string{"01 - Der Wald" + tab + ".mp4", "01 - Der Wald.mp4"},
+			winner: "01 - Der Wald" + controlTab + ".mp4",
+			names:  []string{"01 - Der Wald" + controlTab + ".mp4", "01 - Der Wald.mp4"},
 			render: renderedFileName,
 			want:   true,
 		},
@@ -977,6 +902,12 @@ func seasonFilesFor(t *testing.T, names ...string) []seasonFile {
 // (#429). See scenario 7 in the file header.
 func TestConfusableCollisionOnTitles(t *testing.T) {
 	t.Parallel()
+
+	const (
+		// enDash is U+2013 EN DASH, one of the separators trimmed off a title's
+		// edges, named so it cannot be mistaken for a hyphen (#429).
+		enDash = string(rune(0x2013))
+	)
 
 	tests := []struct {
 		name  string
@@ -1531,25 +1462,6 @@ func TestClaimSeriesFolders(t *testing.T) {
 	t.Parallel()
 
 	const (
-		// combiningGraphemeJoiner is U+034F, which draws nothing and blocks
-		// composition when spliced before the diaeresis (#413).
-		combiningGraphemeJoiner = string(rune(0x034F))
-		// variationSelector16 is U+FE0F VARIATION SELECTOR-16, which draws
-		// nothing after a plain letter.
-		variationSelector16 = string(rune(0xFE0F))
-		// mongolianFreeVariationSelector1 is U+180B, a variation selector
-		// outside the U+FE0x block.
-		mongolianFreeVariationSelector1 = string(rune(0x180B))
-		// hangulFiller is U+3164, which most fonts draw as a blank the width
-		// of a space.
-		hangulFiller = string(rune(0x3164))
-		// braillePatternBlank is U+2800, whose glyph is the empty braille
-		// cell (#451).
-		braillePatternBlank = string(rune(0x2800))
-		// zeroWidthSpace is U+200B, category Cf, which draws nothing.
-		zeroWidthSpace = string(rune(0x200B))
-		// tab is U+0009, which draws as a space.
-		tab = string(rune(0x0009))
 		// fullwidthCapitalD is U+FF24, a compatibility variant of "D" that
 		// draws visibly wider and that NFC deliberately does not fold.
 		fullwidthCapitalD = string(rune(0xFF24))
@@ -1667,12 +1579,12 @@ func TestClaimSeriesFolders(t *testing.T) {
 			name: "a tab standing in for the space",
 			folders: map[string][]string{
 				composed: {pilot},
-				"Die" + tab + "Anf" + precomposedADiaeresis + "nge": {pilot},
+				"Die" + controlTab + "Anf" + precomposedADiaeresis + "nge": {pilot},
 			},
-			wantWithheld: []string{composed, "Die" + tab + "Anf" + precomposedADiaeresis + "nge"},
+			wantWithheld: []string{composed, "Die" + controlTab + "Anf" + precomposedADiaeresis + "nge"},
 			wantUnmatched: []Unmatched{
-				row("Die"+tab+"Anf"+precomposedADiaeresis+"nge", "Die"+tab+"Anf"+precomposedADiaeresis+"nge", pilot),
-				row("Die"+tab+"Anf"+precomposedADiaeresis+"nge", composed, pilot),
+				row("Die"+controlTab+"Anf"+precomposedADiaeresis+"nge", "Die"+controlTab+"Anf"+precomposedADiaeresis+"nge", pilot),
+				row("Die"+controlTab+"Anf"+precomposedADiaeresis+"nge", composed, pilot),
 			},
 		},
 		{
@@ -1688,12 +1600,12 @@ func TestClaimSeriesFolders(t *testing.T) {
 			name: "a zero-width space inside a word",
 			folders: map[string][]string{
 				composed: {pilot},
-				"Die Anf" + zeroWidthSpace + precomposedADiaeresis + "nge": {pilot},
+				"Die Anf" + formatZeroWidthSpace + precomposedADiaeresis + "nge": {pilot},
 			},
-			wantWithheld: []string{composed, "Die Anf" + zeroWidthSpace + precomposedADiaeresis + "nge"},
+			wantWithheld: []string{composed, "Die Anf" + formatZeroWidthSpace + precomposedADiaeresis + "nge"},
 			wantUnmatched: []Unmatched{
 				row(composed, composed, pilot),
-				row(composed, "Die Anf"+zeroWidthSpace+precomposedADiaeresis+"nge", pilot),
+				row(composed, "Die Anf"+formatZeroWidthSpace+precomposedADiaeresis+"nge", pilot),
 			},
 		},
 		{
@@ -1833,23 +1745,6 @@ func TestClaimSeriesFolders(t *testing.T) {
 func TestScriptTwins(t *testing.T) {
 	t.Parallel()
 
-	const (
-		// cyrillicSmallIe is U+0435, the homoglyph of Latin "e" #439 was
-		// reported for.
-		cyrillicSmallIe = string(rune(0x0435))
-		// cyrillicCapitalEs is U+0421, which draws like Latin "C".
-		cyrillicCapitalEs = string(rune(0x0421))
-		// cyrillicSmallEr is U+0440, which draws like Latin "p".
-		cyrillicSmallEr = string(rune(0x0440))
-		// cyrillicCapitalDe is U+0414, which draws nothing like Latin "D":
-		// the rule is about script, not about looking alike.
-		cyrillicCapitalDe = string(rune(0x0414))
-		// greekSmallOmicron is U+03BF, a homoglyph of Latin "o".
-		greekSmallOmicron = string(rune(0x03BF))
-		// hanCat is U+732B, a Han ideograph, a letter of a third script.
-		hanCat = string(rune(0x732B))
-	)
-
 	tests := []struct {
 		name string
 		a    string
@@ -1873,7 +1768,7 @@ func TestScriptTwins(t *testing.T) {
 			// different scripts.
 			name: "an all-Cyrillic lookalike",
 			a:    "Cap",
-			b:    cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr,
+			b:    cyrillicCap,
 			want: true,
 		},
 		{
@@ -1970,15 +1865,6 @@ func TestScriptTwins(t *testing.T) {
 func TestScriptTwinCollision(t *testing.T) {
 	t.Parallel()
 
-	const (
-		// cyrillicSmallIe is U+0435, the homoglyph of Latin "e" #439 was
-		// reported for.
-		cyrillicSmallIe = string(rune(0x0435))
-		// cyrillicCapitalDe is U+0414, a Cyrillic letter standing where a
-		// Latin "D" is written.
-		cyrillicCapitalDe = string(rune(0x0414))
-	)
-
 	tests := []struct {
 		name  string
 		files []string
@@ -2053,26 +1939,9 @@ func TestMixedScripts(t *testing.T) {
 	t.Parallel()
 
 	const (
-		// cyrillicSmallIe is U+0435, the homoglyph of Latin "e" #439 was
-		// reported for.
-		cyrillicSmallIe = string(rune(0x0435))
 		// cyrillicSmallDottedI is U+0456 CYRILLIC SMALL LETTER
 		// BYELORUSSIAN-UKRAINIAN I, which draws like Latin "i".
 		cyrillicSmallDottedI = string(rune(0x0456))
-		// cyrillicCapitalEs and cyrillicSmallEr are U+0421 and U+0440; with
-		// cyrillicSmallA between them they draw like "Cap".
-		cyrillicCapitalEs = string(rune(0x0421))
-		cyrillicSmallEr   = string(rune(0x0440))
-		// combiningAcuteAccent is U+0301, a mark of the Inherited pseudo-script
-		// that belongs to whichever letter it follows.
-		combiningAcuteAccent = string(rune(0x0301))
-		// greekSmallOmicron is U+03BF, which draws like Latin "o".
-		greekSmallOmicron = string(rune(0x03BF))
-		// hanCat is U+732B, the ideograph for a cat; hiraganaNo is U+306E and
-		// katakanaNe is U+30CD, the kana a Japanese title mixes with it.
-		hanCat     = string(rune(0x732B))
-		hiraganaNo = string(rune(0x306E))
-		katakanaNe = string(rune(0x30CD))
 		// hangulGa is U+AC00, the first precomposed Hangul syllable.
 		hangulGa = string(rune(0xAC00))
 	)
@@ -2108,7 +1977,7 @@ func TestMixedScripts(t *testing.T) {
 			// Two scripts outside every recommended combination mix, whether
 			// or not any letter imitates another.
 			name:  "a Cyrillic word beside a Han ideograph",
-			title: cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + " " + hanCat,
+			title: cyrillicCap + " " + hanCat,
 			want:  true,
 		},
 		{
@@ -2120,7 +1989,7 @@ func TestMixedScripts(t *testing.T) {
 			// Wholly Cyrillic is one script, however much it draws like "Cap";
 			// that pair is scriptTwins' to catch.
 			name:  "a title wholly in Cyrillic",
-			title: cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr,
+			title: cyrillicCap,
 			want:  false,
 		},
 		{
@@ -2170,18 +2039,15 @@ func TestClaimSeasonFoldersScriptChecks(t *testing.T) {
 	t.Parallel()
 
 	const (
-		// cyrillicCap is "Сар" wholly in Cyrillic — U+0421 CAPITAL ES,
-		// cyrillicSmallA and U+0440 SMALL ER — which draws like Latin "Cap".
-		cyrillicCap = string(rune(0x0421)) + cyrillicSmallA + string(rune(0x0440))
 		// cyrillicWoina is "Война" wholly in Cyrillic — U+0412 CAPITAL VE,
-		// U+043E SMALL O, U+0439 SMALL SHORT I, U+043D SMALL EN and
+		// cyrillicSmallO, U+0439 SMALL SHORT I, cyrillicSmallEn and
 		// cyrillicSmallA: one script, under a Latin season word.
-		cyrillicWoina = string(rune(0x0412)) + string(rune(0x043E)) + string(rune(0x0439)) +
-			string(rune(0x043D)) + cyrillicSmallA
-		// japaneseTitle is U+732B (Han), U+306E (Hiragana) and U+30CD
+		cyrillicWoina = string(rune(0x0412)) + cyrillicSmallO + string(rune(0x0439)) +
+			cyrillicSmallEn + cyrillicSmallA
+		// japaneseTitle is hanCat (Han), hiraganaNo (Hiragana) and katakanaNe
 		// (Katakana) with a Latin " TV": a combination UTS #39's Highly
 		// Restrictive level allows.
-		japaneseTitle = string(rune(0x732B)) + string(rune(0x306E)) + string(rune(0x30CD)) + " TV"
+		japaneseTitle = hanCat + hiraganaNo + katakanaNe + " TV"
 	)
 
 	tests := []struct {

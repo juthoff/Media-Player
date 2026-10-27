@@ -177,59 +177,20 @@ import (
 	"unsafe"
 )
 
-// The cross-script lookalike of #504, shared by the tests below that pin how
-// a letter outside a path's dominant script is written. Named rather than
-// written raw for the reason TestEscapeLookalikePath gives (#432): every one
-// of its letters draws exactly like a Latin one.
-const (
-	// cyrillicCap is "Сар" — U+0421 CYRILLIC CAPITAL LETTER ES, U+0430
-	// CYRILLIC SMALL LETTER A and U+0440 CYRILLIC SMALL LETTER ER — a title
-	// wholly in Cyrillic that draws exactly like the Latin "Cap".
-	cyrillicCap = string(rune(0x0421)) + cyrillicSmallA + string(rune(0x0440))
-	// cyrillicCapEscaped is cyrillicCap as EscapeLookalikePath writes it in a
-	// path whose dominant script is not Cyrillic: one escape per letter.
-	cyrillicCapEscaped = `\u{421}\u{430}\u{440}`
-)
-
 // TestEscapeLookalikePath pins the escape rune for rune. See scenario 1 in the
 // file header.
 func TestEscapeLookalikePath(t *testing.T) {
 	t.Parallel()
 
 	const (
-		// arabicEndOfAyah is U+06DD, a Prepended_Concatenation_Mark: category
-		// Cf, yet it draws, so renderedName keeps it (#421).
-		arabicEndOfAyah = string(rune(0x06DD))
-		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
-		// nothing, so renderedName drops it (#421).
-		interlinearAnnotationAnchor = string(rune(0xFFF9))
-
 		// The runes below are spliced in by name rather than written raw: each
 		// draws nothing, draws onto the character before it, or draws exactly
 		// like a plainer character, so none reads as itself in a diff, and one
 		// an editor stripped or normalized would silently change what its case
-		// tests (#432). precomposedADiaeresis and combiningDiaeresis are
-		// confusable_internal_test.go's, declared at file scope there.
+		// tests (#432). Only those no other test function uses are declared
+		// here; the shared ones are runes_internal_test.go's package-level
+		// block.
 
-		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
-		// with nothing.
-		combiningGraphemeJoiner = string(rune(0x034F))
-		// zeroWidthSpace is U+200B ZERO WIDTH SPACE.
-		zeroWidthSpace = string(rune(0x200B))
-		// zeroWidthNonJoiner is U+200C ZERO WIDTH NON-JOINER.
-		zeroWidthNonJoiner = string(rune(0x200C))
-		// variationSelector16 is U+FE0F VARIATION SELECTOR-16.
-		variationSelector16 = string(rune(0xFE0F))
-		// hangulFiller is U+3164 HANGUL FILLER, which renderedName reads as a
-		// space.
-		hangulFiller = string(rune(0x3164))
-		// noBreakSpace is U+00A0 NO-BREAK SPACE.
-		noBreakSpace = string(rune(0x00A0))
-		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a mark
-		// with no precomposed partner, so a run of them stays a run.
-		combiningGraveBelow = string(rune(0x0316))
-		// kelvinSign is U+212A KELVIN SIGN, which NFC turns into a plain "K".
-		kelvinSign = string(rune(0x212A))
 		// greekQuestionMark is U+037E GREEK QUESTION MARK, which NFC turns into
 		// a plain ";".
 		greekQuestionMark = string(rune(0x037E))
@@ -238,49 +199,32 @@ func TestEscapeLookalikePath(t *testing.T) {
 		// hangulJungseongA is U+1161, the vowel jamo that composes with
 		// hangulChoseongKiyeok into the syllable U+AC00.
 		hangulJungseongA = string(rune(0x1161))
-		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
-		// draws itself.
-		replacementChar = string(rune(0xFFFD))
-		// combiningAcute is U+0301 COMBINING ACUTE ACCENT.
-		combiningAcute = string(rune(0x0301))
-		// combiningLongSolidusOverlay is U+0338 COMBINING LONG SOLIDUS OVERLAY,
-		// which composes forward with "<" into U+226E NOT LESS-THAN.
-		combiningLongSolidusOverlay = string(rune(0x0338))
 
 		// The letters of the script rows (#504). Most draw like Latin letters,
 		// and an editor could fold a pasted Japanese title into another
 		// spelling, so each is named for the reason above.
 
-		// cyrillicLozh is "Ложь" — U+041B, U+043E, U+0436, U+044C — a Cyrillic
-		// word that draws like no Latin one, so it is its script, not its look,
-		// that has it escaped in a Latin path.
-		cyrillicLozh = string(rune(0x041B)) + string(rune(0x043E)) + string(rune(0x0436)) + string(rune(0x044C))
-		// cyrillicSerial is "Сериал" — U+0421, U+0435, U+0440, U+0438, U+0430,
-		// U+043B — a series folder named in Cyrillic.
-		cyrillicSerial = string(rune(0x0421)) + string(rune(0x0435)) + string(rune(0x0440)) +
-			string(rune(0x0438)) + cyrillicSmallA + string(rune(0x043B))
-		// cyrillicSezon is "Сезон" — U+0421, U+0435, U+0437, U+043E, U+043D —
-		// the Russian word for season.
-		cyrillicSezon = string(rune(0x0421)) + string(rune(0x0435)) + string(rune(0x0437)) +
-			string(rune(0x043E)) + string(rune(0x043D))
-		// cyrillicSmallIe is U+0435 CYRILLIC SMALL LETTER IE, which draws like
-		// Latin "e" and has no precomposed form with an acute, so NFC leaves a
-		// combining acute after it alone.
-		cyrillicSmallIe = string(rune(0x0435))
-		// cyrillicSmallEr is U+0440 CYRILLIC SMALL LETTER ER, which draws like
-		// Latin "p".
-		cyrillicSmallEr = string(rune(0x0440))
-		// greekCapitalAlpha is U+0391 GREEK CAPITAL LETTER ALPHA, which draws
-		// like Latin "A".
-		greekCapitalAlpha = string(rune(0x0391))
-		// japaneseTitle is "東京とカフェ": the Han ideographs U+6771 U+4EAC, the
-		// Hiragana U+3068 and the Katakana U+30AB U+30D5 U+30A7 — three scripts
-		// Japanese writes side by side with Latin, which restrictiveScriptSets
-		// lets one name mix.
-		japaneseTitle = string(rune(0x6771)) + string(rune(0x4EAC)) + string(rune(0x3068)) +
-			string(rune(0x30AB)) + string(rune(0x30D5)) + string(rune(0x30A7))
-		// hanTitle is "東京物語", four Han ideographs: U+6771 U+4EAC U+7269 U+8A9E.
-		hanTitle = string(rune(0x6771)) + string(rune(0x4EAC)) + string(rune(0x7269)) + string(rune(0x8A9E))
+		// cyrillicLozh is "Ложь" — U+041B, cyrillicSmallO, U+0436, U+044C — a
+		// Cyrillic word that draws like no Latin one, so it is its script, not
+		// its look, that has it escaped in a Latin path.
+		cyrillicLozh = string(rune(0x041B)) + cyrillicSmallO + string(rune(0x0436)) + string(rune(0x044C))
+		// cyrillicSerial is "Сериал" — cyrillicCapitalEs, cyrillicSmallIe,
+		// cyrillicSmallEr, cyrillicSmallI, cyrillicSmallA, cyrillicSmallEl — a
+		// series folder named in Cyrillic.
+		cyrillicSerial = cyrillicCapitalEs + cyrillicSmallIe + cyrillicSmallEr +
+			cyrillicSmallI + cyrillicSmallA + cyrillicSmallEl
+		// cyrillicSezon is "Сезон" — cyrillicCapitalEs, cyrillicSmallIe, U+0437,
+		// cyrillicSmallO, cyrillicSmallEn — the Russian word for season.
+		cyrillicSezon = cyrillicCapitalEs + cyrillicSmallIe + string(rune(0x0437)) +
+			cyrillicSmallO + cyrillicSmallEn
+		// japaneseTitle is "東京とカフェ": the Han ideographs hanEast and
+		// hanCapital, the Hiragana hiraganaTo and the Katakana katakanaKa,
+		// katakanaHu and katakanaSmallE — three scripts Japanese writes side by
+		// side with Latin, which restrictiveScriptSets lets one name mix.
+		japaneseTitle = hanEast + hanCapital + hiraganaTo + katakanaKa + katakanaHu + katakanaSmallE
+		// hanTitle is "東京物語", four Han ideographs: hanEast, hanCapital,
+		// U+7269 and U+8A9E.
+		hanTitle = hanEast + hanCapital + string(rune(0x7269)) + string(rune(0x8A9E))
 		// hanEpisode is "第1話", episode 1 as a Japanese file name numbers it:
 		// U+7B2C and U+8A71 around an ASCII digit.
 		hanEpisode = string(rune(0x7B2C)) + "1" + string(rune(0x8A71))
@@ -311,7 +255,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 			// The acute is Inherited, so it is not escaped for its script; it
 			// is escaped because it would draw on the brace before it.
 			name: "a Cyrillic ie under a combining acute in a Latin path is escaped with its mark",
-			in:   "Dark/Season 01/01 - Caf" + cyrillicSmallIe + combiningAcute + ".mp4",
+			in:   "Dark/Season 01/01 - Caf" + cyrillicSmallIe + combiningAcuteAccent + ".mp4",
 			want: `Dark/Season 01/01 - Caf\u{435}\u{301}.mp4`,
 		},
 		{
@@ -479,7 +423,7 @@ func TestEscapeLookalikePath(t *testing.T) {
 		},
 		{
 			name: "a zero-width space",
-			in:   "Der W" + zeroWidthSpace + "ald",
+			in:   "Der W" + formatZeroWidthSpace + "ald",
 			want: `Der W\u{200B}ald`,
 		},
 		{
@@ -608,18 +552,18 @@ func TestEscapeLookalikePath(t *testing.T) {
 		},
 		{
 			name: "a combining mark after an escaped zero-width space",
-			in:   "x" + zeroWidthSpace + combiningAcute,
+			in:   "x" + formatZeroWidthSpace + combiningAcuteAccent,
 			want: `x\u{200B}\u{301}`,
 		},
 		{
 			name: "a combining mark after an invalid byte",
-			in:   "x\xFF" + combiningAcute,
+			in:   "x\xFF" + combiningAcuteAccent,
 			want: `x\x{FF}\u{301}`,
 		},
 		{
 			// Only a mark draws on the brace before it; a letter does not.
 			name: "a letter after an escape stays raw",
-			in:   "x" + zeroWidthSpace + "é",
+			in:   "x" + formatZeroWidthSpace + "é",
 			want: `x\u{200B}` + "é",
 		},
 	}
@@ -650,22 +594,6 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	t.Parallel()
 
 	const (
-		// The runes below are spliced in by name rather than written raw, as in
-		// TestEscapeLookalikePath (#432).
-
-		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
-		// with nothing.
-		combiningGraphemeJoiner = string(rune(0x034F))
-		// zeroWidthSpace is U+200B ZERO WIDTH SPACE.
-		zeroWidthSpace = string(rune(0x200B))
-		// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE.
-		bidiOverride = string(rune(0x202E))
-		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a mark
-		// with no precomposed partner, so a run of them stays a run.
-		combiningGraveBelow = string(rune(0x0316))
-	)
-
-	const (
 		composed   = "Die Anf" + precomposedADiaeresis + "nge"
 		decomposed = "Die Anfa" + combiningDiaeresis + "nge"
 		spliced    = "Die Anfa" + combiningGraphemeJoiner + combiningDiaeresis + "nge"
@@ -694,7 +622,7 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 		{name: "a tab for a space", a: "Serie/Season 01/01 - Der\tWald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a tab before the extension", a: "Serie/Season 01/01 - Der Wald\t.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "a doubled interior space", a: "Serie/Season 01/01 - Der  Wald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
-		{name: "a zero-width space", a: "Serie/Season 01/01 - Der W" + zeroWidthSpace + "ald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
+		{name: "a zero-width space", a: "Serie/Season 01/01 - Der W" + formatZeroWidthSpace + "ald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "an .mkv twin", a: "Serie/Season 01/01 - Der Wald.mkv", b: "Serie/Season 01/01 - Der Wald.mp4"},
 		{name: "an .m4v twin", a: "Serie/Season 01/02 - Lügen.m4v", b: "Serie/Season 01/02 - Lügen.mp4"},
 		{name: "an .MP4 twin", a: "Serie/Season 01/02 - Lügen.MP4", b: "Serie/Season 01/02 - Lügen.mp4"},
@@ -836,25 +764,6 @@ func TestEscapeCoversRenderedName(t *testing.T) {
 // failing input under testdata/fuzz/FuzzEscapeLookalikePath, where every later
 // go test replays it.
 func FuzzEscapeLookalikePath(f *testing.F) {
-	const (
-		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a mark
-		// with no precomposed partner, so a run of them stays a run.
-		combiningGraveBelow = string(rune(0x0316))
-		// combiningGraphemeJoiner is U+034F, which draws nothing and composes
-		// with nothing.
-		combiningGraphemeJoiner = string(rune(0x034F))
-		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
-		// draws itself.
-		replacementChar = string(rune(0xFFFD))
-		// hangulFiller is U+3164 HANGUL FILLER, a letter that draws blank.
-		hangulFiller = string(rune(0x3164))
-		// noBreakSpace is U+00A0, whitespace renderedName reads as a space.
-		noBreakSpace = string(rune(0x00A0))
-		// combiningLongSolidusOverlay is U+0338, a mark that composes onto the
-		// ASCII "<" before it.
-		combiningLongSolidusOverlay = string(rune(0x0338))
-	)
-
 	for _, seed := range []string{
 		// The stream-safe case and its twin: 31 marks, and 30 marks, a joiner
 		// and one more, which NFC renders alike.
@@ -883,16 +792,18 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		// written out, so the round trip and the mark-after-an-escape rule meet
 		// letters as well as invisible runes.
 		"Show/Season 1/01 - " + cyrillicCap + ".mp4",
-		string(rune(0x0421)) + string(rune(0x0435)) + string(rune(0x0440)) + string(rune(0x0438)) +
-			cyrillicSmallA + string(rune(0x043B)) + "/01 - Cap.mp4",
+		// "Сериал", TestEscapeLookalikePath's cyrillicSerial, as a Cyrillic folder above a Latin title.
+		cyrillicCapitalEs + cyrillicSmallIe + cyrillicSmallEr + cyrillicSmallI +
+			cyrillicSmallA + cyrillicSmallEl + "/01 - Cap.mp4",
 		"01 - Cap " + cyrillicCap + ".mp4",
-		"Dark/Season 01/01 - Caf" + string(rune(0x0435)) + string(rune(0x0301)) + ".mp4",
-		"Dark/Season 01/01 - " + string(rune(0x0391)) + "lpha.mp4",
-		string(rune(0x0391)) + string(rune(0x03B8)) + string(rune(0x03AE)) + string(rune(0x03BD)) +
+		"Dark/Season 01/01 - Caf" + cyrillicSmallIe + combiningAcuteAccent + ".mp4",
+		"Dark/Season 01/01 - " + greekCapitalAlpha + "lpha.mp4",
+		// "Αθήνα" (Athens), a Greek folder above a Latin title.
+		greekCapitalAlpha + string(rune(0x03B8)) + string(rune(0x03AE)) + string(rune(0x03BD)) +
 			string(rune(0x03B1)) + "/01 - Athens.mp4",
-		"Anime/Season 1/01 - " + string(rune(0x6771)) + string(rune(0x4EAC)) + string(rune(0x3068)) +
-			string(rune(0x30AB)) + string(rune(0x30D5)) + string(rune(0x30A7)) + ".mp4",
-		string(rune(0x6771)) + string(rune(0x4EAC)) + "/01 - TV " + cyrillicCap + ".mkv",
+		"Anime/Season 1/01 - " + hanEast + hanCapital + hiraganaTo +
+			katakanaKa + katakanaHu + katakanaSmallE + ".mp4",
+		hanEast + hanCapital + "/01 - TV " + cyrillicCap + ".mkv",
 		// A Cyrillic extension: neither counted nor escaped, so it stays raw.
 		"Dark/Season 01/01 - Pilot." + cyrillicCap,
 	} {
@@ -1188,8 +1099,6 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		// The runes below are spliced in by name rather than written raw, as in
 		// TestEscapeLookalikePath (#432).
 
-		// bidiOverride is U+202E RIGHT-TO-LEFT OVERRIDE.
-		bidiOverride = string(rune(0x202E))
 		// bell is U+0007 BEL, a C0 control that is not whitespace.
 		bell = string(rune(0x0007))
 		// del is U+007F DELETE, a control outside both the C0 and C1 blocks.
@@ -1197,28 +1106,9 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		// nextLine is U+0085 NEXT LINE, a C1 control that is also whitespace,
 		// which StripControlAndBidi keeps for the same reason it keeps a tab.
 		nextLine = string(rune(0x0085))
-		// leftToRightMark is U+200E LEFT-TO-RIGHT MARK, the rune #488's
-		// ordinary-row twin carried.
-		leftToRightMark = string(rune(0x200E))
-		// zeroWidthSpace is U+200B ZERO WIDTH SPACE.
-		zeroWidthSpace = string(rune(0x200B))
-		// zeroWidthNonJoiner is U+200C ZERO WIDTH NON-JOINER, kept content.
-		zeroWidthNonJoiner = string(rune(0x200C))
-		// zeroWidthJoiner is U+200D ZERO WIDTH JOINER, kept content.
-		zeroWidthJoiner = string(rune(0x200D))
-		// noBreakSpace is U+00A0 NO-BREAK SPACE.
-		noBreakSpace = string(rune(0x00A0))
-		// interlinearAnnotationAnchor is U+FFF9, category Cf and drawing
-		// nothing, so StripControlAndBidi drops it (#421).
-		interlinearAnnotationAnchor = string(rune(0xFFF9))
 		// arabicNumberSign is U+0600, a Prepended_Concatenation_Mark: category
 		// Cf, yet it draws, so StripControlAndBidi keeps it (#421).
 		arabicNumberSign = string(rune(0x0600))
-		// combiningAcute is U+0301 COMBINING ACUTE ACCENT.
-		combiningAcute = string(rune(0x0301))
-		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
-		// draws itself.
-		replacementChar = string(rune(0xFFFD))
 	)
 
 	tests := []struct {
@@ -1234,7 +1124,7 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		{name: "a bell", in: "Der" + bell + "Wald", want: `Der\u{7}Wald`},
 		{name: "a delete", in: "Der" + del + "Wald", want: `Der\u{7F}Wald`},
 		{name: "a left-to-right mark", in: "02 - Lü" + leftToRightMark + "gen.mp4", want: `02 - Lü\u{200E}gen.mp4`},
-		{name: "a zero-width space", in: "Bei" + zeroWidthSpace + "spiel.mp4", want: `Bei\u{200B}spiel.mp4`},
+		{name: "a zero-width space", in: "Bei" + formatZeroWidthSpace + "spiel.mp4", want: `Bei\u{200B}spiel.mp4`},
 		{name: "an interlinear annotation anchor", in: "Der" + interlinearAnnotationAnchor + " Wald", want: `Der\u{FFF9} Wald`},
 
 		{
@@ -1275,10 +1165,10 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		},
 		{name: "an Arabic number sign stays raw", in: "Sura " + arabicNumberSign + "12", want: "Sura " + arabicNumberSign + "12"},
 
-		{name: "a combining mark after an escape", in: "x" + leftToRightMark + combiningAcute, want: `x\u{200E}\u{301}`},
-		{name: "a run of marks after an escape", in: "x" + leftToRightMark + combiningAcute + combiningDiaeresis + "y", want: `x\u{200E}\u{301}\u{308}y`},
-		{name: "a combining mark after an invalid byte", in: "x\xFF" + combiningAcute, want: `x\x{FF}\u{301}`},
-		{name: "a combining mark after a backslash", in: `AC\` + combiningAcute + "DC", want: `AC\u{5C}\u{301}DC`},
+		{name: "a combining mark after an escape", in: "x" + leftToRightMark + combiningAcuteAccent, want: `x\u{200E}\u{301}`},
+		{name: "a run of marks after an escape", in: "x" + leftToRightMark + combiningAcuteAccent + combiningDiaeresis + "y", want: `x\u{200E}\u{301}\u{308}y`},
+		{name: "a combining mark after an invalid byte", in: "x\xFF" + combiningAcuteAccent, want: `x\x{FF}\u{301}`},
+		{name: "a combining mark after a backslash", in: `AC\` + combiningAcuteAccent + "DC", want: `AC\u{5C}\u{301}DC`},
 		{
 			// Only a mark draws on the brace before it; a letter does not.
 			name: "a letter after an escape stays raw",
@@ -1521,20 +1411,10 @@ func BenchmarkEscapedLookalikeWidth(b *testing.B) {
 // explores beyond them, saving any failing input under
 // testdata/fuzz/FuzzEscapeControlAndBidi.
 func FuzzEscapeControlAndBidi(f *testing.F) {
-	const (
-		// leftToRightMark is U+200E LEFT-TO-RIGHT MARK.
-		leftToRightMark = string(rune(0x200E))
-		// zeroWidthSpace is U+200B ZERO WIDTH SPACE.
-		zeroWidthSpace = string(rune(0x200B))
-		// replacementChar is U+FFFD REPLACEMENT CHARACTER, valid UTF-8 that
-		// draws itself.
-		replacementChar = string(rune(0xFFFD))
-	)
-
 	for _, seed := range [][2]string{
 		{"Dark/Season 01/02 - Lü" + leftToRightMark + "gen.mp4", "Dark/Season 01/02 - Lügen.mp4"},
 		{"Dark/Season 01/02 - Lu\xFFgen.mp4", "Dark/Season 01/02 - Lu" + replacementChar + "gen.mp4"},
-		{`Dark/Season 01/02 - Lügen\u{200B}.mp4`, "Dark/Season 01/02 - Lügen" + zeroWidthSpace + ".mp4"},
+		{`Dark/Season 01/02 - Lügen\u{200B}.mp4`, "Dark/Season 01/02 - Lügen" + formatZeroWidthSpace + ".mp4"},
 		{"Dark/Season 01/02 - Lu" + leftToRightMark + combiningDiaeresis + "gen.mp4", "Dark/Season 01/02 - Lu" + combiningDiaeresis + "gen.mp4"},
 		{"", ""},
 	} {
@@ -1716,12 +1596,9 @@ func TestEscapeWidths(t *testing.T) {
 
 	const (
 		// unitSeparator is U+001F, the widest one-byte control: \u{1F}.
+		// controlStartOfHeading, U+0001, is the narrowest: \u{1}; and
+		// combiningGraveBelow, U+0316, is written \u{316}.
 		unitSeparator = "\x1F"
-		// startOfHeading is U+0001, the narrowest: \u{1}.
-		startOfHeading = "\x01"
-		// combiningGraveBelow is U+0316 COMBINING GRAVE ACCENT BELOW, a
-		// two-byte mark with no precomposed partner, written \u{316}.
-		combiningGraveBelow = string(rune(0x0316))
 	)
 
 	tests := []struct {
@@ -1735,7 +1612,7 @@ func TestEscapeWidths(t *testing.T) {
 	}{
 		{name: "the empty path", p: "", wantOrdinary: 0, wantLookalike: 0},
 		{name: "a two-digit control", p: unitSeparator, wantOrdinary: 6, wantLookalike: 6},
-		{name: "a one-digit control", p: startOfHeading, wantOrdinary: 5, wantLookalike: 5},
+		{name: "a one-digit control", p: controlStartOfHeading, wantOrdinary: 5, wantLookalike: 5},
 		{name: "an invalid byte", p: "\xFF", wantOrdinary: 6, wantLookalike: 6},
 		{name: "a backslash", p: `\`, wantOrdinary: 6, wantLookalike: 6},
 		{

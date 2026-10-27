@@ -239,31 +239,14 @@ func TestBoundedNumberAtItsRealBounds(t *testing.T) {
 func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 	t.Parallel()
 
-	// Named the same way naming_test.go names its own, and separately from it:
-	// these are in-package constants for an in-package file, and neither set
-	// can see the other.
+	// The other runes this table splices in are shared with other tests and
+	// declared once in runes_internal_test.go, named the way naming_test.go
+	// names its own; naming_test.go's set lives in the external test package,
+	// and neither set can see the other.
 	const (
-		zeroWidthNonJoiner        = string(rune(0x200C))
-		zeroWidthJoiner           = string(rune(0x200D))
-		bidiOverride              = string(rune(0x202E))
-		formatZeroWidthSpace      = string(rune(0x200B))
-		controlStartOfHeading     = string(rune(0x0001))
+		// controlSequenceIntroducer is U+009B CONTROL SEQUENCE INTRODUCER, a
+		// C1 control.
 		controlSequenceIntroducer = string(rune(0x009B))
-		controlTab                = string(rune(0x0009))
-		noBreakSpace              = string(rune(0x00A0))
-		ideographicSpace          = string(rune(0x3000))
-		replacementChar           = string(rune(0xFFFD))
-		// hangulFiller is U+3164, a letter (Lo) by category that draws
-		// nothing of its own (#420).
-		hangulFiller = string(rune(0x3164))
-		// combiningGraphemeJoiner is U+034F, category Mn and
-		// default-ignorable.
-		combiningGraphemeJoiner = string(rune(0x034F))
-		// variationSelector17 is U+E0100, a supplementary variation selector.
-		variationSelector17 = string(rune(0xE0100))
-		// braillePatternBlank is U+2800, a symbol (So) by category and not
-		// default-ignorable, yet drawn as a blank (#451).
-		braillePatternBlank = string(rune(0x2800))
 	)
 
 	tests := []struct {
@@ -415,8 +398,6 @@ func TestMarkControlAndBidiMarksJoiners(t *testing.T) {
 // already answers.
 func TestMarkingCoversEverythingInvisible(t *testing.T) {
 	t.Parallel()
-
-	const replacementChar = string(rune(0xFFFD))
 
 	// Attributes checked: markControlAndBidi's returned string for every
 	// single-rune string that visiblyEmpty discounts or StripControlAndBidi
@@ -579,7 +560,7 @@ func TestTrimKeepsAVariationSelectorWithItsBase(t *testing.T) {
 			t.Errorf("trimTitle(%q) = %q, want %q — a run of selectors goes as one with the "+
 				"dangling dash they all sit behind", in, got, "A")
 		}
-		if in, got := "A"+string(rune(0x3164))+vs, trimTitle("A"+string(rune(0x3164))+vs); got != "A" {
+		if in, got := "A"+hangulFiller+vs, trimTitle("A"+hangulFiller+vs); got != "A" {
 			t.Errorf("trimTitle(%q) = %q, want %q — the selector's base is a Hangul filler, which "+
 				"draws nothing and comes off, so the selector goes with it", in, got, "A")
 		}
