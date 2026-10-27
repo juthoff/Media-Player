@@ -71,10 +71,19 @@
 //     has a lookalike — a carriage return, a leading space, a doubled space, a
 //     directional override, a decomposed rather than precomposed letter
 //     (#406) or a combining grapheme joiner spliced before that letter's mark
-//     (#413) away from it — every file under every claimant reported as
+//     (#413) away from it — or, the winner carrying a title, when another
+//     claimant's title differs from it only by letters of another script — a
+//     Cyrillic homoglyph, or "Сар" in a "Staffel" folder beside "Cap" in a
+//     "Season" one, and the other way round, where the Cyrillic spelling is
+//     the one that wins on bytes — or the winner's own title mixes Latin and
+//     Cyrillic letters (#502) — every file under every claimant reported as
 //     ReasonConfusableSeasonFolder with no season written, while a lookalike
-//     pair that lost to a plain folder, a case-only difference and a Cyrillic
-//     homoglyph stay ordinary duplicates, a variation selector-16 in a winning
+//     pair that lost to a plain folder, two script-twin titles that lost to a
+//     third, plain title, a loser whose own title mixes scripts beside a
+//     single-script winner, a case-only difference, a Cyrillic
+//     title that lost to an untitled folder and a Japanese title beside a
+//     different Latin one stay ordinary duplicates, a lone Cyrillic-titled
+//     folder is indexed as written, a variation selector-16 in a winning
 //     folder's title is kept in ParsedSeason.Title even though the lookalike
 //     comparison drops it (#413), and the withheld number still anchors
 //     the season after it exactly as an indexed one would: across claimants,
@@ -1713,6 +1722,23 @@ func TestParseSeriesNumbering(t *testing.T) {
 	t.Run("two folders claiming one season number", func(t *testing.T) {
 		t.Parallel()
 
+		// Titles in scripts other than Latin, named rune by rune so an editor
+		// cannot normalise or transliterate the very letters a case is about.
+		const (
+			// cyrillicWoina is "Война" ("War"), spelled wholly in Cyrillic:
+			// U+0412 CAPITAL VE, U+043E SMALL O, U+0439 SMALL SHORT I, U+043D
+			// SMALL EN and cyrillicSmallA. A title in one script under a Latin
+			// season word, which a whole-name script check would misread as
+			// mixed (#502).
+			cyrillicWoina = string(rune(0x0412)) + string(rune(0x043E)) + string(rune(0x0439)) +
+				string(rune(0x043D)) + cyrillicSmallA
+			// japaneseTitle is U+732B (Han, "cat"), U+306E (Hiragana "no") and
+			// U+30CD (Katakana "ne") followed by a Latin " TV": the scripts
+			// Japanese is ordinarily written in, together, which UTS #39's
+			// Highly Restrictive level allows in one title (#502).
+			japaneseTitle = string(rune(0x732B)) + string(rune(0x306E)) + string(rune(0x30CD)) + " TV"
+		)
+
 		tests := []struct {
 			name          string
 			files         []string
@@ -2018,27 +2044,181 @@ func TestParseSeriesNumbering(t *testing.T) {
 				},
 			},
 			{
-				// The fold is canonical composition only. A Cyrillic "а" is a
-				// different letter that merely looks the same, so the pair is
-				// an ordinary duplicate: the Latin spelling sorts first and
-				// keeps the number, and the homoglyph folder is reported as
-				// losing it rather than as a collision.
-				name: "two titled folders differing only by a Cyrillic homoglyph",
+				// The #502 case. A Cyrillic "а" is not canonically equivalent to
+				// the Latin "a", so the two names do not render alike — but the
+				// titles differ only by a letter of another script, the same
+				// twin #439 withholds an episode slot for. Two season folders
+				// claiming one number can never both be indexed either, so the
+				// byte-first spelling is not trusted to own it: the number is
+				// withheld and every file under both is reported.
+				name: "two titled folders differing only by a Cyrillic homoglyph withhold the number",
 				files: []string{
 					"Season 01 - Der Wald/01 - Der Wald.mp4",
 					"Season 01 - Der W" + cyrillicSmallA + "ld/01 - Die Nacht.mp4",
 				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - Der Wald/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+					{Path: "Serie/Season 01 - Der W" + cyrillicSmallA + "ld/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// Titles, not whole names, are compared (#502): "Season 01 - Cap"
+				// and "Staffel 01 - Сар" differ in their season word too, so no
+				// whole-name comparison lines them up, yet the app shows the
+				// season under a title that reads the same either way.
+				name: "a Latin title in a Season folder beside its Cyrillic twin in a Staffel folder",
+				files: []string{
+					"Season 01 - Cap/01 - Der Wald.mp4",
+					"Staffel 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/01 - Die Nacht.mp4",
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - Cap/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+					{Path: "Serie/Staffel 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// The guard on the title-only comparison: the season word is
+				// always Latin, so a whole-name mixed-script check would withhold
+				// every Cyrillic-titled season. A lone claimant has no rival to
+				// be confused with and is indexed as written.
+				name: "a lone folder with a Cyrillic title",
+				files: []string{
+					"Season 01 - " + cyrillicWoina + "/01 - Der Wald.mp4",
+				},
 				wantSeasons: []seasonWant{{
 					number:     1,
-					folderName: "Season 01 - Der Wald",
+					folderName: "Season 01 - " + cyrillicWoina,
 					mode:       library.NumberingSeasonRelative,
 					episodes: []episodeWant{
-						{number: 1, path: "Serie/Season 01 - Der Wald/01 - Der Wald.mp4"},
+						{number: 1, path: "Serie/Season 01 - " + cyrillicWoina + "/01 - Der Wald.mp4"},
 					},
 				}},
-				wantTitle: ptr("Der Wald"),
+				wantTitle: ptr(cyrillicWoina),
+			},
+			{
+				// The winner's own title mixes Latin and Cyrillic letters, and
+				// it is a different length from its rival's, so no position-by-
+				// position pairing catches it; mixedScripts does (#502). "Season"
+				// sorts before "Staffel", so the mixed title is beatsClaim's
+				// winner.
+				name: "a winner whose title mixes Latin and Cyrillic letters beside another titled folder",
+				files: []string{
+					"Season 01 - Der W" + cyrillicSmallA + "ld und Nacht/01 - Der Wald.mp4",
+					"Staffel 01 - Andere/01 - Die Nacht.mp4",
+				},
 				wantUnmatched: []naming.Unmatched{
-					{Path: "Serie/Season 01 - Der W" + cyrillicSmallA + "ld/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+					{Path: "Serie/Season 01 - Der W" + cyrillicSmallA + "ld und Nacht/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+					{Path: "Serie/Staffel 01 - Andere/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// An untitled winner has no title to compare, so the script
+				// checks never run: beatsClaim already prefers the plain form
+				// over any titled folder, and who owns the number is not in
+				// doubt.
+				name: "an untitled folder beside one titled in Cyrillic",
+				files: []string{
+					"Season 01/01 - Der Wald.mp4",
+					"Season 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01/01 - Der Wald.mp4"},
+					},
+				}},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// Japanese writes Han, Hiragana and Katakana side by side with a
+				// Latin acronym, one of UTS #39's Highly Restrictive
+				// combinations, so the winner's title is not mixed; and the
+				// rival's title is another title altogether, not a twin. The
+				// pair stays an ordinary duplicate.
+				name: "a winner titled in Japanese beside a different Latin title",
+				files: []string{
+					"Season 01 - " + japaneseTitle + "/01 - Der Wald.mp4",
+					"Staffel 01 - Andere/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01 - " + japaneseTitle,
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01 - " + japaneseTitle + "/01 - Der Wald.mp4"},
+					},
+				}},
+				wantTitle: ptr(japaneseTitle),
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01 - Andere/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// The attacker's direction of the Cap/Сар pair: here the Cyrillic
+				// spelling sits in the "Season" folder, so it is the one that
+				// wins beatsClaim on bytes. Its rival's title is still its
+				// script twin, so the number is withheld rather than handed to
+				// the spelling that won the byte comparison.
+				name: "a Cyrillic twin that wins on bytes beside its Latin spelling",
+				files: []string{
+					"Season 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/01 - Der Wald.mp4",
+					"Staffel 01 - Cap/01 - Die Nacht.mp4",
+				},
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Season 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/01 - Der Wald.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+					{Path: "Serie/Staffel 01 - Cap/01 - Die Nacht.mp4", Reason: naming.ReasonConfusableSeasonFolder},
+				},
+			},
+			{
+				// Only the winner's title is asked whether it mixes scripts: a
+				// loser whose own title mixes Latin and Cyrillic changes nothing
+				// about who owns the number, so it stays an ordinary duplicate
+				// and the plain winner is indexed.
+				name: "a single-script winner beside a loser whose title mixes Latin and Cyrillic",
+				files: []string{
+					"Season 01 - Andere/01 - Der Wald.mp4",
+					"Staffel 01 - Der W" + cyrillicSmallA + "ld und Nacht/01 - Die Nacht.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01 - Andere",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01 - Andere/01 - Der Wald.mp4"},
+					},
+				}},
+				wantTitle: ptr("Andere"),
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01 - Der W" + cyrillicSmallA + "ld und Nacht/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+				},
+			},
+			{
+				// Only twins of the winner's title count: two losers that are
+				// script twins of each other but not of the winner leave its
+				// claim undisputed, the same rule as a lookalike pair that lost
+				// to a plain folder. Both stay ordinary duplicates.
+				name: "two losers that are script twins of each other but not of the winner",
+				files: []string{
+					"Season 01 - Andere/01 - Der Wald.mp4",
+					"Staffel 01 - Cap/01 - Die Nacht.mp4",
+					"Staffel 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/02 - Der Fluss.mp4",
+				},
+				wantSeasons: []seasonWant{{
+					number:     1,
+					folderName: "Season 01 - Andere",
+					mode:       library.NumberingSeasonRelative,
+					episodes: []episodeWant{
+						{number: 1, path: "Serie/Season 01 - Andere/01 - Der Wald.mp4"},
+					},
+				}},
+				wantTitle: ptr("Andere"),
+				wantUnmatched: []naming.Unmatched{
+					{Path: "Serie/Staffel 01 - Cap/01 - Die Nacht.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
+					{Path: "Serie/Staffel 01 - " + cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr + "/02 - Der Fluss.mp4", Reason: naming.ReasonDuplicateSeasonFolder},
 				},
 			},
 			{

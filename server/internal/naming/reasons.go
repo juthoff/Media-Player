@@ -96,6 +96,15 @@ const (
 	// can be trusted over the other, so every claimant's files are reported,
 	// including a third, plainly different folder's: nothing is written for the
 	// season, and what an earlier scan indexed for it stays as it was (#399).
+	// So is a folder whose title differs from the titled winner's only by
+	// letters of another script, "Staffel 01 - Сар" with Cyrillic letters
+	// beside "Season 01 - Cap", and every claimant of a number whose titled
+	// winner's own title is spliced from two scripts (#502) — the episode
+	// slot's script rule, asked of titles rather than whole names. The text is
+	// unchanged for those, as ReasonConfusableEpisode's was for #439: a pair of
+	// script twins does look the same to the household, and rewording it would
+	// ripple into the scanner's Indexed variant, the contract's description and
+	// every row already persisted.
 	// The scanner reports each file's path escaped through EscapeLookalikePath,
 	// and a file the index already plays under its own Indexed variant of this
 	// reason (#424). Like ReasonConfusableEpisode, the text names no count of

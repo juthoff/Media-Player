@@ -13,7 +13,8 @@
 // scriptTwins and scriptTwinCollision, which ask the same of an episode slot's
 // winning title for a claimant differing from it only by letters of another
 // script, and mixedScripts, which asks whether that winning title spells its
-// letters in more than one script itself (#439).
+// letters in more than one script itself (#439) — and claimSeasonFolders, which
+// puts those two script questions to a season number's titled winner (#502).
 //
 // Package naming, not naming_test. numbering_test.go drives both end to end
 // through ParseSeries, one folder shape per row, and that is where the
@@ -55,7 +56,8 @@
 //     title with either one winning, a spelling with a combining grapheme
 //     joiner spliced before the mark and its precomposed twin with either one
 //     winning (#413), a Hangul filler standing in for a space, a Cyrillic
-//     homoglyph that is not counted, episode file names carrying their
+//     homoglyph that is not counted here (claimSeasonFolders' script check
+//     catches it instead, scenario 15), episode file names carrying their
 //     extension — a decomposed, a grapheme-joiner and a tab twin and a tab or
 //     space before the extension that collide under renderedFileName, though
 //     not when the name is rendered whole (#419); one name under .mkv and
@@ -175,6 +177,18 @@
 //     and, for each rune it holds for, that ignorableBeyondFormat,
 //     unicode.IsSpace and the category Cf test all refuse it, so the clause
 //     names something no other clause of drawsNothing does
+//  15. claimSeasonFolders withholds a season number whose titled winner has a
+//     rival claimant titled as its script twin, or whose own title mixes
+//     scripts beyond UTS #39's combinations (#502) — checks: seasonClaim
+//     .confusable for season 1, true for two titles differing only by a
+//     Cyrillic homoglyph, for "Cap" in a Season folder beside a Cyrillic
+//     "Сар" in a Staffel folder, for the Cyrillic "Сар" winning on bytes in a
+//     Season folder beside "Cap" in a Staffel one, and for a mixed
+//     Latin-Cyrillic winning title beside another title; false for a lone
+//     Cyrillic-titled folder, an untitled winner beside a Cyrillic-titled
+//     folder, a Japanese-titled winner beside a different Latin title, a
+//     single-script winner beside a loser whose own title mixes scripts, and a
+//     winner beside two losers that are script twins only of each other
 //
 // Out of scope: which folder wins a season number (beatsClaim) and what is
 // reported once a collision is found, both driven end to end in
@@ -203,7 +217,8 @@ const (
 	combiningDiaeresis = string(rune(0x0308))
 	// cyrillicSmallA is U+0430, a homoglyph of Latin "a" with no canonical
 	// decomposition: NFC keeps it, so only a confusables fold or the script
-	// check scoped to one episode slot (#439) tells it apart.
+	// check scoped to one episode slot (#439) or one season number's folder
+	// titles (#502) tells it apart.
 	cyrillicSmallA = string(rune(0x0430))
 	// enDash is U+2013 EN DASH, one of the separators trimmed off a title's
 	// edges, named so it cannot be mistaken for a hyphen (#429).
@@ -668,8 +683,11 @@ func TestConfusableCollision(t *testing.T) {
 			want: true,
 		},
 		{
-			// Not canonically equivalent, so not counted: the rule folds
-			// encodings of one letter, not letters that look alike.
+			// Not canonically equivalent, so not counted here: the rule folds
+			// encodings of one letter, not letters that look alike. Two
+			// season folders like these are caught by claimSeasonFolders'
+			// script check on their titles instead (#502), see
+			// TestClaimSeasonFoldersScriptChecks.
 			name:   "a winner beside its Cyrillic homoglyph twin",
 			winner: "Season 01 - Der Wald",
 			names:  []string{"Season 01 - Der Wald", "Season 01 - Der W" + cyrillicSmallA + "ld"},
@@ -2121,6 +2139,147 @@ func TestMixedScripts(t *testing.T) {
 				t.Errorf("mixedScripts(%q) = %t, want %t — a true withholds the episode slot the "+
 					"title's file would win, so a wrong answer either indexes a title spliced from "+
 					"two scripts or hides a real episode", tc.title, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestClaimSeasonFoldersScriptChecks pins when claimSeasonFolders withholds a
+// season number because its titled winner's title has a script twin among the
+// other claimants' titles, or mixes scripts on its own (#502). See scenario 15
+// in the file header.
+func TestClaimSeasonFoldersScriptChecks(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// cyrillicCap is "Сар" wholly in Cyrillic — U+0421 CAPITAL ES,
+		// cyrillicSmallA and U+0440 SMALL ER — which draws like Latin "Cap".
+		cyrillicCap = string(rune(0x0421)) + cyrillicSmallA + string(rune(0x0440))
+		// cyrillicWoina is "Война" wholly in Cyrillic — U+0412 CAPITAL VE,
+		// U+043E SMALL O, U+0439 SMALL SHORT I, U+043D SMALL EN and
+		// cyrillicSmallA: one script, under a Latin season word.
+		cyrillicWoina = string(rune(0x0412)) + string(rune(0x043E)) + string(rune(0x0439)) +
+			string(rune(0x043D)) + cyrillicSmallA
+		// japaneseTitle is U+732B (Han), U+306E (Hiragana) and U+30CD
+		// (Katakana) with a Latin " TV": a combination UTS #39's Highly
+		// Restrictive level allows.
+		japaneseTitle = string(rune(0x732B)) + string(rune(0x306E)) + string(rune(0x30CD)) + " TV"
+	)
+
+	tests := []struct {
+		name  string
+		paths []string
+		want  bool
+	}{
+		{
+			// The pair confusableCollision does not count, since the names
+			// do not render alike; their titles differ only by a letter of
+			// another script.
+			name: "two titles differing only by a Cyrillic homoglyph",
+			paths: []string{
+				"Season 01 - Der Wald/01 - Der Wald.mp4",
+				"Season 01 - Der W" + cyrillicSmallA + "ld/01 - Die Nacht.mp4",
+			},
+			want: true,
+		},
+		{
+			// The season words differ, so only the titles line up.
+			name: "a Latin title in a Season folder beside its Cyrillic twin in a Staffel folder",
+			paths: []string{
+				"Season 01 - Cap/01 - Der Wald.mp4",
+				"Staffel 01 - " + cyrillicCap + "/01 - Die Nacht.mp4",
+			},
+			want: true,
+		},
+		{
+			// No pairing catches a winner of another length; its own title
+			// mixing Latin and Cyrillic is reason enough.
+			name: "a winning title mixing Latin and Cyrillic beside another title",
+			paths: []string{
+				"Season 01 - Der W" + cyrillicSmallA + "ld und Nacht/01 - Der Wald.mp4",
+				"Staffel 01 - Andere/01 - Die Nacht.mp4",
+			},
+			want: true,
+		},
+		{
+			// A lone claimant has no rival, and its title is in one script.
+			name:  "a lone folder with a Cyrillic title",
+			paths: []string{"Season 01 - " + cyrillicWoina + "/01 - Der Wald.mp4"},
+			want:  false,
+		},
+		{
+			// The untitled folder wins on the plain-form rule and has no title
+			// for either check to read.
+			name: "an untitled winner beside a folder titled in Cyrillic",
+			paths: []string{
+				"Season 01 - " + cyrillicCap + "/01 - Die Nacht.mp4",
+				"Season 01/01 - Der Wald.mp4",
+			},
+			want: false,
+		},
+		{
+			// Japanese mixes its scripts as a matter of course, and the
+			// rival's title is another title altogether.
+			name: "a Japanese-titled winner beside a different Latin title",
+			paths: []string{
+				"Season 01 - " + japaneseTitle + "/01 - Der Wald.mp4",
+				"Staffel 01 - Andere/01 - Die Nacht.mp4",
+			},
+			want: false,
+		},
+		{
+			// The attacker's direction: the Cyrillic spelling sits in the
+			// Season folder, so it is the one beatsClaim picks on bytes, and
+			// its rival's title is still its script twin.
+			name: "a Cyrillic twin in a Season folder winning on bytes beside its Latin spelling",
+			paths: []string{
+				"Season 01 - " + cyrillicCap + "/01 - Der Wald.mp4",
+				"Staffel 01 - Cap/01 - Die Nacht.mp4",
+			},
+			want: true,
+		},
+		{
+			// Only the winner's title is asked whether it mixes scripts; a
+			// loser's mixed title leaves the winner's claim undisputed.
+			name: "a single-script winner beside a loser whose title mixes Latin and Cyrillic",
+			paths: []string{
+				"Season 01 - Andere/01 - Der Wald.mp4",
+				"Staffel 01 - Der W" + cyrillicSmallA + "ld und Nacht/01 - Die Nacht.mp4",
+			},
+			want: false,
+		},
+		{
+			// Only twins of the winner's title count: a twin pair that both
+			// lost to a third, unrelated title changes nothing about who owns
+			// the number.
+			name: "two losers that are script twins of each other but not of the winner",
+			paths: []string{
+				"Season 01 - Andere/01 - Der Wald.mp4",
+				"Staffel 01 - Cap/01 - Die Nacht.mp4",
+				"Staffel 01 - " + cyrillicCap + "/02 - Der Fluss.mp4",
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: seasonClaim.confusable of claims[1], and
+			// that season 1 is claimed at all.
+			t.Parallel()
+
+			claims := claimSeasonFolders(slices.Sorted(slices.Values(tc.paths)))
+
+			claim, ok := claims[1]
+			if !ok {
+				t.Fatalf("claimSeasonFolders(%q) claimed no season 1 — every path here sits in a "+
+					"season 1 folder", tc.paths)
+			}
+			if claim.confusable != tc.want {
+				t.Errorf("claimSeasonFolders(%q)[1].confusable = %t, want %t (winner %q) — a true "+
+					"withholds the season, so a wrong answer either hands the number to a title "+
+					"spelled across scripts or hides a real season", tc.paths, claim.confusable, tc.want,
+					claim.folderName)
 			}
 		})
 	}

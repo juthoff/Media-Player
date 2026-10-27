@@ -135,7 +135,11 @@ type Override struct {
 // caller that writes only what is returned leaves whatever it indexed for that
 // season untouched. A withheld season still anchors the season after it, from
 // the highest number written across all of its claimants, so withholding one
-// season never renumbers the next (#399).
+// season never renumbers the next (#399). The episode slot's script rule
+// applies here too, to folder titles rather than whole names: a titled winner
+// is withheld when another claimant's title differs from its own only by
+// letters of another script, or when its own title is spliced from two
+// scripts, provided some other folder claims the number at all (#502).
 //
 // The same holds one level down: an episode slot whose winning file has a
 // lookalike in the same season folder is withheld, every file claiming it
@@ -437,7 +441,9 @@ type seasonClaim struct {
 	title *string
 	// confusable marks a season number whose winning folder has a lookalike: a
 	// differently-spelled folder claiming the same number whose name renders the
-	// same — see confusableCollision. groupBySeason then reports every file
+	// same — see confusableCollision — or, under the script rule, a winning
+	// title that another claimant's twins across scripts or that mixes scripts
+	// itself — see titleScriptCollision (#502). groupBySeason then reports every file
 	// under every folder claiming the number rather than trusting beatsClaim's
 	// winner, because a household cannot tell which of two indistinguishable
 	// names it actually created, and the tie-break between them is a byte
@@ -593,14 +599,18 @@ func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string) 
 //
 // beatsClaim picks each number's winner, and the winner is then marked
 // confusable when any other folder claiming the number renders the same as it
-// (confusableCollision), in which case no folder owns the number after all. A
-// path counts as a bid only when seasonFolderOf accepts it — the filter
-// groupBySeason applies too — so a number absent from the result is one that
-// no path below the series folder had as its season folder, and groupBySeason
-// never reaches it either.
+// (confusableCollision), or when the script rule of an episode slot holds for
+// its title (titleScriptCollision, #502), in which case no folder owns the
+// number after all. A path counts as a bid only when seasonFolderOf accepts it
+// — the filter groupBySeason applies too — so a number absent from the result
+// is one that no path below the series folder had as its season folder, and
+// groupBySeason never reaches it either.
 func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
 	claims := map[int]seasonClaim{}
 	folderNames := map[int][]string{}
+	// folderTitles holds each name's title beside folderNames, in the same
+	// order, for the script check below.
+	folderTitles := map[int][]*string{}
 
 	for _, filePath := range sortedPaths {
 		// The reason is dropped: groupBySeason reports the same path with it.
@@ -617,6 +627,7 @@ func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
 
 		if !slices.Contains(folderNames[number], folderName) {
 			folderNames[number] = append(folderNames[number], folderName)
+			folderTitles[number] = append(folderTitles[number], title)
 		}
 	}
 
@@ -628,7 +639,8 @@ func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
 	// changes nothing about who owns the number, and stays an ordinary
 	// duplicate.
 	for number, names := range folderNames {
-		if confusableCollision(claims[number].folderName, names, renderedName) {
+		if confusableCollision(claims[number].folderName, names, renderedName) ||
+			titleScriptCollision(claims[number].title, folderTitles[number]) {
 			claim := claims[number]
 			claim.confusable = true
 			claims[number] = claim
@@ -636,6 +648,37 @@ func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
 	}
 
 	return claims
+}
+
+// titleScriptCollision is the script rule of an episode slot (#439) put to the
+// titles of the folders claiming one season number (#502): two such folders
+// can never both own it either, so the same two questions are asked of the
+// winner's title — whether another claimant's is a script twin of it, and
+// whether it mixes scripts beyond what restrictiveScriptSets allows.
+//
+// It asks them of titles, not of whole folder names: the season word is
+// always Latin, since cutSeasonWord matches ASCII alone, so a whole name with
+// a Cyrillic title would always count as mixed, and "Season 01 - Cap" beside
+// "Staffel 01 - Сар" only lines up position by position once the words are cut
+// away. A lone claimant is never withheld, and neither is an untitled winner:
+// beatsClaim lets the plain "Season 01" beat any titled twin, so it is the one
+// form a household can always fall back on. titles holds one entry per
+// distinct folder claiming the number, the winner's own among them.
+func titleScriptCollision(winner *string, titles []*string) bool {
+	if winner == nil || len(titles) < 2 {
+		return false
+	}
+
+	rendered := renderedName(*winner)
+	if mixedScripts(rendered) {
+		return true
+	}
+
+	// INVARIANT: titles includes the winner's own, and any claimant sharing it
+	// byte for byte; scriptTwins is false for equal strings, so neither matches.
+	return slices.ContainsFunc(titles, func(title *string) bool {
+		return title != nil && scriptTwins(rendered, renderedName(*title))
+	})
 }
 
 // beatsClaim reports whether a folder should take a season number off the
@@ -874,6 +917,9 @@ func renderedPath(p string) string {
 // alone (#429). Two further checks follow those three for an episode slot,
 // scriptTwinCollision and mixedScripts, because renderedName folds no scripts
 // and so none of the three views sees a twin spelled in another one (#439).
+// A season number gets the same two script questions after its one
+// confusableCollision, put to its folders' titles by titleScriptCollision
+// (#502).
 //
 // The winner is set aside by value, not by what it renders to. For a folder
 // name that is its bytes; for a seasonFile it is the whole record, so what is
@@ -1078,8 +1124,10 @@ func ignorableBeyondFormat(r rune) bool {
 // the one letter for the other. Inside one episode slot that is accepted — the
 // two files can never both be indexed, so the only question is whether the
 // byte-first one may win, and a title spelled in two scripts is reason enough
-// to say no (#439). It also reaches less far than the table: a twin whose rune
-// count differs after NFC, or one that swaps a letter within the same script
+// to say no (#439) — and among the folders claiming one season number for the
+// same reason, where titleScriptCollision asks it of their titles (#502). It
+// also reaches less far than the table: a twin whose rune count differs after
+// NFC, or one that swaps a letter within the same script
 // as well, is left to mixedScripts, which catches it when it is the winner;
 // a lookalike wholly within one script, an "l" for an "I", is decided on
 // bytes as before.
@@ -1125,8 +1173,9 @@ func scriptTwins(a, b string) bool {
 // Every rune is in at most one script table, so the order Go ranges over the
 // map in cannot change the answer. The sweep costs one range lookup per script
 // table per rune. scriptTwins and mixedScripts pay it only for the titles of an
-// episode slot with more than one claimant, but EscapedLookalikeWidth reaches
-// it through letterScript on every non-ASCII path internal/scanner's walk
+// episode slot, or of a season number's folders, with more than one claimant,
+// but EscapedLookalikeWidth reaches it through letterScript on every
+// non-ASCII path internal/scanner's walk
 // charges, which is why letterScript answers Latin before falling through to
 // it and markForeignScriptLetters asks the scripts a path has already shown
 // (countedScript) before asking it at all.
@@ -1166,7 +1215,9 @@ func scriptOf(r rune) *unicode.RangeTable {
 // title made of two scripts is suspect in a slot on its own account, with no
 // pairing needed (#439). A household's title legitimately in two scripts is
 // withheld with it when another file claims the same slot — reported, not
-// lost, and with the duplicate removed it comes back.
+// lost, and with the duplicate removed it comes back. titleScriptCollision
+// puts the same question to a season number's titled winning folder, on the
+// same terms: only when another folder claims the number too (#502).
 func mixedScripts(title string) bool {
 	var scripts []*unicode.RangeTable
 	for _, r := range title {
@@ -1212,7 +1263,7 @@ func withinSet(scripts, allowed []*unicode.RangeTable) bool {
 // mayStandBeside), so a set added here relaxes both. Latin is in every set
 // because an acronym, a name or a format tag in Latin letters is ordinary in
 // all three; no set pairs Latin with Cyrillic or Greek, where a single swapped
-// letter is the lookalike #439 and #504 are about.
+// letter is the lookalike #439, #502 and #504 are about.
 var restrictiveScriptSets = [][]*unicode.RangeTable{
 	{unicode.Latin, unicode.Han, unicode.Hiragana, unicode.Katakana},
 	{unicode.Latin, unicode.Han, unicode.Bopomofo},

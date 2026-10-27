@@ -259,7 +259,8 @@ const (
 	// cyrillicSmallA is U+0430 CYRILLIC SMALL LETTER A: a homoglyph of Latin
 	// "a" with no canonical decomposition, so the library-wide lookalike rule —
 	// canonical composition only — deliberately does not count it (#406),
-	// while the script check scoped to one episode slot does (#439).
+	// while the script check scoped to one episode slot (#439), or to the
+	// titles of the folders claiming one season number (#502), does.
 	cyrillicSmallA = string(rune(0x0430))
 	// cyrillicSmallIe is U+0435 CYRILLIC SMALL LETTER IE, the homoglyph of
 	// Latin "e" #439 was reported for.

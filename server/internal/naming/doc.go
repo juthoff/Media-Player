@@ -374,7 +374,13 @@
 // "Season 01", which wins the byte comparison by its choice of whitespace. Then
 // no folder is trusted with the number: every claimant's files are reported,
 // nothing is resolved for that season, and the next season's numbering still
-// reads it as the season before (#399).
+// reads it as the season before (#399). The same holds when the winner carries
+// a title and the episode slot's two script rules, below, refuse it: another
+// claimant's title differs from it only by letters of another script, as
+// "Staffel 01 - Сар" in Cyrillic beside "Season 01 - Cap", or its own title is
+// spliced from two scripts (#502). A lone folder is never withheld for its
+// title, and neither is an untitled winner — the plain "Season 01" stays the
+// one spelling a household can always fall back on.
 //
 // Two series folders whose names render the same are that problem one level
 // further up, with one difference: they claim nothing beyond their own names,
@@ -407,8 +413,10 @@
 // keep their variation selectors either way; only the comparison drops them.
 // Every rule in this paragraph and the next applies to file names claiming one
 // episode slot and to series folder names exactly as it does to folder names
-// claiming one season; only the extension, padding and title folds above, and
-// the two script rules, are for files claiming one episode slot alone.
+// claiming one season; only the extension, padding and title folds above are
+// for files claiming one episode slot alone, and the two script rules are for
+// the claimants of one episode slot or one season number, never for series
+// folders.
 //
 // Reported as they are, the claimants would draw alike in the scan report too,
 // so EscapeLookalikePath writes out whatever this comparison folds away that
@@ -454,13 +462,15 @@
 // different on screen, and a household can tell the two names apart; that
 // pair stays an ordinary duplicate everywhere.
 //
-// The script rule has one scoped exception: the files claiming one episode
-// slot (#439). Those claimants can never both be indexed, so the only question
-// is whether the byte-first one may win, and withholding costs a legitimate
-// pair no more than a report row each — removing the duplicate brings the
-// episode back. Two questions are put to the winner's title there, neither of
-// them a UTS #39 skeleton. The first is positional: another claimant's title
-// has the same number of runes, and at every position where the two differ
+// The script rule has two scoped exceptions: the files claiming one episode
+// slot (#439), and the folders claiming one season number (#502). In both, two
+// claimants can never both be indexed, so the only question is whether the
+// winner the byte order or beatsClaim picked may keep the slot, and
+// withholding costs a legitimate pair no more than a report row per file —
+// removing the duplicate brings the episode or the season back. Two questions
+// are put to the winner's title there, neither of them a UTS #39 skeleton.
+// The first is positional: another claimant's title has the same number of
+// runes, and at every position where the two differ
 // both runes are letters of two different scripts, the Common and Inherited
 // pseudo-scripts counting as none. The second is mixed script: the winner's
 // own title spells its letters in more than one script, beyond the
@@ -472,11 +482,22 @@
 // bytes, and a legitimate two-script winner title, a Cyrillic title with a
 // Latin word in it, is withheld beside a plain duplicate — reported, not lost.
 // They under-approximate too: a lookalike within one script, an "l" for an "I"
-// or a "1" for an "l", is still decided on bytes. Two folders claiming one
-// season number would fit the same slot argument, but are a separate decision
-// and left as they are; series folders can both be indexed, and
-// ClaimSeriesFolders groups them by a rendered map key that a pairwise
-// positional check cannot be. Both are tracked as a follow-up of #439.
+// or a "1" for an "l", is still decided on bytes.
+//
+// For season folders the two questions read the title each folder name parses
+// to, not the whole name. The season word is matched in ASCII alone, so a whole
+// name with a Cyrillic title would always count as mixed, and "Season 01 - Cap"
+// beside "Staffel 01 - Сар" lines up position by position only once the season
+// words are cut away. Only a titled winner is asked, and only when another
+// folder claims the number: beatsClaim already lets the untitled "Season 01"
+// beat any titled twin, so the exposure is the titled form alone, and a lone
+// folder titled in Cyrillic, or in a script mix a household writes, has no
+// rival to be confused with.
+//
+// Series folders are not covered by either exception. Two of them can both be
+// indexed, so the slot argument does not carry over, and ClaimSeriesFolders
+// groups them by a rendered map key that a pairwise positional check cannot
+// be.
 //
 // A path handed in twice counts as two files, so the second one is reported as
 // a duplicate of the first — identical bytes are the same name, never a

@@ -728,7 +728,9 @@
 // same, naming withholds the season instead: every claimant's files are
 // reported naming.ReasonConfusableSeasonFolder and nothing is written for the
 // number, leaving the indexed FolderName and its episodes as the previous scan
-// left them (#399).
+// left them (#399). So it does when a titled winner's title differs from
+// another claimant's only by letters of another script, or is itself spliced
+// from two scripts; naming decides that too, and no step here changes (#502).
 //
 // The same holds one level down. A file added beside an indexed episode under
 // a name that renders the same — "02 - Lügen.mp4" with a combining grapheme
