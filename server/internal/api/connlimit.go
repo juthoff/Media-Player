@@ -5,12 +5,14 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// refusalLogInterval bounds how often Accept logs a per-address refusal.
+// refusalLogInterval bounds how often Accept logs a per-address or per-group
+// refusal.
 //
 // A flood past the cap can arrive far faster than a legitimate refusal ever
 // would — connect-then-refuse costs the caller two syscalls and nothing
@@ -38,15 +40,34 @@ const refusalLogInterval = time.Second
 // time package's own doc.
 var connLimiterClockStart = time.Now()
 
-// LimitConnections wraps l with an optional total connection cap and an
-// optional per-address connection cap.
+// ConnLimits is the set of caps LimitConnections enforces. Zero disables a
+// cap; internal/config.Validate refuses a negative value for any of them.
 //
-// Either bound is disabled by passing zero for it; passing zero for both
+// A struct rather than three positional ints because all three are the same
+// type and mean nearly the same thing: transposing two of them at the one call
+// site would compile, run, and quietly enforce the wrong bound.
+type ConnLimits struct {
+	// Total bounds the connections held open across every address combined.
+	// A connection past it waits for a slot rather than being refused.
+	Total int
+	// PerAddress bounds the connections one remote address may hold, keyed
+	// by addrHost. A connection past it is refused on the spot.
+	PerAddress int
+	// PerAddressGroup bounds the connections one address group may hold,
+	// keyed by addrGroup — an IPv6 /64, or a single IPv4 address. A
+	// connection past it is refused on the spot, like PerAddress.
+	PerAddressGroup int
+}
+
+// LimitConnections wraps l with an optional total connection cap, an
+// optional per-address connection cap and an optional per-address-group
+// connection cap.
+//
+// Each bound is disabled by passing zero for it; passing zero for all three
 // returns l unchanged rather than a wrapper that would do nothing.
-// cmd/mediaserver calls this once with both of internal/config's HTTP caps,
-// which is what lets a deployment run either bound alone, both together, or
-// neither — internal/config.Validate refuses a negative value for either, so
-// this never sees one.
+// cmd/mediaserver calls this once with internal/config's HTTP caps, which is
+// what lets a deployment run any combination of them — internal/config.Validate
+// refuses a negative value for each, so this never sees one.
 //
 // This is issue #41: every route including /healthz is unauthenticated to a
 // connection — authentication happens per request, once a handler runs — so
@@ -59,17 +80,28 @@ var connLimiterClockStart = time.Now()
 // is checked first for that reason: a connection over its own address's
 // quota is refused before it can claim a slot in the shared total at all.
 //
+// The group cap exists because one host is not limited to one address: a
+// device on an IPv6 LAN can mint as many SLAAC addresses inside its /64 as it
+// likes, each with a fresh per-address allowance, and so claim the whole
+// total anyway (issue #365). It is a second cap rather than a new key for the
+// per-address one because a home LAN usually sits in a single delegated /64
+// — the same observation storage.OpenLimits' doc makes for pairing — so
+// keying the tight per-address cap by /64 would make every IPv6 device in the
+// household share one device's worth of connections. The group cap is set
+// looser instead, bounding how much of the total any one /64 can take without
+// pinching ordinary use. Checks run per-address, then per-group, then total.
+//
 // This does not use golang.org/x/net/netutil.LimitListener for the total cap,
 // and diverges from it in the one place order matters: that type acquires
 // its semaphore slot before calling the wrapped Accept, so at capacity a
 // waiting connection sits unaccepted in the kernel's own backlog. This type
-// has to accept first, because the per-address decision needs RemoteAddr,
-// which only the accepted connection carries — so a connection parked on the
-// total cap here is already dequeued into userspace, past net/http's own
-// ReadHeaderTimeout and idle timeout, holding its per-address slot until a
-// total slot frees or the listener closes. That is the accepted cost of
-// checking per-address first; see the doc above for why the order is chosen
-// anyway. netutil.LimitListener wraps net.Conn without forwarding
+// has to accept first, because the per-address and per-group decisions need
+// RemoteAddr, which only the accepted connection carries — so a connection
+// parked on the total cap here is already dequeued into userspace, past
+// net/http's own ReadHeaderTimeout and idle timeout, holding its per-address
+// and per-group slots until a total slot frees or the listener closes. That is
+// the accepted cost of checking those first; see the doc above for why the
+// order is chosen anyway. netutil.LimitListener wraps net.Conn without forwarding
 // io.ReaderFrom, which silently defeats the kernel sendfile path streamMedia
 // depends on: net/http decides whether to use it by asserting on the
 // concrete connection Accept returned, and an interface embedding that hides
@@ -87,8 +119,8 @@ var connLimiterClockStart = time.Now()
 // naming the few things that are its own exception. Deciding how a
 // connection is admitted is not one of them, the same reasoning that already
 // put the pairing limiter in this package rather than in main.go.
-func LimitConnections(l net.Listener, maxTotal, maxPerAddress int, logger *slog.Logger) net.Listener {
-	if maxTotal <= 0 && maxPerAddress <= 0 {
+func LimitConnections(l net.Listener, limits ConnLimits, logger *slog.Logger) net.Listener {
+	if limits.Total <= 0 && limits.PerAddress <= 0 && limits.PerAddressGroup <= 0 {
 		return l
 	}
 	if logger == nil {
@@ -102,11 +134,13 @@ func LimitConnections(l net.Listener, maxTotal, maxPerAddress int, logger *slog.
 	}
 
 	cl := &connLimiter{
-		Listener:      l,
-		maxPerAddress: maxPerAddress,
-		logger:        logger,
-		counts:        make(map[string]int),
-		done:          make(chan struct{}),
+		Listener:           l,
+		maxPerAddress:      limits.PerAddress,
+		maxPerAddressGroup: limits.PerAddressGroup,
+		logger:             logger,
+		counts:             make(map[string]int),
+		groupCounts:        make(map[string]int),
+		done:               make(chan struct{}),
 	}
 	// lastLogged's zero value would read as "logged at connLimiterClockStart
 	// itself", which is only safely far in the past if this constructor runs
@@ -116,10 +150,10 @@ func LimitConnections(l net.Listener, maxTotal, maxPerAddress int, logger *slog.
 	// elapsed time can be makes the first refusal log unconditionally,
 	// whatever connLimiterClockStart happens to be.
 	cl.lastLogged.Store(-int64(refusalLogInterval))
-	if maxTotal > 0 {
+	if limits.Total > 0 {
 		// A buffered channel used as a counting semaphore: a send acquires a
-		// slot, blocking once maxTotal are held, and a receive releases one.
-		cl.sem = make(chan struct{}, maxTotal)
+		// slot, blocking once Total are held, and a receive releases one.
+		cl.sem = make(chan struct{}, limits.Total)
 	}
 	return cl
 }
@@ -138,7 +172,10 @@ type connLimiter struct {
 	// cap; never negative, since LimitConnections' caller only ever passes
 	// what internal/config.Validate has already refused to let go negative.
 	maxPerAddress int
-	// logger records a per-address refusal, at most once per
+	// maxPerAddressGroup is the per-address-group ceiling, on maxPerAddress'
+	// own terms: zero means no group cap, and it is never negative.
+	maxPerAddressGroup int
+	// logger records a per-address or per-group refusal, at most once per
 	// refusalLogInterval — see logRefusal. Never the address itself, on
 	// ratelimit.go's own reasoning for the pairing limiter: on a home LAN it
 	// identifies which household member's device made the connection, and a
@@ -148,13 +185,14 @@ type connLimiter struct {
 	// refusal was actually logged, read and written without a lock: a
 	// compare-and-swap race here costs at most one extra log line in the
 	// same interval, which is the failure mode logRefusal already accepts in
-	// exchange for never blocking Accept on the mutex above.
+	// exchange for never blocking Accept on a mutex.
 	lastLogged atomic.Int64
 
 	// sem is the total-cap semaphore, nil when there is no total cap.
 	sem chan struct{}
 
-	// mu guards counts.
+	// mu guards counts and groupCounts together, so a connection's two
+	// reservations are taken or refused as one.
 	mu sync.Mutex
 	// counts is how many open connections each address currently holds. An
 	// address absent from the map holds none, which is why release deletes a
@@ -165,6 +203,9 @@ type connLimiter struct {
 	// buckets outlive the request that created them for a whole window and
 	// so need the capacity ceiling and eviction this map does not.
 	counts map[string]int
+	// groupCounts is counts keyed by addrGroup instead of addrHost, kept to
+	// the same rule: an entry exists only while its group holds a connection.
+	groupCounts map[string]int
 
 	// done is closed by Close, which is what unblocks an Accept parked
 	// waiting for a semaphore slot when the listener is shutting down.
@@ -173,20 +214,20 @@ type connLimiter struct {
 	closeOnce sync.Once
 }
 
-// Accept returns the next connection admitted under both caps, closing and
-// skipping anything either one refuses.
+// Accept returns the next connection admitted under every cap, closing and
+// skipping anything one of them refuses.
 //
-// A connection refused for its address is closed and Accept loops rather
-// than returning an error, so one flooding address never stops the caller's
-// accept loop from reaching a connection behind it in the queue: closing a
-// connection this deep, before net/http has read a byte from it, is cheap
-// enough that a flood is drained at roughly the rate it arrives — the
-// kernel's own accept backlog is FIFO, so draining it here delays the
+// A connection refused for its address or its address group is closed and
+// Accept loops rather than returning an error, so one flooding address never
+// stops the caller's accept loop from reaching a connection behind it in the
+// queue: closing a connection this deep, before net/http has read a byte from
+// it, is cheap enough that a flood is drained at roughly the rate it arrives —
+// the kernel's own accept backlog is FIFO, so draining it here delays the
 // connections behind a flood but reorders none of them.
 //
-// A connection admitted past the per-address check but still waiting on the
-// total cap blocks on the semaphore send below instead, unblocking only once
-// an existing connection closes or the listener itself does. Unlike
+// A connection admitted past the per-address and per-group checks but still
+// waiting on the total cap blocks on the semaphore send instead, unblocking
+// only once an existing connection closes or the listener itself does. Unlike
 // golang.org/x/net/netutil.LimitListener, that wait happens after this
 // connection is already accepted rather than before — see LimitConnections'
 // doc for why, and for the cost that ordering has.
@@ -197,9 +238,17 @@ func (l *connLimiter) Accept() (net.Conn, error) {
 			return nil, err
 		}
 
-		host := addrHost(conn.RemoteAddr())
+		remote := conn.RemoteAddr()
+		host := addrHost(remote)
+		// The group key costs an allocation per connection, so it is only
+		// derived when the group cap will read it; admit and releaseAddress
+		// never touch groupCounts with the cap off, so "" is never counted.
+		var group string
+		if l.maxPerAddressGroup > 0 {
+			group = addrGroup(remote)
+		}
 
-		if !l.admitPerAddress(host) {
+		if !l.admit(host, group) {
 			conn.Close()
 			l.logRefusal()
 			continue
@@ -209,24 +258,26 @@ func (l *connLimiter) Accept() (net.Conn, error) {
 			select {
 			case l.sem <- struct{}{}:
 			case <-l.done:
-				// Shutting down. This connection already holds a
-				// per-address slot from the admit call above; give it back
-				// before discarding the connection, then loop — the next
-				// call to the underlying Accept reports the real close
-				// error, which is what a caller needs to see rather than a
-				// sentinel invented here.
+				// Shutting down. This connection already holds its
+				// per-address and per-group slots from the admit call
+				// above; give them back before discarding the connection,
+				// then loop — the next call to the underlying Accept
+				// reports the real close error, which is what a caller
+				// needs to see rather than a sentinel invented here.
 				conn.Close()
-				l.releasePerAddress(host)
+				l.releaseAddress(host, group)
 				continue
 			}
 		}
 
-		return &countedConn{Conn: conn, host: host, parent: l}, nil
+		return &countedConn{Conn: conn, host: host, group: group, parent: l}, nil
 	}
 }
 
-// logRefusal records a per-address refusal, at most once per
-// refusalLogInterval.
+// logRefusal records a per-address or per-group refusal, at most once per
+// refusalLogInterval. One line serves both: the throttle already collapses
+// whatever mix of the two a flood produces, so telling them apart would only
+// describe the first refusal of each interval.
 //
 // No context to attach this to — there is no request yet, only a connection
 // — so Warn rather than WarnContext.
@@ -241,51 +292,76 @@ func (l *connLimiter) logRefusal() {
 		// that one already said what this one would have.
 		return
 	}
-	l.logger.Warn("refused a connection: too many already open from one address")
+	l.logger.Warn("refused a connection: too many already open from one address or address group")
 }
 
-// admitPerAddress reserves one of host's slots against maxPerAddress,
-// reporting whether one was available. A disabled per-address cap always
-// admits.
-func (l *connLimiter) admitPerAddress(host string) bool {
-	if l.maxPerAddress <= 0 {
+// admit reserves one slot for host against maxPerAddress and one for group
+// against maxPerAddressGroup, reporting whether both were available. A
+// disabled cap always admits.
+//
+// Both checks run before either count moves, under one lock: a connection
+// refused by the group cap must not keep the per-address slot it would have
+// taken, or every refusal would leak one and the address would end up locked
+// out by connections it never held.
+func (l *connLimiter) admit(host, group string) bool {
+	if l.maxPerAddress <= 0 && l.maxPerAddressGroup <= 0 {
 		return true
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.counts[host] >= l.maxPerAddress {
+	if l.maxPerAddress > 0 && l.counts[host] >= l.maxPerAddress {
 		return false
 	}
-	l.counts[host]++
+	if l.maxPerAddressGroup > 0 && l.groupCounts[group] >= l.maxPerAddressGroup {
+		return false
+	}
+	if l.maxPerAddress > 0 {
+		l.counts[host]++
+	}
+	if l.maxPerAddressGroup > 0 {
+		l.groupCounts[group]++
+	}
 	return true
 }
 
-// releasePerAddress gives back one of host's reserved slots, forgetting the
-// address entirely once none are left. A disabled per-address cap does
-// nothing, matching admitPerAddress always admitting in that case.
-func (l *connLimiter) releasePerAddress(host string) {
-	if l.maxPerAddress <= 0 {
+// releaseAddress gives back the per-address and per-group slots admit
+// reserved for host and group. A disabled cap does nothing, matching admit
+// never counting against it.
+func (l *connLimiter) releaseAddress(host, group string) {
+	if l.maxPerAddress <= 0 && l.maxPerAddressGroup <= 0 {
 		return
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.counts[host]--
-	// <= 0 rather than == 0: a decrement of an absent key lands at -1, which
-	// would otherwise stay in the map and buy that address an extra
-	// connection it never released correctly for.
-	if l.counts[host] <= 0 {
-		delete(l.counts, host)
+	if l.maxPerAddress > 0 {
+		releaseKey(l.counts, host)
+	}
+	if l.maxPerAddressGroup > 0 {
+		releaseKey(l.groupCounts, group)
 	}
 }
 
-// release gives back everything a connection held: its per-address slot, and
-// its total-cap slot if there is one. Called once, from countedConn.Close.
-func (l *connLimiter) release(host string) {
-	l.releasePerAddress(host)
+// releaseKey decrements counts[key], forgetting the key entirely once it
+// holds nothing. The caller holds connLimiter.mu.
+func releaseKey(counts map[string]int, key string) {
+	counts[key]--
+	// <= 0 rather than == 0: a decrement of an absent key lands at -1, which
+	// would otherwise stay in the map and buy that key an extra connection it
+	// never released correctly for.
+	if counts[key] <= 0 {
+		delete(counts, key)
+	}
+}
+
+// release gives back everything a connection held: its per-address and
+// per-group slots, and its total-cap slot if there is one. Called once, from
+// countedConn.Close.
+func (l *connLimiter) release(host, group string) {
+	l.releaseAddress(host, group)
 	if l.sem != nil {
 		<-l.sem
 	}
@@ -305,6 +381,7 @@ func (l *connLimiter) Close() error {
 }
 
 // addrHost returns the host a is reached at, without its port or its zone.
+// It is the per-address cap's key; addrGroup is the group cap's.
 //
 // A type assertion to *net.TCPAddr rather than a round trip through
 // net.SplitHostPort(a.String()): every listener this wraps is a TCP one
@@ -335,6 +412,46 @@ func addrHost(a net.Addr) string {
 	return a.String()
 }
 
+// addrGroup returns the key the per-address-group cap counts a by: the /64
+// an IPv6 address sits in, and addrHost's answer for everything else.
+//
+// /64 because that is the unit a host is handed: SLAAC and privacy
+// extensions let one device take any number of addresses inside its /64, but
+// not outside it. IPv4 is left ungrouped — a home LAN's addresses are one
+// per device, and grouping by any shorter prefix would just merge the
+// household. Unmap comes first because net.IP carries IPv4 in 16-byte mapped
+// form as often as not, which would otherwise read as IPv6 and fold every
+// IPv4 host into ::ffff:0:0/64. Link-local fe80:: addresses are grouped like
+// any other, zone dropped by Prefix, since a host can mint those just as
+// freely and exempting them would reopen the hole this cap closes.
+//
+// This is storage.addrGroup's rule for the pairing limiter, copied rather
+// than imported: the listener has no business depending on the database
+// package, and that helper parses a string where this already holds a
+// net.IP. A change to one rule should be made to both.
+func addrGroup(a net.Addr) string {
+	tcpAddr, ok := a.(*net.TCPAddr)
+	if !ok {
+		return addrHost(a)
+	}
+	ip, ok := netip.AddrFromSlice(tcpAddr.IP)
+	if !ok {
+		return addrHost(a)
+	}
+	ip = ip.Unmap()
+	if !ip.Is6() {
+		return addrHost(a)
+	}
+	prefix, err := ip.Prefix(64)
+	if err != nil {
+		// Unreachable for an IPv6 address, which always has 64 bits to keep;
+		// falling back to the bare address keeps the cap working rather than
+		// sharing one empty key across every caller.
+		return addrHost(a)
+	}
+	return prefix.String()
+}
+
 // countedConn is the net.Conn Accept returns: an ordinary connection whose
 // Close also releases whatever slots it holds in the parent listener, and
 // whose ReadFrom and CloseWrite forward to the wrapped connection so that
@@ -350,6 +467,9 @@ type countedConn struct {
 	// incremented and leave this address's real count stuck one above the
 	// truth for the life of the process.
 	host string
+	// group is the key Accept counted this connection against for the group
+	// cap, kept for host's own reason.
+	group string
 	// parent is the listener holding the slots to release.
 	parent *connLimiter
 
@@ -413,7 +533,7 @@ func (c *countedConn) CloseWrite() error {
 func (c *countedConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.closeErr = c.Conn.Close()
-		c.parent.release(c.host)
+		c.parent.release(c.host, c.group)
 	})
 	return c.closeErr
 }

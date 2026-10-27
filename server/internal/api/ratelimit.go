@@ -47,14 +47,14 @@ const (
 // rates neither lets anyone near a code the household has not already read
 // aloud. The simpler one is the one whose behaviour a test can state exactly.
 //
-// It is not a general-purpose limiter and is not applied to any other route. A
-// connection cap and a per-address limit on the listener as a whole is a
-// separate concern and sits a layer below this one, bounding connections at
-// accept time rather than requests at a route: LimitConnections in
-// connlimit.go, which cmd/mediaserver hands both caps to in one call (issue
-// #41). Nothing here consults that count, or the other way round — a caller
-// within its connection allowance is still rate limited on these three
-// routes.
+// It is not a general-purpose limiter and is not applied to any other route.
+// Capping connections on the listener as a whole — in total, per address and
+// per address group — is a separate concern and sits a layer below this one,
+// bounding connections at accept time rather than requests at a route:
+// LimitConnections in connlimit.go, which cmd/mediaserver hands all three
+// connection caps to in one call (issues #41 and #365). Nothing here consults
+// that count, or the other way round — a caller within its connection
+// allowance is still rate limited on these three routes.
 //
 // It is safe for concurrent use.
 type limiter struct {

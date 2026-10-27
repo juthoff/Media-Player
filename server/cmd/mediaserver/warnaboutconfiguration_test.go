@@ -41,6 +41,10 @@
 //  8. every configured root is examined, not only the first — checks: that one
 //     good, one missing and one non-directory root each produce exactly the line
 //     they should, named by library
+//  9. the per-address-group connection cap is reported when it is zero, at or
+//     above the total, or at or below the per-address cap, and not when the cap
+//     it would be compared against is disabled — checks: that exactly the
+//     expected group warning, or none, reached the log
 //
 // Out of scope:
 //   - The signing key, which used to be reported here and now belongs to
@@ -335,4 +339,84 @@ func TestWarnAboutConfiguration(t *testing.T) {
 				"for the healthy one", got, want)
 		}
 	})
+
+	// groupWarnings are the three lines the per-address-group cap can draw,
+	// listed together so each scenario below can assert that only its own fired.
+	groupWarnings := []string{
+		"no per-address-group connection cap is configured",
+		"the per-address-group connection cap is not below the total",
+		"the per-address-group connection cap is not above the per-address cap",
+	}
+
+	tests := []struct {
+		name string
+		// mutate adjusts the caps of an otherwise default configuration.
+		mutate func(*config.Config)
+		// want is the group warning expected, empty for none.
+		want string
+	}{
+		{
+			name:   "the default caps draw no group warning",
+			mutate: func(*config.Config) {},
+		},
+		{
+			name:   "a group cap of zero is reported",
+			mutate: func(c *config.Config) { c.HTTP.MaxConnectionsPerAddressGroup = 0 },
+			want:   groupWarnings[0],
+		},
+		{
+			name: "a group cap at the total is reported",
+			mutate: func(c *config.Config) {
+				c.HTTP.MaxConnectionsPerAddressGroup = c.HTTP.MaxConnections
+			},
+			want: groupWarnings[1],
+		},
+		{
+			name: "a group cap at the per-address cap is reported",
+			mutate: func(c *config.Config) {
+				c.HTTP.MaxConnectionsPerAddressGroup = c.HTTP.MaxConnectionsPerAddress
+			},
+			want: groupWarnings[2],
+		},
+		{
+			// With no total cap there is nothing for the group cap to sit below,
+			// so the at-or-above-the-total check must not fire on a zero total.
+			name: "a group cap with no total cap draws no total warning",
+			mutate: func(c *config.Config) {
+				c.HTTP.MaxConnections = 0
+			},
+		},
+		{
+			// With no per-address cap a group cap of any size is the only
+			// per-host bound there is, not one squeezed under another.
+			name: "a group cap with no per-address cap draws no per-address warning",
+			mutate: func(c *config.Config) {
+				c.HTTP.MaxConnectionsPerAddress = 0
+				c.HTTP.MaxConnectionsPerAddressGroup = 1
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: that exactly the expected group warning, or
+			// none, reached the log.
+			t.Parallel()
+
+			cfg := warnConfig(usableAdminToken)
+			tt.mutate(&cfg)
+			logger, logged := warningLogger()
+
+			warnAboutConfiguration(t.Context(), logger, cfg)
+
+			got := logged.String()
+			for _, line := range groupWarnings {
+				if line == tt.want && !strings.Contains(got, line) {
+					t.Errorf("the log is %s, want it to mention %q", got, line)
+				}
+				if line != tt.want && strings.Contains(got, line) {
+					t.Errorf("the log is %s, want no %q line", got, line)
+				}
+			}
+		})
+	}
 }

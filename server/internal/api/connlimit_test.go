@@ -1,6 +1,7 @@
 // Tests for api.LimitConnections, the listener wrapper that bounds how many
-// connections the server holds open in total and how many of those any one
-// remote address may hold.
+// connections the server holds open in total, how many of those any one remote
+// address may hold, and how many any one address group — an IPv6 /64, or an
+// IPv4 address on its own — may hold between them.
 //
 // Placement note: this file is `package api_test`. Everything under test is
 // reachable from outside — the constructor is exported and returns a
@@ -8,9 +9,10 @@
 // whose extra methods a caller finds by type assertion, exactly as net/http
 // finds them. cmd/mediaserver wraps its listener with this and nothing else, so
 // asserting from outside is asserting the surface that has a caller.
-// connlimit_internal_test.go holds the two things that cannot be reached from
-// here: addrHost's fallback, and the per-address count after a connection is
-// discarded on the shutdown path.
+// connlimit_internal_test.go holds what cannot be reached from here: addrHost's
+// and addrGroup's fallbacks, logRefusal's throttle, and the per-address and
+// per-group tables themselves — including what they hold after a refusal and
+// after a connection is discarded on the shutdown path.
 //
 // Most scenarios drive a fake listener rather than a real socket, because the
 // behaviour under test is about telling addresses apart and every connection to
@@ -23,7 +25,9 @@
 //
 // Scenarios:
 //  1. no cap at all returns the listener unwrapped — checks, per case: that the
-//     returned net.Listener is the same value that went in
+//     returned net.Listener is the same value that went in when all three
+//     caps are zero or negative, and that it is not when only the group cap
+//     is set
 //  2. every connection up to the per-address cap is admitted — checks: the
 //     RemoteAddr of each connection Accept returned, that each carries traffic
 //     to the connection it was offered as, that none was closed, and that
@@ -63,11 +67,30 @@
 //     the real connection, and that closing it lets the next one through
 //  14. concurrent closes never free more than one slot each — checks: the
 //     number of admissions after every admitted connection is closed twice from
-//     its own goroutine, and that the connection past the cap is still refused
+//     its own goroutine, with all three caps set, and that the connection past
+//     the cap is still refused
+//  15. distinct addresses in one /64 are capped together while another /64 and
+//     an IPv4 host are still admitted — checks: which connections Accept
+//     returned and in what order, the refused connection's close count, and
+//     that its peer reads EOF
+//  16. a group refusal never spends a slot in the shared total — checks: that a
+//     connection from an IPv4 host is admitted immediately after a group
+//     refusal, with the total cap set so that a refusal costing a slot would
+//     have blocked it, and the refused connection's close count
+//  17. closing a connection in a group frees that group's slot — checks: that
+//     the connection offered after a close is the one Accept returned, and
+//     that the group is at its cap again afterwards
+//  18. a group cap of zero disables only that cap — checks: that more
+//     addresses from one /64 than any group cap would allow are all admitted,
+//     and that the per-address cap still refuses a second connection from one
+//     of them
+//  19. a group refusal names no address and no group — checks: the record's
+//     level and message, and the absence of the refused address, its /64 and
+//     its source port from it
 //
 // Out of scope:
-//   - Which cap cmd/mediaserver configures from which setting, and that both
-//     reach a running server. cmd/mediaserver/main_test.go's subject, over a
+//   - Which cap cmd/mediaserver configures from which setting, and that each
+//     reaches a running server. cmd/mediaserver/main_test.go's subject, over a
 //     real listener and a real HTTP round trip.
 //   - Accept's behaviour when the caller stops calling it. net/http's Serve
 //     loop is the only caller, and a listener nobody accepts from is a server
@@ -121,9 +144,22 @@ func (b *lockedBuffer) String() string {
 // newTestLogger returns a logger writing JSON into a buffer the caller can
 // read, at debug level so nothing a scenario asserts on is filtered out before
 // it is written.
+//
+// The time attribute is dropped: the redaction scenarios search a record for a
+// five-digit source port, and a nanosecond timestamp is a run of digits that
+// would occasionally contain one and fail the search on a record that is fine.
 func newTestLogger() (*slog.Logger, *lockedBuffer) {
 	var recorded lockedBuffer
-	return slog.New(slog.NewJSONHandler(&recorded, &slog.HandlerOptions{Level: slog.LevelDebug})), &recorded
+	handler := slog.NewJSONHandler(&recorded, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})
+	return slog.New(handler), &recorded
 }
 
 // fakeConn is one end of a net.Pipe, reporting whatever remote address the
@@ -136,6 +172,8 @@ func newTestLogger() (*slog.Logger, *lockedBuffer) {
 // scenario 12 needs a connection on each side of both assertions, and this is
 // the side without them.
 type fakeConn struct {
+	// Conn is the test's end of the pipe, answering everything this type does
+	// not override.
 	net.Conn
 	// remote is the address the wrapper buckets this connection under.
 	remote net.Addr
@@ -160,6 +198,8 @@ func (c *fakeConn) Close() error {
 // streamMedia depends on. Scenario 12 uses it to tell forwarding apart from a
 // generic copy, which no assertion on the bytes alone can do.
 type sendfileConn struct {
+	// fakeConn supplies the pipe, the remote address and the close count;
+	// this type adds only ReadFrom on top.
 	*fakeConn
 	// received is everything ReadFrom was given, so the test can assert the
 	// forwarding carried the whole source rather than merely being called.
@@ -258,8 +298,10 @@ var nextToken atomic.Int32
 // acceptResult is one return from Accept, carried off the goroutine that made
 // the call.
 type acceptResult struct {
+	// conn is the connection Accept returned, nil whenever err is set.
 	conn net.Conn
-	err  error
+	// err is the error Accept returned, nil when a connection was admitted.
+	err error
 }
 
 // acceptAsync starts an Accept and returns the channel its result will arrive
@@ -300,9 +342,9 @@ func accept(t *testing.T, l net.Listener) net.Conn {
 }
 
 // stillWaiting asserts that an Accept has not returned yet, which is the whole
-// difference between the total cap (which blocks) and the per-address one
-// (which refuses). why goes into the failure message, since each caller is
-// making a different argument.
+// difference between the total cap (which blocks) and the per-address and
+// per-group ones (which refuse). why goes into the failure message, since each
+// caller is making a different argument.
 func stillWaiting(t *testing.T, got <-chan acceptResult, why string) {
 	t.Helper()
 
@@ -374,7 +416,8 @@ func carries(t *testing.T, conn net.Conn, want *fakeConn) bool {
 	}
 }
 
-// TestLimitConnections checks both connection caps. See the file header for the
+// TestLimitConnections checks all three connection caps — total, per address
+// and per address group — and how they combine. See the file header for the
 // scenario list and for why the listener is usually a fake.
 func TestLimitConnections(t *testing.T) {
 	t.Parallel()
@@ -389,17 +432,17 @@ func TestLimitConnections(t *testing.T) {
 		t.Parallel()
 
 		tests := []struct {
-			name                 string
-			maxTotal, perAddress int
+			name   string
+			limits api.ConnLimits
 		}{
-			{name: "both zero, which is what a household that disabled them gets", maxTotal: 0, perAddress: 0},
+			{name: "all three zero, which is what a household that disabled them gets", limits: api.ConnLimits{}},
 			{
 				// internal/config.Validate refuses a negative value for
-				// either, so this is the defensive reading rather than a
-				// reachable configuration — and it is the reading the caps
+				// any of them, so this is the defensive reading rather than
+				// a reachable configuration — and it is the reading the caps
 				// share with every other numeric setting.
-				name:     "both negative, which no configuration can produce",
-				maxTotal: -1, perAddress: -1,
+				name:   "all three negative, which no configuration can produce",
+				limits: api.ConnLimits{Total: -1, PerAddress: -1, PerAddressGroup: -1},
 			},
 		}
 
@@ -417,12 +460,30 @@ func TestLimitConnections(t *testing.T) {
 				logger, _ := newTestLogger()
 				raw := newFakeListener()
 
-				if got := api.LimitConnections(raw, tc.maxTotal, tc.perAddress, logger); got != net.Listener(raw) {
-					t.Errorf("LimitConnections(l, %d, %d) = %T, want the listener it was given",
-						tc.maxTotal, tc.perAddress, got)
+				if got := api.LimitConnections(raw, tc.limits, logger); got != net.Listener(raw) {
+					t.Errorf("LimitConnections(l, %+v) = %T, want the listener it was given",
+						tc.limits, got)
 				}
 			})
 		}
+
+		t.Run("a group cap alone still wraps the listener", func(t *testing.T) {
+			// Attributes checked: that the returned net.Listener is not the
+			// value that went in.
+			t.Parallel()
+
+			// The counterweight to the rows above: an "all zero" check that
+			// forgot the third field would hand back the bare listener for a
+			// deployment that turned the other two off and kept this one, and
+			// the group cap would silently stop existing.
+			logger, _ := newTestLogger()
+			raw := newFakeListener()
+
+			if got := api.LimitConnections(raw, api.ConnLimits{PerAddressGroup: 4}, logger); got == net.Listener(raw) {
+				t.Error("LimitConnections(l, {PerAddressGroup: 4}) returned the listener unwrapped, " +
+					"want a wrapper enforcing the group cap")
+			}
+		})
 	})
 
 	t.Run("every connection up to the per-address cap is admitted", func(t *testing.T) {
@@ -434,7 +495,7 @@ func TestLimitConnections(t *testing.T) {
 		const host = "10.0.0.5"
 		logger, logged := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 0, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: maxPerAddress}, logger)
 
 		offered := make([]*fakeConn, 0, maxPerAddress)
 		for range maxPerAddress {
@@ -475,7 +536,7 @@ func TestLimitConnections(t *testing.T) {
 		const flooding, quiet = "10.0.0.5", "10.0.0.6"
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 0, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: maxPerAddress}, logger)
 
 		for range maxPerAddress {
 			raw.offer(t, flooding)
@@ -516,7 +577,7 @@ func TestLimitConnections(t *testing.T) {
 		const host = "10.0.0.7"
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 0, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: maxPerAddress}, logger)
 
 		for range maxPerAddress {
 			raw.offer(t, host)
@@ -569,7 +630,7 @@ func TestLimitConnections(t *testing.T) {
 		const host = "10.0.0.8"
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 0, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: maxPerAddress}, logger)
 
 		for range maxPerAddress {
 			raw.offer(t, host)
@@ -627,7 +688,7 @@ func TestLimitConnections(t *testing.T) {
 		const host = "192.0.2.77"
 		logger, logged := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 0, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: maxPerAddress}, logger)
 
 		for range maxPerAddress {
 			raw.offer(t, host)
@@ -671,7 +732,7 @@ func TestLimitConnections(t *testing.T) {
 		// path does with a connection it will not admit.
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 4, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: 4, PerAddress: maxPerAddress}, logger)
 		raw.Close()
 
 		conn, err := limited.Accept()
@@ -689,18 +750,18 @@ func TestLimitConnections(t *testing.T) {
 		// frees, and that a per-address cap of zero refuses nothing.
 		t.Parallel()
 
-		// The two caps answer differently on purpose. A connection past the
-		// shared total waits in the kernel's own backlog, so a brief burst
+		// The total cap answers differently from the other two on purpose. A
+		// connection past the shared total waits for a slot, so a brief burst
 		// above the cap still drains rather than failing; a connection past
-		// one address's own quota is refused outright, because that address
-		// has already had its share. Every connection here comes from one host
-		// with the per-address cap disabled, which is also what says a zero
-		// per-address cap counts nothing.
+		// one address's or one group's own quota is refused outright, because
+		// it has already had its share. Every connection here comes from one
+		// host with the per-address cap disabled, which is also what says a
+		// zero per-address cap counts nothing.
 		const host = "10.0.0.10"
 		const maxTotal = 2
 		logger, logged := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, maxTotal, 0, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: maxTotal}, logger)
 
 		for range maxTotal {
 			raw.offer(t, host)
@@ -745,13 +806,13 @@ func TestLimitConnections(t *testing.T) {
 		// to exactly the number of connections that will be admitted, a
 		// refusal that had taken a slot on its way out would leave the second
 		// address's connection waiting for one that is never coming back —
-		// which is the flood-denies-the-household failure both caps exist to
+		// which is the flood-denies-the-household failure the caps exist to
 		// prevent, reintroduced by the wrapper meant to stop it.
 		const flooding, quiet = "10.0.0.11", "10.0.0.12"
 		const maxTotal = 2
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, maxTotal, 1, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: maxTotal, PerAddress: 1}, logger)
 
 		raw.offer(t, flooding)
 		refused := raw.offer(t, flooding)
@@ -780,7 +841,7 @@ func TestLimitConnections(t *testing.T) {
 		const host = "10.0.0.13"
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 1, 0, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: 1}, logger)
 
 		raw.offer(t, host)
 		accept(t, limited)
@@ -826,7 +887,7 @@ func TestLimitConnections(t *testing.T) {
 		// it.
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 4, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: 4, PerAddress: maxPerAddress}, logger)
 
 		if err := limited.Close(); err != nil {
 			t.Errorf("first Close() = %v, want nil", err)
@@ -854,7 +915,7 @@ func TestLimitConnections(t *testing.T) {
 		const host = "10.0.0.14"
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, 0, maxPerAddress, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: maxPerAddress}, logger)
 
 		t.Run("ReadFrom reaches an underlying io.ReaderFrom", func(t *testing.T) {
 			// Attributes checked: the number of times the underlying
@@ -976,7 +1037,7 @@ func TestLimitConnections(t *testing.T) {
 		t.Cleanup(func() { raw.Close() })
 
 		logger, logged := newTestLogger()
-		limited := api.LimitConnections(raw, 0, 1, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: 1}, logger)
 
 		first, err := net.Dial("tcp", raw.Addr().String())
 		if err != nil {
@@ -1046,13 +1107,13 @@ func TestLimitConnections(t *testing.T) {
 		// loop while a connection it already returned releases its own slots
 		// from whatever goroutine closed it. Run this with -race — a missing
 		// lock, or a release outside sync.Once, shows up here and nowhere
-		// else. Both caps are set, so each close gives back a map entry and a
-		// semaphore slot in the same call.
+		// else. All three caps are set, so each close gives back an entry in
+		// both maps and a semaphore slot in the same call.
 		const host = "10.0.0.9"
 		const width = 8
 		logger, _ := newTestLogger()
 		raw := newFakeListener()
-		limited := api.LimitConnections(raw, width, width, logger)
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: width, PerAddress: width, PerAddressGroup: width}, logger)
 
 		for range width {
 			raw.offer(t, host)
@@ -1092,6 +1153,197 @@ func TestLimitConnections(t *testing.T) {
 		if got := past.closes.Load(); got != 1 {
 			t.Errorf("the connection past the cap was closed %d time(s), want 1 — concurrent "+
 				"doubled closes released more slots than there were connections", got)
+		}
+	})
+
+	t.Run("distinct addresses in one /64 are capped together while another /64 and an IPv4 host are still admitted", func(t *testing.T) {
+		// Attributes checked: which connections Accept returned and in what
+		// order, the refused connection's close count, and that its peer reads
+		// EOF.
+		t.Parallel()
+
+		// This is issue #365: an IPv6 host can draw as many addresses from its
+		// /64 as it likes, so a per-address cap alone counts one host many
+		// times over. Every address below holds a single connection — well
+		// under the per-address cap — so the refusal can only be the group's.
+		// The neighbouring /64 and the IPv4 host behind it are what say the
+		// group is the /64 and nothing wider.
+		const maxPerGroup = 3
+		logger, _ := newTestLogger()
+		raw := newFakeListener()
+		limited := api.LimitConnections(raw,
+			api.ConnLimits{PerAddress: maxPerAddress, PerAddressGroup: maxPerGroup}, logger)
+
+		inGroup := make([]*fakeConn, 0, maxPerGroup)
+		for i := range maxPerGroup {
+			inGroup = append(inGroup, raw.offer(t, fmt.Sprintf("2001:db8:1:2::%x", i+1)))
+		}
+		refused := raw.offer(t, "2001:db8:1:2::ff")
+		neighbour := raw.offer(t, "2001:db8:1:3::a")
+		v4 := raw.offer(t, "10.0.0.20")
+
+		for i, want := range inGroup {
+			if conn := accept(t, limited); !carries(t, conn, want) {
+				t.Fatalf("connection %d in the group was not admitted in order; the group cap "+
+					"must admit up to itself", i+1)
+			}
+		}
+		if conn := accept(t, limited); !carries(t, conn, neighbour) {
+			t.Fatal("Accept() did not return the neighbouring /64's connection next; the one " +
+				"past the group cap must be skipped, and a different /64 is a different group")
+		}
+		if conn := accept(t, limited); !carries(t, conn, v4) {
+			t.Fatal("Accept() did not return the IPv4 host's connection; an IPv4 address is " +
+				"its own group and shares nothing with any /64")
+		}
+		if got := refused.closes.Load(); got != 1 {
+			t.Errorf("the connection past the group cap was closed %d time(s), want exactly 1", got)
+		}
+		if err := peerRead(t, refused); !errors.Is(err, io.EOF) {
+			t.Errorf("reading at the refused connection's peer = %v, want io.EOF", err)
+		}
+	})
+
+	t.Run("a group refusal never spends a slot in the shared total", func(t *testing.T) {
+		// Attributes checked: that a connection from an IPv4 host is admitted
+		// immediately after a group refusal, and the refused connection's close
+		// count.
+		t.Parallel()
+
+		// Scenario 9's argument for the group: the total cap is exactly the
+		// number of connections that will be admitted, so a group refusal that
+		// took a total slot on its way out would leave the IPv4 host waiting
+		// for a slot that never comes back.
+		const maxTotal = 2
+		logger, _ := newTestLogger()
+		raw := newFakeListener()
+		limited := api.LimitConnections(raw,
+			api.ConnLimits{Total: maxTotal, PerAddress: maxPerAddress, PerAddressGroup: 1}, logger)
+
+		raw.offer(t, "2001:db8:1:2::a")
+		refused := raw.offer(t, "2001:db8:1:2::b")
+		quiet := raw.offer(t, "10.0.0.21")
+
+		accept(t, limited)
+		if next := accept(t, limited); !carries(t, next, quiet) {
+			t.Fatal("the connection admitted after a group refusal was not the IPv4 host's")
+		}
+		if got := refused.closes.Load(); got != 1 {
+			t.Errorf("the connection refused by the group cap was closed %d time(s), want 1 — "+
+				"closed at once rather than parked on the total cap", got)
+		}
+	})
+
+	t.Run("closing a connection in a group frees that group's slot", func(t *testing.T) {
+		// Attributes checked: that the connection offered after a close is the
+		// one Accept returned, and that the group is at its cap again
+		// afterwards — the connection behind it is refused and closed.
+		t.Parallel()
+
+		// The group cap alone, with the per-address one off, so nothing but the
+		// group table decides admission here.
+		const maxPerGroup = 2
+		logger, _ := newTestLogger()
+		raw := newFakeListener()
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddressGroup: maxPerGroup}, logger)
+
+		raw.offer(t, "2001:db8:1:2::1")
+		raw.offer(t, "2001:db8:1:2::2")
+		first := accept(t, limited)
+		accept(t, limited)
+
+		if err := first.Close(); err != nil {
+			t.Fatalf("closing an admitted connection: %v", err)
+		}
+
+		replacement := raw.offer(t, "2001:db8:1:2::3")
+		behind := raw.offer(t, "2001:db8:1:2::4")
+
+		if next := accept(t, limited); !carries(t, next, replacement) {
+			t.Fatal("the connection offered after a close was not the one Accept returned; a " +
+				"group slot released by a departing connection has to be usable by the next one")
+		}
+		raw.Close()
+		if _, err := limited.Accept(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("Accept() = %v after the queue was shut, want net.ErrClosed — the connection "+
+				"behind the replacement should have been refused rather than returned", err)
+		}
+		if got := behind.closes.Load(); got != 1 {
+			t.Errorf("the connection behind the replacement was closed %d time(s), want 1", got)
+		}
+	})
+
+	t.Run("a group cap of zero disables only that cap", func(t *testing.T) {
+		// Attributes checked: that more addresses from one /64 than the default
+		// group cap would hold are all admitted, and that the per-address cap
+		// still refuses a second connection from one of them.
+		t.Parallel()
+
+		// Zero is the documented "off" for every cap, and it has to mean off
+		// for this one alone: a zero group cap that also disabled the
+		// per-address check, or that read as "a group of zero connections",
+		// would each be a different deployment from the one configured.
+		const addresses = 8
+		logger, logged := newTestLogger()
+		raw := newFakeListener()
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddress: 1}, logger)
+
+		for i := range addresses {
+			want := raw.offer(t, fmt.Sprintf("2001:db8:1:2::%x", i+1))
+			if conn := accept(t, limited); !carries(t, conn, want) {
+				t.Fatalf("address %d of %d in one /64 was not admitted with the group cap off", i+1, addresses)
+			}
+		}
+
+		past := raw.offer(t, "2001:db8:1:2::1")
+		raw.Close()
+		if _, err := limited.Accept(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("Accept() = %v, want net.ErrClosed: a second connection from one address is "+
+				"past the per-address cap of 1, whatever the group cap says", err)
+		}
+		if got := past.closes.Load(); got != 1 {
+			t.Errorf("the connection past the per-address cap was closed %d time(s), want 1", got)
+		}
+		if !strings.Contains(logged.String(), "refused a connection") {
+			t.Errorf("the log is %s, want the per-address refusal recorded", logged.String())
+		}
+	})
+
+	t.Run("a group refusal names no address and no group", func(t *testing.T) {
+		// Attributes checked: the log record's level and message, and the
+		// absence of the refused address, its /64 and its source port from it.
+		t.Parallel()
+
+		// The per-address refusal's reasoning (scenario 6) applies with more
+		// force here: a /64 is a household's own delegated prefix, and naming it
+		// in a log identifies the household rather than merely the device.
+		const admittedHost, refusedHost = "2001:db8:1:2::a", "2001:db8:1:2::b"
+		logger, logged := newTestLogger()
+		raw := newFakeListener()
+		limited := api.LimitConnections(raw, api.ConnLimits{PerAddressGroup: 1}, logger)
+
+		raw.offer(t, admittedHost)
+		refused := raw.offer(t, refusedHost)
+		accept(t, limited)
+		raw.Close()
+		if _, err := limited.Accept(); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("Accept() = %v, want net.ErrClosed once the queue is shut", err)
+		}
+
+		record := logged.String()
+		for _, want := range []string{`"level":"WARN"`, "refused a connection"} {
+			if !strings.Contains(record, want) {
+				t.Errorf("the log record is %s, want it to contain %s", record, want)
+			}
+		}
+		for _, leak := range []string{refusedHost, "2001:db8", "/64"} {
+			if strings.Contains(record, leak) {
+				t.Errorf("the log record carries %s, which identifies the household: %s", leak, record)
+			}
+		}
+		port := fmt.Sprint(refused.RemoteAddr().(*net.TCPAddr).Port)
+		if strings.Contains(record, port) {
+			t.Errorf("the log record carries the refused connection's source port: %s", record)
 		}
 	})
 }

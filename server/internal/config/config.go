@@ -200,9 +200,10 @@ type HTTP struct {
 	// against the shared total at all. It raises the price of that crowding
 	// rather than ruling it out — an attacker able to present several
 	// addresses (a LAN host is not limited to one) still divides the total
-	// among them, just more of them than without this cap. See
-	// api.LimitConnections' doc for the address derivation that residual
-	// rests on.
+	// among them, just more of them than without this cap. Several IPv6
+	// addresses from one /64 are what MaxConnectionsPerAddressGroup bounds;
+	// several IPv4 addresses on one host are bounded only by how many
+	// addresses it can take times this cap.
 	//
 	// Defaults' 16 is generous against a single device's own concurrency — a
 	// browser opens only a handful of connections per origin at once even
@@ -210,6 +211,39 @@ type HTTP struct {
 	// distinct addresses a flood needs to exhaust MaxConnections' own
 	// default in the tens rather than the low single digits.
 	MaxConnectionsPerAddress int
+
+	// MaxConnectionsPerAddressGroup bounds how many connections one address
+	// group may hold concurrently: an IPv6 /64, or a single IPv4 address.
+	// Zero means no cap.
+	//
+	// One IPv6 host can take as many addresses inside its /64 as it likes,
+	// each with its own MaxConnectionsPerAddress allowance, so the
+	// per-address cap alone does not stop one host claiming the whole of
+	// MaxConnections (issue #365). This is checked after the per-address cap
+	// and refuses the same way. It is a separate, looser setting rather than
+	// a regrouping of the per-address one because a home LAN usually shares
+	// a single /64 — every IPv6 device in the house lands in the same group —
+	// so it has to leave room for the household's ordinary use.
+	//
+	// Defaults' 128 is half of MaxConnections' default. What it does not do
+	// is separate a flooder from its neighbours. A flooder inside the
+	// household's own /64 shares that group with everyone else in it, and
+	// once the group is full the rest of the house's IPv6 devices are refused
+	// rather than queued. 128 means that takes eight addresses at
+	// MaxConnectionsPerAddress' default — half the sixteen it took to fill
+	// the whole total before this cap existed — while the other half of the
+	// total stays free for IPv4 clients and other groups. A smaller value
+	// would protect the rest of the total more and the household's own /64
+	// less.
+	//
+	// It does not bound one host, either: a host has several IPv6 groups (its
+	// global /64, link-local fe80::/64, and a ULA /64 where the router
+	// advertises one), each with its own allowance, plus whatever IPv4
+	// addresses it can claim, each its own group. Spread across those, one
+	// host can still reach MaxConnections. What this cap removes is the
+	// unbounded case, where any number of addresses in one /64 each count
+	// afresh.
+	MaxConnectionsPerAddressGroup int
 }
 
 // Data is where the server's own state is written.
@@ -457,7 +491,7 @@ type SeasonNumberingOverride struct {
 // because `make run` passes no arguments at all.
 func Defaults() Config {
 	return Config{
-		HTTP: HTTP{Addr: ":8080", MaxConnections: 256, MaxConnectionsPerAddress: 16},
+		HTTP: HTTP{Addr: ":8080", MaxConnections: 256, MaxConnectionsPerAddress: 16, MaxConnectionsPerAddressGroup: 128},
 		Data: Data{Dir: "data"},
 		Log: Log{
 			Level:  slog.LevelInfo,
@@ -524,6 +558,9 @@ func (c Config) Validate() error {
 	}
 	if c.HTTP.MaxConnectionsPerAddress < 0 {
 		problems = append(problems, errors.New("http.maxConnectionsPerAddress: must not be negative"))
+	}
+	if c.HTTP.MaxConnectionsPerAddressGroup < 0 {
+		problems = append(problems, errors.New("http.maxConnectionsPerAddressGroup: must not be negative"))
 	}
 	if c.Data.Dir == "" {
 		problems = append(problems, errors.New("data.dir: must not be empty"))

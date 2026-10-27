@@ -1459,8 +1459,8 @@ func TestRun(t *testing.T) {
 		t.Parallel()
 
 		// Configured through a file rather than a flag because there is no
-		// flag: both caps are deployment tuning values, delivered by the
-		// add-on as a setting or a variable, the same treatment
+		// flag: the connection caps are deployment tuning values, delivered by
+		// the add-on as a setting or a variable, the same treatment
 		// runtime.memoryLimitMiB gets. Two is the smallest cap with an inside
 		// — one connection below it, one at it, one past it — and every
 		// connection here is from 127.0.0.1, which is exactly the bucket the
@@ -1561,13 +1561,14 @@ func TestRun(t *testing.T) {
 		// closes, that nothing was logged as refused, and run's return value.
 		t.Parallel()
 
-		// The two caps answer differently on purpose, and this is the half a
-		// per-address test cannot show: a connection past the shared total
-		// waits in the kernel's own accept backlog, so a brief burst above the
-		// cap drains rather than failing. The per-address cap is set well
-		// above the total here precisely so it never binds — every connection
-		// in this scenario comes from 127.0.0.1, so a per-address cap at or
-		// below the total would be the constraint doing the work.
+		// The total cap answers differently from the per-address and group
+		// caps on purpose, and this is the half a per-address test cannot
+		// show: a connection past the shared total is held unserved until a
+		// slot frees, so a brief burst above the cap drains rather than
+		// failing. The per-address cap is set well above the total here
+		// precisely so it never binds — every connection in this scenario
+		// comes from 127.0.0.1, so a per-address cap at or below the total
+		// would be the constraint doing the work.
 		const maxTotal = 2
 		dataDir := filepath.Join(t.TempDir(), "data")
 		configPath := filepath.Join(t.TempDir(), "config.yaml")

@@ -78,12 +78,14 @@
 //     empty, quoting neither "." nor the working directory, whichever source
 //     left them blank
 //  23. each connection cap resolves from the default, the file and the
-//     environment — checks, per cap: HTTP.MaxConnections or
-//     HTTP.MaxConnectionsPerAddress with nothing set, with a file setting it,
-//     with a variable setting it, and with the variable set over the file
-//  24. a file can set both connection caps at once — checks:
-//     HTTP.MaxConnections, HTTP.MaxConnectionsPerAddress and HTTP.Addr from one
-//     http: block, so neither key can be read into the other's field
+//     environment — checks, per cap: HTTP.MaxConnections,
+//     HTTP.MaxConnectionsPerAddress or HTTP.MaxConnectionsPerAddressGroup with
+//     nothing set, with a file setting it, with a variable setting it, and with
+//     the variable set over the file
+//  24. a file can set every connection cap at once — checks:
+//     HTTP.MaxConnections, HTTP.MaxConnectionsPerAddress,
+//     HTTP.MaxConnectionsPerAddressGroup and HTTP.Addr from one http: block,
+//     so no key can be read into another's field
 //  25. the environment can lift a connection cap the file set — checks, per
 //     cap: the resolved value is 0 after a file sets a ceiling and the
 //     environment overrides it with 0
@@ -102,9 +104,10 @@
 //     checks, per cap: that the error carries "<setting>: must not be negative"
 //     whether the value came from the file or the environment, and that Load
 //     returned no configuration
-//  30. neither connection cap has a flag — checks: that Load rejects
-//     --http-max-connections and --http-max-connections-per-address as
-//     undefined, and that the usage text reached the usage writer
+//  30. no connection cap has a flag — checks: that Load rejects
+//     --http-max-connections, --http-max-connections-per-address and
+//     --http-max-connections-per-address-group as undefined, and that the
+//     usage text reached the usage writer
 //  31. each streaming duration resolves from the default, the file and the
 //     environment — checks, per duration: Streaming.Lifetime or
 //     Streaming.IdleTimeout with nothing set, with a file setting it, with a
@@ -197,14 +200,14 @@ func writeConfigFile(t *testing.T, body string) string {
 	return path
 }
 
-// connectionCap is one of the two connection ceilings, described well enough
-// for a scenario to drive it through all three sources without naming either
+// connectionCap is one of the three connection ceilings, described well enough
+// for a scenario to drive it through all three sources without naming any
 // setting twice.
 //
-// The two are deliberately identical in every respect a loader can see — the
+// The three are deliberately identical in every respect a loader can see — the
 // same blank-tolerant parse, the same "zero means no cap", the same absence of
-// a flag — so the scenarios below are written once and run against both. A
-// change that reached only one of them is what these tables exist to catch.
+// a flag — so the scenarios below are written once and run against each. A
+// change that reached only some of them is what these tables exist to catch.
 type connectionCap struct {
 	// name is how a scenario names the setting in its subtest.
 	name string
@@ -219,11 +222,11 @@ type connectionCap struct {
 	get func(config.Config) int
 	// wantDefault is the value Defaults declares. Written out rather than read
 	// back from Defaults so that this file states the wiring's own expectation;
-	// config_test.go pins the same two numbers as the policy they are.
+	// config_test.go pins the same numbers as the policy they are.
 	wantDefault int
 }
 
-// connectionCaps returns the two ceilings, in the order internal/config
+// connectionCaps returns the three ceilings, in the order internal/config
 // declares them.
 func connectionCaps() []connectionCap {
 	return []connectionCap{
@@ -243,6 +246,14 @@ func connectionCaps() []connectionCap {
 			get:         func(c config.Config) int { return c.HTTP.MaxConnectionsPerAddress },
 			wantDefault: 16,
 		},
+		{
+			name:        "the per-address-group connection cap",
+			env:         config.EnvHTTPMaxConnectionsPerAddressGroup,
+			yaml:        func(v int) string { return fmt.Sprintf("http:\n  maxConnectionsPerAddressGroup: %d\n", v) },
+			setting:     "http.maxConnectionsPerAddressGroup",
+			get:         func(c config.Config) int { return c.HTTP.MaxConnectionsPerAddressGroup },
+			wantDefault: 128,
+		},
 	}
 }
 
@@ -257,8 +268,8 @@ func connectionCaps() []connectionCap {
 // zero below. wantDefault is 0 for both of these, and 0 is the default rather
 // than the absence of one: internal/streaming reads a zero Lifetime as
 // streaming.DefaultLifetime and a zero IdleTimeout as its own, so
-// config.Defaults sets neither on purpose — where it ships 256 and 16 for the
-// caps because those numbers are this package's own policy. A scenario asserting
+// config.Defaults sets neither on purpose — where it ships 256, 16 and 128 for
+// the caps because those numbers are this package's own policy. A scenario asserting
 // "nothing overrode the default" therefore asserts 0 here and a positive number
 // there, and a scenario overriding a file's value with 0 is asserting that an
 // explicit "use the package default" wins over the file rather than reading as
@@ -1286,14 +1297,15 @@ libraries:
 	t.Run("each connection cap resolves from the default, the file and the environment", func(t *testing.T) {
 		t.Parallel()
 
-		// The whole precedence chain for one setting, run against both caps.
-		// A household that never touches either gets the defaults; an add-on
+		// The whole precedence chain for one setting, run against each cap.
+		// A household that never touches one gets its default; an add-on
 		// that writes a file gets the file; a deployment that exports a
 		// variable gets the variable, whatever the file said.
 		for _, cap := range connectionCaps() {
 			t.Run(cap.name, func(t *testing.T) {
-				// Attributes checked: HTTP.MaxConnections or
-				// HTTP.MaxConnectionsPerAddress after nothing sets it, after a
+				// Attributes checked: HTTP.MaxConnections,
+				// HTTP.MaxConnectionsPerAddress or
+				// HTTP.MaxConnectionsPerAddressGroup after nothing sets it, after a
 				// file sets it, and after the environment sets it over that
 				// file.
 				t.Parallel()
@@ -1337,16 +1349,19 @@ libraries:
 		}
 	})
 
-	t.Run("a file can set both connection caps at once", func(t *testing.T) {
-		// Attributes checked: HTTP.MaxConnections and
-		// HTTP.MaxConnectionsPerAddress from one http: block.
+	t.Run("a file can set every connection cap at once", func(t *testing.T) {
+		// Attributes checked: HTTP.MaxConnections,
+		// HTTP.MaxConnectionsPerAddress and HTTP.MaxConnectionsPerAddressGroup
+		// from one http: block.
 		t.Parallel()
 
-		// The two live in the same YAML block, which is the arrangement where
-		// a loader that read one key into the other's field would still look
-		// right in either single-setting scenario above.
+		// The three live in the same YAML block, which is the arrangement where
+		// a loader that read one key into another's field would still look
+		// right in each single-setting scenario above. Three different values,
+		// so no field can pass by holding a neighbour's.
 		path := writeConfigFile(t, "http:\n  addr: 127.0.0.1:9000\n"+
-			"  maxConnections: 128\n  maxConnectionsPerAddress: 16\n")
+			"  maxConnections: 128\n  maxConnectionsPerAddress: 16\n"+
+			"  maxConnectionsPerAddressGroup: 40\n")
 
 		cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
 		if err != nil {
@@ -1358,8 +1373,11 @@ libraries:
 		if got, want := cfg.HTTP.MaxConnectionsPerAddress, 16; got != want {
 			t.Errorf("HTTP.MaxConnectionsPerAddress = %d, want %d", got, want)
 		}
+		if got, want := cfg.HTTP.MaxConnectionsPerAddressGroup, 40; got != want {
+			t.Errorf("HTTP.MaxConnectionsPerAddressGroup = %d, want %d", got, want)
+		}
 		// The neighbouring key in the same block, so a document that sets all
-		// three is proof none of them displaced another.
+		// four is proof none of them displaced another.
 		if got, want := cfg.HTTP.Addr, "127.0.0.1:9000"; got != want {
 			t.Errorf("HTTP.Addr = %q, want %q", got, want)
 		}
@@ -1464,9 +1482,9 @@ libraries:
 					t.Fatalf("Load() = %+v, nil; want the value rejected", cfg)
 				}
 				// The variable's name followed by its colon rather than the
-				// name alone: MEDIAPLAYER_HTTP_MAX_CONNECTIONS is a prefix of
-				// MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS, so a bare
-				// substring match would pass on an error about the other cap.
+				// name alone: each cap's variable is a prefix of the next one's
+				// (_PER_ADDRESS, then _PER_ADDRESS_GROUP), so a bare substring
+				// match would pass on an error about another cap.
 				if !strings.Contains(err.Error(), cap.env+": ") {
 					t.Errorf("Load() = %v, want it to name %s", err, cap.env)
 				}
@@ -1565,9 +1583,9 @@ libraries:
 				t.Parallel()
 
 				// The message is asserted whole — "http.maxConnections" is a
-				// prefix of "http.maxConnectionsPerAddress", so a bare
-				// substring would be satisfied by a complaint about the other
-				// cap.
+				// prefix of "http.maxConnectionsPerAddress", which is a prefix
+				// of "http.maxConnectionsPerAddressGroup", so a bare substring
+				// would be satisfied by a complaint about another cap.
 				want := cap.setting + ": must not be negative"
 
 				fromFile := writeConfigFile(t, cap.yaml(-1))
@@ -1594,14 +1612,18 @@ libraries:
 		}
 	})
 
-	t.Run("neither connection cap has a flag", func(t *testing.T) {
+	t.Run("no connection cap has a flag", func(t *testing.T) {
 		t.Parallel()
 
 		// Deliberate, and the same decision runtime.memoryLimitMiB got: these
 		// are once-per-deployment tuning values rather than per-invocation
 		// overrides. A flag that quietly appeared would be a fourth source
 		// with its own precedence rule, so the absence is worth pinning.
-		for _, name := range []string{"--http-max-connections", "--http-max-connections-per-address"} {
+		for _, name := range []string{
+			"--http-max-connections",
+			"--http-max-connections-per-address",
+			"--http-max-connections-per-address-group",
+		} {
 			t.Run(name, func(t *testing.T) {
 				// Attributes checked: that Load rejects the flag and names it.
 				t.Parallel()
@@ -1756,7 +1778,7 @@ libraries:
 				// The add-on supervisor restarts a container that exits, so an
 				// operator who leaves this field blank on the options form must
 				// not boot-loop the server — the same treatment
-				// MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB and both caps get.
+				// MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB and the connection caps get.
 				cfg, err := config.Load(nil, envOf(map[string]string{dur.env: ""}), io.Discard)
 				if err != nil {
 					t.Fatalf("blank, no file: Load() = %v, want nil", err)

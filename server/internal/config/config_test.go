@@ -15,8 +15,9 @@
 //
 // Scenarios:
 //  1. the defaults are a configuration the server can start on — checks:
-//     HTTP.Addr, HTTP.MaxConnections, HTTP.MaxConnectionsPerAddress and that
-//     the second is below the first, Data.Dir, Log.Level, Log.Format,
+//     HTTP.Addr, HTTP.MaxConnections, HTTP.MaxConnectionsPerAddress,
+//     HTTP.MaxConnectionsPerAddressGroup and that per-address < group < total,
+//     Data.Dir, Log.Level, Log.Format,
 //     Scan.Extensions, Streaming.SigningKey, Streaming.Lifetime,
 //     Streaming.IdleTimeout, Runtime.MemoryLimitMiB, Libraries, and that
 //     Validate accepts the result
@@ -117,7 +118,8 @@ func TestConfig(t *testing.T) {
 	t.Parallel()
 
 	t.Run("the defaults are a configuration the server can start on", func(t *testing.T) {
-		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
+		// Attributes checked: HTTP.Addr, the three HTTP connection caps and
+		// their ordering, Data.Dir, Log.Level, Log.Format,
 		// Scan.Extensions, Streaming.SigningKey, Runtime.MemoryLimitMiB,
 		// Libraries, and Validate's result.
 		t.Parallel()
@@ -127,12 +129,12 @@ func TestConfig(t *testing.T) {
 		if got, want := cfg.HTTP.Addr, ":8080"; got != want {
 			t.Errorf("HTTP.Addr = %q, want %q", got, want)
 		}
-		// The two caps are stated as literals rather than derived, because the
-		// numbers are the policy: 256 is the low hundreds a household's
-		// browsers and players never come close to, and 16 keeps the number
-		// of distinct addresses a flood needs to exhaust it in the tens
-		// rather than the low single digits. Neither is zero, which would
-		// ship the server uncapped.
+		// The total and per-address caps are stated as literals rather than
+		// derived, because the numbers are the policy: 256 is the low hundreds
+		// a household's browsers and players never come close to, and 16
+		// keeps the number of distinct addresses a flood needs to exhaust it
+		// in the tens rather than the low single digits. Neither is zero,
+		// which would ship the server uncapped.
 		if got, want := cfg.HTTP.MaxConnections, 256; got != want {
 			t.Errorf("HTTP.MaxConnections = %d, want %d — a Pi's memory is finite and nothing "+
 				"upstream of the listener bounds how many connections one host may hold", got, want)
@@ -146,6 +148,27 @@ func TestConfig(t *testing.T) {
 				"a per-address cap at or above the total never binds, so one address could "+
 				"still starve the rest of the household",
 				cfg.HTTP.MaxConnectionsPerAddress, cfg.HTTP.MaxConnections)
+		}
+		// 128 is eight hosts' worth of the per-address default: room for a
+		// household's devices that share one /64, so a flooder among them
+		// needs eight addresses to fill it, and still only half the total, so
+		// one IPv6 host rotating through privacy addresses can no longer claim
+		// every connection the server has.
+		if got, want := cfg.HTTP.MaxConnectionsPerAddressGroup, 128; got != want {
+			t.Errorf("HTTP.MaxConnectionsPerAddressGroup = %d, want %d — without it an IPv6 host "+
+				"draws as many addresses from its /64 as it likes and the per-address cap "+
+				"counts it once per address", got, want)
+		}
+		if cfg.HTTP.MaxConnectionsPerAddressGroup <= cfg.HTTP.MaxConnectionsPerAddress {
+			t.Errorf("HTTP.MaxConnectionsPerAddressGroup = %d is not above "+
+				"HTTP.MaxConnectionsPerAddress = %d; a group cap at or below the per-address one "+
+				"lets one device in a /64 lock out every other device sharing it",
+				cfg.HTTP.MaxConnectionsPerAddressGroup, cfg.HTTP.MaxConnectionsPerAddress)
+		}
+		if cfg.HTTP.MaxConnectionsPerAddressGroup >= cfg.HTTP.MaxConnections {
+			t.Errorf("HTTP.MaxConnectionsPerAddressGroup = %d is not below HTTP.MaxConnections = "+
+				"%d; a group cap at or above the total never binds",
+				cfg.HTTP.MaxConnectionsPerAddressGroup, cfg.HTTP.MaxConnections)
 		}
 		if got, want := cfg.Data.Dir, "data"; got != want {
 			t.Errorf("Data.Dir = %q, want %q", got, want)
@@ -167,7 +190,7 @@ func TestConfig(t *testing.T) {
 		}
 		// Zero for both streaming durations, and zero is the meaningful value
 		// rather than a placeholder waiting for a real one — which is what
-		// makes this assertion different from the two connection caps above.
+		// makes this assertion different from the three connection caps above.
 		// internal/streaming reads a zero Lifetime as streaming.DefaultLifetime
 		// and a zero IdleTimeout as its own, so naming either number here would
 		// be declaring streaming's policy from a second place, where the two
@@ -360,7 +383,24 @@ func TestConfig(t *testing.T) {
 				mutate:       func(c *config.Config) { c.HTTP.MaxConnectionsPerAddress = -1 },
 				wantProblems: 1,
 				want:         []string{"http.maxConnectionsPerAddress: must not be negative"},
-				unwanted:     []string{"http.maxConnections: "},
+				unwanted:     []string{"http.maxConnections: ", "http.maxConnectionsPerAddressGroup"},
+			},
+			{
+				// "http.maxConnectionsPerAddress" is in turn a prefix of this
+				// setting's path, so the same colon-attached matching applies:
+				// the unwanted list names both neighbours with their colons.
+				name:         "a negative per-address-group connection cap",
+				mutate:       func(c *config.Config) { c.HTTP.MaxConnectionsPerAddressGroup = -1 },
+				wantProblems: 1,
+				want:         []string{"http.maxConnectionsPerAddressGroup: must not be negative"},
+				unwanted:     []string{"http.maxConnections: ", "http.maxConnectionsPerAddress: "},
+			},
+			{
+				// Zero turns the group cap off on its own, the same as zero
+				// for the other two, and must not be refused either.
+				name:         "a per-address-group cap of zero, which means no group cap",
+				mutate:       func(c *config.Config) { c.HTTP.MaxConnectionsPerAddressGroup = 0 },
+				wantProblems: 0,
 			},
 			{
 				// Both at once, because the two checks are separate ifs over
@@ -402,9 +442,9 @@ func TestConfig(t *testing.T) {
 				wantProblems: 0,
 			},
 			{
-				// Nothing bounds either cap from above: unlike the memory
-				// limit, neither value is ever converted into bytes, so there
-				// is no overflow for a ceiling to guard against.
+				// Nothing bounds any connection cap from above: unlike the
+				// memory limit, none of them is ever converted into bytes, so
+				// there is no overflow for a ceiling to guard against.
 				name: "the largest int either connection cap can hold is accepted",
 				mutate: func(c *config.Config) {
 					c.HTTP.MaxConnections = math.MaxInt
@@ -442,7 +482,7 @@ func TestConfig(t *testing.T) {
 				// Zero is not a malformed lifetime but the documented way to
 				// ask for streaming.DefaultLifetime, so a validator that
 				// refused it would make the default unreachable — the same
-				// reading zero has for both connection caps above, for a
+				// reading zero has for every connection cap above, for a
 				// different downstream reason.
 				name:         "a stream-URL lifetime of zero, which asks for streaming's own default",
 				mutate:       func(c *config.Config) { c.Streaming.Lifetime = 0 },

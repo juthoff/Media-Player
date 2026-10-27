@@ -1,14 +1,16 @@
-// Tests for the two things in connlimit.go that cannot be reached from outside
-// the package: addrHost, the two lines that turn the address a connection
-// arrived from into the key the per-address cap counts against, and the counts
-// map itself, which no return value ever exposes.
+// Tests for the things in connlimit.go that cannot be reached from outside the
+// package: addrHost and addrGroup, which turn the address a connection arrived
+// from into the keys the per-address and per-address-group caps count against,
+// and the counts and groupCounts maps themselves, which no return value ever
+// exposes.
 //
 // Placement note: this file is `package api` rather than `package api_test`,
 // for image_internal_test.go's reason and ratelimit_test.go's — the latter
-// reads limiter.buckets directly for exactly the reason scenario 6 below reads
-// connLimiter.counts. addrHost's second branch cannot be reached from outside
-// at all: the listener cmd/mediaserver wraps is always a TCP one, so every
-// connection the exported surface can be handed carries a *net.TCPAddr. What a
+// reads limiter.buckets directly for exactly the reason scenarios 7 and 12 to
+// 15 below read connLimiter.counts and connLimiter.groupCounts. addrHost's
+// second branch cannot be reached from outside at all: the listener
+// cmd/mediaserver wraps is always a TCP one, so every connection the exported
+// surface can be handed carries a *net.TCPAddr. What a
 // caller can see of the first branch — that two connections from one host share
 // a bucket whatever ports they came from — is asserted from outside in
 // connlimit_test.go.
@@ -37,6 +39,32 @@
 //     checks: len(counts) and the count for the address after a connection is
 //     admitted, after it is closed, and after a connection is discarded on the
 //     shutdown path
+//  8. an IPv6 address is reduced to its /64 — checks, per address: the returned
+//     prefix string for a global address, a fully-populated host half, a
+//     link-local address with a zone (dropped), and a unique-local address
+//  9. an IPv4 address is its own group — checks, per form: the returned string
+//     for the 4-byte form, the 16-byte form net.IPv4 builds, and an
+//     IPv4-mapped IPv6 literal, none of which may come back as a /64
+//  10. anything that is not a TCP IP groups exactly as addrHost keys it —
+//     checks, per address: addrGroup's result for nil, the zero *net.TCPAddr,
+//     a Unix socket and a UDP address, against the literal and against
+//     addrHost's own answer
+//  11. two addresses in one /64 share a group and the neighbouring /64 does not
+//     — checks: equality of the two same-prefix keys, inequality of the
+//     neighbour's key, and that the shared key differs from either host key
+//  12. both tables are emptied when a group's last connection closes —
+//     checks: the per-address and per-group counts and table sizes after an
+//     admission and after the close, for an IPv6 host whose group key differs
+//     from its address key
+//  13. a connection discarded on the shutdown path gives back its group slot —
+//     checks: the error the parked Accept returned, and both tables' counts and
+//     sizes afterwards
+//  14. a group refusal leaves the per-address table as it found it — checks:
+//     the refused address's count, how many addresses are tracked, and the
+//     group's count after the refusal
+//  15. a per-address refusal leaves the group table as it found it — checks:
+//     the group's count and how many groups are tracked after the refusal, and
+//     the address's own count
 //
 // Out of scope:
 //   - X-Forwarded-For and anything else a request header claims. This runs
@@ -71,7 +99,7 @@ import (
 //
 // A second, smaller copy of connlimit_test.go's own fake, because that one
 // lives in package api_test and this file cannot see it. It carries only what
-// scenario 6 needs.
+// the table and throttle scenarios need.
 type queueListener struct {
 	// incoming carries the queued connections.
 	incoming chan net.Conn
@@ -117,8 +145,11 @@ func (l *queueListener) offer(t *testing.T, host string) net.Conn {
 }
 
 // pipeConn is one end of a net.Pipe reporting the remote address a scenario
-// chose, which is the only thing the per-address count is derived from.
+// chose, which is the only thing the per-address and per-group counts are
+// derived from.
 type pipeConn struct {
+	// Conn is the server's end of the pipe, answering everything this type
+	// does not override.
 	net.Conn
 	// remote is the address the wrapper buckets this connection under.
 	remote net.Addr
@@ -133,6 +164,169 @@ func heldBy(cl *connLimiter, host string) (held, tracked int) {
 	cl.mu.Lock()
 	defer cl.mu.Unlock()
 	return cl.counts[host], len(cl.counts)
+}
+
+// groupHeldBy is heldBy for the per-address-group table: how many connections
+// group currently holds and how many groups are tracked, read under the same
+// lock, since both tables have to move together.
+func groupHeldBy(cl *connLimiter, group string) (held, tracked int) {
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	return cl.groupCounts[group], len(cl.groupCounts)
+}
+
+// drain shuts raw and calls Accept once more, failing unless it reports
+// net.ErrClosed. It is how a scenario turns "the connection offered last was
+// refused, so Accept looped" into a return it can wait on: a refused
+// connection is never handed back, so the only observable end is the closed
+// queue behind it.
+func drain(t *testing.T, raw *queueListener, cl *connLimiter) {
+	t.Helper()
+
+	raw.Close()
+	if _, err := cl.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Accept() = %v after the queue was shut, want net.ErrClosed — the last "+
+			"connection offered should have been refused rather than returned", err)
+	}
+}
+
+// TestAddrGroup covers the key the per-address-group cap counts against. See
+// the file header for the scenario list and for why this test is in-package.
+func TestAddrGroup(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// why says what the row buys.
+		why  string
+		addr net.Addr
+		want string
+	}{
+		{
+			name: "a global IPv6 address is reduced to its /64",
+			why: "a /64 is what one household's router is delegated and what one host can " +
+				"draw privacy addresses from without limit, so it is the unit a per-host cap " +
+				"has to count once the address itself is free to vary",
+			addr: &net.TCPAddr{IP: net.ParseIP("2001:db8:1:2::abcd"), Port: 51320},
+			want: "2001:db8:1:2::/64",
+		},
+		{
+			name: "a fully-populated host half is masked away entirely",
+			why: "every bit below the prefix is the host's own choice, so none of them may " +
+				"survive into the key — a mask one bit short would split one /64 in two",
+			addr: &net.TCPAddr{IP: net.ParseIP("2001:db8:1:2:ffff:ffff:ffff:ffff"), Port: 51321},
+			want: "2001:db8:1:2::/64",
+		},
+		{
+			name: "a link-local address drops its zone along with its host half",
+			why: "addrHost's own reasoning: one host reached over two interfaces folds into one " +
+				"bucket rather than two, the conservative direction for a cap to err in",
+			addr: &net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 51322, Zone: "en0"},
+			want: "fe80::/64",
+		},
+		{
+			name: "a unique-local address is grouped like any other IPv6 one",
+			why: "a household LAN is as likely to number itself from fd00::/8 as to be " +
+				"delegated a global prefix, and nothing about the cap should depend on which",
+			addr: &net.TCPAddr{IP: net.ParseIP("fd00::1"), Port: 51323},
+			want: "fd00::/64",
+		},
+		{
+			name: "a 4-byte IPv4 address is its own group",
+			why: "an IPv4 host has one address, so there is nothing wider to group by on a " +
+				"home LAN — a /24 would make the whole household one bucket",
+			addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5).To4(), Port: 51324},
+			want: "10.0.0.5",
+		},
+		{
+			name: "a 16-byte IPv4 address is still its own group, not a /64",
+			why: "net.IPv4 builds the 16-byte mapped form, which is what a dual-stack listener " +
+				"hands back; read as IPv6 it would mask to ::ffff:0:0/64 and put every IPv4 " +
+				"client in the house into one group",
+			addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5), Port: 51325},
+			want: "10.0.0.5",
+		},
+		{
+			name: "an IPv4-mapped IPv6 literal is unmapped before grouping",
+			why: "the same failure as the row above, reached from the textual form a " +
+				"dual-stack socket reports",
+			addr: &net.TCPAddr{IP: net.ParseIP("::ffff:10.0.0.5"), Port: 51326},
+			want: "10.0.0.5",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the string addrGroup returned.
+			t.Parallel()
+
+			if got := addrGroup(tc.addr); got != tc.want {
+				t.Errorf("addrGroup(%v) = %q, want %q: %s", tc.addr, got, tc.want, tc.why)
+			}
+		})
+	}
+
+	fallbacks := []struct {
+		name string
+		addr net.Addr
+		want string
+	}{
+		{name: "a nil address", addr: nil, want: ""},
+		{name: "a TCP address with no IP at all", addr: &net.TCPAddr{}, want: "<nil>"},
+		{
+			name: "a Unix socket address",
+			addr: &net.UnixAddr{Name: "/run/mediaplayer.sock", Net: "unix"},
+			want: "/run/mediaplayer.sock",
+		},
+		{
+			name: "a UDP address",
+			addr: &net.UDPAddr{IP: net.IPv4(10, 0, 0, 5), Port: 51316},
+			want: "10.0.0.5:51316",
+		},
+	}
+
+	for _, tc := range fallbacks {
+		t.Run(tc.name+" groups exactly as addrHost keys it", func(t *testing.T) {
+			// Attributes checked: addrGroup's result against the literal and
+			// against addrHost's own answer for the same address.
+			t.Parallel()
+
+			// Not a second fallback policy: anything addrGroup cannot read as an
+			// IP takes addrHost's answer whole, so the two caps can never
+			// disagree about an address neither of them understands.
+			got := addrGroup(tc.addr)
+			if got != tc.want {
+				t.Errorf("addrGroup(%v) = %q, want %q", tc.addr, got, tc.want)
+			}
+			if host := addrHost(tc.addr); got != host {
+				t.Errorf("addrGroup(%v) = %q but addrHost = %q, want the two identical", tc.addr, got, host)
+			}
+		})
+	}
+
+	t.Run("two addresses in one /64 share a group and the neighbouring /64 does not", func(t *testing.T) {
+		// Attributes checked: equality of the two same-prefix keys, inequality
+		// of the neighbour's, and that the shared key is not either host key.
+		t.Parallel()
+
+		// The property the cap is built on, stated directly: a host rotating
+		// through privacy addresses inside its /64 stays in one group, and the
+		// household next door — one /64 over — is not counted against it.
+		first := addrGroup(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:2::1"), Port: 51330})
+		second := addrGroup(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), Port: 51331})
+		neighbour := addrGroup(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:3::a"), Port: 51332})
+
+		if first != second {
+			t.Errorf("addrGroup() = %q and %q for two addresses in one /64, want one key", first, second)
+		}
+		if first == neighbour {
+			t.Errorf("addrGroup() = %q for both 2001:db8:1:2::/64 and 2001:db8:1:3::/64, want "+
+				"neighbouring prefixes kept apart", first)
+		}
+		if first == addrHost(&net.TCPAddr{IP: net.ParseIP("2001:db8:1:2::1")}) {
+			t.Errorf("addrGroup() = %q is the host key itself, want the /64 it belongs to", first)
+		}
+	})
 }
 
 // TestAddrHost covers both branches of the key the per-address cap counts
@@ -233,9 +427,11 @@ func TestAddrHost(t *testing.T) {
 	})
 }
 
-// TestConnLimiterCounts checks the address table nothing outside the package
-// can see: that it holds an entry only while that address has a live
-// connection. See the file header for why this test is in-package.
+// TestConnLimiterCounts checks the per-address and per-group tables nothing
+// outside the package can see: that each holds an entry only while that
+// address or group has a live connection, and that a refusal by either cap
+// leaves the other's table as it found it. See the file header for why this
+// test is in-package.
 func TestConnLimiterCounts(t *testing.T) {
 	t.Parallel()
 
@@ -257,7 +453,7 @@ func TestConnLimiterCounts(t *testing.T) {
 		// buckets do. A key left at zero would turn a household's DHCP churn
 		// into a map that only grows.
 		raw := &queueListener{incoming: make(chan net.Conn, 8)}
-		limited := newLimitedListener(raw, 0, 2, logger)
+		limited := newLimitedListener(raw, ConnLimits{PerAddress: 2}, logger)
 
 		raw.offer(t, host)
 		first, err := limited.Accept()
@@ -310,7 +506,7 @@ func TestConnLimiterCounts(t *testing.T) {
 		// for the rest of the listener's life, on every shutdown that raced an
 		// incoming connection.
 		raw := &queueListener{incoming: make(chan net.Conn, 8)}
-		limited := newLimitedListener(raw, 1, 2, logger)
+		limited := newLimitedListener(raw, ConnLimits{Total: 1, PerAddress: 2}, logger)
 
 		raw.offer(t, host)
 		open, err := limited.Accept()
@@ -359,6 +555,168 @@ func TestConnLimiterCounts(t *testing.T) {
 		}
 		open.Close()
 	})
+
+	// An IPv6 host, so its group key (the /64) differs from its address key and
+	// an assertion on one table cannot be satisfied by reading the other.
+	const v6host, v6group = "2001:db8:1:2::42", "2001:db8:1:2::/64"
+
+	t.Run("both tables are emptied when a group's last connection closes", func(t *testing.T) {
+		// Attributes checked: the per-address and per-group counts and table
+		// sizes after one admission, and after that connection closes.
+		t.Parallel()
+
+		// The group table is bounded the same way the address table is — by
+		// open connections, not by every prefix that ever connected — or a
+		// network whose hosts rotate privacy addresses grows it without end.
+		raw := &queueListener{incoming: make(chan net.Conn, 8)}
+		limited := newLimitedListener(raw, ConnLimits{PerAddress: 2, PerAddressGroup: 4}, logger)
+
+		raw.offer(t, v6host)
+		conn, err := limited.Accept()
+		if err != nil {
+			t.Fatalf("Accept() = %v, want a connection", err)
+		}
+		if held, tracked := heldBy(limited, v6host); held != 1 || tracked != 1 {
+			t.Fatalf("after one admission the address holds %d and %d address(es) are tracked, "+
+				"want 1 and 1", held, tracked)
+		}
+		if held, tracked := groupHeldBy(limited, v6group); held != 1 || tracked != 1 {
+			t.Fatalf("after one admission the group holds %d and %d group(s) are tracked, "+
+				"want 1 and 1", held, tracked)
+		}
+
+		if err := conn.Close(); err != nil {
+			t.Fatalf("closing the connection: %v", err)
+		}
+		if held, tracked := heldBy(limited, v6host); held != 0 || tracked != 0 {
+			t.Errorf("after the close the address holds %d and %d address(es) are tracked, "+
+				"want 0 and 0", held, tracked)
+		}
+		if held, tracked := groupHeldBy(limited, v6group); held != 0 || tracked != 0 {
+			t.Errorf("after the close the group holds %d and %d group(s) are tracked, want 0 "+
+				"and 0 — a group that connects once and leaves must cost the table nothing",
+				held, tracked)
+		}
+	})
+
+	t.Run("a connection discarded on the shutdown path gives back its group slot", func(t *testing.T) {
+		// Attributes checked: the error the parked Accept returned, and both
+		// tables' counts and sizes afterwards.
+		t.Parallel()
+
+		// The parked Accept has taken a slot in both tables before waiting on
+		// the total cap; the shutdown path has to return both, or every
+		// shutdown that raced an incoming connection leaves its /64 one
+		// connection poorer.
+		raw := &queueListener{incoming: make(chan net.Conn, 8)}
+		limited := newLimitedListener(raw, ConnLimits{Total: 1, PerAddress: 2, PerAddressGroup: 4}, logger)
+
+		raw.offer(t, v6host)
+		open, err := limited.Accept()
+		if err != nil {
+			t.Fatalf("Accept() = %v, want a connection", err)
+		}
+
+		raw.offer(t, v6host)
+		parked := make(chan error, 1)
+		go func() {
+			_, err := limited.Accept()
+			parked <- err
+		}()
+
+		// Polling on the group table, the later of the two the parked Accept
+		// reserves, so both are known taken before the listener closes.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if count, _ := groupHeldBy(limited, v6group); count == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the second connection never took a group slot; it should be waiting " +
+					"on the total cap with one in hand")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		if err := limited.Close(); err != nil {
+			t.Fatalf("Close() = %v, want nil", err)
+		}
+		select {
+		case err := <-parked:
+			if !errors.Is(err, net.ErrClosed) {
+				t.Errorf("the parked Accept() = %v, want net.ErrClosed", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the parked Accept() did not return within 10s of Close()")
+		}
+
+		if held, tracked := heldBy(limited, v6host); held != 1 || tracked != 1 {
+			t.Errorf("after the shutdown the address holds %d and %d address(es) are tracked, "+
+				"want 1 and 1", held, tracked)
+		}
+		if held, tracked := groupHeldBy(limited, v6group); held != 1 || tracked != 1 {
+			t.Errorf("after the shutdown the group holds %d and %d group(s) are tracked, want 1 "+
+				"and 1: the discarded connection's group slot must come back, and the open "+
+				"one's must not", held, tracked)
+		}
+		open.Close()
+	})
+
+	t.Run("a group refusal leaves the per-address table as it found it", func(t *testing.T) {
+		// Attributes checked: the refused address's count, how many addresses
+		// are tracked, and the group's count after the refusal.
+		t.Parallel()
+
+		// The per-address check passes before the group says no, so an admit
+		// that counted as it went would already have charged the refused
+		// address. A refusal that kept that count would leave an address that
+		// never got a connection holding a slot for the life of the listener.
+		const admittedHost, refusedHost = "2001:db8:1:2::a", "2001:db8:1:2::b"
+		raw := &queueListener{incoming: make(chan net.Conn, 8)}
+		limited := newLimitedListener(raw, ConnLimits{PerAddress: 2, PerAddressGroup: 1}, logger)
+
+		raw.offer(t, admittedHost)
+		if _, err := limited.Accept(); err != nil {
+			t.Fatalf("Accept() = %v, want a connection", err)
+		}
+		raw.offer(t, refusedHost)
+		drain(t, raw, limited)
+
+		if held, tracked := heldBy(limited, refusedHost); held != 0 || tracked != 1 {
+			t.Errorf("after the group refused it the address holds %d and %d address(es) are "+
+				"tracked, want 0 and 1 — only the admitted address may hold a slot", held, tracked)
+		}
+		if held, _ := groupHeldBy(limited, v6group); held != 1 {
+			t.Errorf("after the refusal the group holds %d, want 1", held)
+		}
+	})
+
+	t.Run("a per-address refusal leaves the group table as it found it", func(t *testing.T) {
+		// Attributes checked: the group's count and how many groups are tracked
+		// after the refusal, and the address's own count.
+		t.Parallel()
+
+		// The mirror of the case above: a connection refused for its own
+		// address must not cost its whole /64 a slot on the way out, or one
+		// host flooding past its cap would shut its neighbours out too.
+		raw := &queueListener{incoming: make(chan net.Conn, 8)}
+		limited := newLimitedListener(raw, ConnLimits{PerAddress: 1, PerAddressGroup: 4}, logger)
+
+		raw.offer(t, v6host)
+		if _, err := limited.Accept(); err != nil {
+			t.Fatalf("Accept() = %v, want a connection", err)
+		}
+		raw.offer(t, v6host)
+		drain(t, raw, limited)
+
+		if held, tracked := groupHeldBy(limited, v6group); held != 1 || tracked != 1 {
+			t.Errorf("after the per-address refusal the group holds %d and %d group(s) are "+
+				"tracked, want 1 and 1", held, tracked)
+		}
+		if held, _ := heldBy(limited, v6host); held != 1 {
+			t.Errorf("after the refusal the address holds %d, want 1", held)
+		}
+	})
 }
 
 // TestLogRefusal checks the throttle connlimit_test.go's black-box scenario
@@ -380,7 +738,7 @@ func TestLogRefusal(t *testing.T) {
 		// line would cause.
 		var logged bytes.Buffer
 		logger := slog.New(slog.NewTextHandler(&logged, nil))
-		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, 0, 1, logger)
+		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{PerAddress: 1}, logger)
 
 		cl.logRefusal()
 		cl.logRefusal()
@@ -397,7 +755,7 @@ func TestLogRefusal(t *testing.T) {
 
 		var logged bytes.Buffer
 		logger := slog.New(slog.NewTextHandler(&logged, nil))
-		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, 0, 1, logger)
+		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{PerAddress: 1}, logger)
 
 		cl.logRefusal()
 		// Backdated rather than slept past: refusalLogInterval is a second,
@@ -425,7 +783,7 @@ func TestLogRefusal(t *testing.T) {
 		// could see the mistake immediately. Checked directly against the
 		// field rather than by racing a real refusal through Accept, which
 		// would only prove the same thing indirectly and more slowly.
-		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, 0, 1, nil)
+		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{PerAddress: 1}, nil)
 		if cl.logger == nil {
 			t.Fatal("connLimiter.logger is nil, want LimitConnections to have substituted one")
 		}
@@ -434,12 +792,12 @@ func TestLogRefusal(t *testing.T) {
 }
 
 // newLimitedListener is LimitConnections with its concrete type kept, so a
-// scenario can read the address table the exported signature hides behind a
-// net.Listener.
+// scenario can read the address and group tables the exported signature hides
+// behind a net.Listener.
 //
 // A type assertion at each call site would do the same job; this exists so the
 // assertion is made once and a change to the constructor's return type fails
-// here rather than in three places.
-func newLimitedListener(l net.Listener, maxTotal, maxPerAddress int, logger *slog.Logger) *connLimiter {
-	return LimitConnections(l, maxTotal, maxPerAddress, logger).(*connLimiter)
+// here rather than in every scenario that builds one.
+func newLimitedListener(l net.Listener, limits ConnLimits, logger *slog.Logger) *connLimiter {
+	return LimitConnections(l, limits, logger).(*connLimiter)
 }

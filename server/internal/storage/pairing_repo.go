@@ -664,6 +664,9 @@ type queryer interface {
 // given. There is no block to group a string by, and grouping it with itself
 // is the same as not grouping it, which is the correct answer for a value
 // this function cannot interpret as an address.
+//
+// internal/api's addrGroup applies the same rule to the listener's
+// connection cap; a change to one should be made to both.
 func addrGroup(addr string) string {
 	ip, err := netip.ParseAddr(addr)
 	if err != nil || !ip.Is6() || ip.Is4In6() {

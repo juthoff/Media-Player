@@ -481,14 +481,18 @@ func run(
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 
-	// See api.LimitConnections' doc for why both caps live in one wrapper in
-	// internal/api rather than here, why the per-address cap is checked
+	// See api.LimitConnections' doc for why the caps live in one wrapper in
+	// internal/api rather than here, why the per-address caps are checked
 	// ahead of the total one, and why this is not built on
 	// golang.org/x/net/netutil.LimitListener despite copying its shape. Zero
-	// disables either cap, matching every other numeric setting
-	// internal/config exposes; LimitConnections itself treats both-zero as
-	// "return the listener unwrapped" rather than a no-op wrapper.
-	listener = api.LimitConnections(listener, cfg.HTTP.MaxConnections, cfg.HTTP.MaxConnectionsPerAddress, logger)
+	// disables any cap, matching every other numeric setting internal/config
+	// exposes; LimitConnections itself treats all-zero as "return the
+	// listener unwrapped" rather than a no-op wrapper.
+	listener = api.LimitConnections(listener, api.ConnLimits{
+		Total:           cfg.HTTP.MaxConnections,
+		PerAddress:      cfg.HTTP.MaxConnectionsPerAddress,
+		PerAddressGroup: cfg.HTTP.MaxConnectionsPerAddressGroup,
+	}, logger)
 
 	if ready != nil {
 		ready(listener.Addr())
@@ -757,8 +761,8 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 
 	// Unlike the settings above, a zero cap is not a typo this server can
 	// tell apart from a deliberate choice — internal/config.Defaults ships
-	// both positive, so reaching zero here took an explicit override. It is
-	// still worth a line: every route including /healthz is unauthenticated
+	// all three positive, so reaching zero here took an explicit override. It
+	// is still worth a line: every route including /healthz is unauthenticated
 	// to a connection, so a cap left at zero is the one setting standing
 	// between an unauthenticated LAN host and the process running out of
 	// memory one connection at a time.
@@ -788,6 +792,31 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 				"one address can still claim every connection the total allows",
 			"maxConnections", cfg.HTTP.MaxConnections,
 			"maxConnectionsPerAddress", cfg.HTTP.MaxConnectionsPerAddress)
+	}
+	// The group cap has two ways to be legal and useless, one on either side.
+	// At or above the total it never binds, which is issue #365 back again. At
+	// or below the per-address cap, one device fills its whole /64 on its own
+	// and every other IPv6 device sharing that prefix — on a home LAN, usually
+	// every IPv6 device in the house — is refused while it does.
+	if cfg.HTTP.MaxConnectionsPerAddressGroup == 0 {
+		logger.WarnContext(ctx,
+			"no per-address-group connection cap is configured; a single IPv6 host can claim "+
+				"every connection the total cap allows by spreading across its own addresses")
+	}
+	if cfg.HTTP.MaxConnections > 0 && cfg.HTTP.MaxConnectionsPerAddressGroup >= cfg.HTTP.MaxConnections {
+		logger.WarnContext(ctx,
+			"the per-address-group connection cap is not below the total; "+
+				"one IPv6 host can still claim every connection the total allows",
+			"maxConnections", cfg.HTTP.MaxConnections,
+			"maxConnectionsPerAddressGroup", cfg.HTTP.MaxConnectionsPerAddressGroup)
+	}
+	if cfg.HTTP.MaxConnectionsPerAddress > 0 && cfg.HTTP.MaxConnectionsPerAddressGroup > 0 &&
+		cfg.HTTP.MaxConnectionsPerAddressGroup <= cfg.HTTP.MaxConnectionsPerAddress {
+		logger.WarnContext(ctx,
+			"the per-address-group connection cap is not above the per-address cap; "+
+				"one device can fill its /64 and lock out every other device sharing it",
+			"maxConnectionsPerAddress", cfg.HTTP.MaxConnectionsPerAddress,
+			"maxConnectionsPerAddressGroup", cfg.HTTP.MaxConnectionsPerAddressGroup)
 	}
 
 	for _, lib := range cfg.Libraries {

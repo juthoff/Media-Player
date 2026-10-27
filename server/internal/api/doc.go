@@ -149,16 +149,17 @@
 // chain above — it never reaches the chain — and each connection is real
 // memory on a 1 GB Pi.
 //
-// cmd/mediaserver owns the two settings and passes both to the one call that
-// wraps the listener; the per-address check runs first inside it, so a
-// connection over its own address's quota is refused before it can claim a
-// slot in the shared total at all. Deciding how a connection is admitted
-// lives here rather than in cmd/mediaserver for the reason the pairing
-// limiter does, that rationing a shared resource between callers is policy
-// and the entry point holds as little of that as it can. The two limits do
-// not consult each other: a caller inside its connection allowance is still
-// rate limited on the pairing routes, and a caller inside the pairing budget
-// is still refused a connection past the cap.
+// cmd/mediaserver owns the three settings and passes them to the one call
+// that wraps the listener; the per-address and per-address-group checks run
+// first inside it, so a connection over its address's or its /64's quota is
+// refused before it can claim a slot in the shared total at all. Deciding how
+// a connection is admitted lives here rather than in cmd/mediaserver for the
+// reason the pairing limiter does, that rationing a shared resource between
+// callers is policy and the entry point holds as little of that as it can.
+// The connection caps and the pairing limiter do not consult each other: a
+// caller inside its connection allowance is still rate limited on the pairing
+// routes, and a caller inside the pairing budget is still refused a
+// connection past the cap.
 //
 // # Redaction
 //

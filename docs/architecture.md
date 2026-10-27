@@ -204,11 +204,13 @@ for exactly that reason.
 
 Both kinds of traffic share one listener, and it is bounded before either
 credential is looked at, because a connection that never sends a request is
-still memory on a 1 GB Pi and authentication is per request. Two caps, both
+still memory on a 1 GB Pi and authentication is per request. Three caps, all
 settings, enforced by one wrapper in `server/internal/api/connlimit.go`: a
-per-address one that refuses a connection on the spot, checked first so one
-host cannot take the shared total for itself, and a total one that lets an
-existing connection's own close free the slot a new one is waiting on. See
+per-address one and a looser per-address-group one (an IPv6 `/64`, since one
+host can mint any number of addresses inside its own) that each refuse a
+connection on the spot, checked first so one host cannot take the shared total
+for itself, and a total one that lets an existing connection's own close free
+the slot a new one is waiting on. See
 the [README](../README.md#configuration) for the settings themselves.
 
 ## Data ownership

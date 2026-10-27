@@ -26,24 +26,26 @@
 // worth a second surface for. Every other setting is a scalar and can come
 // from a file or the environment; most of them can also come from a flag:
 //
-//	MEDIAPLAYER_CONFIG                            --config      path to the YAML file
-//	MEDIAPLAYER_HTTP_ADDR                         --http-addr   listen address
-//	MEDIAPLAYER_DATA_DIR                          --data-dir    where the index and the key go
-//	MEDIAPLAYER_LOG_LEVEL                         --log-level   debug, info, warn, error
-//	MEDIAPLAYER_LOG_FORMAT                        --log-format  text or json
-//	MEDIAPLAYER_STREAMING_SIGNING_KEY             (no flag)     HMAC key for stream URLs,
-//	                                                            generated when unset
-//	MEDIAPLAYER_STREAMING_LIFETIME                (no flag)     signed URL lifetime,
-//	                                                            5m by default, 1h at most
-//	MEDIAPLAYER_STREAMING_IDLE_TIMEOUT            (no flag)     stream idle timeout,
-//	                                                            2m by default
-//	MEDIAPLAYER_ADMIN_TOKEN                       (no flag)     credential for /api/v1/admin
-//	MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB          (no flag)     debug.SetMemoryLimit ceiling,
-//	                                                            unset by default
-//	MEDIAPLAYER_HTTP_MAX_CONNECTIONS              (no flag)     total connection cap,
-//	                                                            256 by default
-//	MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS  (no flag)     per-address connection cap,
-//	                                                            16 by default
+//	MEDIAPLAYER_CONFIG                                  --config      path to the YAML file
+//	MEDIAPLAYER_HTTP_ADDR                               --http-addr   listen address
+//	MEDIAPLAYER_DATA_DIR                                --data-dir    where the index and the key go
+//	MEDIAPLAYER_LOG_LEVEL                               --log-level   debug, info, warn, error
+//	MEDIAPLAYER_LOG_FORMAT                              --log-format  text or json
+//	MEDIAPLAYER_STREAMING_SIGNING_KEY                   (no flag)     HMAC key for stream URLs,
+//	                                                                  generated when unset
+//	MEDIAPLAYER_STREAMING_LIFETIME                      (no flag)     signed URL lifetime,
+//	                                                                  5m by default, 1h at most
+//	MEDIAPLAYER_STREAMING_IDLE_TIMEOUT                  (no flag)     stream idle timeout,
+//	                                                                  2m by default
+//	MEDIAPLAYER_ADMIN_TOKEN                             (no flag)     credential for /api/v1/admin
+//	MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB                (no flag)     debug.SetMemoryLimit ceiling,
+//	                                                                  unset by default
+//	MEDIAPLAYER_HTTP_MAX_CONNECTIONS                    (no flag)     total connection cap,
+//	                                                                  256 by default
+//	MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS        (no flag)     per-address connection cap,
+//	                                                                  16 by default
+//	MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS_GROUP  (no flag)     per-/64 connection cap,
+//	                                                                  128 by default
 //
 // The variable names are derived mechanically from the YAML paths they mirror,
 // so translating one into the other needs no lookup table. That matters because
@@ -52,9 +54,9 @@
 // the more mechanical the correspondence, the less room there is for them to
 // drift. Adding a setting here means adding it there.
 //
-// Seven settings have no flag, for two different reasons. Neither credential
+// Eight settings have no flag, for two different reasons. Neither credential
 // has one because a flag is visible in the process list to every user on the
-// machine, and both of these are secrets. The runtime memory limit, the two
+// machine, and both of these are secrets. The runtime memory limit, the three
 // connection caps and the two streaming durations have no flag for an
 // unrelated reason: each is a once-per-deployment tuning value, not something
 // worth overriding for a single invocation the way a listen address or a log
@@ -101,9 +103,9 @@
 // playback and not its server.
 //
 // The same restart-loop concern decides what a blank numeric or duration
-// variable does. Five are parsed rather than passed through —
-// MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB, the two connection caps and the two
-// streaming durations — so they are the five a blank value could fail to boot
+// variable does. Six are parsed rather than passed through —
+// MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB, the three connection caps and the two
+// streaming durations — so they are the six a blank value could fail to boot
 // on. An add-on options-form field left empty exports the variable set but
 // blank, not unset, so applyEnv trims it and treats what remains as unset
 // rather than as a parse failure: it falls through to whatever the file or

@@ -31,6 +31,9 @@ const (
 	// EnvHTTPMaxConnectionsPerAddress overrides http.maxConnectionsPerAddress,
 	// on EnvHTTPMaxConnections' own terms.
 	EnvHTTPMaxConnectionsPerAddress = "MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS"
+	// EnvHTTPMaxConnectionsPerAddressGroup overrides
+	// http.maxConnectionsPerAddressGroup, on EnvHTTPMaxConnections' own terms.
+	EnvHTTPMaxConnectionsPerAddressGroup = "MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS_GROUP"
 	// EnvDataDir overrides data.dir.
 	EnvDataDir = "MEDIAPLAYER_DATA_DIR"
 	// EnvLogLevel overrides log.level.
@@ -65,7 +68,7 @@ const (
 	// counterpart: it is a once-per-deployment hardware tuning value, not a
 	// per-invocation override. Its value is parsed rather than passed through —
 	// it has to be a whole number of MiB — and Load fails rather than ignoring a
-	// value that is not, once whitespace is trimmed off. The two connection caps
+	// value that is not, once whitespace is trimmed off. The three connection caps
 	// and the two streaming durations are the only others parsed this way. Of
 	// what is left, only MEDIAPLAYER_LOG_LEVEL is converted at all, and not on
 	// these terms — see the end of this comment; every other variable here
@@ -113,6 +116,9 @@ type file struct {
 		MaxConnections *int `yaml:"maxConnections"`
 		// MaxConnectionsPerAddress overrides HTTP.MaxConnectionsPerAddress.
 		MaxConnectionsPerAddress *int `yaml:"maxConnectionsPerAddress"`
+		// MaxConnectionsPerAddressGroup overrides
+		// HTTP.MaxConnectionsPerAddressGroup.
+		MaxConnectionsPerAddressGroup *int `yaml:"maxConnectionsPerAddressGroup"`
 	} `yaml:"http"`
 	// Data is the data: block, nil when the document has none.
 	Data *struct {
@@ -354,6 +360,9 @@ func applyFile(cfg *Config, path string) error {
 	if doc.HTTP != nil && doc.HTTP.MaxConnectionsPerAddress != nil {
 		cfg.HTTP.MaxConnectionsPerAddress = *doc.HTTP.MaxConnectionsPerAddress
 	}
+	if doc.HTTP != nil && doc.HTTP.MaxConnectionsPerAddressGroup != nil {
+		cfg.HTTP.MaxConnectionsPerAddressGroup = *doc.HTTP.MaxConnectionsPerAddressGroup
+	}
 	if doc.Data != nil && doc.Data.Dir != nil {
 		cfg.Data.Dir = *doc.Data.Dir
 	}
@@ -424,45 +433,60 @@ func applyFile(cfg *Config, path string) error {
 	return nil
 }
 
+// parseCapEnv parses v, the value of the connection-cap variable name, as a
+// whole number. set is false when v is blank once trimmed: that falls through
+// to the file or the default, on EnvRuntimeMemoryLimitMiB's own reasoning — an
+// operator leaving the field blank on the add-on's options form must not
+// boot-loop the server. Unlike the memory limit, a cap's default is not its
+// zero value, so falling through keeps the shipped cap rather than lifting it.
+// The returned error names the variable and quotes v as given.
+//
+// One function for all three caps so their parsing cannot drift apart, which
+// is what load_test.go's connectionCaps table would otherwise have to catch.
+func parseCapEnv(name, v string) (n int, set bool, err error) {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return 0, false, nil
+	}
+	n, err = strconv.Atoi(trimmed)
+	if errors.Is(err, strconv.ErrRange) {
+		return 0, false, fmt.Errorf("%s: %q is too large a number", name, v)
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("%s: %q is not a whole number", name, v)
+	}
+	return n, true, nil
+}
+
 // applyEnv applies the environment variables that are present. An unset
 // variable is left alone rather than read as an empty string, so exporting
-// nothing is the same as saying nothing. The five parsed variables —
-// EnvRuntimeMemoryLimitMiB, the two connection caps and the two streaming
+// nothing is the same as saying nothing. The six parsed variables —
+// EnvRuntimeMemoryLimitMiB, the three connection caps and the two streaming
 // durations — go further, treating one that is exported but blank the same as
 // one that was never exported at all; see EnvRuntimeMemoryLimitMiB's doc
-// comment for why, which the other four follow.
+// comment for why, which the other five follow.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
 	}
-	if v, ok := lookupEnv(EnvHTTPMaxConnections); ok {
-		// Blank once trimmed falls through to the file or default, on
-		// EnvRuntimeMemoryLimitMiB's own reasoning: this variable's own
-		// zero-value default already means "unset", so there is nothing a
-		// blank export would usefully change.
-		trimmed := strings.TrimSpace(v)
-		if trimmed != "" {
-			max, err := strconv.Atoi(trimmed)
-			if errors.Is(err, strconv.ErrRange) {
-				return fmt.Errorf("%s: %q is too large a number", EnvHTTPMaxConnections, v)
-			}
-			if err != nil {
-				return fmt.Errorf("%s: %q is not a whole number", EnvHTTPMaxConnections, v)
-			}
-			cfg.HTTP.MaxConnections = max
+	for _, c := range []struct {
+		name string
+		dst  *int
+	}{
+		{EnvHTTPMaxConnections, &cfg.HTTP.MaxConnections},
+		{EnvHTTPMaxConnectionsPerAddress, &cfg.HTTP.MaxConnectionsPerAddress},
+		{EnvHTTPMaxConnectionsPerAddressGroup, &cfg.HTTP.MaxConnectionsPerAddressGroup},
+	} {
+		v, ok := lookupEnv(c.name)
+		if !ok {
+			continue
 		}
-	}
-	if v, ok := lookupEnv(EnvHTTPMaxConnectionsPerAddress); ok {
-		trimmed := strings.TrimSpace(v)
-		if trimmed != "" {
-			max, err := strconv.Atoi(trimmed)
-			if errors.Is(err, strconv.ErrRange) {
-				return fmt.Errorf("%s: %q is too large a number", EnvHTTPMaxConnectionsPerAddress, v)
-			}
-			if err != nil {
-				return fmt.Errorf("%s: %q is not a whole number", EnvHTTPMaxConnectionsPerAddress, v)
-			}
-			cfg.HTTP.MaxConnectionsPerAddress = max
+		n, set, err := parseCapEnv(c.name, v)
+		if err != nil {
+			return err
+		}
+		if set {
+			*c.dst = n
 		}
 	}
 	if v, ok := lookupEnv(EnvDataDir); ok {
