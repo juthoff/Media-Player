@@ -262,8 +262,35 @@
 //     Status.Error, Counts.Unmatched, len(Report.Unmatched),
 //     Report.Truncated, and that the plain folder's file is in the report
 //     under naming.ReasonConfusableSeriesFolder
+//  30. a library no longer configured is neither walked nor allowed to hold
+//     back the sweep — #349's own reproduction: a root synced on an earlier
+//     boot keeps its row, because LibraryRepo.Sync never deletes one, and an
+//     unscoped scan by a Scanner configured without it must leave it alone
+//     while still counting as a scan of every root. Checks: Status.State and
+//     Status.Error, Report.Libraries' one LibraryID, that no Report.Unmatched
+//     entry names the dropped root, Counts, the names ffprobe and ffmpeg were
+//     asked about, ErrNotFound from MediaFiles().GetByLocation for a file
+//     added under the dropped root, the ID, UpdatedAt and DeletedAt of the
+//     dropped root's media_file rows and the ID of its Movie row, that its
+//     cached frame survived, that the superseded frame of the configured root
+//     was swept, and the one log record naming the dropped root — its level,
+//     and that neither it nor any other record carries the root's path
+//  31. a request naming a library no longer configured is refused whole —
+//     checks, for the dropped root alone and beside a configured one: that
+//     Start returns ErrNoSuchLibrary, that ffprobe ran no more, and
+//     Status.State and Status.StartedAt against the previous run's
+//  32. a Roots entry is matched by its cleaned spelling and by nothing looser —
+//     a table over a trailing separator, a redundant "." segment, the empty
+//     string alone and beside the root, the root's parent and a symbolic link
+//     to the root. Checks: Status.State, the names ffprobe was asked about,
+//     Report.Libraries, and the media_file rows under the root
 //
 // Out of scope:
+//   - A library row whose own path cleans to ".", against a Roots entry of "".
+//     The two would compare equal if the empty string were cleaned rather than
+//     ignored, but a row like that would make the scan walk the test's working
+//     directory, so scenario 32 states the empty string's half alone: on its
+//     own, and beside a real root, it trusts nothing.
 //   - The HTTP layer that maps these onto 202, 409 and 404. That mapping ships
 //     (#9) and is internal/api's subject; what is pinned here is the state and
 //     error a run produces, which the handlers only translate.
@@ -308,6 +335,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -781,6 +809,345 @@ func TestStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("a library no longer configured is neither walked nor allowed to hold back the sweep", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Report.Libraries'
+		// LibraryID, the LibraryID of every Report.Unmatched entry, Counts, the
+		// names ffprobe and ffmpeg were asked about, ErrNotFound for the file
+		// added under the dropped root, the ID, UpdatedAt and DeletedAt of its
+		// media_file rows and the ID of its Movie row, its cached frame, the
+		// superseded frame, and the log records naming it.
+		t.Parallel()
+
+		// #349. Removing a library from the configuration does not remove its
+		// row — LibraryRepo.Sync never deletes one — so the index goes on listing
+		// a root the operator has taken away. The first scan below runs while
+		// both are configured; the second is the next boot, configured with the
+		// films alone. Both roots then change, so that a walk of the dropped one
+		// would be visible in the probe log and in a new row, and the configured
+		// root's one film is re-encoded at a new size, stranding the frame it
+		// used to have: a sweep that ran takes it, one held back by a root it
+		// mistook for unscanned leaves it.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		ffmpeg := newFFmpeg(t)
+		cacheDir := newCacheDir(t)
+		films := writeTree(t, "Casablanca.mp4")
+		archive := writeTree(t, "Nosferatu.mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+			library.Library{Name: "Archiv", Type: library.TypeMovie, Path: archive},
+		)
+		filmRoot, archiveRoot := roots[0], roots[1]
+
+		first := runScan(t, scannerFrom(t, scanner.Options{
+			DB: db, Prober: probe.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			Thumbnailer: ffmpeg.thumbnailer(t), ThumbnailDir: cacheDir,
+			Roots: []string{films, archive},
+		}), scanner.Request{})
+		if first.State != scanner.StateCompleted {
+			t.Fatalf("the first scan ended %q (%s), want %q", first.State, first.Error,
+				scanner.StateCompleted)
+		}
+		archiveFrame := derivedImageID(t, db, archiveRoot.ID, "Nosferatu.mp4")
+		superseded := derivedImageID(t, db, filmRoot.ID, "Casablanca.mp4")
+		for _, id := range []string{archiveFrame, superseded} {
+			if !cachedFrameExists(t, cacheDir, id) {
+				t.Fatalf("the first scan cached no frame at %q; there is nothing for the second "+
+					"one to keep or to sweep", id)
+			}
+		}
+		archiveFiles, err := db.MediaFiles().ListByLibrary(t.Context(), archiveRoot.ID)
+		if err != nil {
+			t.Fatalf("listing the files under the archive: %v", err)
+		}
+		archiveMovies := moviesUnder(t, db, archiveRoot.ID)
+		if len(archiveFiles) != 1 || len(archiveMovies) != 1 {
+			t.Fatalf("the first scan left %d files and %d films under the archive, want 1 and 1",
+				len(archiveFiles), len(archiveMovies))
+		}
+
+		writeMedia(t, archive, "Metropolis.mp4", defaultFiller)
+		writeFile(t, filepath.Join(films, "Casablanca.mp4"), minimalMP4(t, "Casablanca.mp4", defaultFiller*4))
+		probesBefore := probe.probes(t)
+		extractionsBefore := ffmpeg.extractions(t)
+
+		s, recorder := recordingScannerFrom(t, scanner.Options{
+			DB: db, Prober: probe.prober(t), Extensions: indexedExtensions,
+			Thumbnailer: ffmpeg.thumbnailer(t), ThumbnailDir: cacheDir,
+			Roots: []string{films},
+		})
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted || status.Error != "" {
+			t.Fatalf("Status.State = %q (%q), want %q with no error — a root nobody configured "+
+				"is not one the scan failed to reach", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+		if status.Report == nil || len(status.Report.Libraries) != 1 ||
+			status.Report.Libraries[0].LibraryID != filmRoot.ID {
+			t.Fatalf("the report covers %+v, want the configured root %q alone", status.Report, filmRoot.ID)
+		}
+		for _, entry := range status.Report.Unmatched {
+			if entry.LibraryID != nil && *entry.LibraryID == archiveRoot.ID {
+				t.Errorf("Report.Unmatched carries %q under the dropped root, want nothing from a "+
+					"root that was never walked", entry.Path)
+			}
+		}
+		checkCounts(t, status.Counts, counts{seen: 1, updated: 1})
+
+		if gained := probesAfter(t, probe, probesBefore); !slices.Equal(gained, []string{"Casablanca.mp4"}) {
+			t.Errorf("the rescan probed %v, want only the re-encoded film — the dropped root's "+
+				"new file must not be read at all", gained)
+		}
+		if gained := extractionsAfter(t, ffmpeg, extractionsBefore); !slices.Equal(gained, []string{"Casablanca.mp4"}) {
+			t.Errorf("the rescan extracted frames from %v, want only the re-encoded film", gained)
+		}
+		if _, err := db.MediaFiles().GetByLocation(t.Context(), archiveRoot.ID, "Metropolis.mp4"); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("the file added under the dropped root = %v, want ErrNotFound — indexing it "+
+				"would put a library the operator removed back on the household's shelves", err)
+		}
+
+		// Left exactly as the first scan wrote it: a root that was not walked has
+		// told the scan nothing, so nothing under it may be updated or marked gone.
+		archiveAfter, err := db.MediaFiles().ListByLibrary(t.Context(), archiveRoot.ID)
+		if err != nil {
+			t.Fatalf("listing the files under the archive after the rescan: %v", err)
+		}
+		if len(archiveAfter) != len(archiveFiles) {
+			t.Fatalf("the archive holds %d files, want the %d it held before", len(archiveAfter),
+				len(archiveFiles))
+		}
+		for i, was := range archiveFiles {
+			got := archiveAfter[i]
+			if got.ID != was.ID || !got.UpdatedAt.Equal(was.UpdatedAt) || got.DeletedAt != nil {
+				t.Errorf("MediaFile{%s} under the archive is now ID %q updated %v deleted %v, want "+
+					"it untouched", was.RelativePath, got.ID, got.UpdatedAt, got.DeletedAt)
+			}
+		}
+		if movies := moviesUnder(t, db, archiveRoot.ID); len(movies) != 1 || movies[0].ID != archiveMovies[0].ID {
+			t.Errorf("the archive holds films %+v, want only %q", movies, archiveMovies[0].ID)
+		}
+
+		// The sweep ran — the dropped root does not count against "every root" —
+		// and it still spared the frame the dropped root's row names.
+		if !cachedFrameExists(t, cacheDir, archiveFrame) {
+			t.Errorf("the sweep took %q, which Movie{Nosferatu}.ImageID still names", archiveFrame)
+		}
+		if cachedFrameExists(t, cacheDir, superseded) {
+			t.Errorf("the superseded frame %q is still cached, want it swept — a root left out of "+
+				"the configuration must not make an unscoped scan read as a partial one", superseded)
+		}
+
+		named := recordsNamingLibrary(t, recorder, "Archiv")
+		if len(named) != 1 {
+			t.Fatalf("the log holds %d records naming the dropped root, want exactly one: the "+
+				"skip, said once per run", len(named))
+		}
+		if named[0].Level != slog.LevelInfo.String() {
+			t.Errorf("the skip was logged at %s, want %s — a root the operator removed is a "+
+				"configuration fact, not a fault", named[0].Level, slog.LevelInfo.String())
+		}
+		if strings.Contains(named[0].Raw, archive) {
+			t.Errorf("the skip record %s carries the root's path, want only its name", named[0].Raw)
+		}
+		if strings.Contains(recorder.written(), archive) {
+			t.Errorf("the log carries the dropped root's path %q, want it nowhere", archive)
+		}
+	})
+
+	t.Run("a request naming a library no longer configured is refused whole", func(t *testing.T) {
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4")
+		archive := writeTree(t, "Nosferatu.mp4")
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: films},
+			library.Library{Name: "Archiv", Type: library.TypeMovie, Path: archive},
+		)
+		filmRoot, archiveRoot := roots[0], roots[1]
+		s, recorder := recordingScannerFrom(t, scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions,
+			Roots: []string{films},
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error, scanner.StateCompleted)
+		}
+		before := s.Status()
+		probesBefore := fake.probes(t)
+		skipsBefore := len(recordsNamingLibrary(t, recorder, "Archiv"))
+
+		tests := []struct {
+			name       string
+			libraryIDs []string
+		}{
+			{
+				name:       "the dropped root alone, whose row the index still lists",
+				libraryIDs: []string{archiveRoot.ID},
+			},
+			{
+				name:       "a configured root beside the dropped one, which is refused whole",
+				libraryIDs: []string{filmRoot.ID, archiveRoot.ID},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: that Start returns ErrNoSuchLibrary, the number
+				// of probes since the previous run, the number of log records naming
+				// the dropped root, and Status.State and Status.StartedAt afterwards.
+				//
+				// Not parallel: the subtests share one scanner and one fake, and each
+				// asserts that the log did not grow.
+				if _, err := s.Start(t.Context(), scanner.Request{LibraryIDs: tc.libraryIDs}); !errors.Is(err, scanner.ErrNoSuchLibrary) {
+					t.Fatalf("Start() = %v, want ErrNoSuchLibrary — a root this boot was not "+
+						"configured with is one the server does not have, whatever the index "+
+						"still lists", err)
+				}
+				if gained := probesAfter(t, fake, probesBefore); len(gained) != 0 {
+					t.Errorf("the refused request probed %v, want nothing walked at all", gained)
+				}
+				if skips := len(recordsNamingLibrary(t, recorder, "Archiv")); skips != skipsBefore {
+					t.Errorf("the log holds %d records naming the dropped root after a refused "+
+						"request, want the %d the admitted run left — a refused Start skipped "+
+						"nothing and has nothing to say about it", skips, skipsBefore)
+				}
+
+				after := s.Status()
+				if after.State != before.State {
+					t.Errorf("Status.State = %q after a refused request, want the previous run's "+
+						"%q", after.State, before.State)
+				}
+				if after.StartedAt == nil || before.StartedAt == nil ||
+					!after.StartedAt.Equal(*before.StartedAt) {
+					t.Errorf("Status.StartedAt = %v after a refused request, want the previous "+
+						"run's %v", after.StartedAt, before.StartedAt)
+				}
+			})
+		}
+	})
+
+	t.Run("a Roots entry is matched by its cleaned spelling and by nothing looser", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			// roots spells the Scanner's configured Roots for a library whose row
+			// holds films.
+			roots func(t *testing.T, films string) []string
+			// trusted is whether that spelling names the row.
+			trusted bool
+		}{
+			{
+				name: "a trailing separator, which cleans away",
+				roots: func(_ *testing.T, films string) []string {
+					return []string{films + string(filepath.Separator)}
+				},
+				trusted: true,
+			},
+			{
+				name: "a redundant dot segment, which cleans away",
+				roots: func(_ *testing.T, films string) []string {
+					return []string{filepath.Dir(films) + string(filepath.Separator) + "." +
+						string(filepath.Separator) + filepath.Base(films)}
+				},
+				trusted: true,
+			},
+			{
+				name: "the empty string beside the root, which is ignored rather than fatal",
+				roots: func(_ *testing.T, films string) []string {
+					return []string{"", films}
+				},
+				trusted: true,
+			},
+			{
+				name: "the empty string alone, which names no directory",
+				roots: func(_ *testing.T, _ string) []string {
+					return []string{""}
+				},
+				trusted: false,
+			},
+			{
+				name: "the root's parent, which a prefix test would accept",
+				roots: func(_ *testing.T, films string) []string {
+					return []string{filepath.Dir(films)}
+				},
+				trusted: false,
+			},
+			{
+				name: "a symbolic link to the root, which is not resolved",
+				roots: func(t *testing.T, films string) []string {
+					link := filepath.Join(t.TempDir(), "Filme")
+					// Skipped rather than failed where the host refuses
+					// symlinks, the way the package's other symlink cases sit
+					// behind a unix build tag.
+					if err := os.Symlink(films, link); err != nil {
+						t.Skipf("this host cannot create a symlink: %v", err)
+					}
+					return []string{link}
+				},
+				trusted: false,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Status.State, the names ffprobe was asked
+				// about, Report.Libraries, and the media_file rows under the root.
+				t.Parallel()
+
+				db := openIndex(t)
+				fake := newFFprobe(t)
+				films := writeTree(t, "Casablanca.mp4")
+				roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+				s := scannerFrom(t, scanner.Options{
+					DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+					Roots: tc.roots(t, films),
+				})
+
+				status := runScan(t, s, scanner.Request{})
+				if status.State != scanner.StateCompleted {
+					t.Fatalf("Status.State = %q (%s), want %q", status.State, status.Error,
+						scanner.StateCompleted)
+				}
+				if status.Report == nil {
+					t.Fatal("Status.Report = nil after a completed scan")
+				}
+				indexed, err := db.MediaFiles().ListByLibrary(t.Context(), roots[0].ID)
+				if err != nil {
+					t.Fatalf("listing the files under the root: %v", err)
+				}
+
+				if tc.trusted {
+					if probed := fake.probedNames(t); !slices.Equal(probed, []string{"Casablanca.mp4"}) {
+						t.Errorf("ffprobe was asked about %v, want the root's one film — this "+
+							"spelling names the root once cleaned", probed)
+					}
+					if len(status.Report.Libraries) != 1 || status.Report.Libraries[0].LibraryID != roots[0].ID {
+						t.Errorf("Report.Libraries = %+v, want the root %q alone",
+							status.Report.Libraries, roots[0].ID)
+					}
+					if len(indexed) != 1 {
+						t.Errorf("the root holds %d indexed files, want 1", len(indexed))
+					}
+					return
+				}
+				if probed := fake.probes(t); len(probed) != 0 {
+					t.Errorf("ffprobe was asked about %v, want nothing — this spelling is not the "+
+						"root's path, and matching is exact after cleaning", probed)
+				}
+				if len(status.Report.Libraries) != 0 {
+					t.Errorf("Report.Libraries = %+v, want none", status.Report.Libraries)
+				}
+				if len(indexed) != 0 {
+					t.Errorf("the root holds %v, want nothing indexed", indexed)
+				}
+			})
+		}
+	})
+
 	t.Run("a root past the report's cap is truncated while the count stays true", func(t *testing.T) {
 		// Attributes checked: Status.State, len(Report.Unmatched),
 		// Report.Truncated, the Path of the first and last entry kept and the
@@ -937,10 +1304,12 @@ func TestStatus(t *testing.T) {
 
 		db := openIndex(t)
 		fake := newFFprobe(t)
-		s, recorder := recordingScanner(t, db, fake)
+		// Seeded before the scanner is built, because the Roots it is built with
+		// are the rows the index holds at that moment — see indexedRootPaths.
 		seedRoots(t, db,
 			library.Library{Name: "Extras", Type: library.TypeMovie, Path: truncated},
 			library.Library{Name: "Unreadable", Type: library.TypeMovie, Path: unreadable})
+		s, recorder := recordingScanner(t, db, fake)
 
 		if err := os.Chmod(unreadable, 0o000); err != nil {
 			t.Fatalf("making the second root unreadable: %v", err)
@@ -3949,4 +4318,44 @@ func decodeDropLog(t *testing.T, record logRecord) droppedByTierLog {
 		t.Fatalf("decoding the drop-count log line %q: %v", record.Raw, err)
 	}
 	return counts
+}
+
+// written returns everything the Scanner has logged so far, as the raw lines it
+// wrote them in, for a claim about the whole log — that a path appears nowhere
+// in it — rather than about any one decoded record.
+func (r *logRecorder) written() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.buf.String()
+}
+
+// recordsNamingLibrary returns every record the Scanner has written so far, at
+// any level, whose "library" attribute is name, in the order it wrote them.
+//
+// Every level, unlike logRecorder.warnings, because the skip of a root that is
+// no longer configured is logged at info (#349). Each line is decoded into a map
+// rather than into logRecord, so that a record carrying an attribute logRecord
+// types differently cannot fail the read; only Level, Message, Library and Raw
+// are filled in on what comes back.
+func recordsNamingLibrary(t *testing.T, recorder *logRecorder, name string) []logRecord {
+	t.Helper()
+
+	var found []logRecord
+	for _, line := range strings.Split(recorder.written(), "\n") {
+		if line == "" {
+			continue
+		}
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("decoding the log record %q: %v", line, err)
+		}
+		if named, _ := fields["library"].(string); named != name {
+			continue
+		}
+		level, _ := fields["level"].(string)
+		message, _ := fields["msg"].(string)
+		found = append(found, logRecord{Level: level, Message: message, Library: name, Raw: line})
+	}
+	return found
 }

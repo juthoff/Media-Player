@@ -390,7 +390,7 @@ func TestResolveRootsPropagatesAnIndexFailure(t *testing.T) {
 
 	s := deadScanner(t)
 
-	roots, everyRoot, err := s.resolveRoots(t.Context(), nil)
+	roots, everyRoot, _, err := s.resolveRoots(t.Context(), nil)
 	if err == nil {
 		t.Fatal("resolveRoots() = nil error against a closed index, want the read failure — a scan " +
 			"that cannot list the libraries must be refused rather than run over none of them")

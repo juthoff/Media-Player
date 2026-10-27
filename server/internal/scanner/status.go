@@ -57,9 +57,11 @@ type scanMode struct {
 	// allowEmptyRoot permits the removal pass to run for a root that walked to
 	// nothing. See Request.AllowEmptyRoot for what that costs.
 	allowEmptyRoot bool
-	// everyRoot records that the roots this run was given are every root the
-	// index holds, so a pass that reconciled all of them may make a statement
-	// about the whole library rather than about one root.
+	// everyRoot records that the roots this run was given are every root this
+	// boot was configured with, so a pass that reconciled all of them may make a
+	// statement about the whole library rather than about one root. Rows the
+	// index still holds for a root no longer configured do not count against
+	// it; see Options.Roots.
 	//
 	// It is the thumbnail sweep's precondition, and it rides here rather than on
 	// Request for the reason the type exists at all: a Request never reaches a

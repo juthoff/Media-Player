@@ -36,7 +36,10 @@ const thumbnailTempGlob = library.PrefixImage + "_*" + thumbnailExtension + ".*"
 // in the index, so their frames are in the referenced set regardless — this
 // clause buys no extra safety that the set does not already give, and is here so
 // that the rule can be stated in one sentence rather than resting on that
-// argument.
+// argument. The same argument is what lets "every root" mean every configured
+// root: a row this boot was not configured with is never visited, and its
+// titles' frames are protected by the referenced set exactly as a skipped
+// root's are.
 //
 // No sweep-blocking failures — blocking is that narrower list, not every root
 // failure the run had; scanAll keeps the two separately, and the wider one is

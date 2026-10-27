@@ -61,6 +61,10 @@
 //     DurationSeconds, ImageID or AddedAt does not, that an equal
 //     AbsoluteNumber behind a different pointer still matches, and that two
 //     rows both leaving AbsoluteNumber unset match
+//  6. a scanner built with no Roots trusts no library — checks: Status.State
+//     and Status.Error, that Report.Libraries is empty, the five counters, that
+//     ffprobe never ran, that no media_file row was written under the indexed
+//     root, and ErrNoSuchLibrary from a request naming that root (#349)
 //
 // Out of scope:
 //   - The indexing itself, which scan_test.go and rescan_test.go drive.
@@ -1004,19 +1008,80 @@ func scannerWith(t *testing.T, db *storage.DB, prober *media.Prober, logger *slo
 // is about the key sets its own.
 var testImageIDKey = []byte("a fixed key these scenarios all sign with")
 
+// indexedRootPaths is what scannerFrom defaults Options.Roots to when a scenario
+// leaves it nil, and what scannerWithConcurrency always passes: the path of
+// every library row the index holds at the moment the Scanner is built.
+//
+// That mirrors production, where cmd/mediaserver hands scanner.New the same
+// roots it has just given LibraryRepo.Sync, and internal/streaming's
+// newStreamer defaults its own Roots the same way. It is also why a scenario
+// seeds its roots before it builds its scanner: a row synced afterwards is one
+// this Scanner was never configured with, and is skipped exactly as a
+// de-configured one is (#349).
+//
+// Only nil is defaulted. A scenario that wants a Scanner trusting no root at all
+// passes []string{} rather than nil, which scannerFrom leaves untouched — and the
+// result here is never nil either, so an index holding no rows yet defaults to
+// that same empty set rather than to something a later default could refill.
+func indexedRootPaths(t *testing.T, db *storage.DB) []string {
+	t.Helper()
+
+	indexed, err := db.Libraries().List(t.Context())
+	if err != nil {
+		t.Fatalf("listing the indexed library roots for the default Roots: %v", err)
+	}
+	paths := make([]string, 0, len(indexed))
+	for _, root := range indexed {
+		paths = append(paths, root.Path)
+	}
+	return paths
+}
+
 // scannerFrom builds a Scanner from options a scenario assembled itself, and
 // shuts it down when the test ends.
 //
-// It is the one place this package calls scanner.New from with a Scanner to hand
-// back, so the shutdown newScanner describes is registered for every scenario
-// alike. thumbnail_test.go is why it takes whole Options rather than the three
-// values scannerWith does: a Scanner that generates thumbnails needs two more
-// fields set, and they belong to the scenarios that are about them.
+// Every constructor in this file reaches scanner.New through it, so the
+// shutdown newScanner describes is registered for every scenario alike;
+// substitution_unix_test.go's scannerWithConcurrency is the one helper that
+// calls New itself, and registers the same shutdown on its own.
+//
+// thumbnail_test.go is why it takes whole Options rather than the three values
+// scannerWith does: a Scanner that generates thumbnails needs two more fields
+// set, and they belong to the scenarios that are about them.
+//
+// A nil Roots is filled in from indexedRootPaths; see there for what that
+// trusts. Because the default is taken once, here, a scenario that seeds a
+// root after building its Scanner would scan nothing and pass every "nothing
+// changed" assertion vacuously — so the test fails at cleanup if the index
+// gained a root the default never saw.
 func scannerFrom(t *testing.T, opts scanner.Options) *scanner.Scanner {
 	t.Helper()
 
 	if opts.ImageIDKey == nil {
 		opts.ImageIDKey = testImageIDKey
+	}
+	if opts.Roots == nil && opts.DB != nil {
+		opts.Roots = indexedRootPaths(t, opts.DB)
+		defaulted, db := opts.Roots, opts.DB
+		t.Cleanup(func() {
+			// Registered before the shutdown below and so run after it: the
+			// last scan has finished, and the index, opened before this
+			// helper was called, is not closed until later still. Not
+			// t.Context(), for the reason the shutdown gives: it is already
+			// cancelled by the time cleanups run.
+			indexed, err := db.Libraries().List(context.Background())
+			if err != nil {
+				t.Errorf("listing the indexed library roots after the scenario: %v", err)
+				return
+			}
+			for _, root := range indexed {
+				if path := root.Path; !slices.Contains(defaulted, path) {
+					t.Errorf("the root %q was indexed after scannerFrom defaulted Roots, so this "+
+						"Scanner never trusted it; seed roots before building the Scanner, or "+
+						"pass Roots explicitly", path)
+				}
+			}
+		})
 	}
 	s, err := scanner.New(opts)
 	if err != nil {
@@ -1569,6 +1634,70 @@ func TestNew(t *testing.T) {
 		if probes := fake.probes(t); len(probes) != 1 {
 			t.Errorf("ffprobe was run %d times, want the one probe of the first scan — the "+
 				"second scanner has no ffprobe to run at all", len(probes))
+		}
+	})
+
+	t.Run("a scanner built with no Roots trusts no library", func(t *testing.T) {
+		// Attributes checked: Status.State and Status.Error, Report.Libraries,
+		// the five counters, the number of probes, the media_file rows under the
+		// indexed root, and the error from a request naming that root.
+		t.Parallel()
+
+		// Built through scanner.New directly rather than scannerFrom, which would
+		// fill Roots in from the index and so hide the very default this is about.
+		// A row in the index is not a root this boot was configured with —
+		// LibraryRepo.Sync never deletes one (#349) — so a Scanner told of no
+		// roots walks none, rather than falling back to everything it can list.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		root := writeTree(t, "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		s, err := scanner.New(scanner.Options{
+			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
+			ImageIDKey: testImageIDKey,
+		})
+		if err != nil {
+			t.Fatalf("New() with no Roots = %v, want a Scanner: an empty set of configured roots "+
+				"is a deployment with nothing to scan, not a programming fault", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), scanDeadline)
+			defer cancel()
+
+			if err := s.Shutdown(ctx); err != nil {
+				t.Errorf("shutting the scanner down: %v", err)
+			}
+		})
+
+		status := runScan(t, s, scanner.Request{})
+		if status.State != scanner.StateCompleted || status.Error != "" {
+			t.Fatalf("Status.State = %q (%q), want %q with no error — nothing configured is "+
+				"nothing to scan, and that is not a failure", status.State, status.Error,
+				scanner.StateCompleted)
+		}
+		if status.Report == nil {
+			t.Fatal("Status.Report = nil after a completed scan")
+		}
+		if len(status.Report.Libraries) != 0 {
+			t.Errorf("Report.Libraries = %+v, want none — the indexed root was never configured "+
+				"on this Scanner", status.Report.Libraries)
+		}
+		checkCounts(t, status.Counts, counts{})
+		if probes := fake.probes(t); len(probes) != 0 {
+			t.Errorf("ffprobe was asked about %v, want nothing walked at all", probes)
+		}
+		indexed, err := db.MediaFiles().ListByLibrary(t.Context(), roots[0].ID)
+		if err != nil {
+			t.Fatalf("listing the files under the unconfigured root: %v", err)
+		}
+		if len(indexed) != 0 {
+			t.Errorf("the unconfigured root holds %v, want nothing indexed", indexed)
+		}
+
+		if _, err := s.Start(t.Context(), scanner.Request{LibraryIDs: []string{roots[0].ID}}); !errors.Is(err, scanner.ErrNoSuchLibrary) {
+			t.Errorf("Start() naming the unconfigured root = %v, want ErrNoSuchLibrary — a root "+
+				"this boot was not configured with is one the server does not have", err)
 		}
 	})
 }

@@ -16,9 +16,11 @@ var (
 	ErrScanInProgress = errors.New("scanner: a scan is already running")
 
 	// ErrNoSuchLibrary reports that the request named a root the index does not
-	// hold. The request is refused whole rather than scanned for the roots that
-	// do exist: a caller that mistyped one identifier asked for something this
-	// server cannot do, and a partial scan reported as a success hides that.
+	// hold, or one it still holds that this boot was not configured with — see
+	// Options.Roots. The request is refused whole rather than scanned for the
+	// roots that do exist: a caller that mistyped one identifier asked for
+	// something this server cannot do, and a partial scan reported as a success
+	// hides that.
 	ErrNoSuchLibrary = errors.New("scanner: no such library")
 
 	// ErrClosed reports a Start after Shutdown. The index is closing behind it,

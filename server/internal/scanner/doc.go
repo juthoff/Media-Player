@@ -20,6 +20,20 @@
 // makes is therefore a removal it has to be sure of, which is what the empty-root
 // refusal below is for.
 //
+// # Which root is scanned
+//
+// The index is not evidence of configuration. LibraryRepo.Sync never deletes a
+// row, so a root an earlier boot was given stays in the index after the
+// operator has removed it, and walking it would run ffprobe and ffmpeg against
+// files nobody configured. resolveRoots therefore tests every row against
+// Options.Roots before a request is even matched; those two declarations carry
+// how membership is decided and what a request naming such a row gets back.
+//
+// As in internal/streaming, the check and the open are the same path: a kept
+// row carries the cleaned form it was tested in, and that is the string the
+// walk opens. A row that is skipped is left exactly as it was — neither walked
+// nor tombstoned nor reaped, since all three happen per scanned root.
+//
 // # One scan at a time, in the background
 //
 // Start admits a scan, launches it and returns. A second Start while one is
@@ -629,11 +643,13 @@
 // Three things have to hold before anything is deleted, and each closes a
 // different way of collecting a frame that is still wanted. The run has to have
 // covered every configured root, because a scan of some of them is not a
-// statement about the library. No root's failure may have left something this
-// run cannot account for: one that failed before writing anything, with its
-// index rows still readable, left its half of the index exactly as the last
-// scan wrote it and had those rows protect its own untitled frames on the way
-// out — a walk, the empty-root guard or a probe pass, in that shape. Anything
+// statement about the library. A row this boot was not configured with does not
+// count against that: it is never scanned at all, and its titles' frames stay
+// safe because the live set is read from every title row, scanned or not. No
+// root's failure may have left something this run cannot account for: one
+// that failed before writing anything, with its index rows still readable,
+// left its half of the index exactly as the last scan wrote it and had those
+// rows protect its own untitled frames on the way out — a walk, the empty-root guard or a probe pass, in that shape. Anything
 // else still blocks: a root whose own index read is what failed, because that
 // read is the one thing the protection above needs and there is then nothing
 // to derive it from, on the same footing as a root that failed after it may

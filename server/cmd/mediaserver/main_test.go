@@ -92,6 +92,9 @@
 //     `streamingUnsigned` key of the body the first of those answers; that the
 //     configured token appears nowhere on the stderr stream; and run's return
 //     value
+//  19. the configured roots reach the scanner — checks: the status of
+//     POST /api/v1/admin/scan naming the configured root by the identifier the
+//     index gave it, and run's return value
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -1737,6 +1740,65 @@ func TestRun(t *testing.T) {
 				grant.ExpiresAt.UTC(), earliest.UTC(), latest.UTC(), lifetime,
 				before.Add(streaming.DefaultLifetime).UTC(), streaming.DefaultLifetime,
 				before.Add(idleTimeout).UTC())
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("the configured roots reach the scanner", func(t *testing.T) {
+		// Attributes checked: the status of POST /api/v1/admin/scan naming the
+		// configured root, and run's return value.
+		t.Parallel()
+
+		// A Scanner built with no roots is a legal one — it admits every scan
+		// and covers nothing — so the internal/scanner suite cannot notice run
+		// forgetting to pass them. Naming the root by identifier is what makes
+		// that visible from here: a root the Scanner was not given is refused
+		// with 404, exactly as one the index does not hold.
+		const adminToken = "0123456789abcdef0123456789abcdef"
+
+		mount := t.TempDir()
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		document := fmt.Sprintf(
+			"libraries:\n  - name: Filme\n    type: movie\n    path: %q\n"+
+				"admin:\n  token: %s\n",
+			mount, adminToken)
+		if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		// Read straight from the index rather than through the API, since no
+		// operation lists library rows and the identifier is minted at startup.
+		db, err := sql.Open("sqlite", "file:"+filepath.Join(dataDir, "index.db"))
+		if err != nil {
+			t.Fatalf("opening the index directly: %v", err)
+		}
+		defer db.Close()
+		var libraryID string
+		if err := db.QueryRow(`SELECT id FROM library WHERE path = ?`, mount).Scan(&libraryID); err != nil {
+			t.Fatalf("reading the configured root's identifier: %v", err)
+		}
+
+		// The root is empty, so the run itself is refused per root moments
+		// later. Admission is the whole assertion: it is decided against the
+		// roots run handed the Scanner, before anything is walked.
+		resp, body := request(t, server.addr, http.MethodPost, "/api/v1/admin/scan", adminToken,
+			gen.ScanRequest{LibraryIds: &[]gen.Id{libraryID}})
+		if resp.StatusCode != http.StatusAccepted {
+			t.Errorf("POST /api/v1/admin/scan naming the configured root = %d, want %d — a 404 "+
+				"means run built the scanner without the roots it synced (body: %s)",
+				resp.StatusCode, http.StatusAccepted, body)
 		}
 
 		cancel()

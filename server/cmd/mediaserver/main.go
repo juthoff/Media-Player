@@ -378,6 +378,7 @@ func run(
 		Logger:             logger,
 		NumberingOverrides: numberingOverrides(cfg),
 		ImageIDKey:         imageIDKey,
+		Roots:              libraryPaths(libraries),
 	})
 	if err != nil {
 		return err
@@ -655,22 +656,23 @@ func configuredLibraries(cfg config.Config) []library.Library {
 }
 
 // libraryPaths extracts the configured root paths, for streaming.Options.Roots
-// — the set a stored library row's path is checked against before the streamer
-// will open anything beneath it.
+// and scanner.Options.Roots — the set a stored library row's path is checked
+// against before the streamer will open anything beneath it, or the scanner
+// walk it.
 //
 // It exists because the index is not evidence of configuration. Library
 // reconciliation never deletes a row, so a root an operator has since removed
 // from the configuration still resolves out of the index on every later boot,
-// and without this list the streamer would go on serving files under it. What
-// this boot was actually given has to travel there separately, and this is the
-// carrier.
+// and without this list the streamer would go on serving files under it and
+// every scan would go on probing them. What this boot was actually given has to
+// travel there separately, and this is the carrier.
 //
-// Takes the slice Sync itself returned, not a second pass over cfg: streaming
-// matches these paths against a stored row exactly, so a value read back from
-// storage is structurally guaranteed to agree with it, where re-deriving from
-// cfg would only coincidentally agree for as long as syncOne keeps writing a
-// root's path back unchanged. Empty when nothing is configured, which
-// correctly leaves the streamer trusting no root at all.
+// Takes the slice Sync itself returned, not a second pass over cfg: both
+// consumers match these paths against a stored row exactly, so a value read
+// back from storage is structurally guaranteed to agree with it, where
+// re-deriving from cfg would only coincidentally agree for as long as syncOne
+// keeps writing a root's path back unchanged. Empty when nothing is
+// configured, which correctly leaves both trusting no root at all.
 func libraryPaths(libraries []library.Library) []string {
 	paths := make([]string, len(libraries))
 	for i, lib := range libraries {

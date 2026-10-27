@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -83,6 +84,22 @@ type Options struct {
 	// so a field added there would silently vanish before reconcileSeries
 	// ever saw it.
 	NumberingOverrides map[string]map[string]naming.Override
+	// Roots is the set of library root paths cmd/mediaserver was actually
+	// configured with this boot. A library row whose path is outside this set
+	// is never walked, probed or thumbnailed, because the index is not evidence
+	// of configuration: LibraryRepo.Sync never deletes a row, so a root an
+	// earlier boot configured stays in the index for as long as that index
+	// survives. streaming.Options.Roots holds the playback side to the same set.
+	//
+	// Membership is exact after filepath.Clean — not a prefix test, and no
+	// symlink is resolved on either side. A caller should therefore pass the
+	// same values it hands LibraryRepo.Sync rather than a separately derived
+	// list. Duplicate entries are harmless, and empty ones are ignored.
+	//
+	// Nil or empty means no root is trusted and every scan covers nothing.
+	// That is not an error: it is the correct state for a deployment that
+	// configures no libraries at all.
+	Roots []string
 }
 
 // Scanner reconciles the files on the mount against the index.
@@ -119,6 +136,10 @@ type Scanner struct {
 	// against a nil map are safe, so reconcileSeries needs no separate check
 	// for a Scanner with none configured.
 	numberingOverrides map[string]map[string]naming.Override
+	// roots is Options.Roots as a set, each entry filepath.Clean'd once here so
+	// resolveRoots normalises only the stored row it is testing. Never nil, and
+	// empty when no library was configured — in which state no root is scanned.
+	roots map[string]struct{}
 
 	// ctx is the lifetime of every scan this Scanner runs. It is stored rather
 	// than passed in because a scan belongs to the process and not to the
@@ -182,7 +203,9 @@ type Scanner struct {
 //
 // A missing ffprobe or ffmpeg is deliberately not among them. Both are facts
 // about the machine, and cmd/mediaserver warns about each at startup rather than
-// refusing to boot.
+// refusing to boot. Nor is anything about Roots: nil or empty is a deployment
+// that configures no library, and its Scanner admits scans that cover nothing,
+// while an entry the index holds no row for simply matches nothing.
 func New(opts Options) (*Scanner, error) {
 	switch {
 	case opts.DB == nil:
@@ -216,6 +239,16 @@ func New(opts Options) (*Scanner, error) {
 		thumbnailConcurrency = defaultThumbnailConcurrency
 	}
 
+	// Empty entries are skipped rather than cleaned: filepath.Clean("") is ".",
+	// and keying that in would trust the process's working directory.
+	roots := make(map[string]struct{}, len(opts.Roots))
+	for _, r := range opts.Roots {
+		if r == "" {
+			continue
+		}
+		roots[filepath.Clean(r)] = struct{}{}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Scanner{
@@ -230,6 +263,7 @@ func New(opts Options) (*Scanner, error) {
 		thumbnailConcurrency: thumbnailConcurrency,
 		imageIDKey:           opts.ImageIDKey,
 		numberingOverrides:   opts.NumberingOverrides,
+		roots:                roots,
 
 		ctx:    ctx,
 		cancel: cancel,
@@ -301,10 +335,11 @@ func overridableMode(m library.NumberingMode) bool {
 //
 // It returns ErrUnscopedEmptyRoot when AllowEmptyRoot named no library,
 // ErrScanInProgress when one is already running, ErrNoSuchLibrary when the
-// request names a root the index does not hold, and ErrClosed after Shutdown —
-// or, if the index itself would not answer, whatever storage said, wrapped. A
-// scan that is admitted and then fails reports that through Status.Error
-// instead; by then the caller has already been told it began.
+// request names a root the index does not hold or this boot was not configured
+// with, and ErrClosed after Shutdown — or, if the index itself would not
+// answer, whatever storage said, wrapped. A scan that is admitted and then
+// fails reports that through Status.Error instead; by then the caller has
+// already been told it began.
 func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
 	// Refused before the index is even read. Everything else here is a question
 	// about state that may have changed since the caller decided; this is a
@@ -317,7 +352,7 @@ func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
 	// a mutex across a query would block every Status poll for its duration. Two
 	// callers racing here both resolve and one then loses the flag below, which
 	// is the same outcome as resolving under the lock.
-	roots, everyRoot, err := s.resolveRoots(ctx, req.LibraryIDs)
+	roots, everyRoot, skipped, err := s.resolveRoots(ctx, req.LibraryIDs)
 	if err != nil {
 		return Status{}, err
 	}
@@ -330,6 +365,13 @@ func (s *Scanner) Start(ctx context.Context, req Request) (Status, error) {
 		return Status{}, ErrClosed
 	case s.done != nil:
 		return Status{}, ErrScanInProgress
+	}
+
+	// Said only once a run is admitted: a refused Start skipped nothing, and a
+	// client retrying a 409 would otherwise repeat these lines for scans that
+	// never happened.
+	for _, name := range skipped {
+		s.logger.InfoContext(ctx, "skipped a library root this boot was not configured with", "library", name)
 	}
 
 	s.state = StateRunning
@@ -411,22 +453,46 @@ func (s *Scanner) Shutdown(ctx context.Context) error {
 // library have to produce the same report whichever way the request was written,
 // and a repeated identifier has to scan a root once.
 //
-// A request naming a root the index does not hold is refused whole rather than
-// scanned for the ones it does: a caller that mistyped one identifier asked for
+// Only rows whose path is among Options.Roots are candidates at all. Every other
+// row is a library an earlier boot configured and this one did not, and is
+// skipped before the request is even matched, so naming one by identifier is the
+// same mistake as naming a row that does not exist. A kept row is returned with
+// its path cleaned, so that the walk opens exactly the string that was checked.
+// For an unscoped request the third return names the skipped rows — by name,
+// never by path — for Start to log once it has admitted a run.
+//
+// A request naming a root that is not a candidate is refused whole rather than
+// scanned for the ones that are: a caller that mistyped one identifier asked for
 // something this server cannot do, and reporting a partial scan as a success
 // hides that.
 //
-// The second return reports whether those roots are every root the index holds.
-// It is a scan-wide fact that exists nowhere else: only the resolved roots and a
+// The second return reports whether those roots are every configured root. It is
+// a scan-wide fact that exists nowhere else: only the resolved roots and a
 // scanMode reach a run, so a pass that has to know it saw the whole library —
 // the thumbnail sweep — is told here or is not told at all.
-func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.Library, bool, error) {
-	all, err := s.db.Libraries().List(ctx)
+func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.Library, bool, []string, error) {
+	indexed, err := s.db.Libraries().List(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("resolving the libraries to scan: %w", err)
+		return nil, false, nil, fmt.Errorf("resolving the libraries to scan: %w", err)
 	}
+
+	all := make([]library.Library, 0, len(indexed))
+	var skipped []string
+	for _, root := range indexed {
+		cleaned := filepath.Clean(root.Path)
+		if _, ok := s.roots[cleaned]; !ok {
+			skipped = append(skipped, root.Name)
+			continue
+		}
+		root.Path = cleaned
+		all = append(all, root)
+	}
+
+	// INVARIANT: "every root" leaves out rows this boot was not configured with;
+	// the sweep stays safe only because ReferencedIDs reads the whole index,
+	// those rows too.
 	if len(wanted) == 0 {
-		return all, true, nil
+		return all, true, skipped, nil
 	}
 
 	wantedIDs := make(map[string]struct{}, len(wanted))
@@ -445,13 +511,16 @@ func (s *Scanner) resolveRoots(ctx context.Context, wanted []string) ([]library.
 		}
 	}
 	if len(wantedIDs) > 0 {
-		return nil, false, ErrNoSuchLibrary
+		return nil, false, nil, ErrNoSuchLibrary
 	}
 	// A request that names every root covers the library as completely as one
 	// that named none. What the sweep downstream needs to know is that every
 	// root was reconciled, not how the request was spelled, and two requests
 	// that scan the same library have to do the same thing.
-	return roots, len(roots) == len(all), nil
+	//
+	// No skipped names come back from here: a scoped request never asked for
+	// the rows this boot dropped, so leaving them out is not a skip worth saying.
+	return roots, len(roots) == len(all), nil, nil
 }
 
 // run scans every root and records how it went.

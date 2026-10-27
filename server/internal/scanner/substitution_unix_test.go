@@ -98,6 +98,8 @@ import (
 //
 // The size is stated rather than defaulted because it is half of what makes the
 // ordering above deterministic: the hooks have to cover every slot in the pool.
+// Roots is defaulted, through the same indexedRootPaths scannerFrom uses, to
+// every root the index holds when this is called.
 func scannerWithConcurrency(t *testing.T, db *storage.DB, fake *fakeFFprobe, concurrency int) *scanner.Scanner {
 	t.Helper()
 
@@ -108,6 +110,7 @@ func scannerWithConcurrency(t *testing.T, db *storage.DB, fake *fakeFFprobe, con
 		Logger:           discardLogger(),
 		ProbeConcurrency: concurrency,
 		ImageIDKey:       testImageIDKey,
+		Roots:            indexedRootPaths(t, db),
 	})
 	if err != nil {
 		t.Fatalf("scanner.New() = %v, want a Scanner", err)
