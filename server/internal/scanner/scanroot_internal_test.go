@@ -44,7 +44,9 @@
 //     the cancellation hangs off was written
 //  6. scanRoot hands back the collision of every lookalike row it reports
 //     (#458), for a series root holding an episode pair, a season-folder pair
-//     and a series-folder pair, and for a movie root — checks: the returned
+//     and a series-folder pair, for one whose withheld folder "1883" holds a
+//     Latin title and its all-Cyrillic twin, the Cyrillic one written out
+//     (#533), and for a movie root — checks: the returned
 //     collisions map whole, keyed by each row's escaped Path, with each
 //     Group and Claimant; that the Path of every unmatched row in
 //     tierLookalike is a key in it; and that a movie root's map is nil
@@ -471,6 +473,9 @@ func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
 		episodeTwin = "Dark/Season 01/02 - Lu" + combiningGraphemeJoiner + combiningDiaeresis + "gen.mp4"
 		// seriesTwin is the Fringe folder with the joiner appended.
 		seriesTwin = "Fringe" + combiningGraphemeJoiner
+		// cyrillicCap is "Сар" — U+0421, U+0430 and U+0440 — every letter
+		// Cyrillic, drawing exactly like the Latin "Cap".
+		cyrillicCap = string(rune(0x0421)) + string(rune(0x0430)) + string(rune(0x0440))
 	)
 
 	tests := []struct {
@@ -505,6 +510,26 @@ func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
 				"Lost/ Season 01/01 - Kopie.mp4":         {Group: "Lost/ Season 01", Claimant: "Lost/ Season 01"},
 				"Fringe/Season 01/01 - Pilot.mp4":        {Group: "Fringe", Claimant: "Fringe"},
 				seriesTwin + "/Season 01/01 - Pilot.mp4": {Group: "Fringe", Claimant: seriesTwin},
+			},
+		},
+		{
+			// A Cyrillic title and its Latin twin loose in "1883", which the
+			// folder's joiner twin withholds whole (#533). The Cyrillic row's
+			// Path is the only one the script rule writes out, and it must still
+			// be the key its collision is filed under.
+			name: "a series root with a cross-script pair in a withheld folder of digits",
+			kind: library.TypeSeries,
+			files: []string{
+				"1883/01 - Cap.mp4",
+				"1883/01 - " + cyrillicCap + ".mp4",
+				"1883" + combiningGraphemeJoiner + "/Season 1/01 - Pilot.mp4",
+			},
+			want: map[string]naming.Collision{
+				"1883/01 - Cap.mp4":                 {Group: "1883", Claimant: "1883"},
+				"1883/01 - " + cyrillicCap + ".mp4": {Group: "1883", Claimant: "1883"},
+				"1883" + combiningGraphemeJoiner + "/Season 1/01 - Pilot.mp4": {
+					Group: "1883", Claimant: "1883" + combiningGraphemeJoiner,
+				},
 			},
 		},
 		{

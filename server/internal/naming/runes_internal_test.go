@@ -149,9 +149,21 @@ const (
 	// cyrillicSmallEn is U+043D CYRILLIC SMALL LETTER EN, which draws like a
 	// small capital Latin "H".
 	cyrillicSmallEn = string(rune(0x043D))
+	// cyrillicCapitalPe is U+041F CYRILLIC CAPITAL LETTER PE, which draws like
+	// greekCapitalPi.
+	cyrillicCapitalPe = string(rune(0x041F))
+	// cyrillicCapitalGhe is U+0413 CYRILLIC CAPITAL LETTER GHE, which draws
+	// like greekCapitalGamma.
+	cyrillicCapitalGhe = string(rune(0x0413))
 	// greekCapitalAlpha is U+0391 GREEK CAPITAL LETTER ALPHA, which draws like
 	// Latin "A".
 	greekCapitalAlpha = string(rune(0x0391))
+	// greekCapitalPi is U+03A0 GREEK CAPITAL LETTER PI, which draws like
+	// cyrillicCapitalPe: a pair of lookalikes with no Latin letter in either.
+	greekCapitalPi = string(rune(0x03A0))
+	// greekCapitalGamma is U+0393 GREEK CAPITAL LETTER GAMMA, which draws like
+	// cyrillicCapitalGhe.
+	greekCapitalGamma = string(rune(0x0393))
 	// greekSmallOmicron is U+03BF GREEK SMALL LETTER OMICRON, a homoglyph of
 	// Latin "o".
 	greekSmallOmicron = string(rune(0x03BF))
@@ -188,6 +200,7 @@ const (
 	// Latin "Cap" (#504).
 	cyrillicCap = cyrillicCapitalEs + cyrillicSmallA + cyrillicSmallEr
 	// cyrillicCapEscaped is cyrillicCap as EscapeLookalikePath writes it in a
-	// path whose dominant script is not Cyrillic: one escape per letter.
+	// path whose dominant script is not Cyrillic, or in one with no letters
+	// but these, which is judged against Latin (#533): one escape per letter.
 	cyrillicCapEscaped = `\u{421}\u{430}\u{440}`
 )

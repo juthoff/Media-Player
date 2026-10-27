@@ -41,22 +41,29 @@
 //     combining acute in a Latin path escaped, the acute with it; Latin
 //     letters in a Cyrillic path escaped while its Latin extension stays
 //     raw; a tie both ways round, the later script escaped; a lone Latin
-//     letter in a Cyrillic title numbers and dashes outweigh, escaped,
-//     and an all-Cyrillic title among them left raw; a Japanese title of
-//     Han, Hiragana and Katakana in a Latin path, and Latin letters in a
-//     Han path, left raw because restrictiveScriptSets pairs them; a
-//     Common modifier letter apostrophe never counted nor escaped in
-//     either script's path; and a Latin extension on a Cyrillic path, a
-//     Cyrillic letter inside a Latin path's extension, left raw, while a
-//     Cyrillic word after a file name's leading dot or after a dot in a
-//     folder, which is no extension, is escaped
+//     letter in a Cyrillic title numbers and dashes outweigh, escaped; a
+//     path whose letters are all Cyrillic, or all Greek, judged against
+//     Latin and escaped letter by letter (#533) — an all-Cyrillic title
+//     among numbers, an all-Cyrillic path with a Latin extension, which
+//     stays raw, and one with a Common modifier letter apostrophe, which
+//     stays raw too — while an all-Han, all-Katakana, all-Hangul or
+//     all-Latin "Anfänge" path, and one with no letters at all, is left
+//     raw; a Japanese title of Han, Hiragana and Katakana in a Latin path,
+//     and Latin letters in a Han path, left raw because
+//     restrictiveScriptSets pairs them; a Common modifier letter
+//     apostrophe never counted nor escaped in a Latin path; and a Cyrillic
+//     letter inside a Latin path's extension left raw, while a Cyrillic
+//     word after a file name's leading dot or after a dot in a folder,
+//     which is no extension, is escaped
 //  2. every lookalike pair numbering_test.go withholds a slot or a season
 //     for comes out told apart, the pure cross-script pair "Cap" and
-//     Cyrillic "Сар" among them (#504) — checks: the two escaped paths
-//     differ, each escaped segment is a fixed point of renderedName and the
-//     last also of renderedFileName, the two escaped paths' renderings
-//     differ, and, where a row names one, the exact escaped form of its
-//     first path
+//     Cyrillic "Сар" among them (#504), under a Latin series folder and
+//     under the letterless "1883" (#533), and a Cyrillic "ПГ" beside a
+//     Greek "ΠΓ" with no Latin letter in either — checks: the two escaped
+//     paths differ, each escaped segment is a fixed point of renderedName
+//     and the last also of renderedFileName, the two escaped paths'
+//     renderings differ, and, where a row names them, the exact escaped
+//     form of either path
 //  3. the escape covers renderedName across the whole code space — checks:
 //     for every rune r such that renderedName changes "a"+r+"b" or "x"+r,
 //     EscapeLookalikePath of that string does not contain r raw and is a fixed
@@ -75,15 +82,18 @@
 //     fast path of #490 turns on, and paths mixing scripts (#504) — Cyrillic,
 //     Greek and Japanese letters in Latin paths, Latin letters in Cyrillic,
 //     Greek and Han paths, a cross-script tie, a Cyrillic letter under a
-//     combining acute, and Cyrillic letters in an extension — checks: the
-//     result is valid UTF-8,
+//     combining acute, Cyrillic letters in an extension, and the all-Cyrillic
+//     and all-Greek titles under "1883" (#533) — checks: the result is
+//     valid UTF-8,
 //     every segment is a fixed point of renderedName and the last also of
 //     renderedFileName, decodeLookalikeEscapes gives back the input byte
 //     for byte, which alone shows no two paths share an escaped spelling, and
 //     len(p) <= len(EscapeControlAndBidi(p)) <= len(EscapeLookalikePath(p))
 //     <= 6*len(p), the width bounds internal/scanner's walk charges by (#493),
 //     and every letter foreign to the path's dominant script, by a slow
-//     restatement of the rule, is marked for escape (#504)
+//     restatement of the rule, is marked for escape (#504) — Latin standing
+//     in as that script when every letter is of one script Latin may not
+//     stand beside (#533)
 //  5. decodeLookalikeEscapes accepts only the escape spellings
 //     EscapeLookalikePath promises, so scenario 4's round trip also checks
 //     that the escape writes nothing else (#434) — checks: the decoded
@@ -135,7 +145,8 @@
 //     forms, a decomposed "u" plus U+0308 left alone by the ordinary form
 //     and written wider by the lookalike one, and the Cyrillic "Сар" in a
 //     Latin path left at its own length by the ordinary form and written
-//     wider, one seven-byte escape per letter, by the lookalike one (#504);
+//     wider, one seven-byte escape per letter, by the lookalike one (#504),
+//     and the same title alone under "1883", written just as wide (#533);
 //     and the width bounds of
 //     scenario 4 for each
 //  12. the width bounds hold after an escape for every rune (#493) — checks:
@@ -169,6 +180,7 @@ package naming
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -208,6 +220,8 @@ func TestEscapeLookalikePath(t *testing.T) {
 		// Cyrillic word that draws like no Latin one, so it is its script, not
 		// its look, that has it escaped in a Latin path.
 		cyrillicLozh = string(rune(0x041B)) + cyrillicSmallO + string(rune(0x0436)) + string(rune(0x044C))
+		// cyrillicLozhEscaped is cyrillicLozh written out letter by letter.
+		cyrillicLozhEscaped = `\u{41B}\u{43E}\u{436}\u{44C}`
 		// cyrillicSerial is "Сериал" — cyrillicCapitalEs, cyrillicSmallIe,
 		// cyrillicSmallEr, cyrillicSmallI, cyrillicSmallA, cyrillicSmallEl — a
 		// series folder named in Cyrillic.
@@ -217,6 +231,19 @@ func TestEscapeLookalikePath(t *testing.T) {
 		// cyrillicSmallO, cyrillicSmallEn — the Russian word for season.
 		cyrillicSezon = cyrillicCapitalEs + cyrillicSmallIe + string(rune(0x0437)) +
 			cyrillicSmallO + cyrillicSmallEn
+		// cyrillicSerialEscaped and cyrillicSezonEscaped are the two words
+		// written out letter by letter.
+		cyrillicSerialEscaped = `\u{421}\u{435}\u{440}\u{438}\u{430}\u{43B}`
+		cyrillicSezonEscaped  = `\u{421}\u{435}\u{437}\u{43E}\u{43D}`
+		// greekAthens is "Αθήνα" — greekCapitalAlpha, U+03B8, U+03AE, U+03BD,
+		// U+03B1 — the precomposed eta with tonos already NFC.
+		greekAthens = greekCapitalAlpha + string(rune(0x03B8)) + string(rune(0x03AE)) +
+			string(rune(0x03BD)) + string(rune(0x03B1))
+		// hangulKorea is "한국", two precomposed Hangul syllables, U+D55C and
+		// U+AD6D.
+		hangulKorea = string(rune(0xD55C)) + string(rune(0xAD6D))
+		// katakanaCafe is "カフェ", katakanaKa, katakanaHu and katakanaSmallE.
+		katakanaCafe = katakanaKa + katakanaHu + katakanaSmallE
 		// japaneseTitle is "東京とカフェ": the Han ideographs hanEast and
 		// hanCapital, the Hiragana hiraganaTo and the Katakana katakanaKa,
 		// katakanaHu and katakanaSmallE — three scripts Japanese writes side by
@@ -295,9 +322,43 @@ func TestEscapeLookalikePath(t *testing.T) {
 			want: `01 - \u{41B}\u{43E}\u{436}\u{44C} ` + japaneseTitle + ".mp4",
 		},
 		{
-			name: "guard: an all-Cyrillic title among numbers is unchanged",
+			// With no letter of another script to be foreign to, the path is
+			// judged against Latin, the script its lookalike twin would be
+			// spelled in (#533).
+			name: "an all-Cyrillic title among numbers is escaped",
 			in:   "2024/12/31 - 01 - " + cyrillicLozh + ".mp4",
-			want: "2024/12/31 - 01 - " + cyrillicLozh + ".mp4",
+			want: `2024/12/31 - 01 - ` + cyrillicLozhEscaped + `.mp4`,
+		},
+		{
+			name: "an all-Greek path is escaped",
+			in:   greekAthens + "/01.mp4",
+			want: `\u{391}\u{3B8}\u{3AE}\u{3BD}\u{3B1}/01.mp4`,
+		},
+		{
+			name: "guard: an all-Han path is unchanged",
+			in:   hanTitle + "/" + hanEpisode + ".mp4",
+			want: hanTitle + "/" + hanEpisode + ".mp4",
+		},
+		{
+			name: "guard: an all-Katakana path is unchanged",
+			in:   "2024/01 - " + katakanaCafe + ".mp4",
+			want: "2024/01 - " + katakanaCafe + ".mp4",
+		},
+		{
+			name: "guard: an all-Hangul path is unchanged",
+			in:   hangulKorea + "/01 - " + hangulKorea + ".mp4",
+			want: hangulKorea + "/01 - " + hangulKorea + ".mp4",
+		},
+		{
+			name: "guard: an all-Latin path with an umlaut is unchanged",
+			in:   "Die Anf" + precomposedADiaeresis + "nge/01.mp4",
+			want: "Die Anf" + precomposedADiaeresis + "nge/01.mp4",
+		},
+		{
+			// The extension's letters are not counted, so this path has none.
+			name: "guard: a path with no letters is unchanged",
+			in:   "2024/12/31 - 01.mp4",
+			want: "2024/12/31 - 01.mp4",
 		},
 		{
 			name: "guard: a Japanese title in a Latin path is unchanged",
@@ -315,14 +376,16 @@ func TestEscapeLookalikePath(t *testing.T) {
 			want: "Dark/Season 01/01 - Rock" + modifierLetterApostrophe + "n Roll.mp4",
 		},
 		{
-			name: "guard: a Common modifier letter in a Cyrillic path is unchanged",
+			// The apostrophe is a letter, but of no script, so it neither makes
+			// the path mixed nor is written out with the Cyrillic around it.
+			name: "a Common modifier letter in an all-Cyrillic path stays raw among escaped letters",
 			in:   cyrillicSerial + "/01 - " + cyrillicLozh + modifierLetterApostrophe + ".mp4",
-			want: cyrillicSerial + "/01 - " + cyrillicLozh + modifierLetterApostrophe + ".mp4",
+			want: cyrillicSerialEscaped + `/01 - ` + cyrillicLozhEscaped + modifierLetterApostrophe + `.mp4`,
 		},
 		{
-			name: "guard: a Latin extension on a Cyrillic path is unchanged",
+			name: "a Latin extension on an all-Cyrillic path stays raw among escaped letters",
 			in:   cyrillicSerial + "/" + cyrillicSezon + " 1/01 - " + cyrillicLozh + ".mkv",
-			want: cyrillicSerial + "/" + cyrillicSezon + " 1/01 - " + cyrillicLozh + ".mkv",
+			want: cyrillicSerialEscaped + `/` + cyrillicSezonEscaped + ` 1/01 - ` + cyrillicLozhEscaped + `.mkv`,
 		},
 		{
 			name: "guard: a Cyrillic letter in a Latin path's extension is unchanged",
@@ -602,9 +665,10 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	tests := []struct {
 		name string
 		a, b string
-		// wantA is EscapeLookalikePath(a) exactly, for a row whose pair the
-		// differ-and-render checks alone cannot catch; "" leaves it unchecked.
-		wantA string
+		// wantA and wantB are EscapeLookalikePath(a) and (b) exactly, for a row
+		// whose pair the differ-and-render checks alone cannot catch; "" leaves
+		// one unchecked.
+		wantA, wantB string
 	}{
 		// A pure cross-script pair (#504): every byte differs, so the two
 		// escaped paths differ and render differently whether or not the
@@ -616,6 +680,36 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 			a:     "Show/Season 1/01 - " + cyrillicCap + ".mp4",
 			b:     "Show/Season 1/01 - Cap.mp4",
 			wantA: `Show/Season 1/01 - ` + cyrillicCapEscaped + `.mp4`,
+		},
+		{
+			// The pair #533 was reported for: under a series folder spelled in
+			// digits, the Cyrillic title is the only script its path has, so
+			// it is judged against Latin rather than left as it is.
+			name:  "a Cyrillic title twin of a Latin one with no other letters around it",
+			a:     "1883/01 - " + cyrillicCap + ".mp4",
+			b:     "1883/01 - Cap.mp4",
+			wantA: `1883/01 - ` + cyrillicCapEscaped + `.mp4`,
+			wantB: "1883/01 - Cap.mp4",
+		},
+		{
+			// Neither side is Latin, and each is judged against Latin, so both
+			// are written out.
+			name:  "a Cyrillic title twin of a Greek one",
+			a:     "1883/01 - " + cyrillicCapitalPe + cyrillicCapitalGhe + ".mp4",
+			b:     "1883/01 - " + greekCapitalPi + greekCapitalGamma + ".mp4",
+			wantA: `1883/01 - \u{41F}\u{413}.mp4`,
+			wantB: `1883/01 - \u{3A0}\u{393}.mp4`,
+		},
+		{
+			// Two scripts and still no Latin: the Greek letter alone would be
+			// written out on both sides, leaving "Сар" and "Cap" to read alike,
+			// so a path with no script that may stand beside Latin is judged
+			// against Latin however many scripts it spells.
+			name:  "a Cyrillic title twin of a Latin one sharing a Greek letter",
+			a:     "1883/01 - " + cyrillicCap + " " + greekCapitalPi + ".mp4",
+			b:     "1883/01 - Cap " + greekCapitalPi + ".mp4",
+			wantA: `1883/01 - ` + cyrillicCapEscaped + ` \u{3A0}.mp4`,
+			wantB: `1883/01 - Cap \u{3A0}.mp4`,
 		},
 		{name: "a decomposed episode twin", a: "Serie/Season 01/01 - " + decomposed + ".mp4", b: "Serie/Season 01/01 - " + composed + ".mp4"},
 		{name: "a grapheme-joiner episode twin", a: "Serie/Season 01/01 - " + spliced + ".mp4", b: "Serie/Season 01/01 - " + composed + ".mp4"},
@@ -659,14 +753,19 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 			// Attributes checked: the two escaped paths differ; every escaped
 			// segment is a fixed point of renderedName, the last also of
 			// renderedFileName; the two escaped paths render differently; and,
-			// where wantA is set, the escaped form of a.
+			// where wantA or wantB is set, the escaped form of a or b.
 			t.Parallel()
 
 			escapedA, escapedB := EscapeLookalikePath(tc.a), EscapeLookalikePath(tc.b)
 			if tc.wantA != "" && escapedA != tc.wantA {
-				t.Errorf("EscapeLookalikePath(%q) = %q, want %q — its letters outside the path's "+
-					"dominant script left raw draw exactly like %q's, so the two report rows "+
-					"cannot be told apart", tc.a, escapedA, tc.wantA, tc.b)
+				t.Errorf("EscapeLookalikePath(%q) = %q, want %q — a letter of a script that may not "+
+					"stand beside the one it is judged against, left raw, draws exactly like %q's, "+
+					"so the two report rows cannot be told apart", tc.a, escapedA, tc.wantA, tc.b)
+			}
+			if tc.wantB != "" && escapedB != tc.wantB {
+				t.Errorf("EscapeLookalikePath(%q) = %q, want %q — a letter of a script that may not "+
+					"stand beside the one it is judged against, left raw, draws exactly like %q's, "+
+					"so the two report rows cannot be told apart", tc.b, escapedB, tc.wantB, tc.a)
 			}
 			if escapedA == escapedB {
 				t.Fatalf("EscapeLookalikePath gave %q for both %q and %q — the two claimants of the "+
@@ -806,6 +905,11 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		hanEast + hanCapital + "/01 - TV " + cyrillicCap + ".mkv",
 		// A Cyrillic extension: neither counted nor escaped, so it stays raw.
 		"Dark/Season 01/01 - Pilot." + cyrillicCap,
+		// A path with letters of one script alone, Cyrillic and then Greek,
+		// which Latin may not stand beside, so each is judged against Latin
+		// (#533).
+		"1883/01 - " + cyrillicCap + ".mp4",
+		"1883/01 - " + greekCapitalPi + greekCapitalGamma + ".mp4",
 	} {
 		f.Add(seed)
 	}
@@ -1476,11 +1580,16 @@ func FuzzEscapeControlAndBidi(f *testing.F) {
 // seen, cannot agree with itself and drift from the rule. Only the one
 // direction is checked: a dominant-script letter may still be escaped by
 // another pass for another reason.
+//
+// A path none of whose scripts may stand beside Latin is judged against Latin
+// instead (#533): left to dominate itself, its title would read exactly like a
+// Latin twin with nothing else around it.
 func checkForeignLettersEscaped(t *testing.T, p string) {
 	t.Helper()
 
 	extension := len(p)
 	slash := strings.LastIndexByte(p, '/')
+	// A dot opening the final segment is no extension dot, as extensionDot rules.
 	if dot := strings.LastIndexByte(p, '.'); dot > slash+1 {
 		extension = dot
 	}
@@ -1533,6 +1642,9 @@ func checkForeignLettersEscaped(t *testing.T, p string) {
 		if weight > best {
 			dominant, best = candidate, weight
 		}
+	}
+	if !slices.ContainsFunc(order, func(s *unicode.RangeTable) bool { return together(s, unicode.Latin) }) {
+		dominant = unicode.Latin
 	}
 
 	for k, script := range scripts {
@@ -1646,6 +1758,15 @@ func TestEscapeWidths(t *testing.T) {
 			p:             "Show/Season 1/01 - " + cyrillicCap + ".mp4",
 			wantOrdinary:  29,
 			wantLookalike: 44,
+		},
+		{
+			// 10 ASCII bytes, the same six of Cyrillic and ".mp4": 20 raw. With
+			// no other letters in the path the title is judged against Latin
+			// and written out all the same (#533): 10 + 21 + 4.
+			name:          "an all-Cyrillic title under a folder of digits",
+			p:             "1883/01 - " + cyrillicCap + ".mp4",
+			wantOrdinary:  20,
+			wantLookalike: 35,
 		},
 	}
 

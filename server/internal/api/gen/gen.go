@@ -1701,12 +1701,13 @@ type UnmatchedFile struct {
 	// The file extension is left out of that count and is never spelled
 	// out for its script.
 	// Such a path is therefore not byte-for-byte the name on disk; it is
-	// the name spelled so that claimants read apart. One pair can still
-	// read alike: when each path's letters, extension aside, are all of
-	// one script, nothing is spelled out for its script, so "Cap" and the
-	// Cyrillic "Сар" directly under a series folder named only in digits
-	// are shown as they are and told apart only by `reason`, when one of
-	// them is the file the library plays.
+	// the name spelled so that claimants read apart. A path none of
+	// whose letters, extension aside, is Latin or of a script commonly
+	// written beside it is measured against Latin instead, every letter
+	// spelled out, so the Cyrillic "Сар" directly under a
+	// series folder named only in digits is spelled out beside its Latin
+	// twin "Cap"; a path wholly in Latin, or in scripts commonly written
+	// beside it such as Han or Hangul, is not.
 	// No other path is byte-for-byte either: a control or format
 	// character that draws nothing, a bidirectional override say,
 	// appears as `\u{HEX}` and a byte that is not valid UTF-8 as

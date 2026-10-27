@@ -400,15 +400,23 @@ const maxWalkedFiles = 200_000
 // them are under it too. What the walk and the report hold between them at
 // peak is therefore at most twice this figure in ordinary file path bytes —
 // raw and escaped, each under 64 MiB — rather than raw plus up to six times
-// it. For most of a household's real filenames nothing moves: ASCII text, and
-// precomposed text in one script or in one of the combinations UTS #39 lets
-// mix, is written exactly as it is, so 200,000 entries at 300 such bytes
-// still cost the ~60 MB above. A share a Mac wrote decomposed costs a little
-// more, each combining mark at seven or eight bytes rather than its own two
-// or three; so does a path mixing scripts beyond those combinations, each
-// letter outside its dominant script spelled out (#504) — a Cyrillic or Greek
-// letter in a Latin path at seven bytes rather than two, a Latin letter in a
-// Cyrillic path at six rather than one. A root of control-character names
+// it. For most Latin, CJK or Korean filenames nothing moves: ASCII text, and
+// precomposed text in Latin or in the scripts UTS #39 lets stand beside it —
+// Han, Kana, Bopomofo, Hangul — is written exactly as it is, so 200,000
+// entries at 300 such bytes still cost the ~60 MB above. A share a Mac wrote
+// decomposed costs a little more, each combining mark at seven or eight bytes
+// rather than its own two or three; so does a path mixing scripts beyond those
+// combinations, each letter outside its dominant script spelled out (#504) — a
+// Cyrillic or Greek letter in a Latin path at seven bytes rather than two, a
+// Latin letter in a Cyrillic path at six rather than one. A path with no
+// Latin letter, nor one of a script that may stand beside Latin, is spelled
+// out letter by letter (#533), each two-byte Cyrillic, Greek or Arabic letter
+// at seven bytes. A library named wholly in such a script therefore holds
+// fewer files under this bound: a 300-byte path of about 130 such letters is
+// charged about 950 bytes, so the walk truncates after roughly 70,000 of them
+// rather than maxWalkedFiles' 200,000 — still several times a household's
+// video library, and the price of their report rows reading apart from a
+// Latin twin's. A root of control-character names
 // trips this bound after as little as a sixth of the raw volume an ordinary
 // root affords — about 11 MiB of it — which is the point: the report those
 // names would produce is the thing being bounded.
@@ -519,7 +527,9 @@ const maxPrunedBytes = maxWalkedBytes
 // dedupeFindings later adds inside the one budget. For a path with nothing to
 // escape, almost every path a household has, the width is the raw length; a
 // path mixing scripts beyond the combinations UTS #39 lets mix is wider, each
-// letter outside its dominant script charged at its escape (#504).
+// letter outside its dominant script charged at its escape (#504), and so is a
+// path in no script that may stand beside Latin, Cyrillic, Greek or Arabic
+// among them, every letter of which is charged at its escape (#533).
 //
 // naming.EscapedLookalikeWidth runs the escaper's own marking passes and sums
 // what they would write, so the width is read off naming's rules rather than

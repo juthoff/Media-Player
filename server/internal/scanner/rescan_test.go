@@ -167,6 +167,14 @@
 //     ReasonConfusableEpisode, the Latin one as it is and the Cyrillic one
 //     with every letter written out as \u{421}\u{430}\u{440} — that the two
 //     Path values differ, and both claimants' media_file rows
+//  25. the same pair lying loose in a series folder named in digits, "1883",
+//     withheld because a grapheme-joiner twin of the folder stands beside it,
+//     is reported under three rows a household can tell apart (#533); it sits
+//     beside scenario 24 — checks: the counters, every report entry's Path
+//     and Reason, in order — all three under ReasonConfusableSeriesFolder,
+//     the Cyrillic title written out as \u{421}\u{430}\u{440} although no
+//     other letter in its path is of another script — that the three Path
+//     values differ, and every file's media_file row
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -1757,6 +1765,65 @@ func TestRescan(t *testing.T) {
 
 		mediaFileAt(t, db, roots[0].ID, "Show/Season 1/01 - Cap.mp4")
 		mediaFileAt(t, db, roots[0].ID, "Show/Season 1/01 - "+cyrillicCap+".mp4")
+	})
+
+	t.Run("a cross-script pair in a withheld series folder of digits is reported under rows that tell the two apart", func(t *testing.T) {
+		// Attributes checked: Counts; every report entry by Path and Reason, in
+		// order; that the three Path values differ; and that every file has a
+		// media_file row.
+		t.Parallel()
+
+		// "1883" has no letters, so the Cyrillic title is the only script its
+		// path spells and there is no Latin around it to be foreign to (#533).
+		// The joiner twin of the folder is what withholds "1883" whole, so the
+		// pair is reported under the series-folder reason, loose files and
+		// all, rather than parsed as an episode slot.
+		const (
+			// cyrillicCap is "Сар", spelled as in the subtest above.
+			cyrillicCap = string(rune(0x0421)) + string(rune(0x0430)) + string(rune(0x0440))
+			// cyrillicCapEscaped is cyrillicCap written out letter by letter.
+			cyrillicCapEscaped = `\u{421}\u{430}\u{440}`
+			// combiningGraphemeJoiner is U+034F, which renderedName drops, so
+			// "1883" with it appended draws like "1883".
+			combiningGraphemeJoiner = string(rune(0x034F))
+			// seriesTwin is the 1883 folder with the joiner appended.
+			seriesTwin = "1883" + combiningGraphemeJoiner
+		)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"1883/01 - Cap.mp4",
+			"1883/01 - "+cyrillicCap+".mp4",
+			seriesTwin+"/Season 1/01 - Pilot.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 3, unmatched: 3})
+
+		// Sorted as unmatchedPairs sorts: "/" is below the backslash, and so is
+		// the Latin "C".
+		wantReport := []string{
+			"1883/01 - Cap.mp4: " + naming.ReasonConfusableSeriesFolder,
+			"1883/01 - " + cyrillicCapEscaped + ".mp4: " + naming.ReasonConfusableSeriesFolder,
+			`1883\u{34F}/Season 1/01 - Pilot.mp4: ` + naming.ReasonConfusableSeriesFolder,
+		}
+		rows := unmatchedFor(t, db, roots[0].ID)
+		if got := unmatchedPairs(rows); !slices.Equal(got, wantReport) {
+			t.Errorf("the root reports %q, want %q — the Cyrillic claimant's letters left raw draw "+
+				"exactly like the Latin one's, so a household cannot tell which file a row means", got, wantReport)
+		}
+		paths := reportPaths(rows)
+		if len(paths) == 3 && (paths[0] == paths[1] || paths[1] == paths[2] || paths[0] == paths[2]) {
+			t.Errorf("the withheld files are reported at %q — two files share one report row", paths)
+		}
+
+		mediaFileAt(t, db, roots[0].ID, "1883/01 - Cap.mp4")
+		mediaFileAt(t, db, roots[0].ID, "1883/01 - "+cyrillicCap+".mp4")
+		mediaFileAt(t, db, roots[0].ID, seriesTwin+"/Season 1/01 - Pilot.mp4")
 	})
 
 	t.Run("a lookalike file beside an episode of an override-numbered season withholds the slot and keeps the forced numbering", func(t *testing.T) {

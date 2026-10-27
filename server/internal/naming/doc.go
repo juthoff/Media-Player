@@ -430,11 +430,18 @@
 // "01 - Cap.mp4" and "01 - \u{421}\u{430}\u{440}.mp4". Dominance is counted
 // over the whole relative path, extension aside, rather than per segment,
 // because a file name's stem alone is usually one word in one script and would
-// always find its own script dominant. The rule leaves gaps of its own: a path
-// whose letters, extension aside, are all of one script has no foreign letter
-// to write out, so "1883/01 - Сар.mp4", under a series folder named in digits
-// alone, still reads like "1883/01 - Cap.mp4"; and a lookalike within one
-// script, an "l" for an "I", is not a script difference at all.
+// always find its own script dominant. A path with no letter of a script that
+// may stand beside Latin — Latin itself, Han, Hiragana, Katakana, Bopomofo or
+// Hangul — would otherwise dominate itself and read like its Latin twin, so it
+// is judged against Latin instead (#533) and every letter is written out,
+// however many such scripts, Cyrillic, Greek or Arabic among them, it spells;
+// a path wholly in those that may stand beside Latin is left as it is. So
+// "1883/01 - Сар.mp4", under a series folder named in digits alone, reads "1883/01 - \u{421}\u{430}\u{440}.mp4" beside
+// "1883/01 - Cap.mp4". The rule leaves gaps of its own: two scripts that share
+// one of those combinations are never written out against each other, so a
+// title in Han and its twin in Katakana, a 力 for a カ, still read alike; and a
+// lookalike within one script, an "l" for an "I", is not a script difference
+// at all.
 //
 // Withholding is reported back as scopes as well as rows: ParseSeries names the
 // season numbers and episode slots it withheld in ParsedSeries.WithheldSeasons

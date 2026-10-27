@@ -870,7 +870,8 @@ func NewRenderedPathSet(paths map[string]struct{}) RenderedPathSet {
 // renderedPath folds no script, so a path whose rendering is a script twin of
 // one in the set — equal but for letters swapped one for one across scripts,
 // as scriptTwins judges it — counts too. A claimant whose letters are all of
-// the path's dominant script is written out raw by EscapeLookalikePath, and a
+// the path's dominant script, where that script is Latin or one that may
+// stand beside it (#533), is written out raw by EscapeLookalikePath, and a
 // planted "Dаrk/Season 01/02 - Lügen.mp4" with a Cyrillic "а", written raw
 // through EscapeControlAndBidi beside it, would otherwise draw the same
 // (#504). Like scriptTwins elsewhere it over-approximates: two legitimately
@@ -1266,8 +1267,9 @@ func withinSet(scripts, allowed []*unicode.RangeTable) bool {
 // in ordinary text. A title whose scripts all fall within one of these sets is
 // not mixed to mixedScripts, and a letter whose script shares a set with its
 // path's dominant script is left drawn by EscapeLookalikePath (see
-// mayStandBeside), so a set added here relaxes both. Latin is in every set
-// because an acronym, a name or a format tag in Latin letters is ordinary in
+// mayStandBeside), and a path none of whose scripts shares a set with Latin is
+// judged against Latin and written out whole (#533), so a set added here
+// relaxes all three. Latin is in every set because an acronym, a name or a format tag in Latin letters is ordinary in
 // all three; no set pairs Latin with Cyrillic or Greek, where a single swapped
 // letter is the lookalike #439, #502 and #504 are about.
 var restrictiveScriptSets = [][]*unicode.RangeTable{
@@ -1332,9 +1334,12 @@ func isHangulFiller(r rune) bool {
 //     Restrictive level would not let stand beside it — the Cyrillic of
 //     "01 - Сар.mp4" under a Latin series folder — leaving the extension
 //     alone (#504; see markForeignScriptLetters). A path whose letters,
-//     extension aside, are all of one script has no foreign letter, so a
-//     cross-script pair with nothing else around it, "1883/01 - Cap.mp4"
-//     beside "1883/01 - Сар.mp4", still reads alike;
+//     extension aside, are in no script that may stand beside Latin is judged
+//     against Latin instead, so every letter of one wholly in Cyrillic, Greek,
+//     Arabic or a mix of such scripts is escaped — "1883/01 - Сар.mp4"
+//     reads "1883/01 - \u{421}\u{430}\u{440}.mp4" beside "1883/01 - Cap.mp4"
+//     — while one wholly in Latin, Han, Kana, Bopomofo or Hangul is left as it
+//     is (#533);
 //   - a combining mark directly after an escape, which would otherwise draw on
 //     the escape's closing brace — and so a whole run of marks after one.
 //
@@ -1725,10 +1730,17 @@ func markEdgeSpaces(tokens []escapeToken) {
 // "Тьма/Season 1/01 - Cap.mp4" is Latin-dominant and spells out "Тьма". The
 // two rows still differ, which is all the report needs of them.
 //
-// A path whose counted letters are all of one script has nothing foreign and
-// is left untouched, so this pass cannot tell apart a cross-script pair with
-// no letters of another script around it — "1883/01 - Cap.mp4" beside
-// "1883/01 - Сар.mp4". tokens must be escapeTokens(p).
+// A path none of whose counted scripts may stand beside Latin is judged
+// against Latin instead (#533), however many scripts it spells: left to
+// dominate itself it would read like its Latin twin, so "1883/01 - Сар.mp4" is
+// written out whole beside "1883/01 - Cap.mp4", and a Cyrillic path and its
+// Greek twin are both written out. One letter of Latin, or of a script that may
+// stand beside it, is enough to bring the dominance count back, so
+// "Тьма/01 - Сар 1080p.mkv" keeps its Cyrillic drawn and spells out the "p"
+// where "Тьма/01 - Сар.mkv" is written out whole; either way its rows differ
+// from a Latin twin's. A path wholly in Latin, or in scripts
+// restrictiveScriptSets lets stand beside it, is left untouched, so a Han title
+// and its Katakana lookalike still read alike. tokens must be escapeTokens(p).
 func markForeignScriptLetters(p string, tokens []escapeToken) {
 	// An all-ASCII path is all Latin, so there is nothing to mark and no
 	// script table to consult on the path every walked file takes.
@@ -1760,22 +1772,36 @@ func markForeignScriptLetters(p string, tokens []escapeToken) {
 		}
 		counts[i].letters++
 	}
-	if len(counts) < 2 {
+	if len(counts) == 0 {
 		return
 	}
 
-	// counts is in first-met order, so a strict comparison hands a tie to the
-	// earlier script.
-	dominant, best := counts[0].script, -1
-	for _, c := range counts {
-		weight := 0
-		for _, d := range counts {
-			if d.script == c.script || mayStandBeside(d.script, c.script) {
-				weight += d.letters
+	dominant := counts[0].script
+	switch {
+	case !slices.ContainsFunc(counts, func(c scriptCount) bool { return mayStandBeside(c.script, unicode.Latin) }):
+		// A path with no script that may stand beside Latin would otherwise
+		// dominate itself and read like a Latin twin, so it is judged against
+		// Latin, the script of the folders, extensions and report around it
+		// (#533). That holds however many scripts it spells: "Сар Π" judged on
+		// its own escapes only the Π, which "Cap Π" escapes too.
+		dominant = unicode.Latin
+	case len(counts) == 1:
+		// One script that may stand beside Latin has nothing foreign to mark.
+		return
+	default:
+		// counts is in first-met order, so a strict comparison hands a tie to
+		// the earlier script.
+		best := -1
+		for _, c := range counts {
+			weight := 0
+			for _, d := range counts {
+				if d.script == c.script || mayStandBeside(d.script, c.script) {
+					weight += d.letters
+				}
 			}
-		}
-		if weight > best {
-			dominant, best = c.script, weight
+			if weight > best {
+				dominant, best = c.script, weight
+			}
 		}
 	}
 
