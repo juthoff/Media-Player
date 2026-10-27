@@ -633,6 +633,30 @@ func TestRendersLikeAnyPath(t *testing.T) {
 			among: []string{"Lost/Season 01/01 - Pilot.mp4", lugenPath},
 			want:  true,
 		},
+		{
+			// No script is folded, so this is a script twin rather than an equal
+			// rendering: a planted file spelled with a Cyrillic "а" draws like the
+			// Latin claimant in an ordinary row (#504).
+			name:  "a Cyrillic homoglyph in a directory segment",
+			input: "D" + cyrillicSmallA + "rk/Season 01/02 - Lügen.mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			name:  "a Cyrillic homoglyph beside a variation selector in the title",
+			input: "Dark/Season 01/02 - Lüg" + cyrillicSmallIe + "n" + variationSelector16 + ".mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		// A different letter of the same script is a different name, not a twin.
+		{name: "another Latin letter", input: "Dark/Season 01/02 - Lügan.mp4", among: []string{lugenPath}, want: false},
+		{
+			// A twin differs only letter for letter; a digit is no letter.
+			name:  "a Cyrillic letter beside a changed digit",
+			input: "Dark/Season 01/03 - Lüg" + cyrillicSmallIe + "n.mp4",
+			among: []string{lugenPath},
+			want:  false,
+		},
 		// The rendering folds no case, so a case change stays a different path.
 		{name: "a case-only difference", input: "Dark/Season 01/02 - LÜGEN.mp4", among: []string{lugenPath}, want: false},
 		{name: "a different season segment", input: "Dark/Season 02/02 - Lügen.mp4", among: []string{lugenPath}, want: false},

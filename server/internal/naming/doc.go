@@ -415,13 +415,18 @@
 // draws nothing — an extension, padding or separator twin already reads apart;
 // internal/scanner applies it to every lookalike row, and to any ordinary row
 // that would draw like one (#494), and marks the claimant the index already
-// plays (#424). It writes out only what that comparison folds, and
-// no script is folded, so a pure cross-script pair still draws alike in the
-// report: "01 - Cap.mp4" beside "01 - Сар.mp4" yields two rows that read the
-// same, told apart only by which one carries the Indexed reason, if either does.
-// A pair that also differs in something folded, like the doubled space of
-// "02  Lügеn.mp4", reads apart through that. Escaping letters outside a path's
-// dominant script would close the gap and is a follow-up of #439.
+// plays (#424). No script is folded, so beyond what that comparison folds it
+// also writes out every letter outside the path's dominant script that the
+// Highly Restrictive combinations below would not allow beside it (#504):
+// "01 - Cap.mp4" beside "01 - Сар.mp4" under a Latin series folder reads
+// "01 - Cap.mp4" and "01 - \u{421}\u{430}\u{440}.mp4". Dominance is counted
+// over the whole relative path, extension aside, rather than per segment,
+// because a file name's stem alone is usually one word in one script and would
+// always find its own script dominant. The rule leaves gaps of its own: a path
+// whose letters, extension aside, are all of one script has no foreign letter
+// to write out, so "1883/01 - Сар.mp4", under a series folder named in digits
+// alone, still reads like "1883/01 - Cap.mp4"; and a lookalike within one
+// script, an "l" for an "I", is not a script difference at all.
 //
 // Withholding is reported back as scopes as well as rows: ParseSeries names the
 // season numbers and episode slots it withheld in ParsedSeries.WithheldSeasons

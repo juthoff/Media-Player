@@ -159,6 +159,14 @@
 //     ReasonConfusableEpisodeIndexed; both twins' media_file rows; the
 //     withheld warning's count and its Library and Slots; and, once both twins
 //     are deleted, an empty report and no further warning
+//  24. a pure cross-script lookalike pair present at the first scan, "Cap"
+//     beside an all-Cyrillic "Сар", is reported under two rows a household
+//     can tell apart (#504); it sits beside scenario 18's first-scan pair in
+//     the file — checks: the counters, that neither claimant became episode
+//     1, every report entry's Path and Reason — both under
+//     ReasonConfusableEpisode, the Latin one as it is and the Cyrillic one
+//     with every letter written out as \u{421}\u{430}\u{440} — that the two
+//     Path values differ, and both claimants' media_file rows
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -1692,6 +1700,63 @@ func TestRescan(t *testing.T) {
 
 		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwo)
 		mediaFileAt(t, db, roots[0].ID, "Dark/Season 01/"+episodeTwoTwin)
+	})
+
+	t.Run("a cross-script lookalike pair present at the first scan is reported under rows that tell the two apart", func(t *testing.T) {
+		// Attributes checked: Counts; the season's episodes, by number and
+		// title; every report entry by Path and Reason; that the two claimants'
+		// Path values differ; and that both claimants have a media_file row.
+		t.Parallel()
+
+		// Every letter of the twin's title is Cyrillic and draws exactly like
+		// the Latin "Cap", so raw the two report rows read the same (#504).
+		// Spliced from named runes for the reason the twins above are (#432).
+		const (
+			// cyrillicCap is "Сар": U+0421 CYRILLIC CAPITAL LETTER ES, U+0430
+			// CYRILLIC SMALL LETTER A and U+0440 CYRILLIC SMALL LETTER ER.
+			cyrillicCap = string(rune(0x0421)) + string(rune(0x0430)) + string(rune(0x0440))
+			// cyrillicCapEscaped is cyrillicCap as naming.EscapeLookalikePath
+			// writes it in a Latin path: one escape per letter.
+			cyrillicCapEscaped = `\u{421}\u{430}\u{440}`
+		)
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Show/Season 1/01 - Cap.mp4",
+			"Show/Season 1/01 - "+cyrillicCap+".mp4",
+			"Show/Season 1/02 - Pilot.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 3, added: 3, unmatched: 2})
+
+		show := seriesNamed(t, db, roots[0].ID, "Show")
+		episodes := episodesOf(t, db, show.ID)
+		if len(episodes) != 1 || episodes[0].EpisodeNumber != 2 || episodes[0].Title != "Pilot" {
+			t.Errorf("Show's episodes are %+v, want episode 2 Pilot alone — slot 1's claimants "+
+				"look the same, so neither may take it", episodes)
+		}
+
+		// Sorted as unmatchedPairs sorts: "C" is below the backslash.
+		wantReport := []string{
+			"Show/Season 1/01 - Cap.mp4: " + naming.ReasonConfusableEpisode,
+			"Show/Season 1/01 - " + cyrillicCapEscaped + ".mp4: " + naming.ReasonConfusableEpisode,
+		}
+		rows := unmatchedFor(t, db, roots[0].ID)
+		if got := unmatchedPairs(rows); !slices.Equal(got, wantReport) {
+			t.Errorf("the root reports %q, want %q — the Cyrillic claimant's letters left raw draw "+
+				"exactly like the Latin one's, so a household cannot tell which file a row means", got, wantReport)
+		}
+		if paths := reportPaths(rows); len(paths) == 2 && paths[0] == paths[1] {
+			t.Errorf("both claimants are reported at %q — two files share one report row", paths[0])
+		}
+
+		mediaFileAt(t, db, roots[0].ID, "Show/Season 1/01 - Cap.mp4")
+		mediaFileAt(t, db, roots[0].ID, "Show/Season 1/01 - "+cyrillicCap+".mp4")
 	})
 
 	t.Run("a lookalike file beside an episode of an override-numbered season withholds the slot and keeps the forced numbering", func(t *testing.T) {

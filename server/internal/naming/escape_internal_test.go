@@ -34,15 +34,36 @@
 //     a combining mark after an escape, after an invalid byte, and a letter
 //     after an escape, which stays raw; an Arabic end of ayah, which draws and
 //     so stays raw, and an interlinear annotation anchor, which is escaped
-//     (#421); and the empty path
+//     (#421); the empty path; and every letter outside the path's dominant
+//     script (#504), the script with the most letters across all segments
+//     bar the last segment's extension, ties to the script met first —
+//     a Cyrillic word, a Greek capital alpha and a Cyrillic ie under a
+//     combining acute in a Latin path escaped, the acute with it; Latin
+//     letters in a Cyrillic path escaped while its Latin extension stays
+//     raw; a tie both ways round, the later script escaped; a lone Latin
+//     letter in a Cyrillic title numbers and dashes outweigh, escaped,
+//     and an all-Cyrillic title among them left raw; a Japanese title of
+//     Han, Hiragana and Katakana in a Latin path, and Latin letters in a
+//     Han path, left raw because restrictiveScriptSets pairs them; a
+//     Common modifier letter apostrophe never counted nor escaped in
+//     either script's path; and a Latin extension on a Cyrillic path, a
+//     Cyrillic letter inside a Latin path's extension, left raw, while a
+//     Cyrillic word after a file name's leading dot or after a dot in a
+//     folder, which is no extension, is escaped
 //  2. every lookalike pair numbering_test.go withholds a slot or a season
-//     for comes out told apart — checks: the two escaped paths differ, each
-//     escaped segment is a fixed point of renderedName and the last also of
-//     renderedFileName, and the two escaped paths' renderings differ
+//     for comes out told apart, the pure cross-script pair "Cap" and
+//     Cyrillic "Сар" among them (#504) — checks: the two escaped paths
+//     differ, each escaped segment is a fixed point of renderedName and the
+//     last also of renderedFileName, the two escaped paths' renderings
+//     differ, and, where a row names one, the exact escaped form of its
+//     first path
 //  3. the escape covers renderedName across the whole code space — checks:
 //     for every rune r such that renderedName changes "a"+r+"b" or "x"+r,
 //     EscapeLookalikePath of that string does not contain r raw and is a fixed
-//     point of renderedName, and how many such runes the sweep found
+//     point of renderedName, and how many such runes the sweep found. The
+//     script rule of #504 is not swept here: renderedName folds no script,
+//     so a foreign letter is a rune this sweep never selects; scenario 1's
+//     rows and scenario 4's foreign-letter check cover it instead
 //  4. the escape holds its guarantees for any path, not just one rune at a
 //     time (#434) — fuzzed from seeds for 31 combining marks, one past the
 //     stream-safe limit, and their joiner twin, the grapheme-joiner episode
@@ -50,13 +71,19 @@
 //     leading dot, a space before a dot in a folder, a genuine U+FFFD, the
 //     empty path, 61 marks, which norm cuts twice, a mark after an invalid
 //     byte and after a slash, a space before the extension dot, a Hangul
-//     filler beside a no-break space, and the two ASCII-then-mark shapes the
-//     fast path of #490 turns on — checks: the result is valid UTF-8,
+//     filler beside a no-break space, the two ASCII-then-mark shapes the
+//     fast path of #490 turns on, and paths mixing scripts (#504) — Cyrillic,
+//     Greek and Japanese letters in Latin paths, Latin letters in Cyrillic,
+//     Greek and Han paths, a cross-script tie, a Cyrillic letter under a
+//     combining acute, and Cyrillic letters in an extension — checks: the
+//     result is valid UTF-8,
 //     every segment is a fixed point of renderedName and the last also of
 //     renderedFileName, decodeLookalikeEscapes gives back the input byte
 //     for byte, which alone shows no two paths share an escaped spelling, and
 //     len(p) <= len(EscapeControlAndBidi(p)) <= len(EscapeLookalikePath(p))
-//     <= 6*len(p), the width bounds internal/scanner's walk charges by (#493)
+//     <= 6*len(p), the width bounds internal/scanner's walk charges by (#493),
+//     and every letter foreign to the path's dominant script, by a slow
+//     restatement of the rule, is marked for escape (#504)
 //  5. decodeLookalikeEscapes accepts only the escape spellings
 //     EscapeLookalikePath promises, so scenario 4's round trip also checks
 //     that the escape writes nothing else (#434) — checks: the decoded
@@ -105,8 +132,11 @@
 //     for the empty path, a U+001F (six bytes), a U+0001 (five), an invalid
 //     byte 0xFF (six), a backslash (six), a U+001F followed by a U+0316
 //     combining mark (thirteen), a plain path left at its own length in both
-//     forms, and a decomposed "u" plus U+0308 left alone by the ordinary form
-//     and written wider by the lookalike one; and the width bounds of
+//     forms, a decomposed "u" plus U+0308 left alone by the ordinary form
+//     and written wider by the lookalike one, and the Cyrillic "Сар" in a
+//     Latin path left at its own length by the ordinary form and written
+//     wider, one seven-byte escape per letter, by the lookalike one (#504);
+//     and the width bounds of
 //     scenario 4 for each
 //  12. the width bounds hold after an escape for every rune (#493) — checks:
 //     for every rune r, that p = U+001F+r satisfies len(p) <=
@@ -136,6 +166,20 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
+)
+
+// The cross-script lookalike of #504, shared by the tests below that pin how
+// a letter outside a path's dominant script is written. Named rather than
+// written raw for the reason TestEscapeLookalikePath gives (#432): every one
+// of its letters draws exactly like a Latin one.
+const (
+	// cyrillicCap is "Сар" — U+0421 CYRILLIC CAPITAL LETTER ES, U+0430
+	// CYRILLIC SMALL LETTER A and U+0440 CYRILLIC SMALL LETTER ER — a title
+	// wholly in Cyrillic that draws exactly like the Latin "Cap".
+	cyrillicCap = string(rune(0x0421)) + cyrillicSmallA + string(rune(0x0440))
+	// cyrillicCapEscaped is cyrillicCap as EscapeLookalikePath writes it in a
+	// path whose dominant script is not Cyrillic: one escape per letter.
+	cyrillicCapEscaped = `\u{421}\u{430}\u{440}`
 )
 
 // TestEscapeLookalikePath pins the escape rune for rune. See scenario 1 in the
@@ -193,6 +237,48 @@ func TestEscapeLookalikePath(t *testing.T) {
 		// combiningLongSolidusOverlay is U+0338 COMBINING LONG SOLIDUS OVERLAY,
 		// which composes forward with "<" into U+226E NOT LESS-THAN.
 		combiningLongSolidusOverlay = string(rune(0x0338))
+
+		// The letters of the script rows (#504). Most draw like Latin letters,
+		// and an editor could fold a pasted Japanese title into another
+		// spelling, so each is named for the reason above.
+
+		// cyrillicLozh is "Ложь" — U+041B, U+043E, U+0436, U+044C — a Cyrillic
+		// word that draws like no Latin one, so it is its script, not its look,
+		// that has it escaped in a Latin path.
+		cyrillicLozh = string(rune(0x041B)) + string(rune(0x043E)) + string(rune(0x0436)) + string(rune(0x044C))
+		// cyrillicSerial is "Сериал" — U+0421, U+0435, U+0440, U+0438, U+0430,
+		// U+043B — a series folder named in Cyrillic.
+		cyrillicSerial = string(rune(0x0421)) + string(rune(0x0435)) + string(rune(0x0440)) +
+			string(rune(0x0438)) + cyrillicSmallA + string(rune(0x043B))
+		// cyrillicSezon is "Сезон" — U+0421, U+0435, U+0437, U+043E, U+043D —
+		// the Russian word for season.
+		cyrillicSezon = string(rune(0x0421)) + string(rune(0x0435)) + string(rune(0x0437)) +
+			string(rune(0x043E)) + string(rune(0x043D))
+		// cyrillicSmallIe is U+0435 CYRILLIC SMALL LETTER IE, which draws like
+		// Latin "e" and has no precomposed form with an acute, so NFC leaves a
+		// combining acute after it alone.
+		cyrillicSmallIe = string(rune(0x0435))
+		// cyrillicSmallEr is U+0440 CYRILLIC SMALL LETTER ER, which draws like
+		// Latin "p".
+		cyrillicSmallEr = string(rune(0x0440))
+		// greekCapitalAlpha is U+0391 GREEK CAPITAL LETTER ALPHA, which draws
+		// like Latin "A".
+		greekCapitalAlpha = string(rune(0x0391))
+		// japaneseTitle is "東京とカフェ": the Han ideographs U+6771 U+4EAC, the
+		// Hiragana U+3068 and the Katakana U+30AB U+30D5 U+30A7 — three scripts
+		// Japanese writes side by side with Latin, which restrictiveScriptSets
+		// lets one name mix.
+		japaneseTitle = string(rune(0x6771)) + string(rune(0x4EAC)) + string(rune(0x3068)) +
+			string(rune(0x30AB)) + string(rune(0x30D5)) + string(rune(0x30A7))
+		// hanTitle is "東京物語", four Han ideographs: U+6771 U+4EAC U+7269 U+8A9E.
+		hanTitle = string(rune(0x6771)) + string(rune(0x4EAC)) + string(rune(0x7269)) + string(rune(0x8A9E))
+		// hanEpisode is "第1話", episode 1 as a Japanese file name numbers it:
+		// U+7B2C and U+8A71 around an ASCII digit.
+		hanEpisode = string(rune(0x7B2C)) + "1" + string(rune(0x8A71))
+		// modifierLetterApostrophe is U+02BC MODIFIER LETTER APOSTROPHE: a
+		// letter by category, but of the Common script, so it belongs to no
+		// script that could dominate a path or be escaped as foreign to one.
+		modifierLetterApostrophe = string(rune(0x02BC))
 	)
 
 	tests := []struct {
@@ -200,6 +286,110 @@ func TestEscapeLookalikePath(t *testing.T) {
 		in   string
 		want string
 	}{
+		// The script rows (#504). Rows marked "guard" already pass before
+		// the rule exists: they pin what it must leave alone.
+		{
+			name: "a Cyrillic word in a Latin path is escaped",
+			in:   "Dark/Season 01/01 - Der Wald und " + cyrillicLozh + ".mp4",
+			want: `Dark/Season 01/01 - Der Wald und \u{41B}\u{43E}\u{436}\u{44C}.mp4`,
+		},
+		{
+			name: "a Greek capital alpha in a Latin path is escaped",
+			in:   "Dark/Season 01/01 - " + greekCapitalAlpha + "lpha.mp4",
+			want: `Dark/Season 01/01 - \u{391}lpha.mp4`,
+		},
+		{
+			// The acute is Inherited, so it is not escaped for its script; it
+			// is escaped because it would draw on the brace before it.
+			name: "a Cyrillic ie under a combining acute in a Latin path is escaped with its mark",
+			in:   "Dark/Season 01/01 - Caf" + cyrillicSmallIe + combiningAcute + ".mp4",
+			want: `Dark/Season 01/01 - Caf\u{435}\u{301}.mp4`,
+		},
+		{
+			// Dominance is counted over every segment: the folders' eleven
+			// Cyrillic letters outweigh the title's three Latin ones, and the
+			// Latin "mp4" is the extension, neither counted nor escaped.
+			name: "Latin letters in a Cyrillic path are escaped and its extension is not",
+			in:   cyrillicSerial + "/" + cyrillicSezon + " 1/01 - Cap.mp4",
+			want: cyrillicSerial + "/" + cyrillicSezon + ` 1/01 - \u{43}\u{61}\u{70}.mp4`,
+		},
+		{
+			name: "a tie goes to the script met first, Latin here",
+			in:   "01 - Cap " + cyrillicCap + ".mp4",
+			want: `01 - Cap ` + cyrillicCapEscaped + `.mp4`,
+		},
+		{
+			// Counted with the extension's "m" and "p", Latin would win five to
+			// three and the Cyrillic would be escaped instead.
+			name: "a tie goes to the script met first, Cyrillic here",
+			in:   "01 - " + cyrillicCap + " Cap.mp4",
+			want: "01 - " + cyrillicCap + ` \u{43}\u{61}\u{70}.mp4`,
+		},
+		{
+			// Digits, dashes, slashes and spaces outnumber the letters; were
+			// they counted as a script of their own, every letter would be
+			// foreign to it.
+			name: "a lone Latin letter in a Cyrillic title numbers outweigh is escaped",
+			in:   "1999-2000/01 - 02 - " + cyrillicLozh + " x 4.mp4",
+			want: "1999-2000/01 - 02 - " + cyrillicLozh + ` \u{78} 4.mp4`,
+		},
+		{
+			// Han, Hiragana and Katakana are one combination, six letters to the
+			// Cyrillic word's four, though no one of the three alone outnumbers
+			// it.
+			name: "a Japanese title split across three scripts outweighs a longer Cyrillic word",
+			in:   "01 - " + cyrillicLozh + " " + japaneseTitle + ".mp4",
+			want: `01 - \u{41B}\u{43E}\u{436}\u{44C} ` + japaneseTitle + ".mp4",
+		},
+		{
+			name: "guard: an all-Cyrillic title among numbers is unchanged",
+			in:   "2024/12/31 - 01 - " + cyrillicLozh + ".mp4",
+			want: "2024/12/31 - 01 - " + cyrillicLozh + ".mp4",
+		},
+		{
+			name: "guard: a Japanese title in a Latin path is unchanged",
+			in:   "Anime/Season 1/01 - " + japaneseTitle + ".mp4",
+			want: "Anime/Season 1/01 - " + japaneseTitle + ".mp4",
+		},
+		{
+			name: "guard: Latin letters in a Han path are unchanged",
+			in:   hanTitle + "/" + hanEpisode + " - TV.mp4",
+			want: hanTitle + "/" + hanEpisode + " - TV.mp4",
+		},
+		{
+			name: "guard: a Common modifier letter in a Latin path is unchanged",
+			in:   "Dark/Season 01/01 - Rock" + modifierLetterApostrophe + "n Roll.mp4",
+			want: "Dark/Season 01/01 - Rock" + modifierLetterApostrophe + "n Roll.mp4",
+		},
+		{
+			name: "guard: a Common modifier letter in a Cyrillic path is unchanged",
+			in:   cyrillicSerial + "/01 - " + cyrillicLozh + modifierLetterApostrophe + ".mp4",
+			want: cyrillicSerial + "/01 - " + cyrillicLozh + modifierLetterApostrophe + ".mp4",
+		},
+		{
+			name: "guard: a Latin extension on a Cyrillic path is unchanged",
+			in:   cyrillicSerial + "/" + cyrillicSezon + " 1/01 - " + cyrillicLozh + ".mkv",
+			want: cyrillicSerial + "/" + cyrillicSezon + " 1/01 - " + cyrillicLozh + ".mkv",
+		},
+		{
+			name: "guard: a Cyrillic letter in a Latin path's extension is unchanged",
+			in:   "Dark/Season 01/01 - Pilot.m" + cyrillicSmallEr + "4",
+			want: "Dark/Season 01/01 - Pilot.m" + cyrillicSmallEr + "4",
+		},
+		{
+			// A leading dot is no extension dot, so the letters after it are
+			// counted, and escaped, like any other.
+			name: "a Cyrillic word after a file name's leading dot is escaped",
+			in:   "Dark/Season 01/." + cyrillicCap,
+			want: `Dark/Season 01/.` + cyrillicCapEscaped,
+		},
+		{
+			// Only the last segment has an extension.
+			name: "a Cyrillic word after a dot in a folder is escaped",
+			in:   "Dark." + cyrillicCap + "/Season 01/01 - Pilot.mp4",
+			want: `Dark.` + cyrillicCapEscaped + `/Season 01/01 - Pilot.mp4`,
+		},
+
 		{
 			// An ASCII starter is a segment of its own only when the next byte
 			// is ASCII too; here the mark after it composes onto it, so the
@@ -475,7 +665,21 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 	tests := []struct {
 		name string
 		a, b string
+		// wantA is EscapeLookalikePath(a) exactly, for a row whose pair the
+		// differ-and-render checks alone cannot catch; "" leaves it unchecked.
+		wantA string
 	}{
+		// A pure cross-script pair (#504): every byte differs, so the two
+		// escaped paths differ and render differently whether or not the
+		// escape touches them, yet raw they draw identically in a report row.
+		// Only the exact escaped form shows the Cyrillic letters are written
+		// out.
+		{
+			name:  "a Cyrillic title twin of a Latin one",
+			a:     "Show/Season 1/01 - " + cyrillicCap + ".mp4",
+			b:     "Show/Season 1/01 - Cap.mp4",
+			wantA: `Show/Season 1/01 - ` + cyrillicCapEscaped + `.mp4`,
+		},
 		{name: "a decomposed episode twin", a: "Serie/Season 01/01 - " + decomposed + ".mp4", b: "Serie/Season 01/01 - " + composed + ".mp4"},
 		{name: "a grapheme-joiner episode twin", a: "Serie/Season 01/01 - " + spliced + ".mp4", b: "Serie/Season 01/01 - " + composed + ".mp4"},
 		{name: "a tab for a space", a: "Serie/Season 01/01 - Der\tWald.mp4", b: "Serie/Season 01/01 - Der Wald.mp4"},
@@ -517,10 +721,16 @@ func TestEscapeLookalikePathTellsPairsApart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attributes checked: the two escaped paths differ; every escaped
 			// segment is a fixed point of renderedName, the last also of
-			// renderedFileName; and the two escaped paths render differently.
+			// renderedFileName; the two escaped paths render differently; and,
+			// where wantA is set, the escaped form of a.
 			t.Parallel()
 
 			escapedA, escapedB := EscapeLookalikePath(tc.a), EscapeLookalikePath(tc.b)
+			if tc.wantA != "" && escapedA != tc.wantA {
+				t.Errorf("EscapeLookalikePath(%q) = %q, want %q — its letters outside the path's "+
+					"dominant script left raw draw exactly like %q's, so the two report rows "+
+					"cannot be told apart", tc.a, escapedA, tc.wantA, tc.b)
+			}
 			if escapedA == escapedB {
 				t.Fatalf("EscapeLookalikePath gave %q for both %q and %q — the two claimants of the "+
 					"withheld slot would share one report row", escapedA, tc.a, tc.b)
@@ -660,6 +870,22 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		// mark composes onto, and one a mark leaves in NFC.
 		"a <" + combiningLongSolidusOverlay + " b",
 		"Lu" + combiningGraveBelow + "gen.mp4",
+		// Paths mixing scripts (#504): letters outside the dominant script are
+		// written out, so the round trip and the mark-after-an-escape rule meet
+		// letters as well as invisible runes.
+		"Show/Season 1/01 - " + cyrillicCap + ".mp4",
+		string(rune(0x0421)) + string(rune(0x0435)) + string(rune(0x0440)) + string(rune(0x0438)) +
+			cyrillicSmallA + string(rune(0x043B)) + "/01 - Cap.mp4",
+		"01 - Cap " + cyrillicCap + ".mp4",
+		"Dark/Season 01/01 - Caf" + string(rune(0x0435)) + string(rune(0x0301)) + ".mp4",
+		"Dark/Season 01/01 - " + string(rune(0x0391)) + "lpha.mp4",
+		string(rune(0x0391)) + string(rune(0x03B8)) + string(rune(0x03AE)) + string(rune(0x03BD)) +
+			string(rune(0x03B1)) + "/01 - Athens.mp4",
+		"Anime/Season 1/01 - " + string(rune(0x6771)) + string(rune(0x4EAC)) + string(rune(0x3068)) +
+			string(rune(0x30AB)) + string(rune(0x30D5)) + string(rune(0x30A7)) + ".mp4",
+		string(rune(0x6771)) + string(rune(0x4EAC)) + "/01 - TV " + cyrillicCap + ".mkv",
+		// A Cyrillic extension: neither counted nor escaped, so it stays raw.
+		"Dark/Season 01/01 - Pilot." + cyrillicCap,
 	} {
 		f.Add(seed)
 	}
@@ -672,7 +898,8 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		// escape does and two lookalike rows can never render alike (#494);
 		// that decoding it gives back p byte for byte; the width bounds len(p) <=
 		// len(EscapeControlAndBidi(p)) <= len(escaped) <= 6*len(p); and that
-		// EscapedLookalikeWidth(p) is len(escaped).
+		// EscapedLookalikeWidth(p) is len(escaped); and that every letter foreign
+		// to the path's dominant script is escaped (checkForeignLettersEscaped).
 		escaped := EscapeLookalikePath(p)
 		checkEscapeWidths(t, p, EscapeControlAndBidi(p), escaped)
 
@@ -704,6 +931,8 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 		if err != nil {
 			t.Fatalf("EscapeLookalikePath(%q) = %q, which does not decode: %v", p, escaped, err)
 		}
+
+		checkForeignLettersEscaped(t, p)
 		if decoded != p {
 			t.Errorf("EscapeLookalikePath(%q) = %q decodes to %q — two different paths could "+
 				"share one report row", p, escaped, decoded)
@@ -1270,6 +1499,82 @@ func FuzzEscapeControlAndBidi(f *testing.F) {
 	})
 }
 
+// checkForeignLettersEscaped fails t unless lookalikeTokens(p) marks every
+// letter markForeignScriptLetters' rule calls foreign (#504). The rule is
+// restated here the slow, obvious way — a map of counts, scriptOf for every
+// letter, the extension found on bytes — so a shortcut in the pass itself,
+// letterScript's Latin probe or countedScript's reuse of the scripts already
+// seen, cannot agree with itself and drift from the rule. Only the one
+// direction is checked: a dominant-script letter may still be escaped by
+// another pass for another reason.
+func checkForeignLettersEscaped(t *testing.T, p string) {
+	t.Helper()
+
+	extension := len(p)
+	slash := strings.LastIndexByte(p, '/')
+	if dot := strings.LastIndexByte(p, '.'); dot > slash+1 {
+		extension = dot
+	}
+
+	tokens := lookalikeTokens(p)
+	weights := map[*unicode.RangeTable]int{}
+	var order []*unicode.RangeTable
+	scripts := make([]*unicode.RangeTable, len(tokens))
+	for k, tok := range tokens {
+		if tok.start >= extension || !unicode.IsLetter(tok.r) {
+			continue
+		}
+		script := scriptOf(tok.r)
+		if script == nil {
+			continue
+		}
+		scripts[k] = script
+		if _, seen := weights[script]; !seen {
+			order = append(order, script)
+		}
+		weights[script]++
+	}
+
+	together := func(a, b *unicode.RangeTable) bool {
+		for _, set := range restrictiveScriptSets {
+			hasA, hasB := false, false
+			for _, s := range set {
+				hasA = hasA || s == a
+				hasB = hasB || s == b
+			}
+			if hasA && hasB {
+				return true
+			}
+		}
+		return false
+	}
+
+	var dominant *unicode.RangeTable
+	best := -1
+	for _, candidate := range order {
+		weight := 0
+		for _, other := range order {
+			if other == candidate || together(other, candidate) {
+				weight += weights[other]
+			}
+		}
+		if weight > best {
+			dominant, best = candidate, weight
+		}
+	}
+
+	for k, script := range scripts {
+		if script == nil || script == dominant || together(script, dominant) {
+			continue
+		}
+		if !tokens[k].escape {
+			t.Errorf("EscapeLookalikePath(%q) leaves %U raw, a letter of a script that may not "+
+				"stand beside the path's dominant one — a cross-script twin of this path would "+
+				"draw alike in the report", p, tokens[k].r)
+		}
+	}
+}
+
 // checkEscapeWidths fails t unless ordinary and lookalike, the two forms p is
 // written in, hold the width bounds EscapeControlAndBidi's doc promises:
 // len(p) <= len(ordinary) <= len(lookalike) <= 6*len(p). Taking both forms
@@ -1362,6 +1667,16 @@ func TestEscapeWidths(t *testing.T) {
 			p:             "Lu" + combiningDiaeresis + "gen.mp4",
 			wantOrdinary:  11,
 			wantLookalike: 16,
+		},
+		{
+			// 19 ASCII bytes, three two-byte Cyrillic letters and the four of
+			// ".mp4": 29 raw, which the ordinary form leaves as it is. The
+			// lookalike form writes each letter as a seven-byte escape, \u{421}
+			// and so on (#504): 19 + 21 + 4.
+			name:          "a Cyrillic title in a Latin path",
+			p:             "Show/Season 1/01 - " + cyrillicCap + ".mp4",
+			wantOrdinary:  29,
+			wantLookalike: 44,
 		},
 	}
 

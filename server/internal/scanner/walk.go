@@ -392,14 +392,18 @@ const maxWalkedFiles = 200_000
 // them are under it too. What the walk and the report hold between them at
 // peak is therefore at most twice this figure in ordinary file path bytes —
 // raw and escaped, each under 64 MiB — rather than raw plus up to six times
-// it. For a household's real filenames nothing moves: ASCII and precomposed
-// text is written exactly as it is, so 200,000 entries at 300 such bytes
+// it. For most of a household's real filenames nothing moves: ASCII text, and
+// precomposed text in one script or in one of the combinations UTS #39 lets
+// mix, is written exactly as it is, so 200,000 entries at 300 such bytes
 // still cost the ~60 MB above. A share a Mac wrote decomposed costs a little
 // more, each combining mark at seven or eight bytes rather than its own two
-// or three, and a root of control-character names trips this bound after as
-// little as a sixth of the raw volume an ordinary root affords — about
-// 11 MiB of it — which is the point: the report those names would produce is
-// the thing being bounded.
+// or three; so does a path mixing scripts beyond those combinations, each
+// letter outside its dominant script spelled out (#504) — a Cyrillic or Greek
+// letter in a Latin path at seven bytes rather than two, a Latin letter in a
+// Cyrillic path at six rather than one. A root of control-character names
+// trips this bound after as little as a sixth of the raw volume an ordinary
+// root affords — about 11 MiB of it — which is the point: the report those
+// names would produce is the thing being bounded.
 //
 // Charged the way maxWalkedFiles is charged for a file — on being visited, not
 // on being kept — with two exempt classes: a symbolic link or other
@@ -504,14 +508,19 @@ const maxPrunedBytes = maxWalkedBytes
 // lookalike width is the honest worst case for every path charged here, and
 // charging it keeps both the raw copy the walk holds and the escaped copy
 // dedupeFindings later adds inside the one budget. For a path with nothing to
-// escape, almost every path a household has, the width is the raw length.
+// escape, almost every path a household has, the width is the raw length; a
+// path mixing scripts beyond the combinations UTS #39 lets mix is wider, each
+// letter outside its dominant script charged at its escape (#504).
 //
 // naming.EscapedLookalikeWidth runs the escaper's own marking passes and sums
 // what they would write, so the width is read off naming's rules rather than
 // off a second copy of them kept in step by hand, and no string is built to
 // be measured and dropped (#490). What it does build is one tokens slice,
 // about 32 bytes per rune, released at once; its NFC segment checks allocate
-// nothing for ASCII text and once for each segment holding anything else.
+// nothing for ASCII text and once for each segment holding anything else, and
+// its script count spills to the heap only for a path spelling more than four
+// scripts. A non-ASCII path also costs a script-table lookup per non-Latin
+// letter, CPU rather than memory.
 // That is transient allocation inside a walk that is bounded on every axis and
 // spends its time in the filesystem, so it is paid rather than approximated — a
 // context-free over-approximation that charged every rune the lookalike form

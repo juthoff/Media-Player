@@ -1478,18 +1478,33 @@ export interface components {
              *     path, that truncation's folder path included, is written with
              *     every difference the eye would miss spelled out: a character
              *     that draws nothing, draws as a space, or is part of a decomposed
-             *     spelling, and a plain space the app would collapse or trim,
-             *     appears as `\u{HEX}`, a byte that is not valid UTF-8 as
-             *     `\x{HEX}`. Such a path is therefore not byte-for-byte the name on
-             *     disk; it is the name spelled so that no two claimants read alike.
+             *     spelling, a plain space the app would collapse or trim, and a
+             *     letter of a script other than the path's dominant one — the
+             *     script, counted together with the scripts commonly written beside
+             *     it, that spells more of the path's letters than any other, the
+             *     first one met on a tie — appears as `\u{HEX}`, a byte that is not
+             *     valid UTF-8 as `\x{HEX}`. So the Cyrillic "Сар" of a file under a
+             *     Latin-named series folder is spelled out, while a Japanese title
+             *     in a Latin path, a combination commonly written together, is not.
+             *     The file extension is left out of that count and is never spelled
+             *     out for its script.
+             *     Such a path is therefore not byte-for-byte the name on disk; it is
+             *     the name spelled so that claimants read apart. One pair can still
+             *     read alike: when each path's letters, extension aside, are all of
+             *     one script, nothing is spelled out for its script, so "Cap" and the
+             *     Cyrillic "Сар" directly under a series folder named only in digits
+             *     are shown as they are and told apart only by `reason`, when one of
+             *     them is the file the library plays.
              *     No other path is byte-for-byte either: a control or format
              *     character that draws nothing, a bidirectional override say,
              *     appears as `\u{HEX}` and a byte that is not valid UTF-8 as
              *     `\x{HEX}`. Whitespace, the zero-width joiners, variation
              *     selectors and decomposed text are left as they are, unless the
              *     path would draw exactly like the path of a row written out
-             *     that way and found under the same library root, in which case
-             *     it is written out the same way too, so the two read apart. A
+             *     that way and found under the same library root — or differ from
+             *     one only by letters swapped one for one across scripts — in
+             *     which case it is written out the same way too, so the two read
+             *     apart. A
              *     backslash in any path, not only these, is written as `\u{5C}`,
              *     so a backslash in this value always opens an escape and never
              *     comes from the name itself.
