@@ -136,11 +136,18 @@ func TestMain(m *testing.M) {
 // extension is a deliberate choice rather than an accident of configuration.
 var indexedExtensions = []string{".mp4", ".m4v"}
 
+// hangDeadline is the un-instrumented bound on a scan, and stays that bound
+// under -race for awaitBounded, whose small fixture exists to catch a probe
+// that never returns: stretching it would only delay that failure.
+const hangDeadline = 60 * time.Second
+
 // scanDeadline bounds how long a scenario waits for a run to leave the running
-// state. Generous on purpose: the scans here are a handful of files against a
-// local disk, so anything approaching this is a scanner that has stopped rather
-// than one that is slow.
-const scanDeadline = 60 * time.Second
+// state. Generous on purpose: most scans here are a handful of files against a
+// local disk, and the fixtures built to reach a production cap fit inside it
+// without -race, so anything approaching this is a scanner that has stopped
+// rather than one that is slow. raceDeadlineScale stretches it under -race,
+// where those cap-sized fixtures run in parallel at the detector's slowdown.
+const scanDeadline = raceDeadlineScale * hangDeadline
 
 // ptr returns a pointer to v. The domain types use pointers for everything a
 // probe or a filename may say nothing about, so building an expected value
@@ -1116,34 +1123,12 @@ func runScan(t *testing.T, s *scanner.Scanner, req scanner.Request) scanner.Stat
 	return awaitScan(t, s)
 }
 
-// runScanWithin is runScan with an explicit bound instead of scanDeadline, for
-// a fixture large enough that the race detector's own overhead — not the
-// scanner — is what threatens the deadline. See raceDeadlineScale's doc
-// comment for why a scenario would reach for this instead of runScan.
-func runScanWithin(t *testing.T, s *scanner.Scanner, req scanner.Request, bound time.Duration) scanner.Status {
-	t.Helper()
-
-	if _, err := s.Start(t.Context(), req); err != nil {
-		t.Fatalf("Start() = %v, want the scan admitted", err)
-	}
-	return awaitScanWithin(t, s, bound)
-}
-
 // awaitScan polls Status until the run in flight leaves the running state, and
 // fails with what it last saw if it never does.
 func awaitScan(t *testing.T, s *scanner.Scanner) scanner.Status {
 	t.Helper()
-	return awaitScanWithin(t, s, scanDeadline)
-}
 
-// awaitScanWithin is awaitScan with an explicit bound, for the rare scenario
-// whose fixture is large enough that the race detector's instrumentation
-// overhead — not the scanner — is what threatens scanDeadline. See
-// raceDeadlineScale's doc comment.
-func awaitScanWithin(t *testing.T, s *scanner.Scanner, bound time.Duration) scanner.Status {
-	t.Helper()
-
-	deadline := time.Now().Add(bound)
+	deadline := time.Now().Add(scanDeadline)
 	for {
 		status := s.Status()
 		if status.State != scanner.StateRunning {
@@ -1152,7 +1137,7 @@ func awaitScanWithin(t *testing.T, s *scanner.Scanner, bound time.Duration) scan
 		if time.Now().After(deadline) {
 			t.Fatalf("the scan was still running after %s, last state %q with counters %+v — "+
 				"a scan that never finishes leaves the household's library frozen at whatever "+
-				"the last completed run indexed", bound, status.State, status.Counts)
+				"the last completed run indexed", scanDeadline, status.State, status.Counts)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

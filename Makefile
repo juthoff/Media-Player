@@ -167,7 +167,10 @@ test-race:
 # targets this fails loudly rather than skipping.
 # -count=1 is load-bearing here for test-server's reason and for one of its own:
 # the detector only reports races it observes, so a cached green run proves nothing.
-	CGO_ENABLED=1 $(GO) test -C $(SERVER_DIR) -race -count=1 ./...
+# -timeout 30m: the scanner package's cap-sized fixtures (200,000-entry walks,
+# pruned-byte floods) run several times slower under the detector and take the
+# package past go test's 10m default; test-server keeps that default as its guard.
+	CGO_ENABLED=1 $(GO) test -C $(SERVER_DIR) -race -count=1 -timeout 30m ./...
 
 # The gate for the generated TypeScript. `make generate` can rewrite
 # packages/api-client/src/generated/schema.ts into something that does not

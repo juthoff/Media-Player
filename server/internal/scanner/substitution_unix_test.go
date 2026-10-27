@@ -585,7 +585,7 @@ func TestDotNamedIrregularEntriesAreReported(t *testing.T) {
 }
 
 // awaitBounded starts a scan and waits for it to leave the running state, giving
-// up after scanDeadline rather than waiting for the whole package's timeout.
+// up after hangDeadline rather than waiting for the whole package's timeout.
 //
 // The wait runs on a goroutine of its own and the bound is a select, because the
 // failure this file is about does not fail — it hangs. A probe parked in open(2)
@@ -616,9 +616,9 @@ func awaitBounded(t *testing.T, s *scanner.Scanner, req scanner.Request) scanner
 	select {
 	case status := <-finished:
 		return status
-	case <-time.After(scanDeadline):
+	case <-time.After(hangDeadline):
 		t.Fatalf("the scan was still running after %s — a probe blocked on a named pipe holds "+
-			"its slot, and the run it belongs to, until the process restarts", scanDeadline)
+			"its slot, and the run it belongs to, until the process restarts", hangDeadline)
 		return scanner.Status{}
 	}
 }

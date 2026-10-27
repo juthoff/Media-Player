@@ -2170,14 +2170,7 @@ func TestStatus(t *testing.T) {
 			DB: db, Prober: fake.prober(t), Extensions: indexedExtensions, Logger: discardLogger(),
 		})
 
-		// runScanWithin, not runScan: this fixture's 200,000+ entries are what
-		// make the truncating branch provable at real scale (see the comment
-		// above), and that walk is slow enough under the race detector's own
-		// instrumentation overhead that plain scanDeadline has been observed to
-		// trip on a loaded machine — not because the scan hung, but because
-		// -race made walking the fixture itself slower. raceDeadlineScale is 1
-		// outside a -race build, so this is scanDeadline unchanged there.
-		status := runScanWithin(t, s, scanner.Request{}, raceDeadlineScale*scanDeadline)
+		status := runScan(t, s, scanner.Request{})
 		if status.State != scanner.StateCompleted {
 			t.Fatalf("Status.State = %q (%s), want %q — a root too large to hold in memory at "+
 				"once is a root to bound, never a reason for the run to fail. A root that spent "+
