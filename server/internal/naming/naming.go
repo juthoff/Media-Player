@@ -1182,8 +1182,8 @@ func scriptTwins(a, b string) bool {
 // table per rune. scriptTwins and mixedScripts pay it only for the titles of an
 // episode slot, or of a season number's folders, with more than one claimant,
 // but EscapedLookalikeWidth reaches it through letterScript on every
-// non-ASCII path internal/scanner's walk
-// charges, which is why letterScript answers Latin before falling through to
+// non-ASCII series-root file and pruned path internal/scanner's walk charges,
+// which is why letterScript answers Latin before falling through to
 // it and markForeignScriptLetters asks the scripts a path has already shown
 // (countedScript) before asking it at all.
 func scriptOf(r rune) *unicode.RangeTable {
@@ -1357,27 +1357,57 @@ func isHangulFiller(r rune) bool {
 // EscapeControlAndBidi, which escapes a subset of these the same way, so its
 // result is never longer than this one's — see its doc for the width bounds
 // both forms promise. A caller that needs only the width of the result, as
-// internal/scanner's walk does for every file and pruned path it charges, has
-// EscapedLookalikeWidth, which runs the same passes and builds no string.
+// internal/scanner's walk does for every series-root file and pruned path it
+// charges, has EscapedLookalikeWidth, which runs the same passes and builds no
+// string.
 func EscapeLookalikePath(p string) string {
 	return writeEscapes(p, lookalikeTokens(p))
 }
 
 // EscapedLookalikeWidth is len(EscapeLookalikePath(p)) without the string:
 // the same tokens, marked by the same passes, summed at the width each would
-// be written at. It exists for internal/scanner's walk, which charges every
-// ordinary file path against its byte budget at this width (#493), and every
-// pruned subtree's path against its own, since such a row takes this form
-// when it draws like a lookalike row's (#494), and used to build the escaped
-// string only to measure and drop it (#490). On an all-ASCII path it allocates
-// once, for the tokens slice, eight bytes per rune (#498; see escapeToken);
-// anything else also pays norm's allocation for each segment
+// be written at. It exists for internal/scanner's walk, which charges a
+// series root's file paths against its byte budget at this width (#493,
+// #547), and every pruned subtree's path against its own, since such a row
+// takes this form when it draws like a lookalike row's (#494); the walk used
+// to build the escaped string only to measure and drop it (#490). A movie
+// root's file paths are measured by EscapedControlAndBidiWidth instead.
+//
+// On an all-ASCII path it allocates once, for the tokens slice, eight bytes
+// per rune (#498; see escapeToken); anything else also pays norm's allocation
+// for each segment
 // markNonNFCSegments has to check, and markForeignScriptLetters' per-script
 // letter counts, which outgrow their four-entry stack buffer only on a path
 // spelling more than four scripts. The hexadecimal of each escape is spelled
 // into a stack buffer only to count its digits.
 func EscapedLookalikeWidth(p string) int {
-	tokens := lookalikeTokens(p)
+	return escapedWidth(p, lookalikeTokens(p))
+}
+
+// EscapedControlAndBidiWidth is len(EscapeControlAndBidi(p)) without the
+// string: the width internal/scanner's walk charges a movie root's file paths
+// at, since nothing in a movie root's report is written in the lookalike form
+// (#547). It shares ordinaryTokens' marking with EscapeControlAndBidi and
+// escapedWidth's sum with EscapedLookalikeWidth, so neither width can drift
+// from the form it stands for.
+//
+// A path with nothing to escape, almost every path, costs one pass over its
+// runes and no allocation at all; any other path allocates its tokens slice,
+// eight bytes per rune, released at once.
+func EscapedControlAndBidiWidth(p string) int {
+	tokens := ordinaryTokens(p)
+	if tokens == nil {
+		return len(p)
+	}
+	return escapedWidth(p, tokens)
+}
+
+// escapedWidth is the length writeEscapes(p, tokens) would return, summed
+// without building it: each token not marked counts its raw bytes, and each
+// marked one the width of its escape as escapeSpelling spells it. tokens must
+// be escapeTokens(p)'s, in order, with whatever marking the caller's form
+// applies.
+func escapedWidth(p string, tokens []escapeToken) int {
 	// The largest value written is U+10FFFF, six hexadecimal digits.
 	var hex [8]byte
 	width, at := 0, 0
@@ -1398,7 +1428,7 @@ func EscapedLookalikeWidth(p string) int {
 // `\x{` for a byte that decodes as no rune and `\u{` for a rune, and the
 // upper-case hexadecimal of the byte or the rune appended to hex, which the
 // caller closes with a brace. It is the one place the spelling lives, so
-// writeEscapes and EscapedLookalikeWidth cannot drift apart; raw must be the
+// writeEscapes and escapedWidth cannot drift apart; raw must be the
 // t.width bytes of the path t covers, sliced by a caller walking the tokens of
 // escapeTokens(p) in order, and hex should have room for six digits, or the
 // append allocates.
@@ -1459,13 +1489,28 @@ func lookalikeTokens(p string) []escapeToken {
 // wider of the two and on six being the most any byte can grow by (#493).
 // FuzzEscapeLookalikePath, FuzzEscapeControlAndBidi and
 // TestEscapeWidthsAcrossCodeSpace hold every path they see to the chain, and
-// TestEscapeWidths pins the width of each escape. The walk reads the lookalike
-// width off EscapedLookalikeWidth rather than the string (#490), so all four
-// also hold it to len(EscapeLookalikePath(p)).
+// TestEscapeWidths pins the width of each escape. The walk reads both widths
+// off EscapedLookalikeWidth and EscapedControlAndBidiWidth rather than the
+// strings (#490, #547), so all four also hold each to the length of the form
+// it measures.
 //
 // A path with nothing to escape, almost every path, is returned as it is,
 // without allocating.
 func EscapeControlAndBidi(p string) string {
+	tokens := ordinaryTokens(p)
+	if tokens == nil {
+		return p
+	}
+	return writeEscapes(p, tokens)
+}
+
+// ordinaryTokens tokenises p and marks every token EscapeControlAndBidi writes
+// as an escape, ready for writeEscapes or escapedWidth, or returns nil when p
+// has nothing to escape — checked by a pass over its runes before any token is
+// built, so the common clean path allocates nothing. EscapeControlAndBidi and
+// EscapedControlAndBidiWidth both go through it so the string and its width can
+// never disagree.
+func ordinaryTokens(p string) []escapeToken {
 	clean := true
 	for _, r := range p {
 		// Ranging over a string yields utf8.RuneError for an invalid byte, so the
@@ -1476,7 +1521,7 @@ func EscapeControlAndBidi(p string) string {
 		}
 	}
 	if clean {
-		return p
+		return nil
 	}
 
 	tokens := escapeTokens(p)
@@ -1486,14 +1531,13 @@ func EscapeControlAndBidi(p string) string {
 		}
 	}
 	markMarksAfterEscapes(tokens)
-
-	return writeEscapes(p, tokens)
+	return tokens
 }
 
 // escapesInOrdinaryPath reports whether EscapeControlAndBidi writes r as an
 // escape: a backslash, or a rune StripControlAndBidi would drop. It is the
-// one test both EscapeControlAndBidi's quick check and its marking loop use,
-// so the two cannot drift apart.
+// one test both ordinaryTokens' quick check and its marking loop use, so the
+// two cannot drift apart.
 func escapesInOrdinaryPath(r rune) bool {
 	return r == '\\' || dropsFromTitle(r)
 }
@@ -1502,7 +1546,7 @@ func escapesInOrdinaryPath(r rune) bool {
 // a token already marked, and so a whole run of marks after one, since a raw
 // mark there would draw on the escape's closing brace. It reads what the other
 // passes set, so it runs after all of them, and it is the one place the rule
-// lives: writeEscapes and EscapedLookalikeWidth both take its result as given.
+// lives: writeEscapes and escapedWidth both take its result as given.
 func markMarksAfterEscapes(tokens []escapeToken) {
 	// Each mark is marked before the next one is read, so a run follows its
 	// first member.
@@ -1516,8 +1560,8 @@ func markMarksAfterEscapes(tokens []escapeToken) {
 // writeEscapes writes p back out with each token marked for escape written as
 // escapeSpelling spells it, closed with a brace, and every other token as the
 // bytes it covers. tokens must be escapeTokens(p) with its marking finished,
-// markMarksAfterEscapes included; it decides nothing itself, so
-// EscapedLookalikeWidth can sum what it would write without writing it.
+// markMarksAfterEscapes included; it decides nothing itself, so escapedWidth
+// can sum what it would write without writing it.
 func writeEscapes(p string, tokens []escapeToken) string {
 	var b strings.Builder
 	// len(p) is the written width's floor and exact when nothing is escaped, the
@@ -1548,7 +1592,9 @@ func writeEscapes(p string, tokens []escapeToken) string {
 // offset into the path: the tokens of a path cover it end to end in order, so
 // each pass that needs the bytes behind a token sums the widths before it as
 // it walks. That keeps a token to eight bytes, the transient cost per rune of
-// every path internal/scanner's walk charges at EscapedLookalikeWidth (#498);
+// every path internal/scanner's walk builds tokens for — every one it measures
+// with EscapedLookalikeWidth, and every one with something to escape that it
+// measures with EscapedControlAndBidiWidth (#498, #547);
 // TestEscapeTokenSize holds it there. The slice lives for one call.
 type escapeToken struct {
 	// r is the decoded rune; utf8.RuneError when invalid is set.
@@ -1783,7 +1829,8 @@ func markForeignScriptLetters(p string, tokens []escapeToken) {
 		// dominate itself and read like a Latin twin, so it is judged against
 		// Latin, the script of the folders, extensions and report around it
 		// (#533). That holds however many scripts it spells: "Сар Π" judged on
-		// its own escapes only the Π, which "Cap Π" escapes too.
+		// its own escapes only the Π, which "Cap Π" escapes too. Tested ahead of
+		// the one-script case below, whose early return would leave such a path raw.
 		dominant = unicode.Latin
 	case len(counts) == 1:
 		// One script that may stand beside Latin has nothing foreign to mark.

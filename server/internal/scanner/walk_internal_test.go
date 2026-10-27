@@ -319,9 +319,10 @@
 // worth naming, and the outcome they most often produce is the interior-
 // directory skip scenarios 11, 16 and 17 already state deterministically.
 //
-// Scenarios 44-47, the two byte budgets charged at a path's escaped width
+// Scenarios 44-49, the two byte budgets charged at a path's escaped width
 // rather than its raw one (#493) — the pruned one at the lookalike form's
-// width (#494) — are in walk_escaped_unix_internal_test.go.
+// width (#494), a file path at its root's report form (#547) — are in
+// walk_escaped_unix_internal_test.go.
 //
 // One further scenario, added for #526 and left out of the numbered sequence
 // for the same reason #239's two are, is not a walk at all but arithmetic over
@@ -332,6 +333,18 @@
 // six escaped ones, against the budget. It is TestWalkIrregularBoundFitsPathCeiling,
 // at the end of this file, and it needs no fixture because every number in it
 // is a constant.
+//
+// One more of the same kind, added for #547 and left out of the sequence for
+// the same reason: a 300-byte path with no Latin letter outside its extension,
+// the shape maxWalkedFiles' arithmetic assumes but spelt wholly in Cyrillic,
+// charged at a movie root's width fits maxWalkedFiles of it inside
+// maxWalkedBytes, while at a series root's width it is the lookalike form's
+// and the budget holds roughly the 70,000 maxWalkedBytes' doc states —
+// checks: maxWalkedFiles times reportedWidth for a movie root against
+// maxWalkedBytes, reportedWidth for a series root against
+// naming.EscapedLookalikeWidth, and maxWalkedBytes over that width against
+// the documented figure. It is TestWalkSingleScriptMovieRootFitsFileBound,
+// beside the #526 test, and needs no fixture for the same reason.
 //
 // Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
 // that always blamed the entry count would pass 3 and fail 7, and it would
@@ -554,8 +567,17 @@ func writeBudgetEntry(t *testing.T, path string) {
 	}
 }
 
-// walkFixture builds a Scanner over a root, with the log it wrote available to
-// read back.
+// walkFixture builds a Scanner over a movie root, with the log it wrote
+// available to read back. See walkFixtureOf.
+func walkFixture(t *testing.T, root string) (*Scanner, library.Library, *bytes.Buffer) {
+	t.Helper()
+
+	return walkFixtureOf(t, root, library.TypeMovie)
+}
+
+// walkFixtureOf builds a Scanner over a root of the given kind, with the log
+// it wrote available to read back. The kind decides which width reportedWidth
+// charges each file path at (#547), so a scenario about that charge names it.
 //
 // The Scanner is a struct literal rather than the product of New, because
 // walkRoot reads exactly two of its fields: the extension set and the logger.
@@ -565,7 +587,7 @@ func writeBudgetEntry(t *testing.T, path string) {
 // The buffer needs no lock, unlike the recorder scanner_test.go shares: a scan
 // logs from its own goroutine, but walkRoot is called directly here and writes
 // on the test's own.
-func walkFixture(t *testing.T, root string) (*Scanner, library.Library, *bytes.Buffer) {
+func walkFixtureOf(t *testing.T, root string, kind library.Type) (*Scanner, library.Library, *bytes.Buffer) {
 	t.Helper()
 
 	var written bytes.Buffer
@@ -576,7 +598,7 @@ func walkFixture(t *testing.T, root string) (*Scanner, library.Library, *bytes.B
 	lib := library.Library{
 		ID:   "library-budget",
 		Name: "Filme",
-		Type: library.TypeMovie,
+		Type: kind,
 		Path: root,
 	}
 	return s, lib, &written
@@ -664,9 +686,11 @@ type budgetLogRecord struct {
 	// depth was large as well as deep.
 	Visited int `json:"visited"`
 	// PathBytes is how many bytes of relative path the walk had charged when it
-	// stopped — each path at the widest its report row can be written,
-	// naming.EscapeLookalikePath's, which is its raw length unless it holds
-	// something to escape (#493; see reportedWidth). Zero is a claim rather
+	// stopped — each path at the width the root's report form writes it at:
+	// naming.EscapeControlAndBidi's for a movie root, whose rows are never
+	// lookalike rows, and naming.EscapeLookalikePath's for a series root, whose
+	// can be (#493, #547; see reportedWidth). Either is the raw length unless
+	// the path holds something that form escapes. Zero is a claim rather
 	// than an absence on a root built out of nothing but directories and
 	// symbolic links: neither shape is charged here, so anything above zero is
 	// a byte billed to a budget that was never supposed to see it.
@@ -1099,12 +1123,21 @@ func buildDeepTree(t *testing.T, root string) string {
 
 // buildDeepTreeWith is buildDeepTree with every directory name built by
 // deepNameWith: its level, then pad as far as it fits.
+//
+// The level is labelled in digits alone, never with a letter. A letter in the
+// label would be one more script in every path the fixture writes: a Latin
+// "d" beside a Cyrillic pad makes the path mixed-script, and the lookalike
+// form then judges Cyrillic its dominant script and leaves the pad raw (#504),
+// where a path wholly in Cyrillic has every letter spelled out (#533). Digits
+// belong to no script, so the pad alone decides what the lookalike form
+// escapes. Under a one-byte pad the label's one byte less is made up by one
+// more copy of the pad, so those names stay exactly budgetDeepNameLen bytes.
 func buildDeepTreeWith(t *testing.T, root, pad string) string {
 	t.Helper()
 
 	segments := make([]string, 0, budgetDeepDepth)
 	for i := range budgetDeepDepth {
-		segments = append(segments, deepNameWith(t, fmt.Sprintf("d%d-", i), pad))
+		segments = append(segments, deepNameWith(t, fmt.Sprintf("%d-", i), pad))
 	}
 	prefix := strings.Join(segments, "/")
 
@@ -3420,5 +3453,89 @@ func TestWalkIrregularBoundFitsPathCeiling(t *testing.T) {
 			"budget, and the 368 MiB it is summed into, goes up",
 			cost, irregularPathBudget, maxWalkedIrregular, ceiling,
 			maxWalkDepth, nameMax, maxWalkDepth-1, escapeGrowth)
+	}
+}
+
+// The terms of the single-script file-path arithmetic (#547). Like the terms
+// above, each restates a figure walk.go's docs give only in prose.
+const (
+	// assumedPathLen is the path length maxWalkedFiles' doc prices every
+	// entry at, and the length the single-script path below is built to.
+	assumedPathLen = 300
+	// singleScriptSeriesFiles is how many files of that length, spelt wholly
+	// in a script that may not stand beside Latin, maxWalkedBytes' doc says a
+	// series root holds before it truncates: "roughly 70,000".
+	singleScriptSeriesFiles = 70_000
+	// singleScriptSeriesSlack is how far the computed count may sit from
+	// singleScriptSeriesFiles and still be what the doc calls roughly that:
+	// the doc's own "about 130 letters" and "about 950 bytes" are rounded too.
+	singleScriptSeriesSlack = 10_000
+)
+
+// TestWalkSingleScriptMovieRootFitsFileBound holds reportedWidth to the two
+// figures maxWalkedBytes' doc states for a library named wholly in Cyrillic
+// (#547).
+//
+// Since #533 the lookalike form spells out every letter of a path with no
+// letter of a script that may stand beside Latin, so a 300-byte Cyrillic path
+// of about 130 letters is written about 950 bytes wide. That width is the
+// honest charge for a series root, whose files can be lookalike claimants,
+// and the doc puts its cost at roughly 70,000 files under the budget. A movie
+// root writes no lookalike row, so its files are reported in the ordinary
+// form, which leaves Cyrillic raw; charging them at the lookalike width
+// anyway would truncate a Cyrillic film library at that same 70,000 rather
+// than at maxWalkedFiles' 200,000, with nothing in its report ever as wide as
+// it was billed.
+//
+// No fixture, for the reason TestWalkIrregularBoundFitsPathCeiling has none:
+// a tree of 200,000 files proves nothing the multiplication does not. The
+// path is built in code from Cyrillic letters with no canonical
+// decomposition, digits, separators and dashes, ending in ".mp4", which the
+// script rule leaves out of the count (#504), so no Latin letter decides its
+// dominant script. singleScriptSeriesFiles is a copy of the doc's figure,
+// kept in step by hand as irregularPathBudget is.
+func TestWalkSingleScriptMovieRootFitsFileBound(t *testing.T) {
+	// Attributes checked: len of the built path; that EscapeLookalikePath
+	// changes it; maxWalkedFiles × reportedWidth(p, TypeMovie) against
+	// maxWalkedBytes; reportedWidth(p, TypeSeries) against
+	// naming.EscapedLookalikeWidth(p); and maxWalkedBytes over that width
+	// against singleScriptSeriesFiles ± singleScriptSeriesSlack.
+	//
+	// д, ф and л are two bytes each and stay one rune under NFD, unlike й or ё,
+	// so nothing about the path's width turns on normalisation.
+	letters := strings.Repeat("дфл", 14)
+	head := letters + "/1989-" + letters + "/" + letters + "-"
+	p := head + strings.Repeat("7", assumedPathLen-len(head)-len(".mp4")) + ".mp4"
+
+	if len(p) != assumedPathLen {
+		t.Fatalf("the single-script path is %d bytes, want %d — the arithmetic below is about "+
+			"maxWalkedFiles' assumed path length", len(p), assumedPathLen)
+	}
+	if naming.EscapeLookalikePath(p) == p {
+		t.Fatalf("naming.EscapeLookalikePath(%q) leaves the path as it is — the fixture is meant to "+
+			"be one whose lookalike form spells every letter out (#533), and this one is not", p)
+	}
+
+	if movie := reportedWidth(p, library.TypeMovie); maxWalkedFiles*movie > maxWalkedBytes {
+		t.Errorf("reportedWidth(p, TypeMovie) = %d bytes for a %d-byte Cyrillic path, so %d files cost "+
+			"%d bytes against the %d-byte maxWalkedBytes — a movie root never writes a lookalike row, "+
+			"so charging it the lookalike width truncates a Cyrillic film library after %d files "+
+			"rather than maxWalkedFiles' %d",
+			movie, len(p), maxWalkedFiles, maxWalkedFiles*movie, maxWalkedBytes,
+			maxWalkedBytes/movie, maxWalkedFiles)
+	}
+
+	series := reportedWidth(p, library.TypeSeries)
+	if want := naming.EscapedLookalikeWidth(p); series != want {
+		t.Fatalf("reportedWidth(p, TypeSeries) = %d, want naming.EscapedLookalikeWidth's %d — a series "+
+			"root's files can be lookalike claimants, and their rows are written that wide", series, want)
+	}
+	// The lookalike width of a 300-byte path is at least 300, so with the check
+	// above passed the division below cannot be by zero.
+	files := maxWalkedBytes / series
+	if files < singleScriptSeriesFiles-singleScriptSeriesSlack || files > singleScriptSeriesFiles+singleScriptSeriesSlack {
+		t.Errorf("a series root of %d-byte Cyrillic paths charged %d bytes each holds %d files under "+
+			"maxWalkedBytes, not the roughly %d its doc states — either the doc's figure or the "+
+			"lookalike width has moved", len(p), series, files, singleScriptSeriesFiles)
 	}
 }

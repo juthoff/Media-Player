@@ -50,6 +50,11 @@
 //     collisions map whole, keyed by each row's escaped Path, with each
 //     Group and Claimant; that the Path of every unmatched row in
 //     tierLookalike is a key in it; and that a movie root's map is nil
+//  7. a movie root holding a Latin film, its all-Cyrillic twin and an untitled
+//     file under each name's folder writes every row in the ordinary form, the
+//     form the walk charges a movie root's paths at (#547) — checks: no row is
+//     in tierLookalike, and each ReasonNoTitle row's Path is
+//     EscapeControlAndBidi of its raw path, the Cyrillic one included
 //
 // Out of scope:
 //   - removeVanished's failure, in scanRoot's removal switch. It is the one
@@ -76,6 +81,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -599,5 +605,82 @@ func TestScanRootTagsEveryLookalikeClaimant(t *testing.T) {
 					"stages the three pairs this scenario is about", lookalikes, len(want))
 			}
 		})
+	}
+}
+
+// TestScanRootWritesAMovieRootsRowsInTheOrdinaryForm covers scenario 7: the
+// walk charges a movie root's file paths at EscapeControlAndBidi's width
+// rather than the lookalike width (#547), which holds only while nothing in a
+// movie root's report is written in the lookalike form. A Latin film and its
+// all-Cyrillic twin, and an untitled file under each name's folder, are what a
+// series root would turn into lookalike rows; a movie root must not.
+func TestScanRootWritesAMovieRootsRowsInTheOrdinaryForm(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// zeroWidthSpace is U+200B. Scrubbed ahead of the extension, it leaves
+		// a name that is nothing but ".mp4", so the file is unmatched with
+		// ReasonNoTitle, while on disk it is no dot-file the walk would skip.
+		zeroWidthSpace = string(rune(0x200B))
+		// cyrillicCap is "Сар", every letter Cyrillic, drawing like "Cap".
+		cyrillicCap = string(rune(0x0421)) + string(rune(0x0430)) + string(rune(0x0440))
+	)
+
+	untitled := []string{
+		"Cap/" + zeroWidthSpace + ".mp4",
+		cyrillicCap + "/" + zeroWidthSpace + ".mp4",
+	}
+	files := append([]string{"Cap (2001).mp4", cyrillicCap + " (2001).mp4"}, untitled...)
+
+	// The Cyrillic row is the one the two forms tell apart: the lookalike form
+	// spells out every letter of a path with no Latin in it (#533), the
+	// ordinary form only the zero-width space.
+	cyrillicRow := untitled[1]
+	if naming.EscapeLookalikePath(cyrillicRow) == naming.EscapeControlAndBidi(cyrillicRow) {
+		t.Fatalf("EscapeLookalikePath(%q) equals its ordinary form, so this fixture cannot tell a "+
+			"lookalike row from an ordinary one", cyrillicRow)
+	}
+
+	root := t.TempDir()
+	for _, relPath := range files {
+		full := filepath.Join(root, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatalf("staging the folder of %s: %v", relPath, err)
+		}
+		if err := os.WriteFile(full, smallMP4(), 0o644); err != nil {
+			t.Fatalf("staging %s: %v", relPath, err)
+		}
+	}
+
+	db := liveIndex(t)
+	lib := registeredRoot(t, db, "Filme", library.TypeMovie, root)
+	s := scanningScanner(t, db, proberPrinting(t, cannedProbeDocument), discardingLogger(), t.Context())
+
+	_, unmatched, _, err := s.scanRoot(t.Context(), lib, scanMode{}, map[string]struct{}{})
+	if err != nil {
+		t.Fatalf("scanRoot() = %v, want nil", err)
+	}
+
+	want := make(map[string]bool, len(untitled))
+	for _, relPath := range untitled {
+		want[naming.EscapeControlAndBidi(relPath)] = true
+	}
+	for _, row := range unmatched {
+		if unmatchedPriority(row.Reason) == tierLookalike {
+			t.Errorf("a movie root reported the lookalike row %q (%q) — the walk charged it at the "+
+				"ordinary width, so its escaped copy is outside the byte budget", row.Path, row.Reason)
+		}
+		if row.Reason != naming.ReasonNoTitle {
+			continue
+		}
+		if !want[row.Path] {
+			t.Errorf("unmatched row Path = %q, want one of the ordinary forms %q — a movie root's "+
+				"rows are written through EscapeControlAndBidi", row.Path, slices.Sorted(maps.Keys(want)))
+		}
+		delete(want, row.Path)
+	}
+	if len(want) != 0 {
+		t.Errorf("scanRoot() reported no ReasonNoTitle row at %q — the fixture no longer stages the "+
+			"untitled files this scenario is about", slices.Sorted(maps.Keys(want)))
 	}
 }

@@ -164,13 +164,20 @@
 //     every path scenarios 4, 10, 11 and 12 hold to the width bounds, asserted
 //     in checkEscapeWidths beside them
 //  15. an escapeToken costs at most 8 bytes, the transient cost per rune of
-//     every path internal/scanner's walk charges (#498) — checks:
+//     every path internal/scanner's walk builds tokens for (#498) — checks:
 //     unsafe.Sizeof(escapeToken{})
 //  16. BenchmarkEscapedLookalikeWidth measures EscapedLookalikeWidth's B/op and
 //     allocs/op (#498) over a typical all-ASCII path, a 1 KB all-ASCII path, a
 //     German path with precomposed umlauts and a Latin path with a Cyrillic
 //     title — a benchmark, so it reports and never fails; it checks nothing
 //     beyond running
+//  17. EscapedControlAndBidiWidth is the width EscapeControlAndBidi writes,
+//     measured without allocating for a path with nothing to escape (#547) —
+//     checks: EscapedControlAndBidiWidth(p) equals len(EscapeControlAndBidi(p))
+//     for every path scenarios 4, 10, 11 and 12 hold to the width bounds,
+//     asserted in checkEscapeWidths beside scenario 14's equality; and
+//     testing.AllocsPerRun of it on scenario 9's clean paths and on an
+//     all-Cyrillic one, each 0, beside scenario 9's own counts
 //
 // Out of scope: which report rows either escape is applied to and what
 // happens to them afterwards — internal/scanner's dedupe_internal_test.go and
@@ -1333,14 +1340,25 @@ func TestEscapeControlAndBidiCoversStrip(t *testing.T) {
 }
 
 // TestEscapeControlAndBidiFastPath asserts a path with nothing to escape comes
-// back as it went in without allocating. See scenario 9 in the file header.
+// back as it went in without allocating, and is measured without allocating
+// too. See scenarios 9 and 17 in the file header.
+//
+// The all-Cyrillic path is the shape #547 is about: the lookalike form spells
+// every letter of it out (#533), so a movie root named that way is charged at
+// this measure instead, once per file the walk keeps, and it must stay as
+// cheap as the ordinary form's own fast path.
 //
 // Not parallel: testing.AllocsPerRun counts the whole process's allocations,
 // so a test running beside it would inflate the number.
 func TestEscapeControlAndBidiFastPath(t *testing.T) {
-	// Attributes checked: the returned string, and testing.AllocsPerRun of the
-	// call.
-	for _, p := range []string{"Dark/Season 01/01 - Pilot.mp4", "Dark/Staffel 01/01 - Die Anf" + precomposedADiaeresis + "nge.mp4"} {
+	// Attributes checked: the returned string, testing.AllocsPerRun of
+	// EscapeControlAndBidi, EscapedControlAndBidiWidth's width and
+	// testing.AllocsPerRun of it.
+	for _, p := range []string{
+		"Dark/Season 01/01 - Pilot.mp4",
+		"Dark/Staffel 01/01 - Die Anf" + precomposedADiaeresis + "nge.mp4",
+		"Кино/Дом у дороги (1989).mp4",
+	} {
 		var got string
 		allocs := testing.AllocsPerRun(100, func() { got = EscapeControlAndBidi(p) })
 		if got != p {
@@ -1350,6 +1368,16 @@ func TestEscapeControlAndBidiFastPath(t *testing.T) {
 			t.Errorf("EscapeControlAndBidi(%q) allocates %v times, want 0 — almost every reported "+
 				"path has nothing to escape, and each would pay for a copy", p, allocs)
 		}
+
+		var width int
+		widthAllocs := testing.AllocsPerRun(100, func() { width = EscapedControlAndBidiWidth(p) })
+		if width != len(p) {
+			t.Errorf("EscapedControlAndBidiWidth(%q) = %d, want %d, the path's own length", p, width, len(p))
+		}
+		if widthAllocs != 0 {
+			t.Errorf("EscapedControlAndBidiWidth(%q) allocates %v times, want 0 — the walk measures "+
+				"every file a movie root keeps, and almost none has anything to escape", p, widthAllocs)
+		}
 	}
 }
 
@@ -1357,9 +1385,11 @@ func TestEscapeControlAndBidiFastPath(t *testing.T) {
 // cost a fixed number of allocations on a path with nothing to escape. See
 // scenario 13 in the file header.
 //
-// internal/scanner's walk measures every file path it keeps (#490), and before
-// that change norm.NFC.IsNormalString allocated once per byte of an ASCII
-// path, so the walk paid in proportion to every byte it charged. The long path
+// internal/scanner's walk measures every file path it computes on a series
+// root, and every path it prunes on any root, with EscapedLookalikeWidth
+// (#490, #547), and before #490 norm.NFC.IsNormalString allocated once per
+// byte of an ASCII path, so the walk paid in proportion to every byte it
+// charged. The long path
 // is more than eight times the short one, nested several folders deep in plain
 // ASCII with nothing to escape, so the two counts can only differ by a cost
 // that grows with the path.
@@ -1436,10 +1466,11 @@ const maxWalkedBytesRestated = 64 << 20
 // slice every escape and every width builds, stays small. See scenario 15 in
 // the file header.
 //
-// internal/scanner's walk calls EscapedLookalikeWidth for every file and
-// pruned path it charges, and each call builds one token per rune of the path,
-// so the token's size multiplies every byte of path text the walk reads — up
-// to maxWalkedBytes, 64 MiB of it. TestEscapeLookalikePathASCIIAllocs pins how
+// internal/scanner's walk calls EscapedLookalikeWidth for every series-root
+// file and every pruned path it charges, and EscapedControlAndBidiWidth for
+// every movie-root file, and each call that builds tokens builds one per rune
+// of the path, so the token's size multiplies every byte of path text the walk
+// reads — up to maxWalkedBytes, 64 MiB of it. TestEscapeLookalikePathASCIIAllocs pins how
 // many allocations that costs; this pins how large each one is.
 func TestEscapeTokenSize(t *testing.T) {
 	t.Parallel()
@@ -1454,8 +1485,9 @@ func TestEscapeTokenSize(t *testing.T) {
 	}
 }
 
-// benchmarkWidthSink receives every width BenchmarkEscapedLookalikeWidth
-// computes, so the compiler cannot drop the call as unused.
+// benchmarkWidthSink receives every width BenchmarkEscapedLookalikeWidth and
+// BenchmarkEscapedControlAndBidiWidth compute, so the compiler cannot drop the
+// call as unused.
 var benchmarkWidthSink int
 
 // BenchmarkEscapedLookalikeWidth measures what EscapedLookalikeWidth costs per
@@ -1497,6 +1529,35 @@ func BenchmarkEscapedLookalikeWidth(b *testing.B) {
 			b.SetBytes(int64(len(bc.p)))
 			for b.Loop() {
 				benchmarkWidthSink = EscapedLookalikeWidth(bc.p)
+			}
+		})
+	}
+}
+
+// BenchmarkEscapedControlAndBidiWidth measures what EscapedControlAndBidiWidth
+// costs per call on the shapes of path internal/scanner's walk charges a movie
+// root's files at (#547): clean paths, which should report 0 allocs, and paths
+// holding a control byte or a bidi override, which pay for one tokens slice.
+// See scenario 17 in the file header. Run it from the repository root with
+//
+//	go -C server test ./internal/naming/ -run NONE -bench BenchmarkEscapedControlAndBidiWidth -benchmem
+func BenchmarkEscapedControlAndBidiWidth(b *testing.B) {
+	paths := []struct {
+		name string
+		p    string
+	}{
+		{name: "ascii-typical", p: "Filme/Das Boot (1981)/Das Boot (1981).mkv"},
+		{name: "cyrillic", p: "Кино/Дом у дороги (1989)/Дом у дороги (1989).mp4"},
+		{name: "control-byte", p: "Filme/Das Boot\x1f(1981)/Das Boot (1981).mkv"},
+		{name: "bidi-override", p: "Filme/Das Boot ‮(1981)/Das Boot (1981).mkv"},
+	}
+
+	for _, bc := range paths {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(bc.p)))
+			for b.Loop() {
+				benchmarkWidthSink = EscapedControlAndBidiWidth(bc.p)
 			}
 		})
 	}
@@ -1664,14 +1725,16 @@ func checkForeignLettersEscaped(t *testing.T, p string) {
 // len(p) <= len(ordinary) <= len(lookalike) <= 6*len(p). Taking both forms
 // rather than computing them lets each caller reuse the one it already holds.
 // It also fails t unless EscapedLookalikeWidth(p) is len(lookalike), scenario
-// 14, so every path held to the bounds is held to that too.
+// 14, and EscapedControlAndBidiWidth(p) is len(ordinary), scenario 17, so every
+// path held to the bounds is held to both equalities too.
 //
 // Each end is load-bearing for internal/scanner's walk (#493), which charges
 // a path at its written width: the floor keeps the raw copy inside the charge,
-// the middle lets one lookalike charge stand for both forms, and the ceiling
-// is the most a byte budget can be multiplied by. The walk reads that width
-// off EscapedLookalikeWidth rather than the string (#490), so the bounds only
-// reach the walk through the equality.
+// the middle lets one lookalike charge stand for both forms wherever a row may
+// take either, and the ceiling is the most a byte budget can be multiplied by.
+// The walk reads those widths off EscapedLookalikeWidth and
+// EscapedControlAndBidiWidth rather than the strings (#490, #547), so the
+// bounds only reach the walk through the two equalities.
 func checkEscapeWidths(t *testing.T, p, ordinary, lookalike string) {
 	t.Helper()
 
@@ -1679,6 +1742,11 @@ func checkEscapeWidths(t *testing.T, p, ordinary, lookalike string) {
 		t.Errorf("EscapedLookalikeWidth(%q) = %d, but EscapeLookalikePath writes %q, %d bytes — "+
 			"the walk's byte budget would be charged a width the report row does not have",
 			p, got, lookalike, len(lookalike))
+	}
+	if got := EscapedControlAndBidiWidth(p); got != len(ordinary) {
+		t.Errorf("EscapedControlAndBidiWidth(%q) = %d, but EscapeControlAndBidi writes %q, %d bytes — "+
+			"a movie root's byte budget would be charged a width the report row does not have",
+			p, got, ordinary, len(ordinary))
 	}
 
 	if len(ordinary) < len(p) {

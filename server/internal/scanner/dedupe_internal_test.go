@@ -106,6 +106,12 @@
 //     lookalike form, since the truncation row is a surviving lookalike row it
 //     draws like — checks: the returned slice's length, each path, each
 //     reason and their order.
+//  21. with nothing withheld and no lookalike row beside them, ordinary rows
+//     whose paths are wholly Cyrillic or wholly Greek keep their paths as
+//     written, the ordinary form, never the lookalike form that spells every
+//     such letter out (#533) — the invariant a movie root's walk charges its
+//     file paths by, the ordinary width (#547) — checks: the returned slice's
+//     length, each path, each reason and their order.
 package scanner
 
 import (
@@ -310,7 +316,7 @@ func TestEscapesPath(t *testing.T) {
 
 // TestDedupeFindings pins the collapse, the reason scrub, both path escapes
 // and the lookalike precedence table-wise. See scenarios 1 to 9, 11 to 13 and
-// 15 to 20 in the file header.
+// 15 to 21 in the file header.
 func TestDedupeFindings(t *testing.T) {
 	// Attributes checked: the returned slice's length, order and which
 	// reason survived a collapse.
@@ -827,6 +833,21 @@ func TestDedupeFindings(t *testing.T) {
 			want: []finding{
 				{path: decomposedSeriesFolderEscaped, reason: ReasonSubtreeUnreadable},
 				{path: composedSeriesFolder, reason: ReasonSeriesFolderTruncated},
+			},
+		},
+		{
+			// Scenario 21: the reasons a movie root's walk can raise on a file it
+			// keeps, over paths whose lookalike form would spell every letter
+			// out. Greek's lead bytes sort below Cyrillic's, so it comes first.
+			name: "single-script Cyrillic and Greek paths under ordinary reasons keep the ordinary form",
+			in: []finding{
+				{path: "Кино/Дом у дороги.mp4", reason: naming.ReasonNoTitle},
+				{path: "Ταινιες/Ο θιασος.mp4", reason: ReasonNotRegularFile},
+			},
+			withheld: nil,
+			want: []finding{
+				{path: "Ταινιες/Ο θιασος.mp4", reason: ReasonNotRegularFile},
+				{path: "Кино/Дом у дороги.mp4", reason: naming.ReasonNoTitle},
 			},
 		},
 	}

@@ -855,15 +855,19 @@
 // assumes on disk alone, so a plausible count of them would exhaust the
 // machine without the count ever being reached. maxWalkedBytes is what
 // makes the assumption unnecessary. It charges each ordinary file path at the
-// wider of the two widths dedupeFindings can write it at,
-// naming.EscapeLookalikePath's, read off naming.EscapedLookalikeWidth without
-// building the string, rather than at its width on disk — up to six times as
+// width its root's report writes it at — on a series root the wider of the
+// two forms, naming.EscapeLookalikePath's, read off
+// naming.EscapedLookalikeWidth; on a movie root, which never writes a
+// lookalike row, naming.EscapeControlAndBidi's, read off
+// naming.EscapedControlAndBidiWidth (#547) — without building the string,
+// rather than at its width on disk — up to six times as
 // much for a name made of control bytes — so the escaped copy the report
 // keeps beside the raw one is inside the bound rather than up to six times
 // past it (#493). maxPrunedBytes charges a pruned subtree's path the
-// same way, at the same lookalike width: such a row is ordinary, but it takes
-// the lookalike form when it draws like a lookalike row's path (#494), and
-// any number of distinct names can draw like one claimant.
+// same way, but at the lookalike width whatever the root's kind: such a row is
+// ordinary, but on a series root it takes the lookalike form when it draws
+// like a lookalike row's path (#494), and any number of distinct names can
+// draw like one claimant.
 //
 // Those two bounds leave a narrower gap of their own, only partly closed. A
 // symbolic link or other non-regular entry — the one thing this package can

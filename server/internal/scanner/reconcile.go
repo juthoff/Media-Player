@@ -613,8 +613,15 @@ func (s *Scanner) scanRoot(
 	// numbering it exists to protect. walked.prunedIncomplete travels alongside
 	// it, for the gap skippedSet alone cannot cover once it runs out: see
 	// planSeries' own doc for walkTruncated and prunedIncomplete (#295).
+	//
+	// INVARIANT: a nil plan is what keeps every row of this root's report in
+	// the ordinary form — no withheld folders, no ReasonConfusable* finding, so
+	// no claimant for dedupeFindings to escape another row against. The walk
+	// leans on that: reportedWidth charges every root plansSeries refuses at
+	// the ordinary width (#547), so a lookalike row raised for any such root
+	// would be written past the walk's byte budget.
 	var plan *seriesPlan
-	if lib.Type == library.TypeSeries {
+	if plansSeries(lib.Type) {
 		plan = s.planSeries(lib, current, walked.truncated, walked.prunedIncomplete, skippedSet, index)
 	}
 
