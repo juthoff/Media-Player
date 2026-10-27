@@ -46,6 +46,9 @@
 //     than queued — checks: the length of the queue pendingEpisodes returns
 //  7. a series whose episodes are all absent from the file map carries no image
 //     — checks: the pointer seriesImage returns
+//  8. assertExtractable rejects a row with no selected video stream, and
+//     accepts the row mediaFileWithRuntime builds — checks: whether
+//     fatalRecorder.failed was set by the helper
 //
 // Out of scope:
 //   - loadRoot's reads after CountByLibrary: MediaFiles().PathBytesByLibrary,
@@ -473,13 +476,13 @@ func mediaFileWithRuntime(id, relPath string) library.MediaFile {
 	// compares against the former.
 	container := "mp4"
 	width, height := 320, 240
-	// Non-nil on purpose: thumbnailAll also skips a row with no selected video
-	// stream (#207), the one skip assertExtractable has no media predicate for.
+	// Only non-nil matters: thumbnailAll skips a row with no selected stream, and
+	// no scenario using this row reaches an extraction that would hand 0 to -map.
 	streamIndex := 0
 	return library.MediaFile{
 		ID:               id,
 		RelativePath:     relPath,
-		SizeBytes:        112,
+		SizeBytes:        int64(len(smallMP4())),
 		ModTime:          time.Unix(0, 0).UTC(),
 		DurationSeconds:  &seconds,
 		Container:        &container,
@@ -489,16 +492,17 @@ func mediaFileWithRuntime(id, relPath string) library.MediaFile {
 	}
 }
 
-// assertExtractable fails the test if the row mediaFileWithRuntime builds would
-// be skipped before an extraction is ever attempted.
+// assertExtractable fails the test if file would be skipped before an extraction
+// is ever attempted. The rows it is meant for are the ones mediaFileWithRuntime
+// builds, or ones derived from them.
 //
 // The thumbnail pass has four separate reasons to pass over a file, and a
 // fixture that trips one of them would make a scenario about cancellation
 // quietly assert nothing. The three with a predicate behind them are checked
 // against runtimeOf and internal/media's own rather than restated here; the
-// fourth, a row with no selected video stream, is ruled out by
-// mediaFileWithRuntime always setting one.
-func assertExtractable(t *testing.T, file library.MediaFile) {
+// fourth, a row with no selected video stream (#207), is the nil check
+// thumbnailAll makes itself.
+func assertExtractable(t testing.TB, file library.MediaFile) {
 	t.Helper()
 
 	if _, usable := runtimeOf(file.DurationSeconds); !usable {
@@ -511,5 +515,90 @@ func assertExtractable(t *testing.T, file library.MediaFile) {
 	if !media.DecodableGeometry(file.Width, file.Height, file.PixFmt, file.BitsPerRawSample) {
 		t.Fatalf("the fixture row's geometry is one internal/media will not decode, so nothing " +
 			"would be extracted from it")
+	}
+	if file.VideoStreamIndex == nil {
+		t.Fatalf("the fixture row selects no video stream, so nothing would be extracted from it")
+	}
+}
+
+// fatalRecorder is a testing.TB that notes a fatal failure instead of acting
+// on it, so a scenario can ask whether assertExtractable would have stopped a
+// test without stopping its own.
+//
+// Only Helper and Fatalf are overridden, because they are all assertExtractable
+// calls. Fatalf deliberately leaves the goroutine running: the helper carries on
+// past it, which is harmless here, since the only thing read afterwards is
+// whether it was called at all.
+type fatalRecorder struct {
+	// TB is the real test, embedded so that the fake satisfies testing.TB's
+	// unexported method; nothing here reaches it.
+	testing.TB
+
+	// failed records whether Fatalf was called at least once.
+	failed bool
+}
+
+// Helper does nothing: there is no failure report whose call site it could
+// adjust.
+func (r *fatalRecorder) Helper() {}
+
+// Fatalf records that a fatal failure was raised and returns, rather than
+// ending the goroutine the way the real one does.
+func (r *fatalRecorder) Fatalf(_ string, _ ...any) {
+	r.failed = true
+}
+
+// TestAssertExtractableRejectsARowWithNoVideoStream covers scenario 8: the guard
+// every thumbnail scenario leans on must refuse a row the pass would skip for
+// want of a selected video stream, not only the three it has a predicate for,
+// while still accepting the fixture row exactly as it is built.
+func TestAssertExtractableRejectsARowWithNoVideoStream(t *testing.T) {
+	// Attributes checked: fatalRecorder.failed, per subtest.
+	t.Parallel()
+
+	// withoutStream is the fixture row with the one field the thumbnail pass
+	// checks directly, rather than through a predicate, taken away.
+	withoutStream := mediaFileWithRuntime("mf_1", "Film/Film.mp4")
+	withoutStream.VideoStreamIndex = nil
+
+	cases := []struct {
+		// name is the subtest's name.
+		name string
+		// file is the row handed to assertExtractable.
+		file library.MediaFile
+		// wantFatal is whether assertExtractable must raise a fatal failure.
+		wantFatal bool
+		// why is what a mismatch means, for the failure message.
+		why string
+	}{
+		{
+			name:      "the fixture as built",
+			file:      mediaFileWithRuntime("mf_1", "Film/Film.mp4"),
+			wantFatal: false,
+			why: "one of the four skips rejects the fixture itself, so every scenario that " +
+				"builds on it would be asserting about a row the pass never extracts from",
+		},
+		{
+			name:      "no selected video stream",
+			file:      withoutStream,
+			wantFatal: true,
+			why: "thumbnailAll skips a row whose VideoStreamIndex is nil, so a guard that lets " +
+				"one through would leave a cancellation scenario asserting nothing",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: fatalRecorder.failed.
+			t.Parallel()
+
+			recorder := &fatalRecorder{TB: t}
+			assertExtractable(recorder, tc.file)
+
+			if recorder.failed != tc.wantFatal {
+				t.Errorf("assertExtractable recorded a fatal failure = %t, want %t — %s",
+					recorder.failed, tc.wantFatal, tc.why)
+			}
+		})
 	}
 }

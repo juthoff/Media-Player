@@ -79,6 +79,9 @@ func idleThumbnailer(t *testing.T) (*media.Thumbnailer, string) {
 	return thumbnailer, witness
 }
 
+// TestTightenThumbnailDirLeavesADirectoryItCannotOpen pins that a cache path
+// tightenThumbnailDir cannot open, a regular file or nothing at all, is left
+// exactly as it was found.
 func TestTightenThumbnailDirLeavesADirectoryItCannotOpen(t *testing.T) {
 	// Attributes checked: that the call returns, and that the path it was given
 	// is untouched afterwards.
@@ -120,6 +123,9 @@ func TestTightenThumbnailDirLeavesADirectoryItCannotOpen(t *testing.T) {
 	}
 }
 
+// TestThumbnailAllExtractsNothingForACancelledScan pins that a scan whose
+// context is already cancelled forks no ffmpeg and returns no images, even for
+// rows the pass would otherwise extract from.
 func TestThumbnailAllExtractsNothingForACancelledScan(t *testing.T) {
 	// Attributes checked: the size of the map thumbnailAll returns, and whether
 	// the fake ffmpeg was ever forked.
@@ -136,7 +142,7 @@ func TestThumbnailAllExtractsNothingForACancelledScan(t *testing.T) {
 
 	// Two rows the pass would otherwise extract from, so a break on the first
 	// entry is a break rather than a loop that ran out of work. Checked against
-	// internal/media's own predicates: a fixture that tripped one of the four
+	// all four of the pass's skip reasons: a fixture that tripped one of the four
 	// skips above the cancellation check would make this scenario assert
 	// nothing at all.
 	current := map[string]library.MediaFile{
