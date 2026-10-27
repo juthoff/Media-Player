@@ -1494,6 +1494,25 @@ export interface components {
              *     so a backslash in this value always opens an escape and never
              *     comes from the name itself.
              *
+             *     The value is cut at 1024 characters (Unicode code points), counted
+             *     on the escaped form above rather than on the name on disk, so an
+             *     escaped path reaches the cut sooner. JavaScript's `length` counts
+             *     UTF-16 code units, so a value at the cut can measure longer than
+             *     1024 there. A cut value is not marked as cut, can end partway
+             *     through an escape such as `\u{20` with its closing brace or more
+             *     of its digits gone, and can lose the very escape that told two
+             *     claimants apart. A client that decodes the escapes must therefore
+             *     accept an unterminated one at the very end of the value rather
+             *     than reject the path, and must not take any trailing partial
+             *     escape — `\`, `\u`, `\x`, `\u{…` or `\x{…` — as part of the name.
+             *     Two different paths under one `libraryId` whose first 1024
+             *     escaped characters agree can arrive as the same value in one
+             *     report, so the value is not a unique key even within one library.
+             *     For lookalike claimants, a `reason` ending in "this file is one
+             *     the library currently plays" still marks the claimant the library
+             *     plays, if any; for two other entries with the same value and
+             *     reason nothing in the report tells them apart.
+             *
              *     The value is attacker-influenced: it is a filename off a shared drive,
              *     and whoever adds files chooses it. Render it as text. A UI that puts
              *     it into markup unescaped turns a filename into script.

@@ -260,9 +260,9 @@ type Report struct {
 // contract drifts from what the server actually does, silently.
 const maxReportUnmatched = 500
 
-// maxUnmatchedPathRunes bounds a report entry's Path, applied by addUnmatched
-// as it copies a candidate in — the one field maxReportUnmatched's own doc
-// leaves unguarded. Every Reason this package writes is either a constant or
+// maxUnmatchedPathRunes bounds a report entry's Path, applied by
+// unmatchedUnits as addUnmatched copies a candidate in — the one field
+// maxReportUnmatched's own doc leaves unguarded. Every Reason this package writes is either a constant or
 // already bounded before it reaches a finding (see maxReasonRunes in
 // reasons.go), but a Path comes straight off a mount whoever can write to the
 // share controls, and nothing upstream says how long one component — or a
@@ -280,9 +280,13 @@ const maxReportUnmatched = 500
 // The bound counts the Path as stored, which is the escaped form
 // naming.EscapeLookalikePath or naming.EscapeControlAndBidi writes, up to ten
 // runes for each rune it spells out and six for each invalid byte, so an
-// escaped path reaches the cut sooner than the name on disk would. A cut can
-// then remove the very escape that told two claimants apart; the Reason still
-// names which of them the library plays (#424).
+// escaped path reaches the cut sooner than the name on disk would. The cut
+// ignores escape boundaries and leaves no marker, so a cut Path can end inside
+// an escape, and two distinct paths sharing their first 1024 escaped runes
+// can arrive as one value — for lookalike claimants, with the very escape that
+// told them apart gone. Nothing in the entry then separates them but the
+// Reason, and only for claimants: its Indexed variant still marks the one the
+// library plays, if any (#424). An ordinary row has no such tell (#495).
 //
 // It is deliberately not enforced any earlier than addUnmatched. The
 // (library_id, path) index unmatched_file relies on, and the ranking
@@ -293,6 +297,10 @@ const maxReportUnmatched = 500
 // the other's rank. Bounding only the copy that leaves addUnmatched for
 // Report.Unmatched keeps what is stored, deduplicated and ranked exactly as
 // long as the mount actually made it.
+//
+// The same number is declared in contracts/openapi.yaml as UnmatchedFile.path's
+// maxLength, which counts code points, the unit this counts in. Like
+// maxReportUnmatched's maxItems it is documentation only, so change it in both.
 const maxUnmatchedPathRunes = 1024
 
 // truncateUnmatchedPath bounds path to maxUnmatchedPathRunes, cutting on a
@@ -300,7 +308,10 @@ const maxUnmatchedPathRunes = 1024
 // UTF-8 on its way into a client's JSON — the same rule truncateReason
 // applies to Reason, and for the same reason: a filename off a shared drive
 // is attacker-influenced, and cutting mid-rune would hand a caller a string
-// even Go's own encoding/json cannot round-trip cleanly.
+// even Go's own encoding/json cannot round-trip cleanly. A rune boundary is
+// the only boundary it respects: it knows nothing of the \u{HEX} and \x{HEX}
+// escapes the path already carries, so it can stop partway through one, and
+// it appends no marker saying the value was cut.
 func truncateUnmatchedPath(path string) string {
 	if utf8.RuneCountInString(path) <= maxUnmatchedPathRunes {
 		return path

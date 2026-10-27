@@ -1,10 +1,11 @@
-// Test for maxReportUnmatched (status.go) against contracts/openapi.yaml's
-// ScanReport.unmatched.maxItems: the same cap, declared independently in two
+// Tests for maxReportUnmatched and maxUnmatchedPathRunes (status.go) against
+// contracts/openapi.yaml's ScanReport.unmatched.maxItems and
+// UnmatchedFile.path.maxLength: two caps, each declared independently in two
 // places and kept in sync by convention only until now.
 //
 // Package scanner, not scanner_test, for the same reason probe_internal_test.go
-// and status_internal_test.go are: maxReportUnmatched is unexported, and this
-// test's whole point is to compare it directly against the contract rather than
+// and status_internal_test.go are: both constants are unexported, and these
+// tests' whole point is to compare them directly against the contract rather than
 // against a number restated by hand, which would only move the drift this test
 // exists to catch one level out.
 //
@@ -21,6 +22,9 @@
 // Scenarios:
 //  1. contracts/openapi.yaml's components.schemas.ScanReport.properties.
 //     unmatched.maxItems equals maxReportUnmatched — checks: the integer value
+//     of that node against the constant, and that the node exists at all.
+//  2. contracts/openapi.yaml's components.schemas.UnmatchedFile.properties.
+//     path.maxLength equals maxUnmatchedPathRunes — checks: the integer value
 //     of that node against the constant, and that the node exists at all.
 package scanner
 
@@ -137,5 +141,45 @@ func TestMaxReportUnmatchedMatchesContract(t *testing.T) {
 		t.Errorf("contracts/openapi.yaml:%d: %s is %d, but maxReportUnmatched (status.go) is %d — "+
 			"the two express the same cap on ScanReport.unmatched and must be changed together",
 			maxItems.Line, path, got, maxReportUnmatched)
+	}
+}
+
+// TestMaxUnmatchedPathRunesMatchesContract asserts that maxUnmatchedPathRunes
+// and the contract's UnmatchedFile.path.maxLength express the same cap.
+//
+// Added with #495, when the contract first declared the cut it had so far
+// only described in prose: the maxLength carries a `# Kept in step with
+// maxUnmatchedPathRunes...` comment, and status.go's constant is what actually
+// cuts the value, but nothing ties the two together — the generated server
+// validates no response body against maxLength, so an edit to either alone
+// would leave clients reading a bound the server does not apply. Both count
+// the same unit (JSON Schema's maxLength counts code points, the constant
+// counts runes), so the comparison is a plain equality.
+func TestMaxUnmatchedPathRunesMatchesContract(t *testing.T) {
+	// Attributes checked: the presence of UnmatchedFile.path.maxLength, and its
+	// integer value against maxUnmatchedPathRunes.
+	root := loadContract(t)
+
+	const path = "components.schemas.UnmatchedFile.properties.path.maxLength"
+
+	schemas := field(field(root, "components"), "schemas")
+	unmatchedFile := field(schemas, "UnmatchedFile")
+	pathProp := field(field(unmatchedFile, "properties"), "path")
+	maxLength := field(pathProp, "maxLength")
+	if maxLength == nil {
+		t.Fatalf("contracts/openapi.yaml: %s not found — either the schema was renamed or the "+
+			"cap was dropped, and this test can no longer compare it against maxUnmatchedPathRunes", path)
+	}
+
+	got, err := strconv.Atoi(maxLength.Value)
+	if err != nil {
+		t.Fatalf("contracts/openapi.yaml:%d: %s is %q, not an integer: %v",
+			maxLength.Line, path, maxLength.Value, err)
+	}
+
+	if got != maxUnmatchedPathRunes {
+		t.Errorf("contracts/openapi.yaml:%d: %s is %d, but maxUnmatchedPathRunes (status.go) is %d — "+
+			"the two express the same cap on UnmatchedFile.path and must be changed together",
+			maxLength.Line, path, got, maxUnmatchedPathRunes)
 	}
 }
