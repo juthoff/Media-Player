@@ -279,6 +279,19 @@
 {"expect":"pass","hook":"ensure-gh-account","tool_name":"Bash","env":{"ENSURE_GH_ACCOUNT_TOKEN_CMD":"false"},"tool_input":{"command":"gh auth status"}}
 {"expect":"pass","hook":"ensure-gh-account","tool_name":"Bash","env":{"ENSURE_GH_ACCOUNT_TOKEN_CMD":"false"},"tool_input":{"command":"git status && git log -n 3"}}
 {"expect":"pass","hook":"ensure-gh-account","tool_name":"Bash","env":{"ENSURE_GH_ACCOUNT_TOKEN_CMD":"false"},"tool_input":{"command":"git commit -F - <<'EOF'\nfix: push later with gh pr create\nEOF"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"gh pr list --state open"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"gh pr create --base main --fill"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"/opt/homebrew/bin/gh issue list"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"env gh api repos/juthoff/Media-Player"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"git status && gh pr view 1"}}
+{"expect":"deny","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"gh"}}
+{"expect":"pass","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":".claude/bin/gh pr list"}}
+{"expect":"pass","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"./.claude/bin/gh pr create --fill"}}
+{"expect":"pass","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"PROJECT_DIR/.claude/bin/gh issue list"}}
+{"expect":"pass","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"gh auth status"}}
+{"expect":"pass","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"gh auth token --user juthoff"}}
+{"expect":"pass","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: open it with gh pr create\nEOF"}}
+{"expect":"pass","hook":"require-gh-shim","tool_name":"Bash","tool_input":{"command":"grep -n gh README.md"}}
 {"expect":"pass","hook":"format-on-edit","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/README.md","old_string":"a","new_string":"b"}}
 {"expect":"pass","hook":"format-on-edit","tool_name":"Write","tool_input":{"file_path":"PROJECT_DIR/server/internal/does-not-exist/x.go","content":"package x"}}
 {"expect":"pass","hook":"format-on-edit","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/server/internal/api/gen/types.go","old_string":"a","new_string":"b"}}

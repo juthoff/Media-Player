@@ -74,6 +74,9 @@ because quoted text is where inline programs hide. The rules, each enforced by a
   `go -C server doc <pkg>` or `go -C server list -m -json <mod>`.
 - **No `{` followed by a quote** outside a quoted-delimiter heredoc (`deny-brace-quote.sh`): JSON
   goes in `<<'EOF'` or in a file redirected with `<`.
+- **Only `.claude/bin/gh`** (`require-gh-shim.sh`): a bare `gh` runs as the active account, which
+  may not see this private repo and answers its 404 with exit 0. The shim pins the owner of
+  `origin`. `gh auth …` is the one call that stays bare.
 - **Credential paths are never read** (`block-sensitive-paths.sh`): the globs in `.rgignore` —
   the same set `.gitignore`, the Read deny list and `guard-local-only-staging.sh` know — are
   refused on the command line, and `rg --no-ignore` is refused with them.

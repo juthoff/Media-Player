@@ -55,7 +55,8 @@ fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
 | `tmp-dir-guard.sh` | allow / ask / deny | Temp paths. Under the project tmp dir: reads are allowed; writes are allowed in a listed subdirectory or the session's own scratchpad and otherwise ask. Any other `/tmp`, `/private/tmp` or `/var/folders` path is denied, as is `mktemp`. Also runs for Read and Edit/Write. |
 | `allow-scratch-ts.sh` | allow | A single `tsc`/`tsx` run (`npx`, `npm exec`, `node_modules/.bin`) whose paths are all listed in `tmp-subdirs.allow`. |
 | `guard-local-only-staging.sh` (`git *` only) | deny | Staging `settings.local.json` or `scheduled_tasks.lock`, credential-shaped paths, and broad adds (`git add .`, `-A`, `--all`). |
-| `ensure-gh-account.sh` (`git *` and `gh *`) | deny | A `git push`/`fetch`/`pull`/`ls-remote` or any `gh` call (except `gh auth`) when neither the owner of `origin` nor the active account has a `gh` token — the case where `gh` would answer 404 and exit 0. |
+| `require-gh-shim.sh` | deny | A `gh` in command position that is not `.claude/bin/gh` (bare, by absolute path, or behind `env`/`command`/`exec`), except `gh auth`. A bare `gh` runs as the active account, which may not see this repo. |
+| `ensure-gh-account.sh` (`git *` and `gh *`) | deny | A `git push`/`fetch`/`pull`/`ls-remote` or any `gh` call (except `gh auth`) when neither the owner of `origin` nor the active account has a `gh` token — the case where `gh` would answer 404 and exit 0. It checks only that a token exists, not which account a call uses; that is `require-gh-shim.sh`'s job. |
 | `guard-pr-merge.sh` | deny / ask | The merge gate that branch protection would be: `gh pr merge --auto`/`--admin` is denied, every `gh api` merge path (REST `merge`, `merge-async`, GraphQL `mergePullRequest`, …) is denied, red or pending checks are denied naming the checks, and a green merge still **asks**, so no allow rule or `/loop` can make a merge silent. |
 | `deny-quotes.sh` | deny | Any `'` or `"` outside a heredoc body. |
 | `deny-escaped-whitespace.sh` | deny | A backslash before a space or tab, or a backslash-newline glued to a word. |
@@ -119,8 +120,8 @@ clone-portable. A hook change adds a case first and watches it fail.
 
 ## `bin/gh`
 
-Always call `.claude/bin/gh`, never bare `gh` — every skill and agent says so. The exception is
-`gh auth …`, which has to stay unpinned.
+Always call `.claude/bin/gh`, never bare `gh` — every skill and agent says so, and
+`require-gh-shim.sh` refuses anything else. The exception is `gh auth …`, which has to stay unpinned.
 
 `gh` resolves its account from `~/.config/gh/hosts.yml`, not from the repository. On a private repo
 an unauthorised account gets a **404 while `gh` still exits 0**, so a caller reads "no issues" for a
