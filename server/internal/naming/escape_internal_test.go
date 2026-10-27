@@ -152,6 +152,14 @@
 //     checks: EscapedLookalikeWidth(p) equals len(EscapeLookalikePath(p)) for
 //     every path scenarios 4, 10, 11 and 12 hold to the width bounds, asserted
 //     in checkEscapeWidths beside them
+//  15. an escapeToken costs at most 8 bytes, the transient cost per rune of
+//     every path internal/scanner's walk charges (#498) — checks:
+//     unsafe.Sizeof(escapeToken{})
+//  16. BenchmarkEscapedLookalikeWidth measures EscapedLookalikeWidth's B/op and
+//     allocs/op (#498) over a typical all-ASCII path, a 1 KB all-ASCII path, a
+//     German path with precomposed umlauts and a Latin path with a Cyrillic
+//     title — a benchmark, so it reports and never fails; it checks nothing
+//     beyond running
 //
 // Out of scope: which report rows either escape is applied to and what
 // happens to them afterwards — internal/scanner's dedupe_internal_test.go and
@@ -166,6 +174,7 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // The cross-script lookalike of #504, shared by the tests below that pin how
@@ -1419,6 +1428,86 @@ func TestEscapeLookalikePathASCIIAllocs(t *testing.T) {
 	}
 }
 
+// maxEscapeTokenSize is the most bytes one escapeToken may take, padding
+// included: a rune, a one-byte width and two flags (#498).
+const maxEscapeTokenSize = 8
+
+// maxWalkedBytesRestated is internal/scanner's maxWalkedBytes, the most path
+// text one walk reads, restated because this package cannot import scanner:
+// scanner imports naming, so it would be a cycle. It only sizes a failure
+// message, so a drift would misreport a figure rather than pass a bad token.
+const maxWalkedBytesRestated = 64 << 20
+
+// TestEscapeTokenSize asserts one escapeToken, the per-rune cost of the tokens
+// slice every escape and every width builds, stays small. See scenario 15 in
+// the file header.
+//
+// internal/scanner's walk calls EscapedLookalikeWidth for every file and
+// pruned path it charges, and each call builds one token per rune of the path,
+// so the token's size multiplies every byte of path text the walk reads — up
+// to maxWalkedBytes, 64 MiB of it. TestEscapeLookalikePathASCIIAllocs pins how
+// many allocations that costs; this pins how large each one is.
+func TestEscapeTokenSize(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: unsafe.Sizeof(escapeToken{}).
+	if size := unsafe.Sizeof(escapeToken{}); size > maxEscapeTokenSize {
+		t.Errorf("unsafe.Sizeof(escapeToken{}) = %d bytes, want at most %d — EscapedLookalikeWidth "+
+			"builds a tokens slice of one per rune for every path internal/scanner's walk charges, "+
+			"so each walked path costs %d bytes per rune transiently, up to %d bytes of tokens "+
+			"for the 64 MiB of path text maxWalkedBytes lets a walk read",
+			size, maxEscapeTokenSize, size, uint64(size)*maxWalkedBytesRestated)
+	}
+}
+
+// benchmarkWidthSink receives every width BenchmarkEscapedLookalikeWidth
+// computes, so the compiler cannot drop the call as unused.
+var benchmarkWidthSink int
+
+// BenchmarkEscapedLookalikeWidth measures what EscapedLookalikeWidth costs per
+// call, bytes and allocations, on the shapes of path internal/scanner's walk
+// charges it for. See scenario 16 in the file header. Run it from the
+// repository root with
+//
+//	go -C server test ./internal/naming/ -run NONE -bench BenchmarkEscapedLookalikeWidth -benchmem
+//
+// The B/op column is the one #498 moves: the tokens slice is one escapeToken
+// per rune, so it grows with the path and with the token's size.
+func BenchmarkEscapedLookalikeWidth(b *testing.B) {
+	const (
+		// germanUmlauts is "Hören Über Größe": precomposed U+00F6, U+00DC,
+		// U+00F6 and U+00DF, NFC already, so nothing is escaped but every
+		// segment holding them pays norm's check.
+		germanUmlauts = "H" + string(rune(0x00F6)) + "ren " + string(rune(0x00DC)) + "ber Gr" +
+			string(rune(0x00F6)) + string(rune(0x00DF)) + "e"
+	)
+
+	// typical is an all-ASCII path of 53 bytes, the common case.
+	typical := "Serien/Dark/Season 01/Dark - S01E01 - Geheimnisse.mp4"
+	// long is an all-ASCII path of about 1 KB, folders nested deep.
+	long := strings.Repeat("Bonusmaterial und Extras der Reihe/", 29) + "01 - Pilot.mp4"
+
+	paths := []struct {
+		name string
+		p    string
+	}{
+		{name: "ascii-typical", p: typical},
+		{name: "ascii-1KB", p: long},
+		{name: "german-umlauts", p: "Serien/Dark/Staffel 01/01 - " + germanUmlauts + ".mp4"},
+		{name: "cross-script", p: "Serien/Show/Season 01/01 - " + cyrillicCap + " und Ende.mp4"},
+	}
+
+	for _, bc := range paths {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(bc.p)))
+			for b.Loop() {
+				benchmarkWidthSink = EscapedLookalikeWidth(bc.p)
+			}
+		})
+	}
+}
+
 // FuzzEscapeControlAndBidi asserts EscapeControlAndBidi's guarantees on
 // arbitrary paths, and that its form never meets EscapeLookalikePath's. See
 // scenario 10 in the file header.
@@ -1520,8 +1609,11 @@ func checkForeignLettersEscaped(t *testing.T, p string) {
 	weights := map[*unicode.RangeTable]int{}
 	var order []*unicode.RangeTable
 	scripts := make([]*unicode.RangeTable, len(tokens))
+	at := 0
 	for k, tok := range tokens {
-		if tok.start >= extension || !unicode.IsLetter(tok.r) {
+		start := at
+		at += int(tok.width)
+		if start >= extension || !unicode.IsLetter(tok.r) {
 			continue
 		}
 		script := scriptOf(tok.r)

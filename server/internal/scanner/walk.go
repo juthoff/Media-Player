@@ -465,11 +465,12 @@ const maxWalkedBytes = 64 << 20
 // escaped copy dedupeFindings writes, whichever form that copy takes.
 //
 // The price is measurement: naming.EscapedLookalikeWidth builds one transient
-// tokens slice per path charged, where the ordinary form's measure came back
-// without allocating for a path with nothing to escape. That is paid for every
-// pruned path until the budget is spent and for none after, since
-// chargePruned stops measuring once it refuses — so a bare flood of mkdir
-// calls buys transient allocation bounded by this budget, not retained memory.
+// tokens slice per path charged, eight bytes per rune since #498, where the
+// ordinary form's measure came back without allocating for a path with nothing
+// to escape. That is paid for every pruned path until the budget is spent and
+// for none after, since chargePruned stops measuring once it refuses — so a
+// bare flood of mkdir calls buys transient allocation bounded by this budget,
+// not retained memory.
 // A hidden directory is charged at the lookalike width too, although it is
 // never reported at all and so can only ever cost its raw copy: a deliberate
 // over-charge, kept so one width covers every path this budget prices rather
@@ -516,11 +517,11 @@ const maxPrunedBytes = maxWalkedBytes
 // what they would write, so the width is read off naming's rules rather than
 // off a second copy of them kept in step by hand, and no string is built to
 // be measured and dropped (#490). What it does build is one tokens slice,
-// about 32 bytes per rune, released at once; its NFC segment checks allocate
-// nothing for ASCII text and once for each segment holding anything else, and
-// its script count spills to the heap only for a path spelling more than four
-// scripts. A non-ASCII path also costs a script-table lookup per non-Latin
-// letter, CPU rather than memory.
+// eight bytes per rune (#498), released at once; its NFC segment checks
+// allocate nothing for ASCII text and once for each segment holding anything
+// else, and its script count spills to the heap only for a path spelling more
+// than four scripts. A non-ASCII path also costs a script-table lookup for
+// each script it spells, CPU rather than memory.
 // That is transient allocation inside a walk that is bounded on every axis and
 // spends its time in the filesystem, so it is paid rather than approximated — a
 // context-free over-approximation that charged every rune the lookalike form

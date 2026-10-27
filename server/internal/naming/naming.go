@@ -1308,22 +1308,25 @@ func EscapeLookalikePath(p string) string {
 // pruned subtree's path against its own, since such a row takes this form
 // when it draws like a lookalike row's (#494), and used to build the escaped
 // string only to measure and drop it (#490). On an all-ASCII path it allocates
-// once, for the tokens slice; anything else also pays norm's allocation for
-// each segment markNonNFCSegments has to check, and markForeignScriptLetters'
-// per-script letter counts, which outgrow their four-entry stack buffer only
-// on a path spelling more than four scripts. The hexadecimal of each escape
-// is spelled into a stack buffer only to count its digits.
+// once, for the tokens slice, eight bytes per rune (#498; see escapeToken);
+// anything else also pays norm's allocation for each segment
+// markNonNFCSegments has to check, and markForeignScriptLetters' per-script
+// letter counts, which outgrow their four-entry stack buffer only on a path
+// spelling more than four scripts. The hexadecimal of each escape is spelled
+// into a stack buffer only to count its digits.
 func EscapedLookalikeWidth(p string) int {
 	tokens := lookalikeTokens(p)
 	// The largest value written is U+10FFFF, six hexadecimal digits.
 	var hex [8]byte
-	width := 0
+	width, at := 0, 0
 	for _, t := range tokens {
+		raw := p[at : at+int(t.width)]
+		at += len(raw)
 		if !t.escape {
-			width += t.width
+			width += len(raw)
 			continue
 		}
-		opening, digits := escapeSpelling(p, t, hex[:0])
+		opening, digits := escapeSpelling(raw, t, hex[:0])
 		width += len(opening) + len(digits) + len("}")
 	}
 	return width
@@ -1333,13 +1336,15 @@ func EscapedLookalikeWidth(p string) int {
 // `\x{` for a byte that decodes as no rune and `\u{` for a rune, and the
 // upper-case hexadecimal of the byte or the rune appended to hex, which the
 // caller closes with a brace. It is the one place the spelling lives, so
-// writeEscapes and EscapedLookalikeWidth cannot drift apart; hex should have
-// room for six digits, or the append allocates.
-func escapeSpelling(p string, t escapeToken, hex []byte) (opening string, digits []byte) {
+// writeEscapes and EscapedLookalikeWidth cannot drift apart; raw must be the
+// t.width bytes of the path t covers, sliced by a caller walking the tokens of
+// escapeTokens(p) in order, and hex should have room for six digits, or the
+// append allocates.
+func escapeSpelling(raw string, t escapeToken, hex []byte) (opening string, digits []byte) {
 	// invalid is checked first: such a token carries escape too, and \x{HEX} of
 	// the byte is what tells it from a genuine U+FFFD.
 	if t.invalid {
-		return `\x{`, appendUpperHex(hex, uint64(p[t.start]))
+		return `\x{`, appendUpperHex(hex, uint64(raw[0]))
 	}
 	return `\u{`, appendUpperHex(hex, uint64(t.r))
 }
@@ -1458,12 +1463,15 @@ func writeEscapes(p string, tokens []escapeToken) string {
 	b.Grow(len(p))
 	// The largest value written is U+10FFFF, six hexadecimal digits.
 	var hex [8]byte
+	at := 0
 	for _, t := range tokens {
+		raw := p[at : at+int(t.width)]
+		at += len(raw)
 		if !t.escape {
-			b.WriteString(p[t.start : t.start+t.width])
+			b.WriteString(raw)
 			continue
 		}
-		opening, digits := escapeSpelling(p, t, hex[:0])
+		opening, digits := escapeSpelling(raw, t, hex[:0])
 		b.WriteString(opening)
 		b.Write(digits)
 		b.WriteByte('}')
@@ -1474,17 +1482,18 @@ func writeEscapes(p string, tokens []escapeToken) string {
 
 // escapeToken is one rune of the path EscapeLookalikePath or
 // EscapeControlAndBidi is given, or one byte of it that decodes as no rune,
-// along with whether it is to be written as an escape. A token only points
-// into the path, so the path must outlive the slice; the slice lives for one
-// call.
+// along with whether it is to be written as an escape. A token carries no
+// offset into the path: the tokens of a path cover it end to end in order, so
+// each pass that needs the bytes behind a token sums the widths before it as
+// it walks. That keeps a token to eight bytes, the transient cost per rune of
+// every path internal/scanner's walk charges at EscapedLookalikeWidth (#498);
+// TestEscapeTokenSize holds it there. The slice lives for one call.
 type escapeToken struct {
 	// r is the decoded rune; utf8.RuneError when invalid is set.
 	r rune
-	// start is the token's byte offset into the path.
-	start int
-	// width is how many bytes of the path the token covers; always 1 when
-	// invalid is set.
-	width int
+	// width is how many bytes of the path the token covers, one to
+	// utf8.UTFMax; always 1 when invalid is set.
+	width uint8
 	// invalid is set for a byte that decodes as no rune, which is written as
 	// \x{HEX} of that byte and never as \u{HEX}.
 	invalid bool
@@ -1507,7 +1516,7 @@ func escapeTokens(p string) []escapeToken {
 		// Width 1 is what separates an undecodable byte from a genuine U+FFFD,
 		// which decodes three bytes wide and draws itself.
 		invalid := r == utf8.RuneError && width == 1
-		tokens = append(tokens, escapeToken{r: r, start: i, width: width, invalid: invalid, escape: invalid})
+		tokens = append(tokens, escapeToken{r: r, width: uint8(width), invalid: invalid, escape: invalid})
 		i += width
 	}
 	return tokens
@@ -1546,7 +1555,9 @@ func markDroppedRunes(tokens []escapeToken) {
 // first branch, so the allocation inside each norm.NFC.IsNormalString call is
 // never paid.
 func markNonNFCSegments(p string, tokens []escapeToken) {
-	k := 0
+	// at is the byte offset of tokens[k], carried along since a token holds
+	// none of its own.
+	k, at := 0, 0
 	for i := 0; i < len(p); {
 		// norm opens a segment before every rune with no leading non-starters,
 		// which every ASCII rune is, so an ASCII byte followed by another or by
@@ -1562,10 +1573,11 @@ func markNonNFCSegments(p string, tokens []escapeToken) {
 			n = norm.NFC.NextBoundaryInString(p[i:], true)
 		}
 		segment := p[i : i+n]
-		segmentFirst := k
+		segmentFirst, segmentAt := k, at
 		// INVARIANT: k reaches i+n before the ASCII skip below continues, so the
 		// next segment's segmentFirst is its own first token.
-		for k < len(tokens) && tokens[k].start < i+n {
+		for k < len(tokens) && at < i+n {
+			at += int(tokens[k].width)
 			k++
 		}
 		// A lone ASCII byte, whether skipped above or cut by norm before a
@@ -1582,8 +1594,10 @@ func markNonNFCSegments(p string, tokens []escapeToken) {
 		if forced || !norm.NFC.IsNormalString(segment) {
 			// The whole tail, not just the runes NFC rewrites: twins can differ in
 			// mark order alone, which canonical reordering draws identically.
+			// Only the first token's own bytes are ever asked about, so
+			// segmentAt need not move with j.
 			for j := segmentFirst; j < k; j++ {
-				if forced || j > segmentFirst || !norm.NFC.IsNormalString(p[tokens[j].start:tokens[j].start+tokens[j].width]) {
+				if forced || j > segmentFirst || !norm.NFC.IsNormalString(p[segmentAt:segmentAt+int(tokens[j].width)]) {
 					tokens[j].escape = true
 				}
 			}
