@@ -735,6 +735,12 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // in its rendering class, so the group a pair is reported under does not
 // depend on map order, and its Claimant is the folder the file sits below.
 // Both are raw names, unescaped like Path.
+//
+// Rendering the same means renderedName's comparison, which folds no scripts,
+// and no script rule is put on top of it as claimSeasonFolders puts one to its
+// winner's title: a folder spelled with letters of another script, such as a
+// Cyrillic "Сар" beside "Cap", is a second series rather than a lookalike. The
+// package doc says why series folders take no script rule (#503).
 func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct{}, unmatched []Unmatched) {
 	// The smallest name per rendering rather than the first seen, so the Group
 	// a collision is reported under does not depend on map order.

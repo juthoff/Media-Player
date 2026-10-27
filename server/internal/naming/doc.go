@@ -470,19 +470,19 @@
 // removing the duplicate brings the episode or the season back. Two questions
 // are put to the winner's title there, neither of them a UTS #39 skeleton.
 // The first is positional: another claimant's title has the same number of
-// runes, and at every position where the two differ
-// both runes are letters of two different scripts, the Common and Inherited
-// pseudo-scripts counting as none. The second is mixed script: the winner's
-// own title spells its letters in more than one script, beyond the
-// combinations UTS #39's Highly Restrictive level allows — Latin with Han,
-// Hiragana and Katakana, Latin with Han and Bopomofo, Latin with Han and
-// Hangul. Both over-approximate on purpose: "Dark" beside "Дark" is withheld
-// though nobody would confuse the letters, two legitimately different titles
-// of equal length in unrelated scripts are withheld rather than decided on
-// bytes, and a legitimate two-script winner title, a Cyrillic title with a
-// Latin word in it, is withheld beside a plain duplicate — reported, not lost.
-// They under-approximate too: a lookalike within one script, an "l" for an "I"
-// or a "1" for an "l", is still decided on bytes.
+// runes, and at every position where the two differ both runes are letters of
+// two different scripts, the Common and Inherited pseudo-scripts counting as
+// none. The second is mixed script: the winner's own title spells its letters
+// in more than one script, beyond the combinations UTS #39's Highly
+// Restrictive level allows — Latin with Han, Hiragana and Katakana, Latin with
+// Han and Bopomofo, Latin with Han and Hangul. Both over-approximate on
+// purpose: "Dark" beside "Дark" is withheld though nobody would confuse the
+// letters, two legitimately different titles of equal length in unrelated
+// scripts are withheld rather than decided on bytes, and a legitimate
+// two-script winner title, a Cyrillic title with a Latin word in it, is
+// withheld beside a plain duplicate — reported, not lost. They
+// under-approximate too: a lookalike within one script, an "l" for an "I" or a
+// "1" for an "l", is still decided on bytes.
 //
 // For season folders the two questions read the title each folder name parses
 // to, not the whole name. The season word is matched in ASCII alone, so a whole
@@ -494,10 +494,21 @@
 // folder titled in Cyrillic, or in a script mix a household writes, has no
 // rival to be confused with.
 //
-// Series folders are not covered by either exception. Two of them can both be
-// indexed, so the slot argument does not carry over, and ClaimSeriesFolders
-// groups them by a rendered map key that a pairwise positional check cannot
-// be.
+// Series folders are not covered by either exception, and that is a decision,
+// not a gap (#503). Two of them can both be indexed, so the slot argument does
+// not carry over: the "Cap" and "Сар" above are two series, and withholding
+// either would hide a show the household owns rather than settle a claim. The
+// mixed-script question fails the same way: a series name spliced from two
+// scripts is a name a household writes, and with no slot at stake there is
+// nothing for it to yield. The positional question would not fit the grouping
+// either: ClaimSeriesFolders finds lookalikes by keying each folder on its
+// rendering, and a comparison between two names reduces to no such key, so
+// catching script twins would take either a pass over every pair of distinct
+// renderings, in a root that can hold far more series than a series holds
+// season folders, or a UTS #39 skeleton, which needs the confusables data this
+// package does not carry. So "Dark" beside a copy with its "a" swapped
+// for U+0430 CYRILLIC SMALL LETTER A, and a name respelled wholly in another
+// script beside the original, stay two series and withhold nothing.
 //
 // A path handed in twice counts as two files, so the second one is reported as
 // a duplicate of the first — identical bytes are the same name, never a

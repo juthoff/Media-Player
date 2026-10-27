@@ -130,7 +130,9 @@
 //     unrelated folder that stays out, two rendering classes in one root,
 //     each its own Group, and a twin with no files below it,
 //     which is still withheld but adds no row; and nothing withheld or
-//     reported for a case-only difference, a Cyrillic homoglyph, fullwidth
+//     reported for a case-only difference, a Cyrillic homoglyph, a lone name
+//     spliced from two scripts and a whole name spelled in Cyrillic beside
+//     its Latin twin (series folders take no script rule, #503), fullwidth
 //     letters, a single folder, an empty and a nil map — the withheld map
 //     itself nil whenever nothing collides and non-nil whenever something
 //     does, so the scanner can hand it on without allocating one per root
@@ -1754,8 +1756,24 @@ func TestClaimSeriesFolders(t *testing.T) {
 			folders: map[string][]string{composed: {pilot}, "die anf" + precomposedADiaeresis + "nge": {pilot}},
 		},
 		{
+			// Series folders take no script rule (#503): both of these can be
+			// indexed, so the Cyrillic-spliced name is not withheld as a
+			// script twin of "Dark".
 			name:    "a Cyrillic homoglyph",
 			folders: map[string][]string{"Dark": {pilot}, "D" + cyrillicSmallA + "rk": {pilot}},
+		},
+		{
+			// A name spliced from two scripts with no twin beside it is not
+			// withheld for its mix alone (#503).
+			name:    "a lone name spliced from two scripts",
+			folders: map[string][]string{"Dark": {pilot}, "Ein F" + cyrillicSmallA + "ll": {pilot}},
+		},
+		{
+			// cyrillicCap is wholly Cyrillic and draws like "Cap" letter for
+			// letter. A mixed-script library may hold both series, so neither
+			// is withheld (#503).
+			name:    "a whole name spelled in another script",
+			folders: map[string][]string{"Cap": {pilot}, cyrillicCap: {pilot}},
 		},
 		{
 			name:    "fullwidth letters",
