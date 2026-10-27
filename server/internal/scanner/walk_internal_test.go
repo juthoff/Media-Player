@@ -319,8 +319,9 @@
 // worth naming, and the outcome they most often produce is the interior-
 // directory skip scenarios 11, 16 and 17 already state deterministically.
 //
-// Scenarios 44-46, the two byte budgets charged at a path's escaped width
-// rather than its raw one (#493), are in walk_escaped_unix_internal_test.go.
+// Scenarios 44-47, the two byte budgets charged at a path's escaped width
+// rather than its raw one (#493) — the pruned one at the lookalike form's
+// width (#494) — are in walk_escaped_unix_internal_test.go.
 //
 // Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
 // that always blamed the entry count would pass 3 and fail 7, and it would
@@ -682,8 +683,9 @@ type budgetLogRecord struct {
 	// PrunedBytes is how many bytes chargePruned had charged against
 	// maxPrunedBytes when it logged — the skipped and hidden-directory
 	// counterpart of PathBytes, carried only on chargePruned's own record, and
-	// likewise charged at the written width: naming.EscapeControlAndBidi's
-	// (#493).
+	// likewise charged at the widest width the report can write it at:
+	// naming.EscapeLookalikePath's, since a pruned row drawing like a
+	// lookalike row in the same report takes that form (#493, #494).
 	PrunedBytes int `json:"prunedBytes"`
 	// HiddenDirs is how many dot-prefixed directories chargePruned had
 	// already granted protection when it logged, the hiddenDirs counterpart
@@ -1290,7 +1292,8 @@ const budgetSkipPathMax = 1_000
 const prunedLogGuardExcess = 5_000
 
 // skipFlood is the fixture TestWalkChargesSkippedSubtreePaths walks, and,
-// padded through buildSkipFloodWith, TestWalkChargesEscapedPrunedPaths: one chain
+// padded through buildSkipFloodWith, TestWalkChargesEscapedPrunedPaths and
+// TestWalkChargesLookalikeWidthOnPrunedPaths: one chain
 // of directories as deep as the walk will go, with as many children at the
 // bottom of it as it takes to spend the byte budget on their paths alone.
 //
@@ -1319,10 +1322,11 @@ type skipFlood struct {
 	pad string
 	// perSkip is what one skipped child charges against maxPrunedBytes: the
 	// length of its whole relative path below the root as
-	// naming.EscapeControlAndBidi writes it (#493), which is rawPerSkip
-	// itself for a path with nothing to escape. Every child charges exactly
-	// this, which is what makes the counts below independent of the order the
-	// walk meets them in.
+	// naming.EscapeLookalikePath writes it — the wider of the two forms, and
+	// the one a pruned row takes when it draws like a lookalike row in the
+	// same report (#493, #494) — which is rawPerSkip itself for a path with
+	// nothing to escape. Every child charges exactly this, which is what makes
+	// the counts below independent of the order the walk meets them in.
 	perSkip int
 	// rawPerSkip is the length of one skipped child's relative path as it lies
 	// on disk, before any escape.
@@ -1352,9 +1356,8 @@ func buildSkipFlood(t *testing.T, root string) skipFlood {
 // before its hundred-thousandth, and a padded child's whole escaped path of
 // maxWalkDepth segments runs to hundreds at the shortest segments the fixture
 // allows and to thousands under a realistic temporary directory. A fixture
-// that ever needs a sixth
-// digit trips skipFloodNameWith's panic rather than growing a later child
-// past an earlier one.
+// that ever needs a sixth digit trips skipFloodNameWith's panic rather than
+// growing a later child past an earlier one.
 const skipFloodCounterDigits = 5
 
 // buildSkipFloodWith is buildSkipFlood with every segment — each chain
@@ -1362,9 +1365,9 @@ const skipFloodCounterDigits = 5
 // counter followed by as many whole copies of pad as fit nameLen. An empty
 // pad is the original all-digit fixture, its counter as wide as the segment.
 //
-// perSkip is taken from a real child path through naming.EscapeControlAndBidi,
-// the width chargePruned charges, rather than from arithmetic that could drift
-// from what the fixture writes; rawPerSkip is the same path's own length.
+// perSkip is taken from a real child path through naming.EscapeLookalikePath,
+// the width chargePruned charges (#494), rather than from arithmetic that could
+// drift from what the fixture writes; rawPerSkip is the same path's own length.
 func buildSkipFloodWith(t *testing.T, root, pad string) skipFlood {
 	t.Helper()
 
@@ -1395,7 +1398,7 @@ func buildSkipFloodWith(t *testing.T, root, pad string) skipFlood {
 	}
 	firstChild := strings.Join(append(segments, skipFloodNameWith(nameLen, counterDigits, 0, pad)), "/")
 	tree.rawPerSkip = len(firstChild)
-	tree.perSkip = len(naming.EscapeControlAndBidi(firstChild))
+	tree.perSkip = len(naming.EscapeLookalikePath(firstChild))
 	// The child whose charge crosses maxPrunedBytes is the one this fixture is
 	// built to isolate: this many children is the smallest number whose last
 	// one is charged and then refused, and one fewer is the largest number

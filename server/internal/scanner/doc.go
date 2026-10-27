@@ -806,8 +806,15 @@
 // form writes out whatever the two names differ by, so each keeps a row that
 // reads apart from the other (#424; see incumbentReason and dedupeFindings).
 // A withheld series folder too large to number takes it for its truncation
-// row as well (#444; see escapesAsLookalike). The lookalike rows, base and Indexed
-// at every level, rank ahead of ordinary unmatched files in a capped report,
+// row as well (#444; see escapesAsLookalike), and so does an ordinary row whose
+// path draws, segment by segment, like a surviving lookalike row's in the same
+// root's report — a symlink named like a claimant plus a variation selector,
+// or the unreadable row of a withheld folder beside its twin's truncation row
+// — so it cannot sit beside that row drawn identically (#494; see
+// dedupeFindings). Two ordinary rows that draw like each other, with no
+// lookalike row between them, keep the ordinary form. The lookalike rows, base
+// and Indexed at every level, rank ahead of ordinary unmatched files in a
+// capped report,
 // so a flood of unparseable files beside a lookalike pair cannot push its
 // explanation out (#425; see unmatchedPriority). Within that tier the cap
 // keeps or drops a collision's claimants together, by the naming.Collision
@@ -850,8 +857,9 @@
 // much for a name made of control bytes — so the escaped copy the report
 // keeps beside the raw one is inside the bound rather than up to six times
 // past it (#493). maxPrunedBytes charges a pruned subtree's path the
-// same way, at naming.EscapeControlAndBidi's width, the one form such a row
-// is written in.
+// same way, at the same lookalike width: such a row is ordinary, but it takes
+// the lookalike form when it draws like a lookalike row's path (#494), and
+// any number of distinct names can draw like one claimant.
 //
 // Those two bounds leave a narrower gap of their own, only partly closed. A
 // symbolic link or other non-regular entry — the one thing this package can

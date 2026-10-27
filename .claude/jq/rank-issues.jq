@@ -1,6 +1,6 @@
 # Ranks GitHub issues the way the roadmap wants them worked and prints one line per issue,
-# best first. Called by every issue skill (next-issue, finish-issue, ship-issue,
-# next-frontend-issue, next-server-issue, next-refactor-issue) as
+# best first. Called by every issue skill (next-issue, next-milestone-issue, finish-issue,
+# ship-issue, next-frontend-issue, next-server-issue, next-refactor-issue) as
 #   .claude/bin/gh issue list ... --json number,title,labels,milestone,assignees | ... | jq -r -f .claude/jq/rank-issues.jq
 # The first row it prints is the issue to work.
 #

@@ -174,11 +174,12 @@ never rewrites the earlier one's work.
 
 ## The skills
 
-`next-issue`, `next-server-issue`, `next-frontend-issue`, `next-refactor-issue`, `finish-issue`,
-`ship-issue`, and `tdd`, which the other six call to implement. The issue skills share one skeleton:
+`next-issue`, `next-milestone-issue`, `next-server-issue`, `next-frontend-issue`,
+`next-refactor-issue`, `finish-issue`, `ship-issue`, and `tdd`, which the other seven call to
+implement. The issue skills share one skeleton:
 pick and investigate the issue, write a plan whose sections include **Test-first scenarios**, get it
 approved, then `/tdd` → document → review → plan the commit → commit → push → PR → close (or merge,
-in `ship-issue`) → file the follow-ups `commit-planner` listed, as sub-issues. `next-issue`, `finish-issue` and `next-refactor-issue` enter plan
+in `ship-issue`) → file the follow-ups `commit-planner` listed, as sub-issues. `next-issue`, `next-milestone-issue`, `finish-issue` and `next-refactor-issue` enter plan
 mode as their first action; `ship-issue` does not and branches automatically; `next-server-issue` and
 `next-frontend-issue` do not and confirm the branch name explicitly. Push, PR and merge always ask,
 and never proceed on silence.
@@ -189,15 +190,18 @@ them pass, the refactor ends with `make test` and `make build`. Docs-only, confi
 refactors (green before and after) are the exemptions.
 
 Issue selection is this repository's: `priority:high` first, then the lowest `M<n>` milestone, then
-priority, then age, computed by `jq/rank-issues.jq`; `blocked` issues are skipped. Scope routing is
+priority, then age, computed by `jq/rank-issues.jq`; `blocked` issues are skipped.
+`next-milestone-issue` narrows that to the lowest milestone with a pickable issue first
+(`jq/lowest-milestone.jq`), so a later milestone's `priority:high` cannot jump ahead. Scope routing is
 explicit in the two narrow skills: an issue that needs a contract change is **not** server-only and
 **not** frontend-only, because the other client's types regenerate with it. That is a `/next-issue`
 run. Follow-ups become sub-issues of the worked issue and keep the required milestone; the commit
 message cites them.
 
-The nine programs in `jq/` are the skills' and agents' only jq: `unassigned.jq` and `actionable.jq`
+The ten programs in `jq/` are the skills' and agents' only jq: `unassigned.jq` and `actionable.jq`
 replace the quoted `--search` filters (nobody assigned and not `blocked`; assigned to me and not
-`blocked`), `server-only.jq` and `frontend-only.jq` are the scope filters, `rank-issues.jq` sorts
+`blocked`), `server-only.jq`, `frontend-only.jq` and `lowest-milestone.jq` are the scope filters,
+`rank-issues.jq` sorts
 what is left, `milestones.jq` prints number, title, open count and description of every milestone,
 `open-sub-issues.jq` counts a parent's open sub-issues, `issue-lines.jq` prints one issue per line
 and `issue-milestone.jq` reads a milestone back after it was set. Each file's header comment names

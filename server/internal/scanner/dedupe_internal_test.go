@@ -65,8 +65,9 @@
 //     the twin's escaped path keeps a row of its own beside it; and the limits
 //     of the rule — a capped folder nobody withheld, and a withheld folder's
 //     name under a reason other than truncation, both keep the ordinary
-//     escape — checks: the returned slice's length, each path, each reason
-//     and their order.
+//     escape when no lookalike row they draw like is beside them (scenario 20
+//     is the same row beside one) — checks: the returned slice's length, each
+//     path, each reason and their order.
 //  14. escapesAsLookalike answers true for a lookalike reason whatever is withheld,
 //     and for a truncation row only when its folder is withheld; false for a
 //     truncation row whose folder is not, under a nil set, for a withheld
@@ -82,9 +83,34 @@
 //     stand-in, whether the earlier row is a ReasonNotRegularFile or a
 //     naming.ReasonNoSeasonFolder (#471 route 2, fixed in #488) — checks: the
 //     returned slice's length, each path, each reason and their order.
+//  17. an ordinary ReasonNotRegularFile row whose raw path is a lookalike
+//     claimant's plus a U+FE0F VARIATION SELECTOR-16 before the extension is
+//     written in the lookalike form, \u{FE0F}, so the two rows no longer draw
+//     identically (#494), whichever of the two is queued first — checks: the
+//     returned slice's length, each path, each reason and their order.
+//  18. the other spellings the ordinary form leaves raw take the lookalike
+//     form beside the claimant too: a zero-width joiner, a combining grapheme
+//     joiner, a decomposed "ü", a Hangul filler before the dot, a space at the
+//     end of a directory segment and a space before the dot — checks: the
+//     returned slice's length, each path, each reason and their order.
+//  19. the limits of the rule: the U+FE0F row stays raw in a batch with no
+//     lookalike row, beside only an unrelated lookalike row, and beside a
+//     lookalike finding that lost first-wins on the claimant's raw path to an
+//     ordinary one; two ordinary rows that draw alike each other, with no
+//     lookalike row, both stay raw; and an ordinary row literally named with
+//     the text \u{FE0F} keeps its backslash written as \u{5C} beside the
+//     claimant — checks: the returned slice's length, each path, each reason
+//     and their order.
+//  20. a decomposed withheld folder's ReasonSubtreeUnreadable row, queued ahead
+//     of its composed twin's ReasonSeriesFolderTruncated row, is written in the
+//     lookalike form, since the truncation row is a surviving lookalike row it
+//     draws like — checks: the returned slice's length, each path, each
+//     reason and their order.
 package scanner
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -119,6 +145,29 @@ const leftToRightMark = string(rune(0x200E))
 // let a path with a stray byte meet one with a genuine U+FFFD (#488).
 const replacementChar = string(rune(0xFFFD))
 
+// variationSelector16 is U+FE0F VARIATION SELECTOR-16: it draws nothing of its
+// own after a plain letter, and the ordinary form leaves it raw, so a file
+// named with one draws like the one without (#494).
+const variationSelector16 = string(rune(0xFE0F))
+
+// zeroWidthJoiner is U+200D ZERO WIDTH JOINER, category Cf but kept by the
+// ordinary form as content of scripts that need it; in a Latin name it draws
+// nothing.
+const zeroWidthJoiner = string(rune(0x200D))
+
+// combiningGraphemeJoiner is U+034F COMBINING GRAPHEME JOINER, a
+// default-ignorable mark that draws nothing and that the ordinary form leaves
+// raw.
+const combiningGraphemeJoiner = string(rune(0x034F))
+
+// hangulFiller is U+3164 HANGUL FILLER, which most fonts draw as a blank: a
+// stem ending in one draws like the stem without it once the edge is trimmed.
+const hangulFiller = string(rune(0x3164))
+
+// lugenClaimant is the lookalike claimant every #494 case sets a raw
+// ordinary row beside: a precomposed "ü", nothing to escape.
+const lugenClaimant = "Dark/Season 01/02 - Lügen.mp4"
+
 // composedSeriesFolder is "Die Anfänge" as most clients write it, with the
 // precomposed U+00E4. series_internal_test.go's capped-lookalike scenario uses
 // it too.
@@ -135,9 +184,13 @@ const decomposedSeriesFolder = "Die Anfa" + combiningDiaeresis + "nge"
 // string, so the backslash is the one a household reads.
 const decomposedSeriesFolderEscaped = `Die Anfa\u{308}nge`
 
-// TestLookalikePath pins which findings have their path written through
-// naming.EscapeLookalikePath: every lookalike reason, and a truncation row
-// only when its folder was withheld. See scenario 14 in the file header.
+// TestLookalikePath pins which findings escapesAsLookalike sends to
+// naming.EscapeLookalikePath on their own merits: every lookalike reason, and a
+// truncation row only when its folder was withheld. An ordinary finding that
+// draws like a surviving lookalike row takes that form too, but through
+// dedupeFindings' rendering check rather than this one, so a false here does
+// not mean the row stays ordinary; scenarios 17 to 20 cover that side. See
+// scenario 14 in the file header.
 func TestLookalikePath(t *testing.T) {
 	t.Parallel()
 
@@ -256,8 +309,8 @@ func TestEscapesPath(t *testing.T) {
 }
 
 // TestDedupeFindings pins the collapse, the reason scrub, both path escapes
-// and the lookalike precedence table-wise. See scenarios 1 to 9, 11 to 13, 15
-// and 16 in the file header.
+// and the lookalike precedence table-wise. See scenarios 1 to 9, 11 to 13 and
+// 15 to 20 in the file header.
 func TestDedupeFindings(t *testing.T) {
 	// Attributes checked: the returned slice's length, order and which
 	// reason survived a collapse.
@@ -637,11 +690,157 @@ func TestDedupeFindings(t *testing.T) {
 				{path: `Foo\u{200B}`, reason: naming.ReasonNoSeasonFolder},
 			},
 		},
+		{
+			// #494, the reported case: a symlink named like the claimant plus a
+			// variation selector, which the ordinary form leaves raw. Raw, the
+			// two rows draw identically and only the reason tells them apart;
+			// in the lookalike form the selector is written out. "." sorting
+			// below "\" puts the claimant first.
+			name: "an ordinary row with a variation selector beside a claimant takes the lookalike form",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{FE0F}.mp4`, reason: ReasonNotRegularFile},
+			},
+		},
+		{
+			name: "an ordinary row with a variation selector queued after the claimant takes the lookalike form",
+			in: []finding{
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+			},
+			want: []finding{
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{FE0F}.mp4`, reason: ReasonNotRegularFile},
+			},
+		},
+		{
+			// Scenario 18: every other spelling the ordinary form leaves raw
+			// that still draws like the claimant. Sorted on the escaped paths:
+			// the decomposed "u" sorts below the lead byte of "ü"; "\" sorts
+			// below "g", so the two mid-word escapes come next, the zero-width
+			// joiner's 0x32 below the grapheme joiner's 0x33; the claimant's
+			// "." sorts below "\", so it precedes the two escapes before the
+			// dot; and the directory row's "\" after "01" sorts above every
+			// "/" there, so it comes last.
+			name: "the other raw spellings that draw like a claimant take the lookalike form",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lü" + zeroWidthJoiner + "gen.mp4", reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01/02 - Lü" + combiningGraphemeJoiner + "gen.mp4", reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01/02 - Lu" + combiningDiaeresis + "gen.mp4", reason: ReasonUnplayableExtension},
+				{path: "Dark/Season 01/02 - Lügen" + hangulFiller + ".mp4", reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01 /02 - Lügen.mp4", reason: ReasonSubtreeUnreadable},
+				{path: "Dark/Season 01/02 - Lügen .mp4", reason: ReasonNotRegularFile},
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: `Dark/Season 01/02 - Lu\u{308}gen.mp4`, reason: ReasonUnplayableExtension},
+				{path: `Dark/Season 01/02 - Lü\u{200D}gen.mp4`, reason: ReasonNotRegularFile},
+				{path: `Dark/Season 01/02 - Lü\u{34F}gen.mp4`, reason: ReasonNotRegularFile},
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{20}.mp4`, reason: ReasonNotRegularFile},
+				{path: `Dark/Season 01/02 - Lügen\u{3164}.mp4`, reason: ReasonNotRegularFile},
+				{path: `Dark/Season 01\u{20}/02 - Lügen.mp4`, reason: ReasonSubtreeUnreadable},
+			},
+		},
+		{
+			// Scenario 19: with no lookalike row in the batch there is no
+			// claimant to be told apart from, so the ordinary form stands.
+			name: "a variation-selector row with no lookalike row in the batch stays raw",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+			},
+			want: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+			},
+		},
+		{
+			name: "a variation-selector row beside an unrelated lookalike row stays raw",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+				{path: "Lost/Season 01/01 - Pilot.mp4", reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+				{path: "Lost/Season 01/01 - Pilot.mp4", reason: naming.ReasonConfusableEpisode},
+			},
+		},
+		{
+			// The lookalike finding on the claimant's path lost first-wins to
+			// an ordinary one, so no lookalike row survives for the selector
+			// row to be told apart from, and both stay in the ordinary form.
+			name: "a variation-selector row beside a lookalike finding that lost first-wins stays raw",
+			in: []finding{
+				{path: lugenClaimant, reason: ReasonProbeTimedOut},
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+			},
+			want: []finding{
+				{path: lugenClaimant, reason: ReasonProbeTimedOut},
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+			},
+		},
+		{
+			// Out of #494's scope: two ordinary rows drawing like each other,
+			// with no lookalike row between them, keep the ordinary form.
+			name: "two ordinary rows that draw alike each other stay raw",
+			in: []finding{
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+				{path: lugenClaimant, reason: ReasonNotRegularFile},
+			},
+			want: []finding{
+				{path: lugenClaimant, reason: ReasonNotRegularFile},
+				{path: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4", reason: ReasonNotRegularFile},
+			},
+		},
+		{
+			// A name literally holding the text \u{FE0F} draws a backslash, so
+			// it does not draw like the claimant; either form writes the
+			// backslash as \u{5C}. "." sorting below "\" puts the claimant first.
+			name: "a row literally named with an escape's text beside a claimant keeps its backslash escaped",
+			in: []finding{
+				{path: `Dark/Season 01/02 - Lügen\u{FE0F}.mp4`, reason: ReasonNotRegularFile},
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+			},
+			want: []finding{
+				{path: lugenClaimant, reason: naming.ReasonConfusableEpisode},
+				{path: `Dark/Season 01/02 - Lügen\u{5C}u{FE0F}.mp4`, reason: ReasonNotRegularFile},
+			},
+		},
+		{
+			// Scenario 20: the composed twin's truncation row is a lookalike row
+			// because its folder is withheld, and the unreadable subtree under
+			// the decomposed spelling draws like it, so it is written out the
+			// same way. A plain "a" sorting below the lead byte of "ä" puts it
+			// first. The case "a withheld folder's name under another reason
+			// keeps the ordinary escape" above is the same row with no such
+			// lookalike row beside it.
+			name: "a withheld folder's unreadable row beside its twin's truncation row takes the lookalike form",
+			in: []finding{
+				{path: decomposedSeriesFolder, reason: ReasonSubtreeUnreadable},
+				{path: composedSeriesFolder, reason: ReasonSeriesFolderTruncated},
+			},
+			withheld: bothSpellings,
+			want: []finding{
+				{path: decomposedSeriesFolderEscaped, reason: ReasonSubtreeUnreadable},
+				{path: composedSeriesFolder, reason: ReasonSeriesFolderTruncated},
+			},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+
+			// The table states its own order, so an expectation written out of
+			// escaped-path byte order fails here rather than reading as a
+			// dedupeFindings bug.
+			if !slices.IsSortedFunc(tc.want, func(a, b finding) int { return strings.Compare(a.path, b.path) }) {
+				t.Fatalf("the case's want %q is not sorted by escaped path byte for byte — fix the table", tc.want)
+			}
 
 			got := dedupeFindings(tc.in, tc.withheld)
 			if len(got) != len(tc.want) {

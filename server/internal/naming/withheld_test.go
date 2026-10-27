@@ -1,7 +1,9 @@
 // Tests for what ParseSeries reports as withheld (#443) — ParsedSeries'
-// WithheldSeasons and WithheldEpisodes — and for RendersLikeAny and the
+// WithheldSeasons and WithheldEpisodes — for RendersLikeAny and the
 // RenderedSet it looks names up in, the comparison the scanner asks of the
-// series folder of a row it no longer found.
+// series folder of a row it no longer found, and for RendersLikeAnyPath and
+// its RenderedPathSet, the comparison the scanner asks of an ordinary report
+// row against the lookalike rows beside it (#494).
 //
 // The scanner keeps an indexed row standing while its season or slot is
 // withheld, and it can only tell "withheld" from "emptied by the household"
@@ -49,6 +51,28 @@
 //     joined to the winning season folder, with one Claimant per folder; and
 //     a duplicate episode, a duplicate season folder, a file with no season
 //     folder and one with no episode number, each carrying the zero Collision
+//  6. RendersLikeAnyPath compares a whole path against a RenderedPathSet
+//     segment by segment (#494) — checks: the returned bool against a set of
+//     "Dark/Season 01/02 - Lügen.mp4" for that path itself, a U+FE0F before
+//     the extension, a zero-width joiner and a combining grapheme joiner
+//     inside the title, a decomposed "ü", a Hangul filler before the dot, a
+//     space at the end of the season segment, a space before the dot and the
+//     selector spelling against a set of two paths, all true; and for a
+//     case-only difference, a different season segment, a slash where the
+//     claimant has a space, an unrelated path, a set built from an empty map,
+//     one built from a nil map and the zero RenderedPathSet, all false
+//  7. a RenderedPathSet is a snapshot of the map it was built from — checks:
+//     the returned bool for a path added to that map after construction, false,
+//     and for a lookalike of a path deleted from it, true
+//  8. asking an empty RenderedPathSet costs nothing — checks: the returned
+//     bool, false, and testing.AllocsPerRun of RendersLikeAnyPath against the
+//     zero set and one built from an empty map, zero for both, for a path with
+//     nothing to render away and one carrying a rune the rendering drops
+//
+// The scanner asks RendersLikeAnyPath of every ordinary report row against the
+// lookalike rows of the same report, and writes a row that renders like one
+// in the lookalike form so the two read apart (#494); see its
+// dedupe_internal_test.go for that side.
 //
 // Out of scope: which runes count as rendering alike, confusable_internal_test.go's
 // table, and what the scanner does with the answer, scanner's
@@ -354,9 +378,10 @@ func TestParseSeriesTagsLookalikeClaimants(t *testing.T) {
 	}
 }
 
-// nameSet builds the map NewRenderedSet takes from names. It hands back nil
-// when names is nil, so a row of a table can leave its names unset to build
-// from a nil map and write []string{} to build from an empty one.
+// nameSet builds the map NewRenderedSet and NewRenderedPathSet take from
+// names, which may be series folder names or whole relative paths. It hands
+// back nil when names is nil, so a row of a table can leave its names unset to
+// build from a nil map and write []string{} to build from an empty one.
 func nameSet(names ...string) map[string]struct{} {
 	if names == nil {
 		return nil
@@ -489,9 +514,9 @@ func TestRenderedSetIsASnapshot(t *testing.T) {
 // folder it did not group, against every folder the scan withheld (#447).
 // Rendering a name allocates, so a set that rendered its names again on each
 // call would pay in proportion to its size every time it was asked; one
-// rendered once at construction pays for the name asked and a lookup alone. Neither input renders like a name in
-// either set, so no call can return early and hide what the rest of the set
-// would have cost.
+// rendered once at construction pays for the name asked and a lookup alone.
+// Neither input renders like a name in either set, so no call can return early
+// and hide what the rest of the set would have cost.
 //
 // Not parallel: testing.AllocsPerRun counts the whole process's allocations,
 // so a test running beside it would inflate the number.
@@ -534,5 +559,212 @@ func TestRendersLikeAnyAllocsIndependentOfTheSet(t *testing.T) {
 					tc.input, smallAllocs, largeAllocs, len(names))
 			}
 		})
+	}
+}
+
+// lugenPath is the claimant every RendersLikeAnyPath case is asked against:
+// the path the #494 report was about, its "ü" precomposed.
+const lugenPath = "Dark/Season 01/02 - Lügen.mp4"
+
+// TestRendersLikeAnyPath checks the comparison the scanner asks of an ordinary
+// report row against the lookalike rows beside it. See scenario 6 in the file
+// header.
+func TestRendersLikeAnyPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		input string
+		// among is the paths the set is built from, nil for a nil map.
+		among []string
+		// zero asks the zero RenderedPathSet instead of one built from among.
+		zero bool
+		want bool
+	}{
+		{name: "the path itself", input: lugenPath, among: []string{lugenPath}, want: true},
+		{
+			name:  "a variation selector before the extension",
+			input: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			name:  "a zero-width joiner inside the title",
+			input: "Dark/Season 01/02 - Lü" + zeroWidthJoiner + "gen.mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			name:  "a combining grapheme joiner inside the title",
+			input: "Dark/Season 01/02 - Lü" + combiningGraphemeJoiner + "gen.mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			name:  "a decomposed u-diaeresis",
+			input: "Dark/Season 01/02 - Lu" + combiningDiaeresis + "gen.mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			name:  "a Hangul filler before the dot",
+			input: "Dark/Season 01/02 - Lügen" + hangulFiller + ".mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			// Trimmed off the end of its own segment, not of the whole path,
+			// which is where a whole-string comparison would miss it.
+			name:  "a space at the end of a directory segment",
+			input: "Dark/Season 01 /02 - Lügen.mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			// Trimmed off the end of the stem, as renderedFileName trims it.
+			name:  "a space before the dot",
+			input: "Dark/Season 01/02 - Lügen .mp4",
+			among: []string{lugenPath},
+			want:  true,
+		},
+		{
+			name:  "the set's other members do not get in the way",
+			input: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4",
+			among: []string{"Lost/Season 01/01 - Pilot.mp4", lugenPath},
+			want:  true,
+		},
+		// The rendering folds no case, so a case change stays a different path.
+		{name: "a case-only difference", input: "Dark/Season 01/02 - LÜGEN.mp4", among: []string{lugenPath}, want: false},
+		{name: "a different season segment", input: "Dark/Season 02/02 - Lügen.mp4", among: []string{lugenPath}, want: false},
+		{
+			// The segments are compared in place, so the boundary between them
+			// is not a space that can be folded away.
+			name:  "a slash where the claimant has a space",
+			input: "Dark/Season/01/02 - Lügen.mp4",
+			among: []string{lugenPath},
+			want:  false,
+		},
+		{name: "an unrelated path", input: "Lost/Season 01/01 - Pilot.mp4", among: []string{lugenPath}, want: false},
+		{name: "an empty set", input: lugenPath, among: []string{}, want: false},
+		{name: "a set built from a nil map", input: lugenPath, among: nil, want: false},
+		{name: "the zero set", input: lugenPath, zero: true, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the bool RendersLikeAnyPath returns.
+			t.Parallel()
+
+			among := naming.RenderedPathSet{}
+			if !tc.zero {
+				among = naming.NewRenderedPathSet(nameSet(tc.among...))
+			}
+
+			if got := naming.RendersLikeAnyPath(tc.input, among); got != tc.want {
+				t.Errorf("RendersLikeAnyPath(%q, a set of %q) = %v, want %v — a false negative leaves an "+
+					"ordinary report row drawing exactly like a claimant's row beside it, so the household "+
+					"cannot tell which file is which; a false positive makes an unrelated row needlessly "+
+					"unreadable (#494)", tc.input, tc.among, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRenderedPathSetIsASnapshot checks that a RenderedPathSet holds the paths
+// it was built from, not the map they came in. See scenario 7 in the file
+// header.
+func TestRenderedPathSetIsASnapshot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// source is the paths in the map the set is built from.
+		source []string
+		// change edits that map after the set is built.
+		change func(paths map[string]struct{})
+		input  string
+		want   bool
+	}{
+		{
+			name:   "a path added to the map afterwards",
+			source: []string{"Lost/Season 01/01 - Pilot.mp4"},
+			change: func(paths map[string]struct{}) { paths[lugenPath] = struct{}{} },
+			input:  lugenPath,
+			want:   false,
+		},
+		{
+			// Asked in a lookalike spelling, so a set that only kept the map's
+			// keys and compared them byte for byte could not answer true either.
+			name:   "a path deleted from the map afterwards",
+			source: []string{lugenPath},
+			change: func(paths map[string]struct{}) { delete(paths, lugenPath) },
+			input:  "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4",
+			want:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the bool RendersLikeAnyPath returns after the
+			// source map changed.
+			t.Parallel()
+
+			paths := nameSet(tc.source...)
+			among := naming.NewRenderedPathSet(paths)
+			tc.change(paths)
+
+			if got := naming.RendersLikeAnyPath(tc.input, among); got != tc.want {
+				t.Errorf("RendersLikeAnyPath(%q) = %v after the source map changed, want %v — the set "+
+					"built from %q must answer for the paths it was built from, whatever the map holds "+
+					"now (#494)", tc.input, got, tc.want, tc.source)
+			}
+		})
+	}
+}
+
+// TestRendersLikeAnyPathAllocsNothingAgainstAnEmptySet asserts that asking an
+// empty RenderedPathSet renders nothing. See scenario 8 in the file header.
+//
+// The scanner asks RendersLikeAnyPath of every ordinary row of every root's
+// report, and almost no root has a lookalike row at all: a call that rendered
+// the path before finding the set empty would make every report pay for a
+// comparison only a root with a claimant can use.
+//
+// Not parallel: testing.AllocsPerRun counts the whole process's allocations,
+// so a test running beside it would inflate the number.
+func TestRendersLikeAnyPathAllocsNothingAgainstAnEmptySet(t *testing.T) {
+	sets := []struct {
+		name string
+		set  naming.RenderedPathSet
+	}{
+		{name: "the zero set", set: naming.RenderedPathSet{}},
+		{name: "a set built from an empty map", set: naming.NewRenderedPathSet(map[string]struct{}{})},
+	}
+	inputs := []struct {
+		name  string
+		input string
+	}{
+		{name: "a path with nothing to render away", input: lugenPath},
+		{name: "a path with a rune the rendering drops", input: "Dark/Season 01/02 - Lügen" + variationSelector16 + ".mp4"},
+	}
+
+	for _, s := range sets {
+		for _, in := range inputs {
+			t.Run(s.name+", "+in.name, func(t *testing.T) {
+				// Attributes checked: the bool RendersLikeAnyPath returns, and
+				// testing.AllocsPerRun of the call.
+				var got bool
+				allocs := testing.AllocsPerRun(100, func() { got = naming.RendersLikeAnyPath(in.input, s.set) })
+
+				if got {
+					t.Errorf("RendersLikeAnyPath(%q) = true against an empty set, want false", in.input)
+				}
+				if allocs != 0 {
+					t.Errorf("RendersLikeAnyPath(%q) allocates %v times against an empty set, want 0 — "+
+						"every report row of a root with no claimant would pay for rendering a path "+
+						"nothing can match (#494)", in.input, allocs)
+				}
+			})
+		}
 	}
 }

@@ -1516,7 +1516,13 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // capped series folder in withheld (see escapesAsLookalike) — goes through
 // naming.EscapeLookalikePath (#424, #444), which writes out every difference
 // the eye would miss, so two claimants that draw alike keep two rows that do
-// not. Every other path goes through naming.EscapeControlAndBidi, which writes
+// not. An ordinary finding whose raw path draws, segment by segment, like a
+// surviving lookalike row's raw path goes through it too (#494) — asked by
+// naming.RendersLikeAnyPath against a naming.RenderedPathSet of those paths —
+// so a symlink named like a claimant plus a variation selector does not sit
+// beside the claimant's row drawn identically. Two ordinary rows that draw
+// like each other, with no lookalike row between them, are left as they are.
+// Every other path goes through naming.EscapeControlAndBidi, which writes
 // out what a scrub would remove, a backslash and a byte that is not valid
 // UTF-8, and leaves everything else as it is. withheld is the series root's
 // naming.ClaimSeriesFolders set, as seriesPlan.withheldFolders hands it over;
@@ -1536,11 +1542,18 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // Findings are reduced to one per raw path before either form is applied, so a
 // file reported twice — a probe failure that kept its row, then a lookalike
 // claim on the same file — keeps its first reason and one row, rather than one
-// row per form. That holds for a withheld folder's own name too: a walk row
-// about it, queued ahead of its truncation row, keeps the ordinary form.
+// row per form. That is also why the claimants are gathered only after
+// first-wins has run: a lookalike finding that lost to an ordinary one on the
+// same raw path is not in the report, so it cannot pull anything into the
+// lookalike form. It holds for a withheld folder's own name too: a walk row
+// about it, queued ahead of its truncation row, wins that row's place, and
+// takes the ordinary form unless the twin's truncation row is in the batch,
+// in which case it draws like that row and takes the lookalike form.
 func dedupeFindings(findings []finding, withheld map[string]struct{}) []finding {
 	seenRaw := make(map[string]struct{}, len(findings))
 	unique := make([]finding, 0, len(findings))
+	asLookalike := make([]bool, 0, len(findings))
+	var claimants map[string]struct{}
 
 	for _, item := range findings {
 		if _, already := seenRaw[item.path]; already {
@@ -1548,17 +1561,35 @@ func dedupeFindings(findings []finding, withheld map[string]struct{}) []finding 
 		}
 		seenRaw[item.path] = struct{}{}
 
+		lookalike := escapesAsLookalike(item, withheld)
+		if lookalike {
+			if claimants == nil {
+				claimants = make(map[string]struct{})
+			}
+			claimants[item.path] = struct{}{}
+		}
+		unique = append(unique, item)
+		asLookalike = append(asLookalike, lookalike)
+	}
+
+	// Only the surviving lookalike rows are rendered: a lookalike finding that
+	// lost first-wins to an ordinary one on the same raw path is not in the
+	// report, and counting it would pull its winner into the lookalike form.
+	claimantRenderings := naming.NewRenderedPathSet(claimants)
+	for i := range unique {
+		item := &unique[i]
+
 		// INVARIANT: both forms decode back to the raw path through one shared
-		// decoding, so distinct raw paths never meet here and seenRaw alone keeps
-		// unmatched_file's (library_id, path) index. The round trips in
-		// FuzzEscapeLookalikePath and FuzzEscapeControlAndBidi carry that.
-		if escapesAsLookalike(item, withheld) {
+		// decoding, so distinct raw paths never meet here, whichever form each
+		// row takes, and seenRaw alone keeps unmatched_file's (library_id, path)
+		// index. The round trips in FuzzEscapeLookalikePath and
+		// FuzzEscapeControlAndBidi carry that.
+		if asLookalike[i] || naming.RendersLikeAnyPath(item.path, claimantRenderings) {
 			item.path = naming.EscapeLookalikePath(item.path)
 		} else {
 			item.path = naming.EscapeControlAndBidi(item.path)
 		}
 		item.reason = naming.StripControlAndBidi(item.reason)
-		unique = append(unique, item)
 	}
 
 	slices.SortFunc(unique, func(a, b finding) int { return cmp.Compare(a.path, b.path) })
@@ -1572,13 +1603,15 @@ func dedupeFindings(findings []finding, withheld map[string]struct{}) []finding 
 // truncation row would otherwise draw exactly like its twin's name — or like
 // the twin's own truncation row, when both are capped (#444).
 //
-// Only the truncation row takes it. Every other row that names a withheld
-// folder — a ReasonSubtreeUnreadable for the folder itself, whose handle
-// failed partway through its read — keeps the ordinary form, which is the
-// width maxPrunedBytes charges a pruned path at. Queued ahead of the
-// truncation row, that row also wins dedupeFindings' first-wins rule, so a
-// decomposed twin pair can still show two rows that draw alike there; the
-// per-file rows below each twin still read apart (#494).
+// Only the truncation row takes it by this rule. Every other row that names a
+// withheld folder — a ReasonSubtreeUnreadable for the folder itself, whose
+// handle failed partway through its read — is ordinary here, and queued ahead
+// of the truncation row it also wins dedupeFindings' first-wins rule. Beside
+// its twin's truncation row it still takes the lookalike form, through
+// dedupeFindings' own rendering check rather than this one (#494); a
+// decomposed twin pair can still show two rows that draw alike only when no
+// lookalike row on either twin's path survived first-wins. The per-file rows
+// below each twin read apart either way.
 func escapesAsLookalike(item finding, withheld map[string]struct{}) bool {
 	if escapesPath(item.reason) {
 		return true

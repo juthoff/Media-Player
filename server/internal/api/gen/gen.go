@@ -1698,7 +1698,10 @@ type UnmatchedFile struct {
 	// character that draws nothing, a bidirectional override say,
 	// appears as `\u{HEX}` and a byte that is not valid UTF-8 as
 	// `\x{HEX}`. Whitespace, the zero-width joiners, variation
-	// selectors and decomposed text are left as they are. A
+	// selectors and decomposed text are left as they are, unless the
+	// path would draw exactly like the path of a row written out
+	// that way and found under the same library root, in which case
+	// it is written out the same way too, so the two read apart. A
 	// backslash in any path, not only these, is written as `\u{5C}`,
 	// so a backslash in this value always opens an escape and never
 	// comes from the name itself.

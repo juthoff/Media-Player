@@ -667,8 +667,10 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 	f.Fuzz(func(t *testing.T, p string) {
 		// Attributes checked: that EscapeLookalikePath's result is valid
 		// UTF-8; that every segment of it is a fixed point of renderedName and
-		// the last also of renderedFileName; that decoding it gives back p
-		// byte for byte; the width bounds len(p) <=
+		// the last also of renderedFileName; that the whole result is a fixed
+		// point of renderedPath, so RendersLikeAnyPath cuts a path where this
+		// escape does and two lookalike rows can never render alike (#494);
+		// that decoding it gives back p byte for byte; the width bounds len(p) <=
 		// len(EscapeControlAndBidi(p)) <= len(escaped) <= 6*len(p); and that
 		// EscapedLookalikeWidth(p) is len(escaped).
 		escaped := EscapeLookalikePath(p)
@@ -691,6 +693,11 @@ func FuzzEscapeLookalikePath(f *testing.F) {
 						"left something renderedFileName still folds away", segment, p, got)
 				}
 			}
+		}
+		if got := renderedPath(escaped); got != escaped {
+			t.Errorf("EscapeLookalikePath(%q) = %q renders as %q — renderedPath cuts the path "+
+				"somewhere the escape does not, so two rows it spells apart could still "+
+				"compare alike", p, escaped, got)
 		}
 
 		decoded, err := decodeLookalikeEscapes(escaped)

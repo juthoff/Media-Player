@@ -448,16 +448,28 @@ const maxWalkedBytes = 64 << 20
 // differs between the two; the two move together if maxWalkedBytes is ever
 // retuned.
 //
-// The written width here is naming.EscapeControlAndBidi's, not the lookalike
-// form reportedWidth charges against maxWalkedBytes: a pruned path is only
+// The written width here is naming.EscapedLookalikeWidth's, the same lookalike
+// width reportedWidth charges against maxWalkedBytes. A pruned path is only
 // ever reported under ReasonSubtreeTooDeep or ReasonSubtreeUnreadable, or not
-// at all for a hidden directory, and neither is a lookalike reason, so the
-// ordinary form is the one row it can take. Like the lookalike form it is
+// at all for a hidden directory, and neither is a lookalike reason — but
+// dedupeFindings also writes an ordinary row in the lookalike form when its
+// raw path draws like a surviving lookalike row's in the same report (#494),
+// and any number of distinct raw names can draw like one claimant, so a
+// pruned row is no longer bound to the ordinary form. The lookalike form is
 // never narrower than the raw path and at most six times it, so this budget
 // bounds the raw copy retained in result.skipped or result.hiddenDirs and the
-// escaped copy dedupeFindings writes alike. It is also the cheaper form to
-// measure — a path with nothing to escape comes back without allocating —
-// which matters for a budget a bare flood of mkdir calls can spend.
+// escaped copy dedupeFindings writes, whichever form that copy takes.
+//
+// The price is measurement: naming.EscapedLookalikeWidth builds one transient
+// tokens slice per path charged, where the ordinary form's measure came back
+// without allocating for a path with nothing to escape. That is paid for every
+// pruned path until the budget is spent and for none after, since
+// chargePruned stops measuring once it refuses — so a bare flood of mkdir
+// calls buys transient allocation bounded by this budget, not retained memory.
+// A hidden directory is charged at the lookalike width too, although it is
+// never reported at all and so can only ever cost its raw copy: a deliberate
+// over-charge, kept so one width covers every path this budget prices rather
+// than splitting it by a distinction the bound gains nothing from.
 //
 // Unlike maxWalkedBytes, spending this budget does not stop the walk: past
 // this many bytes, chargePruned simply stops granting further skipped or
@@ -563,8 +575,10 @@ func reportedWidth(relPath string) int {
 // this walk notices, so this bound is sized against that worst case directly.
 // At roughly 4 KB an entry — maxWalkedBytes' own documented worst case —
 // 4,096 of them cost at most 16 MiB retained in result.findings, and, once
-// dedupeFindings has written each through naming.EscapeControlAndBidi, up to
-// six times that in the stored report if every byte of every name needed
+// dedupeFindings has written each out — through naming.EscapeControlAndBidi,
+// or through naming.EscapeLookalikePath for a row drawn like a lookalike row's
+// in the same report (#494), both of them at most six times the raw path — up
+// to six times that in the stored report if every byte of every name needed
 // escaping (#493): 96 MiB, one and a half times maxWalkedBytes' own ceiling
 // rather than the quarter the raw figure suggests. With the 16 MiB of raw
 // copies that is 112 MiB, a little over a tenth of the roughly 1 GB this
@@ -902,11 +916,15 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// chargePruned charges relPath against maxPrunedBytes, the budget shared
 	// by every skipped or hidden subtree's own path, and reports whether the
 	// caller may still retain it — append it to result.skipped or
-	// result.hiddenDirs. The charge is the length naming.EscapeControlAndBidi
-	// writes the path at, the one form a pruned path's finding can take and
-	// never less than its raw length, so the escaped copy dedupeFindings
-	// keeps is inside this budget as well as the raw one (#493; see
-	// maxPrunedBytes and, for the ordinary-file counterpart, reportedWidth).
+	// result.hiddenDirs. The charge is naming.EscapedLookalikeWidth, the
+	// wider of the two forms a report row can take and never less than its
+	// raw length: a pruned path's finding is an ordinary row, but
+	// dedupeFindings writes it in the lookalike form when it draws like a
+	// surviving lookalike row's path (#494), so the escaped copy
+	// dedupeFindings keeps is inside this budget as well as the raw one
+	// whichever form it takes (#493; see maxPrunedBytes for the per-path
+	// measuring cost and the hidden-directory over-charge, and, for the
+	// ordinary-file counterpart, reportedWidth).
 	// Unlike truncate, exhausting this budget never stops the walk: once
 	// spent, it stays spent for the rest of this run, and every further skip
 	// or hidden directory is still pruned and still costs nothing to its own
@@ -926,7 +944,9 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		if prunedBudgetSpent {
 			return false
 		}
-		prunedBytes += len(naming.EscapeControlAndBidi(relPath))
+		// Charged before the check, so the refused path's width stays in the
+		// prunedBytes the WARN reports; the escaped-flood tests pin that figure.
+		prunedBytes += naming.EscapedLookalikeWidth(relPath)
 		if prunedBytes > maxPrunedBytes {
 			prunedBudgetSpent = true
 			s.logger.WarnContext(ctx, "a library root pruned more subtrees than this scan will individually protect",

@@ -450,9 +450,10 @@ func dropsFromTitle(r rune) bool {
 // to library.UnmatchedFile.Reason — the same attacker-influenced filename
 // content a title is built from, populated from a different set of call sites
 // this package does not own (#310). The row's Path takes an escape instead,
-// EscapeLookalikePath for a lookalike claimant (#424) and EscapeControlAndBidi
-// for any other: Path is the row's key, and dropping a character is exactly
-// what would let two different files claim one key (#488). internal/api's
+// EscapeLookalikePath for a lookalike claimant (#424) or a row that would draw
+// like one (#494), and EscapeControlAndBidi for any other: Path is the row's
+// key, and dropping a character is exactly what would let two different files
+// claim one key (#488). internal/api's
 // StartPairing applies it to a pairing device's deviceName, which is not
 // filename content at all: it is untrusted display text an approver decides
 // from (#79), and unlike reconcile.go's use it is on its own for the

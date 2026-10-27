@@ -30,8 +30,10 @@ type UnmatchedFile struct {
 	// characters, invalid UTF-8 and a backslash out as escapes through
 	// naming.EscapeControlAndBidi (#488), and under the lookalike reasons —
 	// and for the truncation row of a lookalike series folder too large to
-	// number — writes it through naming.EscapeLookalikePath instead, which
-	// also spells out what would otherwise draw alike (#424, #444). Either way
+	// number, and for any other row whose path would draw exactly like one of
+	// those rows' paths under the same library root — writes it through
+	// naming.EscapeLookalikePath instead, which also spells out what would
+	// otherwise draw alike (#424, #444, #494). Either way
 	// a backslash escape stands for a rune, as \u{200B} does, or for a byte,
 	// as \x{FF} does, and never for text in the name. Do not open a file by it.
 	Path string

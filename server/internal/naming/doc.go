@@ -413,8 +413,9 @@
 // Reported as they are, the claimants would draw alike in the scan report too,
 // so EscapeLookalikePath writes out whatever this comparison folds away that
 // draws nothing — an extension, padding or separator twin already reads apart;
-// internal/scanner applies it to every lookalike row and marks the claimant the
-// index already plays (#424). It writes out only what that comparison folds, and
+// internal/scanner applies it to every lookalike row, and to any ordinary row
+// that would draw like one (#494), and marks the claimant the index already
+// plays (#424). It writes out only what that comparison folds, and
 // no script is folded, so a pure cross-script pair still draws alike in the
 // report: "01 - Cap.mp4" beside "01 - Сар.mp4" yields two rows that read the
 // same, told apart only by which one carries the Indexed reason, if either does.
@@ -429,11 +430,14 @@
 // each question renders only the name asked about. A caller that indexed
 // something there earlier can then tell a season or episode withheld from one
 // the household removed, and keep its rows while the collision stands rather
-// than drop them (#443). Each lookalike row also names its collision in
-// Unmatched.Collision — the group it was withheld with and the file or folder
-// claiming within it — since a row explains itself only beside its rivals, and
-// a caller that has to cap its rows can then keep or drop a group whole
-// (#458).
+// than drop them (#443). RendersLikeAnyPath asks the same question of a whole
+// reported path, segment by segment, against a RenderedPathSet, which is how
+// internal/scanner finds an ordinary row that would draw like a lookalike row
+// and writes it out the same way (#494). Each lookalike row also names its
+// collision in Unmatched.Collision — the group it was withheld with and the
+// file or folder claiming within it — since a row explains itself only beside
+// its rivals, and a caller that has to cap its rows can then keep or drop a
+// group whole (#458).
 //
 // Two kinds of near-twin are deliberately not folded. A letter from another
 // script that merely looks the same, a Cyrillic "а" for a Latin "a", is a

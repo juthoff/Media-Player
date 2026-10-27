@@ -94,7 +94,8 @@ change adds a case first.
 ## Skills, agents and hooks
 
 The issue workflows are skills under `.claude/skills/`: `/next-issue`, `/finish-issue`,
-`/ship-issue`, `/next-server-issue`, `/next-frontend-issue`, `/next-refactor-issue`, and `/tdd`,
+`/ship-issue`, `/next-milestone-issue`, `/next-server-issue`, `/next-frontend-issue`,
+`/next-refactor-issue`, and `/tdd`,
 which every one of them calls to implement. **Work is test-first**: `/tdd` dispatches
 `test-author` in RED mode, the tests must fail for the right reason, then the smallest green change,
 then refactor, then `make test` and `make build`. Path-scoped conventions load from

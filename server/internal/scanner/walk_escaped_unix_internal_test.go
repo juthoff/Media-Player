@@ -2,13 +2,15 @@
 
 // Tests for what walkRoot charges a path against its two byte budgets when the
 // path holds something the report has to escape (#493): maxWalkedBytes for an
-// ordinary file, at the width naming.EscapeLookalikePath writes it, and
-// maxPrunedBytes for a pruned subtree, at the width
-// naming.EscapeControlAndBidi writes it. Either escape is wider than what it
-// stands for — a control byte becomes a five- or six-byte \u{HEX}, a two-byte
-// combining mark after an escape a seven-byte one — so a root of such names
-// charged at its raw width would hand the report up to six times the bytes the
-// budget was sized for.
+// ordinary file, and maxPrunedBytes for a pruned subtree, both at the width
+// naming.EscapeLookalikePath writes it. A pruned row is written in that form
+// whenever it draws like a lookalike row in the same report (#494), and many
+// raw names can draw like one claimant, so the ordinary
+// naming.EscapeControlAndBidi width is not a bound on it. Either escape is
+// wider than what it stands for — a control byte becomes a five- or six-byte
+// \u{HEX}, a two-byte combining mark after an escape a seven-byte one — so a
+// root of such names charged at its raw width would hand the report up to six
+// times the bytes the budget was sized for.
 //
 // A separate file, and build-tagged, because the names it writes are not
 // portable: NTFS refuses a control byte in a name, while APFS and ext4 take
@@ -32,9 +34,10 @@
 // raw bytes would never reach the boundary at all — half rather than merely
 // under, so the gap is a margin and not a rounding accident. That second
 // guard is what makes every scenario here falsifiable against the charge #493
-// replaced:
-// without it a fixture could cross the budget on its raw bytes alone, and the
-// truncation it asserts would say nothing about the escape.
+// replaced: without it a fixture could cross the budget on its raw bytes
+// alone, and the truncation it asserts would say nothing about the escape.
+// Scenarios 46 and 47 skip rather than fail when it does not hold, since there
+// the margin depends on how much of PATH_MAX the temporary directory leaves.
 //
 // Nothing here is parallel, for the reason nothing in walk_internal_test.go
 // is: each fixture is built to a whole-root bound, which is a constant, so no
@@ -66,6 +69,12 @@
 //     true), len(walkResult.skipped), and the sum of the escaped widths of
 //     walkResult.skipped against maxPrunedBytes; and for the second, the
 //     pruned-budget record's limit and prunedBytes
+//  47. a flood of tab-padded skipped subtrees spends the pruned budget at the
+//     lookalike width (#494) — the same flood as scenario 46, every segment
+//     padded with tabs instead: a tab is left raw by the ordinary escape and
+//     written as the five-byte \u{9} by the lookalike one, so only a walk
+//     charging naming.EscapedLookalikeWidth reaches the sub-budget — checks:
+//     the same attributes as scenario 46
 //
 // Out of scope:
 //   - Invalid UTF-8 in a name, written \x{HEX}. darwin refuses it, and its
@@ -73,7 +82,7 @@
 //     already charges; naming's escape_internal_test.go pins the width itself.
 //   - A hidden directory's charge against maxPrunedBytes. It reaches the same
 //     chargePruned call a skipped subtree does, so a flood of them would
-//     restate scenario 46 rather than test anything new.
+//     restate scenarios 46 and 47 rather than test anything new.
 //   - What the report then does with an escaped path — dedupe_internal_test.go
 //     and rescan_test.go drive the escape itself; the bound is this file's.
 package scanner
@@ -255,24 +264,52 @@ func escapedFileWidths(result walkResult) int {
 	return total
 }
 
-// escapedSkipWidths sums the width naming.EscapeControlAndBidi writes each of
-// result.skipped's paths at — what chargePruned charges them.
+// escapedSkipWidths sums the width naming.EscapeLookalikePath writes each of
+// result.skipped's paths at — what chargePruned charges them, the widest form
+// a pruned row can be written in (#494). Like escapedFileWidths it measures the
+// written string rather than calling naming.EscapedLookalikeWidth.
 func escapedSkipWidths(result walkResult) int {
 	total := 0
 	for _, p := range result.skipped {
-		total += len(naming.EscapeControlAndBidi(p))
+		total += len(naming.EscapeLookalikePath(p))
 	}
 	return total
 }
 
-// TestWalkChargesEscapedPrunedPaths covers maxPrunedBytes charged at
-// naming.EscapeControlAndBidi's width. See scenario 46 in the file header.
+// TestWalkChargesEscapedPrunedPaths covers maxPrunedBytes charged at the
+// escaped width of control-character names, which both forms write alike. See
+// scenario 46 in the file header.
 //
 // Not parallel, for TestWalkChargesSkippedSubtreePaths' reason: one fixture of
 // tens of thousands of directories, mutated between the two walks.
 func TestWalkChargesEscapedPrunedPaths(t *testing.T) {
+	checkPrunedFloodAtEscapedWidth(t, "\x1F")
+}
+
+// TestWalkChargesLookalikeWidthOnPrunedPaths covers maxPrunedBytes charged at
+// naming.EscapeLookalikePath's width rather than the ordinary form's. See
+// scenario 47 in the file header.
+//
+// A tab is the pad because the two forms part on it: the ordinary form leaves
+// it raw, so a walk charging that width charges these paths at their raw
+// length and never comes near the sub-budget, while a pruned row drawing like
+// a lookalike row is written with every tab spelled \u{9} (#494).
+//
+// Not parallel, for TestWalkChargesEscapedPrunedPaths' reason.
+func TestWalkChargesLookalikeWidthOnPrunedPaths(t *testing.T) {
+	checkPrunedFloodAtEscapedWidth(t, "\t")
+}
+
+// checkPrunedFloodAtEscapedWidth is scenarios 46 and 47: a skip flood padded
+// with pad, built to cross maxPrunedBytes at naming.EscapeLookalikePath's
+// width and to stay under half of it at its raw width, walked one child under
+// that boundary and then once more at it. It skips t when the temporary
+// directory leaves too little of PATH_MAX for pad to open that margin.
+func checkPrunedFloodAtEscapedWidth(t *testing.T, pad string) {
+	t.Helper()
+
 	root := t.TempDir()
-	tree := buildSkipFloodWith(t, root, "\x1F")
+	tree := buildSkipFloodWith(t, root, pad)
 
 	// The falsifier, for the pruned budget: raw, the whole flood is under half
 	// of it, so prunedIncomplete only ever sets on a walk charging the escaped
@@ -327,10 +364,14 @@ func TestWalkChargesEscapedPrunedPaths(t *testing.T) {
 		}
 		// The claim #493 exists for, on this budget: raw, these paths spend
 		// under half of it, and a walk charging raw widths would protect every
-		// one while dedupeFindings wrote escaped copies far past it.
+		// one while dedupeFindings wrote escaped copies far past it. Under a
+		// tab pad the ordinary escape's width is the raw width, so this is
+		// also #494's claim: the charge is the lookalike form's.
 		if !result.prunedIncomplete {
 			t.Errorf("walkResult.prunedIncomplete = false over %d skipped paths charging %d escaped "+
-				"bytes (%d raw) against a %d-byte sub-budget — the walk is charging raw widths",
+				"bytes (%d raw) against a %d-byte sub-budget — the walk is charging raw widths, or the "+
+				"ordinary escape's, so a report whose pruned rows draw like a claimant's and are "+
+				"written in the lookalike form can run far past the bound",
 				tree.overflowAt, tree.overflowAt*tree.perSkip, tree.overflowAt*tree.rawPerSkip,
 				maxPrunedBytes)
 		}

@@ -772,6 +772,72 @@ func RendersLikeAny(name string, among RenderedSet) bool {
 	return ok
 }
 
+// RenderedPathSet is RenderedSet for whole relative paths: each path is held
+// as its renderedPath, so RendersLikeAnyPath compares two paths segment by
+// segment, the way EscapeLookalikePath writes one out, rather than as one long
+// name whose only trimmed edges are its two ends. It is a type of its own so a
+// path rendering and a name rendering can never be asked of the wrong set. The
+// zero value is an empty set, and a built set never changes, so it is safe to
+// copy and to read from several goroutines.
+type RenderedPathSet struct {
+	// renderings holds renderedPath of every path the set was built from.
+	renderings map[string]struct{}
+}
+
+// NewRenderedPathSet renders every path in paths once and returns the set of
+// renderings. It keeps no reference to paths, so a later change to the map
+// does not reach the set. A nil or empty paths yields the zero RenderedPathSet.
+func NewRenderedPathSet(paths map[string]struct{}) RenderedPathSet {
+	if len(paths) == 0 {
+		return RenderedPathSet{}
+	}
+
+	renderings := make(map[string]struct{}, len(paths))
+	for p := range paths {
+		renderings[renderedPath(p)] = struct{}{}
+	}
+
+	return RenderedPathSet{renderings: renderings}
+}
+
+// RendersLikeAnyPath reports whether the relative path p draws the same on
+// screen as any of the paths among was built from. The scanner asks it of
+// every ordinary report row against the raw paths of the lookalike rows in the
+// same root's report, and writes a row that does in the lookalike form too, so a
+// symlink named like a claimant plus a variation selector does not draw
+// identically beside the claimant's own row (#494).
+//
+// It renders nothing when among is empty — the common case, a root with no
+// lookalike rows at all.
+func RendersLikeAnyPath(p string, among RenderedPathSet) bool {
+	if len(among.renderings) == 0 {
+		return false
+	}
+
+	_, ok := among.renderings[renderedPath(p)]
+
+	return ok
+}
+
+// renderedPath is renderedName for a slash-separated relative path: every
+// directory segment is rendered by renderedName and the last by
+// renderedFileName, then rejoined with slashes. It follows the segmentation
+// EscapeLookalikePath escapes by — markEdgeSpaces trims at every slash, and
+// beside the extension dot of the last segment — so a space this folds at a
+// segment's edge is one the lookalike form writes out, and the comparison
+// RendersLikeAnyPath makes lines up with what a lookalike row spells apart. A
+// change to where either one cuts a path must be mirrored in the other.
+func renderedPath(p string) string {
+	segments := strings.Split(p, "/")
+	last := len(segments) - 1
+	for i, segment := range segments[:last] {
+		segments[i] = renderedName(segment)
+	}
+	segments[last] = renderedFileName(segments[last])
+
+	return strings.Join(segments, "/")
+}
+
 // confusableCollision reports whether any of claimants other than winner
 // renders the same as winner under render, and so cannot be told apart from it
 // by the household looking at the share or the app. It is asked of the season
@@ -1181,11 +1247,15 @@ func isHangulFiller(r rune) bool {
 // the lookalike rows only, not to every reported path: a path a Mac wrote
 // decomposed, or a Persian name with a zero-width non-joiner in it, is an
 // ordinary name everywhere else, and escaping it would make every such row
-// harder to read for no gain. Every other reported path is written through
+// harder to read for no gain. The only ordinary rows it is applied to are
+// those whose path draws like a lookalike row's path in the same root's
+// report, as RendersLikeAnyPath judges it — a symlink named like a claimant
+// plus a variation selector — since shown as it is such a row would pass for
+// the claimant's own (#494). Every other reported path is written through
 // EscapeControlAndBidi, which escapes a subset of these the same way, so its
 // result is never longer than this one's — see its doc for the width bounds
 // both forms promise. A caller that needs only the width of the result, as
-// internal/scanner's walk does for every ordinary file path it charges, has
+// internal/scanner's walk does for every file and pruned path it charges, has
 // EscapedLookalikeWidth, which runs the same passes and builds no string.
 func EscapeLookalikePath(p string) string {
 	return writeEscapes(p, lookalikeTokens(p))
@@ -1194,12 +1264,13 @@ func EscapeLookalikePath(p string) string {
 // EscapedLookalikeWidth is len(EscapeLookalikePath(p)) without the string:
 // the same tokens, marked by the same passes, summed at the width each would
 // be written at. It exists for internal/scanner's walk, which charges every
-// ordinary file path against its byte budget at this width (#493) and used to
-// build the escaped string only to measure and drop it (#490). On an all-ASCII
-// path it allocates once, for the tokens slice; anything else also pays
-// norm's allocation for each segment markNonNFCSegments has to check. The
-// hexadecimal of each escape is spelled into a stack buffer only to count its
-// digits.
+// ordinary file path against its byte budget at this width (#493), and every
+// pruned subtree's path against its own, since such a row takes this form
+// when it draws like a lookalike row's (#494), and used to build the escaped
+// string only to measure and drop it (#490). On an all-ASCII path it allocates
+// once, for the tokens slice; anything else also pays norm's allocation for
+// each segment markNonNFCSegments has to check. The hexadecimal of each escape
+// is spelled into a stack buffer only to count its digits.
 func EscapedLookalikeWidth(p string) int {
 	tokens := lookalikeTokens(p)
 	// The largest value written is U+10FFFF, six hexadecimal digits.
@@ -1246,9 +1317,12 @@ func lookalikeTokens(p string) []escapeToken {
 }
 
 // EscapeControlAndBidi is the form every reported path that is not a lookalike
-// claimant's is written in (#488): what StripControlAndBidi would drop — a
-// control, a bidirectional override, a format character that draws nothing —
-// is written as \u{HEX} instead of removed, a byte that is not valid UTF-8 as
+// claimant's is written in (#488), save an ordinary row whose path draws like a
+// lookalike row's path in the same root's report, which internal/scanner writes
+// through EscapeLookalikePath instead so the two read apart (#494; see
+// RendersLikeAnyPath): what StripControlAndBidi would drop — a control, a
+// bidirectional override, a format character that draws nothing — is written
+// as \u{HEX} instead of removed, a byte that is not valid UTF-8 as
 // \x{HEX} instead of U+FFFD, and a backslash as \u{5C}, as is a combining mark
 // directly after any of them. Everything else is left as it is: the joiners,
 // tabs and line breaks StripControlAndBidi keeps, and decomposed text.

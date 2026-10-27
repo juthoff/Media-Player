@@ -29,7 +29,9 @@ import "unicode/utf8"
 // it is escaped through naming.EscapeLookalikePath so the claimants of a
 // withheld slot read apart (#424; see dedupeFindings). A
 // ReasonSeriesFolderTruncated row naming a withheld lookalike folder is
-// escaped that way too (#444; see escapesAsLookalike).
+// escaped that way too (#444; see escapesAsLookalike), and so is a row under
+// any other reason whose path draws like a lookalike row's path in the same
+// root's report, so it cannot pass for that row (#494; see dedupeFindings).
 const (
 	// ReasonUnplayableExtension is a file whose extension is not one this
 	// server indexes. It is recorded rather than skipped because a library that
