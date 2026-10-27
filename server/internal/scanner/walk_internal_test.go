@@ -323,6 +323,16 @@
 // rather than its raw one (#493) — the pruned one at the lookalike form's
 // width (#494) — are in walk_escaped_unix_internal_test.go.
 //
+// One further scenario, added for #526 and left out of the numbered sequence
+// for the same reason #239's two are, is not a walk at all but arithmetic over
+// the walk's own constants: maxWalkedIrregular's entries, each at the longest
+// relative path the walk can build and at the widest its report row can be
+// written, fit inside the 112 MiB maxWalkedFiles' doc sums into its worst
+// case — checks: maxWalkedIrregular times that ceiling times one raw copy plus
+// six escaped ones, against the budget. It is TestWalkIrregularBoundFitsPathCeiling,
+// at the end of this file, and it needs no fixture because every number in it
+// is a constant.
+//
 // Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
 // that always blamed the entry count would pass 3 and fail 7, and it would
 // send an operator counting files under a root whose file count was never the
@@ -3342,5 +3352,73 @@ func TestWalkAbandonsTheRootRatherThanReportingPartOfIt(t *testing.T) {
 				t.Errorf("the failure names the library %q, want %q", records[0].Library, lib.Name)
 			}
 		})
+	}
+}
+
+// The terms of the irregular-entry byte ceiling. Each of them is a fact this
+// package has no constant for — two belong to the filesystem and to
+// internal/naming, the third to a figure maxWalkedFiles' doc states only in
+// prose — so they are restated here, once, with where each comes from.
+const (
+	// nameMax is the longest single path component the walk can ever be handed:
+	// NAME_MAX, 255 bytes on every filesystem the server targets.
+	// storage/open_failures_test.go sizes its own worst case on the same
+	// assumption.
+	nameMax = 255
+	// escapeGrowth is the most naming.EscapeControlAndBidi's doc promises any
+	// one byte of a path can grow by once it is written into a report row —
+	// and naming.EscapeLookalikePath's, the other form a row can take, promises
+	// no more. internal/naming exports no constant for it, so the number is
+	// taken from that prose.
+	escapeGrowth = 6
+	// irregularPathBudget is the share of worst-case path bytes maxWalkedFiles'
+	// doc assigns to maxWalkedIrregular's entries, raw and escaped together:
+	// 112 MiB of the 368 MiB it sums across the three byte-bearing bounds.
+	irregularPathBudget = 112 << 20
+)
+
+// TestWalkIrregularBoundFitsPathCeiling holds maxWalkedIrregular to the byte
+// figure its own doc claims for it (#526).
+//
+// That doc argues the count transitively bounds the bytes irregular entries
+// cost — each one retained raw in result.findings and written again, escaped,
+// into the stored report — and puts the total at 112 MiB, the share
+// maxWalkedFiles' doc then sums into its 368 MiB worst case. The argument was
+// first made from a path of roughly 4 KB, PATH_MAX, on the assumption that no
+// path the walk holds can be longer than the kernel would accept whole. Nothing
+// guarantees that, though: relPath is built by concatenation, and *os.Root,
+// which openDirInRoot opens through, promises containment but not that a
+// kernel path-length limit applies to the whole name. What does cap a relative
+// path is the walk's own bounds. maxWalkDepth counts the root as depth 1, so the deepest directory the
+// walk will hold open is maxWalkDepth-1 levels below the root, and an entry
+// inside it has maxWalkDepth components of at most nameMax bytes each, joined
+// by maxWalkDepth-1 separators — 16,383 bytes at today's values, four times
+// the figure the doc first reasoned from, which is why the count came down
+// from 4,096 to 1,024.
+//
+// No fixture, and deliberately: a tree of maxWalkedIrregular links each named
+// out to that ceiling would take minutes to build and prove nothing the
+// multiplication does not. The claim is about constants, so it is checked
+// against them, and it fails the moment either bound is retuned without the
+// other. irregularPathBudget is a copy of the 112 MiB maxWalkedFiles' doc
+// states in prose, so that figure and this constant are kept in step by hand:
+// editing the doc alone cannot fail this test.
+func TestWalkIrregularBoundFitsPathCeiling(t *testing.T) {
+	// Attributes checked: maxWalkedIrregular × the walk's relative-path ceiling
+	// × (1 + escapeGrowth) against irregularPathBudget.
+	ceiling := maxWalkDepth*nameMax + (maxWalkDepth - 1)
+	cost := maxWalkedIrregular * ceiling * (1 + escapeGrowth)
+
+	// The fit is tight at today's values — 117,433,344 of 117,440,512 bytes — so
+	// raising maxWalkDepth by even one level fails here unless the count drops.
+	if cost > irregularPathBudget {
+		t.Errorf("maxWalkedIrregular's entries can cost %d bytes, raw and escaped, against the %d "+
+			"maxWalkedFiles' doc budgets for them — %d entries at a %d-byte relative-path ceiling "+
+			"(maxWalkDepth = %d components of up to %d bytes, %d separators), each held once raw "+
+			"and written once at up to %d times its width. PATH_MAX is not relied on to bound "+
+			"these paths; either the count comes down or the "+
+			"budget, and the 368 MiB it is summed into, goes up",
+			cost, irregularPathBudget, maxWalkedIrregular, ceiling,
+			maxWalkDepth, nameMax, maxWalkDepth-1, escapeGrowth)
 	}
 }

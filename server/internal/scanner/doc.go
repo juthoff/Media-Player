@@ -849,9 +849,11 @@
 // because the first is an assumption rather than a guarantee. maxWalkedFiles
 // reasons from a worst-case byte cost per entry, which holds for a household's
 // real filenames and not for a mount anyone can write long names to: nested
-// far enough, an entry can approach PATH_MAX and cost thirteen times what that
-// figure assumes on disk alone, so a plausible count of them would exhaust
-// the machine without the count ever being reached. maxWalkedBytes is what
+// far enough, an entry can reach the walk's own ceiling of maxWalkDepth
+// components — a ceiling the walk sets itself rather than one it trusts
+// PATH_MAX to impose — and cost about fifty-five times what that figure
+// assumes on disk alone, so a plausible count of them would exhaust the
+// machine without the count ever being reached. maxWalkedBytes is what
 // makes the assumption unnecessary. It charges each ordinary file path at the
 // wider of the two widths dedupeFindings can write it at,
 // naming.EscapeLookalikePath's, read off naming.EscapedLookalikeWidth without
@@ -911,7 +913,8 @@
 // reporting axis rather than the classification axis: past maxWalkedIrregular,
 // the walk stopped adding a per-entry finding for each further irregular
 // entry, so a flood large enough to spend that bound — a few thousand
-// entries, far short of what maxWalkedFiles needs — could make one specific
+// entries then, a thousand or so since #526 lowered it, either way far short
+// of what maxWalkedFiles needs — could make one specific
 // irregular entry among many go unreported, with only an aggregate WARN log
 // to say how many were left out. That log reached an operator, not the
 // household-facing report or unmatched_file, which was a real, if narrow,
@@ -991,7 +994,7 @@
 // and maxWalkedBytes both still report a root that has barely started.
 // Neither it nor maxWalkedIrregular truncates the walk by itself, and for the
 // same reason: each is cheap for whoever can already write to the share to
-// trip — a few dozen mkdir calls, or a few thousand ln -s calls — which says
+// trip — a few dozen mkdir calls, or a thousand or so ln -s calls — which says
 // something about that one pocket of the tree, or that one axis, and nothing
 // about the rest of the root, unlike the genuine accumulation maxWalkedFiles
 // and maxWalkedBytes need. maxWalkDepth's over-deep directory is skipped

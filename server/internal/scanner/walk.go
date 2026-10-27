@@ -122,9 +122,9 @@ type walkResult struct {
 	//
 	// Neither maxWalkDepth, maxWalkedIrregular nor maxPrunedBytes is one of
 	// these two, and for the same reason: all three are cheap for whoever can
-	// already write to the share to trip — a few dozen mkdir calls, or a few
-	// thousand ln -s calls — which says something about that one pocket of the
-	// tree and nothing about the rest of it, so none of them cuts the walk
+	// already write to the share to trip — a few dozen mkdir calls, or a
+	// thousand or so ln -s calls — which says something about that one pocket
+	// of the tree and nothing about the rest of it, so none of them cuts the walk
 	// short the way these two do. maxWalkDepth prunes just the one over-deep
 	// subtree, through skipped and a ReasonSubtreeTooDeep finding, the same
 	// way an unreadable interior directory is handled. maxWalkedIrregular
@@ -272,7 +272,7 @@ type walkResult struct {
 // charges every ordinary file path at the width dedupeFindings writes its
 // report row at, so raw and escaped ordinary paths come to at most 128 MiB
 // between them; maxPrunedBytes caps a pruned subtree's raw and escaped copies
-// at another 128 MiB; and maxWalkedIrregular's 4,096 entries come to at most
+// at another 128 MiB; and maxWalkedIrregular's 1,024 entries come to at most
 // 112 MiB, raw and escaped (#493). Those 368 MiB, plus up to 64 MiB more for
 // parsedPaths' copies, replace the 300 bytes per entry the figure above
 // assumes for a path rather than adding to them, so at worst-case path
@@ -364,15 +364,23 @@ const maxWalkedFiles = 200_000
 // maxWalkedFiles' own arithmetic assumes 300 bytes per entry, a generous
 // figure for a household's real filenames — but a relative path is built from
 // whatever names are actually on the mount, and a share is written to by
-// whatever wrote the files on it. Nested far enough, a path can run past 4 KB
-// before hitting a filesystem's own PATH_MAX, which is 13x that assumption. At
-// exactly maxWalkedFiles entries of that length, the walk would hold closer to
-// 800 MB of path bytes alone — enough on its own to take the Pi down — while
-// never tripping the entry-count cap at all. 64 MiB is chosen so that
-// maxWalkedFiles' own documented case (200,000 entries at the assumed 300
-// bytes, ~60 MB) finishes comfortably under it, while an entry near PATH_MAX
-// trips this bound after only a few tens of thousands of them rather than
-// after two hundred thousand.
+// whatever wrote the files on it. This reasoning does not lean on a
+// filesystem's PATH_MAX to cap that path: relPath is built by concatenation,
+// and openDirInRoot hands its name to *os.Root, which promises containment but
+// not that a kernel path-length limit applies to the whole name. The ceiling it
+// relies on is the walk's own, maxWalkDepth components of up to NAME_MAX's 255
+// bytes and the separators between them: 16,383 bytes, about 55x that
+// assumption (#526). The 255 is an assumption about the mount rather than
+// something the walk enforces — it holds for the filesystems a NAS formats its
+// volumes with — and it is only the count-bounded maxWalkedIrregular whose
+// sizing depends on it; this budget charges whatever bytes actually arrive.
+// At exactly maxWalkedFiles entries of that length, the walk would hold closer to 3.3 GB of path bytes alone — several
+// times what the Pi has — while never tripping the entry-count cap at all.
+// 64 MiB is chosen so that maxWalkedFiles' own documented case (200,000
+// entries at the assumed 300 bytes, ~60 MB) finishes comfortably under it,
+// while entries at that ceiling trip this bound after about 4,100 of them —
+// as few as about 680 once every byte is charged at its widest escape below —
+// rather than after two hundred thousand.
 //
 // A path is charged at the width its report row is written at, not at its
 // width on disk (#493). Every finding's path leaves dedupeFindings through
@@ -581,10 +589,12 @@ func reportedWidth(relPath string) int {
 // grown past what maxWalkedFiles' own memory arithmetic assumes. Reasoned the
 // way maxWalkedBytes second-guesses maxWalkedFiles' own household-typical
 // assumption rather than against a typical count: an irregular entry's
-// relative path can, like any other, approach a filesystem's PATH_MAX before
-// this walk notices, so this bound is sized against that worst case directly.
-// At roughly 4 KB an entry — maxWalkedBytes' own documented worst case —
-// 4,096 of them cost at most 16 MiB retained in result.findings, and, once
+// relative path can, like any other, run out to the walk's own ceiling of
+// maxWalkDepth components before this walk notices, so this bound is sized
+// against that worst case directly. At roughly 16 KB an entry —
+// maxWalkedBytes' own documented worst case, argued from maxWalkDepth rather
+// than from PATH_MAX (#526) — 1,024 of them
+// cost at most 16 MiB retained in result.findings, and, once
 // dedupeFindings has written each out — through naming.EscapeControlAndBidi,
 // or through naming.EscapeLookalikePath for a row drawn like a lookalike row's
 // in the same report (#494), both of them at most six times the raw path — up
@@ -594,8 +604,12 @@ func reportedWidth(relPath string) int {
 // copies that is 112 MiB, a little over a tenth of the roughly 1 GB this
 // server has to work with, and part of the 368 MiB of worst-case path bytes
 // maxWalkedFiles' doc sums with the other two bounds' own. It
-// takes 4,096 symbolic links each named in control bytes out to PATH_MAX to
-// reach. The count is kept exempt from the byte budgets even so — charging
+// takes 1,024 symbolic links each named in control bytes and buried
+// maxWalkDepth components deep to reach. The count was 4,096 while this
+// arithmetic assumed a 4 KB PATH_MAX; at the real ceiling that many would
+// have cost about 448 MiB, so it came down by the same factor of four the
+// ceiling went up by, and TestWalkIrregularBoundFitsPathCeiling holds the two
+// together. The count is kept exempt from the byte budgets even so — charging
 // an irregular entry's written width against maxWalkedBytes is exactly what
 // #231 undid, since a flood of them could then exhaust it before the walk
 // reached anything else. It is nowhere near a plausible household's count of
@@ -608,7 +622,7 @@ func reportedWidth(relPath string) int {
 //
 // Unlike maxWalkedFiles and maxWalkedBytes, tripping this bound does not stop
 // the walk: a flood of irregular entries is cheap for whoever can already
-// write to the share to produce — a few thousand ln -s calls, no real volume —
+// write to the share to produce — a thousand or so ln -s calls, no real volume —
 // which says something about that one axis and nothing about the rest of the
 // root, the same reasoning maxWalkDepth's own doc gives for its identical
 // asymmetry. Past this many, the walk simply stops adding a ReasonNotRegularFile
@@ -638,7 +652,7 @@ func reportedWidth(relPath string) int {
 // what keeps that from being true: a sufficiently large flood still ends the
 // walk, exactly as a flood of ordinary files would, just through
 // maxWalkedFiles' own truncation rather than this bound's scoped one.
-const maxWalkedIrregular = 4_096
+const maxWalkedIrregular = 1_024
 
 // maxWalkDepth bounds how many directories deep the walk will hold open at
 // once — the root counts as depth 1, so a chain of maxWalkDepth-1 further

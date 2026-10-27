@@ -67,8 +67,8 @@
 // The shape of maxWalkedIrregular's own response is the other thing worth
 // stating once here, because scenario 30 is easy to misread without it. It is
 // not a third whole-root bound: it takes maxWalkDepth's asymmetry rather than
-// the other two budgets', for the same reason maxWalkDepth does. A few thousand
-// ln -s calls is not the genuine accumulation of volume that says a root has
+// the other two budgets', for the same reason maxWalkDepth does. A thousand or
+// so ln -s calls is not the genuine accumulation of volume that says a root has
 // outgrown this server, so tripping it must not stop the walk — past the bound
 // the walk simply stops adding a ReasonNotRegularFile finding per further
 // irregular entry, writes one aggregate WARN line at its end saying how many it
@@ -709,7 +709,7 @@ const irregularMessage = "more irregular entries were found under one library ro
 //
 // It is what makes "the walk carried on regardless" observable. Past
 // maxWalkedIrregular the walk stops reporting further irregular entries and
-// nothing else changes, so a file sitting in the same directory as four
+// nothing else changes, so a file sitting in the same directory as a
 // thousand links has to come back indexed exactly as it would from an empty
 // root — and a walk that had truncated instead could not promise that.
 const irregularWalkableName = "Casablanca (1942).mp4"
@@ -762,12 +762,12 @@ func buildIrregularFlood(t *testing.T, root, target string, from, to int) {
 // path, that walkResult.truncated stays false, and that the ordinary file in the
 // same directory is still indexed — because the tempting implementation is the
 // one the other two budgets use, and a walk that truncated here would take the
-// removal pass and the empty-root refusal down with it over a few thousand ln -s
-// calls that said nothing about the rest of the root.
+// removal pass and the empty-root refusal down with it over a thousand or so
+// ln -s calls that said nothing about the rest of the root.
 //
 // Not parallel, and neither are the scenarios: they share one fixture and it is
 // mutated between them, the arrangement every paired fixture in this package
-// uses. The tree itself is small — four thousand links and one film — so unlike
+// uses. The tree itself is small — a thousand links and one film — so unlike
 // the two tests above it costs neither inodes nor time worth mentioning.
 func TestWalkBoundsIrregularEntries(t *testing.T) {
 	root := t.TempDir()
@@ -793,7 +793,7 @@ func TestWalkBoundsIrregularEntries(t *testing.T) {
 		if result.truncated {
 			t.Fatal("walkResult.truncated = true over a root of symbolic links — " +
 				"maxWalkedIrregular takes maxWalkDepth's scoped response rather than the two " +
-				"whole-root budgets': a few thousand ln -s calls say nothing about the rest of " +
+				"whole-root budgets': a thousand or so ln -s calls say nothing about the rest of " +
 				"the root, and truncating would suspend the removal pass and the empty-root " +
 				"refusal for every title under it")
 		}
@@ -858,7 +858,7 @@ func TestWalkBoundsIrregularEntries(t *testing.T) {
 		// The film, and what it proves in each scenario: below the bound, that
 		// classifying links did not disturb the ordinary walk; past it, that
 		// running out of budget for them did not either. A walk that followed the
-		// links would have four thousand more files here, every one of them the
+		// links would have a thousand more files here, every one of them the
 		// same file outside the root under an in-root path.
 		if len(result.files) != 1 {
 			t.Fatalf("the walk found %d files to index, want 1 — the one film beside the links, "+
@@ -1089,7 +1089,7 @@ func TestWalkChargesIrregularEntriesAgainstTheEntryBudget(t *testing.T) {
 		// for each, but it only ever reports maxWalkedIrregular of them
 		// individually, plus the one aggregate finding standing in for the rest
 		// (#270): a count that tracked the entry budget instead would put two
-		// hundred thousand findings in a report sized for four thousand.
+		// hundred thousand findings in a report sized for a thousand.
 		if len(result.findings) != maxWalkedIrregular+1 {
 			t.Fatalf("the walk recorded %d findings over %d links, want %d — what bounds the "+
 				"report on this axis is maxWalkedIrregular and not the entry budget the same links "+

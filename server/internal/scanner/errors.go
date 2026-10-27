@@ -107,10 +107,11 @@ var errRootEmptied = errors.New("scanner: a library root that held files walked 
 // pruned-byte budget spent, or pruning its excess rows directly — the same
 // trade errRootEmptied already makes for a different failure, where only an
 // explicit action gets a root unstuck rather than time alone. The byte half is
-// the cheaper of the two to reach: two truncated walks of paths near PATH_MAX
-// take some tens of thousands of files, where the count takes hundreds of
-// thousands, so a share anyone can write to reaches it far sooner. That trade
-// is the same one #233 accepted, at a lower price, not a new one.
+// the cheaper of the two to reach: two truncated walks of paths at the walk's
+// own depth ceiling, about 16 KB each, take some eight thousand files, where
+// the count takes hundreds of thousands, so a share anyone can write to
+// reaches it far sooner. That trade is the same one #233 accepted, at a lower
+// price, not a new one.
 //
 // It carries no cause, the same as errRootUnreadable: which bound tripped it,
 // and by how much, is not the household's business, only that the root did —
