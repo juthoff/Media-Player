@@ -144,8 +144,21 @@ func (s *Server) authenticate(mux *http.ServeMux) http.Handler {
 		// working through admin tokens would be refused by the check and never
 		// counted, and the one bound the contract puts on guessing that credential
 		// would bound nothing.
-		if limitedPatterns[pattern] && !s.limitPairing(w, r) {
-			return
+		if limitedPatterns[pattern] {
+			// A body the handler would refuse for its type is refused before it is
+			// counted. A cross-origin page can post text/plain from a household
+			// browser's own address without a preflight, and counted, those posts
+			// would hold that address at 429 on every pairing route while never
+			// opening an attempt (#359). Not counting them costs the bound nothing:
+			// a request refused here never reaches a code or a token to guess at.
+			// Only the header is read, so the limit still runs before the body is.
+			if r.ContentLength != 0 && !isJSONMediaType(r.Header.Get("Content-Type")) {
+				s.rejectBody(w, r, errNotJSON, notJSONMessage)
+				return
+			}
+			if !s.limitPairing(w, r) {
+				return
+			}
 		}
 
 		// No default case: a fourth requirement added without one here would

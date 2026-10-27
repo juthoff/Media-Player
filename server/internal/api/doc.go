@@ -50,10 +50,10 @@
 //
 // Request bodies are validated here or nowhere. The generated server is the
 // non-strict one, which binds path and header parameters and does nothing at all
-// with a body, so the rules every body shares — a size cap, the contract's
-// closed objects, one document per request — live in body.go, and the rest, a
-// required field or an array bound that only one operation can state, stays in
-// the handler that takes it.
+// with a body, so the rules every body shares — an application/json media type,
+// a size cap, the contract's closed objects, one document per request — live in
+// body.go, and the rest, a required field or an array bound that only one
+// operation can state, stays in the handler that takes it.
 //
 // # The streaming seam
 //

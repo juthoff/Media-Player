@@ -276,7 +276,7 @@ func (f streamFixture) issuedURL(t *testing.T) string {
 func (f streamFixture) play(t *testing.T, target string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	req := newRequest(f.handler, http.MethodGet, target, nil)
+	req := newRequest(f.handler, http.MethodGet, target, "", "")
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}

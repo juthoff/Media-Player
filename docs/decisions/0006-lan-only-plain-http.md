@@ -54,6 +54,16 @@ stream URLs are signed with an HMAC so a URL cannot be shared or guessed.
   the mechanism instead, and the signing key never reaches the client.
 - Signed stream URLs must expire, because a plain-HTTP URL is trivially
   observable on the network it travels over.
+- "Reachable only from the LAN" does not mean only LAN *software* reaches it:
+  any page open in a household browser can send requests to it. The server
+  sends no CORS headers, but that only blocks requests the browser preflights.
+  So every request body must be `application/json`, which a cross-origin page
+  can send only after a preflight
+  ([#359](https://github.com/juthoff/Media-Player/issues/359)). Without that
+  rule, a `text/plain` POST could open pairing attempts against the
+  credential-free routes from any tab. DNS rebinding gets around both,
+  because the page then counts as same-origin; that is
+  [#372](https://github.com/juthoff/Media-Player/issues/372).
 
 ## Corrections
 

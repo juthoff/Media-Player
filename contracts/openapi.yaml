@@ -81,6 +81,13 @@ servers:
       proxy — a wildcard allowed origin would let any page the household visits
       drive this API from inside the network.
 
+      Withholding CORS headers only stops a request the browser preflights,
+      and a `text/plain` or form-encoded POST is not preflighted. So every
+      request body must be sent as `application/json`: a cross-origin page can
+      only send that after a preflight this server never answers, and a body
+      declared as anything else is refused with `400`. DNS rebinding, which
+      makes such a page same-origin, gets around both.
+
 # Applies to every operation below. The five that are not token-authenticated
 # override this with `security: []`: the health probe, the stream and image
 # endpoints (neither can receive a bearer header, so each authenticates itself
@@ -1372,8 +1379,9 @@ components:
   responses:
     BadRequest:
       description: |
-        The request was malformed — a body the server could not decode or that
-        breaks a rule the contract states, a path parameter outside the values
+        The request was malformed — a body not sent as `application/json`, a
+        body the server could not decode or that breaks a rule the contract
+        states, a path parameter outside the values
         the contract allows (`upsertProgress`'s `type`), or a header parameter
         sent more than once.
 

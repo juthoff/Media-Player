@@ -105,6 +105,19 @@
 //     address, that the body carries no deadline or poll interval, and the
 //     status code, DeviceToken.Token and Device.Id of the claim the starting
 //     address then makes; plus that a differing port alone changes nothing
+//  25. a pairing request declared as text is refused — checks: the status code
+//     and Error.Code of a startPairing whose body is valid JSON sent as
+//     text/plain
+//  26. a pairing request declared as text holds no slot under the household
+//     cap — checks: the status code and Error.Code of each text/plain start from
+//     its own address, and the status code of the JSON start after them
+//  27. a claim declared as text is refused and leaves the pairing waiting —
+//     checks: the status code and Error.Code of a text/plain claim for an open
+//     attempt, and the status code of the JSON claim that follows
+//  28. pairing requests declared as text spend none of the address's budget —
+//     checks: the status code and Error.Code of more text/plain starts from one
+//     address than its rate limit allows, and the status code of the JSON start
+//     from that address after them
 //
 // Out of scope:
 //   - Which credential each route requires, and what the refusals look like.
@@ -246,7 +259,23 @@ func sendFrom(
 ) *httptest.ResponseRecorder {
 	t.Helper()
 
-	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	return sendTypedFrom(t, handler, method, target, body, bodyContentType(body), remoteAddr)
+}
+
+// sendTypedFrom is sendFrom with the body declared as contentType rather than
+// as JSON. An empty contentType sends no Content-Type header.
+//
+// The pairing routes are the ones a caller with no credential reaches, and
+// those are counted per address, so a scenario about what a refused body costs
+// against those counts needs both the type and the address in its hands.
+func sendTypedFrom(
+	t *testing.T,
+	handler http.Handler,
+	method, target, body, contentType, remoteAddr string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	r := newBodyRequest(method, target, body, contentType)
 	r.RemoteAddr = remoteAddr
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, r)
@@ -274,7 +303,7 @@ func sendWithUnreadableIndex(
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	r := httptest.NewRequest(method, target, strings.NewReader(body)).WithContext(ctx)
+	r := newBodyRequest(method, target, body, bodyContentType(body)).WithContext(ctx)
 	if authorization != "" {
 		r.Header.Set("Authorization", authorization)
 	}
@@ -1112,6 +1141,99 @@ func TestPairingHandlers(t *testing.T) {
 		assertAbsent(t, rec, "userCode", "deviceCode")
 	})
 
+	t.Run("a pairing request declared as text is refused", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code.
+		t.Parallel()
+
+		// This route takes no credential, and text/plain is a type a page on any
+		// origin may post without the browser asking the server first. A body
+		// read as JSON whatever it says it is lets any website a household member
+		// visits open pairing attempts on the LAN server behind them.
+		handler := newHandler(t, api.Options{})
+
+		rec := sendTyped(t, handler, http.MethodPost, "/api/v1/pairing",
+			`{"deviceName":"Kitchen tablet"}`, "text/plain;charset=UTF-8")
+		assertRefusedBody(t, rec, "POST /api/v1/pairing declared as text")
+	})
+
+	t.Run("a pairing request declared as text holds no slot under the household cap", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of each refused
+		// start, and the status code of the JSON start that follows them.
+		t.Parallel()
+
+		// The setup of the household-cap scenario above: room for one open attempt
+		// and the per-address share switched off. Each refused start comes from an
+		// address of its own, so that the per-address rate limit cannot be what
+		// answers; if any of them had opened an attempt, the cap would be full and
+		// the JSON start at the end would be told to wait.
+		db := openIndex(t)
+		credentials := newAuth(t, db, discardLogger(), auth.Options{
+			AdminToken:                     testAdminToken,
+			MaxOpenAttempts:                1,
+			MaxOpenAttemptsPerAddressGroup: -1,
+		})
+		handler := newHandler(t, api.Options{DB: db, Auth: credentials})
+
+		for _, address := range []string{"198.51.100.1:40000", "198.51.100.2:40000", "198.51.100.3:40000"} {
+			rec := sendTypedFrom(t, handler, http.MethodPost, "/api/v1/pairing",
+				`{"deviceName":"Kitchen tablet"}`, "text/plain;charset=UTF-8", address)
+			assertRefusedBody(t, rec, "POST /api/v1/pairing declared as text from "+address)
+		}
+
+		if rec := startPairing(t, handler, "Living room television"); rec.Code != http.StatusCreated {
+			t.Fatalf("a JSON pairing after the refused ones = %d, want %d (body: %s) — a body "+
+				"the server would not read must not hold one of the household's slots",
+				rec.Code, http.StatusCreated, rec.Body)
+		}
+	})
+
+	t.Run("pairing requests declared as text spend none of the address's budget", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of each refused
+		// start, and the status code of the JSON start from the same address.
+		t.Parallel()
+
+		// A page in a household browser posts from that browser's own address,
+		// so a refusal the rate limit still counted would let any such page hold
+		// that address at 429 on every pairing route — the admin's approval
+		// included — without ever opening an attempt.
+		handler := newHandler(t, api.Options{})
+		const address = "198.51.100.7:40000"
+
+		for i := range pairingBurst + 5 {
+			rec := sendTypedFrom(t, handler, http.MethodPost, "/api/v1/pairing",
+				`{"deviceName":"Kitchen tablet"}`, "text/plain;charset=UTF-8", address)
+			assertRefusedBody(t, rec, "text pairing request "+strconv.Itoa(i+1))
+		}
+
+		rec := sendTypedFrom(t, handler, http.MethodPost, "/api/v1/pairing",
+			`{"deviceName":"Kitchen tablet"}`, jsonContentType, address)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("a JSON pairing after %d refused text ones = %d, want %d (body: %s) — a "+
+				"request refused for its type must not be counted against its address",
+				pairingBurst+5, rec.Code, http.StatusCreated, rec.Body)
+		}
+	})
+
+	t.Run("a claim declared as text is refused and leaves the pairing waiting", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of the text claim,
+		// and the status code of the JSON claim for the same code afterwards.
+		t.Parallel()
+
+		// The device code is real and the attempt is open, so read as JSON this
+		// claim would be told to keep waiting; what refuses it is the type alone.
+		handler := newHandler(t, api.Options{})
+		session := startSession(t, handler, "Kitchen tablet")
+
+		rec := sendTyped(t, handler, http.MethodPost, "/api/v1/pairing/claim",
+			`{"deviceCode":`+quote(session.DeviceCode)+`}`, "text/plain;charset=UTF-8")
+		assertRefusedBody(t, rec, "POST /api/v1/pairing/claim declared as text")
+
+		if pending := claimPairing(t, handler, session.DeviceCode); pending.Code != http.StatusAccepted {
+			t.Errorf("a JSON claim after the refused one = %d, want %d (body: %s) — the refusal "+
+				"must not have spent the attempt", pending.Code, http.StatusAccepted, pending.Body)
+		}
+	})
+
 	t.Run("a pairing the index cannot record hands out no codes", func(t *testing.T) {
 		// Attributes checked: the status code, Error.Code, Error.Details, the
 		// absence of either code from the body, and the operation the log names.
@@ -1338,8 +1460,8 @@ func TestPairingHandlers(t *testing.T) {
 		session := startSession(t, handler, "Kitchen tablet")
 
 		armed = true
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/pairing/claim",
-			strings.NewReader(`{"deviceCode":`+quote(session.DeviceCode)+`}`)).WithContext(ctx)
+		r := newBodyRequest(http.MethodPost, "/api/v1/pairing/claim",
+			`{"deviceCode":`+quote(session.DeviceCode)+`}`, jsonContentType).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, r)
 

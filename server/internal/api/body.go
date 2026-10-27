@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 )
 
@@ -25,6 +27,22 @@ const maxRequestBody = 64 << 10
 // errTrailingContent reports a body carrying something after its JSON value.
 var errTrailingContent = errors.New("api: trailing content after the request body")
 
+// errNotJSON reports a body with content whose Content-Type is not
+// application/json.
+//
+// A browser sends text/plain, a form type or no type at all cross-origin without
+// a preflight, and the pairing routes take no credential that would force one.
+// Refusing every other type means the only request a cross-origin page could
+// get read is one that needs a preflight, which the server never answers (#359).
+// The simple request still reaches the server and is refused; on the pairing
+// routes authenticate refuses it before the rate limit counts it.
+var errNotJSON = errors.New("api: request body is not declared application/json")
+
+// notJSONMessage is what a request refused for its body's type is told when the
+// refusal comes before any handler, which would otherwise supply its own
+// sentence.
+const notJSONMessage = "request body must be sent as application/json"
+
 // readBody decodes a JSON request body into what into points at.
 //
 // It refuses three things nothing else checks, because the generated server is
@@ -34,6 +52,11 @@ var errTrailingContent = errors.New("api: trailing content after the request bod
 // objects are enforced — encoding/json ignores an unknown field unless asked not
 // to — and the last is worth refusing for the same reason, since a client
 // sending two positions has a bug that silently discarding one would hide.
+//
+// Before any of that it refuses a body with content that is not declared
+// application/json, with errNotJSON; that check is about who can send the
+// request at all rather than what it says, and the sentinel's own comment has
+// the reasoning. An empty body is never judged on its type — see io.EOF below.
 //
 // "The target type does not declare" is encoding/json's own notion of unknown,
 // which is case-insensitive: DisallowUnknownFields only rejects a name with no
@@ -64,7 +87,22 @@ var errTrailingContent = errors.New("api: trailing content after the request bod
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request, into any) error {
 	r.Body = http.MaxBytesReader(baseWriter(w), r.Body, maxRequestBody)
 
-	decoder := json.NewDecoder(r.Body)
+	// The media type is only judged once there is something to judge: a body
+	// that is empty or only whitespace is "nothing was sent" under any header,
+	// which keeps a bodiless startScan valid however its client labels it.
+	// Small, because it only ever has to hold the one byte peeked at; the
+	// decoder keeps a buffer of its own.
+	body := bufio.NewReaderSize(r.Body, 512)
+	if err := skipJSONSpace(body); err != nil {
+		return err
+	}
+	if !isJSONMediaType(r.Header.Get("Content-Type")) {
+		return errNotJSON
+	}
+
+	// INVARIANT: decode from body, never r.Body again — the bufio.Reader has
+	// already pulled the document's opening bytes off the wire.
+	decoder := json.NewDecoder(body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(into); err != nil {
 		return err
@@ -81,6 +119,39 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request, into any) erro
 	default:
 		return err
 	}
+}
+
+// skipJSONSpace consumes the JSON whitespace at the front of body, leaving the
+// first byte of content unread.
+//
+// The set is JSON's four bytes and nothing wider — not unicode.IsSpace — because
+// it has to agree with json.Decoder about what an empty body is: a form feed is
+// content to the decoder, so it is content here and gets its media type judged.
+// io.EOF comes back unchanged when nothing but whitespace was sent.
+func skipJSONSpace(body *bufio.Reader) error {
+	for {
+		b, err := body.ReadByte()
+		if err != nil {
+			return err
+		}
+		switch b {
+		case ' ', '\t', '\n', '\r':
+		default:
+			return body.UnreadByte()
+		}
+	}
+}
+
+// isJSONMediaType reports whether a Content-Type header names application/json.
+//
+// mime.ParseMediaType lowercases the type and accepts any parameters, so
+// `Application/JSON; charset=utf-8` passes. A header it cannot parse fails,
+// even when it hands back a usable type alongside the error, and so does a
+// structured-syntax type such as application/vnd.api+json: the contract names
+// application/json and nothing else.
+func isJSONMediaType(header string) bool {
+	mediaType, _, err := mime.ParseMediaType(header)
+	return err == nil && mediaType == "application/json"
 }
 
 // baseWriter unwraps a ResponseWriter down to the one net/http passed in.

@@ -1971,8 +1971,9 @@ export interface components {
     };
     responses: {
         /**
-         * @description The request was malformed — a body the server could not decode or that
-         *     breaks a rule the contract states, a path parameter outside the values
+         * @description The request was malformed — a body not sent as `application/json`, a
+         *     body the server could not decode or that breaks a rule the contract
+         *     states, a path parameter outside the values
          *     the contract allows (`upsertProgress`'s `type`), or a header parameter
          *     sent more than once.
          *

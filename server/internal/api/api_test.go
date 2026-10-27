@@ -391,9 +391,42 @@ func credentialFor(handler http.Handler, target string) string {
 	}
 }
 
-// newRequest builds a request carrying whatever credential its target requires.
-func newRequest(handler http.Handler, method, target string, body io.Reader) *http.Request {
-	r := httptest.NewRequest(method, target, body)
+// jsonContentType is the media type the harness declares for every body it
+// sends, because it is the only one the server reads a body as.
+const jsonContentType = "application/json"
+
+// bodyContentType is the Content-Type the harness declares for body: JSON for
+// any body at all, and nothing for an empty one, which is what a client that
+// sends no body sends.
+func bodyContentType(body string) string {
+	if body == "" {
+		return ""
+	}
+	return jsonContentType
+}
+
+// newBodyRequest builds a request carrying body and declaring contentType.
+//
+// It is the one place a harness request is given a body, so that every helper
+// declares that body the same way. An empty contentType sets no header at all,
+// which is how a scenario sends a body with no declared type; an empty body sends
+// no body, exactly as a nil reader would.
+func newBodyRequest(method, target, body, contentType string) *http.Request {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	r := httptest.NewRequest(method, target, reader)
+	if contentType != "" {
+		r.Header.Set("Content-Type", contentType)
+	}
+	return r
+}
+
+// newRequest builds a request carrying body, declared as contentType, and
+// whatever credential its target requires.
+func newRequest(handler http.Handler, method, target, body, contentType string) *http.Request {
+	r := newBodyRequest(method, target, body, contentType)
 	if credential := credentialFor(handler, target); credential != "" {
 		r.Header.Set("Authorization", credential)
 	}
@@ -406,7 +439,7 @@ func do(t *testing.T, handler http.Handler, method, target string) *httptest.Res
 	t.Helper()
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, newRequest(handler, method, target, nil))
+	handler.ServeHTTP(rec, newRequest(handler, method, target, "", ""))
 	return rec
 }
 

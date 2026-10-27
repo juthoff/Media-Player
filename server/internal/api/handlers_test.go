@@ -106,8 +106,9 @@
 //     recorded, the length of `report.unmatched`, and ScanStatus.UnmatchedCount
 //     against the run's own counter rather than against that length
 //
-// Request bodies — TestRequestBodyGuards. The two operations that take one go
-// through the same reader, so its rules are asserted once against both:
+// Request bodies — TestRequestBodyGuards. Every operation that takes one goes
+// through the same reader, so its rules are asserted once against
+// upsertProgress and startScan, and the declared-type rule against all five:
 //  26. a body past the limit is refused even though it would otherwise be
 //     accepted — checks, on both operations: the status code, Error.Code, the
 //     position stored afterwards, and the requests the scanner was handed
@@ -124,6 +125,14 @@
 //  30. a body that stops partway is refused by both operations — checks: the
 //     status code, Error.Code, the position stored afterwards, and the requests
 //     the scanner was handed
+//  31. a body is read only when it is declared as JSON — checks, per
+//     Content-Type and per body-reading operation (startPairing, claimPairing,
+//     approvePairing, upsertProgress, startScan): the status code, Error.Code
+//     when refused, and whether a stored position or a scan request followed
+//  32. a scan body with nothing in it is no body whatever it is declared as —
+//     checks, per body and Content-Type: the status code, ScanStatus.State, and
+//     the LibraryIDs, Full and AllowEmptyRoot the scanner was handed; or, for a
+//     stray brace, the refusal and that the scanner was never asked
 //
 // Out of scope:
 //   - NaN and infinite positions, which upsertProgress guards against. JSON
@@ -167,7 +176,7 @@ const defaultRuntime = 5400.0
 // the contract describes.
 const maxScanLibrariesInContract = 64
 
-// serverMaxRequestBody is the largest JSON body either body-taking operation
+// serverMaxRequestBody is the largest JSON body any body-taking operation
 // accepts. Unlike the bound above it is the server's own choice rather than the
 // contract's, and it is restated here because the package's constant is
 // unexported. The bodies built from it go comfortably past it rather than one
@@ -190,21 +199,36 @@ func newIndexedHandler(t *testing.T) (http.Handler, *storage.DB) {
 }
 
 // send delivers one request with a body through a handler and returns the
-// recorded response. do covers the requests that carry none.
+// recorded response. A body is declared as JSON, as every client of this API
+// declares it, and an empty one is declared as nothing. do covers the requests
+// that carry none.
 func send(t *testing.T, handler http.Handler, method, target, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
+	return sendTyped(t, handler, method, target, body, bodyContentType(body))
+}
+
+// sendTyped delivers one request with a body declared as contentType, carrying
+// whatever credential its target requires. An empty contentType sends the body
+// with no Content-Type header at all.
+//
+// It is send with the one thing a client could get wrong about a body that
+// still decodes: what it says the body is.
+func sendTyped(t *testing.T, handler http.Handler, method, target, body, contentType string) *httptest.ResponseRecorder {
+	t.Helper()
+
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, newRequest(handler, method, target, strings.NewReader(body)))
+	handler.ServeHTTP(rec, newRequest(handler, method, target, body, contentType))
 	return rec
 }
 
 // sendAs sends one request with a body, presenting exactly the credential it is
-// given rather than the one its target would normally carry.
+// given rather than the one its target would normally carry. The body is
+// declared as JSON whenever there is one.
 func sendAs(t *testing.T, handler http.Handler, method, target, body, authorization string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r := newBodyRequest(method, target, body, bodyContentType(body))
 	if authorization != "" {
 		r.Header.Set("Authorization", authorization)
 	}
@@ -2190,4 +2214,229 @@ func TestRequestBodyGuards(t *testing.T) {
 				"everything", asked)
 		}
 	})
+
+	t.Run("a body is read only when it is declared as JSON", func(t *testing.T) {
+		t.Parallel()
+
+		// Every body below is one its operation accepts when it is declared as
+		// JSON, so the declared type is the only thing that can refuse it. A body
+		// declared as text or as a form is what a page on another origin can send
+		// without the browser asking the server first, which on the two pairing
+		// routes is a caller with no credential at all.
+		types := []struct {
+			name string
+			// contentType is the Content-Type header sent; empty sends none.
+			contentType string
+			// wantRead is whether the body must reach the operation.
+			wantRead bool
+		}{
+			{name: "no Content-Type at all", contentType: ""},
+			{name: "text/plain, which a fetch with a string body declares", contentType: "text/plain;charset=UTF-8"},
+			{name: "a form encoding", contentType: "application/x-www-form-urlencoded"},
+			{name: "a multipart form", contentType: "multipart/form-data; boundary=x"},
+			{name: "a JSON type whose parameters do not parse", contentType: "application/json; charset"},
+			{name: "a type with nothing after its slash", contentType: "application/"},
+			{name: "a +json suffix, which is another media type", contentType: "application/vnd.api+json"},
+			{name: "application/json", contentType: "application/json", wantRead: true},
+			{name: "application/json in another case, with a charset", contentType: "Application/JSON; charset=utf-8", wantRead: true},
+		}
+
+		for _, endpoint := range bodyEndpoints() {
+			for _, tc := range types {
+				t.Run(endpoint.name+", "+tc.name, func(t *testing.T) {
+					// Attributes checked: the status code, Error.Code when refused,
+					// and whether the request took effect.
+					t.Parallel()
+
+					op := endpoint.build(t)
+					rec := sendTyped(t, op.handler, op.method, op.target, op.body, tc.contentType)
+
+					if !tc.wantRead {
+						assertRefusedBody(t, rec, endpoint.name+" declared as "+quote(tc.contentType))
+						if op.tookEffect != nil && op.tookEffect(t) {
+							t.Errorf("%s took effect from a body it refused", endpoint.name)
+						}
+						return
+					}
+					if rec.Code != op.accepted {
+						t.Fatalf("%s declared as %q = %d, want %d (body: %s)",
+							endpoint.name, tc.contentType, rec.Code, op.accepted, rec.Body)
+					}
+					if op.tookEffect != nil && !op.tookEffect(t) {
+						t.Errorf("%s answered %d and took no effect", endpoint.name, rec.Code)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("a scan body with nothing in it is no body whatever it is declared as", func(t *testing.T) {
+		t.Parallel()
+
+		// startScan's body is optional, and a client that sends none declares no
+		// type for it — so the type check must not turn the ordinary request, an
+		// incremental scan of everything, into a refusal. Content is what the check
+		// is about, and whitespace is not content.
+		tests := []struct {
+			name string
+			// body is what arrives on the wire.
+			body string
+			// contentType is the Content-Type header sent; empty sends none.
+			contentType string
+			// wantScan is whether the scanner must be handed the default scan.
+			wantScan bool
+		}{
+			{name: "an empty body with no declared type", wantScan: true},
+			{name: "an empty body declared as text", contentType: "text/plain;charset=UTF-8", wantScan: true},
+			{name: "an empty body declared as JSON", contentType: "application/json", wantScan: true},
+			{name: "a whitespace body with no declared type", body: " \t\r\n", wantScan: true},
+			{name: "a whitespace body declared as text", body: " \t\r\n", contentType: "text/plain;charset=UTF-8", wantScan: true},
+			{name: "a whitespace body declared as JSON", body: " \t\r\n", contentType: "application/json", wantScan: true},
+			{name: "a stray brace declared as JSON", body: "}", contentType: "application/json"},
+			{name: "a stray brace with no declared type", body: "}"},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, ScanStatus.State, and the
+				// LibraryIDs, Full and AllowEmptyRoot of the request the scanner was
+				// handed; or the refusal and that the scanner was never asked.
+				t.Parallel()
+
+				handler, stub := newScanEndpoint(t)
+				rec := sendTyped(t, handler, http.MethodPost, "/api/v1/admin/scan", tc.body, tc.contentType)
+
+				if !tc.wantScan {
+					assertRefusedBody(t, rec, "POST "+tc.name)
+					if asked := stub.asked(); len(asked) != 0 {
+						t.Errorf("the scanner was asked for %+v by a body it refused", asked)
+					}
+					return
+				}
+
+				if rec.Code != http.StatusAccepted {
+					t.Fatalf("POST %s = %d, want %d (body: %s)", tc.name, rec.Code, http.StatusAccepted, rec.Body)
+				}
+				var status gen.ScanStatus
+				decodeJSON(t, rec, &status)
+				if status.State != gen.Running {
+					t.Errorf("ScanStatus.State = %q, want %q", status.State, gen.Running)
+				}
+				asked := stub.asked()
+				if len(asked) != 1 {
+					t.Fatalf("the scanner was asked %d times, want once", len(asked))
+				}
+				if asked[0].Full || asked[0].AllowEmptyRoot || len(asked[0].LibraryIDs) != 0 {
+					t.Errorf("the scanner was handed %+v, want an incremental scan of every root",
+						asked[0])
+				}
+			})
+		}
+	})
+}
+
+// bodyOperation is one request with an otherwise-valid body, aimed at an
+// operation that reads one, on a handler built for that request alone.
+type bodyOperation struct {
+	// handler is the handler the request goes to.
+	handler http.Handler
+	// method and target address the operation.
+	method, target string
+	// body is one the operation accepts when it is declared as JSON.
+	body string
+	// accepted is the status the operation answers that body with once it has
+	// been read.
+	accepted int
+	// tookEffect reports whether the request left something behind, and is nil
+	// where the operation leaves nothing this file can read back.
+	tookEffect func(t *testing.T) bool
+}
+
+// bodyEndpoint is an operation that reads a request body.
+type bodyEndpoint struct {
+	// name is the operation's name in the contract.
+	name string
+	// build sets up a fresh handler and returns a request to the operation.
+	build func(t *testing.T) bodyOperation
+}
+
+// bodyEndpoints lists every operation that reads a request body.
+//
+// A fresh handler per request keeps the pairing routes' per-address rate limit
+// and the global cap on open attempts out of what each request is answered with.
+func bodyEndpoints() []bodyEndpoint {
+	return []bodyEndpoint{
+		{
+			name: "startPairing",
+			build: func(t *testing.T) bodyOperation {
+				return bodyOperation{
+					handler:  newHandler(t, api.Options{}),
+					method:   http.MethodPost,
+					target:   "/api/v1/pairing",
+					body:     `{"deviceName":"Kitchen tablet"}`,
+					accepted: http.StatusCreated,
+				}
+			},
+		},
+		{
+			name: "claimPairing",
+			build: func(t *testing.T) bodyOperation {
+				handler := newHandler(t, api.Options{})
+				session := startSession(t, handler, "Kitchen tablet")
+				return bodyOperation{
+					handler:  handler,
+					method:   http.MethodPost,
+					target:   "/api/v1/pairing/claim",
+					body:     `{"deviceCode":` + quote(session.DeviceCode) + `}`,
+					accepted: http.StatusAccepted,
+				}
+			},
+		},
+		{
+			name: "approvePairing",
+			build: func(t *testing.T) bodyOperation {
+				handler := newHandler(t, api.Options{})
+				session := startSession(t, handler, "Kitchen tablet")
+				return bodyOperation{
+					handler:  handler,
+					method:   http.MethodPost,
+					target:   "/api/v1/admin/pairing/approve",
+					body:     `{"userCode":` + quote(session.UserCode) + `}`,
+					accepted: http.StatusOK,
+				}
+			},
+		},
+		{
+			name: "upsertProgress",
+			build: func(t *testing.T) bodyOperation {
+				handler, movieID := newProgressEndpoint(t)
+				return bodyOperation{
+					handler:  handler,
+					method:   http.MethodPut,
+					target:   "/api/v1/progress/movie/" + movieID,
+					body:     `{"positionSeconds":120}`,
+					accepted: http.StatusOK,
+					tookEffect: func(t *testing.T) bool {
+						return storedPosition(t, handler, movieID) != nil
+					},
+				}
+			},
+		},
+		{
+			name: "startScan",
+			build: func(t *testing.T) bodyOperation {
+				handler, stub := newScanEndpoint(t)
+				return bodyOperation{
+					handler:  handler,
+					method:   http.MethodPost,
+					target:   "/api/v1/admin/scan",
+					body:     `{"full":true}`,
+					accepted: http.StatusAccepted,
+					tookEffect: func(*testing.T) bool {
+						return len(stub.asked()) != 0
+					},
+				}
+			},
+		},
+	}
 }
