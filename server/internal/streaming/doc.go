@@ -194,10 +194,24 @@
 // opened fresh per request, and refused unless what it lands on is a regular
 // file. openInRoot holds that policy and the reasoning behind each part of it;
 // statInRoot applies it advisorily, and internal/media opens the files it probes
-// the same way for the same reasons. enterRoot supplies only the opened root and
-// the IsLocal-checked name beneath it — the root itself is checked and opened
-// per request rather than held open, and #351 tracks the residual window that
-// leaves.
+// the same way for the same reasons. openInRoot and statInRoot both enter the
+// root through enterRoot, which hands back the opened root and the
+// IsLocal-checked name beneath it, and refuses a root that is no longer the
+// directory configured at that path — a symlink, a non-directory, or a directory
+// swapped in between its Lstat and the open. That is the establishment check the
+// scanner makes once per walk (#279), made here once per request (#351).
+//
+// One open still cannot be made non-blocking: os.OpenRoot itself, which takes
+// no flags. enterRoot's Lstat refuses a named pipe already standing at a
+// configured root, but one substituted after that Lstat parks open(2) before the
+// descriptor check can see it, with no context to cancel it, no write deadline
+// armed yet and no Server.WriteTimeout by design. internal/scanner accepts the
+// same residual once per scan (#281); here it is paid per request, so every
+// request caught between its Lstat and its open when the pipe lands holds a
+// goroutine, a descriptor and an SMB handle until the process restarts. It needs
+// write access to the share, an operator's root path and a race won against that
+// Lstat, which is the hostile-share-writer profile already accepted, and stdlib
+// offers no os.Root minted from a descriptor that would close it.
 //
 // No context reaches the open or the copy: a wedged mount blocks for the mount's
 // own timeout. That is the exposure internal/scanner already carries.

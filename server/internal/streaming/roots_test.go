@@ -35,6 +35,10 @@
 //     and for a configured root that merely contains the stored one, the same
 //     refusal scenario 1 asserts
 //
+// Scenarios 3 and 4 need a symbolic link and live in roots_unix_test.go,
+// scenario 5 in root_swap_unix_test.go, and scenario 6 in
+// root_internal_unix_test.go.
+//
 // Out of scope:
 //   - Roots naming something that is not a directory, or that is not there at
 //     all. The membership check is on the string alone, and what happens when a
