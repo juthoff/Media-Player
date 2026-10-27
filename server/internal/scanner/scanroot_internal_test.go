@@ -58,6 +58,9 @@
 //     is pinned directly by scenario 4 of withheld_internal_test.go instead, and
 //     scanRoot only passes that error up unwrapped, so what is left unreached
 //     here is a bare return.
+//   - reconcileSeries' own folder-loop cancellation check (#511). It is pinned
+//     directly by scenario 29 of series_internal_test.go, and scanRoot passes
+//     that error up the same way it passes every other one from that pass.
 //   - The pruned-byte-budget arm of scanRoot's empty-root warning. It needs a
 //     root that both walks to nothing and spends maxWalkedBytes on the
 //     subtrees it skipped, which is a walk-shaped fixture rather than a

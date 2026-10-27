@@ -229,6 +229,14 @@
 //     errors.Is against errRootIndexTooLarge on both the first and a repeated
 //     call; the paths are multibyte so a bound that counted runes rather than
 //     bytes would wrongly load the over-cap index (#524)
+//  29. a cancelled scan stops reconcileSeries' folder loop before its next
+//     naming.ParseSeries call rather than parsing every series folder on the
+//     way to an error nothing will use (#511) — checks: how many times the
+//     loop polled the context's Err, that the error returned is
+//     context.Canceled, that no findings are returned, the series folders the
+//     plan recorded lookalike collisions for, the folder names of the series
+//     rows stored and the episode count below each, and that
+//     LibrarySummary.AmbiguousSeasons is left unset
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -247,15 +255,22 @@
 //     is the one thing about it that regresses silently here: that the walk's
 //     cap stays above the cap this file is about, since a walk stopping first
 //     would make every scenario above unreachable by a real scan.
+//   - That a cancelled pass also skips the updated_at Touch and the prune that
+//     close reconcileSeries. Both follow from scenario 29's early return, which
+//     that scenario pins through LibrarySummary.AmbiguousSeasons being written
+//     after them, and are not asserted row by row.
 package scanner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -4036,5 +4051,171 @@ func TestSeriesPlanWithheldFolders(t *testing.T) {
 					slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(tc.want)))
 			}
 		})
+	}
+}
+
+// scannerPackagePrefix is how every function of this package, the tests
+// included, is named in a runtime stack frame's Function, up to and including
+// the dot that ends the import path, so a package merely sharing the prefix is
+// not mistaken for this one. Taken from a type declared here rather than
+// spelled out, so a renamed module cannot leave it matching nothing.
+var scannerPackagePrefix = reflect.TypeFor[syncCountdownContext]().PkgPath() + "."
+
+// syncCountdownContext is countdownContext for a subject that also queries the
+// index: it counts, and cancels on, only the Err calls made synchronously from
+// the goroutine running this package's code.
+//
+// countdownContext alone does not survive a pass that writes rows. database/sql
+// starts one watcher goroutine per query, Rows.awaitDone, which calls Err once
+// the rows close, so the count would measure the queries rather than the loop,
+// move with every query the storage layer adds, and race with the test
+// goroutine that reads it. Telling the two apart by stack keeps the cut where
+// the loop puts it: the watcher's stack holds no frame of this package, and
+// every call the scan makes itself does — including any Err the storage layer
+// reads synchronously on the scan's behalf, which the subject's call-count
+// check would then catch as a moved cut.
+//
+// Like countdownContext, only Err is overridden, so Done never closes on the
+// countdown's account. Err itself may be called from any goroutine, since a
+// watcher's call never touches calls; calls is read back only once the subject
+// has returned.
+type syncCountdownContext struct {
+	// Context supplies Done, Deadline and Value, and the error Err reports
+	// until the countdown runs out — and, to a watcher goroutine, always.
+	context.Context
+	// calls is how many synchronous Err calls have been made so far. Only the
+	// goroutine running the subject ever writes it.
+	calls int
+	// limit is how many synchronous calls to Err still report the embedded
+	// Context's own state; the next one, and every one after it, reports
+	// context.Canceled.
+	limit int
+}
+
+// Err reports the embedded Context's own error, uncounted, to a caller with no
+// frame of this package on its stack, and otherwise counts the call and
+// reports context.Canceled once calls passes limit.
+func (c *syncCountdownContext) Err() error {
+	if !calledFromScanner() {
+		return c.Context.Err()
+	}
+	c.calls++
+	if c.calls > c.limit {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// calledFromScanner reports whether its caller's caller — the code that called
+// Err — or any frame above that belongs to this package, which is true on the
+// goroutine running a test and false on a watcher goroutine database/sql
+// started for itself. Only the nearest 64 of those frames are read; the scan's
+// own frames sit well inside that window.
+func calledFromScanner() bool {
+	pcs := make([]uintptr, 64)
+	// 3 skips runtime.Callers, this function and Err. Err is itself in this
+	// package, so keeping its frame would match on every goroutine, watchers too.
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasPrefix(frame.Function, scannerPackagePrefix) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// TestReconcileSeriesStopsParsingOnCancellation pins that a cancelled scan
+// stops reconcileSeries' folder loop before its next naming.ParseSeries call
+// rather than parsing, and writing, every series folder on the way to an error
+// nothing will use (#511). See scenario 29 in the file header.
+//
+// The partial state a cancel leaves is the claim: every folder before the cut
+// is written in full — its series, season and episode rows — and nothing from
+// the cut on is parsed or written at all. Neither the Touch of changed series,
+// the prune, nor LibrarySummary.AmbiguousSeasons is reached, since all three
+// come after the loop.
+func TestReconcileSeriesStopsParsingOnCancellation(t *testing.T) {
+	// Attributes checked: syncCountdownContext.calls, the error returned, the
+	// findings returned, the series folders in the plan's lookalike collisions,
+	// the folder names of the stored series rows and the episode rows below
+	// each, and LibrarySummary.AmbiguousSeasons.
+	t.Parallel()
+
+	// combiningGraphemeJoiner is U+034F, which draws nothing, so a season folder
+	// with it appended renders like the one without.
+	const combiningGraphemeJoiner = string(rune(0x034F))
+
+	folders := []string{"Alpha", "Bravo", "Charlie", "Delta"}
+
+	s, lib := reconciler(t)
+	current := make(map[string]library.MediaFile)
+	for _, folder := range folders {
+		seasonEpisodes(t, s, lib, current, folder+"/Season 1", 1, 2)
+		// A lookalike pair of season folders, both withheld, so parsing the
+		// folder leaves a trace in the plan's collisions that the writes do
+		// not: it tells a folder that was parsed but not written apart from
+		// one never parsed at all.
+		seasonEpisodes(t, s, lib, current, folder+"/Season 2", 1)
+		seasonEpisodes(t, s, lib, current, folder+"/Season 2"+combiningGraphemeJoiner, 1)
+	}
+	plan := s.planSeries(lib, current, false, false, nil, rootIndex{})
+
+	// Two Err calls pass and the third reports the cancellation. The loop
+	// visits folders in sorted order, so the calls land before Alpha's parse,
+	// Bravo's, and then Charlie's, which is where the pass has to stop. The
+	// synchronous variant, because the pass queries the index between those
+	// calls; see syncCountdownContext.
+	ctx := &syncCountdownContext{Context: t.Context(), limit: 2}
+
+	var summary LibrarySummary
+	findings, err := s.reconcileSeries(ctx, lib, plan, current, nil, rootIndex{}, nil, &summary)
+
+	// First and fatal: every assertion below reads the cut's position off this
+	// count, and a different one means either the loop never polls Err or
+	// something else between its iterations does too.
+	if ctx.calls != 3 {
+		t.Fatalf("Err was called synchronously %d times, want 3 — once before each of Alpha, "+
+			"Bravo and Charlie; fewer means the folder loop does not poll the context, more means "+
+			"something else in reconcileSeries polls Err as well and moves the cut", ctx.calls)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("reconcileSeries() error = %v, want context.Canceled — the scan was cancelled before "+
+			"Charlie was parsed, and a parse past that point is work nothing will use", err)
+	}
+	if findings != nil {
+		t.Errorf("reconcileSeries() returned %d findings, want nil — a pass that stopped partway "+
+			"has no complete report to hand on", len(findings))
+	}
+
+	// The collisions are keyed by escaped path, whose series folder part is
+	// plain ASCII here and so survives the escape unchanged.
+	collided := make(map[string]struct{})
+	for key := range plan.lookalikeCollisions() {
+		folder, _, _ := strings.Cut(key, "/")
+		collided[folder] = struct{}{}
+	}
+	if got, want := slices.Sorted(maps.Keys(collided)), []string{"Alpha", "Bravo"}; !slices.Equal(got, want) {
+		t.Errorf("the folders with recorded lookalike collisions are %q, want %q — every folder carries "+
+			"a lookalike season pair, so a folder missing here was never parsed, and one from the cut "+
+			"on present here was parsed after the cancellation", got, want)
+	}
+
+	stored := storedSeriesByFolder(t, s, lib)
+	if got, want := slices.Sorted(maps.Keys(stored)), []string{"Alpha", "Bravo"}; !slices.Equal(got, want) {
+		t.Errorf("the stored series folders are %q, want %q — the folders before the cut are written "+
+			"in full and none from the cut on is written at all", got, want)
+	}
+	for _, folder := range []string{"Alpha", "Bravo"} {
+		if got := len(stored[folder].episodes); got != 2 {
+			t.Errorf("%q holds %d episode rows, want 2 — a folder the loop finished before the cut "+
+				"keeps every episode it wrote", folder, got)
+		}
+	}
+	if summary.AmbiguousSeasons != nil {
+		t.Errorf("LibrarySummary.AmbiguousSeasons = %d, want nil — the count is set only once the "+
+			"whole loop has run, and a cancelled one has not", *summary.AmbiguousSeasons)
 	}
 }

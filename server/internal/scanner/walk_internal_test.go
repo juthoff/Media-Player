@@ -3004,8 +3004,14 @@ func buildOverDeepChain(t *testing.T, root, top string) string {
 // than limit times, so a test can force a walk, or the removal pass's loop, to
 // stop at a deterministic point without depending on timing. Every other method
 // delegates to the embedded Context, so only code that polls Err sees the
-// cancellation; Done never closes on its account.
+// cancellation; Done never closes on its account. It fits only a loop that
+// makes no database query between polls: database/sql's per-query watcher
+// goroutine reads Err as well, which would both move the cut and race on
+// calls, so reconcileSeries' folder loop is driven by syncCountdownContext
+// instead (#511).
 type countdownContext struct {
+	// Context supplies Done, Deadline and Value, and the error Err reports
+	// until the countdown runs out.
 	context.Context
 	// calls is how many times Err has been called so far.
 	calls int

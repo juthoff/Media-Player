@@ -177,6 +177,19 @@ const maxRootEpisodeSlotHeldFindings = 50
 // series this run changed or that lost an episode to the removal pass,
 // summary.AmbiguousSeasons, and finally a prune of the seasons and series
 // nothing points at any more.
+//
+// ctx is read before each folder is parsed, and its error is returned as is,
+// with nil findings, so a cancelled scan costs at most the folder already
+// being reconciled (#511). Nothing undoes what came before the cut: the
+// folders already reconciled keep their series, season and episode rows,
+// while the unmatched-override and withheld log lines, the updated_at stamps,
+// the prune and summary.AmbiguousSeasons are never reached — whatever a run
+// indexed before it stopped stays indexed, as scanAll documents. The next
+// clean scan redoes the prune and the count, but not every stamp: a series
+// whose only change this run was a season or episode row, or an episode the
+// removal pass already deleted, shows no change to that next scan either, so
+// it keeps the updated_at it had before the cancelled one. A series row
+// upsertSeries rewrote carries its own new stamp regardless.
 func (s *Scanner) reconcileSeries(
 	ctx context.Context,
 	lib library.Library,
@@ -277,6 +290,14 @@ func (s *Scanner) reconcileSeries(
 	// paths within a folder need no further sorting here — planSeries appended
 	// them in path order, and ParseSeries sorts what it returns regardless.
 	for _, folder := range slices.Sorted(maps.Keys(folders)) {
+		// Read before every folder rather than left to the writes below, because
+		// the parse is this loop's CPU-bound step and nothing after it reliably
+		// notices a cancel: a folder with no seasons writes nothing, and on an
+		// unchanged library upsertSeries returns before touching the database, so
+		// a cancelled scan would otherwise parse every folder in the root (#511).
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		override, hasOverride := overridesForLib[folder]
 		parsed, unmatched := plan.parse(folder)
 		if hasOverride {
@@ -790,6 +811,10 @@ func (p *seriesPlan) truncated(folder string) bool {
 // reconcileSeries, a second pass paid only for a folder that lost a row this
 // scan, rather than holding every folder's whole parse in memory between the
 // two passes.
+//
+// It takes no context: removeVanished and reconcileSeries each read their own
+// before every call, so a cancel is noticed between folders rather than
+// within one (#446, #511).
 func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatched) {
 	return naming.ParseSeries(folder, p.folders[folder], p.truncated(folder), p.overrides[folder])
 }
