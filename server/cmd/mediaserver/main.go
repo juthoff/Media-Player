@@ -720,7 +720,8 @@ func numberingOverrides(cfg config.Config) map[string]map[string]naming.Override
 }
 
 // warnAboutConfiguration reports the settings that are legal but probably not
-// what was intended, without refusing to start.
+// what was intended, or that trade away a protection the household should know
+// it gave up, without refusing to start.
 //
 // Each of these is a condition the server can run in and a household would want
 // to know about. None is fatal: the add-on supervisor restarts a container that
@@ -817,6 +818,22 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 				"one device can fill its /64 and lock out every other device sharing it",
 			"maxConnectionsPerAddress", cfg.HTTP.MaxConnectionsPerAddress,
 			"maxConnectionsPerAddressGroup", cfg.HTTP.MaxConnectionsPerAddressGroup)
+	}
+
+	// Config.Validate already refuses anything past the contract's hour, so
+	// what is left here is legal — but per ADR 0006 a signed URL travels over
+	// plain HTTP and is only safe because it expires. Raising the lifetime
+	// stretches how long one observed on the LAN can be replayed, and revoking
+	// the device it was issued to does not withdraw it — only rotating the
+	// signing key does — so the household is told the trade it made.
+	// Zero means DefaultLifetime and is deliberately not caught by the `>`.
+	if cfg.Streaming.Lifetime > streaming.DefaultLifetime {
+		logger.WarnContext(ctx,
+			"the signed stream URL lifetime is raised above the default; a URL observed on plain HTTP "+
+				"can be replayed for that long, and revoking a device does not withdraw one; "+
+				"only rotating the signing key does",
+			"lifetime", cfg.Streaming.Lifetime,
+			"default", streaming.DefaultLifetime)
 	}
 
 	for _, lib := range cfg.Libraries {

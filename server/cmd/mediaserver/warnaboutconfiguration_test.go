@@ -1,6 +1,6 @@
 // Tests for warnAboutConfiguration, the boot-time report on settings that are
 // legal, that the server will happily run on, and that a household probably did
-// not mean.
+// not mean or should know the cost of.
 //
 // Placement note: this file is `package main`, which is forced rather than
 // chosen — a main package cannot be imported, so an external test package in
@@ -45,6 +45,13 @@
 //     above the total, or at or below the per-address cap, and not when the cap
 //     it would be compared against is disabled — checks: that exactly the
 //     expected group warning, or none, reached the log
+//  10. a stream lifetime raised above the default is reported with the replay
+//     consequence — checks: the warning text, that it says revoking a device
+//     does not withdraw an issued URL but rotating the signing key does, and its
+//     lifetime and default attributes
+//  11. a stream lifetime at or below the default is reported as nothing —
+//     checks: that no stream-lifetime warning appears for an unset lifetime, for
+//     exactly streaming.DefaultLifetime, and for a lowered one
 //
 // Out of scope:
 //   - The signing key, which used to be reported here and now belongs to
@@ -64,9 +71,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/config"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/streaming"
 )
 
 // warningLogger returns a logger writing into a buffer the caller reads back.
@@ -416,6 +425,77 @@ func TestWarnAboutConfiguration(t *testing.T) {
 				if line != tt.want && strings.Contains(got, line) {
 					t.Errorf("the log is %s, want no %q line", got, line)
 				}
+			}
+		})
+	}
+
+	t.Run("a stream lifetime raised above the default is reported with the replay consequence", func(t *testing.T) {
+		// Attributes checked: the warning text, that it says revoking a device
+		// does not withdraw an issued URL, and its lifetime and default attributes.
+		t.Parallel()
+
+		// An hour is the longest Validate accepts, so it is the most a household
+		// can raise the window to and the case ADR 0006's trade-off weighs worst:
+		// a URL seen once on plain HTTP replays for the whole of it.
+		cfg := warnConfig(usableAdminToken)
+		cfg.Streaming.Lifetime = time.Hour
+		logger, logged := warningLogger()
+
+		warnAboutConfiguration(t.Context(), logger, cfg)
+
+		got := logged.String()
+		if want := "stream URL lifetime is raised above the default"; !strings.Contains(got, want) {
+			t.Errorf("the log is %s, want it to mention %q: a lifetime above the default widens the "+
+				"replay window of every signed URL, and the boot log is the one place a household is told",
+				got, want)
+		}
+		// Both halves: that revoking a device is no remedy, and that rotating
+		// the key is — "cannot be revoked" alone would tell an operator there is
+		// nothing to be done when there is.
+		for _, want := range []string{"revoking a device does not withdraw one", "only rotating the signing key does"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the log is %s, want it to mention %q: the consequence an operator can weigh is that "+
+					"an issued URL stays valid for the whole window, and what still closes it", got, want)
+			}
+		}
+		// The values themselves, so the line says how far the window was raised
+		// and from what, without the reader having to know the default by heart.
+		for _, want := range []string{"lifetime=1h0m0s", "default=" + streaming.DefaultLifetime.String()} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the log is %s, want it to carry the attribute %q", got, want)
+			}
+		}
+	})
+
+	lifetimes := []struct {
+		name     string
+		lifetime time.Duration
+	}{
+		// Zero is unset, which the streamer resolves to the default itself.
+		{name: "an unset stream lifetime draws no lifetime warning", lifetime: 0},
+		// The comparison is `>`, so the default itself is the last value that
+		// must stay quiet and the one an off-by-one would report.
+		{name: "a stream lifetime of exactly the default draws no lifetime warning", lifetime: streaming.DefaultLifetime},
+		{name: "a lowered stream lifetime draws no lifetime warning", lifetime: time.Minute},
+	}
+	for _, tt := range lifetimes {
+		t.Run(tt.name, func(t *testing.T) {
+			// Attributes checked: that no stream-lifetime warning reached the log.
+			t.Parallel()
+
+			cfg := warnConfig(usableAdminToken)
+			cfg.Streaming.Lifetime = tt.lifetime
+			logger, logged := warningLogger()
+
+			warnAboutConfiguration(t.Context(), logger, cfg)
+
+			// This literal has to stay a substring of the raised-lifetime warning
+			// in main.go: reword that line without it and every case here passes
+			// without testing anything.
+			if got, unwanted := logged.String(), "stream URL lifetime"; strings.Contains(got, unwanted) {
+				t.Errorf("the log is %s, want no %q line for a lifetime of %s: a window no wider than the "+
+					"default is the trade-off ADR 0006 already accepts, and warning about it would teach a "+
+					"household to ignore the line that matters", got, unwanted, tt.lifetime)
 			}
 		})
 	}
