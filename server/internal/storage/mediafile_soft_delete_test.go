@@ -92,6 +92,45 @@
 //     count and error for a nil, an empty and an unknown-only batch; and the
 //     count, CountByLibrary and first and last ids for a batch one past
 //     tombstoneManyChunkSize
+//  168. ReapOldestTombstonedToFit on a root exactly at both ceilings reaps
+//     nothing (#376) — checks: the count and error it returns, the DeletedAt
+//     of every tombstone and every live row, and CountByLibrary afterwards
+//  169. a root over the row ceiling loses exactly its oldest tombstones —
+//     checks: the count returned, ErrNotFound from MediaFiles().Get for the
+//     two oldest, DeletedAt on the two newer, DeletedAt nil on every live row,
+//     and CountByLibrary afterwards; the fixture's oldest-first order agrees
+//     with neither insertion order nor id order
+//  170. a root over the byte ceiling loses the oldest-first prefix rather than
+//     the fewest rows, measured in bytes rather than characters — checks: the
+//     count returned, ErrNotFound for the two short oldest rows, DeletedAt on
+//     the two long newer ones, the live row's DeletedAt, and
+//     PathBytesByLibrary afterwards; the fixture's "ü" paths are guarded so a
+//     character count would see the root as within the ceiling
+//  171. a root over both ceilings reaps as many as the stricter one needs —
+//     checks: the count returned, ErrNotFound for the three oldest, and
+//     DeletedAt on the newest
+//  172. a root whose live rows alone exceed a ceiling reaps nothing, for the
+//     row and for the byte ceiling — checks: the count and error returned,
+//     DeletedAt on every tombstone, and CountByLibrary afterwards
+//  173. another root's older tombstones are never taken — checks: the count
+//     returned, CountByLibrary and every tombstone's DeletedAt for the other
+//     root, and ErrNotFound for the asked-about root's two oldest
+//  174. a reaped row fires the cascade a kept tombstone does not — checks:
+//     ErrNotFound from Movies().Get for a reaped file's film, and the film
+//     identifiers Movies().ListIncludingTombstoned returns afterwards
+//  175. a prefix longer than tombstoneManyChunkSize is reaped in full and in order —
+//     checks: the count returned, CountByLibrary afterwards, ErrNotFound for
+//     the first, the 1000th and the 1001st id in id order, DeletedAt on the
+//     1002nd and the last, and the live row's DeletedAt
+//  176. a tie on deleted_at reaps the smaller identifier first — checks: the
+//     count returned, ErrNotFound for the smaller id, and DeletedAt on the
+//     larger one that was inserted first
+//  177. a tombstone the caller spares is passed over for the next oldest —
+//     checks: the count returned, ErrNotFound for the two oldest unspared,
+//     DeletedAt on the spared one and the newest, and CountByLibrary afterwards
+//  178. a root that would only fit by reaping spared tombstones loses none —
+//     checks: the count and error returned, DeletedAt on every tombstone, and
+//     CountByLibrary afterwards
 //
 // Out of scope:
 //   - How long mediaFileReapAfter is. It is an unexported constant in
@@ -120,8 +159,10 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/storage"
@@ -604,6 +645,12 @@ func TestMediaFileSoftDelete(t *testing.T) {
 				"listing above by path bytes the way CountByLibrary does by rows, so a tombstoned "+
 				"row's path, which ListByLibrary still decodes, has to be charged too (#524)",
 				bytes, err, len("Manitu.mp4"))
+		}
+		if count, bytes, err := db.MediaFiles().MeasureByLibrary(t.Context(), films.ID); err != nil ||
+			count != 1 || bytes != int64(len("Manitu.mp4")) {
+			t.Errorf("MediaFiles().MeasureByLibrary() = %d, %d, %v; want 1, %d, nil — it is the one "+
+				"reading loadRoot bounds the listing above by, so it must charge the tombstoned row "+
+				"exactly as CountByLibrary and PathBytesByLibrary do", count, bytes, err, len("Manitu.mp4"))
 		}
 
 		films2, err := db.Movies().ListIncludingTombstoned(t.Context(), films.ID)
@@ -1214,6 +1261,499 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 		if got := deletedAt(t, db, kept.ID); got != nil {
 			t.Errorf("MediaFile.DeletedAt = %v for the file left out of the batch, want nil", got)
 		}
+	})
+}
+
+// reapTombstone is one tombstoned row a TestReapOldestTombstonedToFit fixture
+// stages.
+type reapTombstone struct {
+	// id is the identifier the row is restaged under, so that id order is fixed
+	// by the fixture rather than by library.NewID's randomness.
+	id string
+	// path is the row's relative path under its root.
+	path string
+	// at is the RFC 3339 deleted_at the row is staged with.
+	at string
+}
+
+// reapStaggered is four equal-length tombstones, listed in insertion order.
+//
+// Oldest first they are mf_reap_c, mf_reap_b, mf_reap_d, mf_reap_a. The two
+// oldest, {b, c}, are neither the first two inserted {b, a} nor the last two
+// {d, c}, neither the two smallest identifiers {a, b} nor the two largest
+// {c, d}, and not the two newest {a, d} either — so a reap that ordered by
+// rowid, by id or by deleted_at descending takes a different pair than the
+// one these scenarios demand.
+var reapStaggered = []reapTombstone{
+	{id: "mf_reap_b", path: "Tomb-B.mp4", at: "2026-01-02T09:00:00Z"},
+	{id: "mf_reap_a", path: "Tomb-A.mp4", at: "2026-01-04T09:00:00Z"},
+	{id: "mf_reap_d", path: "Tomb-D.mp4", at: "2026-01-03T09:00:00Z"},
+	{id: "mf_reap_c", path: "Tomb-C.mp4", at: "2026-01-01T09:00:00Z"},
+}
+
+// reapGenerous is a byte ceiling no fixture here comes near, for the scenarios
+// that are about the row ceiling alone.
+const reapGenerous = int64(1) << 40
+
+// seedTombstones indexes each row under its pinned identifier and deleted_at,
+// in the order given, and returns them as stored.
+//
+// Restaged through runDirect because Upsert mints its own identifier, and an
+// ordering claim against random identifiers is one that passes or fails by
+// luck. The identifier is rewritten before anything references the row, so no
+// foreign key has anything to follow.
+func seedTombstones(t *testing.T, db *storage.DB, path, libraryID string, rows []reapTombstone) []library.MediaFile {
+	t.Helper()
+
+	stored := make([]library.MediaFile, 0, len(rows))
+	for _, row := range rows {
+		file := seedFile(t, db, libraryID, row.path)
+		runDirect(t, path, `UPDATE media_file SET id = '`+row.id+`', deleted_at = '`+row.at+
+			`' WHERE id = '`+file.ID+`'`)
+		restaged, err := db.MediaFiles().Get(t.Context(), row.id)
+		if err != nil {
+			t.Fatalf("reading the restaged tombstone %q back: %v", row.id, err)
+		}
+		if restaged.DeletedAt == nil {
+			t.Fatalf("the restaged row %q is not tombstoned", row.id)
+		}
+		stored = append(stored, restaged)
+	}
+	return stored
+}
+
+// seedLive indexes count live files under a root and returns them as stored.
+func seedLive(t *testing.T, db *storage.DB, libraryID string, count int) []library.MediaFile {
+	t.Helper()
+
+	files := make([]library.MediaFile, count)
+	for i := range files {
+		files[i] = seedFile(t, db, libraryID, "Live-"+strconv.Itoa(i)+".mp4")
+	}
+	return files
+}
+
+// pathBytes is the UTF-8 byte length of every row's relative path, summed —
+// the quantity PathBytesByLibrary reports and maxBytes bounds.
+func pathBytes(files ...library.MediaFile) int64 {
+	var total int64
+	for _, file := range files {
+		total += int64(len(file.RelativePath))
+	}
+	return total
+}
+
+// fileIDs is the identifiers of a set of files, in the order given.
+func fileIDs(files ...library.MediaFile) []string {
+	ids := make([]string, len(files))
+	for i, file := range files {
+		ids[i] = file.ID
+	}
+	return ids
+}
+
+// expectReaped reports every identifier MediaFiles().Get still answers for.
+func expectReaped(t *testing.T, db *storage.DB, ids ...string) {
+	t.Helper()
+
+	for _, id := range ids {
+		if _, err := db.MediaFiles().Get(t.Context(), id); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get(%q) = %v, want ErrNotFound — the row should have been reaped",
+				id, err)
+		}
+	}
+}
+
+// expectTombstoned reports every identifier that is gone or no longer marked.
+func expectTombstoned(t *testing.T, db *storage.DB, ids ...string) {
+	t.Helper()
+
+	for _, id := range ids {
+		file, err := db.MediaFiles().Get(t.Context(), id)
+		if err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the tombstoned row kept", id, err)
+			continue
+		}
+		if file.DeletedAt == nil {
+			t.Errorf("MediaFile{%s}.DeletedAt = nil, want it still set — a reap does not resurrect", id)
+		}
+	}
+}
+
+// expectLive reports every identifier that is gone or has been marked.
+func expectLive(t *testing.T, db *storage.DB, ids ...string) {
+	t.Helper()
+
+	for _, id := range ids {
+		file, err := db.MediaFiles().Get(t.Context(), id)
+		if err != nil {
+			t.Errorf("MediaFiles().Get(%q) = %v, want the live row untouched", id, err)
+			continue
+		}
+		if file.DeletedAt != nil {
+			t.Errorf("MediaFile{%s}.DeletedAt = %v, want nil", id, file.DeletedAt)
+		}
+	}
+}
+
+// expectCount reports a root whose CountByLibrary is not want.
+func expectCount(t *testing.T, db *storage.DB, libraryID string, want int) {
+	t.Helper()
+
+	if got, err := db.MediaFiles().CountByLibrary(t.Context(), libraryID); err != nil || got != want {
+		t.Errorf("CountByLibrary(%s) = %d, %v; want %d, nil", libraryID, got, err, want)
+	}
+}
+
+// TestReapOldestTombstonedToFit covers the early reap loadRoot runs on a root
+// over maxIndexedFiles or maxIndexedBytes (#376). See scenarios 168 through
+// 176 in the file header.
+func TestReapOldestTombstonedToFit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a root exactly at both ceilings reaps nothing", func(t *testing.T) {
+		// Attributes checked: the count and error returned, every row's
+		// DeletedAt, and CountByLibrary afterwards.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		live := seedLive(t, db, root.ID, 2)
+		tombs := seedTombstones(t, db, path, root.ID, reapStaggered)
+
+		maxRows := len(live) + len(tombs)
+		maxBytes := pathBytes(live...) + pathBytes(tombs...)
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, maxRows, maxBytes, nil)
+		if err != nil || reaped != 0 {
+			t.Errorf("ReapOldestTombstonedToFit() at exactly %d rows and %d bytes = %d, %v; want 0, nil "+
+				"— both ceilings are inclusive, and a young tombstone is only worth taking early "+
+				"when keeping it would refuse the root", maxRows, maxBytes, reaped, err)
+		}
+		expectTombstoned(t, db, fileIDs(tombs...)...)
+		expectLive(t, db, fileIDs(live...)...)
+		expectCount(t, db, root.ID, maxRows)
+	})
+
+	t.Run("a root over the row ceiling loses exactly its oldest tombstones", func(t *testing.T) {
+		// Attributes checked: the count returned, ErrNotFound for the two
+		// oldest, DeletedAt on the two newer, DeletedAt nil on every live row,
+		// and CountByLibrary afterwards.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		live := seedLive(t, db, root.ID, 5)
+		seedTombstones(t, db, path, root.ID, reapStaggered)
+
+		// Nine rows against a ceiling of seven: two have to go, and which two
+		// is the whole claim — see reapStaggered for why only oldest-first
+		// picks {c, b}.
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, 7, reapGenerous, nil)
+		if err != nil {
+			t.Fatalf("ReapOldestTombstonedToFit() = %v, want nil", err)
+		}
+		if reaped != 2 {
+			t.Errorf("ReapOldestTombstonedToFit() reaped %d rows, want 2 — the fewest that bring nine "+
+				"rows within a ceiling of seven", reaped)
+		}
+		expectReaped(t, db, "mf_reap_c", "mf_reap_b")
+		expectTombstoned(t, db, "mf_reap_d", "mf_reap_a")
+		expectLive(t, db, fileIDs(live...)...)
+		expectCount(t, db, root.ID, 7)
+	})
+
+	t.Run("a root over the byte ceiling loses the oldest-first prefix, counted in bytes", func(t *testing.T) {
+		// Attributes checked: the count returned, ErrNotFound for the two short
+		// oldest rows, DeletedAt on the two long newer ones, the live row's
+		// DeletedAt, and PathBytesByLibrary afterwards.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		live := seedFile(t, db, root.ID, "Lüge-"+strings.Repeat("ü", 20)+".mp4")
+		// Oldest first: mf_reap_b and mf_reap_c are short, mf_reap_a and
+		// mf_reap_d long. The two oldest are neither the first nor the last
+		// two inserted, nor the two smallest or largest identifiers. Removing
+		// either long row alone would free more bytes than the two short ones
+		// together, so a reap that minimised rows takes one row here and
+		// oldest-first takes two.
+		tombs := seedTombstones(t, db, path, root.ID, []reapTombstone{
+			{id: "mf_reap_a", path: "Über-lange-Geschichte.mp4", at: "2026-01-03T09:00:00Z"},
+			{id: "mf_reap_b", path: "ü-1.mp4", at: "2026-01-01T09:00:00Z"},
+			{id: "mf_reap_d", path: "Übermorgen-noch-länger.mp4", at: "2026-01-04T09:00:00Z"},
+			{id: "mf_reap_c", path: "ü-2.mp4", at: "2026-01-02T09:00:00Z"},
+		})
+		oldest, second := tombs[1], tombs[3]
+
+		total := pathBytes(live) + pathBytes(tombs...)
+		maxBytes := total - pathBytes(oldest, second)
+		runes := utf8.RuneCountInString(live.RelativePath)
+		for _, tomb := range tombs {
+			runes += utf8.RuneCountInString(tomb.RelativePath)
+		}
+		if int64(runes) > maxBytes {
+			t.Fatalf("the fixture spells %d runes against a %d-byte ceiling, so a reap that counted "+
+				"characters would reap too and the scenario no longer tells the two apart",
+				runes, maxBytes)
+		}
+
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, 100, maxBytes, nil)
+		if err != nil {
+			t.Fatalf("ReapOldestTombstonedToFit() = %v, want nil", err)
+		}
+		if reaped != 2 {
+			t.Errorf("ReapOldestTombstonedToFit() reaped %d rows over a %d-byte ceiling on %d bytes, "+
+				"want 2 — the two oldest, short as they are, rather than the one long row that "+
+				"would fit in fewer deletes", reaped, maxBytes, total)
+		}
+		expectReaped(t, db, oldest.ID, second.ID)
+		expectTombstoned(t, db, "mf_reap_a", "mf_reap_d")
+		expectLive(t, db, live.ID)
+		if got, err := db.MediaFiles().PathBytesByLibrary(t.Context(), root.ID); err != nil || got != maxBytes {
+			t.Errorf("PathBytesByLibrary() after the reap = %d, %v; want %d, nil", got, err, maxBytes)
+		}
+	})
+
+	t.Run("a root over both ceilings reaps as many as the stricter needs", func(t *testing.T) {
+		// Attributes checked: the count returned, ErrNotFound for the three
+		// oldest, and DeletedAt on the newest.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		live := seedLive(t, db, root.ID, 2)
+		tombs := seedTombstones(t, db, path, root.ID, reapStaggered)
+
+		// Six rows against five needs one reap; the byte ceiling is set so the
+		// three oldest have to go and two do not suffice.
+		threeOldest := pathBytes(tombs[3], tombs[0], tombs[2])
+		maxBytes := pathBytes(live...) + pathBytes(tombs...) - threeOldest
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, 5, maxBytes, nil)
+		if err != nil {
+			t.Fatalf("ReapOldestTombstonedToFit() = %v, want nil", err)
+		}
+		if reaped != 3 {
+			t.Errorf("ReapOldestTombstonedToFit() reaped %d rows, want 3 — the row ceiling is met after "+
+				"one, but the root is not within both until the byte ceiling is met too", reaped)
+		}
+		expectReaped(t, db, "mf_reap_c", "mf_reap_b", "mf_reap_d")
+		expectTombstoned(t, db, "mf_reap_a")
+		expectLive(t, db, fileIDs(live...)...)
+	})
+
+	t.Run("a root whose live rows alone exceed a ceiling reaps nothing", func(t *testing.T) {
+		// Attributes checked: the count and error returned for each ceiling,
+		// DeletedAt on every tombstone, and CountByLibrary afterwards.
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name     string
+			maxRows  func(live []library.MediaFile) int
+			maxBytes func(live []library.MediaFile) int64
+		}{
+			{
+				name:     "rows",
+				maxRows:  func(live []library.MediaFile) int { return len(live) - 1 },
+				maxBytes: func([]library.MediaFile) int64 { return reapGenerous },
+			},
+			{
+				name:     "bytes",
+				maxRows:  func([]library.MediaFile) int { return 100 },
+				maxBytes: func(live []library.MediaFile) int64 { return pathBytes(live...) - 1 },
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the count and error returned, every
+				// tombstone's DeletedAt, and CountByLibrary.
+				t.Parallel()
+
+				db, path := openPairingIndex(t)
+				root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+				live := seedLive(t, db, root.ID, 3)
+				tombs := seedTombstones(t, db, path, root.ID, reapStaggered)
+
+				// Reaping every tombstone would still leave the root refused,
+				// so taking any of them early buys nothing and costs a
+				// household the thirty days #98 promised.
+				reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID,
+					tc.maxRows(live), tc.maxBytes(live), nil)
+				if err != nil || reaped != 0 {
+					t.Errorf("ReapOldestTombstonedToFit() with the live rows alone over the %s ceiling "+
+						"= %d, %v; want 0, nil", tc.name, reaped, err)
+				}
+				expectTombstoned(t, db, fileIDs(tombs...)...)
+				expectCount(t, db, root.ID, len(live)+len(tombs))
+			})
+		}
+	})
+
+	t.Run("a spared tombstone is passed over for the next oldest", func(t *testing.T) {
+		// Attributes checked: the count returned, ErrNotFound for the two
+		// oldest unspared tombstones, DeletedAt still set on the spared one and
+		// the newest, and CountByLibrary afterwards.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		seedLive(t, db, root.ID, 5)
+		seedTombstones(t, db, path, root.ID, reapStaggered)
+
+		// Tomb-C is the oldest, but a walk that just found it present is about
+		// to resurrect it: reaping it would cost its identifiers for space the
+		// same scan takes straight back.
+		spare := func(relativePath string) bool { return relativePath == "Tomb-C.mp4" }
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, 7, reapGenerous, spare)
+		if err != nil || reaped != 2 {
+			t.Fatalf("ReapOldestTombstonedToFit() = %d, %v; want 2, nil", reaped, err)
+		}
+		expectReaped(t, db, "mf_reap_b", "mf_reap_d")
+		expectTombstoned(t, db, "mf_reap_c", "mf_reap_a")
+		expectCount(t, db, root.ID, 7)
+	})
+
+	t.Run("a root that only fits by reaping spared tombstones loses none", func(t *testing.T) {
+		// Attributes checked: the count and error returned, DeletedAt on every
+		// tombstone, and CountByLibrary afterwards.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		seedLive(t, db, root.ID, 5)
+		tombs := seedTombstones(t, db, path, root.ID, reapStaggered)
+
+		// Nine rows against six needs three gone, and with two spared only two
+		// are eligible: the root is refused whatever happens, so nothing goes.
+		spare := func(relativePath string) bool {
+			return relativePath == "Tomb-C.mp4" || relativePath == "Tomb-A.mp4"
+		}
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, 6, reapGenerous, spare)
+		if err != nil || reaped != 0 {
+			t.Errorf("ReapOldestTombstonedToFit() = %d, %v; want 0, nil", reaped, err)
+		}
+		expectTombstoned(t, db, fileIDs(tombs...)...)
+		expectCount(t, db, root.ID, 9)
+	})
+
+	t.Run("another root's older tombstones are never taken", func(t *testing.T) {
+		// Attributes checked: the count returned, the other root's
+		// CountByLibrary and its tombstones' DeletedAt, and ErrNotFound for the
+		// asked-about root's two oldest.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		seedLive(t, db, films.ID, 5)
+		seedTombstones(t, db, path, films.ID, reapStaggered)
+		// Older than anything under films and with smaller identifiers, so a
+		// selection that forgot its library_id filter would reach these first.
+		others := seedTombstones(t, db, path, shows.ID, []reapTombstone{
+			{id: "mf_aaa_2", path: "Dark/Staffel 01/E02.mp4", at: "2025-12-02T09:00:00Z"},
+			{id: "mf_aaa_1", path: "Dark/Staffel 01/E01.mp4", at: "2025-12-01T09:00:00Z"},
+		})
+
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), films.ID, 7, reapGenerous, nil)
+		if err != nil || reaped != 2 {
+			t.Errorf("ReapOldestTombstonedToFit() = %d, %v; want 2, nil", reaped, err)
+		}
+		expectReaped(t, db, "mf_reap_c", "mf_reap_b")
+		expectTombstoned(t, db, fileIDs(others...)...)
+		expectCount(t, db, shows.ID, len(others))
+	})
+
+	t.Run("a reaped row fires the cascade a kept tombstone does not", func(t *testing.T) {
+		// Attributes checked: ErrNotFound from Movies().Get for a reaped
+		// file's film, and the film identifiers ListIncludingTombstoned
+		// returns afterwards.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		live := seedFile(t, db, root.ID, "Metropolis.mp4")
+		tombs := seedTombstones(t, db, path, root.ID, reapStaggered)
+
+		films := make(map[string]library.Movie, len(tombs)+1)
+		films[live.ID] = seedMovie(t, db, root.ID, live.ID, "Metropolis")
+		for _, tomb := range tombs {
+			films[tomb.ID] = seedMovie(t, db, root.ID, tomb.ID, "Film "+tomb.ID)
+		}
+
+		// Five rows against three: the two oldest go, and their films with them.
+		if reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, 3,
+			reapGenerous, nil); err != nil || reaped != 2 {
+			t.Fatalf("ReapOldestTombstonedToFit() = %d, %v; want 2, nil", reaped, err)
+		}
+
+		if _, err := db.Movies().Get(t.Context(), films["mf_reap_c"].ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("Movies().Get() for the reaped file's film = %v, want ErrNotFound", err)
+		}
+		listed, err := db.Movies().ListIncludingTombstoned(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListIncludingTombstoned() = %v, want nil", err)
+		}
+		got := movieIDs(listed)
+		slices.Sort(got)
+		want := []string{films[live.ID].ID, films["mf_reap_d"].ID, films["mf_reap_a"].ID}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("ListIncludingTombstoned() returned %v, want %v — the cascade takes the reaped "+
+				"files' films, and a kept tombstone's film has to survive for a resurrection to "+
+				"carry its ImageID forward", got, want)
+		}
+	})
+
+	t.Run("a prefix longer than tombstoneManyChunkSize is reaped in full and in order", func(t *testing.T) {
+		// Attributes checked: the count returned, CountByLibrary afterwards,
+		// ErrNotFound for the first, the 1000th and the 1001st id in id order,
+		// DeletedAt on the 1002nd and the last, and the live row's DeletedAt.
+		t.Parallel()
+
+		// tombstoneManyChunkSize, which this reap chunks its identifiers by, is
+		// 500 and unexported: 1001 is two chunks plus a
+		// remainder. Every tombstone shares one deleted_at, so the order inside
+		// the prefix is decided by id alone, and a chunk that restarted its
+		// ordering would take the wrong rows at a boundary.
+		const tombstones, want = 1201, 1001
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		ids := seedFiles(t, db, root.ID, tombstones, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		live := seedFile(t, db, root.ID, "Bleibt.mp4")
+		slices.Sort(ids)
+
+		maxRows := tombstones + 1 - want
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, maxRows, reapGenerous, nil)
+		if err != nil {
+			t.Fatalf("ReapOldestTombstonedToFit() = %v, want nil", err)
+		}
+		if reaped != want {
+			t.Errorf("ReapOldestTombstonedToFit() reaped %d rows, want %d — a chunk boundary the loop "+
+				"got wrong stops short or overshoots", reaped, want)
+		}
+		expectCount(t, db, root.ID, maxRows)
+		expectReaped(t, db, ids[0], ids[want-2], ids[want-1])
+		expectTombstoned(t, db, ids[want], ids[len(ids)-1])
+		expectLive(t, db, live.ID)
+	})
+
+	t.Run("a tie on deleted_at reaps the smaller identifier first", func(t *testing.T) {
+		// Attributes checked: the count returned, ErrNotFound for the smaller
+		// id, and DeletedAt on the larger one, which was inserted first.
+		t.Parallel()
+
+		db, path := openPairingIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		seedTombstones(t, db, path, root.ID, []reapTombstone{
+			{id: "mf_tie_b", path: "Tie-B.mp4", at: tombstoneBase},
+			{id: "mf_tie_a", path: "Tie-A.mp4", at: tombstoneBase},
+		})
+
+		reaped, err := db.MediaFiles().ReapOldestTombstonedToFit(t.Context(), root.ID, 1, reapGenerous, nil)
+		if err != nil || reaped != 1 {
+			t.Fatalf("ReapOldestTombstonedToFit() = %d, %v; want 1, nil", reaped, err)
+		}
+		expectReaped(t, db, "mf_tie_a")
+		expectTombstoned(t, db, "mf_tie_b")
 	})
 }
 

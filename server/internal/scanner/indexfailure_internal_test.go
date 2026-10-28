@@ -51,12 +51,12 @@
 //     fatalRecorder.failed was set by the helper
 //
 // Out of scope:
-//   - loadRoot's reads after CountByLibrary: MediaFiles().PathBytesByLibrary,
-//     MediaFiles().ListByLibrary, then the movie list or the series, season
-//     and episode lists. Reaching one means failing a later query of a function
-//     whose first query has already succeeded, and internal/storage
+//   - loadRoot's reads after MeasureByLibrary: the early reap and its
+//     recount, MediaFiles().ListByLibrary, then the movie list or the series,
+//     season and episode lists. Reaching one means failing a later query of a
+//     function whose first query has already succeeded, and internal/storage
 //     exposes no per-repository fault injection: a closed *storage.DB and a
-//     cancelled context both fail at CountByLibrary, which is the branch
+//     cancelled context both fail at MeasureByLibrary, which is the branch
 //     already covered. Named rather than left silent.
 //   - prune's second delete, Series().DeleteEmptyForLibrary, unreachable for the
 //     same reason: scenario 4's closed index fails DeleteEmptyForLibrary on the

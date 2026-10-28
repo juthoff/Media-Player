@@ -128,12 +128,16 @@
 // maxIndexedFiles rows, or maxIndexedBytes of path across them, already
 // indexed, it refuses to read the table at all — see errRootIndexTooLarge —
 // rather than materialize an ever-larger slice and map into memory on every
-// scan that follows. Unlike the two bounds just
-// above, an ordinary rescan does not get a root past it on its own: nothing
-// below loadRoot runs for a root that trips it, so nothing removeVanished
-// would otherwise prune is ever pruned, and the root stays refused until
-// whatever kept it truncated is cleared from the share or its excess rows are
-// pruned directly.
+// scan that follows. Tombstones count against that bound, since the read
+// includes them, so before refusing, loadRoot reaps just enough of the root's
+// oldest tombstones to fit, never one whose path this walk found present
+// again (ADR 0014, #376). Tombstones the walk did not find again therefore
+// never keep a root refused. Live rows are another matter. Unlike the two bounds just above, an
+// ordinary rescan does not get a root whose live rows are over past it on its
+// own: nothing below loadRoot runs for a root that trips it, so nothing
+// removeVanished would otherwise prune is ever pruned, and the root stays
+// refused until whatever kept it truncated is cleared from the share or its
+// excess rows are pruned directly.
 //
 // A third bound, maxWalkedIrregular, protects part of the one finding this
 // package exists to produce against a root escape attempt: a symbolic link or
@@ -862,9 +866,11 @@
 // index already holds more than maxIndexedFiles rows, or more than
 // maxIndexedBytes of path across them — the one of the three that bounds what
 // a prior scan left behind rather than what this one visits or groups — has
-// loadRoot refuse the read outright, with errRootIndexTooLarge rather than a
-// finding, since by the time it would fire nothing has been read to name a
-// folder or a file from (#233, #524). An operator who wants the Go
+// loadRoot reap just enough of its oldest tombstones the walk did not find
+// again to fit (#376), and refuse the read outright if that cannot, with
+// errRootIndexTooLarge
+// rather than a finding, since by the time it would fire nothing has been
+// read to name a folder or a file from (#233, #524). An operator who wants the Go
 // runtime to apply a soft ceiling of its own rather than rely on this
 // reasoning can set one — see config.Runtime.MemoryLimitMiB, which bounds
 // this process and not the ffprobe children beside it.

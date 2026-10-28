@@ -298,7 +298,7 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 		current[extras] = stored
 		reconcile(t, s, lib, current)
 
-		index, err := s.loadRoot(t.Context(), lib)
+		index, err := s.loadRoot(t.Context(), lib, walkResult{})
 		if err != nil {
 			t.Fatalf("loading the index: %v", err)
 		}
@@ -422,7 +422,7 @@ func TestRemoveVanishedStopsParsingOnCancellation(t *testing.T) {
 	}
 	reconcile(t, s, lib, current)
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestRemoveVanishedReportsReapableRows(t *testing.T) {
 		t.Fatalf("tombstoning the earlier scan's rows: %v", err)
 	}
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index: %v", err)
 	}

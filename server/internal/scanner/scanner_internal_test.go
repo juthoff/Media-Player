@@ -512,7 +512,7 @@ func TestScanAllSweepBlocking(t *testing.T) {
 		// rather than the walk's fallback one. Forced by closing the
 		// index once the root is registered but before scanRoot runs, so
 		// the walk (filesystem only, no index access) still completes
-		// cleanly and loadRoot's own first query, CountByLibrary, is what
+		// cleanly and loadRoot's own first query, MeasureByLibrary, is what
 		// fails. With loadRoot's own read gone, there is nothing left to
 		// protect a frame by, so the error must come back bare rather
 		// than wrapped in rootUntouchedError, and produced must gain

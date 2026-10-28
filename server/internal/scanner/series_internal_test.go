@@ -237,6 +237,20 @@
 //     plan recorded lookalike collisions for, the folder names of the series
 //     rows stored and the episode count below each, and that
 //     LibrarySummary.AmbiguousSeasons is left unset
+//  30. an index over maxIndexedBytes only because of tombstones younger than
+//     mediaFileReapAfter has its oldest tombstones reaped until it fits, and
+//     loads rather than being refused for thirty days; one whose live rows
+//     alone are over is still refused and reaps nothing (#376) — checks:
+//     loadRoot's error, that the oldest tombstone is absent from index.byPath
+//     and that MediaFiles().Get answers ErrNotFound for it, that the two newer
+//     ones are in index.byPath with DeletedAt set, and len(index.files); then
+//     errors.Is against errRootIndexTooLarge, the zero rootIndex, and the
+//     DeletedAt of both remaining tombstones read back from the index
+//  31. that early reap passes over every tombstone the walk found present
+//     again, as a statted file or a retained path, and takes the next one
+//     instead — checks: loadRoot's error, the two walked tombstones in
+//     index.byPath with DeletedAt set, and the unwalked one's absence from
+//     index.byPath and ErrNotFound from MediaFiles().Get
 //
 // Out of scope:
 //   - How the numbering rules themselves resolve, which is internal/naming's
@@ -274,6 +288,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -1325,7 +1340,7 @@ func TestWriteEpisodesReportsExcludedFileNotDuplicate(t *testing.T) {
 			// shape.
 			delete(current, "Dark/Season 2/08 - Folge.mp4")
 
-			index, err := s.loadRoot(t.Context(), lib)
+			index, err := s.loadRoot(t.Context(), lib, walkResult{})
 			if err != nil {
 				t.Fatalf("loading the index between the two scans: %v", err)
 			}
@@ -1441,7 +1456,7 @@ func TestWriteEpisodesResolvesShiftWithoutReporting(t *testing.T) {
 		},
 	})
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
@@ -1551,7 +1566,7 @@ func TestWriteEpisodesReportsSameScanDuplicateAsSuchNotAsSlotHeld(t *testing.T) 
 	}
 	current[winnerPath] = winner
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
@@ -1635,7 +1650,7 @@ func TestWriteEpisodesReportsFolderCapExclusionNotDuplicate(t *testing.T) {
 		current[path] = file
 	}
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
@@ -1782,7 +1797,7 @@ func TestWriteEpisodesAggregatesSlotHeldFloodPerFolder(t *testing.T) {
 				current[relPath] = stored
 			}
 
-			index, err := s.loadRoot(t.Context(), lib)
+			index, err := s.loadRoot(t.Context(), lib, walkResult{})
 			if err != nil {
 				t.Fatalf("loading the index between the two scans: %v", err)
 			}
@@ -1915,7 +1930,7 @@ func TestWriteEpisodesReportsSeasonFolderLoserAsDuplicateNotSlotHeld(t *testing.
 	}
 	current[winnerPath] = winner
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
@@ -2041,7 +2056,7 @@ func TestWriteEpisodesDiscriminatesEachBlockedFileInOneStallBatch(t *testing.T) 
 	}
 	current[winnerPath] = winner
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index between the two scans: %v", err)
 	}
@@ -2125,7 +2140,7 @@ func addSeasonFile(t *testing.T, s *Scanner, lib library.Library, current map[st
 func rescan(t *testing.T, s *Scanner, lib library.Library, current map[string]library.MediaFile) []finding {
 	t.Helper()
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index before a rescan: %v", err)
 	}
@@ -2228,7 +2243,7 @@ func TestWriteEpisodesReportsStaleWithheldHolderAsSlotHeld(t *testing.T) {
 func storedEpisodeOf(t *testing.T, s *Scanner, lib library.Library, file library.MediaFile) (library.Episode, bool) {
 	t.Helper()
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loading the index to read %q's episode row: %v", file.RelativePath, err)
 	}
@@ -3338,7 +3353,7 @@ func TestLoadRootGroupsEverySeriesInTheRoot(t *testing.T) {
 			"episode under a season folder, and the index it leaves behind is the subject", findings)
 	}
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loadRoot() = %v, want the root's index", err)
 	}
@@ -3448,7 +3463,7 @@ func TestLoadRootOnAnUnscannedRoot(t *testing.T) {
 	// error here would abandon the root on the one run that has the most to do.
 	s, lib := reconciler(t)
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loadRoot() over a root nothing has scanned = %v, want an empty index — this is "+
 			"every root's first scan", err)
@@ -3498,7 +3513,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 		}
 	}
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loadRoot() at exactly maxIndexedFiles rows = %v, want nil — the bound is a "+
 			"ceiling on what loadRoot will read, not on what an index is allowed to hold, and "+
@@ -3517,7 +3532,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 		t.Fatalf("seeding the row that crosses the cap: %v", err)
 	}
 
-	index, err = s.loadRoot(t.Context(), lib)
+	index, err = s.loadRoot(t.Context(), lib, walkResult{})
 	if !errors.Is(err, errRootIndexTooLarge) {
 		t.Fatalf("loadRoot() one row past maxIndexedFiles = %v, want errRootIndexTooLarge — this "+
 			"is #233's own bound: an index a repeatedly-truncated root grew past what one scan "+
@@ -3535,7 +3550,7 @@ func TestLoadRootRefusesAnIndexOverTheCap(t *testing.T) {
 	// can ever bring the count back under the cap on its own, and a second
 	// call gets the identical answer rather than succeeding because the
 	// first one already paid the cost of finding out.
-	if _, err := s.loadRoot(t.Context(), lib); !errors.Is(err, errRootIndexTooLarge) {
+	if _, err := s.loadRoot(t.Context(), lib, walkResult{}); !errors.Is(err, errRootIndexTooLarge) {
 		t.Errorf("loadRoot() called again over the cap = %v, want errRootIndexTooLarge again — "+
 			"an ordinary rescan does not get a root past this bound on its own", err)
 	}
@@ -3617,7 +3632,7 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 		t.Fatalf("seeded %d path bytes, want exactly maxIndexedBytes = %d", seededBytes, maxIndexedBytes)
 	}
 
-	index, err := s.loadRoot(t.Context(), lib)
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
 	if err != nil {
 		t.Fatalf("loadRoot() at exactly maxIndexedBytes of stored path = %v, want nil — the bound "+
 			"is a ceiling on what loadRoot will read, and an off-by-one here would refuse a root "+
@@ -3642,7 +3657,7 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 			runes, maxIndexedBytes)
 	}
 
-	index, err = s.loadRoot(t.Context(), lib)
+	index, err = s.loadRoot(t.Context(), lib, walkResult{})
 	if !errors.Is(err, errRootIndexTooLarge) {
 		t.Fatalf("loadRoot() one path past maxIndexedBytes (%d bytes in %d rows) = %v, want "+
 			"errRootIndexTooLarge — #524's bound: an index whose paths alone would cost more "+
@@ -3659,9 +3674,195 @@ func TestLoadRootRefusesAnIndexOverTheByteCap(t *testing.T) {
 	// The refusal does not self-heal, for the reason the row-count test
 	// gives: nothing scanRoot runs after a refused loadRoot can shrink the
 	// stored paths.
-	if _, err := s.loadRoot(t.Context(), lib); !errors.Is(err, errRootIndexTooLarge) {
+	if _, err := s.loadRoot(t.Context(), lib, walkResult{}); !errors.Is(err, errRootIndexTooLarge) {
 		t.Errorf("loadRoot() called again over the byte cap = %v, want errRootIndexTooLarge again — "+
 			"an ordinary rescan does not get a root past this bound on its own", err)
+	}
+}
+
+// TestLoadRootReapsTombstonesOverTheByteCapOldestFirst covers #376: a root
+// whose stored paths are over maxIndexedBytes only because of tombstones a
+// scan marked days ago is read after its oldest tombstones are reaped, rather
+// than refused until mediaFileReapAfter lets the ordinary reap take them. See
+// scenario 30 in the file header.
+func TestLoadRootReapsTombstonesOverTheByteCapOldestFirst(t *testing.T) {
+	// Attributes checked: loadRoot's error, the oldest tombstone's absence
+	// from index.byPath and ErrNotFound from MediaFiles().Get for it, the two
+	// newer tombstones in index.byPath with DeletedAt set, and
+	// len(index.files); then errRootIndexTooLarge, the zero rootIndex and the
+	// two remaining tombstones' DeletedAt once live rows alone are over.
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	// Every row is tw bytes of multibyte path, as in the byte-cap test above.
+	// The live rows leave room for exactly two tombstones; the third pushes the
+	// root one row's worth over, so reaping the oldest one brings it back to
+	// exactly maxIndexedBytes, which loads.
+	tw := maxIndexedBytes / byteCapRows
+	liveRows := byteCapRows - 2
+	if liveRows*tw != maxIndexedBytes-2*tw {
+		t.Fatalf("%d live rows of %d bytes are %d bytes, want maxIndexedBytes - 2*tw = %d",
+			liveRows, tw, liveRows*tw, maxIndexedBytes-2*tw)
+	}
+	live := make([]library.MediaFile, liveRows)
+	for i := range live {
+		live[i] = library.MediaFile{LibraryID: lib.ID, RelativePath: multibytePath(t, i, tw), Playable: true}
+	}
+	if _, err := s.db.MediaFiles().UpsertMany(t.Context(), live); err != nil {
+		t.Fatalf("seeding %d live rows: %v", liveRows, err)
+	}
+
+	// All three are well inside mediaFileReapAfter, so ReapTombstoned would
+	// take none of them, and they are inserted newest first so the oldest is
+	// not the first row the table holds.
+	now := time.Now().UTC().Truncate(time.Second)
+	stage := func(i int, age time.Duration) library.MediaFile {
+		t.Helper()
+
+		at := now.Add(-age)
+		stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:    lib.ID,
+			RelativePath: multibytePath(t, 9000+i, tw),
+			Playable:     true,
+			DeletedAt:    &at,
+		})
+		if err != nil {
+			t.Fatalf("seeding tombstone %d: %v", i, err)
+		}
+		readBack, err := s.db.MediaFiles().Get(t.Context(), stored.ID)
+		if err != nil || readBack.DeletedAt == nil {
+			t.Fatalf("tombstone %d read back as %+v, %v; want it stored with DeletedAt set", i,
+				readBack.DeletedAt, err)
+		}
+		return readBack
+	}
+	newest := stage(0, 1*24*time.Hour)
+	oldest := stage(1, 3*24*time.Hour)
+	middle := stage(2, 2*24*time.Hour)
+
+	index, err := s.loadRoot(t.Context(), lib, walkResult{})
+	if err != nil {
+		t.Fatalf("loadRoot() over maxIndexedBytes by one tombstone's worth = %v, want nil — #376: "+
+			"three tombstones a few days old are not a reason to refuse the root for thirty days "+
+			"when reaping the oldest one brings it back within the bound", err)
+	}
+	if _, ok := index.byPath[oldest.RelativePath]; ok {
+		t.Errorf("index.byPath still holds the oldest tombstone, want it reaped before the read")
+	}
+	if _, err := s.db.MediaFiles().Get(t.Context(), oldest.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("MediaFiles().Get() for the oldest tombstone = %v, want ErrNotFound", err)
+	}
+	for _, kept := range []library.MediaFile{middle, newest} {
+		entry, ok := index.byPath[kept.RelativePath]
+		if !ok {
+			t.Errorf("index.byPath lacks the tombstone %s, want it kept — only as many as the bound "+
+				"needs are reaped, oldest first", kept.ID)
+			continue
+		}
+		if entry.DeletedAt == nil {
+			t.Errorf("index.byPath[%s].DeletedAt = nil, want it still set", kept.ID)
+		}
+	}
+	if len(index.files) != liveRows+2 {
+		t.Errorf("loadRoot() returned %d files, want %d — every live row and the two newer tombstones",
+			len(index.files), liveRows+2)
+	}
+
+	// Live rows alone over the cap: no prefix of the tombstones fits, so
+	// nothing is reaped and the refusal stands. 2*tw+2 puts the live rows alone
+	// at maxIndexedBytes+2, so even both tombstones gone would not fit.
+	if _, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+		LibraryID:    lib.ID,
+		RelativePath: multibytePath(t, 9100, 2*tw+2),
+		Playable:     true,
+	}); err != nil {
+		t.Fatalf("seeding the wide live row: %v", err)
+	}
+
+	index, err = s.loadRoot(t.Context(), lib, walkResult{})
+	if !errors.Is(err, errRootIndexTooLarge) {
+		t.Fatalf("loadRoot() with the live rows alone over maxIndexedBytes = %v, want "+
+			"errRootIndexTooLarge — reaping every tombstone would not bring it within the bound", err)
+	}
+	if len(index.files) != 0 || index.byPath != nil {
+		t.Errorf("loadRoot() over the byte cap returned an index of %d files (byPath nil: %v), want "+
+			"the zero rootIndex", len(index.files), index.byPath == nil)
+	}
+	for _, kept := range []library.MediaFile{middle, newest} {
+		stored, err := s.db.MediaFiles().Get(t.Context(), kept.ID)
+		if err != nil || stored.DeletedAt == nil {
+			t.Errorf("the tombstone %s read back as DeletedAt %v, %v; want it kept and still marked — "+
+				"a reap that cannot make the root fit must take nothing", kept.ID, stored.DeletedAt, err)
+		}
+	}
+}
+
+// TestLoadRootSparesTombstonesTheWalkFoundAgain covers the case the early reap
+// must not get wrong: a mount that has just come back, whose tombstones this
+// scan's walk found present again and is about to resurrect. See scenario 31
+// in the file header.
+func TestLoadRootSparesTombstonesTheWalkFoundAgain(t *testing.T) {
+	// Attributes checked: loadRoot's error, the oldest and middle tombstones
+	// still in index.byPath with DeletedAt set, and the newest one's absence
+	// from index.byPath and ErrNotFound from MediaFiles().Get.
+	t.Parallel()
+
+	s, lib := reconciler(t)
+
+	// The same shape as the test above: room for two tombstones, three
+	// stored, so one has to go.
+	tw := maxIndexedBytes / byteCapRows
+	live := make([]library.MediaFile, byteCapRows-2)
+	for i := range live {
+		live[i] = library.MediaFile{LibraryID: lib.ID, RelativePath: multibytePath(t, i, tw), Playable: true}
+	}
+	if _, err := s.db.MediaFiles().UpsertMany(t.Context(), live); err != nil {
+		t.Fatalf("seeding %d live rows: %v", len(live), err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	stage := func(i int, age time.Duration) library.MediaFile {
+		t.Helper()
+
+		at := now.Add(-age)
+		stored, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+			LibraryID:    lib.ID,
+			RelativePath: multibytePath(t, 9000+i, tw),
+			Playable:     true,
+			DeletedAt:    &at,
+		})
+		if err != nil {
+			t.Fatalf("seeding tombstone %d: %v", i, err)
+		}
+		return stored
+	}
+	newest := stage(0, 1*24*time.Hour)
+	oldest := stage(1, 3*24*time.Hour)
+	middle := stage(2, 2*24*time.Hour)
+
+	// The oldest was walked and statted, the middle seen but unreadable: both
+	// count as present, exactly as applyProbes and removeVanished treat them.
+	walked := walkResult{
+		files:    []walkedFile{{relPath: oldest.RelativePath}},
+		retained: []string{middle.RelativePath},
+	}
+	index, err := s.loadRoot(t.Context(), lib, walked)
+	if err != nil {
+		t.Fatalf("loadRoot() = %v, want nil — the one unspared tombstone is enough to fit", err)
+	}
+	for _, kept := range []library.MediaFile{oldest, middle} {
+		entry, ok := index.byPath[kept.RelativePath]
+		if !ok || entry.DeletedAt == nil {
+			t.Errorf("index.byPath[%s] = %v, present %v; want the tombstone kept for this scan to "+
+				"resurrect — reaping it would cost its identifiers for space the scan takes straight back",
+				kept.ID, entry.DeletedAt, ok)
+		}
+	}
+	if _, ok := index.byPath[newest.RelativePath]; ok {
+		t.Errorf("index.byPath still holds the newest tombstone, want it reaped as the only one the walk did not see")
+	}
+	if _, err := s.db.MediaFiles().Get(t.Context(), newest.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("MediaFiles().Get() for the newest tombstone = %v, want ErrNotFound", err)
 	}
 }
 
@@ -3809,7 +4010,7 @@ func TestReconcileSeriesLookalikeFolders(t *testing.T) {
 		rescan := func(t *testing.T) []finding {
 			t.Helper()
 
-			index, err := s.loadRoot(t.Context(), lib)
+			index, err := s.loadRoot(t.Context(), lib, walkResult{})
 			if err != nil {
 				t.Fatalf("loading the index before a rescan: %v", err)
 			}

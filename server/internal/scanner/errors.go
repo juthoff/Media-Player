@@ -80,14 +80,21 @@ var errRootUnreadable = errors.New("scanner: a library root could not be read")
 // silently, asking for this.
 var errRootEmptied = errors.New("scanner: a library root that held files walked to nothing")
 
-// errRootIndexTooLarge is what loadRoot returns when the index already holds
+// errRootIndexTooLarge is what loadRoot returns when the index still holds
 // more media_file rows for one root than maxIndexedFiles allows, or more bytes
-// of relative path than maxIndexedBytes does, both checked before a single row
-// is read.
+// of relative path than maxIndexedBytes does, once its early reap has run —
+// both checked before a single row is read.
+//
+// Still, because a root over either bound first gives up just enough of its
+// oldest tombstones to fit (MediaFileRepo.ReapOldestTombstonedToFit, ADR
+// 0014). Tombstones alone therefore no longer hold a root here: reaching this
+// means the live rows, plus any tombstones the walk just found present again
+// and so spared, exceed a bound by themselves, and the reap took nothing.
 //
 // The index does not shrink on its own. Only removeVanished retires a row —
-// it tombstones it, and only a tombstoned row is ever reaped once
-// mediaFileReapAfter has passed — and scanRoot skips that pass for any root
+// it tombstones it, and only a tombstoned row is ever reaped, once
+// mediaFileReapAfter has passed or early as above — and scanRoot skips that
+// pass for any root
 // whose walk was truncated or whose pruned-byte budget ran out
 // (walkResult.truncated, walkResult.prunedIncomplete — see reconcile.go's
 // "Nothing is dropped silently" reasoning for why). A root a household, or
@@ -104,7 +111,8 @@ var errRootEmptied = errors.New("scanner: a library root that held files walked 
 //
 // Unlike a truncated walk, an ordinary rescan does not get a root past this
 // on its own: nothing below loadRoot ever runs again for a root that trips
-// it, so nothing removeVanished would prune is ever pruned. Getting the root
+// it, so nothing removeVanished would prune is ever pruned, and the early reap
+// has nothing to offer a root whose live rows are what is over. Getting the root
 // scanning again means clearing whatever kept its walk truncated or its
 // pruned-byte budget spent, or pruning its excess rows directly — the same
 // trade errRootEmptied already makes for a different failure, where only an

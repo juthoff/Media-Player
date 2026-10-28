@@ -7,6 +7,10 @@ Extended 2026-10-28 by [0013](0013-reap-a-tombstoned-slot-holder-when-a-present-
 for [#375](https://github.com/juthoff/Media-Player/issues/375): a tombstoned file a complete walk
 confirmed gone is reaped at once when a present file claims its episode slot, closing the
 thirty-day collision this record's Consequences describe.
+Extended 2026-10-28 by [0014](0014-reap-the-oldest-tombstones-when-a-root-is-over-its-index-ceiling.md)
+for [#376](https://github.com/juthoff/Media-Player/issues/376): a root over its index ceiling first
+reaps just enough of its oldest tombstones to fit, sparing any this scan's walk found present, so
+tombstones alone no longer hold a root refused for the length of the window.
 
 ## Context
 

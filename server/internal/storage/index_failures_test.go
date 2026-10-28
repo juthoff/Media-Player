@@ -560,6 +560,29 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("measuring a root against a closed index reports the pool", func(t *testing.T) {
+		// Attributes checked: the error naming the measuring step and the closed
+		// pool, and both figures returned alongside it.
+		t.Parallel()
+
+		count, bytes, err := closedIndex(t).MediaFiles().MeasureByLibrary(t.Context(), "lb_absent")
+
+		if err == nil {
+			t.Fatalf("MeasureByLibrary() against a closed index = nil, want an error: loadRoot "+
+				"bounds its read on these figures, and zeros it believed would let it list a root "+
+				"of any size; it returned %d, %d", count, bytes)
+		}
+		if want := "measuring indexed files"; !strings.Contains(err.Error(), want) {
+			t.Errorf("MeasureByLibrary() = %v, want the message to carry %q", err, want)
+		}
+		if want := "closed"; !strings.Contains(err.Error(), want) {
+			t.Errorf("MeasureByLibrary() = %v, want the message to say the pool was %q", err, want)
+		}
+		if count != 0 || bytes != 0 {
+			t.Errorf("MeasureByLibrary() returned %d, %d alongside %v, want 0, 0", count, bytes, err)
+		}
+	})
+
 	t.Run("tombstoning a file against a closed index is reported", func(t *testing.T) {
 		// Attributes checked: the error naming the tombstoning step and the closed pool.
 		t.Parallel()

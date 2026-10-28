@@ -30,6 +30,7 @@ is postdate it silently, which is why its **Status** carries both dates.
 | [0011](0011-tombstone-and-reap-vanished-media-files.md) | Tombstone a vanished file and reap it after 30 days |
 | [0012](0012-keep-the-image-id-as-the-cache-filename.md) | Keep the image id as the cached frame's filename |
 | [0013](0013-reap-a-tombstoned-slot-holder-when-a-present-file-claims-it.md) | Reap a tombstoned slot holder when a present file claims its slot |
+| [0014](0014-reap-the-oldest-tombstones-when-a-root-is-over-its-index-ceiling.md) | Reap the oldest tombstones when a root is over its index ceiling |
 
 ## Writing a new one
 

@@ -322,7 +322,9 @@ func (r *MediaFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]
 // against and why. Unfiltered on deleted_at for the same reason ListByLibrary
 // is: it has to bound what that call is about to read, tombstoned rows and
 // all. A count alone does not bound the bytes of that read; PathBytesByLibrary
-// is the byte half, checked right after this.
+// is the byte half, and loadRoot reads the two together through
+// MeasureByLibrary, ahead of an optional early reap
+// (ReapOldestTombstonedToFit) and a recount after it.
 func (r *MediaFileRepo) CountByLibrary(ctx context.Context, libraryID string) (int, error) {
 	var count int
 	err := r.db.reader.QueryRowContext(ctx,
@@ -336,8 +338,9 @@ func (r *MediaFileRepo) CountByLibrary(ctx context.Context, libraryID string) (i
 // PathBytesByLibrary returns how many bytes of relative path the index holds
 // under a root, tombstoned rows included, without materializing a row in Go.
 //
-// scanner.loadRoot checks this alongside CountByLibrary, before ListByLibrary,
-// because a count alone does not bound what that call decodes: every path it
+// scanner.loadRoot checks this figure, through MeasureByLibrary, alongside
+// CountByLibrary's, before ListByLibrary, because a count alone does not bound
+// what that call decodes: every path it
 // returns is a fresh copy, and a row's path can run to many kilobytes. See that
 // package's maxIndexedBytes. octet_length rather than length, because length()
 // counts characters for TEXT. Both columns it reads live in
@@ -356,6 +359,27 @@ func (r *MediaFileRepo) PathBytesByLibrary(ctx context.Context, libraryID string
 		return 0, fmt.Errorf("summing indexed path bytes: %w", translate(err))
 	}
 	return total, nil
+}
+
+// MeasureByLibrary returns CountByLibrary's row count and PathBytesByLibrary's
+// path bytes for a root in one query, tombstoned rows included, so the two
+// figures come from one snapshot. It is what scanner.loadRoot bounds its read
+// by, before and after an early reap, and what ReapOldestTombstonedToFit works
+// out its excess from; keeping all of them on this one statement is what keeps
+// the reap's arithmetic and the caller's recount agreeing.
+func (r *MediaFileRepo) MeasureByLibrary(ctx context.Context, libraryID string) (int, int64, error) {
+	var (
+		count int
+		total int64
+	)
+	// COALESCE for the same empty-root reason as PathBytesByLibrary's.
+	err := r.db.reader.QueryRowContext(ctx,
+		`SELECT COUNT(*), COALESCE(SUM(OCTET_LENGTH(relative_path)), 0) FROM media_file WHERE library_id = ?`,
+		libraryID).Scan(&count, &total)
+	if err != nil {
+		return 0, 0, fmt.Errorf("measuring indexed files: %w", translate(err))
+	}
+	return count, total, nil
 }
 
 // Tombstone marks a file as no longer found, without deleting its row or
@@ -542,8 +566,12 @@ const reapChunkSize = 500
 //
 // This is the age-based reap, not the only one: ReapTombstonedIDs removes
 // named rows regardless of age, for a tombstoned file whose episode slot a
-// present file claims (#375). Neither replaces the other — a row nothing
-// claims still waits out the full window here.
+// present file claims (#375), and ReapOldestTombstonedToFit removes a root's
+// oldest tombstones regardless of age when the root is over the scanner's
+// index ceiling and reaping them can bring it back within (#376). None
+// replaces another — a row nothing
+// claims, under a root within its ceiling, still waits out the full window
+// here.
 //
 // Progress rows referencing a reaped title are orphaned by this exactly as
 // they already are by any write that deletes and re-creates a title's row:
@@ -604,9 +632,10 @@ func (r *MediaFileRepo) ReapTombstoned(ctx context.Context, libraryID string, be
 // ReapTombstonedIDs permanently removes those of ids that belong to libraryID
 // and are still tombstoned, firing the same ON DELETE CASCADE ReapTombstoned
 // does — but regardless of how long ago they were tombstoned. It exists for
-// the scanner's one case where waiting out the retention window is wrong: a
-// tombstoned file's episode still holding an episode slot that a file the
-// walk found present is claiming (#375). The caller has proved the old file
+// one of the scanner's two cases where waiting out the retention window is
+// wrong (ReapOldestTombstonedToFit is the other): a tombstoned file's episode
+// still holding an episode slot that a file the walk found present is
+// claiming (#375). The caller has proved the old file
 // gone with a complete walk, and the present file is the better claim on the
 // slot, so the resurrection window ADR 0011 keeps buys nothing there. It
 // returns how many media_file rows were reaped, cascaded rows excluded.
@@ -670,6 +699,144 @@ func (r *MediaFileRepo) ReapTombstonedIDs(ctx context.Context, libraryID string,
 		return 0, fmt.Errorf("reaping tombstoned files by id: %w", err)
 	}
 	return reaped, nil
+}
+
+// ReapOldestTombstonedToFit permanently removes the oldest tombstoned files
+// under a root — just enough of them, oldest deleted_at first and id breaking
+// a tie, that what remains holds no more than maxRows rows and maxBytes bytes
+// of relative path — firing the same ON DELETE CASCADE ReapTombstoned does.
+// It returns how many media_file rows were reaped, cascaded rows excluded.
+//
+// It exists for scanner.loadRoot's ceiling (#376): CountByLibrary and
+// PathBytesByLibrary count tombstoned rows because ListByLibrary reads them,
+// so tombstones still inside the retention window could otherwise hold a root
+// over that ceiling and have every scan refused until ReapTombstoned's age
+// cutoff caught up. Oldest first, because those are the rows that have gone
+// longest without their mount coming back.
+//
+// A tombstone for which spare reports true is never taken, however old: the
+// scanner spares every path its walk just found present, since this scan is
+// about to resurrect those rows and reaping one would cost its identifiers for
+// space the same scan takes straight back. A nil spare spares nothing.
+//
+// A root already within both bounds is left alone, and so is one that no set
+// of unspared tombstones can bring within them — its live rows alone exceed a
+// bound, or would together with what is spared: the caller refuses it
+// regardless, and reaping would only throw away resurrection windows for a
+// scan that never runs.
+//
+// The rows to reap are chosen first, by streaming the root's tombstones in
+// age order until the excess is covered, so only their identifiers are held,
+// never the whole backlog. They are then deleted tombstoneManyChunkSize at a
+// time — the bound-parameter ceiling an IN list of identifiers is held to —
+// each chunk its own transaction for the writer-hold reason reapChunkSize
+// documents, with
+// ReapTombstoned's failure semantics. Re-checking deleted_at IS NOT NULL on
+// every chunk means a row resurrected since it was chosen is never reaped.
+func (r *MediaFileRepo) ReapOldestTombstonedToFit(
+	ctx context.Context,
+	libraryID string,
+	maxRows int,
+	maxBytes int64,
+	spare func(relativePath string) bool,
+) (int, error) {
+	rows, bytes, err := r.MeasureByLibrary(ctx, libraryID)
+	if err != nil {
+		return 0, err
+	}
+	if rows <= maxRows && bytes <= maxBytes {
+		return 0, nil
+	}
+
+	// One excess is negative when only the other bound is over; the covering
+	// walk counts that half as already met.
+	ids, err := r.oldestTombstonesCovering(ctx, libraryID, rows-maxRows, bytes-maxBytes, spare)
+	if err != nil {
+		return 0, err
+	}
+
+	var reaped int
+	args := make([]any, min(len(ids), tombstoneManyChunkSize)+1)
+	for len(ids) > 0 {
+		chunk := ids[:min(len(ids), tombstoneManyChunkSize)]
+		ids = ids[len(chunk):]
+
+		args[0] = libraryID
+		for i, id := range chunk {
+			args[i+1] = id
+		}
+		idPlaceholders := tombstoneManyPlaceholders
+		if len(chunk) != tombstoneManyChunkSize {
+			idPlaceholders = placeholders(len(chunk))
+		}
+		var chunkReaped int64
+		err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx,
+				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`,
+				args[:len(chunk)+1]...)
+			if err != nil {
+				return err
+			}
+			// As in ReapTombstoned, RowsAffected excludes the cascaded rows.
+			chunkReaped, err = result.RowsAffected()
+			return err
+		})
+		if err != nil {
+			return reaped, fmt.Errorf("reaping the oldest tombstoned files: %w", err)
+		}
+		reaped += int(chunkReaped)
+	}
+	return reaped, nil
+}
+
+// oldestTombstonesCovering returns the identifiers of a root's oldest
+// unspared tombstones, in (deleted_at, id) order, stopping at the first prefix
+// whose removal frees at least excessRows rows and excessBytes bytes of
+// relative path. It returns nil when every unspared tombstone together is not
+// enough, so ReapOldestTombstonedToFit reaps nothing for a root it cannot
+// bring within its bounds.
+//
+// Paths are measured with len, the UTF-8 byte count, which is what
+// OCTET_LENGTH reports for the TEXT column PathBytesByLibrary sums.
+func (r *MediaFileRepo) oldestTombstonesCovering(
+	ctx context.Context,
+	libraryID string,
+	excessRows int,
+	excessBytes int64,
+	spare func(relativePath string) bool,
+) ([]string, error) {
+	// Served by media_file_tombstoned, whose (library_id, deleted_at) order is
+	// the one asked for; id only breaks ties within one second.
+	rows, err := r.db.reader.QueryContext(ctx, `
+		SELECT id, relative_path FROM media_file
+		 WHERE library_id = ? AND deleted_at IS NOT NULL
+		 ORDER BY deleted_at, id`,
+		libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing tombstoned files to reap: %w", translate(err))
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id, relativePath string
+		if err := rows.Scan(&id, &relativePath); err != nil {
+			return nil, fmt.Errorf("listing tombstoned files to reap: %w", translate(err))
+		}
+		if spare != nil && spare(relativePath) {
+			continue
+		}
+		ids = append(ids, id)
+		excessRows--
+		excessBytes -= int64(len(relativePath))
+		if excessRows <= 0 && excessBytes <= 0 {
+			return ids, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing tombstoned files to reap: %w", translate(err))
+	}
+	return nil, nil
 }
 
 // scanMediaFile reads one media_file row in mediaFileColumns order.
