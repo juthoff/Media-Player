@@ -46,9 +46,10 @@
 //     the repositories in repository_test.go, where a bogus parent has to come
 //     back as ErrConflict; this file only pins the setting that makes it
 //     possible.
-//   - The pool sizes. One writer and four readers are policy rather than
-//     behaviour, and a test asserting SetMaxOpenConns would only restate the
-//     line that sets it.
+//   - The pool bounds as configuration. One writer and four readers are policy
+//     rather than behaviour, and a test asserting SetMaxOpenConns would only
+//     restate the line that sets it. That every connection within those bounds
+//     is already open when Open returns is behaviour, and seal_test.go pins it.
 package storage
 
 import (
@@ -60,6 +61,15 @@ import (
 	"strings"
 	"testing"
 )
+
+// driverName is the name modernc.org/sqlite registers itself under, for the
+// tests in this package that open a connection of their own through the
+// registry. It differs from the cgo driver's "sqlite3", so a dependency that
+// reintroduced cgo would fail to find it rather than silently working.
+//
+// Here and not in storage.go because Open no longer goes through the registry:
+// its pools are built from sqlite.NewConnector, in connector.go.
+const driverName = "sqlite"
 
 // pragmasOf returns the `_pragma` values a DSN carries, in the order they appear
 // in the query string.

@@ -123,10 +123,23 @@
 // It narrows the exposure without closing it, and the difference is worth
 // knowing. The driver takes a path and never a descriptor, so the check and the
 // open are two resolutions of one name — something planted once and met by
-// every boot becomes a window an attacker has to hit. What removes the attack
-// instead of narrowing it is the group-write the directory loses above, and that
-// control does not fail quietly: a /data still writable by somebody else after
-// the chmod refuses the start.
+// every boot becomes a window an attacker has to hit. That window is Open and
+// nothing after it: every connection either pool will hold is opened there,
+// and the pools are then sealed, so once Open returns nothing in the process
+// resolves these names to open them again (see sealedConnector). After it,
+// SQLite only looks a name up — a link swapped in at the index makes the next
+// write fail SQLITE_READONLY_DBMOVED rather than follow it — and unlinks the two
+// WAL companions at the last close. Inside it, a plant still lands — one still
+// standing once the readers are open is caught by a second check before the
+// seal, which also requires the index to be the very file the writer opened,
+// and refuses the boot — and a pipe at the shared-memory file parks its open
+// while holding the driver's process-wide mutex, stalling every SQLite open and
+// close in the process. The seal's price is availability: a connection a pool
+// loses is not replaced, the pool's ceiling drops to what it still holds, and
+// the shortfall costs concurrency until a restart; see [ADR 0015]. What removes the
+// attack instead of narrowing it is the group-write the directory loses above,
+// and that control does not fail quietly: a /data still writable by somebody
+// else after the chmod refuses the start.
 //
 // It has to, because the gate above reads the file type and nothing else, and
 // one of these four names can be planted with an ordinary file. A rollback
@@ -220,6 +233,13 @@
 // that arrived wide open, there is nothing to refuse and a plant is reported as
 // itself.
 //
+// ErrIndexReopenRefused is the sixth, and the one of these four that is not
+// confined to startup: it is what a sealed pool answers a request for a
+// connection it no longer has. Nothing above this package matches on it — a
+// handler meets it as an ordinary fault and answers 500 — and its text names no
+// path, so it is safe to log beside a request; the path is in the Error record
+// the refusal writes once per pool.
+//
 // ErrNotFound is the only sentinel safe to render to a client as it stands —
 // it always arrives bare, and its message adds nothing to say. ErrConflict is
 // safe to match on with errors.Is but not to render: translate wraps it around
@@ -251,4 +271,5 @@
 // within the same second as the last scan.
 //
 // [ADR 0009]: https://github.com/juthoff/Media-Player/blob/main/docs/decisions/0009-refuse-to-start-rather-than-boot-a-doubtful-index.md
+// [ADR 0015]: https://github.com/juthoff/Media-Player/blob/main/docs/decisions/0015-seal-the-index-pools-once-open-has-filled-them.md
 package storage

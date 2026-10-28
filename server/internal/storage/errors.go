@@ -141,6 +141,25 @@ var (
 	// host, while one it may open and may not chmod needs a second uid or an
 	// owner-settable immutable flag. The test files record which is which.
 	ErrDataDirWritable = errors.New("storage: the data directory is writable by others")
+
+	// ErrIndexReopenRefused reports that a pool needed a connection Open did not
+	// leave it, and that this package refused to open one. Every connection
+	// either pool will ever hold is opened inside Open, between
+	// refusePlantedIndex and the seal; see sealedConnector for why a later one is
+	// refused rather than opened.
+	//
+	// Unlike the three startup sentinels above it can reach a request: the one
+	// that first finds a pool short of a connection gets it — after which the
+	// pool's ceiling drops to what it holds and later requests wait instead — and
+	// so does every request to a pool that has lost all of its connections.
+	// translate passes it through unchanged, so a handler sees a fault and
+	// answers 500. That is why its text names no path and no mode — the operator
+	// learns which index from the Error record the refusal logs, once per pool,
+	// not from the response.
+	//
+	// The way out is a restart, which runs every startup check again before
+	// anything is opened.
+	ErrIndexReopenRefused = errors.New("storage: refusing to reopen the index after startup")
 )
 
 // translate converts a driver error into one of this package's sentinels,

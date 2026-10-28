@@ -13,25 +13,21 @@ import (
 	"strings"
 	"syscall"
 
-	// The pure-Go SQLite driver, registered as "sqlite". It is not the cgo one
-	// on purpose: this binary cross-compiles to a static linux/arm64 executable
-	// and must build with CGO_ENABLED=0.
-	_ "modernc.org/sqlite"
-
 	"github.com/juthoff/Media-Player/server/migrations"
 )
-
-// driverName is the name modernc.org/sqlite registers itself under. It differs
-// from the cgo driver's "sqlite3", which is the whole point: a dependency that
-// reintroduced cgo would fail to find this name rather than silently working.
-const driverName = "sqlite"
 
 // defaultMaxReaders is how many concurrent readers the index serves.
 //
 // Four rather than one, because reads no longer queue behind the writer under
 // WAL, and four rather than many, because the readers on this box are a handful
-// of browser tabs on a home network and each connection costs a file handle and
-// a page cache.
+// of browser tabs on a home network.
+//
+// Every one of them is opened at startup rather than on demand — Open
+// materialises the whole pool before sealing it, see sealedConnector — so the
+// bound is also what the process pays from boot, not a ceiling it may never
+// reach: per reader a connection and its page cache, a file handle on the index
+// and one on the write-ahead log. Raising it costs that much more memory and two
+// more descriptors per reader whether or not anybody reads.
 const defaultMaxReaders = 4
 
 // dataDirMode is the mode requested when the data directory is created.
@@ -219,6 +215,19 @@ type DB struct {
 // applied before the server accepts a request" true by construction: there is
 // no window in which a caller holds an un-migrated handle.
 //
+// Every connection either pool will ever hold is opened before Open returns —
+// one writer and opts.MaxReaders readers, each with its write-ahead log already
+// open — and both pools are then sealed, so nothing afterwards hands the driver
+// the index path again; see sealedConnector. Two consequences reach the caller.
+// A pool that loses a connection is never given another: the request that
+// finds it short gets ErrIndexReopenRefused, the pool's ceiling drops to what it
+// still holds so the requests after it wait instead, and a pool left with none
+// refuses every request until the process restarts. And a
+// statement whose context is cancelled runs to completion rather than being
+// interrupted: database/sql still stops waiting for it and rolls back its
+// transaction, but SQLite finishes the statement, because an interrupted
+// connection would be discarded and could not be replaced.
+//
 // It also changes permissions on paths the caller supplied, which is a side
 // effect worth stating rather than discovering. The parent directory loses
 // group-write and every bit belonging to anyone else if it had them, and the
@@ -282,9 +291,10 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 
 	// INVARIANT: after tightenDataDir has taken away the ability to plant at these
-	// names, and before the first open(2) — which sql.Open defers to the
-	// PingContext below, so it is the ping this has to precede rather than the
-	// sql.Open it sits above.
+	// names, and before the first open(2). Building a connector and sql.OpenDB
+	// over it open nothing; the first open is the writer connector's Connect,
+	// reached through writer.PingContext below, so it is the ping this has to
+	// precede rather than the constructors it sits above.
 	//
 	// "Before" is load-bearing for one of the two refusals rather than merely
 	// tidy. A link the ping reaches has already been followed and there is
@@ -300,26 +310,35 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		maxReaders = defaultMaxReaders
 	}
 
-	writer, err := sql.Open(driverName, dsn(path, false))
+	writerConnector, err := newSealedConnector(path, false, opts.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("opening the index: %w", err)
 	}
+	writer := sql.OpenDB(writerConnector)
 	// One connection, because SQLite serialises writes anyway. Making that
 	// explicit means a write transaction can never wait on a second connection
 	// it would deadlock against.
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
-	// Connections are never recycled: every one of them has to run the pragma
-	// set on the way up, so a closed idle connection is work to redo for
-	// nothing. There is one writer and Options.MaxReaders readers, four by
-	// default — a bound rather than a fixed number, since that field is the
-	// caller's.
+	// Connections are never recycled: once the pools are sealed a closed
+	// connection is never replaced, so retiring one for idleness or age would
+	// shrink the pool for good. There is one writer and Options.MaxReaders
+	// readers, four by default — a bound rather than a fixed number, since that
+	// field is the caller's.
 	writer.SetConnMaxIdleTime(0)
 	writer.SetConnMaxLifetime(0)
 
 	if err := writer.PingContext(ctx); err != nil {
 		writer.Close()
 		return nil, fmt.Errorf("opening the index: %w", err)
+	}
+	// The identity of the file the writer just opened, read back by name. On a
+	// fresh install this is the first moment there is a file to read it from.
+	// Compared again before the seal; see the check there.
+	opened, err := os.Lstat(path)
+	if err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("opening the index: reading back %s: %w", path, withoutPath(err))
 	}
 
 	db := &DB{writer: writer, logger: opts.Logger}
@@ -343,33 +362,107 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	// have query_only connections observing a schema mid-change, and would make
 	// the failure path above have two handles to close instead of one.
 	//
-	// refusePlantedIndex is deliberately not repeated here, and repeating it would
-	// not buy what it looks like it buys. Every connection this pool opens later
-	// resolves the same name again — this pool is bounded by Options.MaxReaders
-	// and the ping below materialises the first of them — so the guarantee this
-	// package can make is about the name as it stood at startup, not about every
-	// open for the life of the process.
-	// A second call here would narrow one window of several while implying an
-	// atomicity a path-taking driver cannot have. See refusePlantedIndex, "What
-	// this does not close".
-	reader, err := sql.Open(driverName, dsn(path, true))
+	// What keeps a plant out of the connections opened below is that they are
+	// opened now, inside the same Open that ran refusePlantedIndex, that the
+	// names are checked once more after them, and that nothing opens another once
+	// Open returns. See sealedConnector.
+	readerConnector, err := newSealedConnector(path, true, opts.Logger)
 	if err != nil {
 		writer.Close()
 		return nil, fmt.Errorf("opening the index for reading: %w", err)
 	}
+	reader := sql.OpenDB(readerConnector)
+	// INVARIANT: idle bound equal to the open bound and no lifetimes, here and on the writer.
+	// Both pools are sealed below, so a connection retired for idleness or age is gone for good.
 	reader.SetMaxOpenConns(maxReaders)
 	reader.SetMaxIdleConns(maxReaders)
 	reader.SetConnMaxIdleTime(0)
 	reader.SetConnMaxLifetime(0)
 
-	if err := reader.PingContext(ctx); err != nil {
+	if err := materialiseReaders(ctx, reader, maxReaders); err != nil {
 		reader.Close()
 		writer.Close()
 		return nil, fmt.Errorf("opening the index for reading: %w", err)
 	}
+	// Counted rather than trusted, because the seal below makes a shortfall
+	// permanent: a pool sealed one connection short stays that way until restart.
+	if open := writer.Stats().OpenConnections; open != 1 {
+		reader.Close()
+		writer.Close()
+		return nil, fmt.Errorf("opening the index: the writer holds %d connections, want 1", open)
+	}
+	if open := reader.Stats().OpenConnections; open != maxReaders {
+		reader.Close()
+		writer.Close()
+		return nil, fmt.Errorf("opening the index for reading: the reader holds %d connections, want %d",
+			open, maxReaders)
+	}
+	// The readers above were opened by name, after a migration that can take as
+	// long as the schema likes, and nothing since refusePlantedIndex has looked at
+	// what that name points to. A link or another index put there in between would
+	// leave the readers serving a file the writer never opened, and after the seal
+	// that split would last until restart. So the names are checked again, and the
+	// index has to be the very file the writer opened.
+	//
+	// Still two resolutions rather than one: a swap that lands after the readers
+	// opened and is undone before this runs goes unseen. What it turns into a
+	// refused boot is the swap that is still there, which is every one that was
+	// not timed against this check.
+	if err := refusePlantedIndex(path); err != nil {
+		reader.Close()
+		writer.Close()
+		return nil, err
+	}
+	if now, err := os.Lstat(path); err != nil || !os.SameFile(opened, now) {
+		reader.Close()
+		writer.Close()
+		return nil, fmt.Errorf("opening the index: %s was replaced while it was being opened; "+
+			"restart to open whichever file is there now from the start", path)
+	}
 	db.reader = reader
 
+	// Last, so that every connection above was opened while the connectors still
+	// would. From here on the driver is never handed the index path again.
+	writerConnector.seal(writer)
+	readerConnector.seal(reader)
 	return db, nil
+}
+
+// materialiseReaders opens every connection the reader pool is allowed, and
+// leaves each with its write-ahead log open, before the pool is sealed.
+//
+// Held all at once, because a pool asked for one connection n times hands back
+// the same one n times; only n held together are n connections. Each reads the
+// schema, because a connection opens its write-ahead log on its first read and
+// not before — and that first read is also where it would probe for a hot
+// journal, by name. Done now, both happen while refusePlantedIndex's answer is
+// still the current one.
+//
+// The pool keeps them afterwards because MaxIdleConns equals MaxOpenConns and
+// neither lifetime is set: a connection released here goes back to idle and is
+// never closed for age.
+func materialiseReaders(ctx context.Context, reader *sql.DB, n int) error {
+	conns := make([]*sql.Conn, 0, n)
+	defer func() {
+		for _, conn := range conns {
+			// Hands the connection back to the pool rather than closing it. The only
+			// error a *sql.Conn returns here is ErrConnDone, for one already
+			// returned, which none of these has been.
+			conn.Close()
+		}
+	}()
+	for range n {
+		conn, err := reader.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		conns = append(conns, conn)
+		var tables int
+		if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&tables); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tightenDataDir reports a data directory the rest of the machine can get into,
@@ -856,11 +949,13 @@ func indexPaths(path string) []string {
 // opening it. The name whose absence from this list was argued hardest turned
 // out to be the cheapest of the four to hang a boot with.
 //
-// That probe runs once per connection rather than once per boot, which matters
-// for the window described below. It is guarded on the pager having no
-// write-ahead log open yet, and a connection's first read transaction is the
-// only time that holds — but the pools open connections lazily, so the reader
-// created for a request hours from now runs it too.
+// That probe runs once per connection rather than once per boot, which is why
+// it matters where connections are created. It is guarded on the pager having
+// no write-ahead log open yet, and a connection's first read transaction is the
+// only time that holds. Every connection either pool holds is created inside
+// Open, and materialiseReaders gives each reader its first read there, so the
+// probe runs only inside Open, in the window described below, and never for a
+// request.
 //
 // A path that cannot be checked at all fails the open as well, but as an
 // ordinary fault: the error is wrapped rather than carrying either sentinel, so
@@ -901,9 +996,9 @@ func indexPaths(path string) []string {
 // wants to identify, and opening one is not free of consequence.
 //
 // What this package genuinely cannot do is ask for O_NONBLOCK on the open that
-// matters. The driver takes a DSN and opens the path whenever it likes, with
-// flags belonging to the version go.mod pins, so a check that runs before it is
-// the only place the file type can be read at all.
+// matters. The driver takes a DSN and opens the path itself, with flags
+// belonging to the version go.mod pins, so a check that runs before it is the
+// only place the file type can be read at all.
 //
 // Not filepath.EvalSymlinks either. It resolves every component, and only the
 // last one is in question here: a /data that is itself a link to whichever
@@ -942,11 +1037,33 @@ func indexPaths(path string) []string {
 // path. What it converts is the shape of the exposure — from a link planted
 // once and followed by every boot after it, to a window an attacker has to hit.
 //
-// Nor is that window only the boot. Both pools open connections lazily, so a
-// reader connection created hours later resolves index.db again, and this check
-// has long since run. What this function guarantees is the state of the name at
-// startup; holding a descriptor open across the process would be the only way
-// to say more, and the driver has nowhere to put one.
+// That window is Open itself, not the life of the process. Every connection
+// either pool will hold is opened inside Open, between this check and the seal,
+// and once Open returns nothing in the process resolves these four names to
+// open them again — see sealedConnector. Inside the window a plant still lands.
+// A symbolic link swapped in at index.db while the writer migrates would put
+// the readers opened after it onto another file than the writer's. A
+// non-regular plant still parks open(2) as described above, and at -shm — or at
+// the -shm beside a link's target, which is derived from the resolved name — it
+// parks while holding the driver's process-wide unix mutex, which every SQLite
+// open and close in the process takes. That is a stall of the whole service,
+// not of one connection: nothing else in the binary can open or close a
+// database until the pipe gets a writer.
+//
+// After Open, what SQLite still does by name is lookups and unlinks, not opens.
+// The writer stats index.db to notice a database moved under it, so a link or
+// file swapped in there after boot makes its next write answer
+// SQLITE_READONLY_DBMOVED — a loud failure rather than a redirect. And the last
+// close at shutdown unlinks -wal and -shm by name. Neither reads a page from
+// whatever stands at those names.
+//
+// The seal has a price, and it is availability. A connection either pool loses
+// — closed by database/sql as bad, or wanted beyond what Open gave it — is never
+// replaced, so until the process restarts the pool is that much smaller. The
+// request that finds it short gets ErrIndexReopenRefused rather than a
+// connection opened by a name this process can no longer vouch for, and the
+// pool's ceiling drops so that the ones after it queue for what is left. The
+// restart that mends it runs this check again first.
 //
 // The control that removes the attack rather than narrowing it is
 // tightenDataDir, which clears group-write so that nobody but the owner can put
@@ -957,7 +1074,8 @@ func indexPaths(path string) []string {
 // What is left over once that control holds is worth naming, because it is not
 // nothing — and because this function covers only part of it. A mode widened
 // after the directory was narrowed, by its owner or by root, arrives inside the
-// window below. An attacker running as this server's own uid is excluded by no
+// window above, or after it, where all it reaches is the lookups and unlinks
+// described there. An attacker running as this server's own uid is excluded by no
 // directory mode anywhere: for them these four names are as writable as any
 // other file this process owns. On a volume with NFSv4-style access control
 // lists an entry can grant write with no mode bit set, which the control above

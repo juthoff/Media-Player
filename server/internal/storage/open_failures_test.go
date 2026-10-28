@@ -54,24 +54,18 @@
 //     directory, which Linux's getcwd notices and darwin's does not, while this
 //     one makes the directory's own name longer than any getcwd buffer and then
 //     seals the ancestor os.Getwd would otherwise walk back through
-//  69. the driver this build pins leaves sql.Open nothing to fail on — checks:
-//     the error sql.Open returns for a data source no driver here can have
-//     validated, and whether the driver registered under that name implements
-//     driver.DriverContext. It asserts the premise of the out-of-scope note
-//     below rather than a branch of Open, so that a version bump which makes
-//     those two branches reachable arrives as a red test
+//
+// Scenario 69 is retired. It pinned that sql.Open had nothing to fail on, which
+// stopped mattering when Open stopped calling it; the premise that replaced it is
+// scenario 186, in seal_test.go.
 //
 // Out of scope:
-//   - sql.Open failing, for either pool: storage.go:304.16,306.3 for the writer
-//     and storage.go:356.16,359.3 for the reader. Both are unreachable for as
-//     long as the pinned modernc.org/sqlite has no OpenConnector, because without
-//     driver.DriverContext database/sql's Open does nothing but look the driver
-//     name up in a registry this package's own blank import has already
-//     populated: it validates no data source, opens no file and takes no
-//     connection, so there is no string that reaches an error there and no seam
-//     to inject one without changing Open's signature. Scenario 69 reads that
-//     premise back off the registered driver rather than out of its source, so
-//     the note expires loudly instead of quietly.
+//   - Building either pool's connector failing. sqlite.NewConnector rejects only
+//     a query string that does not parse or names two VFSes, dsn builds neither,
+//     and there is no seam to inject one without changing Open's signature.
+//     Scenario 186 in seal_test.go reads that premise back off the driver for
+//     every path shape dsn_test.go stages, so the note expires loudly instead of
+//     quietly.
 //   - What Open does with a path that is planted or a directory that is open to
 //     the machine. Those are the three sentinels, and they have four files of
 //     their own; every scenario here stages a directory this process owns.
@@ -80,7 +74,6 @@ package storage_test
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"io"
 	"io/fs"
@@ -103,18 +96,6 @@ import (
 // what this scenario is about is a file with content that is not a database,
 // which is what a restored backup of the wrong thing looks like.
 var notADatabase = []byte(strings.Repeat("this file is not a database\n", 128))
-
-// storageDriverName is the name modernc.org/sqlite registers itself under, and
-// the one storage.go's own driverName constant holds.
-//
-// Written out rather than exported across the package boundary, which is the
-// trade tighten_immutable_darwin_test.go's ufImmutableFile records for a
-// different value: this file is external, the constant is an internal detail,
-// and exporting one so a single scenario can read it is the worse of the two.
-// Nothing is lost by the duplication, because the name is the driver's and not
-// this package's — a mismatch would mean storage.go had started opening a
-// database through some other driver, which no scenario here could miss.
-const storageDriverName = "sqlite"
 
 // execDirect runs statements against an index file through a connection of the
 // test's own, and closes it again before returning.
@@ -386,48 +367,6 @@ func TestOpenRefusesAPathUnderAnUnnameableDirectory(t *testing.T) {
 func TestOpenFailures(t *testing.T) {
 	t.Parallel()
 
-	t.Run("the driver this build pins leaves sql.Open nothing to fail on", func(t *testing.T) {
-		// Attributes checked: the error sql.Open returns for an empty data source, and
-		// whether the driver registered under this package's name implements
-		// driver.DriverContext.
-		t.Parallel()
-
-		// The one scenario in this file that stages nothing and asserts about no call
-		// into this package. It is here because two of Open's branches — the writer's
-		// sql.Open at storage.go:304 and the reader's at storage.go:356 — are covered
-		// by nothing, and the reason they are covered by nothing is a property of the
-		// driver rather than of this package. A note in the header saying so is worth
-		// exactly as much as the day it was written on; this is the same claim in a
-		// form that fails when it stops being true.
-		//
-		// The empty data source is what makes the property visible. database/sql calls
-		// a driver at Open only when the driver is a DriverContext — that is the sole
-		// interface with an error to return there — so a driver that could reject this
-		// string would have to be one, and a driver that is not one cannot reject
-		// anything at all.
-		probe, err := sql.Open(storageDriverName, "")
-		if err != nil {
-			t.Fatalf("sql.Open(%q, \"\") = %v, want no error. The pinned driver has begun "+
-				"validating a data source, which it can only do through driver.DriverContext — so "+
-				"storage.go:304 and storage.go:356 are reachable now and the out-of-scope note in "+
-				"this file's header has expired: write the two scenarios it was standing in for",
-				storageDriverName, err)
-		}
-		t.Cleanup(func() {
-			if err := probe.Close(); err != nil {
-				t.Errorf("closing the probe handle: %v", err)
-			}
-		})
-
-		if _, ok := probe.Driver().(driver.DriverContext); ok {
-			t.Errorf("the driver registered as %q now implements driver.DriverContext, so "+
-				"database/sql asks it to build a connector at sql.Open and it has an error to "+
-				"answer with. storage.go:304 and storage.go:356 stopped being unreachable when "+
-				"that happened: replace the out-of-scope note in this file's header with scenarios "+
-				"that reach them", storageDriverName)
-		}
-	})
-
 	t.Run("an ordinary file at the index that is not a database is reported", func(t *testing.T) {
 		// Attributes checked: the error naming the opening step, the handle returned
 		// alongside it, and the bytes of the staged file afterwards.
@@ -435,7 +374,7 @@ func TestOpenFailures(t *testing.T) {
 
 		// A regular file, so refusePlantedIndex passes it through: what is in question
 		// here is the driver's own verdict on the content, which arrives at the
-		// writer's first connection rather than at sql.Open.
+		// writer's first connection rather than when its connector is built.
 		path := indexPath(t)
 		if err := os.WriteFile(path, notADatabase, 0o600); err != nil {
 			t.Fatalf("staging a file that is not a database: %v", err)

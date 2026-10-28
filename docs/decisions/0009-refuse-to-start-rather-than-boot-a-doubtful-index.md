@@ -23,6 +23,11 @@ Corrected 2026-08-24 for
 [#170](https://github.com/juthoff/Media-Player/issues/170): the decision stands, but two statements
 of fact about the behaviour that motivated it do not — see **Corrections** at the end.
 
+Extended 2026-10-28 by [0015](0015-seal-the-index-pools-once-open-has-filled-them.md) for
+[#125](https://github.com/juthoff/Media-Player/issues/125). This record stands; what 0015 settles is
+that the window between the check and the driver's open, which **Consequences** accepts, is `Open`
+itself rather than the life of the process.
+
 ## Context
 
 This server is a Home Assistant add-on, and the supervisor restarts a container that exits. That

@@ -61,7 +61,8 @@
 //     and not a descriptor, so the two are separate resolutions by construction;
 //     refusePlantedIndex documents the window and what actually closes it, and
 //     there is no way to stage it that would not be staging the test's own
-//     timing.
+//     timing. A link planted after Open has returned is a different case and is
+//     staged: see seal_unix_test.go.
 //   - A hard link, and a regular file another user planted and owns. Neither is
 //     distinguishable from the index by file type, which is all this check reads.
 //     Unlike cmd/mediaserver's signing key no owner check is made here, because

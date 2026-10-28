@@ -147,7 +147,8 @@
 //   - The race between the check and SQLite's own open, which is unchanged by
 //     file type. The driver takes a path and not a descriptor, so the two are
 //     separate resolutions by construction; refusePlantedIndex documents the
-//     window and what actually closes it.
+//     window and what actually closes it. A pipe planted after Open has returned
+//     is a different case and is staged: see seal_unix_test.go.
 //   - Which of the four paths is reported when more than one is bad. indexPaths
 //     fixes the order and the loop returns on the first, so a non-regular
 //     index.db beside a symlinked -wal answers ErrIndexNotRegular and never
