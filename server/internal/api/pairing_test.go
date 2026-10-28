@@ -746,6 +746,14 @@ func TestPairingHandlers(t *testing.T) {
 				body: `{"deviceCode":"8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN","userCode":"KRPD-9F4T"}`,
 			},
 			{
+				// Field names match case-insensitively (#99), and that must not
+				// become a way round the closed body: a mis-cased user code still
+				// matches nothing a claim declares. Ignored rather than refused, the
+				// unknown device code would answer 404 here instead.
+				name: "a body naming a user code in another case",
+				body: `{"deviceCode":"8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN","USERCODE":"KRPD-9F4T"}`,
+			},
+			{
 				name: "a body that is not JSON",
 				body: `deviceCode`,
 			},
@@ -861,6 +869,37 @@ func TestPairingHandlers(t *testing.T) {
 		decodeJSON(t, malformed, &body)
 		if got, want := body.Code, "invalid_request"; got != want {
 			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("an approval carrying a device code in another case approves nothing", func(t *testing.T) {
+		// Attributes checked: the status code and Error.Code of the refused body, and
+		// that the attempt it named is still waiting to be approved.
+		t.Parallel()
+
+		// Field names match case-insensitively (#99), so the closed body is what keeps
+		// a device code off this route whatever case its name arrives in. The user
+		// code is a real one, so a body that bound it and dropped the extra field
+		// would approve the attempt; the approval afterwards shows it did not.
+		handler := newHandler(t, api.Options{})
+		session := startSession(t, handler, "Kitchen tablet")
+
+		rec := sendAs(t, handler, http.MethodPost, "/api/v1/admin/pairing/approve",
+			`{"userCode":`+quote(session.UserCode)+`,"DeviceCode":"8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN"}`,
+			"Bearer "+testAdminToken)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("approving with a mis-cased device code = %d, want %d (body: %s)",
+				rec.Code, http.StatusBadRequest, rec.Body)
+		}
+		var body gen.Error
+		decodeJSON(t, rec, &body)
+		if got, want := body.Code, "invalid_request"; got != want {
+			t.Errorf("Error.Code = %q, want %q", got, want)
+		}
+
+		if approved := approvePairing(t, handler, session.UserCode); approved.Code != http.StatusOK {
+			t.Errorf("approving after the refused body = %d, want %d — the refused body "+
+				"approved the attempt (body: %s)", approved.Code, http.StatusOK, approved.Body)
 		}
 	})
 

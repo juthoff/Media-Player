@@ -150,6 +150,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1462,6 +1463,33 @@ func TestScanHandlers(t *testing.T) {
 				body: `{"allowEmptyRoot":true,"libraryIds":["lb_x7a2"]}`,
 				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}, AllowEmptyRoot: true},
 			},
+			{
+				// #99 accepted encoding/json's case-insensitive name matching on a
+				// closed body rather than tightening it. These rows pin that it binds,
+				// so a decoder that matched exactly would fail here instead of quietly
+				// refusing what the contract's ScanRequest says is accepted.
+				name: "a field name sent in lower case",
+				body: `{"allowemptyroot":true,"libraryIds":["lb_x7a2"]}`,
+				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}, AllowEmptyRoot: true},
+			},
+			{
+				name: "every field name sent in another case",
+				body: `{"FULL":true,"LibraryIDS":["lb_x7a2"]}`,
+				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}, Full: true},
+			},
+			{
+				// Both spellings land on the same field, and the later one wins the
+				// way encoding/json documents. The two orders together show that it is
+				// position that decides, not which key happens to match exactly.
+				name: "the same field twice, the mis-cased copy last",
+				body: `{"allowEmptyRoot":false,"allowemptyroot":true,"libraryIds":["lb_x7a2"]}`,
+				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}, AllowEmptyRoot: true},
+			},
+			{
+				name: "the same field twice, the exactly cased copy last",
+				body: `{"allowemptyroot":true,"allowEmptyRoot":false,"libraryIds":["lb_x7a2"]}`,
+				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}},
+			},
 		}
 
 		for _, tc := range tests {
@@ -1618,6 +1646,31 @@ func TestScanHandlers(t *testing.T) {
 				name:        "an empty root confirmed for no named root",
 				body:        `{"allowEmptyRoot":true}`,
 				wantDetails: "libraryIds",
+			},
+			{
+				// A mis-cased name binds (#99), so it must meet every check the
+				// exactly cased one does. Details is the contract's spelling, not
+				// the key the client sent, and a name that stopped binding would
+				// turn each of these into an unknown-field refusal with no details.
+				name:        "an empty root confirmed in lower case for no named root",
+				body:        `{"allowemptyroot":true}`,
+				wantDetails: "libraryIds",
+			},
+			{
+				name:        "more roots than the contract allows, under a mis-cased name",
+				body:        `{"LIBRARYIDS":[` + strings.Join(tooMany, ",") + `]}`,
+				wantDetails: "libraryIds",
+			},
+			{
+				name:        "the same root named twice, under a mis-cased name",
+				body:        `{"LibraryIds":["lb_x7a2","lb_x7a2"]}`,
+				wantDetails: "libraryIds",
+			},
+			{
+				// The fold is over case only: a name one letter away from a declared
+				// field is as unknown as any other.
+				name: "a near miss on a declared name that is not just its case",
+				body: `{"allowEmptyRoots":true,"libraryIds":["lb_x7a2"]}`,
 			},
 		}
 
@@ -2271,6 +2324,35 @@ func TestRequestBodyGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("a field name in another case binds as the declared one", func(t *testing.T) {
+		t.Parallel()
+
+		// #99 accepted encoding/json's case-insensitive name matching on every closed
+		// body rather than tightening it. Every field below except startScan's is one
+		// the operation cannot answer its success status without, so an upper-cased
+		// name that no longer bound would be refused or would miss. startScan's
+		// {"full":true} succeeds with or without its field; TestScanHandlers' accepted
+		// rows show the mis-cased name reaching the scanner.
+		for _, endpoint := range bodyEndpoints() {
+			t.Run(endpoint.name, func(t *testing.T) {
+				// Attributes checked: the status code, and whether the request took
+				// effect.
+				t.Parallel()
+
+				op := endpoint.build(t)
+				body := upperKeys(t, op.body)
+				rec := send(t, op.handler, op.method, op.target, body)
+				if rec.Code != op.accepted {
+					t.Fatalf("%s with %s = %d, want %d (body: %s)",
+						endpoint.name, body, rec.Code, op.accepted, rec.Body)
+				}
+				if op.tookEffect != nil && !op.tookEffect(t) {
+					t.Errorf("%s answered %d and took no effect", endpoint.name, rec.Code)
+				}
+			})
+		}
+	})
+
 	t.Run("a scan body with nothing in it is no body whatever it is declared as", func(t *testing.T) {
 		t.Parallel()
 
@@ -2353,6 +2435,36 @@ type bodyOperation struct {
 	tookEffect func(t *testing.T) bool
 }
 
+// upperKeys returns body, a JSON object, with every top-level name upper-cased,
+// failing the test if body is not an object.
+//
+// Only the names change. The values are carried through as raw JSON, since a
+// device code is matched exactly and upper-casing one would make a valid body a
+// wrong one; nested objects keep their names too. The names come back sorted
+// rather than in body's order. Two names that upper-case alike would collapse
+// into one, so a body carrying them fails the test rather than quietly
+// shrinking.
+func upperKeys(t *testing.T, body string) string {
+	t.Helper()
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatalf("decoding %s: %v", body, err)
+	}
+	upper := make(map[string]json.RawMessage, len(fields))
+	for name, value := range fields {
+		upper[strings.ToUpper(name)] = value
+	}
+	if len(upper) != len(fields) {
+		t.Fatalf("%s has names that differ only in case; upper-casing them would drop one", body)
+	}
+	out, err := json.Marshal(upper)
+	if err != nil {
+		t.Fatalf("encoding %v: %v", upper, err)
+	}
+	return string(out)
+}
+
 // bodyEndpoint is an operation that reads a request body.
 type bodyEndpoint struct {
 	// name is the operation's name in the contract.
@@ -2430,10 +2542,12 @@ func bodyEndpoints() []bodyEndpoint {
 			build: func(t *testing.T) bodyOperation {
 				handler, movieID := newProgressEndpoint(t)
 				return bodyOperation{
-					handler:  handler,
-					method:   http.MethodPut,
-					target:   "/api/v1/progress/movie/" + movieID,
-					body:     `{"positionSeconds":120}`,
+					handler: handler,
+					method:  http.MethodPut,
+					target:  "/api/v1/progress/movie/" + movieID,
+					// Both fields, so that every name ProgressUpdate declares is
+					// sent through the matrices below, the mis-cased one included.
+					body:     `{"positionSeconds":120,"completed":false}`,
 					accepted: http.StatusOK,
 					tookEffect: func(t *testing.T) bool {
 						return storedPosition(t, handler, movieID) != nil

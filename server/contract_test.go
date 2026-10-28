@@ -67,16 +67,23 @@
 //     existence of the component it names, and that component's
 //     `additionalProperties`, behind a floor that fails if the walk found no
 //     request bodies
-//  12. the approval and claim bodies cannot carry each other's code — checks: the
-//     property set of PairingClaim and of PairingApproval, and the named
-//     forbidden property on each
-//  13. the conditional and range headers a media operation accepts are declared —
+//  12. each closed request body declares exactly the properties written here —
+//     checks: the ordered property set of every request-body schema against a
+//     table that must name each one the document uses, and on PairingClaim and
+//     PairingApproval that the other operation's code is absent. Because the
+//     server binds a field name in any case (#99), this set is also every name
+//     a client may send and have bound
+//  13. no closed request body declares two names that differ only in case —
+//     checks: every pair of property names within each distinct closed
+//     request-body schema under strings.EqualFold, behind a floor that fails if
+//     the walk found no closed bodies
+//  14. the conditional and range headers a media operation accepts are declared —
 //     checks, for streamMedia and getImage: that a parameter of each named
 //     header is declared at all, its `in`, its `required`, and that every
 //     reference among their parameters names a component that exists — over the
 //     operation's own `parameters` merged with the ones hoisted onto its path
 //     item
-//  14. the operator-only build detail declares exactly the fields its clients
+//  15. the operator-only build detail declares exactly the fields its clients
 //     read — checks: the `$ref` on getServerInfo's 200 application/json schema,
 //     and the `properties` and `required` key sets of the ServerInfo component.
 //     The other half of scenario 6: that one pins what the unauthenticated
@@ -93,7 +100,7 @@
 //     compiler enforce it: internal/api asserts it implements that interface,
 //     so an operation added here fails the build until a handler exists.
 //   - Whether an operation's parameter list is *exactly* what is expected, the
-//     way scenario 12 pins a property set. Scenario 13 states a required subset
+//     way scenario 12 pins a property set. Scenario 14 states a required subset
 //     instead: a dropped declaration takes a header out of three generated
 //     clients while the server goes on honouring it, whereas an optional one
 //     added later is documented and additive, so pinning the whole list would
@@ -1433,9 +1440,15 @@ func TestContract(t *testing.T) {
 		}
 	})
 
-	t.Run("the approval and claim bodies cannot carry each other's code", func(t *testing.T) {
+	t.Run("each closed request body declares exactly the properties written here", func(t *testing.T) {
 		t.Parallel()
 
+		// Every request body is pinned, not only the two pairing ones. readBody
+		// matches field names case-insensitively (#99), so the property set is also
+		// the set of names a client may send in any case; a field added, dropped or
+		// renamed is a change to what a body binds, and should fail here until
+		// someone writes down why.
+		//
 		// The separation between the two codes is the flow, not a detail of it. The
 		// short userCode is read aloud and typed in, so it only ever *names* an
 		// attempt; the long deviceCode is what redeems one. Let either body accept
@@ -1446,19 +1459,37 @@ func TestContract(t *testing.T) {
 		// sufficient to collect the token.
 		//
 		// Asserted as an exact property set rather than as the absence of one name.
-		// Any third field on either of these is a change to what an unauthenticated
-		// caller may say about a credential, and it should fail here until someone
-		// writes down why.
+		// PairingClaim and PairingApproval declare one field each, so any second one
+		// changes what a caller may say about a credential — anonymously, on the
+		// claim route — and should fail here until someone writes down why.
 		tests := []struct {
+			// schema names the components.schemas entry a request body references;
+			// every one the document uses must have a row.
 			schema string
-			// want is the complete property set the schema may declare.
+			// want is the complete property set the schema may declare, listed in
+			// the order the contract declares it, since the comparison is ordered.
 			want []string
-			// forbidden is the other operation's code, named separately so the
-			// failure reads as the security property rather than as a diff.
+			// forbidden is the other pairing operation's code, named separately so
+			// the failure reads as the security property rather than as a diff. It
+			// is empty for a body with no counterpart to keep out, which is every
+			// body but PairingClaim and PairingApproval.
 			forbidden string
-			// why explains what accepting forbidden would let a caller do.
+			// why explains what accepting forbidden would let a caller do, and is
+			// empty exactly when forbidden is.
 			why string
 		}{
+			{
+				schema: "ProgressUpdate",
+				want:   []string{"positionSeconds", "completed"},
+			},
+			{
+				schema: "ScanRequest",
+				want:   []string{"libraryIds", "full", "allowEmptyRoot"},
+			},
+			{
+				schema: "PairingRequest",
+				want:   []string{"deviceName"},
+			},
 			{
 				schema:    "PairingClaim",
 				want:      []string{"deviceCode"},
@@ -1477,10 +1508,30 @@ func TestContract(t *testing.T) {
 
 		schemas := field(field(root, "components"), "schemas")
 
+		// A body the table does not name would go unpinned, so the next operation to
+		// take one has to be added here rather than remembered. An inline body has
+		// no name to pin and is reported by the closure scenario above, and a schema
+		// serving several operations or media types is reported once.
+		pinned := make(map[string]bool, len(tests))
+		for _, tc := range tests {
+			pinned[tc.schema] = true
+		}
+		reported := make(map[string]bool)
+		for _, body := range requestBodies(root) {
+			if body.name == "" || reported[body.name] {
+				continue
+			}
+			if !pinned[body.name] {
+				reported[body.name] = true
+				t.Errorf("%s (%s) takes a %s body this scenario does not pin; add its exact "+
+					"property set to the table", body.op.route(), body.op.id, body.name)
+			}
+		}
+
 		for _, tc := range tests {
 			t.Run(tc.schema, func(t *testing.T) {
 				// Attributes checked: the schema's property set, and the named
-				// forbidden property within it.
+				// forbidden property within it where there is one.
 				t.Parallel()
 
 				schema := field(schemas, tc.schema)
@@ -1497,19 +1548,56 @@ func TestContract(t *testing.T) {
 						"this scenario can say anything about", tc.schema)
 				}
 
-				if slices.Contains(properties, tc.forbidden) {
+				if tc.forbidden != "" && slices.Contains(properties, tc.forbidden) {
 					t.Errorf("%s declares a %q property: %s", tc.schema, tc.forbidden, tc.why)
 				}
 				// slices.Equal is order-sensitive and entries() preserves document
 				// order, so want must list properties in the order the contract
 				// declares them.
 				if !slices.Equal(properties, tc.want) {
-					t.Errorf("%s declares %v, want exactly %v — the two pairing codes are separated "+
-						"on purpose, so a field added to either body is a change to what an "+
-						"unauthenticated caller may assert about a credential",
-						tc.schema, properties, tc.want)
+					t.Errorf("%s declares %v, want exactly %v — every name here is one a client "+
+						"may send in any case and have bound, and on the claim and approval bodies a field "+
+						"added is a change to what a caller may assert about a "+
+						"credential", tc.schema, properties, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("no closed request body declares two names that differ only in case", func(t *testing.T) {
+		// Attributes checked, per distinct closed request-body schema: every pair of
+		// its property names under case folding.
+		t.Parallel()
+
+		// readBody accepts a field name in any case (#99). That is unambiguous only
+		// while no two declared names fold to the same string; two that did would
+		// leave one wire key free to bind either field, and which one would be a
+		// detail of the decoder rather than anything the contract says.
+		// strings.EqualFold is the same simple folding encoding/json applies.
+		seen := make(map[string]bool)
+		for _, body := range requestBodies(root) {
+			if body.schema == nil || seen[body.name] ||
+				text(field(body.schema, "additionalProperties")) != "false" {
+				continue
+			}
+			seen[body.name] = true
+
+			var names []string
+			for _, property := range entries(field(body.schema, "properties")) {
+				names = append(names, property.key)
+			}
+			for i, name := range names {
+				for _, other := range names[i+1:] {
+					if strings.EqualFold(name, other) {
+						t.Errorf("%s declares both %q and %q, which a case-insensitive decoder "+
+							"cannot tell apart — a body sending either name could bind to either "+
+							"field", body.name, name, other)
+					}
+				}
+			}
+		}
+		if len(seen) == 0 {
+			t.Fatal("found no closed request bodies; a clean run here would mean nothing was checked")
 		}
 	})
 

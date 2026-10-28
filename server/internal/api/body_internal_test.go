@@ -32,6 +32,9 @@
 //     returned (errNotJSON, io.EOF or none), the target's LibraryIDs, Full and
 //     AllowEmptyRoot against what it held before the call, and that nothing was
 //     written to the response writer
+//  3. the hand-written body types carry exactly the contract's names, none of
+//     which fold together — checks, per type: each field's json tag name in
+//     field order, and every pair of them under strings.EqualFold
 //
 // Out of scope:
 //   - The size limit, the unknown-field rule and the empty-body case. All three
@@ -47,6 +50,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -335,6 +339,55 @@ func TestReadBodyContentType(t *testing.T) {
 			if rec.Body.Len() != 0 || len(rec.Result().Header) != 0 || rec.Code != http.StatusOK {
 				t.Errorf("readBody wrote status %d, %q with headers %v; the response to a refusal "+
 					"is the caller's to write", rec.Code, rec.Body, rec.Result().Header)
+			}
+		})
+	}
+}
+
+// TestHandWrittenBodyNames checks the JSON names of the request bodies this
+// package declares itself rather than taking from gen. It is in-package because
+// both types are unexported.
+func TestHandWrittenBodyNames(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// body is a value of the hand-written type readBody decodes into.
+		body any
+		// want is the contract's property set for that body, in declaration order.
+		want []string
+	}{
+		{name: "scanRequest", body: scanRequest{}, want: []string{"libraryIds", "full", "allowEmptyRoot"}},
+		{name: "progressUpdate", body: progressUpdate{}, want: []string{"positionSeconds", "completed"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: each field's json tag name, in field order, and
+			// every pair of them under case folding.
+			t.Parallel()
+
+			// The contract test pins the schema's property names and that none fold
+			// together, but these two types restate those names by hand in their
+			// tags. readBody binds a name in any case (#99), so a tag that drifted
+			// from the contract, or two that folded together, would change what a
+			// body binds without the contract saying so.
+			typ := reflect.TypeOf(tc.body)
+			var names []string
+			for field := range typ.Fields() {
+				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				names = append(names, name)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Errorf("%s's json names are %v, want exactly the contract's %v", tc.name, names, tc.want)
+			}
+			for i, name := range names {
+				for _, other := range names[i+1:] {
+					if strings.EqualFold(name, other) {
+						t.Errorf("%s tags both %q and %q, which the decoder cannot tell apart",
+							tc.name, name, other)
+					}
+				}
 			}
 		})
 	}

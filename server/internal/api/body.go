@@ -78,8 +78,15 @@ const notJSONMessage = "request body must be sent as application/json"
 //     one field each (deviceName, deviceCode), so a name that folds onto a
 //     declared one can only ever bind that same field.
 //
-// Accepted for that reason, not overlooked. Nothing yet pins the behaviour in a
-// test, so a decoder change that reversed it would go unnoticed (#378).
+// Accepted for that reason, not overlooked, and pinned so that a decoder change
+// reversing it fails rather than passes (#378): TestScanHandlers shows a
+// mis-cased name reaching the scanner as the declared field, and the later of
+// two spellings of one field winning; TestRequestBodyGuards shows every
+// operation that reads a body answering its success status with every name
+// upper-cased; TestPairingHandlers shows a mis-cased code still refused across
+// the claim/approval boundary; and TestContract shows that no two closed-body
+// names fold together.
+//
 // ScanRequest.allowEmptyRoot's own description carries the sharpest instance,
 // since it is the one field here that lets a scan tombstone a whole root's
 // titles. A tombstone is not yet a deletion, but a title whose file does not
