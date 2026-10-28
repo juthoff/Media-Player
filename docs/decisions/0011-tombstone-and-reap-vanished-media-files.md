@@ -3,6 +3,10 @@
 ## Status
 
 Accepted 2026-09-07, for [#98](https://github.com/juthoff/Media-Player/issues/98).
+Extended 2026-10-28 by [0013](0013-reap-a-tombstoned-slot-holder-when-a-present-file-claims-it.md)
+for [#375](https://github.com/juthoff/Media-Player/issues/375): a tombstoned file a complete walk
+confirmed gone is reaped at once when a present file claims its episode slot, closing the
+thirty-day collision this record's Consequences describe.
 
 ## Context
 

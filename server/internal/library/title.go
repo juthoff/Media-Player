@@ -150,7 +150,10 @@ type Episode struct {
 	// the episode with it; a scan that merely stops finding the file does not,
 	// for the reason Movie.MediaFileID sets out. This row outliving a
 	// tombstoned file is also what keeps the season's (SeasonNumber,
-	// EpisodeNumber) slot occupied meanwhile — see ADR 0011's Consequences.
+	// EpisodeNumber) slot occupied meanwhile — see ADR 0011's Consequences —
+	// until a file a complete walk found present claims that slot, at which
+	// point the scan reaps the tombstoned file early and this row goes with it
+	// (ADR 0013).
 	MediaFileID string
 	// SeasonNumber is the number of the containing season, denormalised for the
 	// same reasons as SeriesID.

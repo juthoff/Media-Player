@@ -6,9 +6,11 @@
 // the household anything it cannot get back. So removeVanished tombstones a
 // media_file row rather than deleting it, every read a household reaches a
 // title by filters on deleted_at instead, applyProbes resurrects a row whose
-// path the walk sees again, and MediaFileRepo.ReapTombstoned is the only thing
-// that ever fires the cascade — thirty days later, for a file nobody brought
-// back. The scenarios below walk that lifecycle end to end against the real
+// path the walk sees again, and only a reap ever fires the cascade:
+// MediaFileRepo.ReapTombstoned thirty days later, for a file nobody brought
+// back, or ReapTombstonedIDs in the same scan, for a file a complete walk
+// confirmed gone whose episode slot a present file claims (#375, scenario
+// 13). The scenarios below walk that lifecycle end to end against the real
 // index, the real directory tree and the real fake-ffprobe child process every
 // other scenario in this package uses; see scanner_test.go for the helpers.
 //
@@ -80,6 +82,16 @@
 //     tombstoned — checks: Counts, both rows' MediaFile.DeletedAt, every
 //     remaining Episode.ID, ListContinueWatching's position, every report
 //     entry by path and Reason, and the warning's slots and kept counts
+//
+// Scenarios (TestTombstonedSlotHolderYieldsItsSlot, #375):
+//  13. a slot held by a file tombstoned in an earlier scan is freed when a new
+//     file claims that number — checks: Counts across all three scans, the
+//     root's report entries, ErrNotFound from MediaFiles().Get for the
+//     tombstoned row, the new path's live MediaFile, and the season's
+//     Episode.EpisodeNumber and MediaFileID for both slots
+//  14. a claiming scan whose walk ran out of its pruned-byte budget reaps no
+//     tombstoned slot holder — checks: the claiming file's report entry and
+//     Reason, Counts.FilesRemoved, and the holder's MediaFile.DeletedAt
 //
 // Out of scope:
 //   - The thirty-day window itself. mediaFileReapAfter is unexported and there
@@ -1238,4 +1250,121 @@ func TestWithheldScopesKeepVanishedRows(t *testing.T) {
 				"episode, and nothing for the path that is gone", got, wantReport)
 		}
 	})
+}
+
+// TestTombstonedSlotHolderYieldsItsSlot checks that an episode slot whose only
+// holder is a file a previous scan already tombstoned is handed to the file
+// that now claims it, rather than reported as held for the rest of the
+// retention window (#375). See scenario 13 in the file header.
+func TestTombstonedSlotHolderYieldsItsSlot(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a slot held by a file tombstoned in an earlier scan is freed when a new file claims that number",
+		func(t *testing.T) {
+			// Attributes checked: Counts for each of the three scans; the root's
+			// report entries; ErrNotFound from MediaFiles().Get for the
+			// tombstoned row; the new path's live MediaFile; and each episode's
+			// EpisodeNumber and MediaFileID.
+			t.Parallel()
+
+			// The tombstone and the claim land in different scans on purpose. A
+			// row tombstoned by this same scan is the rename case rescan_test.go
+			// covers; this is the household that deletes a bad rip, scans, and
+			// only later drops in the replacement — by which time the old row is
+			// one the removal pass no longer reports as removed at all.
+			db := openIndex(t)
+			fake := newFFprobe(t)
+			seriesRoot := writeTree(t,
+				"Dark/Staffel 01/01 - Geheimnisse.mp4",
+				"Dark/Staffel 01/02 - Lügen.mp4",
+			)
+			roots := seedRoots(t, db,
+				library.Library{Name: "Serien", Type: library.TypeSeries, Path: seriesRoot})
+			s := newScanner(t, db, fake)
+
+			first := runScan(t, s, scanner.Request{})
+			checkCounts(t, first.Counts, counts{seen: 2, added: 2})
+			original := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+
+			removeUnder(t, seriesRoot, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+			vanished := runScan(t, s, scanner.Request{})
+			checkCounts(t, vanished.Counts, counts{seen: 1, removed: 1})
+			tombstonedFile(t, db, original.ID)
+
+			writeMedia(t, seriesRoot, "Dark/Staffel 01/01 - Neu.mp4", defaultFiller)
+			claimed := runScan(t, s, scanner.Request{})
+			checkCounts(t, claimed.Counts, counts{seen: 2, added: 1})
+
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); len(got) != 0 {
+				t.Errorf("the root reports %q, want nothing — the only thing standing in slot 1 is a "+
+					"row for a file the mount no longer has, and that is no reason to keep its "+
+					"replacement out of the library for thirty days", got)
+			}
+			if _, err := db.MediaFiles().Get(t.Context(), original.ID); !errors.Is(err, storage.ErrNotFound) {
+				t.Errorf("MediaFiles().Get() for the tombstoned holder = %v, want ErrNotFound — its "+
+					"slot was taken by a file at another path, so nothing can resurrect it into that "+
+					"slot any more and the row has to be reaped to free it", err)
+			}
+			replacement := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/01 - Neu.mp4")
+
+			dark := seriesNamed(t, db, roots[0].ID, "Dark")
+			episodes := episodesOf(t, db, dark.ID)
+			if len(episodes) != 2 {
+				t.Fatalf("Dark holds %d episodes after the replacement, want 2", len(episodes))
+			}
+			if episodes[0].EpisodeNumber != 1 || episodes[0].MediaFileID != replacement.ID {
+				t.Errorf("Dark's first episode is number %d playing from %q, want number 1 playing "+
+					"from the replacement %q", episodes[0].EpisodeNumber, episodes[0].MediaFileID,
+					replacement.ID)
+			}
+			if episodes[1].EpisodeNumber != 2 {
+				t.Errorf("Dark's second episode is number %d, want 2 untouched", episodes[1].EpisodeNumber)
+			}
+		})
+
+	t.Run("a walk that ran out of its pruned-byte budget reaps no tombstoned slot holder",
+		func(t *testing.T) {
+			// Attributes checked: the claiming file's report entry and Reason,
+			// Counts.FilesRemoved for the claiming scan, and the holder's
+			// MediaFile.DeletedAt.
+			t.Parallel()
+
+			// The scenario above with one change: the claiming scan also floods
+			// the root past its pruned-byte budget, which skips the removal pass.
+			// A walk that cannot vouch for what it never looked at confirms
+			// nothing gone, so the tombstoned holder keeps its slot and its
+			// resurrection window — the guard a reshuffle of scanRoot's removal
+			// switch would otherwise lose without any other test noticing.
+			db := openIndex(t)
+			fake := newFFprobe(t)
+			seriesRoot := writeTree(t,
+				"Dark/Staffel 01/01 - Geheimnisse.mp4",
+				"Dark/Staffel 01/02 - Lügen.mp4",
+			)
+			roots := seedRoots(t, db,
+				library.Library{Name: "Serien", Type: library.TypeSeries, Path: seriesRoot})
+			s := newScanner(t, db, fake)
+
+			runScan(t, s, scanner.Request{})
+			original := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+
+			removeUnder(t, seriesRoot, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+			runScan(t, s, scanner.Request{})
+			tombstonedFile(t, db, original.ID)
+
+			writeMedia(t, seriesRoot, "Dark/Staffel 01/01 - Neu.mp4", defaultFiller)
+			skipFloodChain(t, seriesRoot, "Tief")
+			claimed := runScan(t, s, scanner.Request{})
+			if claimed.Counts.FilesRemoved != 0 {
+				t.Errorf("Counts.FilesRemoved = %d, want 0 — the removal pass does not run on a root "+
+					"whose pruned-byte budget ran out", claimed.Counts.FilesRemoved)
+			}
+
+			want := "Dark/Staffel 01/01 - Neu.mp4: " + scanner.ReasonEpisodeSlotHeld
+			if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); !slices.Contains(got, want) {
+				t.Errorf("the root reports %q, want it to include %q — the holder was not confirmed "+
+					"gone by this walk, so its slot stays held", got, want)
+			}
+			tombstonedFile(t, db, original.ID)
+		})
 }

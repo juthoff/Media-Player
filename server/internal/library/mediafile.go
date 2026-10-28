@@ -97,6 +97,8 @@ type MediaFile struct {
 	// replaced, so its ID and CreatedAt survive the round trip and whatever
 	// progress named the title stays joinable. See storage's
 	// media_file.deleted_at and MediaFileRepo.ReapTombstoned for how long a
-	// row may stay tombstoned before it is finally removed.
+	// row may stay tombstoned before it is finally removed, and
+	// MediaFileRepo.ReapTombstonedIDs for the one case it goes sooner: an
+	// episode slot a present file claims.
 	DeletedAt *time.Time
 }

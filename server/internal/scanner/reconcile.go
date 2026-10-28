@@ -181,17 +181,18 @@ type rootIndex struct {
 //     written under. A movie root has no plan.
 //   - The removal pass runs before the titles are written, so that a file this
 //     scan found gone is already settled by the time anything below claims a
-//     slot. What that ordering buys is narrower since #98 than it was: the
-//     pass tombstones rather than deletes, and a tombstoned episode row goes
-//     on holding episode_number_unique (season_id, episode_number), so a file
-//     that moved to a new path while keeping its number can now meet its own
-//     stale slot and be reported through the existing ReasonEpisodeSlotHeld
-//     machinery rather than replacing it — an accepted outcome, not a crash,
-//     and one that can persist until MediaFileRepo.ReapTombstoned takes the
-//     old row. See ADR 0011's Consequences, the bullet beginning "A renamed or
-//     moved file can collide with its own stale slot for up to thirty days",
-//     for the mechanics and the tracking issue (#375); nothing about the pass
-//     order changes it either way, which is why it is not re-derived here.
+//     slot. Since #98 the pass tombstones rather than deletes, and a
+//     tombstoned episode row goes on holding episode_number_unique
+//     (season_id, episode_number), so settling the file no longer frees its
+//     slot by itself. What the pass hands on instead is reapable: the rows
+//     this complete walk confirmed gone, which writeEpisodes reaps early
+//     when a present file stalls on the slot one of them holds — so a file
+//     that moved to a new path while keeping its number takes its slot back
+//     in the same scan rather than being reported ReasonEpisodeSlotHeld until
+//     MediaFileRepo.ReapTombstoned's retention window ran out (#375, ADR
+//     0013). That fix depends on this order: reconcileSeries run first would
+//     have no reapable set to consult. A root that skips the pass hands
+//     reconcileSeries a nil one, and its tombstoned holders keep their slots.
 //   - Thumbnails are extracted after the removal and before the titles. After,
 //     so that no frame is grabbed from a file that has gone; before, because the
 //     title rows are what carry the identifiers the extraction produces.
@@ -659,13 +660,18 @@ func (s *Scanner) scanRoot(
 	// ReasonWalkTruncated.
 	// survivors is what protectSurvivors below protects a frame for: every row
 	// index.files holds minus whichever it deleted. removeVanished computes
-	// both halves of that split together (see its own doc), so this variable
+	// both halves of that split together, and reapable with them in the same
+	// call (see its own doc), so this variable
 	// never has to be reassembled from index.files and removed the way it did
 	// before #289 — the two roots below that skip the removal pass entirely
 	// hand it index.files verbatim instead, on the same reasoning: nothing was
 	// deleted, so nothing needs partitioning out of it.
 	var removed []library.MediaFile
 	var survivors []library.MediaFile
+	// reapable stays nil for the two roots below that skip the removal pass:
+	// nothing there is confirmed gone, so no tombstoned slot holder may be
+	// reaped early on their account.
+	var reapable map[string]struct{}
 	var pruneFindings []finding
 	switch {
 	case walked.truncated:
@@ -679,7 +685,7 @@ func (s *Scanner) scanRoot(
 		pruneFindings = append(pruneFindings, finding{reason: ReasonPruneBudgetExhausted})
 		survivors = index.files
 	default:
-		removed, survivors, err = s.removeVanished(ctx, index, present, skippedSet, plan, &summary)
+		removed, survivors, reapable, err = s.removeVanished(ctx, index, present, skippedSet, plan, &summary)
 		if err != nil {
 			return summary, nil, nil, err
 		}
@@ -718,7 +724,7 @@ func (s *Scanner) scanRoot(
 
 	var parseFindings []finding
 	if lib.Type == library.TypeSeries {
-		parseFindings, err = s.reconcileSeries(ctx, lib, plan, current, removed, index, images, &summary)
+		parseFindings, err = s.reconcileSeries(ctx, lib, plan, current, removed, index, images, &summary, reapable)
 	} else {
 		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images)
 	}
@@ -1223,14 +1229,30 @@ func (s *Scanner) applyProbes(
 
 // removeVanished tombstones the index entry of every file the walk did not
 // find for the first time this scan, and returns both halves of the
-// partition it made of index.files while deciding that: removed, the rows it
-// tombstoned just now, and survivors, every other row — the ones present's
+// partition it made of index.files while deciding that — removed, the rows it
+// tombstoned just now, and survivors, every other row: the ones present's
 // own membership, a skipped prefix, an already-tombstoned deleted_at, or a
-// withheld lookalike scope left standing. The two are computed in the same
-// range over index.files below and
+// withheld lookalike scope left standing — plus reapable, a set cut across
+// that partition. removed and survivors are computed in the same range over
+// index.files below and
 // never anywhere else, so a row can never end up in both or in neither: they
 // are exactly complementary by construction, not by a caller reasoning about
 // the difference afterwards.
+//
+// reapable holds the media_file identifiers this walk confirmed absent and
+// that are tombstoned once this returns: every row in removed, and every row
+// an earlier scan tombstoned whose path is still not present and not under a
+// skipped prefix. It never names a present row, a row under a skipped prefix,
+// or a live row plan.holds kept; plan is not consulted for a row already
+// tombstoned, which is no loss, since a withheld scope queues nothing that
+// could stall on its slot. writeEpisodes reaps a member early only when a
+// file this scan found present stalls on the slot that member's episode holds
+// (#375, ADR 0013); membership alone reaps nothing. It is non-nil, possibly
+// empty, on success for a series root, and nil for a movie root — whose nil
+// plan marks it, and whose titles hold no slot to free — and on every error
+// return. scanRoot passes nil in
+// its place for a root that skips this pass, so nothing it did not confirm
+// gone is ever reaped early.
 //
 // Tombstoning the media_file row — setting deleted_at rather than deleting it
 // — is deliberate, and the schema's cascade from media_file to the movie or
@@ -1305,13 +1327,14 @@ func (s *Scanner) applyProbes(
 // row goes to survivors, is not counted in summary.FilesRemoved, and does not
 // stamp its series as changed. Once the twin is gone nothing is withheld and
 // the row is tombstoned on the next scan like any other, which is also when
-// the retention window before MediaFileRepo.ReapTombstoned frees its slot
-// starts (#375).
+// it joins reapable: from then its slot is freed in the scan a present file
+// first claims it, and otherwise by MediaFileRepo.ReapTombstoned once the
+// retention window has run (#375).
 //
 // ctx is read before plan is asked about each row that reaches it — every
 // vanished row not already settled by the three free checks, whether or not
 // its folder still needs parsing — and its error is returned as is, with nil
-// removed and survivors, before anything is tombstoned or counted into
+// removed, survivors and reapable, before anything is tombstoned or counted into
 // summary.FilesRemoved. A cancelled scan so costs at most the folder already
 // being parsed rather than every folder that lost a row (#446).
 //
@@ -1324,9 +1347,11 @@ func (s *Scanner) applyProbes(
 // by passing a flag in, so the obligation lives at the call site: calling it
 // anyway tombstones rows for files that are still on the mount, which stops
 // them being served until a later scan clears the mistake — recoverable, per
-// #98, but still not something to do on an incomplete account. scanRoot
-// passes index.files itself as survivors for those two roots instead:
-// nothing was tombstoned, so nothing needs partitioning out of it.
+// #98, but still not something to do on an incomplete account — and it would
+// name those rows reapable, so a same-numbered file could reap one outright.
+// scanRoot passes index.files itself as survivors for those two roots
+// instead, and a nil reapable: nothing was tombstoned, so nothing needs
+// partitioning out of it, and nothing was confirmed gone.
 func (s *Scanner) removeVanished(
 	ctx context.Context,
 	index rootIndex,
@@ -1334,7 +1359,12 @@ func (s *Scanner) removeVanished(
 	skipped skippedPrefixes,
 	plan *seriesPlan,
 	summary *LibrarySummary,
-) (removed []library.MediaFile, survivors []library.MediaFile, err error) {
+) (removed []library.MediaFile, survivors []library.MediaFile, reapable map[string]struct{}, err error) {
+	// Only a series root has episode slots to free, so a movie root (nil plan)
+	// builds no set that nothing would ever read.
+	if plan != nil {
+		reapable = make(map[string]struct{})
+	}
 	for _, stored := range index.files {
 		if _, still := present[stored.RelativePath]; still {
 			survivors = append(survivors, stored)
@@ -1352,6 +1382,11 @@ func (s *Scanner) removeVanished(
 		// merely redundant.
 		if stored.DeletedAt != nil {
 			survivors = append(survivors, stored)
+			// Reapable before plan.holds is asked, harmlessly: a withheld scope
+			// queues nothing that could stall on this slot, and asking costs a parse.
+			if reapable != nil {
+				reapable[stored.ID] = struct{}{}
+			}
 			continue
 		}
 		// Asked last, since it is the only check that may parse a series
@@ -1364,13 +1399,16 @@ func (s *Scanner) removeVanished(
 		// TombstoneMany notices, or never noticing at all when every vanished
 		// row is held and there is nothing to tombstone (#446).
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if plan.holds(stored) {
 			survivors = append(survivors, stored)
 			continue
 		}
 		removed = append(removed, stored)
+		if reapable != nil {
+			reapable[stored.ID] = struct{}{}
+		}
 	}
 
 	ids := make([]string, len(removed))
@@ -1378,14 +1416,14 @@ func (s *Scanner) removeVanished(
 		ids[i] = stored.ID
 	}
 	if err := s.db.MediaFiles().TombstoneMany(ctx, ids); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Counted and returned only once the batch commits: a caller reading
 	// removed treats every entry as newly gone, and protectSurvivors in
 	// particular stops pinning a row's cached frame on the strength of it
 	// appearing here.
 	summary.FilesRemoved += len(removed)
-	return removed, survivors, nil
+	return removed, survivors, reapable, nil
 }
 
 // underSkippedSubtree reports whether path falls under one of the walk's

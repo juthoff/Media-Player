@@ -172,6 +172,14 @@ const maxRootEpisodeSlotHeldFindings = 50
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
 //
+// reapable is removeVanished's set of media_file rows this walk confirmed
+// gone, passed through to every writeEpisodes call so a present file stalled
+// on a slot one of them holds can take it in this scan (#375). It is nil for
+// a root whose removal pass scanRoot skipped, and then nothing is reaped
+// early. The cascade of such a reap is one more way this function deletes:
+// it takes the tombstoned episode row with it, and its series is stamped as
+// changed.
+//
 // It writes more than episode rows, and the last of these deletes: series and
 // season rows for every folder it could place, an updated_at stamp on each
 // series this run changed or that lost an episode to the removal pass,
@@ -199,6 +207,7 @@ func (s *Scanner) reconcileSeries(
 	index rootIndex,
 	images map[string]string,
 	summary *LibrarySummary,
+	reapable map[string]struct{},
 ) ([]finding, error) {
 	// The plan's findings go first, in the order planSeries built them, so
 	// dedupeFindings' first-wins rule settles a path reported twice the same way
@@ -359,7 +368,7 @@ func (s *Scanner) reconcileSeries(
 			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, current, index, images)...)
 		}
 
-		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, folder, queue, holders, parsedPaths)
+		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, lib.ID, folder, queue, holders, parsedPaths, reapable)
 		if err != nil {
 			return nil, err
 		}
@@ -544,7 +553,10 @@ func (s *Scanner) logWithheld(ctx context.Context, lib library.Library, series, 
 // not carry the row over to the file's new path. Resurrection is by path, so
 // once the twin is gone a renamed file is indexed as a new episode, the old row
 // is tombstoned, and the progress recorded against it is lost at the reap —
-// unless the file is put back under its old name first.
+// unless the file is put back under its old name first. If the rename kept
+// the episode number, the new path claims the old row's slot, and that reap
+// is no longer thirty days off but in the same scan, so there is no such
+// "first" (#375, ADR 0013).
 //
 // Built by planSeries once per series root per scan and discarded with it; a
 // movie root has none, and a nil *seriesPlan holds nothing. Not safe for
@@ -1080,7 +1092,8 @@ type episodeSlot struct {
 
 // slotHolder is what slotHolders records about the row holding one
 // episodeSlot: enough for isSameScanRival to tell a same-scan rival for the
-// slot from a stale row left in it.
+// slot from a stale row left in it, and for reapableHolders to tell whether
+// that stale row's file is one this walk confirmed gone.
 type slotHolder struct {
 	// path is the holder's file path below the library root, the key
 	// isSameScanRival joins against parsedPaths.
@@ -1088,6 +1101,9 @@ type slotHolder struct {
 	// written is the holder's episode number as written in its file name — see
 	// episodeWritten — which a renumber of its season does not move.
 	written int
+	// fileID is the holder's media_file identifier, which writeEpisodes checks
+	// against removeVanished's reapable set before reaping the holder early.
+	fileID string
 }
 
 // episodeWritten is a stored or pending episode row's number as written in its
@@ -1102,8 +1118,9 @@ func episodeWritten(episode library.Episode) int {
 }
 
 // slotHolders maps every slot the index already has a row for, from before
-// this scan's own writes touch anything, to the path and number as written of
-// the file that row belongs to.
+// this scan's own writes touch anything, to the path, number as written and
+// media_file identifier of the file that row belongs to — tombstoned files
+// included, since a tombstoned file's episode row still holds its slot.
 //
 // writeEpisodes is the only reader, and the reason it needs this rather than
 // reading storage.ErrConflict alone: a slot writeEpisodes cannot free can be
@@ -1163,7 +1180,11 @@ func slotHolders(index rootIndex) map[episodeSlot]slotHolder {
 		// unattributed slot, which isSameScanRival reads as excluded, the safer
 		// of its two answers to be wrong in.
 		if path, known := pathByID[episode.MediaFileID]; known {
-			holders[episodeSlot{episode.SeasonID, episode.EpisodeNumber}] = slotHolder{path, episodeWritten(episode)}
+			holders[episodeSlot{episode.SeasonID, episode.EpisodeNumber}] = slotHolder{
+				path:    path,
+				written: episodeWritten(episode),
+				fileID:  episode.MediaFileID,
+			}
 		}
 	}
 	return holders
@@ -1217,10 +1238,11 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // is still held, and reports the files that never got one.
 //
 // An episode slot is unique within a season, so a season whose numbering shifted
-// writes rows into slots the files that have not moved yet still hold. The
-// removal pass has already freed the slots of files that have gone, so what is
-// left is genuinely a shift, and a shift is a chain rather than a cycle: writing
-// the end of the chain first frees the next link.
+// writes rows into slots the files that have not moved yet still hold. Setting
+// aside the files that have gone, which the reap below deals with, what is
+// left is genuinely a shift, and a
+// shift is a chain rather than a cycle: writing the end of the chain first
+// frees the next link.
 //
 // Which end that is depends on the direction, and the scanner cannot know it
 // without modelling the whole permutation — so the passes alternate. Descending
@@ -1233,8 +1255,28 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // what is left of the queue inside each of them — hours of a saturated SD
 // card, where two passes is two transactions whatever the season's size.
 //
-// The loop terminates whatever the numbers look like — a pass that frees no slot
-// returns. What the shift argument buys is that the files reported at that point
+// The files that have gone do not set themselves aside. Since #98 the removal
+// pass tombstones rather than deletes, so a gone file's episode row still
+// holds its slot, and a file renamed while keeping its number stalls on its
+// own old row. So at the first pass that stalls outright — every queued row
+// blocked, after an ascending pass — the holders of the blocked slots that
+// reapable names are reaped through MediaFileRepo.ReapTombstonedIDs under
+// libraryID, the cascade takes their episode rows, the call counts as having
+// changed the series, and the queue is retried; only if nothing was reaped is
+// the stall reported (#375, ADR 0013). reapable is removeVanished's set of
+// rows a complete walk confirmed gone, nil for a root whose removal pass was
+// skipped, and the storage call reaps only rows still tombstoned, so neither a
+// file this walk did not look for nor one resurrected since can lose its row
+// here. The reap waits for the stall rather than clearing every reapable
+// holder up front because only then is a holder known to stand in a present
+// file's way: a tombstoned row nobody claims keeps its resurrection window.
+// And it runs once per call, whatever it frees, which keeps the termination
+// argument below intact — a later stall is reported, even one a second reap
+// could have relieved. A failed reap fails the call, like a failed write.
+//
+// The loop terminates whatever the numbers look like — once the one reap above
+// has had its turn, a pass that frees no slot returns. What the shift argument
+// buys is that the files reported at that point
 // are genuinely unplaceable rather than victims of the order they were retried
 // in — provided every file holding a slot this run wants is itself eligible to
 // move. Three of this package's own protections can break that, the same way:
@@ -1246,7 +1288,9 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // the walk pruned is absent from current the same way a season is (see
 // planSeries' skipped parameter) — every case, the file never enters this
 // queue, so if some other file's target slot is the one it holds, that link
-// of the chain cannot free. A file naming withheld or rejected this run is the
+// of the chain cannot free. A tombstoned holder is the same kind of link when
+// either of the last two cases kept it out of reapable, since the reap above
+// passes it over. A file naming withheld or rejected this run is the
 // same kind of link from the other side: it was parsed, but never queued, so
 // its old row keeps a slot a renumbered sibling now wants (#427). A stalled
 // link does not stop at the file behind it, either — the queued sibling it
@@ -1299,12 +1343,17 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // naming.ReasonDuplicateEpisode finding is outside that budget too.
 func (s *Scanner) writeEpisodes(
 	ctx context.Context,
+	libraryID string,
 	folder string,
 	queue []pendingEpisode,
 	holders func() map[episodeSlot]slotHolder,
 	parsedPaths func() map[string]struct{},
+	reapable map[string]struct{},
 ) ([]finding, bool, error) {
 	changed := false
+	// reapTried caps the early reap at one per call, which is what keeps the
+	// loop's termination argument intact: every other stall still returns.
+	reapTried := false
 
 	// episodes' backing array is sized once, at the widest a pass ever needs —
 	// the queue only shrinks pass over pass — and resliced below rather than
@@ -1366,6 +1415,30 @@ func (s *Scanner) writeEpisodes(
 		// cost of one more UpsertMany call per pass, not a correctness
 		// requirement.
 		if len(blocked) == len(queue) && !descending {
+			// Before reporting anything, free the slots whose holder is a file a
+			// complete walk confirmed gone and only its tombstone still pins
+			// (#375). Done here, at the stall, because this is the one point the
+			// argument below makes the snapshot's holders trustworthy; the reap
+			// only deletes rows that snapshot named, so it stays trustworthy for
+			// whatever is still blocked afterwards.
+			if !reapTried {
+				reapTried = true
+				if ids := reapableHolders(blocked, holders, reapable); len(ids) > 0 {
+					reaped, err := s.db.MediaFiles().ReapTombstonedIDs(ctx, libraryID, ids)
+					if err != nil {
+						return nil, changed, err
+					}
+					if reaped > 0 {
+						// The reaped episode sat in a blocked file's season, so its
+						// series is the one reconcileSeries stamps for this.
+						changed = true
+						s.logger.InfoContext(ctx, "reaped tombstoned files holding a slot a present file claims",
+							"library", libraryID, "count", reaped)
+						queue = blocked
+						continue
+					}
+				}
+			}
 			// Neither direction freed anything, so no later pass will either.
 			// holders still describes the index correctly here even though
 			// passes above may have written rows: naming's per-parse
@@ -1411,6 +1484,32 @@ func (s *Scanner) writeEpisodes(
 		queue = blocked
 	}
 	return nil, changed, nil
+}
+
+// reapableHolders returns the media_file identifiers, sorted and without
+// repeats, of the holders of blocked's slots that reapable names — the
+// tombstoned rows writeEpisodes may reap early. Sorted so the batch handed to
+// ReapTombstonedIDs is the same on every scan of the same tree. A slot with no
+// holder in the snapshot contributes nothing. A nil or empty reapable returns
+// nil without calling holders, so a root whose removal pass was skipped never
+// pays for slotHolders here.
+func reapableHolders(blocked []pendingEpisode, holders func() map[episodeSlot]slotHolder, reapable map[string]struct{}) []string {
+	if len(reapable) == 0 {
+		return nil
+	}
+	bySlot := holders()
+	var ids []string
+	for _, item := range blocked {
+		holder, held := bySlot[episodeSlot{item.episode.SeasonID, item.episode.EpisodeNumber}]
+		if !held {
+			continue
+		}
+		if _, gone := reapable[holder.fileID]; gone {
+			ids = append(ids, holder.fileID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // isSameScanRival reports whether a file writeEpisodes could not place is

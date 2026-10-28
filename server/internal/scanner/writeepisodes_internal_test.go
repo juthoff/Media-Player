@@ -26,6 +26,14 @@
 //     through an absolutely numbered blocked row's AbsoluteNumber — checks: the
 //     returned verdict, and the number of parsedPaths calls, which must be zero
 //     whenever the cheap checks already decide
+//  3. a stalled slot whose holder's file is tombstoned and named in reapable
+//     is freed by reaping that file, and nothing else is (#375), table-driven:
+//     a tombstoned holder in reapable, a tombstoned holder with reapable nil, a
+//     live holder named in reapable, a live same-scan rival, and two blocked
+//     files of which only one has a reapable holder — checks: the findings by
+//     path and reason, the changed flag, ErrNotFound from MediaFiles().Get for
+//     a reaped holder and its DeletedAt for a kept one, and which file's
+//     episode row each slot holds afterwards
 //
 // Out of scope:
 //   - writeEpisodes' errors.Is(result.Err, storage.ErrConflict) arm, the
@@ -40,7 +48,9 @@
 package scanner
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
@@ -132,13 +142,13 @@ func TestWriteEpisodesKeepsADuplicateFindingPastTheSlotHeldCap(t *testing.T) {
 	// the cap exists against.
 	duplicatePath := queue[0].path
 	holders := func() map[episodeSlot]slotHolder {
-		return map[episodeSlot]slotHolder{{season.ID, 1}: {holderPaths[0], 1}}
+		return map[episodeSlot]slotHolder{{season.ID, 1}: {path: holderPaths[0], written: 1}}
 	}
 	parsed := func() map[string]struct{} {
 		return map[string]struct{}{holderPaths[0]: {}}
 	}
 
-	findings, changed, err := s.writeEpisodes(t.Context(), folder, queue, holders, parsed)
+	findings, changed, err := s.writeEpisodes(t.Context(), lib.ID, folder, queue, holders, parsed, nil)
 	if err != nil {
 		t.Fatalf("writeEpisodes() = %v, want nil: every refusal here is a slot conflict, which is "+
 			"a finding rather than a failed scan", err)
@@ -280,6 +290,212 @@ func TestIsSameScanRival(t *testing.T) {
 			if calls != tc.wantCalls {
 				t.Errorf("parsedPaths called %d times, want %d — it must be built only once a "+
 					"holder has passed the held and number-as-written checks", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// reapSlot is one slot in a TestWriteEpisodesReapsTombstonedHolder case: a
+// holder already in it and a challenger queued for it.
+type reapSlot struct {
+	// tombstoned is whether the holder's media_file row is tombstoned before
+	// writeEpisodes runs.
+	tombstoned bool
+	// reapable is whether the holder's media_file ID is in the reapable set.
+	reapable bool
+	// parsed is whether the holder's path is in parsedPaths, which makes it a
+	// same-scan rival.
+	parsed bool
+	// want is the reason the challenger is reported under, or "" when it is
+	// placed.
+	want string
+}
+
+// TestWriteEpisodesReapsTombstonedHolder covers the early reap (#375): a slot
+// whose only holder is a tombstoned file a fresh file is now claiming is freed
+// by reaping that file, and only a holder that is both tombstoned and named in
+// reapable is. See scenario 3 in the file header.
+func TestWriteEpisodesReapsTombstonedHolder(t *testing.T) {
+	t.Parallel()
+
+	const folder = "Dark"
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// slots are the season's slots, numbered from 1 in order.
+		slots []reapSlot
+		// wantChanged is the changed flag writeEpisodes must return.
+		wantChanged bool
+	}{
+		{
+			name:        "a tombstoned holder in reapable is reaped and its slot filled",
+			slots:       []reapSlot{{tombstoned: true, reapable: true}},
+			wantChanged: true,
+		},
+		{
+			// The pre-#375 behaviour, still right when the removal pass did not
+			// vouch for the row: a tombstone alone is not enough.
+			name:  "a tombstoned holder missing from reapable keeps its slot",
+			slots: []reapSlot{{tombstoned: true, want: ReasonEpisodeSlotHeld}},
+		},
+		{
+			// reapable is only ever built from tombstoned rows, but the reap
+			// must not trust that: deleting a live row would take a title away.
+			name:  "a live holder named in reapable is not reaped",
+			slots: []reapSlot{{reapable: true, want: ReasonEpisodeSlotHeld}},
+		},
+		{
+			name:  "a live same-scan rival is a duplicate and is not reaped",
+			slots: []reapSlot{{parsed: true, want: naming.ReasonDuplicateEpisode}},
+		},
+		{
+			name: "only the reapable holder of two blocked files is reaped",
+			slots: []reapSlot{
+				{tombstoned: true, reapable: true},
+				{want: ReasonEpisodeSlotHeld},
+			},
+			wantChanged: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the findings by path and reason, the changed
+			// flag, each holder's media_file row afterwards, and which file's
+			// episode each slot holds.
+			t.Parallel()
+
+			s, lib := reconciler(t)
+			series, err := s.db.Series().Upsert(t.Context(), library.Series{
+				LibraryID: lib.ID, FolderName: folder, Title: folder,
+			})
+			if err != nil {
+				t.Fatalf("seeding the series: %v", err)
+			}
+			season, err := s.db.Seasons().Upsert(t.Context(), library.Season{
+				SeriesID: series.ID, Number: 1, FolderName: "Season 1",
+				NumberingMode: library.NumberingSeasonRelative,
+			})
+			if err != nil {
+				t.Fatalf("seeding the season: %v", err)
+			}
+
+			// Real rows on both sides, so the conflict is the schema's unique
+			// index and the reap is the real cascade from media_file to episode.
+			holderRows := make([]library.Episode, 0, len(tc.slots))
+			holderIDs := make([]string, len(tc.slots))
+			challengerIDs := make([]string, len(tc.slots))
+			queue := make([]pendingEpisode, 0, len(tc.slots))
+			holderMap := make(map[episodeSlot]slotHolder, len(tc.slots))
+			parsed := make(map[string]struct{})
+			var reapable map[string]struct{}
+			var tombstone []string
+			var wantFindings []finding
+			for i, slot := range tc.slots {
+				number := i + 1
+				holderPath := fmt.Sprintf("%s/Season 1/%02d - Alt.mp4", folder, number)
+				holder, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+					LibraryID: lib.ID, RelativePath: holderPath, Playable: true,
+				})
+				if err != nil {
+					t.Fatalf("seeding the holder %q: %v", holderPath, err)
+				}
+				holderIDs[i] = holder.ID
+				holderRows = append(holderRows, library.Episode{
+					SeriesID: series.ID, SeasonID: season.ID, MediaFileID: holder.ID,
+					SeasonNumber: 1, EpisodeNumber: number, Title: "Alt",
+				})
+				holderMap[episodeSlot{season.ID, number}] = slotHolder{
+					path: holderPath, written: number, fileID: holder.ID,
+				}
+
+				challengerPath := fmt.Sprintf("%s/Season 1/%02d - Neu.mp4", folder, number)
+				challenger, err := s.db.MediaFiles().Upsert(t.Context(), library.MediaFile{
+					LibraryID: lib.ID, RelativePath: challengerPath, Playable: true,
+				})
+				if err != nil {
+					t.Fatalf("seeding the challenger %q: %v", challengerPath, err)
+				}
+				challengerIDs[i] = challenger.ID
+				queue = append(queue, pendingEpisode{challengerPath, library.Episode{
+					SeriesID: series.ID, SeasonID: season.ID, MediaFileID: challenger.ID,
+					SeasonNumber: 1, EpisodeNumber: number, Title: "Neu",
+				}})
+
+				if slot.tombstoned {
+					tombstone = append(tombstone, holder.ID)
+				}
+				if slot.reapable {
+					if reapable == nil {
+						reapable = make(map[string]struct{})
+					}
+					reapable[holder.ID] = struct{}{}
+				}
+				if slot.parsed {
+					parsed[holderPath] = struct{}{}
+				}
+				if slot.want != "" {
+					wantFindings = append(wantFindings, finding{challengerPath, slot.want})
+				}
+			}
+			for i, result := range mustUpsertEpisodes(t, s, holderRows) {
+				if result.Err != nil {
+					t.Fatalf("seeding the holding episode at slot %d: %v", i+1, result.Err)
+				}
+			}
+			if err := s.db.MediaFiles().TombstoneMany(t.Context(), tombstone); err != nil {
+				t.Fatalf("tombstoning the holders: %v", err)
+			}
+
+			holders := func() map[episodeSlot]slotHolder { return holderMap }
+			parsedPaths := func() map[string]struct{} { return parsed }
+			findings, changed, err := s.writeEpisodes(t.Context(), lib.ID, folder, queue, holders, parsedPaths, reapable)
+			if err != nil {
+				t.Fatalf("writeEpisodes() = %v, want nil", err)
+			}
+
+			if !slices.Equal(findings, wantFindings) {
+				t.Errorf("writeEpisodes() reported %v, want %v", findings, wantFindings)
+			}
+			if changed != tc.wantChanged {
+				t.Errorf("writeEpisodes() changed = %v, want %v", changed, tc.wantChanged)
+			}
+
+			stored, err := s.db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), lib.ID)
+			if err != nil {
+				t.Fatalf("listing the episodes afterwards: %v", err)
+			}
+			playing := make(map[int]string, len(stored))
+			for _, episode := range stored {
+				playing[episode.EpisodeNumber] = episode.MediaFileID
+			}
+
+			for i, slot := range tc.slots {
+				number := i + 1
+				holder, err := s.db.MediaFiles().Get(t.Context(), holderIDs[i])
+				if slot.want == "" {
+					if !errors.Is(err, storage.ErrNotFound) {
+						t.Errorf("slot %d: MediaFiles().Get() for the holder = %v, want ErrNotFound — "+
+							"its slot was free only because the holder was reaped", number, err)
+					}
+					if playing[number] != challengerIDs[i] {
+						t.Errorf("slot %d plays %q, want the challenger %q", number, playing[number],
+							challengerIDs[i])
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("slot %d: MediaFiles().Get() for the holder = %v, want the row kept — "+
+						"only a tombstoned holder the removal pass named may be reaped", number, err)
+				} else if (holder.DeletedAt != nil) != slot.tombstoned {
+					t.Errorf("slot %d: the holder's DeletedAt = %v, want tombstoned %v as staged",
+						number, holder.DeletedAt, slot.tombstoned)
+				}
+				if playing[number] != holderIDs[i] {
+					t.Errorf("slot %d plays %q, want the holder %q still in it", number,
+						playing[number], holderIDs[i])
+				}
 			}
 		})
 	}

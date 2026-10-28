@@ -259,8 +259,9 @@ func (r *SeasonRepo) list(
 // the identifiers and the progress that named them — the exact loss #98
 // exists to prevent, reintroduced one join away from where the tombstone
 // was written. This call only ever removes a season once
-// MediaFileRepo.ReapTombstoned has already taken the last of its episode
-// rows for good, so what "empty" means here never had to change; what
+// MediaFileRepo.ReapTombstoned, or ReapTombstonedIDs, has already taken the
+// last of its episode rows for good, so what "empty" means here never had to
+// change; what
 // changed is that a season with only tombstoned episodes is not empty by
 // this measure, and callers who must not show such a season need to filter
 // on live-episode existence at read time instead — see ListBySeries, which

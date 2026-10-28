@@ -83,6 +83,15 @@
 //     chunks plus a remainder, that CountByLibrary reads zero back for each,
 //     and that a file left out of the batch survives every one of the three
 //     runs
+//  167. ReapTombstonedIDs removes exactly the named rows that are tombstoned
+//     under the named root, however recently, and fires their cascade (#375) —
+//     checks: the count it returns, ErrNotFound from MediaFiles().Get for the
+//     reaped row, the episode identifiers ListByLibraryIncludingTombstoned
+//     returns afterwards, and the DeletedAt of a named live row, a named
+//     tombstoned row under another root, and an unnamed tombstoned row; the
+//     count and error for a nil, an empty and an unknown-only batch; and the
+//     count, CountByLibrary and first and last ids for a batch one past
+//     tombstoneManyChunkSize
 //
 // Out of scope:
 //   - How long mediaFileReapAfter is. It is an unexported constant in
@@ -1069,6 +1078,143 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 				})
 			}
 		})
+
+	t.Run("ReapTombstonedIDs removes only the named tombstoned rows under the root", func(t *testing.T) {
+		// Attributes checked: the count ReapTombstonedIDs returns, ErrNotFound
+		// from MediaFiles().Get for the reaped row, the episode identifiers
+		// Episodes().ListByLibraryIncludingTombstoned returns afterwards, and
+		// the DeletedAt of every row the call had to leave alone.
+		t.Parallel()
+
+		// The scanner's early reap (#375): a slot a fresh file wants is held
+		// by an episode whose file a scan tombstoned, perhaps seconds ago. Every
+		// row here is marked with time.Now(), so a reap that still applied the
+		// retention window would take none of them.
+		db := openIndex(t)
+		shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		dark := seedSeries(t, db, shows.ID, "Dark")
+		season := seedSeason(t, db, dark.ID, 1)
+
+		reaped := seedEpisode(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse")
+		live := seedEpisode(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen")
+		unnamed := seedEpisode(t, db, shows.ID, dark.ID, season.ID, 1, 3, "Vergangenheit")
+		elsewhere := seedFile(t, db, films.ID, "Manitu.mp4")
+
+		if err := db.MediaFiles().TombstoneMany(t.Context(),
+			[]string{reaped.MediaFileID, unnamed.MediaFileID, elsewhere.ID}); err != nil {
+			t.Fatalf("TombstoneMany() = %v, want nil", err)
+		}
+
+		// Named: the one row that qualifies, a live row, a tombstoned row under
+		// another root, and an identifier the index never held.
+		count, err := db.MediaFiles().ReapTombstonedIDs(t.Context(), shows.ID,
+			[]string{reaped.MediaFileID, live.MediaFileID, elsewhere.ID, "mf_never_indexed"})
+		if err != nil {
+			t.Fatalf("ReapTombstonedIDs() = %v, want nil", err)
+		}
+		if count != 1 {
+			t.Errorf("ReapTombstonedIDs() reaped %d rows, want 1 — only one named row is both "+
+				"tombstoned and under the root asked about", count)
+		}
+
+		if _, err := db.MediaFiles().Get(t.Context(), reaped.MediaFileID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the reaped row = %v, want ErrNotFound", err)
+		}
+		// The cascade is the point: the episode row is what holds
+		// episode_number_unique, and a reap that left it would free nothing.
+		episodes, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), shows.ID)
+		if err != nil {
+			t.Fatalf("ListByLibraryIncludingTombstoned() = %v, want nil", err)
+		}
+		if got, want := episodeIDs(episodes), []string{live.ID, unnamed.ID}; !slices.Equal(got, want) {
+			t.Errorf("the root's episodes after the reap are %v, want %v — the cascade takes the "+
+				"reaped file's episode and nothing else", got, want)
+		}
+
+		if got := deletedAt(t, db, live.MediaFileID); got != nil {
+			t.Errorf("MediaFile.DeletedAt = %v for the named live row, want nil and the row kept — "+
+				"naming a row is not a reason to delete it; being tombstoned is", got)
+		}
+		if got := deletedAt(t, db, unnamed.MediaFileID); got == nil {
+			t.Error("the unnamed tombstoned row lost its DeletedAt; it was not asked about")
+		}
+		if got := deletedAt(t, db, elsewhere.ID); got == nil {
+			t.Error("the named tombstoned row under another root lost its DeletedAt; the call is " +
+				"scoped to the root it names")
+		}
+	})
+
+	t.Run("ReapTombstonedIDs over no identifiers, or only unknown ones, reaps nothing", func(t *testing.T) {
+		// Attributes checked: the count and error ReapTombstonedIDs returns for
+		// each batch, and the DeletedAt of the tombstoned row none of them names.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		marked := seedFile(t, db, root.ID, "Manitu.mp4")
+		if err := db.MediaFiles().TombstoneMany(t.Context(), []string{marked.ID}); err != nil {
+			t.Fatalf("TombstoneMany() = %v, want nil", err)
+		}
+
+		// A scan whose writeEpisodes stalled on nothing reapable reaches this
+		// with an empty set, and a DELETE with an empty IN list does not parse.
+		for _, tc := range []struct {
+			name string
+			ids  []string
+		}{
+			{name: "nil", ids: nil},
+			{name: "empty", ids: []string{}},
+			{name: "unknown only", ids: []string{"mf_never_indexed"}},
+		} {
+			count, err := db.MediaFiles().ReapTombstonedIDs(t.Context(), root.ID, tc.ids)
+			if err != nil || count != 0 {
+				t.Errorf("ReapTombstonedIDs(%s) = %d, %v; want 0, nil", tc.name, count, err)
+			}
+		}
+		if got := deletedAt(t, db, marked.ID); got == nil {
+			t.Error("the tombstoned row nobody named lost its DeletedAt")
+		}
+	})
+
+	t.Run("ReapTombstonedIDs reaps a batch one past tombstoneManyChunkSize in full", func(t *testing.T) {
+		// Attributes checked: the count ReapTombstonedIDs returns,
+		// CountByLibrary afterwards, ErrNotFound for the first and last ids of
+		// the batch, and the DeletedAt of the live row left out of it.
+		t.Parallel()
+
+		// tombstoneManyChunkSize is 500 and unexported; a batch of 501 makes a
+		// chunked IN list issue a second statement, and an unchunked one bind
+		// past the limit the chunking exists for.
+		const size = 501
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		ids := seedFiles(t, db, root.ID, size, time.Now())
+		kept := seedFile(t, db, root.ID, "Bleibt.mp4")
+
+		count, err := db.MediaFiles().ReapTombstonedIDs(t.Context(), root.ID, ids)
+		if err != nil {
+			t.Fatalf("ReapTombstonedIDs() over %d ids = %v, want nil", size, err)
+		}
+		if count != size {
+			t.Errorf("ReapTombstonedIDs() reaped %d rows of %d, want all of them", count, size)
+		}
+		if remaining, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || remaining != 1 {
+			t.Errorf("CountByLibrary() = %d, %v after the reap; want 1, nil — only the live file "+
+				"left out of the batch", remaining, err)
+		}
+		if _, err := db.MediaFiles().Get(t.Context(), ids[0]); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the first id = %v, want ErrNotFound", err)
+		}
+		if _, err := db.MediaFiles().Get(t.Context(), ids[size-1]); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the last id = %v, want ErrNotFound — a chunk "+
+				"boundary the loop got wrong would leave the tail behind", err)
+		}
+		if got := deletedAt(t, db, kept.ID); got != nil {
+			t.Errorf("MediaFile.DeletedAt = %v for the file left out of the batch, want nil", got)
+		}
+	})
 }
 
 // equalPtr reports whether two optional values agree, counting nil as a value.

@@ -540,6 +540,11 @@ const reapChunkSize = 500
 // full retention window to come back rather than skipped. It returns how many
 // rows were reaped, for the caller to log.
 //
+// This is the age-based reap, not the only one: ReapTombstonedIDs removes
+// named rows regardless of age, for a tombstoned file whose episode slot a
+// present file claims (#375). Neither replaces the other — a row nothing
+// claims still waits out the full window here.
+//
 // Progress rows referencing a reaped title are orphaned by this exactly as
 // they already are by any write that deletes and re-creates a title's row:
 // see ProgressRepo's own doc on why item_id carries no foreign key. Reaping
@@ -594,6 +599,77 @@ func (r *MediaFileRepo) ReapTombstoned(ctx context.Context, libraryID string, be
 			return reaped, nil
 		}
 	}
+}
+
+// ReapTombstonedIDs permanently removes those of ids that belong to libraryID
+// and are still tombstoned, firing the same ON DELETE CASCADE ReapTombstoned
+// does — but regardless of how long ago they were tombstoned. It exists for
+// the scanner's one case where waiting out the retention window is wrong: a
+// tombstoned file's episode still holding an episode slot that a file the
+// walk found present is claiming (#375). The caller has proved the old file
+// gone with a complete walk, and the present file is the better claim on the
+// slot, so the resurrection window ADR 0011 keeps buys nothing there. It
+// returns how many media_file rows were reaped, cascaded rows excluded.
+//
+// The deleted_at IS NOT NULL guard is what keeps a stale caller honest: an id
+// whose row was resurrected since the caller decided to reap it is left
+// alone, as is an id from another library or one that is not there at all.
+// Progress on a reaped title is orphaned exactly as ReapTombstoned's is.
+//
+// Unlike ReapTombstoned, the whole call is one transaction, chunked by
+// tombstoneManyChunkSize only to stay under SQLite's bound-parameter ceiling:
+// ids is bounded by one series folder's blocked files rather than a root's
+// backlog, so there is no long writer hold to break up, and a caller deciding
+// whether to retry on the count never sees half a batch reaped. An empty or
+// nil ids opens no transaction, since a DELETE with an empty IN list does not
+// parse.
+func (r *MediaFileRepo) ReapTombstonedIDs(ctx context.Context, libraryID string, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	var reaped int
+	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Reset rather than accumulated across runs of this closure, for the
+		// same reason TombstoneMany's remaining is a fresh cursor.
+		reaped = 0
+		remaining := ids
+		// args leads with the library_id bind and reuses its backing array
+		// across chunks, as TombstoneMany's does.
+		args := make([]any, min(len(ids), tombstoneManyChunkSize)+1)
+		for len(remaining) > 0 {
+			chunk := remaining
+			if len(chunk) > tombstoneManyChunkSize {
+				chunk = chunk[:tombstoneManyChunkSize]
+			}
+			remaining = remaining[len(chunk):]
+
+			args[0] = libraryID
+			for i, id := range chunk {
+				args[i+1] = id
+			}
+			idPlaceholders := tombstoneManyPlaceholders
+			if len(chunk) != tombstoneManyChunkSize {
+				idPlaceholders = placeholders(len(chunk))
+			}
+			result, err := tx.ExecContext(ctx,
+				`DELETE FROM media_file WHERE library_id = ? AND deleted_at IS NOT NULL AND id IN (`+idPlaceholders+`)`,
+				args[:len(chunk)+1]...)
+			if err != nil {
+				return err
+			}
+			// As in ReapTombstoned, RowsAffected excludes the cascaded rows.
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			reaped += int(n)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reaping tombstoned files by id: %w", err)
+	}
+	return reaped, nil
 }
 
 // scanMediaFile reads one media_file row in mediaFileColumns order.

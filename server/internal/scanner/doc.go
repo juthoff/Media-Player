@@ -267,7 +267,10 @@
 //
 // Removal before titles is what makes a renumbered season work. An episode slot
 // is unique within a season, so a file that has gone has to give its slot up
-// before another file can take it. What is left after that is a shift: a season
+// before another file can take it. The removal pass only tombstones it, and
+// its episode row keeps the slot, but the pass also names it as confirmed gone,
+// and the title write reaps it the moment a present file stalls on that slot
+// (#375). What is left after that is a shift: a season
 // whose numbering moved carries every episode with it, into slots the files that
 // have not moved yet still hold. A shift is a chain rather than a cycle, so
 // writing from the end of it frees the next link — and because the scanner
@@ -733,10 +736,11 @@
 // the season taking the losing folder's mode again. If the losing folder goes
 // instead, its files are tombstoned rather than deleted: their rows drop out of
 // every listing at once but keep their slots, AbsoluteNumber and all, until the
-// reap (ADR 0011, #375). Accepted with the rest of #333. Scenario 21 in
-// series_internal_test.go pins the unchanged reconcile and the winning folder's
-// removal; the losing folder's removal follows from the tombstone rules rather
-// than from a test of its own (#467).
+// reap — thirty days on, or in the first scan a present file claims one of
+// those slots (ADR 0011, ADR 0013, #375). Accepted with the rest of #333.
+// Scenario 21 in series_internal_test.go pins the unchanged reconcile and the
+// winning folder's removal; the losing folder's removal follows from the
+// tombstone rules rather than from a test of its own (#467).
 //
 // That in-place update is exactly what a folder named to win the tie-break by
 // its choice of invisible bytes would exploit — "Season\r01" sorts before
@@ -811,8 +815,10 @@
 // one WARN per series root, counts only — series, seasons, slots and rows
 // kept, never names, since the names are what draw alike (see logWithheld).
 // Once the twin is gone nothing is withheld, the next scan tombstones whatever
-// really left, and the usual retention window before its slot is freed starts
-// then (#375).
+// really left, and from then its slot is freed like any tombstoned row's: in
+// the first scan a present file claims it — the same scan, for a file renamed
+// while keeping its number — and otherwise once the retention window has run
+// (#375).
 //
 // Withholding alone would leave the household with report rows that draw alike,
 // or, for a winner withheld only for mixing scripts, rows under one reason with

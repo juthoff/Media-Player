@@ -231,6 +231,14 @@ const (
 	// row still sits at a slot it no longer contends for, because the same
 	// scan renumbered its season (#427).
 	//
+	// A tombstoned file's row is not a cause any more when this scan's walk
+	// confirmed the file gone: writeEpisodes reaps it at the stall and the
+	// blocked file takes the slot, so a file renamed while keeping its number
+	// is not reported here (#375, ADR 0013). A tombstoned row the walk did not
+	// confirm still is — one under a skipped subtree, or any on a root whose
+	// removal pass scanRoot skipped — and stays one until a complete walk
+	// confirms it or MediaFileRepo.ReapTombstoned's retention window runs out.
+	//
 	// It is not a duplicate of anything this scan parsed together: that case
 	// is internal/naming's own per-parse check, naming.ReasonDuplicateEpisode,
 	// which rejects a second file resolving to an already-claimed slot before

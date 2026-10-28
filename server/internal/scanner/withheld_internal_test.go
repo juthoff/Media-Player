@@ -39,6 +39,13 @@
 //     returned unwraps to context.Canceled, the removed and survivors slices
 //     are nil, the folders seriesPlan.scopes cached, LibrarySummary.FilesRemoved,
 //     seriesPlan.kept, and each vanished row's stored MediaFile.DeletedAt
+//  5. removeVanished names as reapable exactly the rows whose file is absent
+//     and tombstoned once it returns: one it tombstones this scan and one an
+//     earlier scan tombstoned, but not a present row, an earlier tombstone
+//     whose path is present again, a row under a skipped prefix or a row the
+//     plan holds (#375) — checks: the paths of the reapable set's
+//     identifiers, the removed and survivors slices by path, and that the
+//     plan held the withheld row
 //
 // Out of scope: which names count as lookalikes, internal/naming's subject,
 // and logWithheld's line, which TestWithheldScopesKeepVanishedRows asserts
@@ -320,7 +327,7 @@ func TestRemoveVanishedConsultsTheSeriesPlan(t *testing.T) {
 		for relPath := range rescan {
 			present[relPath] = struct{}{}
 		}
-		gone, kept, err := s.removeVanished(t.Context(), index, present, nil, plan, summary)
+		gone, kept, _, err := s.removeVanished(t.Context(), index, present, nil, plan, summary)
 		if err != nil {
 			t.Fatalf("removeVanished() = %v", err)
 		}
@@ -441,15 +448,15 @@ func TestRemoveVanishedStopsParsingOnCancellation(t *testing.T) {
 	ctx := &countdownContext{Context: t.Context(), limit: 2}
 
 	var summary LibrarySummary
-	removed, survivors, err := s.removeVanished(ctx, index, present, nil, plan, &summary)
+	removed, survivors, reapable, err := s.removeVanished(ctx, index, present, nil, plan, &summary)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("removeVanished() error = %v, want context.Canceled — the scan was cancelled before "+
 			"Charlie's row was asked about, and a parse past that point is work nothing will use", err)
 	}
-	if removed != nil || survivors != nil {
-		t.Errorf("removeVanished() = %d removed, %d survivors, want both nil — a pass that stopped "+
-			"partway has no complete partition to hand on", len(removed), len(survivors))
+	if removed != nil || survivors != nil || reapable != nil {
+		t.Errorf("removeVanished() = %d removed, %d survivors, %d reapable, want all nil — a pass that "+
+			"stopped partway has no complete partition to hand on", len(removed), len(survivors), len(reapable))
 	}
 	if got, want := slices.Sorted(maps.Keys(plan.scopes)), []string{"Alpha", "Bravo"}; !slices.Equal(got, want) {
 		t.Errorf("seriesPlan.scopes holds %q, want %q — each cached folder is one ParseSeries call, and "+
@@ -467,6 +474,132 @@ func TestRemoveVanishedStopsParsingOnCancellation(t *testing.T) {
 		if deletedAt(t, s, lib, relPath) {
 			t.Errorf("%q is tombstoned, want it live — a cancelled pass must not reach TombstoneMany", relPath)
 		}
+	}
+}
+
+// TestRemoveVanishedReportsReapableRows pins the reapable set removeVanished
+// hands writeEpisodes: the media_file rows whose slot a fresh file may take by
+// reaping them early, because nothing this scan saw can resurrect them into it
+// (#375). See scenario 5 in the file header.
+func TestRemoveVanishedReportsReapableRows(t *testing.T) {
+	// Attributes checked: the paths of the identifiers in the reapable set,
+	// the removed and survivors paths, and seriesPlan.kept.
+	t.Parallel()
+
+	const (
+		// twin is "Dark" with U+034F appended, which renders like "Dark", so
+		// Dark's series folder is withheld while both stand.
+		twin = "Dark" + string(rune(0x034F))
+		// held is the vanished episode inside the withheld Dark folder.
+		held = "Dark/Season 1/02 - Folge.mp4"
+		// vanishing is the file this scan finds gone.
+		vanishing = "Lupin/Season 1/02 - Folge.mp4"
+		// stillGone is the file an earlier scan already tombstoned and this
+		// one still does not find.
+		stillGone = "Lupin/Season 1/03 - Folge.mp4"
+		// returned is the file an earlier scan tombstoned and this one finds
+		// again.
+		returned = "Lupin/Season 1/04 - Folge.mp4"
+		// unseen is a file below a subtree this scan's walk skipped.
+		unseen = "Heroes/Season 1/01 - Folge.mp4"
+	)
+
+	// Every row is a real media_file with a real episode, so the plan's
+	// question about the withheld folder is answered from a real parse and
+	// every one of them is a row whose reaping would free a slot.
+	s, lib := reconciler(t)
+	current := make(map[string]library.MediaFile)
+	seasonEpisodes(t, s, lib, current, "Dark/Season 1", 1, 2)
+	seasonEpisodes(t, s, lib, current, "Lupin/Season 1", 1, 2, 3, 4)
+	seasonEpisodes(t, s, lib, current, "Heroes/Season 1", 1)
+	reconcile(t, s, lib, current)
+
+	if err := s.db.MediaFiles().TombstoneMany(t.Context(),
+		[]string{current[stillGone].ID, current[returned].ID}); err != nil {
+		t.Fatalf("tombstoning the earlier scan's rows: %v", err)
+	}
+
+	index, err := s.loadRoot(t.Context(), lib)
+	if err != nil {
+		t.Fatalf("loading the index: %v", err)
+	}
+	pathByID := make(map[string]string, len(index.files))
+	for _, file := range index.files {
+		pathByID[file.ID] = file.RelativePath
+	}
+
+	rescan := map[string]library.MediaFile{
+		"Dark/Season 1/01 - Folge.mp4":  current["Dark/Season 1/01 - Folge.mp4"],
+		"Lupin/Season 1/01 - Folge.mp4": current["Lupin/Season 1/01 - Folge.mp4"],
+		returned:                        current[returned],
+		twin + "/Season 1/01 - Folge.mp4": {
+			ID:           "twin",
+			LibraryID:    lib.ID,
+			RelativePath: twin + "/Season 1/01 - Folge.mp4",
+		},
+	}
+	present := make(presentPaths, len(rescan))
+	for relPath := range rescan {
+		present[relPath] = struct{}{}
+	}
+	skipped := skippedPrefixSet("Heroes")
+	plan := s.planSeries(lib, rescan, false, false, skipped, index)
+
+	var summary LibrarySummary
+	gone, kept, reapable, err := s.removeVanished(t.Context(), index, present, skipped, plan, &summary)
+	if err != nil {
+		t.Fatalf("removeVanished() = %v, want nil", err)
+	}
+
+	var reapablePaths []string
+	for id := range reapable {
+		relPath, known := pathByID[id]
+		if !known {
+			t.Errorf("reapable names %q, which is no row in the index", id)
+			continue
+		}
+		reapablePaths = append(reapablePaths, relPath)
+	}
+	slices.Sort(reapablePaths)
+	if want := []string{vanishing, stillGone}; !slices.Equal(reapablePaths, want) {
+		t.Errorf("reapable holds %q, want %q — a row tombstoned this scan or still absent since "+
+			"an earlier one is a file nothing this scan can resurrect; a present row, a tombstone "+
+			"whose path came back, a row the walk never looked for and a row the plan holds are "+
+			"all still spoken for", reapablePaths, want)
+	}
+
+	// The staging itself, so a wrong reapable set cannot be blamed on rows
+	// that landed in the wrong partition.
+	var removed, survivors []string
+	for _, file := range gone {
+		removed = append(removed, file.RelativePath)
+	}
+	for _, file := range kept {
+		survivors = append(survivors, file.RelativePath)
+	}
+	if want := []string{vanishing}; !slices.Equal(removed, want) {
+		t.Errorf("removed = %q, want %q", removed, want)
+	}
+	wantSurvivors := []string{
+		"Dark/Season 1/01 - Folge.mp4", held, unseen,
+		"Lupin/Season 1/01 - Folge.mp4", stillGone, returned,
+	}
+	if !slices.Equal(survivors, wantSurvivors) {
+		t.Errorf("survivors = %q, want %q", survivors, wantSurvivors)
+	}
+	if plan.kept != 1 {
+		t.Errorf("seriesPlan.kept = %d, want 1 — the withheld row has to have been held for its "+
+			"absence from reapable to mean anything", plan.kept)
+	}
+
+	// The same pass with no plan, as a movie root runs it: movies hold no
+	// episode slot, so there is nothing for a reapable set to free.
+	_, _, movieReapable, err := s.removeVanished(t.Context(), index, present, skipped, nil, &summary)
+	if err != nil {
+		t.Fatalf("removeVanished() with a nil plan = %v, want nil", err)
+	}
+	if movieReapable != nil {
+		t.Errorf("removeVanished() with a nil plan returned reapable = %v, want nil", movieReapable)
 	}
 }
 

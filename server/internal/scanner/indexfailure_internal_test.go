@@ -177,15 +177,15 @@ func TestRemoveVanishedDoesNotCountARefusedDeletion(t *testing.T) {
 	index := rootIndex{files: []library.MediaFile{{ID: "mf_gone", RelativePath: "Metropolis (1927).mp4"}}}
 
 	var summary LibrarySummary
-	removed, survivors, err := s.removeVanished(t.Context(), index, presentPaths{}, skippedPrefixes{}, nil, &summary)
+	removed, survivors, reapable, err := s.removeVanished(t.Context(), index, presentPaths{}, skippedPrefixes{}, nil, &summary)
 	if err == nil {
 		t.Fatal("removeVanished() = nil error against a closed index, want the delete failure")
 	}
-	if removed != nil || survivors != nil {
-		t.Errorf("removeVanished() returned removed=%v survivors=%v alongside its error, want both "+
-			"nil — protectSurvivors reads survivors as the rows that are still there and stops "+
-			"pinning the frames of anything in removed, and neither is true of a batch that did "+
-			"not commit", removed, survivors)
+	if removed != nil || survivors != nil || reapable != nil {
+		t.Errorf("removeVanished() returned removed=%v survivors=%v reapable=%v alongside its error, "+
+			"want all nil — protectSurvivors reads survivors as the rows that are still there and "+
+			"stops pinning the frames of anything in removed, writeEpisodes reaps whatever reapable "+
+			"names, and none of that is true of a batch that did not commit", removed, survivors, reapable)
 	}
 	if summary.FilesRemoved != 0 {
 		t.Errorf("LibrarySummary.FilesRemoved = %d after a refused deletion, want 0 — the count is "+
@@ -363,7 +363,7 @@ func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 
 			findings, err := s.reconcileSeries(t.Context(), seriesLibrary(),
 				s.planSeries(seriesLibrary(), current, false, false, nil, tc.index),
-				current, nil, tc.index, nil, &summary)
+				current, nil, tc.index, nil, &summary, nil)
 			if err == nil {
 				t.Fatalf("reconcileSeries() = nil error against a closed index, want the failure "+
 					"from %s — the staging makes that the first call this pass reaches, and a "+

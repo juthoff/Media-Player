@@ -175,6 +175,13 @@
 //     the Cyrillic title written out as \u{421}\u{430}\u{440} although no
 //     other letter in its path is of another script — that the three Path
 //     values differ, and every file's media_file row
+//  26. a file renamed while keeping its episode number takes its own slot back
+//     in one rescan rather than being reported as held by its old row (#375);
+//     it sits beside scenario 2 — checks: Counts.FilesSeen, FilesAdded,
+//     FilesRemoved and Unmatched, the root's report entries, ErrNotFound from
+//     MediaFiles().Get for the old MediaFile.ID, the new path's live row and
+//     its ID against the old, and each episode's EpisodeNumber, Title and
+//     MediaFileID
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -495,6 +502,70 @@ func TestRescan(t *testing.T) {
 		if episodes[1].Title != "Geheimnisse" || episodes[1].MediaFileID != after.ID {
 			t.Errorf("episode 3 is %q playing from %q, want %q playing from the renamed file",
 				episodes[1].Title, episodes[1].MediaFileID, "Geheimnisse")
+		}
+	})
+
+	t.Run("a file renamed while keeping its episode number takes its slot back in one rescan", func(t *testing.T) {
+		// Attributes checked: Counts.FilesSeen, FilesAdded, FilesRemoved and
+		// Unmatched; the root's report entries; ErrNotFound for the old
+		// MediaFile.ID; the new path's live row and its ID against the old; and
+		// each episode's EpisodeNumber, Title and MediaFileID.
+		t.Parallel()
+
+		// The everyday rename, as distinct from the one above: only the title
+		// changes, so the new path wants exactly the slot the old one held.
+		// Before #375 the tombstone left the old episode row in that slot for
+		// the whole retention window, and the renamed file was reported as
+		// blocked by a file that no longer exists.
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		series := writeTree(t,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/02 - Lügen.mp4",
+		)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Serien", Type: library.TypeSeries, Path: series})
+		s := newScanner(t, db, fake)
+
+		runScan(t, s, scanner.Request{})
+		before := mediaFileAt(t, db, roots[0].ID, "Dark/Staffel 01/01 - Geheimnisse.mp4")
+
+		renameUnder(t, series,
+			"Dark/Staffel 01/01 - Geheimnisse.mp4",
+			"Dark/Staffel 01/01 - Das Geheimnis.mp4")
+
+		status := runScan(t, s, scanner.Request{})
+		checkCounts(t, status.Counts, counts{seen: 2, added: 1, removed: 1})
+
+		if got := unmatchedPairs(unmatchedFor(t, db, roots[0].ID)); len(got) != 0 {
+			t.Errorf("the root reports %q, want nothing — the renamed file is the only file on "+
+				"the mount claiming episode 1, so there is nothing for it to be held by", got)
+		}
+		// Reaped, not merely tombstoned: the old row's episode is what held the
+		// slot, and the cascade from media_file is the only thing that takes it.
+		if _, err := db.MediaFiles().Get(t.Context(), before.ID); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("MediaFiles().Get() for the old path's row = %v, want ErrNotFound — a "+
+				"tombstoned row whose slot another file has claimed can never be resurrected "+
+				"into it, so it is reaped this scan rather than thirty days from now", err)
+		}
+		after := liveFile(t, db, roots[0].ID, "Dark/Staffel 01/01 - Das Geheimnis.mp4")
+		if after.ID == before.ID {
+			t.Errorf("the renamed file kept the identifier %q; a path is what this index keys "+
+				"a file by, so a rename mints a new one", after.ID)
+		}
+
+		dark := seriesNamed(t, db, roots[0].ID, "Dark")
+		episodes := episodesOf(t, db, dark.ID)
+		if len(episodes) != 2 {
+			t.Fatalf("Dark holds %d episodes after the rename, want 2", len(episodes))
+		}
+		if episodes[0].EpisodeNumber != 1 || episodes[1].EpisodeNumber != 2 {
+			t.Errorf("the season holds episodes %d and %d, want 1 and 2 — the rename kept the "+
+				"number", episodes[0].EpisodeNumber, episodes[1].EpisodeNumber)
+		}
+		if episodes[0].Title != "Das Geheimnis" || episodes[0].MediaFileID != after.ID {
+			t.Errorf("episode 1 is %q playing from %q, want %q playing from the renamed file %q",
+				episodes[0].Title, episodes[0].MediaFileID, "Das Geheimnis", after.ID)
 		}
 	})
 
@@ -2110,8 +2181,9 @@ func TestRescan(t *testing.T) {
 		}
 
 		// This pins the outcome, not the skip: the rows would survive without
-		// it, since reconcile never deletes an episode row and the prune drops
-		// only empty seasons and series.
+		// it, since reconcile deletes an episode row only by reaping a tombstoned
+		// holder, and nothing here is tombstoned, and the prune drops only empty
+		// seasons and series.
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 4, added: 2, unmatched: 4})
 		checkWithheld(t, "the rescan that added the twins", 1)

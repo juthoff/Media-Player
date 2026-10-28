@@ -446,7 +446,7 @@ func TestReconcileSeriesFailsWhenTheStampIsCancelled(t *testing.T) {
 	var summary LibrarySummary
 	current := map[string]library.MediaFile{relPath: stored}
 	_, err = s.reconcileSeries(ctx, lib, s.planSeries(lib, current, false, false, nil, rootIndex{}),
-		current, nil, rootIndex{}, nil, &summary)
+		current, nil, rootIndex{}, nil, &summary, nil)
 	if !handler.hasFired() {
 		t.Fatal("the unmatched-override line was never written, so the pass was never cancelled " +
 			"and this scenario asserted nothing — either the override was matched after all or " +
