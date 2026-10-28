@@ -141,6 +141,12 @@
 //  39. neither streaming duration has a flag — checks: that Load rejects
 //     --streaming-lifetime and --streaming-idle-timeout as undefined, and that
 //     the usage text reached the usage writer
+//  40. a realistic base64 signing key round-trips verbatim — checks: that the
+//     fixture is the shape openssl rand -base64 32 prints (44 characters,
+//     carrying +, / and =, decoding to 32 bytes), and that
+//     Streaming.SigningKey is byte-for-byte that value when it came from a
+//     plain, a double-quoted or a single-quoted YAML scalar, or from
+//     MEDIAPLAYER_STREAMING_SIGNING_KEY
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -150,6 +156,9 @@
 //   - yaml.v3's own wording for a value of the wrong type. Scenario 36's
 //     unquoted-number case asserts that such a document is refused and names
 //     the file, and nothing about the sentence the decoder chose.
+//   - A signing key containing " #", which a plain YAML scalar would cut at the
+//     comment marker. Scenario 40's key is base64, which has no spaces, so the
+//     key the documentation tells an operator to generate cannot be cut there.
 //   - That a configured lifetime reaches the Streamer that issues URLs with it.
 //     Load resolves a value; whether cmd/mediaserver hands it on is that
 //     package's wiring, and main_test.go asserts it against a real grant.
@@ -157,6 +166,7 @@ package config_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -186,6 +196,16 @@ func envOf(vars map[string]string) func(string) (string, bool) {
 		return v, ok
 	}
 }
+
+// base64SigningKey is shaped exactly like the output of openssl rand -base64 32,
+// the key the documentation tells an operator to generate, and carries all
+// three characters a parser might treat specially: +, / and the = padding.
+// The configured bytes are the signing key as-is, so a loader that dropped
+// even the padding would sign quietly under a key the operator never set, and
+// one that cut at + or / could fall below streaming.MinSigningKeyBytes and
+// refuse to sign at all. It is a test fixture and nothing else: being public,
+// it must never be configured as a real server's key.
+const base64SigningKey = "95uUcP/jFhJQDwK+qPkRlfZrOaeWiMyW/zp4r5FWpwQ="
 
 // writeConfigFile writes a YAML document into a fresh temporary directory and
 // returns its path. Every scenario that needs a file gets its own directory, so
@@ -1735,6 +1755,79 @@ libraries:
 			t.Error("Streaming.SigningKey is not the value the same block set; a duration key " +
 				"was read into the credential's field or the other way round")
 		}
+	})
+
+	t.Run("a realistic base64 signing key round-trips verbatim", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("the fixture is what openssl rand -base64 32 prints", func(t *testing.T) {
+			// Attributes checked: the fixture's length, its +, / and =, and that
+			// it decodes to 32 bytes.
+			t.Parallel()
+
+			// Without this a later edit could swap the fixture for something
+			// tamer and every case below would still pass, proving nothing.
+			if got := len(base64SigningKey); got != 44 {
+				t.Errorf("len(base64SigningKey) = %d, want 44", got)
+			}
+			for _, c := range []string{"+", "/", "="} {
+				if !strings.Contains(base64SigningKey, c) {
+					t.Errorf("base64SigningKey has no %q; it must carry each character a parser might mangle", c)
+				}
+			}
+			// 32 is openssl's byte count, not streaming.MinSigningKeyBytes: the server
+			// never decodes the key, and that floor is measured on the 44-character text.
+			raw, err := base64.StdEncoding.DecodeString(base64SigningKey)
+			if err != nil {
+				t.Fatalf("base64SigningKey is not standard base64: %v", err)
+			}
+			if got := len(raw); got != 32 {
+				t.Errorf("base64SigningKey decodes to %d bytes, want 32", got)
+			}
+		})
+
+		// An operator pastes the key bare, or wraps it in whichever quotes
+		// they reach for first; all three must yield the same bytes.
+		for _, tc := range []struct {
+			name   string
+			scalar string
+		}{
+			{name: "from a plain YAML scalar", scalar: base64SigningKey},
+			{name: "from a double-quoted YAML scalar", scalar: `"` + base64SigningKey + `"`},
+			{name: "from a single-quoted YAML scalar", scalar: `'` + base64SigningKey + `'`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: Streaming.SigningKey, byte for byte.
+				t.Parallel()
+
+				path := writeConfigFile(t, "streaming:\n  signingKey: "+tc.scalar+"\n")
+				cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+				if err != nil {
+					t.Fatalf("Load() = %v, want nil", err)
+				}
+				// Compared rather than rendered, as in the scenario above: a
+				// mismatch says the key changed, never what it became.
+				if cfg.Streaming.SigningKey.Reveal() != base64SigningKey {
+					t.Error("Streaming.SigningKey differs from the base64 key the file set; " +
+						"the loader truncated or rewrote it")
+				}
+			})
+		}
+
+		t.Run("from the environment", func(t *testing.T) {
+			// Attributes checked: Streaming.SigningKey, byte for byte.
+			t.Parallel()
+
+			cfg, err := config.Load(nil,
+				envOf(map[string]string{config.EnvSigningKey: base64SigningKey}), io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v, want nil", err)
+			}
+			if cfg.Streaming.SigningKey.Reveal() != base64SigningKey {
+				t.Errorf("Streaming.SigningKey differs from the base64 key %s set; "+
+					"the loader truncated or rewrote it", config.EnvSigningKey)
+			}
+		})
 	})
 
 	t.Run("the environment can lift a streaming duration the file set", func(t *testing.T) {
