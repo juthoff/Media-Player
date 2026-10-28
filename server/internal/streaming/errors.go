@@ -21,10 +21,11 @@ var (
 	// maps it to ErrFileGone instead. Rendered as 404.
 	ErrTitleNotFound = errors.New("streaming: no title with that identifier")
 
-	// ErrUnsigned is a request to sign a URL on a server that cannot sign one:
-	// no signing key was configured, or the one that was is too short to sign
-	// with. Returned by Issue for both states, and by NewSigner for an empty
-	// key. Rendered as 500: it is a deployment fault the caller can do nothing
+	// ErrUnsigned is a request to sign or verify on something that holds no
+	// usable key: no signing key was configured, or the one that was is too
+	// short to sign with. Returned by Issue for both states, by NewSigner for an
+	// empty key, and by Sign and Verify on a Signer NewSigner did not build.
+	// Rendered as 500: it is a deployment fault the caller can do nothing
 	// about, which is what the contract's InternalError response — declared on
 	// every operation — describes.
 	//

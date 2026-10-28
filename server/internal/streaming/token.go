@@ -147,12 +147,16 @@ type Claims struct {
 // It is safe for concurrent use: both fields are set once by NewSigner and
 // never written, and hmac.New allocates a fresh MAC per call rather than
 // sharing one.
+//
+// Only NewSigner builds a usable one. The zero value compiles from any package,
+// so it fails closed instead: Sign and Verify both return ErrUnsigned.
 type Signer struct {
 	// key is the HMAC secret: the derived key, never the configured text.
 	// deriveKey allocates it, so it is already private to this signer — a
 	// caller that reuses or zeroes the slice it passed cannot change what this
 	// signer verifies. INVARIANT: nothing may assign a caller's slice here
-	// without copying it first.
+	// without copying it first. Empty only on a Signer NewSigner did not
+	// build, which is what unkeyed tests for.
 	key []byte
 	// now is the clock expiry is minted and checked against. Injectable so a
 	// test can pin either side of an expiry boundary without sleeping.
@@ -254,7 +258,14 @@ func NewSigner(key []byte, now func() time.Time) (*Signer, error) {
 // The expiry is taken from c as given; the one-hour cap is applied where a
 // lifetime is chosen, in New, rather than here. Sign does not consult the clock
 // at all, which is what lets a test mint a token that has already expired.
+//
+// Returns ErrTokenMalformed for claims it cannot mint — an invalid item type or
+// an empty item identifier — and ErrUnsigned on a Signer NewSigner did not
+// build, before looking at the claims at all.
 func (s *Signer) Sign(c Claims) (string, error) {
+	if s.unkeyed() {
+		return "", ErrUnsigned
+	}
 	if !c.ItemType.Valid() {
 		return "", fmt.Errorf("streaming: signing a token for item type %q: %w", c.ItemType, ErrTokenMalformed)
 	}
@@ -272,7 +283,8 @@ func (s *Signer) Sign(c Claims) (string, error) {
 // The order of the checks below is the security property, not a style choice,
 // and each step is placed where it is for a reason the contract states:
 //
-//   - the length cap comes first, before any allocation or hashing;
+//   - a Signer NewSigner did not build refuses first (see below), and the
+//     length cap comes next, before any allocation or hashing;
 //   - the MAC is required to be exactly sha256.Size bytes before it is
 //     compared. hmac.Equal would refuse a truncated one anyway — it is
 //     ConstantTimeCompare, which returns 0 on a length mismatch — so this
@@ -288,7 +300,16 @@ func (s *Signer) Sign(c Claims) (string, error) {
 //
 // Nothing here touches the filesystem, which is the other half of the
 // requirement: a bad token cannot be used to probe which files exist.
+//
+// A Signer NewSigner did not build returns ErrUnsigned ahead of all of the
+// above, whatever the token. That is not one of the three refusals rejected
+// recognises: it is a fault in whoever built the signer, not a bad token.
 func (s *Signer) Verify(token string) (Claims, error) {
+	// Ahead of everything, the length cap included: a zero Signer would accept
+	// any token signed over an empty key, and has no clock to check one with.
+	if s.unkeyed() {
+		return Claims{}, ErrUnsigned
+	}
 	if len(token) > MaxTokenLength {
 		return Claims{}, fmt.Errorf("streaming: token of %d bytes: %w", len(token), ErrTokenMalformed)
 	}
@@ -329,6 +350,16 @@ func (s *Signer) Verify(token string) (Claims, error) {
 		return Claims{}, ErrTokenExpired
 	}
 	return c, nil
+}
+
+// unkeyed reports whether s was built some other way than by NewSigner — in
+// practice, as &Signer{} from outside the package, which the exported type
+// cannot prevent. NewSigner always stores a sha256.Size derived key, so any other
+// length marks exactly that case, and signing with an empty one would produce the
+// unkeyed MAC NewSigner refuses to. A nil Signer counts too, so that it refuses
+// rather than panicking.
+func (s *Signer) unkeyed() bool {
+	return s == nil || len(s.key) != sha256.Size
 }
 
 // mac returns the HMAC-SHA256 of the signed portion of a token — everything up

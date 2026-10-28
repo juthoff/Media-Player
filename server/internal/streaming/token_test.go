@@ -76,6 +76,12 @@
 //     payload: that the token differs from the canonical one byte for byte,
 //     that binary.Uvarint alone still reads the padding as the same number, and
 //     that Verify returns ErrTokenMalformed and no claims
+//  17. a Signer that NewSigner did not build refuses to sign or verify —
+//     checks: that Sign on &Signer{} returns ErrUnsigned and no token; per
+//     token (one signed over an empty key, one signed over the derived test
+//     key, one over the length cap), that Verify on &Signer{} returns
+//     ErrUnsigned and no claims without panicking; and that a nil *Signer
+//     gets ErrUnsigned from both rather than a panic
 //
 // Out of scope:
 //   - The device field as authorisation. Nothing branches on it: the stream
@@ -159,8 +165,8 @@ func encodePayload(c streaming.Claims) []byte {
 //
 // Written out here rather than borrowed, for the reason encodePayload records:
 // two copies that agree because they are one copy prove nothing. The label in
-// particular is the package's only rotation lever — bumping its version
-// invalidates every URL signed under the old one — so a change to it has to
+// particular is not a rotation lever, but bumping its version still
+// invalidates every URL signed under the old one, so a change to it has to
 // show up as a failing test rather than as a silent flag day.
 //
 // Every hand-assembled token that is meant to verify goes through here. The
@@ -723,6 +729,98 @@ func TestSigner(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("a Signer that NewSigner did not build refuses to sign or verify", func(t *testing.T) {
+		t.Parallel()
+
+		// Signer is exported, so &streaming.Signer{} compiles anywhere. Its key is
+		// empty, and an HMAC over an empty key is the very MAC NewSigner refuses
+		// to sign with above — so the zero value has to refuse on its own, not
+		// only by never being handed out.
+		claims := streaming.Claims{
+			ItemType:  library.ItemMovie,
+			ItemID:    "mv_dfx3hg2qk7",
+			Device:    streaming.UnpairedDevice,
+			ExpiresAt: testExpiry,
+		}
+
+		t.Run("Sign", func(t *testing.T) {
+			// Attributes checked: that Sign returns ErrUnsigned and no token.
+			t.Parallel()
+
+			token, err := (&streaming.Signer{}).Sign(claims)
+			if !errors.Is(err, streaming.ErrUnsigned) {
+				t.Errorf("Sign() on a zero Signer = %v, want ErrUnsigned", err)
+			}
+			if token != "" {
+				t.Error("Sign() on a zero Signer returned a token")
+			}
+		})
+
+		tests := []struct {
+			name  string
+			token string
+		}{
+			{
+				name:  "a token signed over an empty key, which is what the zero value would mint",
+				token: rawToken(nil, claims),
+			},
+			{
+				// A refusal placed after the MAC check would report ErrTokenSignature
+				// here, so this case is what pins the zero-value check ahead of it.
+				name:  "a token minted by a working signer",
+				token: rawToken(derivedKey(t, testSigningKey), claims),
+			},
+			{
+				// Over the cap, so the refusal has to come ahead of the length
+				// check as well, or this case reports ErrTokenMalformed.
+				name:  "a token longer than the contract's cap",
+				token: strings.Repeat("A", streaming.MaxTokenLength+1),
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run("Verify "+tc.name, func(t *testing.T) {
+				// Attributes checked: that Verify returns ErrUnsigned and no
+				// claims, and that it returns at all rather than panicking on
+				// the zero value's missing clock.
+				t.Parallel()
+
+				var (
+					got streaming.Claims
+					err error
+				)
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							t.Fatalf("Verify() on a zero Signer panicked: %v", r)
+						}
+					}()
+					got, err = (&streaming.Signer{}).Verify(tc.token)
+				}()
+				if !errors.Is(err, streaming.ErrUnsigned) {
+					t.Errorf("Verify() on a zero Signer = %v, want ErrUnsigned", err)
+				}
+				if got != (streaming.Claims{}) {
+					t.Errorf("Verify() on a zero Signer returned claims %+v", got)
+				}
+			})
+		}
+
+		t.Run("a nil Signer", func(t *testing.T) {
+			// Attributes checked: that Sign and Verify on a nil *Signer both
+			// return ErrUnsigned rather than panicking on the field read.
+			t.Parallel()
+
+			var signer *streaming.Signer
+			if _, err := signer.Sign(claims); !errors.Is(err, streaming.ErrUnsigned) {
+				t.Errorf("Sign() on a nil Signer = %v, want ErrUnsigned", err)
+			}
+			if _, err := signer.Verify(rawToken(nil, claims)); !errors.Is(err, streaming.ErrUnsigned) {
+				t.Errorf("Verify() on a nil Signer = %v, want ErrUnsigned", err)
+			}
+		})
 	})
 
 	t.Run("a key below the minimum is refused, and the minimum itself is not", func(t *testing.T) {

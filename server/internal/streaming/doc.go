@@ -103,7 +103,10 @@
 // package that mints and verifies credentials must fail closed on its own terms
 // rather than on its caller's provisioning policy, which is a thing a future
 // caller can change without reading this file. That branch is the guarantee; the
-// generation up in main is only what keeps it from being reached.
+// generation up in main is only what keeps it from being reached. The same holds
+// for a Signer that NewSigner did not build: Signer is exported, so its zero
+// value compiles anywhere, and it returns ErrUnsigned from both Sign and Verify
+// rather than signing over the empty key it holds.
 //
 // The key handed to hmac.New is derived from the configured text rather than
 // being it. Say plainly what that does and does not buy: it adds no entropy —
