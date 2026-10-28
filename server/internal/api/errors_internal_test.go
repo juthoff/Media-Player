@@ -1,15 +1,18 @@
-// Tests for the two branches of internal/api's error writing that no request
-// can reach: the encoder failing after the status line has already gone out,
-// and a retry window too short to state in whole seconds.
+// Tests for the branches of internal/api's error writing that no request can
+// reach: the encoder failing after the status line has already gone out, a
+// retry window too short to state in whole seconds, and a bind error that
+// quotes a credential.
 //
 // Placement note: this file is `package api` rather than `package api_test`.
-// Both subjects are unexported methods on Server, and neither branch is
-// observable from outside. writeJSON's log line is written only when the
-// connection fails mid-response, which httptest's recorder cannot do, and
+// Every subject is an unexported method on Server, and none of these branches
+// is observable from outside. writeJSON's log line is written only when the
+// connection fails mid-response, which httptest's recorder cannot do;
 // tooManyRequests is only ever called with a window the pairing limiter
-// computed, which is positive by construction. Everything either helper does
-// that a request can see is asserted from outside, in api_test.go,
-// pairing_test.go and handlers_test.go.
+// computed, which is positive by construction; and every parameter the contract
+// declares binds to a string, so the generated code never hands handleBindError
+// an error that quotes a value. Everything these helpers do that a request can
+// see is asserted from outside, in api_test.go, pairing_test.go,
+// handlers_test.go and stream_test.go.
 //
 // Scenarios:
 //  1. a response body that cannot be written is logged rather than lost —
@@ -19,6 +22,11 @@
 //  2. a wait shorter than a whole second is still reported as one — checks, per
 //     window: the Retry-After header, the status code, and the decoded
 //     Error.Code, Error.Message and Error.Details
+//  3. a bind error never logs a credential, and still logs everything else —
+//     checks, per case: the status code and Error.Code, whether the secret
+//     appears anywhere in the log, and the record's error attribute
+//  4. the two credential routes report the patterns that scenario 3 keys on —
+//     checks, per route: that a failed bind reached the handler, and r.Pattern
 //
 // Out of scope:
 //   - The other seven helpers in errors.go. Each is a single call to writeError,
@@ -35,6 +43,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +51,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/oapi-codegen/runtime"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 )
@@ -160,6 +171,7 @@ func TestErrorResponses(t *testing.T) {
 		const message = "too many pairing attempts"
 
 		tests := []struct {
+			// name is the subtest name.
 			name string
 			// retryAfter is the window the limiter reports is left.
 			retryAfter time.Duration
@@ -273,4 +285,313 @@ func TestErrorResponses(t *testing.T) {
 			}
 		}
 	})
+}
+
+// typedBindError is what oapi-codegen's binder returns when value is bound to a
+// parameter typed as anything but a string — the error a contract constraint
+// on the parameter would produce, quoting the value it refused.
+//
+// The generated code cannot produce one today, because every parameter binds
+// to a string. Binding into an int reaches the same branch of the real binder,
+// so these tests guard against the error it actually writes, not a
+// hand-written imitation of it.
+func typedBindError(t *testing.T, location runtime.ParamLocation, name, value string) error {
+	t.Helper()
+
+	var dest int
+	err := runtime.BindStyledParameterWithOptions("simple", name, value, &dest,
+		runtime.BindStyledParameterOptions{ParamLocation: location, Required: true, ValueIsUnescaped: true})
+	if err == nil {
+		t.Fatalf("binding %q into an int succeeded, want the binder to refuse it", value)
+	}
+	if !strings.Contains(err.Error(), value) {
+		t.Fatalf("the binder's error %q does not quote %q, so a test against it proves nothing", err, value)
+	}
+	return err
+}
+
+// TestHandleBindError checks that a parameter the generated code could not
+// bind is logged without the value that is a credential, and with every value
+// that is not. See the file header for why this test is in-package.
+func TestHandleBindError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// pattern is the route ServeMux matched, which is what decides whether
+		// a value may be logged.
+		pattern string
+		// target is the request path the bind error arrived on.
+		target string
+		// err builds the error the generated wrapper hands to handleBindError.
+		err func(t *testing.T) error
+		// secret is a value that must not appear anywhere in the log, or "" when
+		// the case is a guard that nothing over-redacts.
+		secret string
+		// want is the record's whole error attribute, for a case where the exact
+		// redacted line is the point, or "" to check only logged.
+		want string
+		// logged is a value the record's error attribute must still carry, or ""
+		// when the case asserts only that the secret is gone.
+		logged string
+	}{
+		{
+			// The stream token signs the URL it sits in, and is a credential until
+			// it expires.
+			name:    "a malformed stream token is not logged",
+			pattern: streamMediaPattern,
+			target:  "/stream/SECRETTOKEN",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "token",
+					Err: typedBindError(t, runtime.ParamLocationPath, "token", "SECRETTOKEN")}
+			},
+			secret: "SECRETTOKEN",
+			want:   "invalid value for parameter token (redacted)",
+		},
+		{
+			// An image id is getImage's whole credential, and unlike a token it
+			// never expires (ADR 0010).
+			name:    "a malformed image id is not logged",
+			pattern: getImagePattern,
+			target:  "/api/v1/images/SECRETIMAGEID",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "id",
+					Err: typedBindError(t, runtime.ParamLocationPath, "id", "SECRETIMAGEID")}
+			},
+			secret: "SECRETIMAGEID",
+			want:   "invalid value for parameter id (redacted)",
+		},
+		{
+			// A JSON-encoded parameter fails through a different generated type,
+			// and its inner error quotes the value just the same.
+			name:    "an image id that will not unmarshal is not logged",
+			pattern: getImagePattern,
+			target:  "/api/v1/images/SECRETIMAGEID",
+			err: func(t *testing.T) error {
+				return &gen.UnmarshalingParamError{ParamName: "id",
+					Err: typedBindError(t, runtime.ParamLocationPath, "id", "SECRETIMAGEID")}
+			},
+			secret: "SECRETIMAGEID",
+			want:   "invalid value for parameter id (redacted)",
+		},
+		{
+			// getImage answers with the id as its ETag, so a revalidating client
+			// sends the credential back in If-None-Match.
+			name:    "a malformed If-None-Match on the image route is not logged",
+			pattern: getImagePattern,
+			target:  "/api/v1/images/SECRETIMAGEID",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "If-None-Match",
+					Err: typedBindError(t, runtime.ParamLocationHeader, "If-None-Match", "SECRETIMAGEID")}
+			},
+			secret: "SECRETIMAGEID",
+			want:   "invalid value for parameter If-None-Match (redacted)",
+		},
+		{
+			// A parameter name the allowlist does not know — a renamed token, say
+			// — keeps its name and loses its value, rather than being trusted.
+			name:    "an unlisted parameter on the stream route is not logged",
+			pattern: streamMediaPattern,
+			target:  "/stream/SECRETTOKEN",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "streamToken",
+					Err: typedBindError(t, runtime.ParamLocationPath, "streamToken", "SECRETTOKEN")}
+			},
+			secret: "SECRETTOKEN",
+			want:   "invalid value for parameter streamToken (redacted)",
+		},
+		{
+			// The duplicate-header error that the stream route really can produce
+			// today names only the header and a count, and keeps both.
+			name:    "a repeated header on the stream route is still logged",
+			pattern: streamMediaPattern,
+			target:  "/stream/a-token",
+			err: func(*testing.T) error {
+				return &gen.TooManyValuesForParamError{ParamName: "Range", Count: 2}
+			},
+			want: "Expected one value for Range, got 2",
+		},
+		{
+			// The same holds on the image route, where every other parameter is
+			// redacted: a count quotes nothing.
+			name:    "a repeated header on the image route is still logged",
+			pattern: getImagePattern,
+			target:  "/api/v1/images/an-image",
+			err: func(*testing.T) error {
+				return &gen.TooManyValuesForParamError{ParamName: "If-None-Match", Count: 2}
+			},
+			want: "Expected one value for If-None-Match, got 2",
+		},
+		{
+			// An error whose shape is not recognised cannot be told apart from one
+			// that quotes the credential, so on a capability route it is redacted
+			// rather than trusted.
+			name:    "an unrecognised error on the stream route is not logged",
+			pattern: streamMediaPattern,
+			target:  "/stream/SECRETTOKEN",
+			err: func(*testing.T) error {
+				return errors.New("could not bind SECRETTOKEN")
+			},
+			secret: "SECRETTOKEN",
+			want:   "a parameter could not be bound (redacted)",
+		},
+		{
+			name:    "an unrecognised error on the image route is not logged",
+			pattern: getImagePattern,
+			target:  "/api/v1/images/SECRETIMAGEID",
+			err: func(*testing.T) error {
+				return errors.New("could not bind SECRETIMAGEID")
+			},
+			secret: "SECRETIMAGEID",
+			want:   "a parameter could not be bound (redacted)",
+		},
+		{
+			// A wrapper brings its own text, which can quote the value whatever
+			// the error inside it says; only a bare generated error is trusted.
+			name:    "a wrapped bind error on the stream route is not logged",
+			pattern: streamMediaPattern,
+			target:  "/stream/SECRETTOKEN",
+			err: func(t *testing.T) error {
+				return fmt.Errorf("binding SECRETTOKEN: %w", &gen.InvalidParamFormatError{ParamName: "Range",
+					Err: typedBindError(t, runtime.ParamLocationHeader, "Range", "bytes=oops")})
+			},
+			secret: "SECRETTOKEN",
+			want:   "a parameter could not be bound (redacted)",
+		},
+		{
+			// A Range header is no credential, and the value that broke it is what
+			// someone reading the log needs to see.
+			name:    "a malformed header on the stream route is still logged",
+			pattern: streamMediaPattern,
+			target:  "/stream/a-token",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "Range",
+					Err: typedBindError(t, runtime.ParamLocationHeader, "Range", "bytes=oops")}
+			},
+			logged: "bytes=oops",
+		},
+		{
+			// Six other operations bind a path parameter called id, and none of
+			// those is a credential; redacting by name alone would blind them all.
+			name:    "a malformed title id is still logged",
+			pattern: http.MethodGet + " /api/v1/movies/{id}",
+			target:  "/api/v1/movies/not-a-title",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "id",
+					Err: typedBindError(t, runtime.ParamLocationPath, "id", "not-a-title")}
+			},
+			logged: "not-a-title",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the status code and decoded Error.Code, the
+			// absence of the secret from the whole log, and the record's error
+			// attribute.
+			t.Parallel()
+
+			server, logged := testServer(t)
+			rec := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			// Called directly, so nothing has routed the request; set what
+			// ServeMux would have.
+			r.Pattern = tc.pattern
+
+			server.handleBindError(rec, r, tc.err(t))
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("the status = %d, want %d (body: %s)", rec.Code, http.StatusBadRequest, rec.Body)
+			}
+			var body gen.Error
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decoding %q: %v", rec.Body, err)
+			}
+			if got, want := body.Code, codeInvalidRequest; got != want {
+				t.Errorf("Error.Code = %q, want %q", got, want)
+			}
+
+			if tc.secret != "" && strings.Contains(logged.String(), tc.secret) {
+				t.Errorf("the log carries the credential %q: %s", tc.secret, logged)
+			}
+			record := lastRecord(t, logged)
+			if tc.want != "" && record["error"] != tc.want {
+				t.Errorf("the record's error = %v, want %q", record["error"], tc.want)
+			}
+			if tc.logged != "" {
+				if got, ok := record["error"].(string); !ok || !strings.Contains(got, tc.logged) {
+					t.Errorf("the record's error = %v, want it to carry %q — what failed to bind "+
+						"is the reason the line exists", record["error"], tc.logged)
+				}
+			}
+		})
+	}
+}
+
+// TestCredentialRoutePatterns checks that the patterns loggableBindError keys on
+// are the ones the generated router reports for the two credential routes.
+//
+// TestHandleBindError sets r.Pattern by hand, so on its own it would go on
+// passing after a contract change moved either route — and loggableBindError
+// would then log both routes' errors as if they carried nothing. A repeated
+// header is the one bind error a real request can produce today, so it is what
+// drives each request through the generated binder here.
+func TestCredentialRoutePatterns(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name.
+		name string
+		// target is the request path, routed to the credential route under test.
+		target string
+		// header is a header the route binds, sent twice so that binding fails.
+		header string
+		// want is the pattern loggableBindError expects that route to report.
+		want string
+	}{
+		{
+			name:   "streamMedia",
+			target: "/stream/a-token",
+			header: "Range",
+			want:   streamMediaPattern,
+		},
+		{
+			name:   "getImage",
+			target: "/api/v1/images/an-image",
+			header: "If-None-Match",
+			want:   getImagePattern,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: that the bind error handler ran, and the pattern
+			// it saw.
+			t.Parallel()
+
+			server, _ := testServer(t)
+			var seen *string
+			mux := http.NewServeMux()
+			gen.HandlerWithOptions(server, gen.StdHTTPServerOptions{
+				BaseRouter: mux,
+				ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
+					seen = &r.Pattern
+				},
+			})
+
+			r := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			r.Header.Add(tc.header, "a")
+			r.Header.Add(tc.header, "b")
+			mux.ServeHTTP(httptest.NewRecorder(), r)
+
+			if seen == nil {
+				t.Fatalf("a repeated %s on %s never reached the bind error handler", tc.header, tc.target)
+			}
+			if *seen != tc.want {
+				t.Errorf("the route's pattern = %q, want %q — loggableBindError would treat this "+
+					"route as carrying no credential", *seen, tc.want)
+			}
+		})
+	}
 }

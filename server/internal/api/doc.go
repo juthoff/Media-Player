@@ -174,4 +174,12 @@
 // rather than a precaution against one: internal/streaming is written never to
 // name a token in anything it produces, and the request path is the one place it
 // cannot redact for itself.
+//
+// An image id is getImage's whole credential and never expires, so a path under
+// /api/v1/images/ is collapsed to /api/v1/images/{id} the same way. A parameter
+// the generated code could not bind is logged with the binder's own error, which
+// may quote the value — except on those two routes, where only the stream's
+// range and conditional headers keep their value: any other parameter is logged
+// by name alone, and an error that does not name its parameter is withheld
+// entirely.
 package api

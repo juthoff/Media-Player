@@ -104,7 +104,7 @@ func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 // The identifier is not echoed back. It came from the caller, and reflecting it
 // into a response body is how an error becomes a way to probe what a server
 // holds — the same reason handleBindError below keeps the value it rejected in
-// the log instead.
+// the log instead, unless that value is a credential.
 func (s *Server) missing(w http.ResponseWriter, r *http.Request, message string) {
 	s.writeError(w, r, http.StatusNotFound, codeNotFound, message, "")
 }
@@ -183,7 +183,8 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 // the underlying parse error. That error names the parameter and echoes the
 // value, so it belongs in the log rather than the response — the value came
 // from the caller, and reflecting it back is how an error body becomes a way to
-// probe the server.
+// probe the server. What reaches the log goes through loggableBindError first,
+// because on two routes the value is itself the credential.
 //
 // The value-echoing case above cannot reach it today: every parameter the
 // contract declares binds to a string, and a string cannot fail to parse. It
@@ -204,8 +205,83 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 // rejects it while parsing the request line, before any handler runs.
 func (s *Server) handleBindError(w http.ResponseWriter, r *http.Request, err error) {
 	s.logger.WarnContext(r.Context(), "rejected a malformed request",
-		"path", redactPath(r), "error", err)
+		"path", redactPath(r), "error", loggableBindError(r, err))
 
 	s.writeError(w, r, http.StatusBadRequest, codeInvalidRequest,
 		"the request could not be understood", "")
+}
+
+// The two routes whose requests carry a credential, as ServeMux reports the
+// pattern a request matched. They are the patterns the generated code
+// registers, which has no base URL here (see Handler).
+const (
+	// streamMediaPattern is streamMedia's route: the token in its path is a
+	// signed credential until it expires.
+	streamMediaPattern = http.MethodGet + " /stream/{token}"
+	// getImagePattern is getImage's route: the id in its path is the whole
+	// credential and never expires (ADR 0010).
+	getImagePattern = http.MethodGet + " /api/v1/images/{id}"
+)
+
+// streamLoggableParams are the parameters on streamMedia whose rejected values
+// may be logged: the conditional and range headers, none of which carries the
+// token.
+var streamLoggableParams = map[string]bool{
+	"Range":         true,
+	"If-Range":      true,
+	"If-None-Match": true,
+}
+
+// loggableBindError renders a bind error for the log, with the rejected value
+// withheld on the two routes where a value can be a credential.
+//
+// The generated binder quotes the value it refused, and redactPath is no help
+// here — the value sits inside the error, not the path. Today every parameter
+// binds to a string and nothing can quote one; this exists so that the day the
+// contract constrains one, a malformed credential is not written to a log that
+// outlives it.
+//
+// Off those routes the error is logged as it is: six other operations bind a
+// path parameter called id that is no credential, and a rejected title id is
+// what someone reading the log needs to see. On them it is an allowlist rather
+// than a list of credentials, because getImage's If-None-Match carries the
+// image id back as its ETag, and because a credential parameter renamed in the
+// contract must fail closed, not open. A parameter that is not listed keeps its
+// name and loses its value; an error this does not recognise loses both.
+//
+// The route is the pattern ServeMux matched rather than a reading of the path,
+// so it is the router's decision by construction. A credential added on any
+// other route has to be added here, as it does to redactPath.
+func loggableBindError(r *http.Request, err error) string {
+	var loggable map[string]bool
+	switch r.Pattern {
+	case streamMediaPattern:
+		loggable = streamLoggableParams
+	case getImagePattern:
+		// Every parameter getImage takes is, or echoes, the image id.
+	default:
+		return err.Error()
+	}
+
+	// Asserted rather than unwrapped with errors.As: the generated code hands
+	// these over bare, and an outer wrapper would bring its own text, which
+	// cannot be shown not to quote the value.
+	var name string
+	switch bindErr := err.(type) {
+	case *gen.TooManyValuesForParamError:
+		// A name and a count, never a value — and the one bind error a request
+		// can actually produce today.
+		return bindErr.Error()
+	case *gen.InvalidParamFormatError:
+		name = bindErr.ParamName
+	case *gen.UnmarshalingParamError:
+		name = bindErr.ParamName
+	default:
+		return "a parameter could not be bound (redacted)"
+	}
+
+	if loggable[name] {
+		return err.Error()
+	}
+	return "invalid value for parameter " + name + " (redacted)"
 }
