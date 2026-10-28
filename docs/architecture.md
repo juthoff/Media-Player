@@ -248,12 +248,18 @@ already read the frames they name, or holds the key that mints them.
 Because of what that directory holds, the server narrows it on every start
 rather than trusting how it arrived: the directory loses group-write and
 everything belonging to anyone else — the group keeps read and traverse on
-purpose — and the index and the signing key are brought back to their owner. A
+purpose — and the index and the signing key are narrowed to their owner's access
+alone; who that owner is, the server never changes. A
 mode it had to change is reported rather than quietly repaired — a
 directory that has been standing open may have been read already, and only the
 person reading the log can decide whether the key needs replacing. A key file
-that has become a symbolic link is refused outright rather than followed, and an
-index that has become one stops the server: following it would write the
+that has become a symbolic link is refused outright rather than followed, and so
+is one owned by another user: either is a key somebody else chose. Neither stops
+the server — it signs with a key held only in memory instead, a new one every
+boot, so each restart invalidates every outstanding stream URL and, through
+[0010](decisions/0010-image-ids-are-the-capability.md), every thumbnail id, which
+the next scan re-extracts in full. An index that has become a symbolic link does
+stop the server: following it would write the
 household's library into a file somebody else chose. So does anything at that
 name that is not an ordinary file at all — a named pipe there would not fail the
 start but suspend it, inside a syscall nothing cancels, leaving a container that
