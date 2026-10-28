@@ -543,16 +543,22 @@ export interface paths {
          *     the background, so poll `GET /api/v1/admin/scan/status` for progress.
          *
          *     A scan walks each configured root, skips files whose size and modification
-         *     time are unchanged, probes what is new or altered, and drops entries whose
-         *     files have disappeared. Rescanning an untouched library is close to free.
+         *     time are unchanged, probes what is new or altered, and takes out of every
+         *     listing the entries whose files have disappeared. Those are kept for a
+         *     while rather than deleted, so a file that returns soon enough comes back
+         *     as the same title; `ScanRequest.allowEmptyRoot` says for how long, and
+         *     what ends that early.
+         *     Rescanning an untouched library is close to free.
          *
-         *     `allowEmptyRoot` is the only field here that destroys data. A root that
+         *     `allowEmptyRoot` is the only field here that can lose data. A root that
          *     walks to nothing is refused by default, and that refusal is reported
          *     through `GET /api/v1/admin/scan/status` rather than by a status code —
          *     it happens per root, minutes after this response. The flag is how an
-         *     operator says the root really is empty; it deletes every title under it
-         *     and permanently orphans the viewing history that pointed at them.
-         *     `ScanRequest` says what that means in full.
+         *     operator says the root really is empty; every title under it disappears
+         *     from listings at once, and once a retention window passes with its file
+         *     still absent — or sooner, in the cases `ScanRequest` names — it is
+         *     removed for good, permanently orphaning the viewing history that pointed
+         *     at it. `ScanRequest` says what that means in full.
          *
          *     `400` is a body that is not a `ScanRequest`, a `libraryIds` that breaks one
          *     of its bounds — more than 64 entries, or the same identifier twice — or an
@@ -1066,7 +1072,8 @@ export interface components {
          *     Closed to unknown fields, which is what turns "no request carries an
          *     identity" from a sentence in `Progress` into something a request
          *     validator enforces: a body that tries to name a user or a device is
-         *     rejected rather than quietly ignored.
+         *     rejected rather than quietly ignored. Field names are matched without
+         *     regard to case; `ScanRequest.allowEmptyRoot` says exactly how, and why.
          */
         ProgressUpdate: {
             /**
@@ -1394,16 +1401,20 @@ export interface components {
              *     is marked as no longer found, except one the scan itself found reason
              *     to leave standing — a subtree it could not finish looking at, or a
              *     directory it found renamed to a hidden name rather than genuinely
-             *     gone; the response's `unmatched` array names those. For everything
+             *     gone; the finished run's `ScanReport.unmatched`, read through
+             *     `getScanStatus`, names those. For everything
              *     else, the film or episode that played from each marked file
              *     disappears from every listing exactly as if it had been deleted, and
              *     a scan run again while it stays absent leaves it that way — but the
              *     row itself is not deleted yet, and if the file returns before it is,
              *     a later scan finds it, restores the same title under the same
              *     identifier, and every saved playback position for it is exactly as
-             *     it was. Only once a marked file has stayed absent for a retention
-             *     window measured in weeks is its row actually removed: past that
-             *     point the film or episode is really gone, a file returning at that
+             *     it was. Its row is actually removed once a marked file has stayed
+             *     absent for a retention window measured in weeks, or sooner if a
+             *     later scan finds a present file claiming the same episode, or finds
+             *     the library holding more than one scan will read and gives up the
+             *     oldest marked rows to make room. Past that point the film or episode
+             *     is really gone, a file returning at that
              *     path afterwards is indexed as a new title with a new identifier, and
              *     continue-watching for the old one is empty from then on, permanently.
              *     Send this flag only once that outcome is acceptable if the root
@@ -1430,12 +1441,17 @@ export interface components {
              *     every other field in a closed request body (`libraryIds` and `full`
              *     above included): `allowemptyroot` and `ALLOWEMPTYROOT` both bind here
              *     exactly as `allowEmptyRoot` does. That follows from how a closed body
-             *     is enforced — a name is rejected only once it matches no declared
-             *     field at all, and Go's JSON decoder considers a case-insensitive
-             *     match a match — and is accepted rather than tightened because every
-             *     route a body this shape reaches has already vouched for the caller;
-             *     send the name as shown regardless, since that is what every other
-             *     client and every example on this page does.
+             *     is enforced: a name is rejected only once it matches no declared
+             *     field at all, and a name matches a field when the two are equal under
+             *     Unicode simple case folding — wider than ASCII case, so `ſ` (U+017F)
+             *     matches `s`, although no two field names this API declares fold
+             *     together. It is accepted rather than tightened because it exposes
+             *     nothing: every closed body is either sent by a caller whose admin or
+             *     device token has already been accepted, or — `PairingRequest` on
+             *     `startPairing` and `PairingClaim` on `claimPairing`, which take no
+             *     credential — declares a single field, which a folded name can only
+             *     ever bind to that one field. Send the name as shown regardless, since that is
+             *     what every other client and every example on this page does.
              * @default false
              * @example false
              */
@@ -1772,7 +1788,9 @@ export interface components {
          *     operator says about it when issuing a pairing on its behalf through
          *     `issuePairing`. Closed to unknown fields: a body naming a device
          *     identifier, a token or a role is rejected rather than quietly ignored,
-         *     since none of those are a client's to choose.
+         *     since none of those are a client's to choose. Field names are matched
+         *     without regard to case; `ScanRequest.allowEmptyRoot` says exactly how,
+         *     and why.
          */
         PairingRequest: {
             /**
@@ -1884,7 +1902,9 @@ export interface components {
          *     code from `issuePairing` is the one exception, and is sufficient alone.
          *     Closed to unknown fields — a body that also names a user code is rejected
          *     rather than ignored, since accepting both would let a caller redeem an
-         *     attempt using only the code that was displayed.
+         *     attempt using only the code that was displayed. Field names are matched
+         *     without regard to case; `ScanRequest.allowEmptyRoot` says exactly how,
+         *     and why.
          */
         PairingClaim: {
             /**
@@ -1901,7 +1921,8 @@ export interface components {
          *     fields, and deliberately unable to carry a `deviceCode`: an approver
          *     never handles one, and a body that accepted both would turn this route
          *     into a way to mint a token outright rather than to bless one being asked
-         *     for.
+         *     for. Field names are matched without regard to case;
+         *     `ScanRequest.allowEmptyRoot` says exactly how, and why.
          */
         PairingApproval: {
             /**

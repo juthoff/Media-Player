@@ -66,18 +66,19 @@ var errRootUnreadable = errors.New("scanner: a library root could not be read")
 // the likeliest way to lose a library: Home Assistant maps each root in as a
 // host directory, and when the NAS is down or the host's CIFS mount has not come
 // back after a reboot, the mount point is still there and still readable — just
-// empty. Reconciling that would delete every file row under the root, cascade
-// through every title, and leave the household re-probing the whole library over
+// empty. Reconciling that would tombstone every file row under the root, take
+// every title out of the listings until the mount came back, and — once the reap
+// cascaded through them — leave the household re-probing the whole library over
 // SMB.
 //
 // AllowEmptyRoot on the scan request is the only way past this, and it is a flag
 // of its own rather than a meaning of Full for what the difference costs: a full
-// scan is expensive, safe and repeatable, while getting past this deletes every
-// row under the root, takes every title with it, and — because identifiers are
-// minted rather than derived from a path — leaves the household's viewing history
-// pointing at titles no later scan will recreate. Full carried both meanings
-// until #65, so an operator asking to re-probe after a parser change was also,
-// silently, asking for this.
+// scan is expensive, safe and repeatable, while getting past this tombstones
+// every row under the root, and once those rows are reaped takes every title
+// with it and — because identifiers are minted rather than derived from a path —
+// leaves the household's viewing history pointing at titles no later scan will
+// recreate. Full carried both meanings until #65, so an operator asking to
+// re-probe after a parser change was also, silently, asking for this.
 var errRootEmptied = errors.New("scanner: a library root that held files walked to nothing")
 
 // errRootIndexTooLarge is what loadRoot returns when the index still holds

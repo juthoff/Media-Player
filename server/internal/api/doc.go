@@ -113,14 +113,17 @@
 // Authentication bounds who may ask for something and not what the something
 // means, which is why the one irreversible request this API accepts carries a
 // field of its own. allowEmptyRoot on a scan request is what lets the scanner
-// reconcile a root that walked to nothing; identifiers are minted rather than
-// derived from a path, so the delete-and-recreate that follows orphans every
-// progress row for good — the one thing in the index a rescan cannot rebuild. It
-// used to be a meaning of full, where an operator asking to re-probe after a
-// parser change got it by accident, and separating the two was #65. The flag also
-// has to name the libraries it applies to, so that one request cannot empty every
-// root that happens to be unreachable; the admin token is still what bounds who
-// can send either.
+// reconcile a root that walked to nothing. Its titles are tombstoned and, once
+// the retention window passes with their files still absent, reaped — sooner
+// when a later scan needs their rows gone (docs/decisions/0011, 0013 and 0014);
+// identifiers are minted rather than derived from a path, so a file returning
+// after that is a new title, and the progress rows of the old one are orphaned
+// for good — the one thing in the index a rescan cannot rebuild. It used to be a
+// meaning of full, where an operator asking to re-probe after a parser change
+// got it by accident, and separating the two was #65. The flag also has to name
+// the libraries it applies to, so that one request cannot empty every root that
+// happens to be unreachable; the admin token is still what bounds who can send
+// either.
 //
 // # Why the middleware wraps the mux
 //

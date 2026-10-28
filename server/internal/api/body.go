@@ -59,20 +59,42 @@ const notJSONMessage = "request body must be sent as application/json"
 // the reasoning. An empty body is never judged on its type — see io.EOF below.
 //
 // "The target type does not declare" is encoding/json's own notion of unknown,
-// which is case-insensitive: DisallowUnknownFields only rejects a name with no
-// case-insensitive match, so `allowemptyroot` binds to a field tagged
-// `json:"allowEmptyRoot"` exactly as the correctly-cased name would (#99). A
-// decoder that compared exactly would make that a rejection instead, but every
-// closed body in this API sits behind a route this project already trusts to
-// have vouched for the caller — decodeBody's admin- or device-token-checked
-// caller for everything but the two pairing routes, and those two take no field
-// this loose a match could arm anything with — so the fix would tighten a
-// binding contract_test.go already pins as case-sensitive on the wire (every
-// example in contracts/openapi.yaml is written in the declared casing) without
-// closing a reachable gap. Accepted rather than fixed for that reason, not
-// because it was overlooked; ScanRequest.allowEmptyRoot's own description
-// carries the sharpest instance of it, since it is the one field here that
-// authorises deleting data.
+// which folds case: DisallowUnknownFields only rejects a name that matches no
+// declared field under bytes.EqualFold, so `allowemptyroot` binds to a field
+// tagged `json:"allowEmptyRoot"` exactly as the correctly-cased name would
+// (#99). That fold is Unicode simple case folding, not ASCII — U+017F (ſ)
+// matches `s` — though no two closed-body field names this API declares fold
+// together, so the wider set changes nothing about which field a name lands on.
+// A decoder that compared exactly would make a mis-cased name a rejection
+// instead, and the looser match is accepted because no caller of readBody is
+// exposed by it:
+//
+//   - decodeScanRequest (StartScan) calls it directly, behind the admin token;
+//   - decodeBody calls it for ApprovePairing and, through pairingDeviceName, for
+//     IssuePairing, both behind the admin token, and for UpsertProgress, behind
+//     a device token;
+//   - decodeBody also calls it for StartPairing (through pairingDeviceName) and
+//     ClaimPairing, which are unauthenticated, but their bodies declare exactly
+//     one field each (deviceName, deviceCode), so a name that folds onto a
+//     declared one can only ever bind that same field.
+//
+// Accepted for that reason, not overlooked. Nothing yet pins the behaviour in a
+// test, so a decoder change that reversed it would go unnoticed (#378).
+// ScanRequest.allowEmptyRoot's own description carries the sharpest instance,
+// since it is the one field here that lets a scan tombstone a whole root's
+// titles. A tombstone is not yet a deletion, but a title whose file does not
+// come back is reaped for good once the retention window passes, or sooner when
+// a later scan needs its row gone (docs/decisions/0011, 0013 and 0014).
+//
+// An over-limit body comes back as the *http.MaxBytesError itself, which
+// rejectBody answers with 400 like any other bad body, not with the 413 a reader
+// of MaxBytesReader might expect. r.Body is replaced with the limited reader as a
+// side effect and is left part-read, so anything that reads it afterwards reads
+// through the cap and finds the bytes consumed here, including the ones buffered
+// below, already gone. Nothing here drains or closes the body on a refusal: what
+// is left is net/http's once the handler returns, which drains up to a quarter
+// megabyte of it before closing the connection, unless a tripped limit,
+// signalled through baseWriter, has already told it to stop reading.
 //
 // It writes nothing to w. The writer is taken so that http.MaxBytesReader can
 // tell net/http to stop reading a body it has already refused; the response to a

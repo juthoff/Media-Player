@@ -498,6 +498,7 @@ func (s *Scanner) scanRoot(
 	// compute it here. Moving this check to run where FilesSeen could be
 	// nonzero, or reusing it outside the guard below, would need present
 	// added back into the condition.
+	//
 	// Tombstoned rows are skipped here: they are not live titles a mount
 	// coming back would resurrect the appearance of, so a root every one of
 	// whose rows is already tombstoned carries no risk this guard exists to
@@ -522,9 +523,10 @@ func (s *Scanner) scanRoot(
 			// The walk succeeded and found nothing where the index says there
 			// was something. On this deployment that is far likelier to be a
 			// mount that has not come back than a library somebody emptied, and
-			// reconciling it would delete every row under the root and cascade
-			// through every title. AllowEmptyRoot on the request is how an
-			// operator says the root really is empty.
+			// reconciling it would tombstone every row under the root, and the
+			// reap once the retention window passes, or sooner under ADR 0013
+			// or 0014, would cascade through every title. AllowEmptyRoot on the
+			// request is how an operator says the root really is empty.
 			//
 			// Gated on !walked.truncated: a root whose entire budget went to
 			// findings before it ever reached an indexed file — a huge
@@ -1788,9 +1790,9 @@ func rootFailure(lib library.Library, err error) string {
 		// reap and found that no set of unspared tombstones could bring the root
 		// within the bounds — its live rows, with whatever tombstones the walk
 		// found again, are over on their own — and an ordinary rescan does not
-		// get those past this on its own — see
-		// errRootIndexTooLarge's own doc. The sentence therefore says what has
-		// to change rather than inviting a retry the way errRootEmptied's does.
+		// get it past them; see errRootIndexTooLarge's own doc. The sentence
+		// therefore says what has to change rather than inviting a retry the
+		// way errRootEmptied's does.
 		return fmt.Sprintf("library root's index already holds more than one scan will read, "+
 			"and rescanning it again will not shrink it; clear whatever is keeping its "+
 			"scans truncated, or prune its excess rows directly: %s", lib.Name)

@@ -234,8 +234,9 @@ type Prober struct {
 // does not resolve — a hardened base image, a masked /proc, an ffprobe build
 // that opens the operand differently — would otherwise fail every probe
 // identically with a populated -show_error object, which classifyProbeFailure
-// reads as an ordinary explained refusal and a rescan deletes every title in
-// the library for it (issue #324). A rejection returns an error wrapping
+// reads as an ordinary explained refusal and a rescan tombstones every title in
+// the library for it, to be reaped for good if no scan restores them in time
+// (issue #324). A rejection returns an error wrapping
 // ErrProbeDescriptorUnusable.
 //
 // Only a failure to open that operand is a rejection: what the check hands

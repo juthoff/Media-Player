@@ -904,7 +904,8 @@ type NumberingMode string
 // fields, and deliberately unable to carry a `deviceCode`: an approver
 // never handles one, and a body that accepted both would turn this route
 // into a way to mint a token outright rather than to bless one being asked
-// for.
+// for. Field names are matched without regard to case;
+// `ScanRequest.allowEmptyRoot` says exactly how, and why.
 type PairingApproval struct {
 	// UserCode The code displayed by the device. Retyped by hand, so it is
 	// normalised before it is compared: upper-cased, with spaces and `-`
@@ -924,7 +925,9 @@ type PairingApproval struct {
 // code from `issuePairing` is the one exception, and is sufficient alone.
 // Closed to unknown fields — a body that also names a user code is rejected
 // rather than ignored, since accepting both would let a caller redeem an
-// attempt using only the code that was displayed.
+// attempt using only the code that was displayed. Field names are matched
+// without regard to case; `ScanRequest.allowEmptyRoot` says exactly how,
+// and why.
 type PairingClaim struct {
 	// DeviceCode The `deviceCode` from `startPairing` or `issuePairing`. Bounded
 	// here so a value that could not be one is refused at the edge rather
@@ -956,7 +959,9 @@ type PairingPending struct {
 // operator says about it when issuing a pairing on its behalf through
 // `issuePairing`. Closed to unknown fields: a body naming a device
 // identifier, a token or a role is rejected rather than quietly ignored,
-// since none of those are a client's to choose.
+// since none of those are a client's to choose. Field names are matched
+// without regard to case; `ScanRequest.allowEmptyRoot` says exactly how,
+// and why.
 type PairingRequest struct {
 	// DeviceName A label for this device, shown to whoever approves the pairing so
 	// they can tell which device they are letting in. Supplied by the
@@ -1106,7 +1111,8 @@ type Progress struct {
 // Closed to unknown fields, which is what turns "no request carries an
 // identity" from a sentence in `Progress` into something a request
 // validator enforces: a body that tries to name a user or a device is
-// rejected rather than quietly ignored.
+// rejected rather than quietly ignored. Field names are matched without
+// regard to case; `ScanRequest.allowEmptyRoot` says exactly how, and why.
 type ProgressUpdate struct {
 	// Completed Mark the title finished. Omit it to let the server decide from how
 	// close the position is to the end; where it draws that line is a
@@ -1197,16 +1203,20 @@ type ScanRequest struct {
 	// is marked as no longer found, except one the scan itself found reason
 	// to leave standing — a subtree it could not finish looking at, or a
 	// directory it found renamed to a hidden name rather than genuinely
-	// gone; the response's `unmatched` array names those. For everything
+	// gone; the finished run's `ScanReport.unmatched`, read through
+	// `getScanStatus`, names those. For everything
 	// else, the film or episode that played from each marked file
 	// disappears from every listing exactly as if it had been deleted, and
 	// a scan run again while it stays absent leaves it that way — but the
 	// row itself is not deleted yet, and if the file returns before it is,
 	// a later scan finds it, restores the same title under the same
 	// identifier, and every saved playback position for it is exactly as
-	// it was. Only once a marked file has stayed absent for a retention
-	// window measured in weeks is its row actually removed: past that
-	// point the film or episode is really gone, a file returning at that
+	// it was. Its row is actually removed once a marked file has stayed
+	// absent for a retention window measured in weeks, or sooner if a
+	// later scan finds a present file claiming the same episode, or finds
+	// the library holding more than one scan will read and gives up the
+	// oldest marked rows to make room. Past that point the film or episode
+	// is really gone, a file returning at that
 	// path afterwards is indexed as a new title with a new identifier, and
 	// continue-watching for the old one is empty from then on, permanently.
 	// Send this flag only once that outcome is acceptable if the root
@@ -1233,12 +1243,17 @@ type ScanRequest struct {
 	// every other field in a closed request body (`libraryIds` and `full`
 	// above included): `allowemptyroot` and `ALLOWEMPTYROOT` both bind here
 	// exactly as `allowEmptyRoot` does. That follows from how a closed body
-	// is enforced — a name is rejected only once it matches no declared
-	// field at all, and Go's JSON decoder considers a case-insensitive
-	// match a match — and is accepted rather than tightened because every
-	// route a body this shape reaches has already vouched for the caller;
-	// send the name as shown regardless, since that is what every other
-	// client and every example on this page does.
+	// is enforced: a name is rejected only once it matches no declared
+	// field at all, and a name matches a field when the two are equal under
+	// Unicode simple case folding — wider than ASCII case, so `ſ` (U+017F)
+	// matches `s`, although no two field names this API declares fold
+	// together. It is accepted rather than tightened because it exposes
+	// nothing: every closed body is either sent by a caller whose admin or
+	// device token has already been accepted, or — `PairingRequest` on
+	// `startPairing` and `PairingClaim` on `claimPairing`, which take no
+	// credential — declares a single field, which a folded name can only
+	// ever bind to that one field. Send the name as shown regardless, since that is
+	// what every other client and every example on this page does.
 	//
 	//
 	// Example: false

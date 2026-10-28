@@ -286,8 +286,9 @@ func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimi
 // image, a missing /proc mount, an ffprobe build that opens the operand
 // differently) fails every probe identically with a populated -show_error
 // object. classifyProbeFailure reads that as an ordinary explained refusal,
-// and a rescan deletes every title in the library for it — the same failure
-// class #208's argv check exists to catch, one operand over (issue #324).
+// and a rescan tombstones every title in the library for it, to be reaped if
+// no scan restores them in time — the same failure class #208's argv check
+// exists to catch, one operand over (issue #324).
 //
 // Runs probeArgs unmodified against a throwaway file's content, through
 // runDescriptorSelfCheck: what this proves is whether the *operand* resolves

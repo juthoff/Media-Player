@@ -25,7 +25,7 @@ type scanRequest struct {
 	// Full re-probes files whose size and modification time are unchanged.
 	Full bool `json:"full"`
 	// AllowEmptyRoot permits a root that walked to nothing to be reconciled.
-	// See StartScan for what that deletes.
+	// See StartScan for what that tombstones and, in time, loses.
 	AllowEmptyRoot bool `json:"allowEmptyRoot"`
 }
 
@@ -44,12 +44,15 @@ type scanRequest struct {
 // What the credential narrows and does not close is what a request may ask for,
 // which is why the one irreversible thing it can ask for has a field of its own.
 // scanRequest.AllowEmptyRoot is what lets the scanner reconcile a root that
-// walked to nothing, and because identifiers are minted rather than derived from
-// a path, the delete-and-recreate that follows orphans every progress row for
-// good — the one thing in the index a rescan cannot rebuild. It was a meaning of
-// Full until #65, where an operator re-probing after a parser change got it by
-// accident; splitting them is what makes asking for it deliberate. The admin
-// token still bounds who may ask.
+// walked to nothing. Every title under it is tombstoned, and if its file has not
+// come back once the retention window passes, the row is reaped, or sooner when
+// a later scan needs it gone (docs/decisions/0011, 0013 and 0014); identifiers
+// are minted rather than derived from a path, so a file returning after that is
+// a new title and every progress row the old one had is orphaned for good — the
+// one thing in the index a rescan cannot rebuild. It was a meaning of Full until
+// #65, where an operator re-probing after a parser change got it by accident;
+// splitting them is what makes asking for it deliberate. The admin token still
+// bounds who may ask.
 func (s *Server) StartScan(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.decodeScanRequest(w, r)
 	if !ok {

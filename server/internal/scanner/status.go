@@ -28,10 +28,11 @@ type Request struct {
 	// AllowEmptyRoot lets a root the index holds files for be reconciled even
 	// though the walk found nothing at all under it.
 	//
-	// It is the only way past errRootEmptied, and what it permits is the
-	// deletion of every row under that root and of every title that played from
-	// one. Identifiers are minted rather than derived from a path, so nothing a
-	// later scan writes rejoins the progress rows that pointed at the old ones.
+	// It is the only way past errRootEmptied, and what it permits is tombstoning
+	// every row under that root, which takes every title that played from one out
+	// of the listings and, once those rows are reaped, deletes it for good.
+	// Identifiers are minted rather than derived from a path, so nothing a scan
+	// writes after the reap rejoins the progress rows that pointed at the old ones.
 	// A caller that wants a thorough scan wants Full; this is a caller that has
 	// stood in front of the mount and confirmed it is empty.
 	//
