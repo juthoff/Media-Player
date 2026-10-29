@@ -58,6 +58,29 @@ type NewPairingAttempt struct {
 	OpenAddr string
 }
 
+// ClaimAttempt is what claiming an approved attempt presents — the argument
+// to Claim.
+//
+// A parameter object rather than three positional strings, because two of the
+// three are credential hashes and the third is an address, and nothing about a
+// string tells them apart: a transposed call would still compile and would
+// surface only as every claim missing, or as a token stored under the wrong
+// hash, in exactly the path #83 hardened (#358). A named field cannot be
+// swapped by accident the way a positional argument can.
+type ClaimAttempt struct {
+	// DeviceCodeHash is the hash of the code the device kept from opening the
+	// attempt, the one NewPairingAttempt.DeviceCodeHash recorded.
+	DeviceCodeHash string
+	// TokenHash is the hash of the device token the claim pairs the device
+	// with. The token itself is handed back to the device and never stored.
+	TokenHash string
+	// Addr is the address the claiming request came from, api.clientAddr's
+	// answer with the port already stripped. It must equal the attempt's
+	// OpenAddr unless Issue wrote the attempt, and is never empty — Claim
+	// refuses an empty one outright.
+	Addr string
+}
+
 // ErrCodeTaken reports that a generated user code collided with one an open
 // attempt already holds.
 //
@@ -127,10 +150,10 @@ type PairingRepo struct {
 //
 // A named struct rather than two bare ints on Open's signature is deliberate:
 // two same-typed limits are exactly the shape a future transposition would
-// compile and silently swap, the risk #358 named for Claim's own
-// three-string signature. A named field cannot be swapped by accident the
-// way a positional int can. Both fields non-positive disables the count
-// entirely and skips the query.
+// compile and silently swap — the same reason Claim takes a ClaimAttempt
+// rather than three strings (#358). A named field cannot be swapped by
+// accident the way a positional int can. Both fields non-positive disables
+// the count entirely and skips the query.
 type OpenLimits struct {
 	// Global bounds how many attempts may be open across the whole server.
 	// Zero or negative is unbounded.
@@ -420,25 +443,25 @@ func mintDevice(ctx context.Context, tx *sql.Tx, name string, now time.Time) (li
 	return device, nil
 }
 
-// Claim consumes the approved attempt holding deviceCodeHash and pairs the
-// device it names with tokenHash, returning that device.
+// Claim consumes the approved attempt holding claiming.DeviceCodeHash and pairs
+// the device it names with claiming.TokenHash, returning that device.
 //
 // The attempt is consumed by one conditional write. The DELETE names the hash,
-// requires an approval, requires the attempt to be unexpired, requires addr to
-// match the one Open recorded (an attempt Issue wrote is exempt; see below),
-// and whether it returned a row is the whole answer: a read, a check and a
-// later write would let two concurrent claims both succeed, which is exactly
-// the outcome that leaves a stolen device code working while the real device
-// also works and nothing looks wrong.
+// requires an approval, requires the attempt to be unexpired, requires
+// claiming.Addr to match the one Open recorded (an attempt Issue wrote is
+// exempt; see below), and whether it returned a row is the whole answer: a
+// read, a check and a later write would let two concurrent claims both
+// succeed, which is exactly the outcome that leaves a stolen device code
+// working while the real device also works and nothing looks wrong.
 //
 // The address check is folded into that same conditional rather than tested
 // separately, for the same race-freedom reason and for what it does to a miss:
-// addr is a predicate on the delete only, and claimMiss never reads it. Because
-// claimMiss only ever matches an unapproved attempt (device_id IS NULL), a
-// wrong address presented against an approved one matches neither query and
-// falls straight through to ErrNotFound, with no branch of its own that a
-// caller — or a timing difference in the response — could tell apart from an
-// unknown or expired code.
+// the address is a predicate on the delete only, and claimMiss never reads it.
+// Because claimMiss only ever matches an unapproved attempt (device_id IS
+// NULL), a wrong address presented against an approved one matches neither
+// query and falls straight through to ErrNotFound, with no branch of its own
+// that a caller — or a timing difference in the response — could tell apart
+// from an unknown or expired code.
 //
 // That indistinguishability starts at approval, not before: an unapproved
 // attempt polled from any non-empty address still answers ErrPendingApproval,
@@ -461,17 +484,17 @@ func mintDevice(ctx context.Context, tx *sql.Tx, name string, now time.Time) (li
 // claimMiss's pending branch and its misses are ErrNotFound like any other.
 func (r *PairingRepo) Claim(
 	ctx context.Context,
-	deviceCodeHash, tokenHash, addr string,
+	claiming ClaimAttempt,
 	now time.Time,
 ) (library.Device, error) {
 	var device library.Device
 
-	// An empty addr can never be an attempt's own: Open and Issue both refuse
-	// one for the same reason. Rejected here rather than left to the equality
-	// check below so that a pre-0005 row's '' default can never be a live match,
-	// whatever a future caller passes. It is also the only thing holding an
-	// issued attempt, which skips that check, to a non-empty address.
-	if addr == "" {
+	// An empty claiming.Addr can never be an attempt's own: Open and Issue both
+	// refuse one for the same reason. Rejected here rather than left to the
+	// equality check below so that a pre-0005 row's '' default can never be a
+	// live match, whatever a future caller passes. It is also the only thing
+	// holding an issued attempt, which skips that check, to a non-empty address.
+	if claiming.Addr == "" {
 		return library.Device{}, fmt.Errorf("claiming a pairing attempt: %w", ErrNotFound)
 	}
 
@@ -479,20 +502,20 @@ func (r *PairingRepo) Claim(
 		var deviceID string
 		// INVARIANT: never widen this to also match a stored '' — that is
 		// 0005's default for an attempt opened before the migration, kept
-		// deliberately unclaimable, and the addr == "" guard above only closes
-		// the other half of the same invariant (issue #83). The one exemption
-		// from the address match is admin_issued, an attempt Issue wrote on the
-		// operator's behalf, whose open_addr is the operator's and so can never
-		// be the claiming device's (issue #362).
+		// deliberately unclaimable, and the claiming.Addr == "" guard above only
+		// closes the other half of the same invariant (issue #83). The one
+		// exemption from the address match is admin_issued, an attempt Issue
+		// wrote on the operator's behalf, whose open_addr is the operator's and
+		// so can never be the claiming device's (issue #362).
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM pairing_attempt
 			 WHERE device_code_hash = ? AND device_id IS NOT NULL AND expires_at > ?
 			   AND (open_addr = ? OR admin_issued = 1)
 			 RETURNING device_id`,
-			deviceCodeHash, formatTime(now), addr).Scan(&deviceID)
+			claiming.DeviceCodeHash, formatTime(now), claiming.Addr).Scan(&deviceID)
 
 		if errors.Is(err, sql.ErrNoRows) {
-			return claimMiss(ctx, tx, deviceCodeHash, now)
+			return claimMiss(ctx, tx, claiming.DeviceCodeHash, now)
 		}
 		if err != nil {
 			return err
@@ -506,7 +529,7 @@ func (r *PairingRepo) Claim(
 		result, err := tx.ExecContext(ctx,
 			`UPDATE device SET token_hash = ?, paired_at = ?
 			 WHERE id = ? AND token_hash IS NULL`,
-			tokenHash, formatTime(now), deviceID)
+			claiming.TokenHash, formatTime(now), deviceID)
 		if err != nil {
 			return err
 		}

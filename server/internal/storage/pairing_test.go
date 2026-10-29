@@ -419,9 +419,11 @@ func TestDevicePairing(t *testing.T) {
 				"collected, and dating it now would hide a mis-approval", approved.PairedAt)
 		}
 
-		claimed, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-living-room", "token-hash-living-room", pairingOpenAddr,
-			pairingBase.Add(time.Minute))
+		claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-living-room",
+			TokenHash:      "token-hash-living-room",
+			Addr:           pairingOpenAddr,
+		}, pairingBase.Add(time.Minute))
 		if err != nil {
 			t.Fatalf("Claim() = %v, want the paired device", err)
 		}
@@ -525,9 +527,11 @@ func TestDevicePairing(t *testing.T) {
 			go func() {
 				defer wg.Done()
 
-				device, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-raced", "token-hash-claimant-"+string(rune('a'+i)),
-					pairingOpenAddr, pairingBase)
+				device, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-raced",
+					TokenHash:      "token-hash-claimant-" + string(rune('a'+i)),
+					Addr:           pairingOpenAddr,
+				}, pairingBase)
 				results[i] = outcome{device: device, err: err}
 			}()
 		}
@@ -620,9 +624,11 @@ func TestDevicePairing(t *testing.T) {
 				"without the cascade the undo leaves an attempt that is still claimable", got, want)
 		}
 
-		if _, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-mis-approved", "token-hash-mis-approved",
-			pairingOpenAddr, pairingBase); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-mis-approved",
+			TokenHash:      "token-hash-mis-approved",
+			Addr:           pairingOpenAddr,
+		}, pairingBase); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("Claim() after the revocation = %v, want ErrNotFound", err)
 		}
 	})
@@ -644,8 +650,9 @@ func TestDevicePairing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("approving the oldest device: %v", err)
 		}
-		if _, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-oldest", "token-hash-oldest", pairingOpenAddr, pairingBase); err != nil {
+		if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-oldest", TokenHash: "token-hash-oldest", Addr: pairingOpenAddr,
+		}, pairingBase); err != nil {
 			t.Fatalf("claiming the oldest device: %v", err)
 		}
 
@@ -1183,9 +1190,11 @@ func TestDevicePairing(t *testing.T) {
 
 		// Not a refusal: the device is meant to keep polling, and answering this as
 		// one would end its loop before approval could ever arrive.
-		if _, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-waiting", "token-hash-waiting",
-			pairingOpenAddr, pairingBase); !errors.Is(err, storage.ErrPendingApproval) {
+		if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-waiting",
+			TokenHash:      "token-hash-waiting",
+			Addr:           pairingOpenAddr,
+		}, pairingBase); !errors.Is(err, storage.ErrPendingApproval) {
 			t.Errorf("Claim() on an unapproved attempt = %v, want ErrPendingApproval", err)
 		}
 
@@ -1193,15 +1202,19 @@ func TestDevicePairing(t *testing.T) {
 		// where the token is handed over, not on every read of the row, so a
 		// claim from otherOpenAddr gets the identical answer as one from the
 		// address that actually opened the attempt.
-		if _, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-waiting", "token-hash-waiting",
-			otherOpenAddr, pairingBase); !errors.Is(err, storage.ErrPendingApproval) {
+		if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-waiting",
+			TokenHash:      "token-hash-waiting",
+			Addr:           otherOpenAddr,
+		}, pairingBase); !errors.Is(err, storage.ErrPendingApproval) {
 			t.Errorf("Claim() on an unapproved attempt from a different address = %v, want ErrPendingApproval", err)
 		}
 
-		if _, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-nothing", "token-hash-nothing",
-			pairingOpenAddr, pairingBase); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-nothing",
+			TokenHash:      "token-hash-nothing",
+			Addr:           pairingOpenAddr,
+		}, pairingBase); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("Claim() with a code naming nothing = %v, want ErrNotFound", err)
 		}
 
@@ -1209,9 +1222,11 @@ func TestDevicePairing(t *testing.T) {
 		// clock rather than by the row's absence — and an expired attempt must not
 		// be reported as one still waiting, which would tell a caller working
 		// through codes that theirs was close.
-		if _, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-waiting", "token-hash-waiting",
-			pairingOpenAddr, pairingBase.Add(pairingLifetime)); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-waiting",
+			TokenHash:      "token-hash-waiting",
+			Addr:           pairingOpenAddr,
+		}, pairingBase.Add(pairingLifetime)); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("Claim() on an unapproved attempt past its expiry = %v, want ErrNotFound", err)
 		}
 	})
@@ -1229,8 +1244,9 @@ func TestDevicePairing(t *testing.T) {
 		if _, err := db.PairingAttempts().Approve(ctx, "user-code-hash-seen", pairingBase); err != nil {
 			t.Fatalf("Approve() = %v, want the device it minted", err)
 		}
-		device, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-seen", "token-hash-seen", pairingOpenAddr, pairingBase)
+		device, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-seen", TokenHash: "token-hash-seen", Addr: pairingOpenAddr,
+		}, pairingBase)
 		if err != nil {
 			t.Fatalf("Claim() = %v, want the paired device", err)
 		}
@@ -1300,8 +1316,9 @@ func TestDevicePairing(t *testing.T) {
 				t.Fatalf("Approve() = %v, want the device it minted", err)
 			}
 
-			stolen, err := db.PairingAttempts().Claim(ctx,
-				"device-code-hash-captured", "token-hash-thief", otherOpenAddr, pairingBase)
+			stolen, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash-captured", TokenHash: "token-hash-thief", Addr: otherOpenAddr,
+			}, pairingBase)
 
 			// ErrNotFound and not a distinct answer: the whole value of folding
 			// unknown, expired, already-claimed and wrong-address into one sentinel is
@@ -1344,8 +1361,9 @@ func TestDevicePairing(t *testing.T) {
 			// The real device, still at the address it opened from, completes the
 			// pairing it started. Without this the scenario would pass just as well
 			// against a Claim that refused everything.
-			claimed, err := db.PairingAttempts().Claim(ctx,
-				"device-code-hash-captured", "token-hash-real", pairingOpenAddr, pairingBase)
+			claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash-captured", TokenHash: "token-hash-real", Addr: pairingOpenAddr,
+			}, pairingBase)
 			if err != nil {
 				t.Fatalf("Claim() from the address that opened the attempt = %v, want the paired "+
 					"device", err)
@@ -1396,9 +1414,11 @@ func TestDevicePairing(t *testing.T) {
 				}
 
 				// A real address: refused by the stored value not matching.
-				if _, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-migrated", "token-hash-migrated",
-					pairingOpenAddr, pairingBase); !errors.Is(err, storage.ErrNotFound) {
+				if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-migrated",
+					TokenHash:      "token-hash-migrated",
+					Addr:           pairingOpenAddr,
+				}, pairingBase); !errors.Is(err, storage.ErrNotFound) {
 					t.Fatalf("Claim() of an attempt whose open_addr was backfilled to '' = %v, "+
 						"want ErrNotFound — a row that recorded no address must be claimable "+
 						"from nowhere rather than from anywhere", err)
@@ -1406,9 +1426,11 @@ func TestDevicePairing(t *testing.T) {
 				// The empty address, which is the one string the stored value would
 				// equal: refused before the comparison happens at all. This is the half
 				// that makes the first one hold no matter what a caller passes.
-				if _, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-migrated", "token-hash-migrated",
-					"", pairingBase); !errors.Is(err, storage.ErrNotFound) {
+				if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-migrated",
+					TokenHash:      "token-hash-migrated",
+					Addr:           "",
+				}, pairingBase); !errors.Is(err, storage.ErrNotFound) {
 					t.Fatalf("Claim() of the same attempt with the empty address = %v, want "+
 						"ErrNotFound — '' is exactly the value the stored default would match, "+
 						"so leaving it to the equality check would make every pre-0005 attempt "+
@@ -1428,9 +1450,11 @@ func TestDevicePairing(t *testing.T) {
 				// for some entirely different reason.
 				runDirect(t, path,
 					`UPDATE pairing_attempt SET open_addr = '`+pairingOpenAddr+`' WHERE id = 'pair_migrated'`)
-				if _, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-migrated", "token-hash-migrated",
-					pairingOpenAddr, pairingBase); err != nil {
+				if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-migrated",
+					TokenHash:      "token-hash-migrated",
+					Addr:           pairingOpenAddr,
+				}, pairingBase); err != nil {
 					t.Fatalf("Claim() once the same row carries %q = %v, want the paired device: "+
 						"if this is refused too, the refusals above proved only that the row was "+
 						"unreachable, not that its empty address is what refused them",
@@ -1688,8 +1712,9 @@ func TestAdminIssuedPairing(t *testing.T) {
 
 				_, minted := issueAttempt(t, db, "issued", pairingOpenAddr, pairingBase)
 
-				refused, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-issued", "token-hash-empty", "", pairingBase)
+				refused, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-issued", TokenHash: "token-hash-empty", Addr: "",
+				}, pairingBase)
 				if !errors.Is(err, storage.ErrNotFound) {
 					t.Fatalf("Claim() of an issued attempt with the empty address = %v, want "+
 						"ErrNotFound", err)
@@ -1701,8 +1726,9 @@ func TestAdminIssuedPairing(t *testing.T) {
 					t.Fatalf("pairing_attempt holds %d rows after the refused claim, want %d", got, want)
 				}
 
-				claimed, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-issued", "token-hash-issued", tc.addr, pairingBase)
+				claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-issued", TokenHash: "token-hash-issued", Addr: tc.addr,
+				}, pairingBase)
 				if err != nil {
 					t.Fatalf("Claim() of an issued attempt from %s = %v, want the paired device",
 						tc.addr, err)
@@ -1722,9 +1748,11 @@ func TestAdminIssuedPairing(t *testing.T) {
 
 				// Unbound by address, but still single-use: whoever holds a copy of
 				// the code afterwards holds nothing.
-				if _, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-issued", "token-hash-again", otherOpenAddr,
-					pairingBase); !errors.Is(err, storage.ErrNotFound) {
+				if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-issued",
+					TokenHash:      "token-hash-again",
+					Addr:           otherOpenAddr,
+				}, pairingBase); !errors.Is(err, storage.ErrNotFound) {
 					t.Errorf("a second Claim() of the issued attempt = %v, want ErrNotFound", err)
 				}
 			})
@@ -1775,9 +1803,11 @@ func TestAdminIssuedPairing(t *testing.T) {
 
 				issueAttempt(t, db, "expired", pairingOpenAddr, pairingBase)
 
-				if _, err := db.PairingAttempts().Claim(ctx,
-					"device-code-hash-expired", "token-hash-expired", otherOpenAddr,
-					pairingBase.Add(pairingLifetime)); !errors.Is(err, storage.ErrNotFound) {
+				if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+					DeviceCodeHash: "device-code-hash-expired",
+					TokenHash:      "token-hash-expired",
+					Addr:           otherOpenAddr,
+				}, pairingBase.Add(pairingLifetime)); !errors.Is(err, storage.ErrNotFound) {
 					t.Errorf("Claim() of an issued attempt at its expiry second = %v, want ErrNotFound",
 						err)
 				}
@@ -1818,8 +1848,9 @@ func TestAdminIssuedPairing(t *testing.T) {
 		}
 
 		_, paired := issueAttempt(t, db, "paired", pairingOpenAddr, pairingBase)
-		if _, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-paired", "token-hash-paired", otherOpenAddr, pairingBase); err != nil {
+		if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-paired", TokenHash: "token-hash-paired", Addr: otherOpenAddr,
+		}, pairingBase); err != nil {
 			t.Fatalf("claiming the device that stays paired: %v", err)
 		}
 
@@ -1867,8 +1898,9 @@ func TestAdminIssuedPairing(t *testing.T) {
 			t.Errorf("device holds %d rows after the refused approval, want %d", got, want)
 		}
 
-		claimed, err := db.PairingAttempts().Claim(ctx,
-			"device-code-hash-issued", "token-hash-issued", otherOpenAddr, pairingBase)
+		claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-issued", TokenHash: "token-hash-issued", Addr: otherOpenAddr,
+		}, pairingBase)
 		if err != nil {
 			t.Fatalf("Claim() after the refused approval = %v, want the paired device", err)
 		}
@@ -1918,15 +1950,20 @@ func TestAdminIssuedPairing(t *testing.T) {
 				t.Fatalf("Approve() for %q = %v, want the device it minted", label, err)
 			}
 
-			if _, err := db.PairingAttempts().Claim(ctx,
-				"device-code-hash-"+label, "token-hash-thief-"+label, otherOpenAddr,
-				pairingBase); !errors.Is(err, storage.ErrNotFound) {
+			if _, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash-" + label,
+				TokenHash:      "token-hash-thief-" + label,
+				Addr:           otherOpenAddr,
+			}, pairingBase); !errors.Is(err, storage.ErrNotFound) {
 				t.Errorf("Claim() of %q from %s = %v, want ErrNotFound — an attempt nobody issued "+
 					"is bound to the address that opened it (#83)", label, otherOpenAddr, err)
 			}
 
-			claimed, err := db.PairingAttempts().Claim(ctx,
-				"device-code-hash-"+label, "token-hash-"+label, pairingOpenAddr, pairingBase)
+			claimed, err := db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash-" + label,
+				TokenHash:      "token-hash-" + label,
+				Addr:           pairingOpenAddr,
+			}, pairingBase)
 			if err != nil {
 				t.Fatalf("Claim() of %q from %s = %v, want the paired device", label, pairingOpenAddr, err)
 			}

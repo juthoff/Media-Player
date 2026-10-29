@@ -1047,8 +1047,9 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			db, path := openPairingIndex(t)
 			runDirect(t, path, `ALTER TABLE pairing_attempt RENAME TO pairing_attempt_hidden`)
 
-			device, err := db.PairingAttempts().Claim(
-				t.Context(), "device-code-hash", "token-hash", pairingOpenAddr, pairingBase)
+			device, err := db.PairingAttempts().Claim(t.Context(), storage.ClaimAttempt{
+				DeviceCodeHash: "device-code-hash", TokenHash: "token-hash", Addr: pairingOpenAddr,
+			}, pairingBase)
 
 			if err == nil {
 				t.Fatalf("Claim() against an index with no pairing_attempt table = nil, want an "+
@@ -1086,8 +1087,9 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			`CREATE TRIGGER refuse_the_pairing BEFORE UPDATE OF token_hash ON device
 			 BEGIN SELECT RAISE(ABORT, 'staged: the device cannot be paired'); END`)
 
-		device, err := db.PairingAttempts().Claim(
-			t.Context(), "device-code-hash-wohnzimmer", "token-hash", pairingOpenAddr, pairingBase)
+		device, err := db.PairingAttempts().Claim(t.Context(), storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-wohnzimmer", TokenHash: "token-hash", Addr: pairingOpenAddr,
+		}, pairingBase)
 
 		if !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("Claim() with the pairing update refused = %v, want ErrConflict", err)
@@ -1123,8 +1125,9 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			 BEGIN UPDATE device SET token_hash = 'someone-elses-token-hash'
 			        WHERE id = OLD.device_id; END`)
 
-		device, err := db.PairingAttempts().Claim(
-			t.Context(), "device-code-hash-wohnzimmer", "token-hash", pairingOpenAddr, pairingBase)
+		device, err := db.PairingAttempts().Claim(t.Context(), storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash-wohnzimmer", TokenHash: "token-hash", Addr: pairingOpenAddr,
+		}, pairingBase)
 
 		if !errors.Is(err, storage.ErrNotFound) {
 			t.Fatalf("Claim() of a device paired between its own two statements = %v, want "+
@@ -1153,8 +1156,9 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			 VALUES ('pair_bad','Küche','user-code-hash','device-code-hash',NULL,
 			         '`+storedBase+`','`+unreadableTime+`')`)
 
-		device, err := db.PairingAttempts().Claim(
-			t.Context(), "device-code-hash", "token-hash", pairingOpenAddr, pairingBase)
+		device, err := db.PairingAttempts().Claim(t.Context(), storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash", TokenHash: "token-hash", Addr: pairingOpenAddr,
+		}, pairingBase)
 
 		if err == nil {
 			t.Fatalf("Claim() over an attempt with an unreadable expiry = nil, want an error; "+
@@ -1211,8 +1215,9 @@ func TestPairingRepositoryFailures(t *testing.T) {
 			 VALUES ('pair_null','Küche','user-code-hash','device-code-hash',NULL,
 			         '`+storedBase+`',NULL)`)
 
-		device, err := db.PairingAttempts().Claim(
-			t.Context(), "device-code-hash", "token-hash", pairingOpenAddr, pairingBase)
+		device, err := db.PairingAttempts().Claim(t.Context(), storage.ClaimAttempt{
+			DeviceCodeHash: "device-code-hash", TokenHash: "token-hash", Addr: pairingOpenAddr,
+		}, pairingBase)
 
 		if err == nil {
 			t.Fatalf("Claim() over an attempt with no expiry = nil, want an error; it "+

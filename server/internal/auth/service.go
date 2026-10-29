@@ -408,7 +408,11 @@ func (s *Service) Claim(ctx context.Context, deviceCode, addr string) (string, l
 	now := s.now()
 	token := newSecret()
 
-	device, err := s.db.PairingAttempts().Claim(ctx, hash(deviceCode), hash(token), addr, now)
+	device, err := s.db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
+		DeviceCodeHash: hash(deviceCode),
+		TokenHash:      hash(token),
+		Addr:           addr,
+	}, now)
 	switch {
 	case errors.Is(err, storage.ErrPendingApproval):
 		return "", library.Device{}, ErrPendingApproval
