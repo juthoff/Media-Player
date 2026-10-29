@@ -50,7 +50,9 @@
 //     rows
 //  8. a deployment with no ffmpeg scans normally and keeps the pictures it has
 //     — checks: Status.State, Movie.DurationSeconds after a re-probe,
-//     Movie.ImageID across the two runs, and that ffmpeg was never run
+//     Movie.ImageID across the two runs, and that ffmpeg was never run. Its
+//     sibling: a scan with no thumbnailer mints no image id for a title new to
+//     the index — checks: Status.State and that Movie.ImageID stays nil
 //  9. a series keeps its picture when a whole scan generates none — checks:
 //     Series.ImageID and every Episode.ImageID across a rescan with no ffmpeg,
 //     and the number of ffmpeg invocations
@@ -1447,6 +1449,33 @@ func TestThumbnails(t *testing.T) {
 		checkImageID(t, "Movie{Casablanca}", after.ImageID, *before.ImageID)
 		if gained := extractionsAfter(t, ffmpeg, firstExtractions); len(gained) != 0 {
 			t.Errorf("ffmpeg was run for %v by a Scanner that has none", gained)
+		}
+	})
+
+	t.Run("a scan with no thumbnailer mints no image id for a title new to the index", func(t *testing.T) {
+		// Attributes checked: Status.State and Movie.ImageID for a title the index
+		// has never held.
+		t.Parallel()
+
+		// The other half of keeping what it has. cmd/mediaserver withholds the
+		// thumbnailer under a signing key too short to sign with, because every
+		// id is keyed from it and is on the wire in every list response (#352);
+		// that only holds if a nil Thumbnailer mints nothing at all.
+		db := openIndex(t)
+		probe := newFFprobe(t)
+		root := writeTree(t, "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+
+		status := runScan(t, newScanner(t, db, probe), scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan with no thumbnailer ended %q (%s), want %q",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+
+		if got := movieNamed(t, db, roots[0].ID, "Casablanca").ImageID; got != nil {
+			t.Errorf("Movie{Casablanca}.ImageID = %q, want nil: a Scanner with no thumbnailer "+
+				"has no frame to name, and an id it minted anyway would be keyed from a "+
+				"secret the caller chose not to publish anything under", *got)
 		}
 	})
 

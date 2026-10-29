@@ -330,7 +330,15 @@ func run(
 		return err
 	}
 
-	thumbnailer, err := newThumbnailer(ctx, logger, cfg)
+	// Resolved once, ahead of every consumer that needs it: streaming derives its
+	// own signing key from this text, the scanner derives an independent
+	// image-id key from the same text below, and newThumbnailer withholds
+	// ffmpeg altogether when the text is too short to sign with. Its position is
+	// free of storage.Open above — writeSigningKey creates the data directory
+	// itself. Nothing here can fail the boot — see resolveSigningKey.
+	signingKey := resolveSigningKey(ctx, logger, cfg)
+
+	thumbnailer, err := newThumbnailer(ctx, logger, cfg, signingKey)
 	if err != nil {
 		return err
 	}
@@ -348,15 +356,14 @@ func run(
 			"files", litter)
 	}
 
-	// Resolved once, ahead of both consumers that need it: streaming derives its
-	// own signing key from this text, and the scanner derives an independent
-	// image-id key from the same text below. Its position is free of storage.Open
-	// above — writeSigningKey creates the data directory itself. Nothing here can
-	// fail the boot — see resolveSigningKey.
-	signingKey := resolveSigningKey(ctx, logger, cfg)
-
 	// Rotating this key rotates every image id, so the next scan re-extracts the
 	// whole thumbnail cache — including on resolveSigningKey's in-memory fallback.
+	//
+	// Derived even under a key too short to sign with, because scanner.New
+	// requires one: a scan still computes the ids of files it already holds, to
+	// keep the sweep off their cached frames. Those ids stay inside the scan.
+	// With no thumbnailer nothing new is minted, so nothing derived from a
+	// guessable key reaches a list response that was not already there.
 	imageIDKey, err := library.DeriveImageIDKey(signingKey)
 	if err != nil {
 		// Unlike streaming's own deriveKey, this is not structurally
@@ -399,7 +406,8 @@ func run(
 
 	// signingKey is resolved above rather than here, since streaming stopped
 	// being its only consumer. A key too short to sign with still costs this
-	// deployment its playback and never its boot — see streaming.ErrKeyTooShort.
+	// deployment its playback and its new thumbnails, and never its boot — see
+	// streaming.ErrKeyTooShort and newThumbnailer.
 	stream, err := streaming.New(streaming.Options{
 		DB:          db,
 		Logger:      logger,
@@ -595,8 +603,10 @@ func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) 
 	return prober, nil
 }
 
-// newThumbnailer resolves ffmpeg once, and treats its absence as a warning
-// rather than a failure.
+// newThumbnailer resolves ffmpeg once, when signingKey is long enough to sign
+// with, and treats its absence as a warning rather than a failure. Under a
+// shorter key it returns nil and a nil error without looking for ffmpeg at all;
+// see the last paragraph.
 //
 // The same judgement newProber makes, and for a milder case. A missing ffprobe
 // costs a scan the ability to index anything; a missing ffmpeg costs it only the
@@ -615,7 +625,24 @@ func newProber(ctx context.Context, logger *slog.Logger) (*media.Prober, error) 
 // reason: a rejected argv (#208) or an unusable /dev/fd (#324) is a resolved
 // ffmpeg every extraction would fail identically, which construction refuses
 // rather than lets a scan discover silently, one warning per file forever.
-func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config) (*media.Thumbnailer, error) {
+//
+// A signingKey too short to sign with is a third way to have no thumbnailer,
+// answered before ffmpeg is looked for (#352), and judged by signingKeyUsable so
+// it cannot disagree with the warning resolveSigningKey gives. Every image id is
+// keyed from that key and appears in every list response, so an id minted under
+// a short one is an offline guessing oracle for it, in a deployment that already
+// plays nothing. Nothing is logged here, because resolveSigningKey's warning
+// already names the thumbnails. One cost: an ffmpeg that would be refused goes
+// unnoticed until the key is replaced, which is when it would first be used —
+// so this path cannot fail the boot even on an image whose ffmpeg is unusable.
+//
+// signingKey must therefore be resolveSigningKey's result, which is what makes
+// run call that first.
+func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config, signingKey []byte) (*media.Thumbnailer, error) {
+	if !signingKeyUsable(signingKey) {
+		return nil, nil
+	}
+
 	thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{Logger: logger, MemoryLimit: media.ExtractMemoryLimit})
 	switch {
 	case errors.Is(err, media.ErrExtractUnavailable):

@@ -26,12 +26,14 @@
 //     that a key file was generated into the data directory, and that the
 //     server still served
 //  3. a signing key too short to sign with starts anyway, warning — checks: the
-//     warning on the stderr stream and the two lengths it carries, that no key
-//     file was generated behind the configured one, that the key itself is
-//     nowhere in the log, and that the server still answered a health probe
+//     warning on the stderr stream, its thumbnail clause and the two lengths it
+//     carries, that ffmpeg was never consulted, that no key file was generated
+//     behind the configured one, that the key itself is nowhere in the log, and
+//     that the server still answered a health probe
 //  4. a signing key of exactly the minimum warns about nothing — checks: that
-//     the too-short warning was not issued, that no key file was generated, and
-//     that the server answered a health probe and stopped cleanly
+//     the too-short warning was not issued, that ffmpeg was consulted, that no
+//     key file was generated, and that the server answered a health probe and
+//     stopped cleanly
 //  5. an unset signing key is generated into the data directory and signs a
 //     working URL — checks: that the key file exists, that a token minted in
 //     the test from that file's contents is answered 404 rather than 403, and
@@ -773,16 +775,17 @@ func TestRun(t *testing.T) {
 
 	t.Run("a signing key too short to sign with starts anyway, warning", func(t *testing.T) {
 		// Attributes checked: the status of GET /healthz, the warning on the
-		// stderr stream and the two lengths it carries, that no key file was
-		// generated behind the configured one, that the configured key appears
-		// nowhere in the log, and run's return value.
+		// stderr stream, its thumbnail clause and the two lengths it carries,
+		// that ffmpeg was never consulted, that no key file was generated behind
+		// the configured one, that the configured key appears nowhere in the
+		// log, and run's return value.
 		t.Parallel()
 
 		// A key below the floor is refused where it would be signed with, not
 		// where it is read: the server boots, the library is still browsable,
-		// and playback alone stops until the setting is replaced. Anything
-		// stricter would turn one bad line in a settings form into a container
-		// that will not come up.
+		// and only playback and new thumbnails stop until the setting is
+		// replaced. Anything stricter would turn one bad line in a settings form
+		// into a container that will not come up.
 		//
 		// Through a file rather than the environment because run is handed a
 		// lookup that reports nothing set, which is what keeps these scenarios
@@ -815,12 +818,23 @@ func TestRun(t *testing.T) {
 		// what it has to reach without narrowing what the value is.
 		wants := []string{
 			"too short to sign with",
+			"no new thumbnails will be generated",
 			"bytes=" + strconv.Itoa(len(key)),
 			"minimum=" + strconv.Itoa(streaming.MinSigningKeyBytes),
 		}
 		for _, want := range wants {
 			if !strings.Contains(logged, want) {
 				t.Errorf("the log is %s, want it to mention %q", logged, want)
+			}
+		}
+		// The same key derives every image id, and every id is on the wire in
+		// every list response — an offline oracle for a key this weak (#352).
+		// So ffmpeg is not consulted at all: the server would otherwise log one
+		// of these two lines, whichever kind of machine the suite runs on.
+		for _, unwanted := range []string{"thumbnail extraction is ready", "ffmpeg was not found"} {
+			if strings.Contains(logged, unwanted) {
+				t.Errorf("the log is %s, want no %q line: no thumbnailer is built under a key too "+
+					"short to sign with", logged, unwanted)
 			}
 		}
 		// The load-bearing half of the scenario, and the reason the server does not
@@ -849,8 +863,8 @@ func TestRun(t *testing.T) {
 
 	t.Run("a signing key of exactly the minimum warns about nothing", func(t *testing.T) {
 		// Attributes checked: the absence of the too-short warning from the stderr
-		// stream, that no key file was generated, the status of GET /healthz, and
-		// run's return value.
+		// stream, that ffmpeg was consulted, that no key file was generated, the
+		// status of GET /healthz, and run's return value.
 		t.Parallel()
 
 		// The quiet side of the floor, and the only thing that holds the boundary
@@ -880,6 +894,14 @@ func TestRun(t *testing.T) {
 		if unwanted := "too short to sign with"; strings.Contains(logged, unwanted) {
 			t.Errorf("the log is %s, want no warning about %q for a key of exactly %d bytes",
 				logged, unwanted, streaming.MinSigningKeyBytes)
+		}
+		// The thumbnail gate shares the boundary. One of these lines means ffmpeg
+		// was consulted, which a drift to `<=` would stop for every household on
+		// the recommended minimum.
+		if !strings.Contains(logged, "thumbnail extraction is ready") &&
+			!strings.Contains(logged, "ffmpeg was not found") {
+			t.Errorf("the log is %s, want ffmpeg to have been consulted for a key of exactly %d bytes",
+				logged, streaming.MinSigningKeyBytes)
 		}
 		// The quiet side of the boundary has to be quiet on disk as well. A key
 		// generated here would mean the server had judged the operator's value

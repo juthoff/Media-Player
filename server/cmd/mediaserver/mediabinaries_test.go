@@ -17,6 +17,14 @@
 //     than one title.
 //   - resolved and usable is an info line naming the binary.
 //
+// newThumbnailer asks one question before any of those three, and newProber
+// does not ask it at all: whether the signing key is long enough to sign with.
+// Below the floor it answers nil and no error without resolving ffmpeg, and logs
+// nothing, because every image id is keyed from that key (#352) and
+// resolveSigningKey has already said why there are no thumbnails. Scenario 9
+// pins that gate; every other ffmpeg scenario passes a usable key so it reaches
+// the question it is about.
+//
 // Placement note: this file is `package main`, which is forced rather than
 // chosen — a main package cannot be imported, so an external test package in
 // this directory could reach neither function. main_test.go records the same
@@ -63,6 +71,10 @@
 //  8. run refuses to boot on an ffmpeg it cannot use — checks: run's returned
 //     error, that it unwraps to media.ErrExtractArgvRejected, and that the
 //     listener was never bound
+//  9. a signing key too short to sign with consults no ffmpeg — for an ffmpeg
+//     that would pass and one that would fail its self-checks, checks: the
+//     returned *media.Thumbnailer is nil, the returned error is nil, and that
+//     neither the ready line nor the not-found warning was logged
 //
 // Out of scope:
 //   - run booting with neither binary installed, which is what every other
@@ -70,7 +82,10 @@
 //     scenarios 1 and 2 pin the shape of directly.
 //   - What a Prober or a Thumbnailer does once built. internal/media owns
 //     probing, extraction and the self-checks themselves; this file owns the
-//     three answers cmd/mediaserver gives to their construction.
+//     answers cmd/mediaserver gives to their construction.
+//   - run booting under a short signing key, and the warning that names the
+//     withheld thumbnails. main_test.go and signingkey_test.go own those; this
+//     file pins only newThumbnailer's own gate.
 //   - The ErrProbeDescriptorUnusable and ErrProbeMemoryCeilingUnusable
 //     rejections, and their extract-side twins. They reach newProber and
 //     newThumbnailer through the same `case err != nil` arm scenarios 5 and 6
@@ -211,12 +226,16 @@ func TestNewProber(t *testing.T) {
 }
 
 // TestNewThumbnailer covers how the command answers for ffmpeg — the same three
-// decisions newProber makes, for the milder case. See the file header.
+// decisions newProber makes, for the milder case, behind the signing-key gate
+// newProber does not have. See the file header.
 func TestNewThumbnailer(t *testing.T) {
 	// The configuration is only read for the cache directory the ready line
 	// carries, so one value serves every scenario below.
 	cfg := config.Defaults()
 	cfg.Data.Dir = filepath.Join(t.TempDir(), "data")
+	// usableKey clears streaming.MinSigningKeyBytes, so every scenario but the
+	// last reaches the ffmpeg question it is about.
+	usableKey := []byte(storedSigningKey)
 
 	t.Run("a missing ffmpeg is a warning and no thumbnailer", func(t *testing.T) {
 		// Attributes checked: the returned thumbnailer, the returned error, the
@@ -224,7 +243,7 @@ func TestNewThumbnailer(t *testing.T) {
 		stubBinaries(t, nil)
 		logger, logged := signingKeyLogger()
 
-		thumbnailer, err := newThumbnailer(t.Context(), logger, cfg)
+		thumbnailer, err := newThumbnailer(t.Context(), logger, cfg, usableKey)
 
 		if err != nil {
 			t.Fatalf("newThumbnailer() = %v, want nil: a missing ffmpeg costs a scan its pictures "+
@@ -250,7 +269,7 @@ func TestNewThumbnailer(t *testing.T) {
 		dir := stubBinaries(t, map[string]string{"ffmpeg": "exit 0"})
 		logger, logged := signingKeyLogger()
 
-		thumbnailer, err := newThumbnailer(t.Context(), logger, cfg)
+		thumbnailer, err := newThumbnailer(t.Context(), logger, cfg, usableKey)
 
 		if err != nil {
 			t.Fatalf("newThumbnailer() = %v, want a thumbnailer", err)
@@ -281,7 +300,7 @@ func TestNewThumbnailer(t *testing.T) {
 		stubBinaries(t, map[string]string{"ffmpeg": "exit 1"})
 		logger, logged := signingKeyLogger()
 
-		thumbnailer, err := newThumbnailer(t.Context(), logger, cfg)
+		thumbnailer, err := newThumbnailer(t.Context(), logger, cfg, usableKey)
 
 		if !errors.Is(err, media.ErrExtractArgvRejected) {
 			t.Fatalf("newThumbnailer() = %v, want an error unwrapping to media.ErrExtractArgvRejected",
@@ -293,6 +312,49 @@ func TestNewThumbnailer(t *testing.T) {
 		}
 		if unwanted := "ffmpeg was not found"; strings.Contains(logged.String(), unwanted) {
 			t.Errorf("the log is %s, want no %q line: the binary was found", logged.String(), unwanted)
+		}
+	})
+
+	t.Run("a signing key too short to sign with consults no ffmpeg", func(t *testing.T) {
+		// Every image id is keyed from the signing key and appears in every list
+		// response, so one minted under a short key is an offline oracle for it
+		// (#352). The rows differ only in whether ffmpeg would pass its
+		// self-checks: the `exit 1` one would otherwise be ErrExtractArgvRejected,
+		// so a nil error there is what proves ffmpeg was never run.
+		tests := []struct {
+			name   string
+			script string
+		}{
+			{name: "with a usable ffmpeg", script: "exit 0"},
+			{name: "with an ffmpeg this build cannot use", script: "exit 1"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the returned thumbnailer, the returned error,
+				// and the absence of both the ready line and the not-found warning.
+				stubBinaries(t, map[string]string{"ffmpeg": tc.script})
+				logger, logged := signingKeyLogger()
+
+				thumbnailer, err := newThumbnailer(t.Context(), logger, cfg, []byte(shortStoredKey))
+
+				if err != nil {
+					t.Fatalf("newThumbnailer() = %v, want nil: a short key already costs the "+
+						"household its playback, and ffmpeg was not to be consulted at all", err)
+				}
+				if thumbnailer != nil {
+					t.Errorf("newThumbnailer() returned a thumbnailer (%v) under a signing key too "+
+						"short to sign with; every id it led to would be a guessing oracle for the key",
+						thumbnailer.Binary())
+				}
+				// resolveSigningKey has already said why there are no thumbnails;
+				// either of these lines would tell the operator something else.
+				got := logged.String()
+				for _, unwanted := range []string{"thumbnail extraction is ready", "ffmpeg was not found"} {
+					if strings.Contains(got, unwanted) {
+						t.Errorf("the log is %s, want no %q line", got, unwanted)
+					}
+				}
+			})
 		}
 	})
 }
@@ -319,7 +381,9 @@ func TestRunRefusesAnUnusableBinary(t *testing.T) {
 			// A working ffprobe is the staging rather than the subject: the
 			// thumbnail question is only asked once the probe question has been
 			// answered, so this row is the one that proves the two are resolved
-			// separately rather than together.
+			// separately rather than together. It also rests on run generating a
+			// usable key when none is configured: under a short one newThumbnailer
+			// never runs ffmpeg, and this row would boot instead of failing.
 			scripts: map[string]string{"ffprobe": "exit 0", "ffmpeg": "exit 1"},
 			want:    media.ErrExtractArgvRejected,
 		},

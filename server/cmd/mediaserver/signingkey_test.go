@@ -21,8 +21,9 @@
 //     nothing at all was logged, and that neither the key file nor the data
 //     directory was created
 //  2. a configured key below the floor is returned as configured, warning, and
-//     no key is generated behind it — checks: the warning text, the bytes and
-//     minimum attributes it carries, that the returned bytes are still the
+//     no key is generated behind it — checks: the warning text, including that
+//     it names the thumbnails withheld with playback, the bytes and minimum
+//     attributes it carries, that the returned bytes are still the
 //     configured ones, that no key file exists, and that the configured value
 //     appears nowhere in the log. Its sibling covers the other end of the same
 //     family: a configured key that is nothing but whitespace, which trims to
@@ -75,11 +76,11 @@
 //     assertion that the file this package writes is the key the server signs
 //     with.
 //   - The two failures openSigningKey can only meet after the open has already
-//     succeeded: the fstat at signingkey.go:403-405 and the bounded read at
-//     :442-444. Both act on a descriptor this function has just opened on a
-//     regular file it has just proved it owns, so reaching either needs a
-//     syscall failure — an fstat that fails on a valid descriptor, or a read
-//     that answers EIO — which no portable staging can produce and which
+//     succeeded: the fstat (file.Stat) and the bounded read (io.ReadAll over
+//     an io.LimitReader). Both act on a descriptor this function has just
+//     opened on a regular file it has just proved it owns, so reaching either
+//     needs a syscall failure — an fstat that fails on a valid descriptor, or
+//     a read that answers EIO — which no portable staging can produce and which
 //     openSigningKey offers no seam to inject. Named rather than left silent.
 //   - The four writes between os.CreateTemp and os.Rename inside
 //     writeSigningKey, for the same reason. writesigningkey_test.go names those
@@ -116,7 +117,8 @@ var storedSigningKey = strings.Repeat("s", 44)
 // the warnings that report it, which is what makes the redaction assertion in
 // scenario 2 mean anything: a value of "short" would be "found" inside "too
 // short to sign with" and the check would pass on a server that had logged the
-// key in full.
+// key in full. mediabinaries_test.go reuses it as the key newThumbnailer must
+// refuse to resolve ffmpeg under.
 const shortStoredKey = "zu-kurz"
 
 // generatedKeyRecord is the message loadOrCreateSigningKey logs when it has
@@ -249,9 +251,9 @@ func TestResolveSigningKey(t *testing.T) {
 	})
 
 	t.Run("a configured key below the floor is returned as configured, warning, and no key is generated behind it", func(t *testing.T) {
-		// Attributes checked: the warning text, its bytes and minimum attributes,
-		// the returned bytes, that no key file exists, and that the configured
-		// value appears nowhere in the log.
+		// Attributes checked: the warning text and its thumbnail clause, its bytes
+		// and minimum attributes, the returned bytes, that no key file exists, and
+		// that the configured value appears nowhere in the log.
 		t.Parallel()
 
 		// This is the load-bearing scenario of the whole change. Generating a key
@@ -259,8 +261,8 @@ func TestResolveSigningKey(t *testing.T) {
 		// setting meant nothing, which is the same failure the floor exists to
 		// prevent, one level up: an operator who believes their own value is in use
 		// and is wrong has no way to discover it. So the short value is handed on
-		// exactly as configured, internal/streaming refuses it, and playback stops
-		// until somebody reads this warning.
+		// exactly as configured, internal/streaming refuses it, and playback and
+		// new thumbnails stop until somebody reads this warning.
 		logger, logged := signingKeyLogger()
 		cfg := signingKeyConfig(t, shortStoredKey)
 
@@ -275,8 +277,13 @@ func TestResolveSigningKey(t *testing.T) {
 		// The lengths are the actionable part, and they are safe to report where
 		// the key is not: they say what was configured and what it has to reach
 		// without narrowing what it is.
+		// The thumbnail clause is there because the same key also derives every
+		// image id, and run withholds the thumbnailer below the floor for that
+		// reason: an operator told only about playback would not know the
+		// pictures stopped too, or why.
 		wants := []string{
 			"too short to sign with",
+			"no new thumbnails will be generated",
 			"bytes=" + strconv.Itoa(len(shortStoredKey)),
 			"minimum=" + strconv.Itoa(streaming.MinSigningKeyBytes),
 		}

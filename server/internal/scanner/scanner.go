@@ -37,13 +37,16 @@ type Options struct {
 	// negative selects defaultProbeConcurrency.
 	ProbeConcurrency int
 	// Thumbnailer grabs a frame from a file with ffmpeg. Nil is legal and means
-	// this deployment cannot generate thumbnails.
+	// this deployment generates no new thumbnails, for whatever reason the
+	// caller had: cmd/mediaserver passes nil when ffmpeg is missing and also
+	// when the signing key ImageIDKey is derived from is too short to sign with,
+	// so that no id minted under a guessable key reaches a list response.
 	//
 	// Weaker than a nil Prober, deliberately. A scan with no ffprobe is refused
 	// outright, because nothing can be indexed without one; a scan with no
-	// ffmpeg indexes and reports exactly as it otherwise would, and every title
-	// keeps whatever image the index already held. A library without pictures is
-	// still a library the household can watch.
+	// thumbnailer indexes and reports exactly as it otherwise would, and every
+	// title keeps whatever image the index already held. A library without
+	// pictures is still a library the household can watch.
 	Thumbnailer *media.Thumbnailer
 	// ThumbnailDir is where generated thumbnails are cached, as
 	// config.ThumbnailDir supplies it. Required when Thumbnailer is set.
@@ -53,7 +56,7 @@ type Options struct {
 	ThumbnailConcurrency int
 	// ImageIDKey is what library.ImageID computes every thumbnail id with, as
 	// library.DeriveImageIDKey supplies it. Required even when Thumbnailer is
-	// nil: a scan with no ffmpeg still computes ids to protect a prior scan's
+	// nil: a scan with no thumbnailer still computes ids to protect a prior scan's
 	// cached frames from the sweep, over the identical code path a scan with
 	// one takes. Since ADR 0010, a thumbnail's id is getImage's only
 	// credential, so a Scanner minting ids under a zero-value key would mint
@@ -119,7 +122,8 @@ type Scanner struct {
 	logger *slog.Logger
 	// probeConcurrency bounds how many ffprobes run at once.
 	probeConcurrency int
-	// thumbnailer grabs frames, or is nil when this deployment has no ffmpeg.
+	// thumbnailer grabs frames, or is nil when this deployment generates none;
+	// see Options.Thumbnailer for the reasons a caller passes nil.
 	thumbnailer *media.Thumbnailer
 	// thumbnailDir is where generated thumbnails are cached.
 	thumbnailDir string

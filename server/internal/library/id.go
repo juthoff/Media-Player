@@ -209,13 +209,19 @@ const imageIDKeyInfo = "mediaplayer image-id salt v1"
 // streaming.NewSigner refuses to sign at all, and resolveSigningKey warns as it
 // passes the value on — and this function runs downstream of both, on whatever
 // they let through. Failing closed here would trade a weak image id for a
-// server that will not boot, which is the worse of the two: a deployment
-// configured below the floor already streams nothing, and refusing it a
-// thumbnail cache as well would help nobody. configured is never empty in
-// practice — cmd/mediaserver resolves either an operator's value or a generated
-// one — so a caller reaching this with nothing is a fault in this build rather
-// than a configuration an operator can produce, and still gets a well-defined
-// (if worthless) key rather than a construction error.
+// server that will not boot, which is the worse of the two. The floor's other
+// half is applied in cmd/mediaserver rather than here, because this package
+// does not import streaming: below the floor that command builds no
+// thumbnailer, so a scan still derives ids through this function to protect
+// cached frames from the sweep but mints no new one for a list response. Ids
+// already stored keep being served as they were until the key is replaced,
+// which re-keys the whole cache on the next scan.
+//
+// configured is never empty in practice — cmd/mediaserver resolves either an
+// operator's value or a generated one — so a caller reaching this with nothing
+// is a fault in this build rather than a configuration an operator can produce,
+// and still gets a well-defined (if worthless) key rather than a construction
+// error.
 //
 // Errors are unreachable in this build: hkdf.Key errors only above 255 hash
 // lengths (8160 bytes, against the 32 asked for here) or under GODEBUG

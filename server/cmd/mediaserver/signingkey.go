@@ -127,6 +127,12 @@ const (
 // with ffmpeg to replace it. The warnings below name the filesystem problem;
 // they do not separately name this consequence, because it follows from the
 // same "key held only in memory" state they already report.
+//
+// A configured key below the floor is the exception, and its warning does name
+// the thumbnails. That key is not replaced by a strong one in memory: it is
+// returned as configured, so run withholds the thumbnailer rather than mint
+// ids under it (see newThumbnailer), and the operator has to be told the
+// pictures stopped along with playback.
 func resolveSigningKey(ctx context.Context, logger *slog.Logger, cfg config.Config) []byte {
 	// Reveal is the one way to get at a Secret, named so that every use of one
 	// is obvious in a diff. The value goes to internal/streaming and to the
@@ -156,22 +162,37 @@ func resolveSigningKey(ctx context.Context, logger *slog.Logger, cfg config.Conf
 		// landing on it. See signingKeyBytes.
 		return loadOrCreateSigningKey(ctx, logger, cfg.SigningKeyPath())
 
-	case len(configured) < streaming.MinSigningKeyBytes:
+	case !signingKeyUsable(configured):
 		// The lengths are safe to report where the key is not: they say what was
 		// configured and what it has to reach without narrowing what it is. The
 		// consequence is spelled out because it is the whole point, and so is the
 		// way out — since this change, removing the setting is strictly better
-		// than leaving a short value in it.
+		// than leaving a short value in it. The thumbnails are named because run
+		// withholds the thumbnailer on this same test (see newThumbnailer), and
+		// the ids already indexed because replacing the key is what retires them.
 		logger.WarnContext(ctx,
 			"the configured stream-URL signing key is too short to sign with; no playback URL will "+
-				"be issued and no stream token will be accepted until it is replaced or removed — "+
-				"an unset key is generated and persisted instead",
+				"be issued, no stream token will be accepted and no new thumbnails will be generated "+
+				"until it is replaced or removed, and thumbnails already indexed keep the ids they "+
+				"were given until then — an unset key is generated and persisted instead",
 			"bytes", len(configured), "minimum", streaming.MinSigningKeyBytes)
 		return configured
 
 	default:
 		return configured
 	}
+}
+
+// signingKeyUsable reports whether key is long enough for streaming.NewSigner to
+// sign with.
+//
+// One test shared by every place that measures a key against the floor —
+// resolveSigningKey's warning, loadOrCreateSigningKey's check on a stored key
+// and newThumbnailer's gate — so the warning never promises a consequence the
+// gate does not carry out, or the reverse. key is expected already trimmed, as
+// resolveSigningKey returns it.
+func signingKeyUsable(key []byte) bool {
+	return len(key) >= streaming.MinSigningKeyBytes
 }
 
 // loadOrCreateSigningKey returns the key kept at path, creating it if it is not
@@ -268,7 +289,7 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 			// state out entirely; healing it is what keeps a machine that reached
 			// it some other way from needing a person.
 
-		case len(key) < streaming.MinSigningKeyBytes:
+		case !signingKeyUsable(key):
 			logger.WarnContext(ctx,
 				"the stored stream-URL signing key is too short to sign with; it has been left alone "+
 					"and this server is signing with a key held only in memory, so playback URLs "+
