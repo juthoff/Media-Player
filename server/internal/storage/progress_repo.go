@@ -183,6 +183,13 @@ func (r *ProgressRepo) ListUnfinished(ctx context.Context, userID string, limit 
 // from the result the same way an unmatched title already is — by finding no
 // match at all — the moment that file is tombstoned.
 //
+// The same join supplies each row's LibraryID: the root of the file the title
+// plays from, which is the root streaming checks before it will serve it, and
+// what the API holds a row to when it leaves out a library this boot was not
+// configured with (#350). Unfiltered here, like every other read in this
+// package — which roots are configured is a property of the boot, not of the
+// index.
+//
 // A zero limit selects the package default and NoLimit returns every unfinished
 // title, which is what the unpaginated continue-watching endpoint asks for.
 func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, limit int) ([]library.ContinueWatchingItem, error) {
@@ -196,7 +203,8 @@ func (r *ProgressRepo) ListContinueWatching(ctx context.Context, userID string, 
 		       s.title,
 		       e.season_number, e.episode_number,
 		       COALESCE(m.image_id, e.image_id),
-		       p.position_seconds, p.duration_seconds, p.updated_at
+		       p.position_seconds, p.duration_seconds, p.updated_at,
+		       mf.library_id
 		FROM progress p
 		-- The item_type tests belong in ON rather than WHERE. In WHERE they
 		-- would stop being join conditions and start filtering the result,
@@ -251,7 +259,7 @@ func scanContinueWatching(row rowScanner) (library.ContinueWatchingItem, error) 
 	)
 	err := row.Scan(&itemType, &item.ItemID, &item.Title, &seriesTitle,
 		&seasonNumber, &episodeNumber, &imageID,
-		&item.PositionSeconds, &item.DurationSeconds, &updated)
+		&item.PositionSeconds, &item.DurationSeconds, &updated, &item.LibraryID)
 	if err != nil {
 		return library.ContinueWatchingItem{}, err
 	}

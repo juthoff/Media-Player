@@ -77,6 +77,12 @@ type Server struct {
 	// thumbnailDir is where GetImage reads a cached frame from, one file per
 	// image id, named exactly as the scanner's own thumbnail sweep names them.
 	thumbnailDir string
+	// libraries is the set of library identifiers the catalog is held to, never
+	// nil. LibraryRepo.Sync never removes a root, so a library taken out of the
+	// configuration keeps its rows in the index, and streaming refuses to play
+	// anything under it (#126); a catalog that still listed those titles would
+	// offer a row that answers 404 on every play (#350). See configured.
+	libraries map[string]struct{}
 }
 
 // Options configures New.
@@ -105,6 +111,13 @@ type Options struct {
 	// same directory the scanner was given as its own ThumbnailDir, so the two
 	// agree on what a live thumbnail is named.
 	ThumbnailDir string
+	// LibraryIDs are the identifiers of the library roots this boot was
+	// configured with — the rows LibraryRepo.Sync returned, which are the same
+	// roots streaming.Options.Roots and the scanner were given. The catalog
+	// shows only titles under one of them. Nil or empty means no library is
+	// configured and the catalog is empty, the same reading streaming gives an
+	// empty set of roots.
+	LibraryIDs []string
 }
 
 // Compile-time proof that every operation in the contract has a handler. When
@@ -151,6 +164,13 @@ func New(opts Options) (*Server, error) {
 	if now == nil {
 		now = time.Now
 	}
+	// Copied rather than kept, so a caller reusing its slice cannot change what
+	// a running server shows; and an empty set is a server with no library
+	// rather than a refusal, as it is for streaming.
+	libraries := make(map[string]struct{}, len(opts.LibraryIDs))
+	for _, id := range opts.LibraryIDs {
+		libraries[id] = struct{}{}
+	}
 	return &Server{
 		logger:       opts.Logger,
 		db:           opts.DB,
@@ -161,7 +181,28 @@ func New(opts Options) (*Server, error) {
 		version:      opts.Version,
 		startedAt:    startedAt,
 		thumbnailDir: opts.ThumbnailDir,
+		libraries:    libraries,
 	}, nil
+}
+
+// configured reports whether libraryID is one of the roots this boot was
+// configured with, which is what every catalog read holds a title to.
+//
+// A title under any other root is answered exactly as one the index does not
+// hold — left out of a listing, 404 on its own route with the same body — so a
+// client cannot tell a dropped library from an absent one, and the rows are
+// still there, with their identifiers and positions, when the root is
+// configured again.
+//
+// Callers pass whichever root the row in hand carries: a film's or a series'
+// own library_id in the listings and on the detail routes, the media file's in
+// continue-watching, which is also the one streaming checks. The schema does not
+// tie those together, but the scanner writes a title and its file under the one
+// root it is walking, so they agree; a series has no file of its own, which is
+// why the title's column is the one every route can ask.
+func (s *Server) configured(libraryID string) bool {
+	_, ok := s.libraries[libraryID]
+	return ok
 }
 
 // Handler returns the fully wired HTTP handler: the generated routing table, a

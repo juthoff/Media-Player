@@ -10,11 +10,15 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
-// ListMovies serves every indexed film, ordered by title.
+// ListMovies serves every indexed film under a configured root, ordered by
+// title.
 //
-// The empty library identifier asks storage for every root at once rather than
-// for one: the contract has no library filter, because a household browsing its
-// films does not think about which mount they came from.
+// The empty library identifier asks storage for every root in the index at
+// once rather than for one: the contract has no library filter, because a
+// household browsing its films does not think about which mount they came from.
+// That includes roots this boot was not configured with, which are left out
+// here rather than in the query (see configured); with no paging, total still
+// counts exactly what is listed.
 func (s *Server) ListMovies(w http.ResponseWriter, r *http.Request) {
 	movies, err := s.db.Movies().List(r.Context(), "")
 	if err != nil {
@@ -24,6 +28,9 @@ func (s *Server) ListMovies(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]gen.MovieSummary, 0, len(movies))
 	for _, movie := range movies {
+		if !s.configured(movie.LibraryID) {
+			continue
+		}
 		items = append(items, movieSummary(movie))
 	}
 	s.writeJSON(w, r, http.StatusOK, gen.MovieList{Items: items, Total: len(items)})
@@ -32,9 +39,11 @@ func (s *Server) ListMovies(w http.ResponseWriter, r *http.Request) {
 // GetMovie serves one film with its probed media details and the household's
 // position in it.
 //
-// Three queries, and only the first can 404. A film with no recorded position is
-// the ordinary case rather than a failure, so a missing progress row is folded
-// into an omitted field instead of an error.
+// Three queries, and only the first can 404 — for a film the index does not
+// hold, or one under a root this boot was not configured with, which answers
+// the same. A film with no recorded position is the ordinary case rather than a
+// failure, so a missing progress row is folded into an omitted field instead of
+// an error.
 func (s *Server) GetMovie(w http.ResponseWriter, r *http.Request, id gen.MovieId) {
 	ctx := r.Context()
 
@@ -45,6 +54,10 @@ func (s *Server) GetMovie(w http.ResponseWriter, r *http.Request, id gen.MovieId
 			return
 		}
 		s.internalError(w, r, err, "getMovie")
+		return
+	}
+	if !s.configured(movie.LibraryID) {
+		s.missing(w, r, "no movie with that identifier")
 		return
 	}
 

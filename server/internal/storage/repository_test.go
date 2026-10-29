@@ -125,7 +125,7 @@
 //     a zero limit returns against the rows NoLimit does
 //  15. a continue-watching row carries the title it names — checks: the ItemIDs
 //     ListContinueWatching returns and their order, the Title, SeriesTitle,
-//     SeasonNumber and EpisodeNumber on a movie row and on an episode row, the
+//     SeasonNumber, EpisodeNumber and LibraryID on a movie row and on an episode row, the
 //     exclusion of a finished title, the exclusion of one whose title has been
 //     deleted, and, against more titles in progress than one page holds, the
 //     rows a zero limit returns against the rows NoLimit does
@@ -2381,7 +2381,7 @@ func TestRepositories(t *testing.T) {
 	t.Run("a continue-watching row carries the title it names", func(t *testing.T) {
 		// Attributes checked: the ItemIDs ListContinueWatching returns and their
 		// order; ItemType, Title, SeriesTitle, SeasonNumber, EpisodeNumber,
-		// PositionSeconds, DurationSeconds and UpdatedAt per row; and the page a
+		// PositionSeconds, DurationSeconds, UpdatedAt and LibraryID per row; and the page a
 		// limit of zero falls back to.
 		t.Parallel()
 
@@ -2456,6 +2456,15 @@ func TestRepositories(t *testing.T) {
 		}
 		if watching[0].UpdatedAt.IsZero() {
 			t.Error("ContinueWatchingItem.UpdatedAt is the zero time, and it is the order key")
+		}
+		// The root a row plays from is what lets the API leave out a title whose
+		// library this boot is no longer configured with (#350), and it has to be
+		// the media file's root because that is the one streaming checks.
+		if got := watching[0].LibraryID; got != serien.ID {
+			t.Errorf("the episode row's LibraryID = %q, want its file's root %q", got, serien.ID)
+		}
+		if got := watching[1].LibraryID; got != films.ID {
+			t.Errorf("the movie row's LibraryID = %q, want its file's root %q", got, films.ID)
 		}
 
 		// A film has no series and no numbers, and the three fields stay nil so the

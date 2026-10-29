@@ -80,6 +80,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -249,13 +250,50 @@ const (
 // row no pairing could produce. So the token is whatever the flow issued, and it
 // travels with the handler it belongs to — which is what lets do and send below
 // present it without every scenario having to hold it.
+//
+// The server behind it is built on the first request rather than by newHandler,
+// when the scenario left Options.LibraryIDs unset. Most scenarios build the
+// handler first and seed the roots they request afterwards, and the configured
+// set main.go hands the server is the roots Sync returned — so the harness's
+// stand-in for it can only be read once the seeding is done.
 type testHandler struct {
-	// Handler is what the scenarios actually drive.
-	http.Handler
+	// build returns the server's real handler. It runs once, on the first
+	// request.
+	build func() http.Handler
+	// once guards the call to build.
+	once sync.Once
+	// handler is what build returned, and what every request is served by.
+	handler http.Handler
 	// deviceToken is the token the harness's paired device holds.
 	deviceToken string
 	// device is that device as the pairing created it.
 	device library.Device
+}
+
+// ServeHTTP serves r through the server's handler, building it first if no
+// request has reached it yet.
+func (h *testHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.once.Do(func() { h.handler = h.build() })
+	h.handler.ServeHTTP(w, r)
+}
+
+// syncedLibraryIDs returns the identifier of every root synced into db, which is
+// what main.go would have configured a server over that index with.
+//
+// A read that fails yields no roots rather than failing the test: it runs on
+// whichever goroutine sends the first request, where t.Fatal is not allowed, and
+// a scenario whose index cannot be read is one about that failure, which the
+// credential check meets before any catalog read.
+func syncedLibraryIDs(ctx context.Context, db *storage.DB) []string {
+	synced, err := db.Libraries().List(ctx)
+	if err != nil {
+		return nil
+	}
+	ids := make([]string, len(synced))
+	for i, lib := range synced {
+		ids[i] = lib.ID
+	}
+	return ids
 }
 
 // newAuth builds a real authenticator over db, with testAdminToken configured.
@@ -312,12 +350,18 @@ func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.De
 // Anything opts leaves unset is filled with what New requires but the scenario
 // does not care about: a logger that discards, an empty index, a scanner
 // reporting a server on which nothing has run, an authenticator holding
-// testAdminToken with testDeviceToken already paired into it, and an empty
-// directory GetImage reads its thumbnails from.
+// testAdminToken with a device already paired into it — its token travels on the
+// returned testHandler — and an empty directory GetImage reads its thumbnails
+// from.
 //
 // Pairing a device here is what lets every existing scenario keep sending the
 // requests it always sent. The alternative — building a server with
 // authentication relaxed — would leave the suite asserting a server nobody runs.
+//
+// LibraryIDs left nil defaults to every root synced into the index by the time
+// the first request arrives, mirroring main.go and newStreamer's Roots. A
+// scenario about a root the boot was not configured with passes the set itself,
+// and a non-nil empty one is a boot that configured none.
 func newHandler(t *testing.T, opts api.Options) http.Handler {
 	t.Helper()
 
@@ -339,13 +383,37 @@ func newHandler(t *testing.T, opts api.Options) http.Handler {
 	if opts.ThumbnailDir == "" {
 		opts.ThumbnailDir = t.TempDir()
 	}
+	// Built once here as well, so that a misconfigured harness fails on the test
+	// goroutine. New checks nothing about the library set, so the lazy build
+	// below, which differs only in it, cannot fail where this one did not.
 	server, err := api.New(opts)
 	if err != nil {
 		t.Fatalf("api.New() = %v, want a server", err)
 	}
 
 	token, device := pairTestDevice(t, opts.Auth)
-	return &testHandler{Handler: server.Handler(), deviceToken: token, device: device}
+	h := &testHandler{deviceToken: token, device: device}
+	if opts.LibraryIDs != nil {
+		h.build = server.Handler
+		return h
+	}
+	ctx := t.Context()
+	h.build = func() http.Handler {
+		opts.LibraryIDs = syncedLibraryIDs(ctx, opts.DB)
+		lazy, err := api.New(opts)
+		if err != nil {
+			// Answered rather than panicked: this runs on whichever goroutine sent
+			// the first request, outside the server's own panic recovery, so a
+			// panic would take down the whole test binary instead of failing the
+			// one scenario on its status assertion.
+			message := fmt.Sprintf("api.New() = %v on the second build of a harness the first accepted", err)
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, message, http.StatusInternalServerError)
+			})
+		}
+		return lazy.Handler()
+	}
+	return h
 }
 
 // harness returns the credentials newHandler paired into a handler, failing the

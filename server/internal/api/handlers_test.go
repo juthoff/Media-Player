@@ -716,13 +716,15 @@ func TestSeriesHandlers(t *testing.T) {
 		t.Parallel()
 
 		handler, db := newIndexedHandler(t)
+		// Synced before the first request, which is when the harness reads the
+		// configured roots; a root with nothing under it still lists no series.
+		root := seedRoot(t, db, "Serien", library.TypeSeries)
 
 		empty := do(t, handler, http.MethodGet, "/api/v1/series")
 		if got, want := strings.TrimSpace(empty.Body.String()), `{"items":[],"total":0}`; got != want {
 			t.Errorf("an index with no series answers %s, want %s", got, want)
 		}
 
-		root := seedRoot(t, db, "Serien", library.TypeSeries)
 		dark := seedSeries(t, db, root, "Dark")
 		darkFirst := seedSeason(t, db, dark, 1, library.NumberingSeasonRelative)
 		darkSecond := seedSeason(t, db, dark, 2, library.NumberingSeasonRelative)

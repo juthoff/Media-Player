@@ -48,6 +48,15 @@
 // a rescan cannot rebuild, so refusing a write there would lose the irreplaceable
 // value to protect a derived one.
 //
+// The other is which roots a title may be shown from. The index keeps every
+// root a boot ever configured, because LibraryRepo.Sync never deletes one, and
+// a title under a root this boot was not given cannot be played — streaming
+// refuses it. So every catalog read is held to the configured set main.go
+// passes as Options.LibraryIDs: the listings and continue-watching leave such a
+// title out, and its own routes, upsertProgress included, answer the 404 an
+// unknown identifier gets (#350). Nothing is deleted, so configuring the root
+// again brings its titles back with their identifiers and positions.
+//
 // Request bodies are validated here or nowhere. The generated server is the
 // non-strict one, which binds path and header parameters and does nothing at all
 // with a body, so the rules every body shares — an application/json media type,

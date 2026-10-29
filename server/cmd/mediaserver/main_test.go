@@ -95,6 +95,10 @@
 //  19. the configured roots reach the scanner — checks: the status of
 //     POST /api/v1/admin/scan naming the configured root by the identifier the
 //     index gave it, and run's return value
+//  20. a library dropped from the configuration leaves the catalog until it is
+//     configured again — checks: the film listing and the status of the film's
+//     detail route on a boot that no longer names its root and on a later one
+//     that names it again, and run's return value after each
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -1805,6 +1809,95 @@ func TestRun(t *testing.T) {
 		cancel()
 		if err := <-server.done; err != nil {
 			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a library dropped from the configuration leaves the catalog until it is configured again", func(t *testing.T) {
+		// Attributes checked: the MovieList GET /api/v1/movies answers and the
+		// status of GET /api/v1/movies/{id}, on a boot whose configuration names
+		// another root and on a later boot that names the film's root again; and
+		// run's return value after each.
+		t.Parallel()
+
+		// Two boots over one index, because what is under test is the set run
+		// hands internal/api, and only the configuration decides it. A server
+		// given no set at all would show nothing on either boot, and one given
+		// every row in the index would show the film on both — so the film has
+		// to vanish on the first and come back on the second.
+		const adminToken = "0123456789abcdef0123456789abcdef"
+		const relPath = "Ein Film (2020).mp4"
+
+		libRoot := filepath.Join(t.TempDir(), "filme")
+		if err := os.MkdirAll(libRoot, 0o750); err != nil {
+			t.Fatalf("creating the library root: %v", err)
+		}
+		dataDir := filepath.Join(t.TempDir(), "data")
+		movieID := seedPlayableMovie(t, dataDir, libRoot, relPath)
+
+		// boot runs the server with only the named root configured, and returns
+		// what the catalog showed of the film before shutting it down again.
+		boot := func(name, path, deviceToken string) (gen.MovieList, int, string) {
+			t.Helper()
+
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			document := fmt.Sprintf(
+				"libraries:\n  - name: %s\n    type: movie\n    path: %q\n"+
+					"admin:\n  token: %s\n",
+				name, path, adminToken)
+			if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
+				t.Fatalf("writing the configuration file: %v", err)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			server := startServer(t, ctx,
+				"--config", configPath,
+				"--http-addr", "127.0.0.1:0",
+				"--data-dir", dataDir,
+			)
+			// Paired on the first boot and presented again on the second: the
+			// device lives in the same index, which is the point of reusing it.
+			if deviceToken == "" {
+				deviceToken = pairDevice(t, server.addr, adminToken)
+			}
+
+			resp, body := request(t, server.addr, http.MethodGet, "/api/v1/movies", deviceToken, nil)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /api/v1/movies = %d, want %d (body: %s)", resp.StatusCode, http.StatusOK, body)
+			}
+			var movies gen.MovieList
+			if err := json.Unmarshal(body, &movies); err != nil {
+				t.Fatalf("decoding the film listing: %v", err)
+			}
+			detail, _ := request(t, server.addr, http.MethodGet, "/api/v1/movies/"+movieID, deviceToken, nil)
+
+			cancel()
+			if err := <-server.done; err != nil {
+				t.Errorf("run() = %v, want nil", err)
+			}
+			return movies, detail.StatusCode, deviceToken
+		}
+
+		// "Archiv" is a new root rather than a rename of "Filme": Sync matches a
+		// configured root by path and then by name, and neither matches, so the
+		// film's row stays in the index under a root this boot does not have.
+		movies, status, deviceToken := boot("Archiv", t.TempDir(), "")
+		if movies.Total != 0 || len(movies.Items) != 0 {
+			t.Errorf("listMovies with the film's root dropped = %+v, want an empty list — the "+
+				"film is under a root streaming will not play from", movies)
+		}
+		if status != http.StatusNotFound {
+			t.Errorf("GET /api/v1/movies/{id} with the film's root dropped = %d, want %d",
+				status, http.StatusNotFound)
+		}
+
+		movies, status, _ = boot("Filme", libRoot, deviceToken)
+		if movies.Total != 1 || len(movies.Items) != 1 || movies.Items[0].Id != movieID {
+			t.Errorf("listMovies with the film's root configured again = %+v, want the film %q",
+				movies, movieID)
+		}
+		if status != http.StatusOK {
+			t.Errorf("GET /api/v1/movies/{id} with the film's root configured again = %d, want %d",
+				status, http.StatusOK)
 		}
 	})
 

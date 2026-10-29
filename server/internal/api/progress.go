@@ -50,7 +50,9 @@ type progressUpdate struct {
 // One query, joined in storage. A position whose title has since been deleted
 // produces no row: progress deliberately outlives a rescan that removes and
 // re-creates a title, so the gap is expected and there is nothing to show for it
-// until the file comes back.
+// until the file comes back. A position in a title under a root this boot was
+// not configured with is left out the same way and for the same reason — it
+// stays in the index, and comes back with the root.
 func (s *Server) ListContinueWatching(w http.ResponseWriter, r *http.Request) {
 	// NoLimit rather than the repository's default page: the contract has no
 	// paging parameter here and defines total as how many titles are in
@@ -65,6 +67,9 @@ func (s *Server) ListContinueWatching(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]gen.ContinueWatchingItem, 0, len(watching))
 	for _, item := range watching {
+		if !s.configured(item.LibraryID) {
+			continue
+		}
 		items = append(items, continueWatchingItem(item))
 	}
 	s.writeJSON(w, r, http.StatusOK, gen.ContinueWatchingList{Items: items, Total: len(items)})
@@ -77,7 +82,9 @@ func (s *Server) ListContinueWatching(w http.ResponseWriter, r *http.Request) {
 // position falls inside its runtime. Both are the API's to enforce, because
 // storage is written never to refuse a position — it is the one value in the
 // index that a rescan cannot rebuild, so losing a write there is worse than
-// keeping a stale row.
+// keeping a stale row. A title under a root this boot was not configured with
+// counts as not existing and answers the same 404, so a client holding an old
+// identifier cannot move a position the catalog no longer shows.
 func (s *Server) UpsertProgress(w http.ResponseWriter, r *http.Request, pType gen.ItemTypePath, id gen.ItemId) {
 	ctx := r.Context()
 
@@ -156,7 +163,9 @@ func (s *Server) UpsertProgress(w http.ResponseWriter, r *http.Request, pType ge
 // The second return distinguishes a title that is not indexed, which comes back
 // as storage.ErrNotFound, from one that is indexed without a usable runtime — a
 // row the scanner does not currently produce, since it drops the entry for a
-// file ffprobe could not read.
+// file ffprobe could not read. A title under a root this boot was not configured
+// with comes back as storage.ErrNotFound too, so a position is never written
+// against one the catalog does not show.
 func (s *Server) runtimeOf(ctx context.Context, itemType library.ItemType, id string) (float64, bool, error) {
 	var duration *float64
 
@@ -166,11 +175,30 @@ func (s *Server) runtimeOf(ctx context.Context, itemType library.ItemType, id st
 		if err != nil {
 			return 0, false, err
 		}
+		if !s.configured(movie.LibraryID) {
+			return 0, false, storage.ErrNotFound
+		}
 		duration = movie.DurationSeconds
 	case library.ItemEpisode:
 		episode, err := s.db.Episodes().Get(ctx, id)
 		if err != nil {
 			return 0, false, err
+		}
+		// An episode carries no root of its own; its series does. A scan writes the
+		// series and the episode's file under the one root it walks, so this agrees
+		// with the media_file root streaming and continue-watching check.
+		//
+		// Flattened with %v rather than wrapped: Get above only returns an episode
+		// whose file is live, so its series always has a live episode and a
+		// missing one is a dangling reference in the index. Wrapping would let
+		// the caller read storage.ErrNotFound through it and answer 404 for
+		// corruption GetEpisode answers 500 for.
+		series, err := s.db.Series().Get(ctx, episode.SeriesID)
+		if err != nil {
+			return 0, false, fmt.Errorf("api: reading the series of episode %s: %v", id, err)
+		}
+		if !s.configured(series.LibraryID) {
+			return 0, false, storage.ErrNotFound
 		}
 		duration = episode.DurationSeconds
 	default:

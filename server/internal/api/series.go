@@ -9,10 +9,13 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
-// ListSeries serves every indexed series, ordered by title.
+// ListSeries serves every indexed series under a configured root, ordered by
+// title.
 //
 // The season and episode counts come back from the same query as the rows,
-// which is why a list of a hundred series is still one query.
+// which is why a list of a hundred series is still one query. A series under a
+// root this boot was not configured with is left out, as ListMovies leaves out
+// a film.
 func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 	all, err := s.db.Series().List(r.Context(), "")
 	if err != nil {
@@ -22,6 +25,9 @@ func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]gen.SeriesSummary, 0, len(all))
 	for _, series := range all {
+		if !s.configured(series.LibraryID) {
+			continue
+		}
 		items = append(items, seriesSummary(series))
 	}
 	s.writeJSON(w, r, http.StatusOK, gen.SeriesList{Items: items, Total: len(items)})
@@ -40,6 +46,9 @@ func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 // episode_number is the season-relative number and sorting by it is sorting by
 // the resolved number — which is not what sorting the filenames would give for
 // an absolutely numbered season.
+//
+// A series under a root this boot was not configured with answers the 404 an
+// unknown one does.
 func (s *Server) GetSeries(w http.ResponseWriter, r *http.Request, id gen.SeriesId) {
 	ctx := r.Context()
 
@@ -50,6 +59,10 @@ func (s *Server) GetSeries(w http.ResponseWriter, r *http.Request, id gen.Series
 			return
 		}
 		s.internalError(w, r, err, "getSeries")
+		return
+	}
+	if !s.configured(series.LibraryID) {
+		s.missing(w, r, "no series with that identifier")
 		return
 	}
 
@@ -71,9 +84,11 @@ func (s *Server) GetSeries(w http.ResponseWriter, r *http.Request, id gen.Series
 // GetEpisode serves one episode with its probed media details and the
 // household's position in it.
 //
-// The series is fetched for its title alone, which the contract requires on an
+// The series is fetched for its title, which the contract requires on an
 // episode so that a player opened straight from a continue-watching row can name
-// the series without a second request.
+// the series without a second request — and for its root, since an episode
+// carries none of its own: one under a root this boot was not configured with
+// answers the 404 an unknown episode does, before its file or position is read.
 func (s *Server) GetEpisode(w http.ResponseWriter, r *http.Request, id gen.EpisodeId) {
 	ctx := r.Context()
 
@@ -90,6 +105,10 @@ func (s *Server) GetEpisode(w http.ResponseWriter, r *http.Request, id gen.Episo
 	series, err := s.db.Series().Get(ctx, episode.SeriesID)
 	if err != nil {
 		s.internalError(w, r, err, "getEpisode")
+		return
+	}
+	if !s.configured(series.LibraryID) {
+		s.missing(w, r, "no episode with that identifier")
 		return
 	}
 

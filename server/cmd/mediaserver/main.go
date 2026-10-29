@@ -464,6 +464,7 @@ func run(
 		Version:      version,
 		StartedAt:    startedAt,
 		ThumbnailDir: cfg.ThumbnailDir(),
+		LibraryIDs:   libraryIDs(libraries),
 	})
 	if err != nil {
 		return err
@@ -683,6 +684,22 @@ func libraryPaths(libraries []library.Library) []string {
 		paths[i] = lib.Path
 	}
 	return paths
+}
+
+// libraryIDs extracts the configured roots' identifiers, for api.Options.LibraryIDs
+// — the set the catalog holds a title to before it lists or serves it.
+//
+// The catalog's counterpart to libraryPaths, and taken from the same Sync result
+// for the same reason: a title the streamer refuses to play because its root was
+// dropped from the configuration must not still be offered in a listing, so the
+// two sets have to describe the same rows. Empty when nothing is configured,
+// which leaves the catalog empty.
+func libraryIDs(libraries []library.Library) []string {
+	ids := make([]string, len(libraries))
+	for i, lib := range libraries {
+		ids[i] = lib.ID
+	}
+	return ids
 }
 
 // numberingOverrides converts cfg's per-library numbering-mode override

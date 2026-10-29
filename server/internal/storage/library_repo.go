@@ -144,7 +144,10 @@ func findRoot(ctx context.Context, tx *sql.Tx, want library.Library) (library.Li
 	return library.Library{}, false, nil
 }
 
-// List returns every configured root, ordered by name.
+// List returns every root ever synced into the index, ordered by name — not
+// only the ones this boot was configured with, since Sync never deletes a row.
+// The configured set is what Sync returns, and a caller that must not reach a
+// dropped root takes that instead.
 func (r *LibraryRepo) List(ctx context.Context) ([]library.Library, error) {
 	rows, err := r.db.reader.QueryContext(ctx,
 		`SELECT id, name, type, path, created_at, updated_at FROM library ORDER BY name`)

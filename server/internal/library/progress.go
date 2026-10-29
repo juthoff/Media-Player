@@ -113,4 +113,8 @@ type ContinueWatchingItem struct {
 	DurationSeconds float64
 	// UpdatedAt is when the position was last written, and the order key.
 	UpdatedAt time.Time
+	// LibraryID is the root the title's media file is under — the root
+	// streaming checks before it serves the file, and so the one that decides
+	// whether a row may be shown at all.
+	LibraryID string
 }

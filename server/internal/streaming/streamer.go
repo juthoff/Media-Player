@@ -509,10 +509,13 @@ func (s *Streamer) locate(ctx context.Context, itemType library.ItemType, itemID
 	// Unlike the two lookups above, this is not corruption: removing a library
 	// from the configuration is an ordinary operator edit, not a broken foreign
 	// key, so it is reported to the caller the same way an unknown identifier
-	// is rather than as an internal fault. It still reaches the log, at info
-	// rather than error, because a household with a title that lists but never
-	// plays has no other way to learn the cause; the line names the library, as
-	// every other line in this package names an identifier and never a path.
+	// is rather than as an internal fault. The catalog hides such a title too
+	// (#350), so a request for one comes from a client holding an identifier
+	// from before the edit — a cached listing, a continue-watching row on a
+	// screen left open. It still reaches the log, at info rather than error, so
+	// that the 404 such a client gets has a cause an operator can find; the line
+	// names the library, as every other line in this package names an
+	// identifier and never a path.
 	//
 	// INVARIANT: openInRoot and statInRoot are only ever called with the root
 	// this returns, so this is the single gate between a row and the mount.
