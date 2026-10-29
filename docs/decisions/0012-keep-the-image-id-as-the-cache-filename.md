@@ -54,10 +54,12 @@ readers of the cache's names sort into exactly two groups:
 
 An image id is a capability to one thing: the frame it names. `getImage`
 serves nothing else — `openThumbnail` opens a regular file inside the cache
-directory through `os.Root`, refuses everything that is not one, and consults
-no other state. So what the second group gains from the listing is the
-ability to turn "a file I can copy" into "a URL on the LAN for a file I can
-copy". That is a change of form, not a new grant.
+directory through `os.Root`, refuses everything that is not one — including a
+regular file with more than one hard link, which a writer could otherwise link
+in from elsewhere on the same device (#363) — and consults no other state. So
+what the second group gains from the listing is the ability to turn "a file I
+can copy" into "a URL on the LAN for a file I can copy". That is a change of
+form, not a new grant.
 
 The channels that reach further than the directory already withhold the id.
 `server/internal/api/middleware.go`'s `redactPath` collapses

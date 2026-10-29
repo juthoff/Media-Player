@@ -72,10 +72,11 @@
 //   - How an id is minted, and that the one in a title's summary names a file
 //     that exists. library.ImageID and internal/scanner own both ends of that;
 //     this file starts from an id and a directory.
-//   - A symbolic link, an unreadable frame or an unsearchable cache directory.
-//     All three need modes and links Windows would stage differently, so they
-//     live in image_unix_test.go alongside the build tag that says so; scenario
-//     5 covers the same regular-file refusal through a directory, which is
+//   - A symbolic link, a hard link, an unreadable frame or an unsearchable
+//     cache directory. All four need modes and links Windows would stage
+//     differently, so they live in image_unix_test.go, as scenarios 13 to 16,
+//     alongside the build tag that says so; scenario 5 covers the same
+//     regular-file refusal the symlink rows meet through a directory, which is
 //     portable.
 //   - The branches in openThumbnail that only a race can reach: the
 //     os.SameFile mismatch after os.OpenRoot, and — one level down — the

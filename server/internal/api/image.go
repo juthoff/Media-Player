@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -35,15 +36,40 @@ const thumbnailExtension = ".jpg"
 var imageIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // errThumbnailMissing is what openThumbnail returns for every condition
-// GetImage answers with the same 404 as an id naming no cached file: the
-// cache directory does not exist yet, or the entry is gone or is not a
-// regular file. GetImage does not distinguish further among these, for the
-// reason its own doc comment gives, so nothing past openThumbnail ever needs
-// to. A directory that exists but is the wrong kind, or one that changed out
-// from under the confinement check below, is not one of these — both answer
-// the raw error instead, which GetImage logs and turns into a 500, since
-// either is a misconfiguration or an anomaly rather than an ordinary miss.
+// GetImage answers with the same 404 as an id naming no cached file and leaves
+// out of the log: the cache directory does not exist yet, or the entry is gone
+// or is not a regular file. GetImage does not distinguish further among these,
+// for the reason its own doc comment gives, so nothing past openThumbnail ever
+// needs to. A directory that exists but is the wrong kind, or one that changed
+// out from under the confinement check below, is not one of these — both
+// answer the raw error instead, which GetImage logs and turns into a 500,
+// since either is a misconfiguration or an anomaly rather than an ordinary
+// miss. A multiply-linked frame gets the same 404 but its own sentinel,
+// errThumbnailLinked, since it is the one refusal GetImage also logs.
 var errThumbnailMissing = errors.New("no cached thumbnail")
+
+// errThumbnailLinked is what openThumbnail answers, wrapped by
+// refuseLinkedThumbnail, for a regular file whose inode has more than one hard
+// link (#363).
+//
+// A hard link passes every IsRegular check openThumbnail makes, so it is the
+// one substitution those checks cannot see: anyone able to write to the cache
+// directory could link the stream-signing key, which sits in the same data
+// directory and so on the same device, under a frame's derivable name, and
+// this unauthenticated route would serve it. GetImage answers it with the same
+// 404 as errThumbnailMissing, so a caller learns nothing new, but it is kept
+// distinct so GetImage can warn: unlike a miss, it is never an ordinary state.
+//
+// This refuses, where the matching gap in storage's refusePlantedIndex (#127)
+// is meant to close with a warning only. What is at stake differs: there it is
+// a file the server writes, here it is bytes handed to a caller with no
+// credential, and a false positive here costs one thumbnail until the extra
+// link is removed — a rescan will not rewrite a frame already present under
+// its name. Link-based backups such as rsync --link-dest add links in the
+// backup tree rather than in the live cache, so they do not trip it; a
+// same-filesystem cp -al snapshot of the data directory does, and every
+// thumbnail answers 404 with a WARN until that snapshot is removed.
+var errThumbnailLinked = errors.New("the cached thumbnail has more than one hard link")
 
 // openThumbnail opens the cached frame stored as name within dir, refusing
 // any symlink or other substitution at either the directory or the entry.
@@ -77,6 +103,11 @@ var errThumbnailMissing = errors.New("no cached thumbnail")
 // and refuses only one that escapes it — and the Stat on the descriptor
 // actually opened closes the window between that decision and the open
 // rather than merely narrowing it.
+//
+// A regular file is still refused when its inode has more than one hard link,
+// answered as errThumbnailLinked. Neither stat above can tell a hard link from
+// the frame the scanner wrote; the link count can, and refuseLinkedThumbnail
+// gives the reason it has to be read twice.
 //
 // O_NONBLOCK is what keeps a named pipe substituted in that window from
 // parking the request in open(2) forever: neither the write deadline
@@ -157,7 +188,55 @@ func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
 		f.Close()
 		return nil, nil, errThumbnailMissing
 	}
+	if err := refuseLinkedThumbnail(root, name, info); err != nil {
+		f.Close()
+		return nil, nil, err
+	}
 	return f, info, nil
+}
+
+// refuseLinkedThumbnail returns errThumbnailLinked, wrapped with the inode and
+// its link count, unless opened — the stat of the descriptor openThumbnail
+// holds — is the one and only name for its inode, and name inside root still
+// is that name.
+//
+// The descriptor's stat alone pins which inode is served but not how many
+// names it has: that count is live, and anyone able to write to the cache can
+// unlink the planted name between the open and the fstat, so the count reads
+// one while the descriptor still holds the foreign file, then link it back.
+// Lstat'ing name again afterward is what closes that: a name unlinked at that
+// moment fails the re-stat, and one linked back in reads two. Passing both
+// needs the inode's original name gone for good, which is write access to the
+// data directory rather than to the cache — a separate precondition
+// cmd/mediaserver enforces at boot.
+//
+// A Sys() that is not a Stat_t fails closed rather than skipping the check, as
+// cmd/mediaserver's signing-key load does, with an error of its own rather
+// than errThumbnailLinked: a platform that reports no link count is a
+// deployment fault GetImage answers with a 500, not a frame to warn about.
+func refuseLinkedThumbnail(root *os.Root, name string, opened fs.FileInfo) error {
+	again, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errThumbnailMissing
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, again) {
+		return errThumbnailMissing
+	}
+	for _, info := range []fs.FileInfo{opened, again} {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return errors.New("the platform reports no link count for a cached thumbnail")
+		}
+		// Widened because Nlink's width varies by platform: uint16 on darwin,
+		// uint32 on linux/arm64, uint64 on linux/amd64.
+		if uint64(stat.Nlink) > 1 {
+			return fmt.Errorf("%w: inode %d has %d links", errThumbnailLinked, stat.Ino, stat.Nlink)
+		}
+	}
+	return nil
 }
 
 // GetImage serves a cached thumbnail by its image id.
@@ -165,16 +244,18 @@ func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
 // Unauthenticated, per ADR 0010: the id itself is the capability, since it is
 // a keyed HMAC over the file it names and nothing but this server could have
 // minted it. That is also why a malformed id and an id naming no cached file
-// answer the identical 404 below rather than being told apart by a 400. The
-// operation does declare a 400 since #71, but it is the generated binding's,
-// for a duplicated If-None-Match header refused before this handler runs;
-// nothing about the id can produce it. ClaimPairing collapses its own
-// refusals into one answer for the identical reason, and it does spend a 400
-// on a code of the wrong length; this handler spends its 400 only on a
-// duplicated header, never on an id, because the id is the one thing here a
-// caller working through guesses must not be told a well-shaped guess from a
-// badly-shaped one about. See errThumbnailMissing for the shapes this
-// collapses.
+// answer the identical 404 below rather than being told apart by a 400 — and
+// why a frame refused for its link count answers that same 404, with only a
+// WARN in the log, which names neither the id nor the path, to tell it apart.
+// The operation does declare a 400 since #71, but it is the generated
+// binding's, for a duplicated If-None-Match header refused before this
+// handler runs; nothing about the id can produce it. ClaimPairing collapses
+// its own refusals into one answer for the identical reason, and it does
+// spend a 400 on a code of the wrong length; this handler spends its 400 only
+// on a duplicated header, never on an id, because the id is the one thing
+// here a caller working through guesses must not be told a well-shaped guess
+// from a badly-shaped one about. See errThumbnailMissing and
+// errThumbnailLinked for the shapes this collapses.
 //
 // ETag is the id itself rather than anything read off the file. The id
 // already changes whenever the frame it names could have changed — it is
@@ -194,9 +275,9 @@ func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
 // chance to shape into the contract's error form. Dropping them is what
 // holds this handler to the statuses it may answer with: 200, 304, 404, and
 // the 500 every operation carries, which openThumbnail failing for any
-// reason other than errThumbnailMissing still produces. The operation's
-// remaining status, the 400 above, is answered before this handler is
-// reached and is never one of these.
+// reason other than errThumbnailMissing or errThumbnailLinked still produces.
+// The operation's remaining status, the 400 above, is answered before this
+// handler is reached and is never one of these.
 //
 // params is bound by the generated wrapper and deliberately unread. The only
 // field on it is the contract's If-None-Match, and ServeContent reads that
@@ -229,6 +310,16 @@ func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId
 	name := string(id) + thumbnailExtension
 
 	f, info, err := openThumbnail(s.thumbnailDir, name)
+	if errors.Is(err, errThumbnailLinked) {
+		// Neither the id nor the path goes into the record: the id is the
+		// credential, and the path is derived from it. The inode number the
+		// error carries is neither, and is what an operator finds the file by
+		// (find -inum) — nothing the scanner writes has two links.
+		s.logger.WarnContext(r.Context(), "refused a cached thumbnail with more than one hard link",
+			"operation", "getImage", "error", err.Error())
+		s.missing(w, r, "no thumbnail with that identifier")
+		return
+	}
 	if errors.Is(err, errThumbnailMissing) {
 		s.missing(w, r, "no thumbnail with that identifier")
 		return

@@ -1,36 +1,51 @@
 //go:build unix
 
-// Tests for the two states of a cached thumbnail that need a Unix filesystem to
-// stage: a symbolic link standing where a frame should be, and a frame the
-// server's own user cannot read.
+// Tests for the states of a cached thumbnail that need a Unix filesystem to
+// stage: a symbolic or hard link standing where a frame should be, a frame the
+// server's own user cannot read, and a cache directory it cannot search.
 //
-// A separate, build-tagged file for roots_unix_test.go's reason: both cases are
-// staged with a symlink or a mode bit, which Windows would need different setup
-// for. Everything about getImage that needs neither lives in image_test.go,
-// including the directory row that covers the same regular-file refusal these
-// symlink rows do — this file is the half that could not be written portably,
-// not a second opinion on the same staging.
+// A separate, build-tagged file for roots_unix_test.go's reason: every case
+// here is staged with a link or a mode bit, which Windows would need different
+// setup for. Everything about getImage that needs neither lives in
+// image_test.go, including the directory row that covers the same
+// regular-file refusal these symlink rows do — this file is the half that
+// could not be written portably, not a second opinion on the same staging.
 //
 // Package api_test, and the handler, the thumbnail-directory builder and the
 // request helper all come from image_test.go and api_test.go.
 //
-// Scenarios:
-//  10. a symbolic link standing where a cached frame should be is refused as
+// Scenarios, numbered on from image_test.go's:
+//  13. a symbolic link standing where a cached frame should be is refused as
 //     though nothing were there — checks, per link target: the status code, the
-//     decoded Error.Code, and that none of the target's bytes reached the body
-//  11. a cached frame the server cannot read is an internal error rather than a
+//     decoded Error.Code, the body against the well-formed miss, and that none
+//     of the target's bytes reached the body
+//  14. a cached frame with more than one hard link is refused as though nothing
+//     were there, and says so in the log — checks, per link shape: the status
+//     code, the decoded Error.Code, the body against the well-formed miss, the
+//     absence of the linked bytes from the body, the handler's own WARN record
+//     carrying the link count, and the absence of the id and the cache path
+//     from the log
+//  15. a cached frame the server cannot read is an internal error rather than a
 //     refusal — checks: the status code, the decoded Error.Code, the absence of
-//     the filesystem path from the body, and the log record's operation and
-//     error attributes together with the absence of the path from it
-//  12. a cache directory the server cannot search is an internal error — checks:
-//     the status code, the decoded Error.Code, and the absence of the
-//     filesystem path from both the body and the log record
+//     the filesystem path and the frame's bytes from the body, and the log
+//     record's operation and error attributes together with the absence of the
+//     path and the id from it
+//  16. a cache directory the server cannot search is an internal error — checks:
+//     the status code, the decoded Error.Code, the absence of the filesystem
+//     path from the body, and the log record's operation and error attributes
+//     together with the absence of the path from it
 //
 // Out of scope:
 //   - A named pipe under a frame's name, which the O_NONBLOCK flag on the open
 //     exists for. It is refused by the same Lstat check the symlink rows below
 //     exercise, one branch earlier than the flag matters, so a row for it would
-//     re-assert scenario 9 while adding a mkfifo to the setup.
+//     re-assert scenario 13 while adding a mkfifo to the setup.
+//   - A frame whose platform reports no link count. openThumbnail fails closed
+//     on it with a 500, but every platform this file builds for reports a
+//     syscall.Stat_t, so that branch cannot be staged here.
+//   - The unlink-and-relink race on the link count, which a request cannot
+//     stage deterministically; image_internal_unix_test.go covers it against
+//     refuseLinkedThumbnail directly.
 package api_test
 
 import (
@@ -71,6 +86,7 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 	}
 
 	tests := []struct {
+		// name is the subtest name, describing where the link points.
 		name string
 		// id is the link's own name in the cache, without the extension.
 		id string
@@ -78,7 +94,9 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 		target string
 		// forbidden is the content that must not come back through the link.
 		forbidden string
-		why       string
+		// why is what a pass on this row proves, quoted in the failures that
+		// would mean it no longer holds.
+		why string
 	}{
 		{
 			name:      "a link to a frame the cache really holds",
@@ -133,6 +151,125 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 			}
 			if strings.Contains(rec.Body.String(), tc.forbidden) {
 				t.Fatalf("the response carries what the link pointed at: %s: %s", rec.Body, tc.why)
+			}
+		})
+	}
+}
+
+// TestGetImageRefusesHardLinkedFrame covers a cached frame whose inode has more
+// than one name.
+//
+// A hard link is a regular file in every field the Lstat and Stat checks read,
+// so the symlink refusal above does nothing against one. Someone who can write
+// to the cache directory can link any file on the same device the server may
+// read — the stream-signing key lives in the same data directory — under a
+// frame's derivable name, and this unauthenticated route would hand its bytes
+// out as a JPEG. Both rows answer the ordinary 404 for the symlink rows'
+// reason, and both leave a WARN behind, since a link count nothing in this
+// server produces is something an operator has to look at.
+func TestGetImageRefusesHardLinkedFrame(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest name, describing what the second link is to.
+		name string
+		// stage links something into dir, the row's own empty cache, and
+		// returns the id a request names it by and the content that must not
+		// come back. It fails the test itself rather than returning an error.
+		stage func(t *testing.T, dir string) (id, forbidden string)
+		// why is what a pass on this row proves, quoted in the failures that
+		// would mean it no longer holds.
+		why string
+	}{
+		{
+			name: "a file from outside the cache linked in under a frame's name",
+			stage: func(t *testing.T, dir string) (string, string) {
+				const secret = "bytes of a file the cache never held"
+				// A second t.TempDir of the row's rather than anything further off:
+				// os.Link fails with EXDEV across devices, and the key this stands
+				// in for shares the cache's device too.
+				outside := filepath.Join(t.TempDir(), "signing.key")
+				if err := os.WriteFile(outside, []byte(secret), 0o600); err != nil {
+					t.Fatalf("planting a file outside the thumbnail directory: %v", err)
+				}
+				id := library.NewID(library.PrefixImage)
+				if err := os.Link(outside, filepath.Join(dir, id+thumbnailExtension)); err != nil {
+					t.Fatalf("hard-linking %s into the cache: %v", outside, err)
+				}
+				return id, secret
+			},
+			why: "this is the substitution itself: the planted file is regular, so without a " +
+				"link-count check getImage serves another file's bytes to anyone holding the id",
+		},
+		{
+			name: "a real cached frame given a second name",
+			stage: func(t *testing.T, dir string) (string, string) {
+				id := library.NewID(library.PrefixImage)
+				frame := filepath.Join(dir, id+thumbnailExtension)
+				if err := os.WriteFile(frame, fakeThumbnail, 0o600); err != nil {
+					t.Fatalf("writing a cached frame: %v", err)
+				}
+				if err := os.Link(frame, filepath.Join(dir, "second-name.jpg")); err != nil {
+					t.Fatalf("hard-linking the cached frame: %v", err)
+				}
+				return id, string(fakeThumbnail)
+			},
+			why: "the frame's own bytes are harmless, but from inside the cache an innocent link " +
+				"and a planted one look the same — the link count is all there is to go on",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the status code, the decoded Error.Code, the
+			// body against the well-formed miss, the absence of the linked bytes,
+			// the WARN record, and the absence of the id and path from the log.
+			t.Parallel()
+
+			// A logger per row rather than one shared across them: the rows run
+			// in parallel and a bytes.Buffer is not safe for concurrent writers.
+			var logged bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			handler, dir := newImageEndpoint(t, logger, nil)
+			id, forbidden := tc.stage(t, dir)
+
+			reference := fetchImage(t, handler, library.NewID(library.PrefixImage), nil)
+			rec := fetchImage(t, handler, id, nil)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("GET /api/v1/images/%s = %d, want %d (body: %s): %s",
+					id, rec.Code, http.StatusNotFound, rec.Body, tc.why)
+			}
+
+			var body gen.Error
+			decodeJSON(t, rec, &body)
+			if got, want := body.Code, "not_found"; got != want {
+				t.Errorf("Error.Code = %q, want %q", got, want)
+			}
+			if got, want := rec.Body.String(), reference.Body.String(); got != want {
+				t.Errorf("the refusal is %s, want it identical to the answer a well-formed unknown "+
+					"id gets, %s: %s", got, want, tc.why)
+			}
+			if strings.Contains(rec.Body.String(), forbidden) {
+				t.Fatalf("the response carries the linked file's bytes: %s: %s", rec.Body, tc.why)
+			}
+
+			// The handler's own record by its message, not merely any WARN: the
+			// request log records every 4xx at WARN too, the reference miss's
+			// included, so a level match would pass with the handler's warning
+			// deleted.
+			record := logged.String()
+			if !strings.Contains(record, "refused a cached thumbnail with more than one hard link") {
+				t.Errorf("the log is %s, want the handler's warning about the multiply-linked frame", record)
+			}
+			if !strings.Contains(record, "links") {
+				t.Errorf("the log is %s, want the warning to carry the inode and its link count", record)
+			}
+			if strings.Contains(record, dir) {
+				t.Errorf("the log carries the thumbnail path: %s", record)
+			}
+			if strings.Contains(record, id) {
+				t.Errorf("the log carries the image id, which is this operation's whole "+
+					"credential: %s", record)
 			}
 		})
 	}
