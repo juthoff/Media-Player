@@ -20,8 +20,9 @@
 //  1. the two derivations differ for one configured value, across the shapes
 //     an operator or cmd/mediaserver's own generator actually produce — checks:
 //     deriveKey(c) against library.DeriveImageIDKey(c), for an operator
-//     passphrase, a 44-character generated key, a below-floor value and an
-//     empty one
+//     passphrase, a 44-character generated key and a below-floor value. An
+//     empty one is not among them: DeriveImageIDKey refuses it (#355), which
+//     internal/library's id_test.go asserts
 //  2. each derivation still tracks its own input rather than returning a
 //     constant — checks: deriveKey(a) against deriveKey(b), and
 //     DeriveImageIDKey(a) against DeriveImageIDKey(b), for two distinct
@@ -50,7 +51,6 @@ func TestKeyDerivationsAreIndependent(t *testing.T) {
 			"an operator passphrase":              []byte("a household's own chosen signing key text"),
 			"a generated 44-character base64 key": []byte("qJ8k2xP9mN4vL7wR3tY6uI1oE5aS0dF8gH2jK9lZ4bC="),
 			"a value below the signing-key floor": []byte("too short"),
-			"an empty value":                      []byte(""),
 		}
 
 		for name, c := range configured {

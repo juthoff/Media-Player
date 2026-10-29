@@ -64,6 +64,14 @@
 //  3. protecting a survivor never clears what produced already held — checks:
 //     an unrelated pre-existing entry, and the new survivor's own identifier,
 //     both present after the call
+//  4. an unusable key is an error rather than a frame left unprotected —
+//     checks: library.ErrNoImageIDKey from protectSurvivors under a nil key,
+//     and that produced gained nothing (#355)
+//
+// Scenarios — untouched:
+//  5. a key fault blocks the sweep — checks: the error carries both
+//     library.ErrNoImageIDKey and the root's own failure, and is not a
+//     rootUntouchedError (#355)
 //
 // Out of scope:
 //   - Which paths ever reach underSkippedSubtree, and what the caller does
@@ -88,6 +96,8 @@
 package scanner
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -100,8 +110,12 @@ import (
 
 // testImageIDKey is the key every scenario in this file computes a thumbnail
 // identifier under. Fixed, because these scenarios are about which files get
-// protected, not about the key itself.
-var testImageIDKey = []byte("a fixed key these scenarios all sign with")
+// protected, not about the key itself; hashed to sha256.Size bytes because
+// that is the only length library.ImageID accepts.
+var testImageIDKey = func() []byte {
+	key := sha256.Sum256([]byte("a fixed key these scenarios all sign with"))
+	return key[:]
+}()
 
 // skippedPrefixSet builds the set removeVanished is given, so that a row can be
 // written as the list of prefixes it is.
@@ -379,11 +393,13 @@ func TestProtectSurvivors(t *testing.T) {
 			t.Parallel()
 
 			produced := make(map[string]struct{})
-			protectSurvivors(testImageIDKey, produced, tc.survivors, tc.current)
+			if err := protectSurvivors(testImageIDKey, produced, tc.survivors, tc.current); err != nil {
+				t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
+			}
 
 			want := make(map[string]struct{}, len(tc.want))
 			for _, file := range tc.want {
-				want[thumbnailID(testImageIDKey, file)] = struct{}{}
+				want[mustThumbnailID(t, file)] = struct{}{}
 			}
 			if !maps.Equal(produced, want) {
 				t.Errorf("protectSurvivors left produced holding %v, want %v",
@@ -401,15 +417,83 @@ func TestProtectSurvivors(t *testing.T) {
 		t.Parallel()
 
 		produced := map[string]struct{}{"already-there": {}}
-		protectSurvivors(testImageIDKey, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
+		err := protectSurvivors(testImageIDKey, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
+		if err != nil {
+			t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
+		}
 
 		if _, ok := produced["already-there"]; !ok {
 			t.Error(`produced lost "already-there" — protectSurvivors must only ever add to the map, ` +
 				"never replace or prune it")
 		}
-		if _, ok := produced[thumbnailID(testImageIDKey, survivor)]; !ok {
+		if id := mustThumbnailID(t, survivor); !hasKey(produced, id) {
 			t.Errorf("produced does not hold %q, the survivor's own identifier — the call protected "+
-				"nothing", thumbnailID(testImageIDKey, survivor))
+				"nothing", id)
 		}
 	})
+
+	t.Run("an unusable key is an error rather than a frame left unprotected", func(t *testing.T) {
+		// Attributes checked: the error against library.ErrNoImageIDKey, and
+		// that produced gained nothing.
+		t.Parallel()
+
+		// Unreachable after New, which refuses such a key. Asserted because the
+		// alternative — a survivor's frame silently left out of produced — is
+		// one the very next sweep deletes.
+		produced := make(map[string]struct{})
+		err := protectSurvivors(nil, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
+		if !errors.Is(err, library.ErrNoImageIDKey) {
+			t.Errorf("protectSurvivors(nil key) = %v, want ErrNoImageIDKey", err)
+		}
+		if len(produced) != 0 {
+			t.Errorf("protectSurvivors(nil key) left produced holding %v, want nothing",
+				slices.Sorted(maps.Keys(produced)))
+		}
+	})
+}
+
+// TestUntouchedKeyFault checks what untouched returns when protectIndexed
+// cannot derive an identifier. See the file header's scenario 5.
+func TestUntouchedKeyFault(t *testing.T) {
+	t.Parallel()
+
+	// Attributes checked: the error against both library.ErrNoImageIDKey and
+	// the root's own failure, and that it is not a rootUntouchedError.
+	//
+	// A rootUntouchedError is a promise that this root's cached frames are in
+	// produced, which is what lets the sweep still run. A key fault means
+	// none of them are, so the failure has to come back as a blocking one.
+	cause := errors.New("walking the root failed")
+	files := []library.MediaFile{{LibraryID: "lib-1", RelativePath: "Casablanca.mp4", SizeBytes: 1}}
+
+	err := untouched(nil, make(map[string]struct{}), files, cause)
+
+	if !errors.Is(err, library.ErrNoImageIDKey) {
+		t.Errorf("untouched(nil key) = %v, want it to carry ErrNoImageIDKey", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("untouched(nil key) = %v, want it to still carry the root's own failure", err)
+	}
+	var notBlocking *rootUntouchedError
+	if errors.As(err, &notBlocking) {
+		t.Errorf("untouched(nil key) = %v, a rootUntouchedError — the sweep would run with "+
+			"this root's frames unprotected", err)
+	}
+}
+
+// mustThumbnailID is thumbnailID under testImageIDKey, failing t on an
+// error — testImageIDKey is a valid key, so one is a fault in the test.
+func mustThumbnailID(t *testing.T, file library.MediaFile) string {
+	t.Helper()
+	id, err := thumbnailID(testImageIDKey, file)
+	if err != nil {
+		t.Fatalf("thumbnailID(%q) = %v, want an identifier", file.RelativePath, err)
+	}
+	return id
+}
+
+// hasKey reports whether set holds key.
+func hasKey(set map[string]struct{}, key string) bool {
+	_, ok := set[key]
+	return ok
 }

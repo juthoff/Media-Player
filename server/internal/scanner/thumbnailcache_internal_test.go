@@ -24,6 +24,8 @@
 //     select has a free slot and a closed Done channel ready at once and Go
 //     picks between them at random, so one call exercises one arm and only the
 //     repetition covers both
+//  3. a refused image-id key stops the pass — checks: thumbnailAll returns
+//     library.ErrNoImageIDKey and no images, and ffmpeg was never forked (#355)
 //
 // Out of scope:
 //   - The file.Stat tightenThumbnailDir makes of a descriptor it has just
@@ -40,6 +42,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -138,6 +141,9 @@ func TestThumbnailAllExtractsNothingForACancelledScan(t *testing.T) {
 		thumbnailDir:         cacheDir,
 		thumbnailConcurrency: defaultThumbnailConcurrency,
 		logger:               discardingLogger(),
+		// A valid key, so the loop reaches the cancellation check under test
+		// rather than stopping at a refused one first.
+		imageIDKey: testImageIDKey,
 	}
 
 	// Two rows the pass would otherwise extract from, so a break on the first
@@ -165,7 +171,11 @@ func TestThumbnailAllExtractsNothingForACancelledScan(t *testing.T) {
 	// accident of which one Go happened to take.
 	const attempts = 64
 	for range attempts {
-		if images := s.thumbnailAll(ctx, lib, current); len(images) != 0 {
+		images, err := s.thumbnailAll(ctx, lib, current)
+		if err != nil {
+			t.Fatalf("thumbnailAll() = %v, want a cancelled scan to return no error", err)
+		}
+		if len(images) != 0 {
 			t.Fatalf("thumbnailAll() cached %d frames for a cancelled scan, want none — a shutdown "+
 				"must not leave the cache holding frames no row will ever name", len(images))
 		}
@@ -175,5 +185,48 @@ func TestThumbnailAllExtractsNothingForACancelledScan(t *testing.T) {
 		t.Errorf("the fake ffmpeg was forked during a cancelled scan (stat of the witness = %v) — "+
 			"the whole point of breaking is not to start work the drain window has no time for",
 			err)
+	}
+}
+
+// TestThumbnailAllStopsAtARefusedKey pins that a Scanner whose image-id key
+// library.ImageID refuses returns that refusal from thumbnailAll, extracts
+// nothing and forks no ffmpeg. See the file header's scenario 3.
+func TestThumbnailAllStopsAtARefusedKey(t *testing.T) {
+	// Attributes checked: the error against library.ErrNoImageIDKey, the size of
+	// the map thumbnailAll returns, and whether the fake ffmpeg was ever forked.
+	t.Parallel()
+
+	thumbnailer, witness := idleThumbnailer(t)
+	// Built literally rather than through New, which would refuse the nil
+	// key — this is the state New exists to rule out, staged directly.
+	s := &Scanner{
+		thumbnailer:          thumbnailer,
+		thumbnailDir:         filepath.Join(t.TempDir(), "thumbnails"),
+		thumbnailConcurrency: defaultThumbnailConcurrency,
+		logger:               discardingLogger(),
+	}
+
+	current := map[string]library.MediaFile{
+		"Casablanca (1942).mp4": mediaFileWithRuntime("mf_one", "Casablanca (1942).mp4"),
+		"Metropolis (1927).mp4": mediaFileWithRuntime("mf_two", "Metropolis (1927).mp4"),
+	}
+	for _, file := range current {
+		assertExtractable(t, file)
+	}
+	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie,
+		Path: mediaTree(t, "Casablanca (1942).mp4", "Metropolis (1927).mp4")}
+
+	images, err := s.thumbnailAll(t.Context(), lib, current)
+
+	if !errors.Is(err, library.ErrNoImageIDKey) {
+		t.Errorf("thumbnailAll() under a nil key = %v, want ErrNoImageIDKey — a pass that cannot "+
+			"name a frame must say so, or scanRoot lets the sweep run over frames nothing protected", err)
+	}
+	if len(images) != 0 {
+		t.Errorf("thumbnailAll() under a nil key returned %d images, want none", len(images))
+	}
+	if _, err := os.Stat(witness); !os.IsNotExist(err) {
+		t.Errorf("the fake ffmpeg was forked under a refused key (stat of the witness = %v), want "+
+			"the loop to stop before any extraction", err)
 	}
 }

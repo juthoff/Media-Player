@@ -202,6 +202,7 @@ func TestWalkRootFailsWhenTheRootItselfCannotBeSearched(t *testing.T) {
 	s := &Scanner{
 		extensions: map[string]struct{}{".mp4": {}},
 		logger:     discardingLogger(),
+		imageIDKey: testImageIDKey,
 	}
 	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie, Path: root}
 
@@ -244,6 +245,7 @@ func TestWalkRootProtectsWhatItCannotSearch(t *testing.T) {
 	s := &Scanner{
 		extensions: map[string]struct{}{".mp4": {}},
 		logger:     discardingLogger(),
+		imageIDKey: testImageIDKey,
 	}
 	lib := library.Library{ID: unregisteredLibraryID, Name: "Filme", Type: library.TypeMovie, Path: root}
 

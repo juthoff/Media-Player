@@ -951,12 +951,22 @@ func checkUntouchedProtection(t *testing.T, staged untouchedProtection) {
 // Spelling the derivation out in the test is what would catch the scanner
 // deriving it from something else — a probe timestamp, say — which would look
 // right until the first rescan.
+//
+// It derives under testImageIDKey, the key scannerFrom gives every Scanner a
+// scenario leaves unkeyed, so its answer only matches a Scanner built that
+// way; a scenario that sets its own key has to recompute under that key
+// instead. A refusal from library.ImageID fails t, since testImageIDKey is a
+// valid key and one is a fault in the test.
 func derivedImageID(t *testing.T, db *storage.DB, libraryID, relPath string) string {
 	t.Helper()
 
 	file := mediaFileAt(t, db, libraryID, relPath)
-	return library.ImageID(testImageIDKey, media.ThumbnailRecipe, libraryID, relPath,
+	id, err := library.ImageID(testImageIDKey, media.ThumbnailRecipe, libraryID, relPath,
 		file.SizeBytes, file.ModTime.UnixNano())
+	if err != nil {
+		t.Fatalf("library.ImageID(%q) = %v, want an identifier", relPath, err)
+	}
+	return id
 }
 
 // movieNamed returns the one film under a root with the given title, failing

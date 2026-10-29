@@ -162,7 +162,9 @@ var errRootIndexTooLarge = errors.New("scanner: a library root's index holds mor
 // MediaFiles().ListByLibrary rather than loadRoot's full read, since a series
 // root's season and episode queries have nothing to do with protecting a
 // frame — before returning the wrapped error, so a rootUntouchedError can
-// never exist without the protection its safety argument depends on.
+// never exist without the protection its safety argument depends on. When
+// protectIndexed fails, which only a refused image-id key can make it do,
+// untouched returns the failure bare instead of constructing one at all.
 type rootUntouchedError struct {
 	// err is the failure being marked, never nil: untouched, this package's
 	// only route to one, always passes an error a call just returned.

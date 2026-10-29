@@ -97,11 +97,16 @@ const thumbnailDirMode = 0o750
 // at a time, and the sweep runs after the last root's extractions have been
 // waited on — which is what lets each of them ignore the other entirely.
 //
-// It returns no error, and that is the policy rather than an omission: a frame
-// that could not be grabbed costs its title a thumbnail and must never cost the
-// household the title itself, let alone the root. Failures are logged and the
-// path is simply absent from the map, which leaves whatever the index already
-// held for it standing.
+// A frame that could not be grabbed returns no error, and that is the policy
+// rather than an omission: it costs its title a thumbnail and must never cost
+// the household the title itself, let alone the root. Failures are logged and
+// the path is simply absent from the map, which leaves whatever the index
+// already held for it standing. The one error it does return is thumbnailID's,
+// for a key it refuses: that is no single file's failure but every file's, and
+// one this pass cannot even name a frame under, so the loop stops, the workers
+// already started are waited on, and what they produced comes back with the
+// error for the caller to fail the root on. New refuses any such key, so
+// nothing reaches this in practice.
 //
 // A file whose container this server cannot demux is skipped before ffmpeg is
 // forked at all, because a refusal caches nothing and would be repeated on every
@@ -154,13 +159,13 @@ func (s *Scanner) thumbnailAll(
 	ctx context.Context,
 	lib library.Library,
 	current map[string]library.MediaFile,
-) map[string]string {
+) (map[string]string, error) {
 	images := make(map[string]string, len(current))
 	if s.thumbnailer == nil {
 		// This deployment has no ffmpeg. The scan indexes normally and generates
 		// nothing; the warning was written once at startup rather than once per
 		// file here.
-		return images
+		return images, nil
 	}
 
 	if err := os.MkdirAll(s.thumbnailDir, thumbnailDirMode); err != nil {
@@ -169,7 +174,7 @@ func (s *Scanner) thumbnailAll(
 		// identically and the reason is the same for all of them.
 		s.logger.WarnContext(ctx, "could not create the thumbnail cache directory",
 			"error", err)
-		return images
+		return images, nil
 	}
 	// MkdirAll is a no-op on a directory that already exists, so a cache restored
 	// from a snapshot, or created by an earlier build under a looser umask, keeps
@@ -188,6 +193,10 @@ func (s *Scanner) thumbnailAll(
 		// extraction worker is started, so no lock guards it the way images and
 		// mu do.
 		oversizedGeometry = 0
+		// keyErr is thumbnailID's error if the key was refused, which ends the
+		// loop. Written only on this method's own goroutine, like
+		// oversizedGeometry.
+		keyErr error
 	)
 
 	// Sorted so that two scans of one unchanged library extract and log in the
@@ -266,7 +275,14 @@ func (s *Scanner) thumbnailAll(
 		// again wherever Extract is called below — the same reason relPath and
 		// duration are already locals here rather than repeated field reads.
 		streamIndex := *file.VideoStreamIndex
-		id := thumbnailID(s.imageIDKey, file)
+		id, err := thumbnailID(s.imageIDKey, file)
+		if err != nil {
+			// A key fault fails every file alike, so there is no point trying
+			// the next one. Kept rather than returned so the workers already
+			// started are still waited on below.
+			keyErr = err
+			break
+		}
 		path := s.thumbnailPath(id)
 
 		// The cache hit, and the reason a rescan is nearly free. Checked before
@@ -354,7 +370,7 @@ func (s *Scanner) thumbnailAll(
 			"library", lib.Name, "count", oversizedGeometry)
 	}
 
-	return images
+	return images, keyErr
 }
 
 // thumbnailDirTightenMask is the set of bits tightenThumbnailDir reports and
@@ -526,7 +542,12 @@ func runtimeOf(seconds *float64) (time.Duration, bool) {
 // while they do: the key is as much a part of the name as the tuple is, so two
 // of them under different keys would drift exactly as two copies of the formula
 // would.
-func thumbnailID(key []byte, file library.MediaFile) string {
+//
+// The error is library.ImageID's, for a key it refuses, passed through
+// unwrapped so a caller can match library.ErrNoImageIDKey.
+func thumbnailID(key []byte, file library.MediaFile) (string, error) {
+	// UnixNano is the exact integer storage persists and needsProbe compares, so a
+	// walked row and the same row read back from the index derive the same id.
 	return library.ImageID(key, media.ThumbnailRecipe, file.LibraryID, file.RelativePath,
 		file.SizeBytes, file.ModTime.UnixNano())
 }

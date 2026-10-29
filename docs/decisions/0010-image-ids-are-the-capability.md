@@ -45,7 +45,10 @@ distinct HKDF info string, so the two derived keys share no material even
 though they trace back to one configured value. No API response ever
 discloses this key, so producing a valid id for any file — shown to that
 caller or not — now requires holding it, not merely having listed a library
-once.
+once. An unkeyed HMAC is still a valid one, so the key is enforced rather than
+assumed (#355): `library.ImageID` returns `library.ErrNoImageIDKey` instead of
+an id for any key that is not the `sha256.Size` bytes `DeriveImageIDKey`
+returns, and `DeriveImageIDKey` refuses an empty secret.
 
 Extending `streamMedia`'s exact pattern to images was the other option on the
 table: a signed, expiring token minted by a `createImageUrl`-style operation,

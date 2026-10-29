@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -111,13 +112,18 @@ func NewID(prefix string) string {
 // not — requires holding that secret rather than merely having called this API
 // once.
 //
-// key must be what DeriveImageIDKey returned, and nothing here checks it.
-// hmac.New accepts a nil or empty key, so this would go on returning
-// well-formed identifiers anyone could recompute from a path, a size and a
-// modification time — the state the paragraph above exists to rule out, reached
-// silently, since such an identifier looks like any other. The guard is
-// scanner.New's refusal to build a Scanner without a key; putting one here
-// would mean a second return value every call site has to thread.
+// key must be what DeriveImageIDKey returned, and anything that is not
+// sha256.Size bytes is refused with ErrNoImageIDKey and no identifier.
+// hmac.New itself accepts a nil or empty key — and zero-pads a short one, so
+// nil, empty and all-zero keys mint the very same ids — which would go on
+// returning well-formed identifiers anyone could recompute from a path, a size
+// and a modification time: the state the paragraph above exists to rule out,
+// reached silently, since such an identifier looks like any other. The test is
+// the one streaming.Signer applies to its own key, and like that one it checks
+// a length rather than an origin: a raw configured secret that happened to be
+// exactly 32 bytes would pass. ValidateImageIDKey is that test on its own, which
+// scanner.New applies before it builds a Scanner, so a refusal surfaces at
+// startup rather than at the first file.
 //
 // It also has to be the key the last scan used. Every identifier moves when the
 // key does, so rotating the configured secret re-extracts the whole thumbnail
@@ -142,9 +148,12 @@ func NewID(prefix string) string {
 // distinct tuples can hash the same bytes — without it a library identifier
 // ending in a digit and a path beginning with one would collide with the pair
 // that splits at the other place.
-func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUnixNano int64) string {
-	// An unkeyed HMAC is still a valid HMAC, so nothing here refuses an empty
-	// key — scanner.New's len(opts.ImageIDKey) == 0 case is the only guard.
+func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUnixNano int64) (string, error) {
+	// An unkeyed HMAC is still a valid HMAC, so the refusal has to be made
+	// here rather than left to hmac.New.
+	if err := ValidateImageIDKey(key); err != nil {
+		return "", err
+	}
 	sum := hmac.New(sha256.New, key)
 	// hash.Hash guarantees Write never returns an error, which is what lets the
 	// eight-byte fields go in through a scratch array rather than binary.Write.
@@ -159,7 +168,8 @@ func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUn
 	}
 	// No length prefix on these two, unlike the strings above: they are eight
 	// bytes each, so the boundary is positional. That is what keeps the whole
-	// preimage unambiguous without a delimiter.
+	// preimage unambiguous without a delimiter. The int64-to-uint64 conversion is
+	// one-to-one, so a negative (pre-1970) mtime still hashes distinctly.
 	number(uint64(sizeBytes))
 	number(uint64(modTimeUnixNano))
 
@@ -167,7 +177,29 @@ func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUn
 	// household library cannot collide by accident. Unpadded so the value stays
 	// inside the contract's character set, which has no "=".
 	digest := sum.Sum(nil)[:16]
-	return PrefixImage + "_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest))
+	return PrefixImage + "_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest)), nil
+}
+
+// ErrNoImageIDKey is what ImageID returns for a key DeriveImageIDKey could not
+// have produced, and what DeriveImageIDKey returns for an empty configured
+// value. Either way an id would have been minted that anyone can recompute, so
+// the caller gets this instead of one; match it with errors.Is.
+var ErrNoImageIDKey = errors.New("library: no usable image-id key")
+
+// ValidateImageIDKey reports whether ImageID would accept key, returning nil if
+// it would and an error wrapping ErrNoImageIDKey if it would not. It is the
+// whole of ImageID's refusal, exported so a caller holding a key for later —
+// scanner.New — can apply the identical rule up front instead of restating it
+// or minting a throwaway id to find out.
+//
+// The test is the length, sha256.Size, which is what DeriveImageIDKey returns;
+// see ImageID for what that does and does not rule out. Only the length goes
+// into the error, never the bytes, since the key is a secret.
+func ValidateImageIDKey(key []byte) error {
+	if len(key) != sha256.Size {
+		return fmt.Errorf("%w: a %d-byte key, want %d", ErrNoImageIDKey, len(key), sha256.Size)
+	}
+	return nil
 }
 
 // imageIDKeyInfo binds a derived key to this one purpose, the same role
@@ -219,20 +251,26 @@ const imageIDKeyInfo = "mediaplayer image-id salt v1"
 //
 // configured is never empty in practice — cmd/mediaserver resolves either an
 // operator's value or a generated one — so a caller reaching this with nothing
-// is a fault in this build rather than a configuration an operator can produce,
-// and still gets a well-defined (if worthless) key rather than a construction
-// error.
+// is a fault in this build rather than a configuration an operator can produce.
+// It is refused with ErrNoImageIDKey all the same: HKDF over an empty secret
+// and the public info string below is a key anyone can compute, and one of
+// exactly the length ImageID accepts. The value is not trimmed, unlike
+// streaming.NewSigner's, because trimming would move the key — and so every
+// stored image id — for any deployment whose secret carries whitespace.
 //
-// Errors are unreachable in this build: hkdf.Key errors only above 255 hash
-// lengths (8160 bytes, against the 32 asked for here) or under GODEBUG
-// fips140=only for a secret below 14 bytes, and nothing here sets that mode.
-// Note what does not hold, though, unlike in streaming's own deriveKey, whose
-// comment this otherwise mirrors: no floor has refused a short secret by this
-// point, so a FIPS-only build over a short configured value is the one shape
-// that could reach the second branch. Returned rather than ignored so
-// cmd/mediaserver can treat it as the boot fault it would be rather than mint
-// unkeyed image ids with nothing to say why.
+// Beyond that refusal, hkdf.Key's own errors are unreachable in this build: it
+// errors only above 255 hash lengths (8160 bytes, against the 32 asked for
+// here) or under GODEBUG fips140=only for a secret below 14 bytes, and nothing
+// here sets that mode. Note what does not hold, though, unlike in streaming's
+// own deriveKey, whose comment this otherwise mirrors: no floor has refused a
+// short secret by this point, so a FIPS-only build over a short configured
+// value is the one shape that could reach the second branch. Either error is
+// returned rather than ignored so cmd/mediaserver can treat it as the boot
+// fault it would be rather than mint unkeyed image ids with nothing to say why.
 func DeriveImageIDKey(configured []byte) ([]byte, error) {
+	if len(configured) == 0 {
+		return nil, fmt.Errorf("%w: deriving it from an empty secret", ErrNoImageIDKey)
+	}
 	// nil salt and a sha256.Size output, exactly as streaming's deriveKey does
 	// it: nothing per-deployment to salt with, and the 32 is SHA-256's own.
 	key, err := hkdf.Key(sha256.New, configured, nil, imageIDKeyInfo, sha256.Size)

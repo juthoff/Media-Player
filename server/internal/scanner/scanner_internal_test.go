@@ -252,6 +252,10 @@ func newBlockingFixture(t *testing.T) blockingFixture {
 			thumbnailDir:         cacheDir,
 			thumbnailConcurrency: defaultThumbnailConcurrency,
 			ctx:                  context.Background(),
+			// What New would have insisted on, so a scenario reaching
+			// protectSurvivors or untouched with real rows tests what it
+			// means to rather than a refused key.
+			imageIDKey: testImageIDKey,
 		},
 		db:       db,
 		cacheDir: cacheDir,

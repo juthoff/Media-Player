@@ -370,7 +370,8 @@ func run(
 		// unreachable: DeriveImageIDKey applies no floor to a short configured
 		// key, so a build running under GODEBUG=fips140=only against a
 		// signing key under 14 bytes can reach it — see that function's own
-		// doc. Surfaced as a boot failure rather than ignored because a build
+		// doc. It also refuses an empty secret, which resolveSigningKey never
+		// hands it. Surfaced as a boot failure rather than ignored because a build
 		// where it started failing would otherwise mint unkeyed image ids
 		// with nothing to say why.
 		return err

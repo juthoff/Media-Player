@@ -171,6 +171,10 @@ func TestRootFailure(t *testing.T) {
 			"more files"},
 		{"a root whose index outgrew the cap, wrapped", &rootUntouchedError{errRootIndexTooLarge},
 			"", "prune its excess rows", "more files"},
+		// #355: untouched joins a key fault onto the root's own failure, so an
+		// emptied root's rescan advice must not win over it.
+		{"a key fault joined onto an emptied root", errors.Join(errRootEmptied, library.ErrNoImageIDKey),
+			"", "no usable thumbnail key", "allowEmptyRoot"},
 		{"a plain storage error, bare", errBoom, "the scan of Filme could not be completed", "", ""},
 		{"a plain storage error, wrapped", &rootUntouchedError{errBoom},
 			"the scan of Filme could not be completed", "", ""},

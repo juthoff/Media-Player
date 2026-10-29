@@ -173,7 +173,8 @@ func registeredRoot(t *testing.T, db *storage.DB, name string, kind library.Type
 }
 
 // scanningScanner builds a Scanner that can run a whole root: an index, a
-// prober, an extension list and a logger the scenario chose.
+// prober, an extension list and a logger the scenario chose, under the fixed
+// testImageIDKey every id it derives is computed with.
 //
 // A struct literal rather than New, so ctx is the scenario's own cancellable
 // one — New mints a context and a cancel of its own that nothing here could
@@ -190,6 +191,10 @@ func scanningScanner(t *testing.T, db *storage.DB, prober *media.Prober,
 		probeConcurrency:     defaultProbeConcurrency,
 		thumbnailConcurrency: defaultThumbnailConcurrency,
 		ctx:                  ctx,
+		// What New would have insisted on: without it every id this scan
+		// derives is refused and the root fails before reaching what a
+		// scenario here is about.
+		imageIDKey: testImageIDKey,
 	}
 }
 

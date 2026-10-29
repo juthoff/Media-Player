@@ -43,8 +43,10 @@
 //     Status.State, and that Counts, StartedAt, FinishedAt, CurrentLibraryID
 //     and Report are all absent
 //  2. New refuses what it cannot work without — checks: the error message for a
-//     missing index, a missing logger and an empty extension list, and that no
-//     Scanner came back with any of them
+//     missing index, a missing logger, an empty extension list, a nil, an empty
+//     and a wrong-length image-id key (#355), and a series-wide and a
+//     per-season numbering override outside the two overridable modes, and
+//     that no Scanner came back with any of them
 //  3. a deployment with no ffprobe fails every scan and changes nothing —
 //     checks: that New still succeeds, Status.State, Status.Error,
 //     Status.Report, the five counters, and that the rows an earlier scan wrote
@@ -89,6 +91,7 @@ package scanner_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -1012,8 +1015,12 @@ func scannerWith(t *testing.T, db *storage.DB, prober *media.Prober, logger *slo
 // testImageIDKey is the key scannerFrom defaults Options.ImageIDKey to when a
 // scenario leaves it unset. Fixed and shared, because almost every scenario in
 // this package is about something other than the key itself; a scenario that
-// is about the key sets its own.
-var testImageIDKey = []byte("a fixed key these scenarios all sign with")
+// is about the key sets its own. Hashed to sha256.Size bytes because that is
+// the only length library.ImageID accepts.
+var testImageIDKey = func() []byte {
+	key := sha256.Sum256([]byte("a fixed key these scenarios all sign with"))
+	return key[:]
+}()
 
 // indexedRootPaths is what scannerFrom defaults Options.Roots to when a scenario
 // leaves it nil, and what scannerWithConcurrency always passes: the path of
@@ -1478,9 +1485,10 @@ func TestNew(t *testing.T) {
 			},
 			{
 				// ADR 0010: a Scanner minting thumbnail ids under a zero-value key
-				// would mint ids anyone could reproduce, since library.ImageID
-				// treats an unkeyed HMAC as a legal (if worthless) one rather than
-				// refusing it itself. Required even with no Thumbnailer — see
+				// would mint ids anyone could reproduce. library.ImageID refuses
+				// such a key itself (#355), and New asks it rather than repeating
+				// the rule, so a key it would refuse fails here at startup instead
+				// of at the first scan. Required even with no Thumbnailer — see
 				// Options.ImageIDKey's own doc for why.
 				name: "no image-id key, which would make every thumbnail id reproducible",
 				opts: scanner.Options{DB: db, Logger: discardLogger(), Extensions: indexedExtensions},
@@ -1488,11 +1496,22 @@ func TestNew(t *testing.T) {
 			},
 			{
 				// The empty non-nil slice is the same failure as nil by a
-				// different route: len(opts.ImageIDKey) == 0 is what New actually
-				// tests, not a nil comparison.
+				// different route: the key's length is what is tested, not a nil
+				// comparison.
 				name: "an empty, non-nil image-id key",
 				opts: scanner.Options{
 					DB: db, Logger: discardLogger(), Extensions: indexedExtensions, ImageIDKey: []byte{},
+				},
+				want: "image-id key",
+			},
+			{
+				// #355: a non-empty key that is not what DeriveImageIDKey returns —
+				// the raw configured secret wired in by mistake — is refused too,
+				// because library.ImageID would refuse it at every file.
+				name: "an image-id key that is not what DeriveImageIDKey returns",
+				opts: scanner.Options{
+					DB: db, Logger: discardLogger(), Extensions: indexedExtensions,
+					ImageIDKey: []byte("a fixed key these scenarios all sign with"),
 				},
 				want: "image-id key",
 			},
@@ -1534,7 +1553,7 @@ func TestNew(t *testing.T) {
 
 				s, err := scanner.New(tc.opts)
 				if err == nil {
-					t.Fatal("New() = nil, want an error — a Scanner missing one of its three " +
+					t.Fatal("New() = nil, want an error — a Scanner missing one of its " +
 						"requirements fails at the first scan instead, by which time the " +
 						"household has already pressed the button")
 				}

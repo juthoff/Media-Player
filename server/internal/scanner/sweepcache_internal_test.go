@@ -82,7 +82,9 @@ func liveIndex(t *testing.T) *storage.DB {
 func sweeper(t *testing.T, db *storage.DB, cacheDir string) *Scanner {
 	t.Helper()
 
-	return &Scanner{db: db, thumbnailDir: cacheDir, logger: discardingLogger()}
+	// imageIDKey as New would insist, so a scenario that grows into deriving
+	// an id meets a valid key rather than a refusal.
+	return &Scanner{db: db, thumbnailDir: cacheDir, logger: discardingLogger(), imageIDKey: testImageIDKey}
 }
 
 func TestSweepThumbnailsKeepsEverythingWhenTheIndexWillNotAnswer(t *testing.T) {

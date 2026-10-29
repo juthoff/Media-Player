@@ -1,5 +1,6 @@
 // Tests for internal/library.NewID and ImageID, the two sources of every opaque
-// identifier in the index.
+// identifier in the index, and for DeriveImageIDKey, which supplies the key
+// ImageID refuses to work without.
 //
 // Two properties matter, and they matter for different reasons. The shape has
 // to satisfy the contract's Id pattern, because an identifier reaches a URL
@@ -15,9 +16,9 @@
 // The scenarios below are about what has to be true for that to be sound —
 // determinism, and a distinct value for every distinct input.
 //
-// Package library_test rather than package library: both functions are exported
-// and are the whole subject, so there is nothing here that needs to be reached
-// from inside.
+// Package library_test rather than package library: all three functions are
+// exported and are the whole subject, so there is nothing here that needs to be
+// reached from inside.
 //
 // Scenarios:
 //  1. every prefix produces an identifier matching the contract's pattern —
@@ -47,6 +48,11 @@
 //     checks: the identifier for one tuple under two different keys, that
 //     DeriveImageIDKey returns the same bytes for the same configured value
 //     twice, and different bytes for two different configured values
+//  10. an unkeyed call is refused rather than minting a well-formed id —
+//     checks: ErrNoImageIDKey and an empty identifier for a nil, an empty, a
+//     short, a long and a raw-secret key (#355)
+//  11. DeriveImageIDKey refuses an empty configured value — checks:
+//     ErrNoImageIDKey and a nil key for nil and empty input
 //
 // Out of scope:
 //   - The quality of crypto/rand. NewID delegates to rand.Text, and a unit test
@@ -63,6 +69,8 @@
 package library_test
 
 import (
+	"crypto/sha256"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -79,8 +87,12 @@ var contractIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // testImageIDKey is the key every ImageID scenario but TestImageIDKey signs
 // with. Fixed and shared, because those scenarios are about the five data
 // inputs, not about the key — varying it per call would make a collision
-// there indistinguishable from one the key caused.
-var testImageIDKey = []byte("a fixed key these scenarios all sign with")
+// there indistinguishable from one the key caused. Hashed to sha256.Size
+// bytes because that is the only length ImageID accepts.
+var testImageIDKey = func() []byte {
+	key := sha256.Sum256([]byte("a fixed key these scenarios all sign with"))
+	return key[:]
+}()
 
 // allPrefixes is every prefix the package declares. A prefix added without a
 // line here is a kind of identifier nothing checks the shape of, which is why
@@ -211,9 +223,16 @@ type imageInput struct {
 	modTimeUnixNano int64
 }
 
-// id derives the identifier for this tuple, under testImageIDKey.
-func (in imageInput) id() string {
-	return library.ImageID(testImageIDKey, in.recipe, in.libraryID, in.relPath, in.sizeBytes, in.modTimeUnixNano)
+// id derives the identifier for this tuple, under testImageIDKey, and fails t
+// if ImageID refuses — testImageIDKey is a valid key, so a refusal here is a
+// fault in the test rather than a property any scenario is checking.
+func (in imageInput) id(t *testing.T) string {
+	t.Helper()
+	id, err := library.ImageID(testImageIDKey, in.recipe, in.libraryID, in.relPath, in.sizeBytes, in.modTimeUnixNano)
+	if err != nil {
+		t.Fatalf("ImageID(%+v) = %v, want an identifier", in, err)
+	}
+	return id
 }
 
 // baseImageInput is an ordinary file: a German series episode under a real
@@ -276,7 +295,7 @@ func TestImageID(t *testing.T) {
 				// PrefixImage, and that it carries no base32 padding.
 				t.Parallel()
 
-				id := tc.input.id()
+				id := tc.input.id(t)
 
 				if !contractIDPattern.MatchString(id) {
 					t.Fatalf("ImageID(%+v) = %q, which does not match %s — this value is joined "+
@@ -319,9 +338,9 @@ func TestImageID(t *testing.T) {
 		}
 
 		for _, input := range inputs {
-			first := input.id()
+			first := input.id(t)
 			for range 100 {
-				if again := input.id(); again != first {
+				if again := input.id(t); again != first {
 					t.Fatalf("ImageID(%+v) returned %q and then %q; a thumbnail whose identifier "+
 						"moves is one that is regenerated on every scan", input, first, again)
 				}
@@ -382,13 +401,13 @@ func TestImageID(t *testing.T) {
 			},
 		}
 
-		base := baseImageInput.id()
+		base := baseImageInput.id(t)
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// Attributes checked: the identifier against the unchanged tuple's.
 				t.Parallel()
 
-				if got := tc.input.id(); got == base {
+				if got := tc.input.id(t); got == base {
 					t.Errorf("ImageID(%+v) = %q, the same as for %+v — a cached thumbnail is "+
 						"found by this name and nothing else, so an input that does not reach "+
 						"the hash is one that never invalidates anything",
@@ -432,7 +451,7 @@ func TestImageID(t *testing.T) {
 				// Attributes checked: the two identifiers against each other.
 				t.Parallel()
 
-				if left, right := tc.left.id(), tc.right.id(); left == right {
+				if left, right := tc.left.id(t), tc.right.id(t); left == right {
 					t.Errorf("ImageID(%+v) and ImageID(%+v) are both %q — the two tuples share a "+
 						"concatenation, so this is the length prefix having gone missing",
 						tc.left, tc.right, left)
@@ -442,11 +461,13 @@ func TestImageID(t *testing.T) {
 	})
 }
 
-// TestImageIDKey checks that the key is load-bearing, not merely accepted —
-// see the file header's scenario 9. ADR 0010 makes ImageID's output
+// TestImageIDKey checks that the key is load-bearing, not merely accepted, and
+// that neither ImageID nor DeriveImageIDKey will run without a usable one —
+// see the file header's scenarios 9 to 11. ADR 0010 makes ImageID's output
 // getImage's whole authentication, which holds only if a caller without the
-// key cannot predict it; a build that quietly stopped mixing the key in would
-// still pass every other scenario in this file, since none of them vary it.
+// key cannot predict it; a build that quietly stopped mixing the key in, or
+// went on minting under a nil one, would still pass every other scenario in
+// this file, since none of them vary it.
 func TestImageIDKey(t *testing.T) {
 	t.Parallel()
 
@@ -455,11 +476,83 @@ func TestImageIDKey(t *testing.T) {
 		// testImageIDKey against the same tuple under a second key.
 		t.Parallel()
 
-		other := library.ImageID([]byte("a different fixed key"), baseImageInput.recipe,
+		otherKey := sha256.Sum256([]byte("a different fixed key"))
+		other, err := library.ImageID(otherKey[:], baseImageInput.recipe,
 			baseImageInput.libraryID, baseImageInput.relPath, baseImageInput.sizeBytes,
 			baseImageInput.modTimeUnixNano)
-		if want := baseImageInput.id(); other == want {
+		if err != nil {
+			t.Fatalf("ImageID() = %v, want an identifier", err)
+		}
+		if want := baseImageInput.id(t); other == want {
 			t.Errorf("ImageID(...) = %q under both keys, want the key to change the identifier", want)
+		}
+	})
+
+	t.Run("an unkeyed call is refused rather than minting a well-formed id", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			key  []byte
+		}{
+			{name: "a nil key", key: nil},
+			{name: "an empty key", key: []byte{}},
+			{name: "a key one byte short", key: make([]byte, 31)},
+			{name: "a key one byte long", key: make([]byte, 33)},
+			{name: "the raw generated secret rather than the key derived from it",
+				key: []byte("dGhpcyBpcyBhIGdlbmVyYXRlZCBzaWduaW5nIGtleSE=")},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the error against ErrNoImageIDKey, and that
+				// no identifier comes back alongside it.
+				t.Parallel()
+
+				id, err := library.ImageID(tc.key, baseImageInput.recipe, baseImageInput.libraryID,
+					baseImageInput.relPath, baseImageInput.sizeBytes, baseImageInput.modTimeUnixNano)
+				if !errors.Is(err, library.ErrNoImageIDKey) {
+					t.Errorf("ImageID(%d-byte key, ...) error = %v, want ErrNoImageIDKey", len(tc.key), err)
+				}
+				// HMAC zero-pads a short key, so nil, empty and an all-zero key
+				// all mint the same id — one anyone holding the tuple can
+				// recompute, which is the state ADR 0010 exists to rule out.
+				if id != "" {
+					t.Errorf("ImageID(%d-byte key, ...) = %q, want no identifier at all", len(tc.key), id)
+				}
+			})
+		}
+	})
+
+	t.Run("ValidateImageIDKey is the same rule ImageID applies", func(t *testing.T) {
+		// Attributes checked: ValidateImageIDKey's verdict against ImageID's,
+		// for a refused key and for testImageIDKey.
+		t.Parallel()
+
+		// scanner.New relies on this to judge a key up front; two rules that
+		// disagreed would let New accept a key every scan then refuses.
+		if err := library.ValidateImageIDKey(nil); !errors.Is(err, library.ErrNoImageIDKey) {
+			t.Errorf("ValidateImageIDKey(nil) = %v, want ErrNoImageIDKey", err)
+		}
+		if err := library.ValidateImageIDKey(testImageIDKey); err != nil {
+			t.Errorf("ValidateImageIDKey(a %d-byte key) = %v, want nil", len(testImageIDKey), err)
+		}
+	})
+
+	t.Run("DeriveImageIDKey refuses an empty configured value", func(t *testing.T) {
+		t.Parallel()
+
+		// HKDF over an empty secret and a public info string is a 32-byte key
+		// anyone can compute, which ImageID's length check would then accept.
+		for _, configured := range [][]byte{nil, {}} {
+			// Attributes checked: the error against ErrNoImageIDKey, and the
+			// key returned alongside it.
+			key, err := library.DeriveImageIDKey(configured)
+			if !errors.Is(err, library.ErrNoImageIDKey) {
+				t.Errorf("DeriveImageIDKey(%#v) error = %v, want ErrNoImageIDKey", configured, err)
+			}
+			if key != nil {
+				t.Errorf("DeriveImageIDKey(%#v) = %x, want no key", configured, key)
+			}
 		}
 	})
 

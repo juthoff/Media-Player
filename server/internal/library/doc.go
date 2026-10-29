@@ -14,7 +14,9 @@
 // minted under. An identifier may be shown to whoever may see the title it
 // belongs to, and it is also the cached frame's filename, so whoever can list
 // the cache directory holds it too — ADR 0012 records why that is accepted;
-// the key is shown to nobody, and neither is ever logged.
+// the key is shown to nobody, and neither is ever logged. ImageID refuses any
+// key DeriveImageIDKey could not have returned, with ErrNoImageIDKey, rather
+// than mint an id anyone could recompute.
 //
 // It performs no I/O. Nothing here opens a file, queries a database or touches
 // the network, and nothing here imports another package of this server. That is

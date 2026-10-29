@@ -205,9 +205,8 @@ type rootIndex struct {
 // and the ones protectSurvivors spares on behalf of a file this run left
 // unconfirmed rather than looked at — for the scan-wide sweep to spare. It is
 // filled rather than returned because it is scan-wide state that no single
-// root owns, and because a root that fails part
-// way through has still put real files on disk that the sweep must not treat as
-// orphans.
+// root owns, and because a root that fails part way through has still put
+// real files on disk that the sweep must not treat as orphans.
 //
 // The collisions it returns map the Path of every lookalike row in the
 // unmatched it returns — the escaped Path, as stored — to the group that row
@@ -229,8 +228,10 @@ type rootIndex struct {
 // reason — it is the one thing every wrap site needs in hand, so its own
 // failure leaves nothing to protect by. Every failure at or after applyProbes'
 // first write comes back bare as well, because a write may already have
-// happened. scanAll is what reads the distinction, and only for whether the
-// scan-wide sweep still runs — the run itself is reported failed either way.
+// happened — as does a key fault anywhere, since it means a frame went
+// unprotected (see untouched). scanAll is what reads the distinction, and
+// only for whether the scan-wide sweep still runs — the run itself is
+// reported failed either way.
 func (s *Scanner) scanRoot(
 	ctx context.Context,
 	lib library.Library,
@@ -707,7 +708,12 @@ func (s *Scanner) scanRoot(
 	// survivors, not index.files: see removeVanished's own doc for why nothing
 	// here reads index.files as current any more, or needs removed to
 	// compensate for it.
-	protectSurvivors(s.imageIDKey, produced, survivors, current)
+	//
+	// A key fault comes back bare, like every failure past applyProbes' first
+	// write, which keeps the sweep off.
+	if err := protectSurvivors(s.imageIDKey, produced, survivors, current); err != nil {
+		return summary, nil, nil, err
+	}
 
 	// After the removal so that a file which has gone is not extracted for, and
 	// before the titles because they are what write the identifiers it returns.
@@ -717,7 +723,12 @@ func (s *Scanner) scanRoot(
 	// last run or whose images somebody deleted. None of those is ever a probe
 	// target, so tying the two together would make a backfill cost a full
 	// re-probe of the library over SMB.
-	images := s.thumbnailAll(ctx, lib, current)
+	images, err := s.thumbnailAll(ctx, lib, current)
+	if err != nil {
+		// The partial images are not folded into produced: the only error is a key
+		// fault, returned bare, so no sweep runs this scan for them to be spared from.
+		return summary, nil, nil, err
+	}
 	// Recorded for the sweep, which runs once every root is done. A frame is
 	// extracted for every indexed file, but only one that parses into a title
 	// gets a row to name it — so without this the sweep would collect the
@@ -798,8 +809,16 @@ func (s *Scanner) scanRoot(
 // Requiring files here instead makes that easy to get wrong loudly rather
 // than silently: a wrap site with nothing to protect by has to say so by
 // skipping this function, not by forgetting a line next to it.
+//
+// The wrap is a promise that files' frames are in produced, so it is withheld
+// when protectIndexed could not keep it: err comes back joined with that
+// failure and bare, which scanAll reads as blocking and so never sweeps the
+// frames nothing protected. Unreachable after New, which refuses any key
+// protectIndexed would.
 func untouched(key []byte, produced map[string]struct{}, files []library.MediaFile, err error) error {
-	protectIndexed(key, produced, files)
+	if protectErr := protectIndexed(key, produced, files); protectErr != nil {
+		return errors.Join(err, protectErr)
+	}
 	return &rootUntouchedError{err}
 }
 
@@ -837,10 +856,19 @@ func untouched(key []byte, produced map[string]struct{}, files []library.MediaFi
 // Every file gets an entry whether or not it ever had a frame cached, since
 // nothing here stats the cache directory — harmless, because produced only
 // ever spares an id, never requires one to exist.
-func protectIndexed(key []byte, produced map[string]struct{}, files []library.MediaFile) {
+//
+// It returns thumbnailID's error, at the first file, and the caller must then
+// keep the sweep from running: a key fault fails every file alike, so nothing
+// past that point would have been protected either.
+func protectIndexed(key []byte, produced map[string]struct{}, files []library.MediaFile) error {
 	for _, file := range files {
-		produced[thumbnailID(key, file)] = struct{}{}
+		id, err := thumbnailID(key, file)
+		if err != nil {
+			return err
+		}
+		produced[id] = struct{}{}
 	}
+	return nil
 }
 
 // protectSurvivors adds the cached-frame identifier of every row survivors
@@ -886,18 +914,27 @@ func protectIndexed(key []byte, produced map[string]struct{}, files []library.Me
 // protectIndexed alone only ever covers a root that failed before getting
 // this far, and a successful root still has files thumbnailAll never sees
 // this run.
+//
+// It returns thumbnailID's error, at the first file, for the reason
+// protectIndexed does: a survivor whose frame went unprotected is one the
+// sweep would delete, so the caller fails the root rather than carry on.
 func protectSurvivors(
 	key []byte,
 	produced map[string]struct{},
 	survivors []library.MediaFile,
 	current map[string]library.MediaFile,
-) {
+) error {
 	for _, file := range survivors {
 		if _, kept := current[file.RelativePath]; kept {
 			continue
 		}
-		produced[thumbnailID(key, file)] = struct{}{}
+		id, err := thumbnailID(key, file)
+		if err != nil {
+			return err
+		}
+		produced[id] = struct{}{}
 	}
+	return nil
 }
 
 // maxIndexedFiles bounds how many media_file rows loadRoot will read for one
@@ -1776,6 +1813,12 @@ func samePtr[T comparable](a, b *T) bool {
 // the more useful of the two.
 func rootFailure(lib library.Library, err error) string {
 	switch {
+	case errors.Is(err, library.ErrNoImageIDKey):
+		// First, because untouched joins a key fault onto the root's own
+		// failure: whatever else that failure says, rescanning will not fix
+		// it, and errRootEmptied's advice to rescan would be wrong here.
+		return fmt.Sprintf("the server has no usable thumbnail key, so nothing was cleaned up; "+
+			"this is a fault in the server rather than the library: %s", lib.Name)
 	case errors.Is(err, errRootUnreadable):
 		return fmt.Sprintf("library root unreachable: %s", lib.Name)
 	case errors.Is(err, errRootEmptied):
