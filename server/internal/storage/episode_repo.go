@@ -25,6 +25,10 @@ const episodeSelectColumns = `e.id, e.series_id, e.season_id, e.media_file_id, e
 	e.episode_number, e.absolute_number, e.title, e.duration_seconds, e.image_id, e.added_at, e.updated_at`
 
 // EpisodeRepo reads and writes episodes.
+//
+// A cheap value built on demand by DB.Episodes rather than a handle to hold on
+// to, and safe for concurrent use because the DB behind it is: reads go to the
+// reader pool, writes serialise on the single writer connection.
 type EpisodeRepo struct {
 	// db is the open index.
 	db *DB
@@ -37,7 +41,10 @@ type EpisodeRepo struct {
 // second. Note that this is not the same key as the unique (season, episode
 // number) constraint the schema also enforces — a second file resolving to a
 // slot that is already taken is a conflict, which surfaces as ErrConflict for
-// the caller to record against the file rather than resolve.
+// the caller to record against the file rather than resolve. So does an
+// episode whose SeriesID is not the series its SeasonID belongs to, which the
+// schema refuses rather than storing a row the by-series listings would file
+// under the wrong title.
 //
 // This is the one-row form, and a conflict takes the whole call with it: the
 // transaction rolls back and nothing is written. A pass with a series' worth
@@ -80,8 +87,9 @@ type EpisodeUpsertResult struct {
 	// constraints. For a batch whose series, season and media_file rows are
 	// already in place — which is the scan's own ordering — that is the
 	// unique (season, episode number) slot, held by another file's row; a
-	// stale reference to any of those three arrives wrapping the same
-	// sentinel, since translate collapses every constraint into it. No other
+	// stale reference to any of those three, or a SeriesID that is not the
+	// series of the row's SeasonID, arrives wrapping the same sentinel, since
+	// translate collapses every constraint into it. No other
 	// error ever appears here: anything else aborts the batch and comes back
 	// as UpsertMany's own error return.
 	Err error
@@ -265,7 +273,10 @@ func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]libr
 // An episode carries series_id directly, so a root's episodes need no join
 // through season — only the series-scoped subquery SeasonRepo.ListByLibrary
 // and SeasonRepo.DeleteEmptyForLibrary already use, since neither table
-// carries a library_id of its own.
+// carries a library_id of its own. Scoping on that column is sound because
+// 0008_episode_series_matches_season.sql holds it to the season's own series
+// with a composite foreign key: a row filed under one series' season and
+// naming another cannot be written (#321).
 func (r *EpisodeRepo) ListByLibraryIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Episode, error) {
 	return r.list(ctx,
 		`SELECT `+episodeColumns+` FROM episode

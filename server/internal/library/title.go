@@ -142,7 +142,10 @@ type Episode struct {
 	// SeriesID is the series this episode belongs to. It is carried alongside
 	// SeasonID rather than reached through it, so that ordering a whole series
 	// by season and episode number is a single-table index scan and so that
-	// fetching one episode on its own can answer without a join.
+	// fetching one episode on its own can answer without a join. It must be the
+	// series SeasonID belongs to: the index refuses any other value with
+	// storage.ErrConflict rather than store an episode the by-series listings
+	// would file under the wrong title.
 	SeriesID string
 	// SeasonID is the season this episode belongs to.
 	SeasonID string

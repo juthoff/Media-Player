@@ -3,10 +3,12 @@
 //
 // Every scenario runs against a real, migrated SQLite index in a t.TempDir():
 // the constraints under test — the foreign keys, the unique indexes, the CHECK
-// clauses, the ON DELETE behaviour — live in 0001_initial_schema.sql, and the
-// only way to assert that a migration actually declared one is to try the write
-// it is supposed to refuse. That is also how the SQL file is covered at all:
-// it has no Go declarations of its own.
+// clauses, the ON DELETE behaviour — live in the migrations, 0001_initial_schema.sql
+// for most of them and 0008_episode_series_matches_season.sql for the key that
+// holds an episode's series to its season's, and the only way to assert that a
+// migration actually declared one is to try the write it is supposed to refuse.
+// That is also how the SQL files are covered at all: they have no Go
+// declarations of their own.
 //
 // One subtest per table, each with its own index, so a failure names the table
 // it happened in and no two scenarios share state.
@@ -76,6 +78,18 @@
 //  47. writing an empty batch of episodes does nothing — checks: the results and
 //     the error a nil and an empty slice each return, and that the season is
 //     still empty afterwards
+//  188. an episode naming a series its season does not belong to is refused —
+//     checks: ErrConflict from Upsert, and that neither the season nor the
+//     wrongly named series lists an episode afterwards (#321)
+//  189. an episode cannot be moved to a season of another series under its old
+//     series — checks: ErrConflict from the re-pointing Upsert, and the
+//     SeriesID, SeasonID, SeasonNumber and Title Get reads back unchanged
+//  190. a batch of episodes commits around the one naming the wrong series —
+//     checks: ErrConflict on that row's result alone, the two consistent rows
+//     read back through Get, and what ListBySeason reports afterwards
+//  191. an episode moved with both its season and its series is listed under
+//     the new series — checks: that the Upsert succeeds, and the SeriesID and
+//     SeasonID ListByLibraryIncludingTombstoned reports for it
 //  49. every season under a root comes back grouped by its series — checks: the
 //     (Season.SeriesID, Season.Number) pairs ListByLibrary returns and their
 //     order, the Season.EpisodeCount on each row, that a series holding no
@@ -1621,6 +1635,179 @@ func TestRepositories(t *testing.T) {
 		if listed, err := db.Episodes().ListBySeason(t.Context(), season.ID); err != nil ||
 			len(listed) != 0 {
 			t.Errorf("ListBySeason() = %v, %v; want the season still empty", listed, err)
+		}
+	})
+
+	t.Run("an episode naming a series its season does not belong to is refused", func(t *testing.T) {
+		// Attributes checked: that Upsert returns ErrConflict, and that neither
+		// ListBySeason on the season nor ListBySeries on the wrongly named series
+		// reports an episode afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		dark := seedSeries(t, db, root.ID, "Dark")
+		other := seedSeries(t, db, root.ID, "Babylon Berlin")
+		season := seedSeason(t, db, dark.ID, 1)
+		file := seedFile(t, db, root.ID, "Dark/Staffel 1/101 Geheimnisse.mp4")
+
+		// episode.series_id sits beside season_id so the series-ordered index
+		// needs no join, and every by-library and by-series listing scopes on
+		// it. A row whose two parents disagree would be listed under a series
+		// its season is not in, so the schema refuses it rather than trusting
+		// every writer to keep them in step.
+		_, err := db.Episodes().Upsert(t.Context(), library.Episode{
+			SeriesID: other.ID, SeasonID: season.ID, MediaFileID: file.ID,
+			SeasonNumber: 1, EpisodeNumber: 1, Title: "Geheimnisse",
+		})
+		if !isForeignKeyRefusal(err) {
+			t.Fatalf("Upsert() with a season of %q under the series %q = %v, want ErrConflict "+
+				"from the foreign key", dark.Title, other.Title, err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			list func() ([]library.Episode, error)
+		}{
+			{"ListBySeason on the season", func() ([]library.Episode, error) {
+				return db.Episodes().ListBySeason(t.Context(), season.ID)
+			}},
+			{"ListBySeries on the series the row named", func() ([]library.Episode, error) {
+				return db.Episodes().ListBySeries(t.Context(), other.ID)
+			}},
+		} {
+			if listed, err := tc.list(); err != nil || len(listed) != 0 {
+				t.Errorf("%s = %v, %v; want nothing — the refused row must not be written",
+					tc.name, listed, err)
+			}
+		}
+	})
+
+	t.Run("an episode cannot be moved to a season of another series under its old series", func(t *testing.T) {
+		// Attributes checked: that the re-pointing Upsert returns ErrConflict,
+		// and the SeriesID, SeasonID, SeasonNumber and Title Get reads back
+		// afterwards.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		dark := seedSeries(t, db, root.ID, "Dark")
+		other := seedSeries(t, db, root.ID, "Babylon Berlin")
+		darkSeason := seedSeason(t, db, dark.ID, 1)
+		otherSeason := seedSeason(t, db, other.ID, 2)
+		kept := seedEpisode(t, db, root.ID, dark.ID, darkSeason.ID, 1, 1, "Geheimnisse")
+
+		// The update path is the one a future writer is likeliest to get wrong:
+		// upsertOne's ON CONFLICT sets series_id and season_id independently from
+		// whatever the caller passed.
+		moved := kept
+		moved.SeasonID = otherSeason.ID
+		moved.SeasonNumber = 2
+		moved.Title = "Geheimnisse (verschoben)"
+		if _, err := db.Episodes().Upsert(t.Context(), moved); !isForeignKeyRefusal(err) {
+			t.Fatalf("Upsert() moving the episode to a season of %q while naming %q = %v, "+
+				"want ErrConflict from the foreign key", other.Title, dark.Title, err)
+		}
+
+		read, err := db.Episodes().Get(t.Context(), kept.ID)
+		if err != nil {
+			t.Fatalf("Episodes().Get(%q) = %v, want the episode as it was", kept.ID, err)
+		}
+		if read.SeriesID != dark.ID || read.SeasonID != darkSeason.ID ||
+			read.SeasonNumber != 1 || read.Title != kept.Title {
+			t.Errorf("Episodes().Get() = %+v, want it unchanged under %q, season %q", read,
+				dark.ID, darkSeason.ID)
+		}
+	})
+
+	t.Run("a batch of episodes commits around the one naming the wrong series", func(t *testing.T) {
+		// Attributes checked: each result's Err, that the two consistent rows read
+		// back through Get, and that ListBySeason reports exactly those two.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		dark := seedSeries(t, db, root.ID, "Dark")
+		other := seedSeries(t, db, root.ID, "Babylon Berlin")
+		season := seedSeason(t, db, dark.ID, 1)
+
+		episode := func(seriesID string, number int, title string) library.Episode {
+			file := seedFile(t, db, root.ID, title+".mp4")
+			return library.Episode{
+				SeriesID: seriesID, SeasonID: season.ID, MediaFileID: file.ID,
+				SeasonNumber: 1, EpisodeNumber: number, Title: title,
+			}
+		}
+
+		// The mismatched row sits in the middle for the same reason the slot
+		// collision does in the scenario above: only the row after it tells a
+		// batch that carried on from one that gave up.
+		batch := []library.Episode{
+			episode(dark.ID, 1, "Geheimnisse"),
+			episode(other.ID, 2, "Lügen"),
+			episode(dark.ID, 3, "Gestern und heute"),
+		}
+		results, err := db.Episodes().UpsertMany(t.Context(), batch)
+		if err != nil {
+			t.Fatalf("UpsertMany() = %v, want nil — a refused row is that row's outcome", err)
+		}
+		if len(results) != len(batch) {
+			t.Fatalf("UpsertMany() returned %d results for %d episodes", len(results), len(batch))
+		}
+		if !isForeignKeyRefusal(results[1].Err) {
+			t.Errorf("EpisodeUpsertResult[1].Err = %v, want ErrConflict from the foreign key — its "+
+				"season is not under the series it names", results[1].Err)
+		}
+		for _, i := range []int{0, 2} {
+			if results[i].Err != nil {
+				t.Fatalf("EpisodeUpsertResult[%d].Err = %v, want nil", i, results[i].Err)
+			}
+			if _, err := db.Episodes().Get(t.Context(), results[i].Episode.ID); err != nil {
+				t.Errorf("Episodes().Get(%q) = %v, want the row written beside the refused one",
+					results[i].Episode.ID, err)
+			}
+		}
+
+		listed, err := db.Episodes().ListBySeason(t.Context(), season.ID)
+		if err != nil {
+			t.Fatalf("ListBySeason() = %v, want nil", err)
+		}
+		if len(listed) != 2 || listed[0].ID != results[0].Episode.ID ||
+			listed[1].ID != results[2].Episode.ID {
+			t.Errorf("ListBySeason() = %v, want exactly the two consistent rows", listed)
+		}
+	})
+
+	t.Run("an episode moved with both its season and its series is listed under the new series", func(t *testing.T) {
+		// Attributes checked: the error from the moving Upsert, and the SeriesID
+		// and SeasonID ListByLibraryIncludingTombstoned reports for the row.
+		t.Parallel()
+
+		db := openIndex(t)
+		root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		dark := seedSeries(t, db, root.ID, "Dark")
+		other := seedSeries(t, db, root.ID, "Babylon Berlin")
+		darkSeason := seedSeason(t, db, dark.ID, 1)
+		otherSeason := seedSeason(t, db, other.ID, 1)
+		kept := seedEpisode(t, db, root.ID, dark.ID, darkSeason.ID, 1, 1, "Geheimnisse")
+
+		// The constraint must refuse a disagreement and nothing else: a write
+		// that changes both parents together is a consistent row.
+		moved := kept
+		moved.SeriesID = other.ID
+		moved.SeasonID = otherSeason.ID
+		if _, err := db.Episodes().Upsert(t.Context(), moved); err != nil {
+			t.Fatalf("Upsert() moving the episode with both parents = %v, want nil", err)
+		}
+
+		listed, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), root.ID)
+		if err != nil {
+			t.Fatalf("ListByLibraryIncludingTombstoned() = %v, want nil", err)
+		}
+		if len(listed) != 1 || listed[0].ID != kept.ID || listed[0].SeriesID != other.ID ||
+			listed[0].SeasonID != otherSeason.ID {
+			t.Errorf("ListByLibraryIncludingTombstoned() = %+v, want %q alone under %q, season %q",
+				listed, kept.ID, other.ID, otherSeason.ID)
 		}
 	})
 
