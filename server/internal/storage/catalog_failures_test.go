@@ -160,6 +160,22 @@
 //  128. a read that fails partway through the episode listing is not a short list
 //     — checks: the query plan, the error naming the listing step, and that the
 //     episode read before the failure did not come back alone
+//  195. listing a root's seasons after library_id has moved off series is a fault,
+//     not every root's seasons — checks: the error naming the listing step and the
+//     missing column, and that no seasons came back
+//  196. the lean season listing fails the same way — checks: the same three as
+//     195
+//  197. listing a root's episodes after the move is a fault, not every root's
+//     episodes — checks: the error naming the listing step and the missing column,
+//     and that no episodes came back
+//  198. pruning a root's empty seasons after the move is a fault that prunes
+//     nothing — checks: the error naming the pruning step and the missing column,
+//     the count returned with it, and that another root's empty season survives
+//  199. pruning a root's empty series after the move is a fault — checks: the
+//     error naming the pruning step and the missing column, and the count returned
+//     with it. Unlike 195 to 198 this already held before the by-library
+//     subqueries were qualified: the statement is a top-level DELETE with no outer
+//     row to fall back on, and is pinned so that it keeps holding
 //
 // Out of scope:
 //   - RowsAffected failing. Neither DeleteEmptyForLibrary has an unreached branch
@@ -204,6 +220,10 @@ const (
 // so a check that the message mentions the table would pass whatever went wrong.
 // This one only passes if the staged cause is the cause.
 const missingTable = "no such table"
+
+// missingColumn is missingTable's counterpart for a column a statement named and
+// the schema no longer has, asserted for the same reason.
+const missingColumn = "no such column"
 
 // overflowLiteral is the most negative 64-bit integer, which SQLite's abs() has
 // no positive counterpart for and refuses to compute.
@@ -1918,4 +1938,153 @@ func TestEpisodeRepositoryFailures(t *testing.T) {
 					"episode is not what this index holds", episodes, err)
 			}
 		})
+}
+
+// TestByLibraryQueriesFailClosed covers what the by-library reads and prunes do
+// once library_id is no longer a column of series — the move issue #322 guards
+// against. See the file header, scenarios 195 to 199.
+//
+// The staging is the dangerous form of that move, not merely its absence: series
+// loses the column, and season and episode each gain one holding the queried
+// root. A subquery that names library_id unqualified would then resolve it
+// against the outer row instead, match every series, and hand back or prune
+// another root's rows with no error at all.
+func TestByLibraryQueriesFailClosed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		// step is the prefix the method's own error carries.
+		step string
+		// call runs the method against root and reports how many rows it
+		// returned or removed alongside its error.
+		call func(t *testing.T, db *storage.DB, root string) (int, error)
+		// prunes marks a call that deletes, after which the other root's empty
+		// season must still be there.
+		prunes bool
+	}{
+		{
+			name: "listing a root's seasons",
+			step: "listing seasons",
+			call: func(t *testing.T, db *storage.DB, root string) (int, error) {
+				seasons, err := db.Seasons().ListByLibrary(t.Context(), root)
+				return len(seasons), err
+			},
+		},
+		{
+			name: "listing a root's seasons lean",
+			step: "listing seasons",
+			call: func(t *testing.T, db *storage.DB, root string) (int, error) {
+				seasons, err := db.Seasons().ListByLibraryLean(t.Context(), root)
+				return len(seasons), err
+			},
+		},
+		{
+			name: "listing a root's episodes",
+			step: "listing episodes",
+			call: func(t *testing.T, db *storage.DB, root string) (int, error) {
+				episodes, err := db.Episodes().ListByLibraryIncludingTombstoned(t.Context(), root)
+				return len(episodes), err
+			},
+		},
+		{
+			name: "pruning a root's empty seasons",
+			step: "removing empty seasons",
+			call: func(t *testing.T, db *storage.DB, root string) (int, error) {
+				return db.Seasons().DeleteEmptyForLibrary(t.Context(), root)
+			},
+			prunes: true,
+		},
+		{
+			name: "pruning a root's empty series",
+			step: "removing empty series",
+			call: func(t *testing.T, db *storage.DB, root string) (int, error) {
+				return db.Series().DeleteEmptyForLibrary(t.Context(), root)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+" after library_id has moved off series is a fault", func(t *testing.T) {
+			// Attributes checked: the error naming the step and the missing column, the
+			// count returned alongside it, and for a prune, the other root's row.
+			t.Parallel()
+
+			staged := stageMovedLibraryColumn(t)
+
+			got, err := tc.call(t, staged.db, staged.root)
+
+			if err == nil {
+				t.Fatalf("%s = nil after library_id moved off series, want an error; it came back "+
+					"with %d rows, which is the library boundary failing open", tc.step, got)
+			}
+			if !strings.Contains(err.Error(), tc.step) {
+				t.Errorf("%s: error %v, want the message to carry %q", tc.step, err, tc.step)
+			}
+			if !strings.Contains(err.Error(), missingColumn) {
+				t.Errorf("%s: error %v, want the message to say there is %q", tc.step, err, missingColumn)
+			}
+			if got != 0 {
+				t.Errorf("%s returned %d rows alongside %v, want 0", tc.step, got, err)
+			}
+			if tc.prunes {
+				id := staged.otherEmptySeason
+				var count int
+				if err := openRaw(t, staged.path).QueryRow(
+					`SELECT count(*) FROM season WHERE id = ?`, id).Scan(&count); err != nil {
+					t.Fatalf("reading back season %s: %v", id, err)
+				}
+				if count != 1 {
+					t.Errorf("season %s under the other root is gone, want it kept: a prune of one "+
+						"root reached another", id)
+				}
+			}
+		})
+	}
+}
+
+// movedLibraryColumn is the index stageMovedLibraryColumn leaves behind.
+type movedLibraryColumn struct {
+	// db is the open index.
+	db *storage.DB
+	// path is the index file, for a direct read afterwards.
+	path string
+	// root is the root every scenario queries.
+	root string
+	// otherEmptySeason is a season with no episodes under the other root, which
+	// a prune scoped to root must leave alone.
+	otherEmptySeason string
+}
+
+// stageMovedLibraryColumn seeds two series roots — each a series with an
+// episode, the other also holding an empty season — and then moves library_id
+// off series and onto season and episode, filled with the first root's
+// identifier. See TestByLibraryQueriesFailClosed for why the outer tables gain
+// the column rather than nothing gaining it.
+func stageMovedLibraryColumn(t *testing.T) movedLibraryColumn {
+	t.Helper()
+
+	db, path := openPairingIndex(t)
+	root := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+	other := seedRoot(t, db, "Kinderserien", "/media/kinderserien", library.TypeSeries)
+
+	series := seedSeries(t, db, root.ID, "Dark")
+	season := seedSeason(t, db, series.ID, 1)
+	seedEpisode(t, db, root.ID, series.ID, season.ID, 1, 1, "Dark S01E01")
+
+	otherSeries := seedSeries(t, db, other.ID, "Bluey")
+	otherSeason := seedSeason(t, db, otherSeries.ID, 1)
+	seedEpisode(t, db, other.ID, otherSeries.ID, otherSeason.ID, 1, 1, "Bluey S01E01")
+	otherEmpty := seedSeason(t, db, otherSeries.ID, 2)
+
+	// RENAME rather than DROP: SQLite refuses to drop a column an index names, and
+	// series_location_unique covers library_id. Either way series.library_id is gone.
+	runDirect(t, path,
+		`ALTER TABLE series RENAME COLUMN library_id TO root_id`,
+		`ALTER TABLE season ADD COLUMN library_id TEXT`,
+		`ALTER TABLE episode ADD COLUMN library_id TEXT`,
+		`UPDATE season SET library_id = '`+root.ID+`'`,
+		`UPDATE episode SET library_id = '`+root.ID+`'`)
+
+	return movedLibraryColumn{db: db, path: path, root: root.ID, otherEmptySeason: otherEmpty.ID}
 }

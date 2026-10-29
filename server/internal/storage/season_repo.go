@@ -173,7 +173,9 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 //
 // A season carries no library_id of its own — its series does — so the root is
 // reached through the same series-scoped subquery DeleteEmptyForLibrary
-// already uses.
+// already uses, with library_id qualified against series so that a migration
+// moving the column off it fails the query instead of widening it to every
+// root (#322).
 //
 // EpisodeCount included: this is the shape an API-facing caller needs. The
 // scanner's own read of a root's seasons, which never reads EpisodeCount, goes
@@ -186,7 +188,7 @@ func (r *SeasonRepo) ListBySeries(ctx context.Context, seriesID string) ([]libra
 func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.Season, error) {
 	return r.list(ctx, scanSeason,
 		`SELECT `+seasonColumns+` FROM season s
-		  WHERE s.series_id IN (SELECT id FROM series WHERE library_id = ?)
+		  WHERE s.series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)
 		  ORDER BY s.series_id, s.number`,
 		libraryID)
 }
@@ -208,9 +210,11 @@ func (r *SeasonRepo) ListByLibrary(ctx context.Context, libraryID string) ([]lib
 // to opt into the leaner shape by name, not by a default it could forget to
 // set.
 func (r *SeasonRepo) ListByLibraryLean(ctx context.Context, libraryID string) ([]library.Season, error) {
+	// INVARIANT: library_id stays qualified as series.library_id, as in ListByLibrary;
+	// unqualified, a column moved off series binds to the outer row instead of failing (#322).
 	return r.list(ctx, scanSeasonLean,
 		`SELECT `+seasonColumnsLean+` FROM season s
-		  WHERE s.series_id IN (SELECT id FROM series WHERE library_id = ?)
+		  WHERE s.series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)
 		  ORDER BY s.series_id, s.number`,
 		libraryID)
 }
@@ -261,14 +265,16 @@ func (r *SeasonRepo) list(
 // was written. This call only ever removes a season once
 // MediaFileRepo.ReapTombstoned, or ReapTombstonedIDs, has already taken the
 // last of its episode rows for good, so what "empty" means here never had to
-// change; what
-// changed is that a season with only tombstoned episodes is not empty by
-// this measure, and callers who must not show such a season need to filter
-// on live-episode existence at read time instead — see ListBySeries, which
-// is the only read here that does. SeasonRepo.Get deliberately does not;
+// change; what changed is that a season with only tombstoned episodes is not
+// empty by this measure, and callers who must not show such a season need to
+// filter on live-episode existence at read time instead — see ListBySeries,
+// which is the only read here that does. SeasonRepo.Get deliberately does not;
 // see its own doc.
 //
-// Scoped to a root because that is the unit a scan reconciles. It carries an
+// Scoped to a root because that is the unit a scan reconciles, and reached
+// through the same series-scoped subquery as ListByLibrary, qualified against
+// series for the same reason (#322): were library_id ever to leave series, this
+// call fails rather than pruning the empty seasons of every root. It carries an
 // obligation with it: a caller must already have settled which episodes under
 // this root are gone, because an absent episode reads here as a season to
 // delete and this call cannot tell "the episode was removed" from "nobody
@@ -285,7 +291,7 @@ func (r *SeasonRepo) DeleteEmptyForLibrary(ctx context.Context, libraryID string
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 			DELETE FROM season
-			 WHERE series_id IN (SELECT id FROM series WHERE library_id = ?)
+			 WHERE series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)
 			   AND NOT EXISTS (SELECT 1 FROM episode WHERE episode.season_id = season.id)`,
 			libraryID)
 		if err != nil {

@@ -143,13 +143,18 @@ func (r *SeriesRepo) Touch(ctx context.Context, id string, at time.Time) error {
 // It inherits that call's obligation on the caller unchanged — the episodes
 // under this root must already have been reconciled — because it reaches the
 // same rows one level further up.
+//
+// Unlike the season prune it needs no subquery to find the root: library_id is
+// series' own column and the statement has no outer row to resolve it against,
+// so a migration moving that column off series makes this call fail rather than
+// widen to every root (#322).
 func (r *SeriesRepo) DeleteEmptyForLibrary(ctx context.Context, libraryID string) (int, error) {
 	var removed int64
 
 	err := r.db.writeTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 			DELETE FROM series
-			 WHERE library_id = ?
+			 WHERE series.library_id = ?
 			   AND NOT EXISTS (SELECT 1 FROM season WHERE season.series_id = series.id)`,
 			libraryID)
 		if err != nil {

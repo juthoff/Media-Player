@@ -273,14 +273,16 @@ func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]libr
 // An episode carries series_id directly, so a root's episodes need no join
 // through season — only the series-scoped subquery SeasonRepo.ListByLibrary
 // and SeasonRepo.DeleteEmptyForLibrary already use, since neither table
-// carries a library_id of its own. Scoping on that column is sound because
-// 0008_episode_series_matches_season.sql holds it to the season's own series
-// with a composite foreign key: a row filed under one series' season and
-// naming another cannot be written (#321).
+// carries a library_id of its own. The subquery qualifies the column against
+// series for the reason SeasonRepo.ListByLibrary's own doc gives (#322).
+//
+// Scoping on series_id is sound because 0008_episode_series_matches_season.sql
+// holds it to the season's own series with a composite foreign key: a row
+// filed under one series' season and naming another cannot be written (#321).
 func (r *EpisodeRepo) ListByLibraryIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Episode, error) {
 	return r.list(ctx,
 		`SELECT `+episodeColumns+` FROM episode
-		  WHERE series_id IN (SELECT id FROM series WHERE library_id = ?)
+		  WHERE series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)
 		  ORDER BY series_id, season_number, episode_number`,
 		libraryID)
 }
