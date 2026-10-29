@@ -116,10 +116,11 @@ func deviceFromContext(ctx context.Context) (library.Device, bool) {
 // disagree. That matters more here than anywhere else in this file:
 // middleware.go's isStreamPath exists because two callers had to agree on a
 // hand-written path test, and it documents at length what that costs — a clean
-// on the escaped path, doubled separators, percent-encoded traversal, and a
-// spelling that routes one way and reads another. A control that decided
-// authentication by the same means would have every one of those failure modes,
-// and each of them would be a way past it rather than a mislabelled log line.
+// on the escaped path, doubled separators, percent-encoded traversal, a
+// percent-encoded route literal, and a spelling that routes one way and reads
+// another. A control that decided authentication by the same means would have
+// every one of those failure modes, and each of them would be a way past it
+// rather than a mislabelled log line.
 //
 // It also makes the default deny. An operation added to the contract is
 // protected the moment `make generate` registers its route: it matches no entry

@@ -66,7 +66,10 @@
 //  15. an escaped path cannot disguise a metadata request as playback — checks:
 //     the path the request log recorded, and the status the request was answered
 //     with
-//  16. neither the token nor the issued URL reaches a log or a body — checks:
+//  16. a percent-encoded route literal still plays and is logged as playback —
+//     checks: the status, the body, and the logged path with the absence of the
+//     token from it
+//  17. neither the token nor the issued URL reaches a log or a body — checks:
 //     the log records of both this package and internal/streaming, and every
 //     response body in the scenario
 //
@@ -79,8 +82,9 @@
 //     the same answer.
 //   - The rolling write deadline. httptest's ResponseRecorder supports no
 //     deadlines at all, which is the case internal/streaming already absorbs.
-//   - Authentication. Nothing enforces bearerAuth yet; streamMedia deliberately
-//     declares none, and the contract test asserts which operations require it.
+//   - Authentication. streamMedia deliberately declares none — the signature is
+//     its credential — and auth_test.go and the contract test assert which
+//     operations require one.
 package api_test
 
 import (
@@ -1045,9 +1049,9 @@ func TestStreamMedia(t *testing.T) {
 		// net/http routes on the escaped path and only unescapes the matched
 		// wildcard afterwards, so a path whose *decoded* form cleans to /stream/
 		// still reaches a metadata handler. Classifying redaction on the decoded
-		// form would let anyone on the LAN file every probe they make under
-		// /stream/{token} — which, on a server with no authentication and no
-		// other audit trail, is the whole record of what happened.
+		// form would let a paired device file every probe it makes under
+		// /stream/{token} — and while its device token says who asked, the
+		// request log is the only record of what was asked for.
 		fixture := newStreamFixture(t, streamOptions{key: testSigningKey})
 
 		fixture.logged.Reset()
@@ -1065,6 +1069,39 @@ func TestStreamMedia(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("the request = %d, want %d from the route its escaped path names",
 				rec.Code, http.StatusNotFound)
+		}
+	})
+
+	t.Run("a percent-encoded route literal still plays and is logged as playback", func(t *testing.T) {
+		// Attributes checked: the status, the body, and the path the request log
+		// recorded together with the absence of the token from it.
+		t.Parallel()
+
+		// The other direction from the scenario above. ServeMux unescapes each
+		// literal segment before matching it, so /%73tream/ is the streaming
+		// route; a log that only recognised the plain spelling would write the
+		// token out in full for a request that played (#353). The 200 is what
+		// proves this really is playback and not a 404 that happened to log
+		// something harmless.
+		fixture := newStreamFixture(t, streamOptions{key: testSigningKey})
+		token := strings.TrimPrefix(fixture.issuedURL(t), "/stream/")
+
+		fixture.logged.Reset()
+		rec := fixture.play(t, "/%73tream/"+token, nil)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /%%73tream/{token} = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		if !bytes.Equal(rec.Body.Bytes(), fixture.body) {
+			t.Errorf("the encoded spelling served %d bytes, want the whole %d-byte fixture",
+				rec.Body.Len(), len(fixture.body))
+		}
+		record := fixture.logged.String()
+		if strings.Contains(record, token) {
+			t.Errorf("a log record carries the stream token: %s", record)
+		}
+		if !strings.Contains(record, "/stream/{token}") {
+			t.Errorf("the request log is %s, want the encoded spelling logged as playback", record)
 		}
 	})
 

@@ -56,6 +56,9 @@
 //     checks: the status code, the decoded Error.Code, and that neither value
 //     is echoed — the contract's one declared 400 for this operation (#71),
 //     which never reaches the id at all
+//  12. a percent-encoded route literal is served and its id kept out of the log
+//     — checks: the status code, the response bytes, and the logged path with
+//     the absence of the id from it
 //
 // Out of scope:
 //   - That the route demands no credential in the routing table. auth_test.go's
@@ -64,7 +67,8 @@
 //   - The redaction of an image id from the request log, which is
 //     middleware_test.go's subject. Scenario 7 asserts only that getImage's own
 //     error record carries neither the id nor the path, which is this handler's
-//     to get wrong.
+//     to get wrong; scenario 12 is the one exception, because only a request
+//     that really reaches getImage proves an encoded spelling is this route.
 //   - How an id is minted, and that the one in a title's summary names a file
 //     that exists. library.ImageID and internal/scanner own both ends of that;
 //     this file starts from an id and a directory.
@@ -127,8 +131,8 @@ var fakeThumbnail = []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00 not a real frame \x
 // a file a traversal would reach, and the caching scenarios read a frame's own
 // bytes back to compare against a response.
 //
-// logger may be nil, meaning discard. Scenario 5 passes its own, because what a
-// failure writes to the log is half of what that scenario asserts.
+// logger may be nil, meaning discard. Scenario 12 passes its own, because the
+// path the request log records is half of what that scenario asserts.
 func newImageEndpoint(t *testing.T, logger *slog.Logger, files map[string][]byte) (http.Handler, string) {
 	t.Helper()
 
@@ -900,6 +904,40 @@ func TestGetImage(t *testing.T) {
 		}
 		if strings.Contains(rec.Body.String(), "etag") {
 			t.Errorf("the refusal echoes a header value it rejected: %s", rec.Body)
+		}
+	})
+
+	t.Run("a percent-encoded route literal is served and its id kept out of the log", func(t *testing.T) {
+		// Attributes checked: the status code, the response bytes, and the path
+		// the request log recorded together with the absence of the id from it.
+		t.Parallel()
+
+		// ServeMux unescapes each literal segment before matching it, so
+		// /api/v1/image%73/ is this route as far as routing is concerned. The log
+		// has to agree, or a client that encodes a letter — deliberately or
+		// through a sloppy URL builder — writes a credential that never expires
+		// into it (#353). The 200 is what proves the request really reached
+		// getImage; without it the redaction assertion could pass on a 404.
+		var logged bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		id := library.NewID(library.PrefixImage)
+		handler, _ := newImageEndpoint(t, logger, map[string][]byte{id: fakeThumbnail})
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/image%73/"+id, nil))
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/image%%73/{id} = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		if got := rec.Body.Bytes(); !bytes.Equal(got, fakeThumbnail) {
+			t.Errorf("the body is %q, want the cached frame %q", got, fakeThumbnail)
+		}
+		record := logged.String()
+		if strings.Contains(record, id) {
+			t.Errorf("the request log carries the image id: %s", record)
+		}
+		if !strings.Contains(record, "/api/v1/images/{id}") {
+			t.Errorf("the request log is %s, want the route spelled as the contract spells it", record)
 		}
 	})
 }

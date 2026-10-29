@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -28,6 +29,10 @@ const imagePrefix = "/api/v1/images/"
 // the contract's own spelling of the route.
 const redactedImagePath = "/api/v1/images/{id}"
 
+// redactedTail stands in for the rest of a path that the router and a decoded
+// reading disagree about, from the segment where they part. See withheldPath.
+const redactedTail = "{redacted}"
+
 // jsonWriteTimeout bounds how long a JSON handler may take to write its
 // response. It is generous for a query against a local SQLite file, and short
 // enough that a client which stops reading cannot hold a connection open
@@ -47,10 +52,17 @@ const jsonWriteTimeout = 30 * time.Second
 // difference between a control and a control-shaped comment. r.URL.Path is
 // whatever the client sent, so //stream/TOKEN, /./stream/TOKEN and
 // /media/../stream/TOKEN all fail a raw prefix test while still naming the
-// streaming route. net/http cleans the path and redirects only after this
-// middleware has already logged, so a plain HasPrefix would write the token out
-// in full and the request would still look ordinary. The realistic cause is not
-// an attacker but a client joining a URL against a base that ends in a slash.
+// streaming route, and so does a percent-encoded literal such as
+// /%73tream/TOKEN, which the router unescapes before it matches. net/http
+// cleans the path and redirects only after this middleware has already logged,
+// so a plain HasPrefix would write the token out in full and the request would
+// still look ordinary. The realistic cause is not an attacker but a client
+// joining a URL against a base that ends in a slash.
+//
+// A path the router does not send to either route can still spell a
+// credential out once decoded: /stream%2FTOKEN is one segment to the router
+// and a 404, but its decoded path is /stream/TOKEN. withheldPath covers that
+// case without filing the request as playback.
 //
 // Identifiers elsewhere in a path are opaque but not secret, and are logged as
 // they are; without them a log line cannot say which title a request was for.
@@ -70,8 +82,56 @@ func redactPath(r *http.Request) string {
 	case isImagePath(r):
 		return redactedImagePath
 	default:
+		if withheld, ok := withheldPath(r); ok {
+			return withheld
+		}
 		return r.URL.Path
 	}
+}
+
+// withheldPath renders a path that does not route to the streaming or image
+// route but whose decoded form names one, and reports whether r is such a
+// path.
+//
+// The router and a decoded reading part company at the first segment that
+// unescapes to something containing a separator or to a dot segment: before
+// it the two agree, and from it on only the router's reading is real. So the
+// segments before it are kept, decoded as the rest of a log line is, and
+// everything from it on becomes redactedTail. A credential the decoded form
+// spells out always lies past that point — were it before, the router would
+// have read the route too, and the request would have been redacted as one.
+//
+// The request is deliberately not logged as the route. The router sent it
+// elsewhere, so /api/v1/series/%2E%2E%2F…stream%2Fx still reads as a probe of
+// /api/v1/series/ rather than as playback, and nothing a client can do with
+// escapes puts a request it made under the streaming route in the log.
+func withheldPath(r *http.Request) (string, bool) {
+	decoded := path.Clean(r.URL.Path)
+	if !underPrefix(decoded, streamPrefix) && !underPrefix(decoded, imagePrefix) {
+		return "", false
+	}
+
+	var kept strings.Builder
+	rest := strings.TrimPrefix(path.Clean(r.URL.EscapedPath()), "/")
+	for rest != "" {
+		var segment string
+		segment, rest, _ = strings.Cut(rest, "/")
+		unescaped, err := url.PathUnescape(segment)
+		if err != nil || strings.Contains(unescaped, "/") || unescaped == "." || unescaped == ".." {
+			break
+		}
+		kept.WriteString("/")
+		kept.WriteString(unescaped)
+	}
+	return kept.String() + "/" + redactedTail, true
+}
+
+// underPrefix reports whether a cleaned path is prefix or lies below it.
+//
+// The equality clause is not redundant with the prefix test: path.Clean strips
+// the trailing slash, so a bare /stream/ arrives here as /stream.
+func underPrefix(cleaned, prefix string) bool {
+	return cleaned == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(cleaned, prefix)
 }
 
 // isStreamPath reports whether a request will be routed to the streaming route,
@@ -81,21 +141,37 @@ func redactPath(r *http.Request) string {
 // write deadline is skipped on it. A path that one recognised and the other did
 // not would either log a credential or cut a stream short.
 //
-// The test is on EscapedPath rather than Path, because that is what net/http
-// routes on — it cleans the escaped form and only unescapes the matched wildcard
-// afterwards. Classifying on the decoded path instead lets the two disagree:
-// a request to /api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx carries no
-// literal ".." for the router to collapse, so it reaches GetSeries, while its
-// decoded path cleans to /stream/x. That would record an ordinary metadata probe
-// as a playback request and skip the deadline on a handler that is not
-// streaming. Both spellings a client actually produces — a doubled separator, a
-// base URL joined with a trailing slash — survive this test unchanged.
+// The test is routesUnder's, which matches the way ServeMux does: on the
+// escaped path, cleaned, split on its literal separators, with each segment
+// unescaped only after the split. Both halves of that matter, because each one
+// alone lets the classifier disagree with routing:
+//
+//   - Classifying on the decoded path instead lets an escaped separator move a
+//     request onto the route on paper. A request to
+//     /api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx carries no literal
+//     ".." for the router to collapse, so it reaches GetSeries, while its
+//     decoded path cleans to /stream/x. That would record an ordinary metadata
+//     probe as a playback request and skip the deadline on a handler that is
+//     not streaming.
+//   - Comparing the escaped path as a string instead misses an escaped letter.
+//     /%73tream/TOKEN reaches the streaming handler, because the mux unescapes
+//     the segment to "stream" before matching it, and a plain prefix test would
+//     log its token in full and bound the stream to jsonWriteTimeout (#353).
+//
+// The result is deliberately a superset of the route rather than the route
+// itself. /stream, /stream/a/b and POST /stream/TOKEN are all classified here
+// and all answered by the "/" fallback or a redirect, which costs a redacted
+// 404 and nothing else. That is also why this is not asked of the matched
+// pattern, the way authenticate asks: "/" matches every method and every path
+// no route claims, so a request that reports it may still carry a token, and
+// redacting on the pattern alone would log one. middleware_test.go holds the
+// classifier to the server's own mux in both directions.
+//
+// All of this assumes the routing net/http has used since Go 1.22. The older
+// matcher, which GODEBUG=httpmuxgo121=1 restores, routes on the decoded path
+// and would disagree on the series request above.
 func isStreamPath(r *http.Request) bool {
-	cleaned := path.Clean(r.URL.EscapedPath())
-	// The equality clause is not redundant with the prefix test: path.Clean
-	// strips the trailing slash, so a bare /stream/ arrives here as /stream.
-	return cleaned == strings.TrimSuffix(streamPrefix, "/") ||
-		strings.HasPrefix(cleaned, streamPrefix)
+	return routesUnder(r, streamSegments)
 }
 
 // isImagePath reports whether a request will be routed to the thumbnail
@@ -104,12 +180,55 @@ func isStreamPath(r *http.Request) bool {
 // redactPath is this function's only caller, unlike isStreamPath's two: an
 // image is small enough that jsonWriteTimeout already suits it, so nothing
 // needs to skip the write deadline for it the way isStreamPath's second caller
-// does for a stream. The escaped-path comparison is for the identical reason
-// isStreamPath uses one — see that function's doc.
+// does for a stream. It classifies by routesUnder for the identical reason
+// isStreamPath does, an encoded letter included — see that function's doc.
 func isImagePath(r *http.Request) bool {
-	cleaned := path.Clean(r.URL.EscapedPath())
-	return cleaned == strings.TrimSuffix(imagePrefix, "/") ||
-		strings.HasPrefix(cleaned, imagePrefix)
+	return routesUnder(r, imageSegments)
+}
+
+// streamSegments is streamPrefix as the literal segments routesUnder compares.
+var streamSegments = prefixSegments(streamPrefix)
+
+// imageSegments is imagePrefix as the literal segments routesUnder compares.
+var imageSegments = prefixSegments(imagePrefix)
+
+// prefixSegments splits a route prefix into its literal segments, once, at
+// package initialisation rather than on every request.
+func prefixSegments(prefix string) []string {
+	return strings.Split(strings.Trim(prefix, "/"), "/")
+}
+
+// routesUnder reports whether r's path, read the way ServeMux reads it to
+// route, begins with the literal segments given.
+//
+// The escaped path is cleaned and split on its literal separators first, and
+// only then is each segment unescaped, as the mux does it: an escaped separator
+// therefore stays inside its segment, while an escaped letter compares as the
+// letter. A segment that does not unescape is compared as it stands, which is
+// the mux's own fallback too.
+//
+// A bare /stream/ cleans to /stream, so the prefix's trailing separator is not
+// required of the path; only its segments are.
+func routesUnder(r *http.Request, literals []string) bool {
+	// Clean sees %2E%2E as an ordinary name, not a step up, so only a literal
+	// ".." collapses here — the same dot segments the mux collapses before it
+	// routes. The split stops one past the literals: the path is the client's,
+	// up to the server's header limit, and splitting all of it would cost a
+	// slice header per segment on every request for segments nothing reads.
+	segments := strings.SplitN(strings.TrimPrefix(path.Clean(r.URL.EscapedPath()), "/"), "/", len(literals)+1)
+	if len(segments) < len(literals) {
+		return false
+	}
+	for i, literal := range literals {
+		segment := segments[i]
+		if unescaped, err := url.PathUnescape(segment); err == nil {
+			segment = unescaped
+		}
+		if segment != literal {
+			return false
+		}
+	}
+	return true
 }
 
 // recorder wraps a ResponseWriter to capture what was written, so the request

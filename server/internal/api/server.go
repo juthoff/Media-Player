@@ -219,12 +219,24 @@ func (s *Server) configured(libraryID string) bool {
 // request needs is a property of the route it will reach and only the mux knows
 // which that is. See authenticate.
 //
-// A path matching no route is answered by the fallback below rather than by
-// net/http, so a 404 still goes through the whole chain and still carries the
-// contract's error shape. One consequence worth knowing: because "/" matches
-// every method, ServeMux never gets to answer 405 for a wrong method on a real
-// route — the contract describes no 405, so this loses nothing today.
+// A path matching no route is answered by the fallback routes registers rather
+// than by net/http, so a 404 still goes through the whole chain and still
+// carries the contract's error shape. One consequence worth knowing: because
+// "/" matches every method, ServeMux never gets to answer 405 for a wrong
+// method on a real route — the contract describes no 405, so this loses
+// nothing today.
 func (s *Server) Handler() http.Handler {
+	return s.logRequest(s.recoverPanic(s.writeDeadline(s.authenticate(s.routes()))))
+}
+
+// routes returns the routing table on its own, without the middleware chain:
+// every generated route plus the fallback for paths that match none.
+//
+// It is separate from Handler so that the path classifiers the middleware
+// relies on can be checked against the very mux they sit in front of. A test
+// that built its own mux would agree with whatever it had registered rather than
+// with what the server routes.
+func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	// The returned handler is discarded on purpose: HandlerWithOptions
@@ -240,5 +252,5 @@ func (s *Server) Handler() http.Handler {
 	// written to parse.
 	mux.HandleFunc("/", s.notFound)
 
-	return s.logRequest(s.recoverPanic(s.writeDeadline(s.authenticate(mux))))
+	return mux
 }

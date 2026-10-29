@@ -81,9 +81,10 @@
 // still put a status line on a response it has already handed away.
 //
 // The write deadline is split along the same seam. The middleware below skips
-// /stream/ entirely, because no single number suits both a JSON response and a
-// feature film, and internal/streaming sets its own rolling idle deadline as it
-// copies instead.
+// the streaming route entirely, in every spelling the router sends there —
+// /%73tream/ included — because no single number suits both a JSON response
+// and a feature film, and internal/streaming sets its own rolling idle deadline
+// as it copies instead.
 //
 // # What authenticates, and where
 //
@@ -185,10 +186,18 @@
 // cannot redact for itself.
 //
 // An image id is getImage's whole credential and never expires, so a path under
-// /api/v1/images/ is collapsed to /api/v1/images/{id} the same way. A parameter
-// the generated code could not bind is logged with the binder's own error, which
-// may quote the value — except on those two routes, where only the stream's
-// range and conditional headers keep their value: any other parameter is logged
-// by name alone, and an error that does not name its parameter is withheld
-// entirely.
+// /api/v1/images/ is collapsed to /api/v1/images/{id} the same way. Both routes
+// are recognised in every spelling the router sends to them — a doubled
+// separator, a dot segment, a percent-encoded letter such as /%73tream/ — since
+// a spelling the log missed would write the credential out in full (#353). A
+// path the router sends elsewhere but whose decoded form still names one of
+// them, such as /stream%2FTOKEN, keeps the segments the router matched and
+// has the rest replaced with {redacted}: it is not logged as playback, and it
+// does not spell the credential out either.
+//
+// A parameter the generated code could not bind is logged with the binder's
+// own error, which may quote the value — except on those two routes, where only
+// the stream's range and conditional headers keep their value: any other
+// parameter is logged by name alone, and an error that does not name its
+// parameter is withheld entirely.
 package api

@@ -40,6 +40,19 @@
 //  10. a writer that will not take a deadline is reported once and served anyway
 //     — checks, per writer: whether a record was written, what it names, and that
 //     the request still reached the handler
+//  11. a percent-encoded route literal is redacted as its plain spelling is —
+//     checks: the string redactPath returns for encoded literals of both routes,
+//     and — for escaped separators and parent segments that keep a path off
+//     them while its decoded form still names one — that the segments the
+//     router matched are kept and the rest withheld
+//  12. an encoded stream literal is redacted and left unbounded through the
+//     whole chain — checks: the write deadlines set and the logged path, for the
+//     plain and the encoded spelling
+//  13. the stream and image classifiers agree with the mux they sit in front of
+//     — checks, per target and method: that a request routed to either handler
+//     is classified as that route, and that one classified as it routes there or
+//     to the fallback; FuzzPathClassifiers holds the same rule for targets the
+//     corpus does not name
 //
 // Out of scope:
 //   - The deadline's duration. Thirty seconds is policy; asserting the constant
@@ -95,7 +108,7 @@ func (idleScanner) Status() scanner.Status {
 // directory. New requires one and no scenario in this file reads it, but a
 // handler reached through the chain may: the deadline scenario drives
 // /api/v1/movies.
-func testServer(t *testing.T) (*Server, *bytes.Buffer) {
+func testServer(t testing.TB) (*Server, *bytes.Buffer) {
 	t.Helper()
 
 	db, err := storage.Open(t.Context(), storage.Options{
@@ -221,6 +234,86 @@ func requestFor(requestPath string) *http.Request {
 	return &http.Request{URL: &url.URL{Path: requestPath}}
 }
 
+// checkClassifiersAgree fails t when isStreamPath or isImagePath disagrees
+// with the route mux picks for req.
+//
+// The rule is an implication in each direction rather than an equality, on
+// purpose. A request the mux sends to the stream or image handler must be
+// classified as that route, or its credential is logged. A request classified
+// as one must be routed there, to the "/" fallback, or to a redirect — which
+// reports "" for a cleaned path no route claims — because over-redacting a
+// 404 or a redirect costs nothing: neither writes more than a few bytes.
+//
+// The patterns are spelled out rather than taken from openPatterns, so a
+// change to the registered routes shows up here instead of being agreed with.
+func checkClassifiersAgree(t testing.TB, mux *http.ServeMux, req *http.Request) {
+	t.Helper()
+
+	const (
+		streamPattern = "GET /stream/{token}"
+		imagePattern  = "GET /api/v1/images/{id}"
+	)
+	fallback := map[string]bool{"/": true, "": true}
+
+	_, pattern := mux.Handler(req)
+	for _, route := range []struct {
+		pattern  string
+		classify func(*http.Request) bool
+	}{
+		{pattern: streamPattern, classify: isStreamPath},
+		{pattern: imagePattern, classify: isImagePath},
+	} {
+		classified := route.classify(req)
+		if pattern == route.pattern && !classified {
+			t.Errorf("%s %s routes to %q but is not classified as that route",
+				req.Method, req.URL.EscapedPath(), pattern)
+		}
+		if classified && pattern != route.pattern && !fallback[pattern] {
+			t.Errorf("%s %s is classified as %q but routes to %q",
+				req.Method, req.URL.EscapedPath(), route.pattern, pattern)
+		}
+	}
+}
+
+// FuzzPathClassifiers holds isStreamPath and isImagePath to the server's own
+// routing table for request targets nobody thought to list.
+//
+// #353 was exactly a spelling nobody had listed, so the mux is the oracle and
+// checkClassifiersAgree the property. A target the server would refuse to
+// parse never reaches either, so it is skipped rather than reported.
+func FuzzPathClassifiers(f *testing.F) {
+	for _, seed := range []string{
+		"/stream/a-signed-token",
+		"/%73tream/a-signed-token",
+		"//stream/a-signed-token",
+		"/stream%2Fa-signed-token",
+		"/%2E%2E/stream/a-signed-token",
+		"/api/v1/images/im_abc123",
+		"/api/v1/image%73/im_abc123",
+		"/api%2Fv1/images/im_abc123",
+		"/api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx",
+	} {
+		f.Add(seed)
+	}
+
+	server, _ := testServer(f)
+	mux := server.routes()
+	f.Fuzz(func(t *testing.T, target string) {
+		if !strings.HasPrefix(target, "/") {
+			t.Skip("a request line's target starts with a separator")
+		}
+		u, err := url.ParseRequestURI(target)
+		if err != nil {
+			t.Skip("net/http refuses this target before any handler runs")
+		}
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+			checkClassifiersAgree(t, mux, &http.Request{
+				Method: method, URL: u, Host: "mediaserver.local", RequestURI: target,
+			})
+		}
+	})
+}
+
 // TestMiddleware checks the four unexported pieces of the request chain. See
 // the file header for why this test is in-package.
 func TestMiddleware(t *testing.T) {
@@ -331,6 +424,191 @@ func TestMiddleware(t *testing.T) {
 					t.Errorf("redactPath(%q) = %q, want %q", tc.path, got, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("a percent-encoded route literal is redacted as its plain spelling is", func(t *testing.T) {
+		t.Parallel()
+
+		// ServeMux splits the escaped path on its literal separators and
+		// unescapes each segment before matching it, so /%73tream/TOKEN is the
+		// streaming route (#353). An escaped separator is the opposite case: it
+		// stays inside its segment, so /stream%2FTOKEN is one segment named
+		// "stream/TOKEN" and reaches the fallback. Each request is parsed rather
+		// than assigned, because the escaped form is the whole subject here and
+		// requestFor's Path-only URL has none.
+		tests := []struct {
+			name   string
+			target string
+			want   string
+		}{
+			{
+				name:   "one encoded letter in the stream literal",
+				target: "/%73tream/a-signed-token",
+				want:   redactedStreamPath,
+			},
+			{
+				name:   "the whole stream literal encoded",
+				target: "/%73%74%72%65%61%6D/a-signed-token",
+				want:   redactedStreamPath,
+			},
+			{
+				name:   "an encoded literal behind a doubled separator",
+				target: "//%73tream/a-signed-token",
+				want:   redactedStreamPath,
+			},
+			{
+				name:   "the encoded stream literal on its own",
+				target: "/%73tream",
+				want:   redactedStreamPath,
+			},
+			{
+				name:   "one encoded letter in the image literal",
+				target: "/api/v1/image%73/im_abc123",
+				want:   redactedImagePath,
+			},
+			{
+				name:   "an encoded letter in the first segment of the image route",
+				target: "/%61pi/v1/images/im_abc123",
+				want:   redactedImagePath,
+			},
+			{
+				name:   "an encoded middle segment of the image route",
+				target: "/api/%76%31/images/im_abc123",
+				want:   redactedImagePath,
+			},
+			{
+				// One segment, "stream/a-signed-token", which no route names: the
+				// fallback answers it. It is not playback, but its decoded path
+				// still spells a token out, so everything from the segment where
+				// the two readings part is withheld.
+				name:   "an escaped separator keeps the stream literal and token one segment",
+				target: "/stream%2Fa-signed-token",
+				want:   "/" + redactedTail,
+			},
+			{
+				name:   "an escaped separator keeps the image route's first two segments one",
+				target: "/api%2Fv1/images/im_abc123",
+				want:   "/" + redactedTail,
+			},
+			{
+				name:   "an escaped separator after the image literal",
+				target: "/api/v1/images%2Fim_abc123",
+				want:   "/api/v1/" + redactedTail,
+			},
+			{
+				// The mux does not collapse an escaped parent segment, so this is a
+				// segment named ".." and the route behind it is never reached.
+				name:   "an escaped parent segment is a segment, not a step up",
+				target: "/%2E%2E/stream/a-signed-token",
+				want:   "/" + redactedTail,
+			},
+			{
+				// GetSeries answers this, so it must not be filed as playback; the
+				// segments the router really matched are kept, so the line still
+				// says which route was probed.
+				name:   "a metadata probe whose decoded path names the stream keeps its own route",
+				target: "/api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx",
+				want:   "/api/v1/series/" + redactedTail,
+			},
+			{
+				name:   "an escaped separator elsewhere is logged as it is",
+				target: "/api/v1/movies/mv%2Fabc123",
+				want:   "/api/v1/movies/mv/abc123",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the string redactPath returns.
+				t.Parallel()
+
+				req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+				if got := redactPath(req); got != tc.want {
+					t.Errorf("redactPath(%q) = %q, want %q", tc.target, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("an encoded stream literal is redacted and left unbounded through the whole chain", func(t *testing.T) {
+		// Attributes checked: the number of write deadlines set on the writer, and
+		// the path the request log recorded together with the absence of the
+		// token from it — once for the plain spelling as a control, and once for
+		// the encoded one.
+		t.Parallel()
+
+		// The two policies keyed off isStreamPath have to agree with each other
+		// and with routing, and this is the one place both are visible for the
+		// same request. The streamer has no signing key, so it refuses the token;
+		// the plain spelling shows what that refusal costs in deadlines, and the
+		// encoded spelling must cost the same.
+		for _, target := range []string{"/stream/not-a-signed-token", "/%73tream/not-a-signed-token"} {
+			server, logged := testServer(t)
+			w := &deadlineWriter{ResponseWriter: httptest.NewRecorder()}
+			server.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+
+			if w.deadlines != 0 {
+				t.Errorf("%s: %d write deadline(s) were set, want none on the streaming route",
+					target, w.deadlines)
+			}
+			record := logged.String()
+			if strings.Contains(record, "not-a-signed-token") {
+				t.Errorf("%s: the request log carries the token: %s", target, record)
+			}
+			if !strings.Contains(record, `"path":"/stream/{token}"`) {
+				t.Errorf("%s: the request log is %s, want the path logged as playback", target, record)
+			}
+		}
+	})
+
+	t.Run("the stream and image classifiers agree with the mux they sit in front of", func(t *testing.T) {
+		// Attributes checked, per target and method: that a request the mux
+		// routes to the streaming or image handler is classified as such, and
+		// that a request classified as one is routed there, to the fallback, or
+		// nowhere.
+		t.Parallel()
+
+		// The classifiers parse the path a second time, which is only safe for as
+		// long as that parse cannot disagree with the one that routes. This holds
+		// them to the server's own routing table rather than to a description of
+		// it. The patterns are spelled out rather than taken from openPatterns, so
+		// a change to the registered routes shows up here instead of being agreed
+		// with.
+		//
+		// checkClassifiersAgree holds the rule itself; this is the corpus of
+		// spellings worth naming, and FuzzPathClassifiers looks for the rest.
+		targets := []string{
+			"/stream/a-signed-token",
+			"//stream/a-signed-token",
+			"/./stream/a-signed-token",
+			"/media/../stream/a-signed-token",
+			"/%73tream/a-signed-token",
+			"/%73%74%72%65%61%6D/a-signed-token",
+			"/stream%2Fa-signed-token",
+			"/%2E%2E/stream/a-signed-token",
+			"/stream/%2F",
+			"/stream/a/b",
+			"/STREAM/a-signed-token",
+			"/streams/a-signed-token",
+			"/api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx",
+			"/api/v1/images/im_abc123",
+			"//api/v1/images/im_abc123",
+			"/./api/v1/images/im_abc123",
+			"/media/../api/v1/images/im_abc123",
+			"/api/v1/image%73/im_abc123",
+			"/%61pi/v1/images/im_abc123",
+			"/api%2Fv1/images/im_abc123",
+			"/api/v1/imagestore/im_abc123",
+			"/api/v1/movies/mv_abc123",
+		}
+
+		server, _ := testServer(t)
+		mux := server.routes()
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+			for _, target := range targets {
+				checkClassifiersAgree(t, mux, httptest.NewRequest(method, target, nil))
+			}
 		}
 	})
 
@@ -736,6 +1014,33 @@ func TestMiddleware(t *testing.T) {
 				name:          "the route named without its trailing separator",
 				path:          "/stream",
 				wantDeadlines: 0,
+			},
+			{
+				// ServeMux unescapes each literal segment before matching it, so
+				// this reaches the streaming handler; a thirty-second bound on it
+				// would cut the film off (#353).
+				name:          "an encoded letter in the stream literal still names the streaming route",
+				path:          "/%73tream/a-signed-token",
+				wantDeadlines: 0,
+			},
+			{
+				name:          "the encoded stream literal on its own",
+				path:          "/%73tream",
+				wantDeadlines: 0,
+			},
+			{
+				// An image is small enough for the JSON bound, encoded or not.
+				name:          "an encoded image route is still bounded",
+				path:          "/api/v1/image%73/im_abc123",
+				wantDeadlines: 1,
+			},
+			{
+				// The escaped separators keep this one segment under /api/v1/series/,
+				// which is where the mux sends it, so it is bounded like any other
+				// metadata request however its decoded form reads.
+				name:          "an escaped path whose decoded form names the stream is still bounded",
+				path:          "/api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx",
+				wantDeadlines: 1,
 			},
 		}
 
