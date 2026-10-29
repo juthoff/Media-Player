@@ -96,12 +96,8 @@ func (r *DeviceRepo) Revoke(ctx context.Context, id string) error {
 		if err != nil {
 			return fmt.Errorf("revoking a device: %w", err)
 		}
-		affected, err := result.RowsAffected()
-		if err != nil {
+		if err := requireAffected(result, ErrNotFound); err != nil {
 			return fmt.Errorf("revoking a device: %w", err)
-		}
-		if affected == 0 {
-			return fmt.Errorf("revoking a device: %w", ErrNotFound)
 		}
 		return nil
 	})

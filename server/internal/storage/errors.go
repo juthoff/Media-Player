@@ -258,3 +258,24 @@ func withoutPath(err error) error {
 	}
 	return err
 }
+
+// requireAffected answers whether a conditional write found its row: nil when
+// the statement affected at least one, miss when it affected none, and
+// RowsAffected's own error, unchanged, when the count could not be read.
+//
+// The error is checked before the count because a failing RowsAffected may
+// still report zero, and reading that zero first would turn a fault into a
+// miss. This driver never fails the call — see affected_internal_test.go — so
+// the branch is held there rather than through an index.
+//
+// miss comes back bare; each caller wraps or translates it with its own context.
+func requireAffected(result sql.Result, miss error) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return miss
+	}
+	return nil
+}

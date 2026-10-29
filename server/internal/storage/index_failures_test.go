@@ -121,9 +121,9 @@
 //     and that the row read before the failure did not come back alone
 //
 // Out of scope:
-//   - RowsAffected failing, Rollback failing and Commit failing, all three of
-//     which identity_failures_test.go and tx_test.go cover and explain. None of
-//     the four repositories here reads RowsAffected at all.
+//   - RowsAffected failing, Rollback failing and Commit failing, which
+//     affected_internal_test.go and tx_test.go cover and identity_failures_test.go
+//     explains. None of the four repositories here reads RowsAffected at all.
 //   - UpsertMany's per-row error return. It is upsertMediaFileOne's own error,
 //     which scenarios 129 and 130 reach through Upsert on the identical code
 //     path; repository_test.go's "a batch of files fails together when one

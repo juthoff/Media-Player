@@ -324,14 +324,7 @@ func (r *PairingRepo) Approve(ctx context.Context, userCodeHash string, now time
 		if err != nil {
 			return err
 		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected == 0 {
-			return ErrConflict
-		}
-		return nil
+		return requireAffected(result, ErrConflict)
 	})
 	if err != nil {
 		return library.Device{}, fmt.Errorf("approving a pairing attempt: %w", err)
@@ -517,12 +510,8 @@ func (r *PairingRepo) Claim(
 		if err != nil {
 			return err
 		}
-		affected, err := result.RowsAffected()
-		if err != nil {
+		if err := requireAffected(result, ErrNotFound); err != nil {
 			return err
-		}
-		if affected == 0 {
-			return ErrNotFound
 		}
 
 		// Read back rather than assembled here, so the device this response

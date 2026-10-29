@@ -125,14 +125,13 @@
 //     with each
 //
 // Out of scope:
-//   - The three RowsAffected error branches: device_repo.go:100-102,
-//     pairing_repo.go:324-326 and pairing_repo.go:418-420. sql.Result is a
+//   - RowsAffected failing in Revoke, Approve or Claim. sql.Result is a
 //     driverResult that forwards straight to the driver, and this driver's
 //     implementation — modernc.org/sqlite@v1.56.0/result.go:36-42 — returns a
 //     count it captured at Exec time with a nil error on every path, including
-//     the nil-receiver one. No index state reaches them, and reaching them at all
-//     would need the repositories to accept a driver a test could substitute,
-//     which is a source change this file is not the place for.
+//     the nil-receiver one, so no index state reaches that branch. All three
+//     methods read the count through requireAffected, whose error branch
+//     affected_internal_test.go covers with a staged sql.Result instead.
 //   - Rollback failing, and Commit failing, which tx_test.go covers and explains.
 //   - Hashing. This layer stores and matches whatever string it is handed;
 //     internal/auth is where the digests are asserted.
