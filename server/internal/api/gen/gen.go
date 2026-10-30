@@ -937,8 +937,8 @@ type NumberingMode string
 // fields, and deliberately unable to carry a `deviceCode`: an approver
 // never handles one, and a body that accepted both would turn this route
 // into a way to mint a token outright rather than to bless one being asked
-// for. Field names are matched without regard to case;
-// `ScanRequest.allowEmptyRoot` says exactly how, and why.
+// for. Field names are matched without regard to case, as `ScanRequest`
+// describes.
 type PairingApproval struct {
 	// UserCode The code displayed by the device. Retyped by hand, so it is
 	// normalised before it is compared: upper-cased, with spaces and `-`
@@ -959,8 +959,7 @@ type PairingApproval struct {
 // Closed to unknown fields — a body that also names a user code is rejected
 // rather than ignored, since accepting both would let a caller redeem an
 // attempt using only the code that was displayed. Field names are matched
-// without regard to case; `ScanRequest.allowEmptyRoot` says exactly how,
-// and why.
+// without regard to case, as `ScanRequest` describes.
 type PairingClaim struct {
 	// DeviceCode The `deviceCode` from `startPairing` or `issuePairing`. Bounded
 	// here so a value that could not be one is refused at the edge rather
@@ -993,8 +992,7 @@ type PairingPending struct {
 // `issuePairing`. Closed to unknown fields: a body naming a device
 // identifier, a token or a role is rejected rather than quietly ignored,
 // since none of those are a client's to choose. Field names are matched
-// without regard to case; `ScanRequest.allowEmptyRoot` says exactly how,
-// and why.
+// without regard to case, as `ScanRequest` describes.
 type PairingRequest struct {
 	// DeviceName A label for this device, shown to whoever approves the pairing so
 	// they can tell which device they are letting in. Supplied by the
@@ -1149,7 +1147,7 @@ type Progress struct {
 // identity" from a sentence in `Progress` into something a request
 // validator enforces: a body that tries to name a user or a device is
 // rejected rather than quietly ignored. Field names are matched without
-// regard to case; `ScanRequest.allowEmptyRoot` says exactly how, and why.
+// regard to case, as `ScanRequest` describes.
 type ProgressUpdate struct {
 	// Completed Mark the title finished. Omit it to let the server decide from how
 	// close the position is to the end; where it draws that line is a
@@ -1226,6 +1224,19 @@ type ScanReport struct {
 // ScanRequest Which libraries a scan should cover, how thoroughly it should probe them,
 // and whether it is allowed to empty one. Every field is optional; an empty
 // body scans everything incrementally. Closed to unknown fields.
+//
+// Field names in this and every other closed request body are matched
+// without regard to case: `allowemptyroot` and `ALLOWEMPTYROOT` both bind
+// to `allowEmptyRoot` exactly as the name shown does, and a name is
+// refused as unknown only when it matches no declared field under any
+// casing. The match is Unicode simple case folding, which is wider than
+// ASCII case — `ſ` (U+017F) matches `s` — but no two field names a single
+// body declares fold together, so a name can only ever bind the one field
+// its correctly-cased form would. When a body sends two spellings of the
+// same field, the later one wins. Send names exactly as shown regardless;
+// that is what every example on this page does. See
+// [ADR 0018](../docs/decisions/0018-match-closed-body-field-names-without-regard-to-case.md)
+// for why this is accepted rather than tightened.
 type ScanRequest struct {
 	// AllowEmptyRoot Allow a library root that walked to nothing to be reconciled anyway.
 	// Requires `libraryIds`, and names the roots it applies to.
@@ -1276,21 +1287,10 @@ type ScanRequest struct {
 	// Send it only for a root confirmed by hand to be genuinely empty. It is
 	// independent of `full`, and neither implies the other.
 	//
-	// The server matches this field's name case-insensitively, along with
-	// every other field in a closed request body (`libraryIds` and `full`
-	// above included): `allowemptyroot` and `ALLOWEMPTYROOT` both bind here
-	// exactly as `allowEmptyRoot` does. That follows from how a closed body
-	// is enforced: a name is rejected only once it matches no declared
-	// field at all, and a name matches a field when the two are equal under
-	// Unicode simple case folding — wider than ASCII case, so `ſ` (U+017F)
-	// matches `s`, although no two field names this API declares fold
-	// together. It is accepted rather than tightened because it exposes
-	// nothing: every closed body is either sent by a caller whose admin or
-	// device token has already been accepted, or — `PairingRequest` on
-	// `startPairing` and `PairingClaim` on `claimPairing`, which take no
-	// credential — declares a single field, which a folded name can only
-	// ever bind to that one field. Send the name as shown regardless, since that is
-	// what every other client and every example on this page does.
+	// Like every field here, its name is matched without regard to case, as
+	// `ScanRequest` describes, so a mis-cased `allowemptyroot` is honoured
+	// rather than refused. That matters most on this field, since it is the
+	// one that authorises the removal above. Send it as shown.
 	//
 	//
 	// Example: false

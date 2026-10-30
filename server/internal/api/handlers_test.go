@@ -1466,7 +1466,7 @@ func TestScanHandlers(t *testing.T) {
 				want: scanner.Request{LibraryIDs: []string{"lb_x7a2"}, AllowEmptyRoot: true},
 			},
 			{
-				// #99 accepted encoding/json's case-insensitive name matching on a
+				// #99 (ADR 0018) accepted encoding/json's case-insensitive name matching on a
 				// closed body rather than tightening it. These rows pin that it binds,
 				// so a decoder that matched exactly would fail here instead of quietly
 				// refusing what the contract's ScanRequest says is accepted.
@@ -1650,7 +1650,7 @@ func TestScanHandlers(t *testing.T) {
 				wantDetails: "libraryIds",
 			},
 			{
-				// A mis-cased name binds (#99), so it must meet every check the
+				// A mis-cased name binds (#99, ADR 0018), so it must meet every check the
 				// exactly cased one does. Details is the contract's spelling, not
 				// the key the client sent, and a name that stopped binding would
 				// turn each of these into an unknown-field refusal with no details.
@@ -2329,7 +2329,7 @@ func TestRequestBodyGuards(t *testing.T) {
 	t.Run("a field name in another case binds as the declared one", func(t *testing.T) {
 		t.Parallel()
 
-		// #99 accepted encoding/json's case-insensitive name matching on every closed
+		// #99 (ADR 0018) accepted encoding/json's case-insensitive name matching on every closed
 		// body rather than tightening it. Every field below except startScan's is one
 		// the operation cannot answer its success status without, so an upper-cased
 		// name that no longer bound would be refused or would miss. startScan's

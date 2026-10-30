@@ -83,15 +83,20 @@ const notJSONMessage = "request body must be sent as application/json"
 // mis-cased name reaching the scanner as the declared field, and the later of
 // two spellings of one field winning; TestRequestBodyGuards shows every
 // operation that reads a body answering its success status with every name
-// upper-cased; TestPairingHandlers shows a mis-cased code still refused across
-// the claim/approval boundary; and TestContract shows that no two closed-body
-// names fold together.
+// upper-cased; TestPairingHandlers shows that a mis-cased name for the code the
+// other side of the claim/approval boundary holds still matches nothing and is
+// refused; and TestContract shows that no two closed-body names fold together.
 //
-// ScanRequest.allowEmptyRoot's own description carries the sharpest instance,
-// since it is the one field here that lets a scan tombstone a whole root's
-// titles. A tombstone is not yet a deletion, but a title whose file does not
-// come back is reaped for good once the retention window passes, or sooner when
-// a later scan needs its row gone (docs/decisions/0011, 0013 and 0014).
+// The decision itself, with the alternatives it was weighed against, is
+// docs/decisions/0018; this comment keeps how the decoder produces it and which
+// callers the exposure argument rests on, since those change with the code.
+// The contract states the rule once, on ScanRequest's schema description, and
+// every other closed body points there. ScanRequest.allowEmptyRoot is the
+// sharpest instance, since it is the one field here that lets a scan tombstone
+// a whole root's titles. A tombstone is not yet a deletion, but a title whose
+// file does not come back is reaped for good once the retention window passes,
+// or sooner when a later scan needs its row gone (docs/decisions/0011, 0013 and
+// 0014).
 //
 // An over-limit body comes back as the *http.MaxBytesError itself, which
 // rejectBody answers with 400 like any other bad body, not with the 413 a reader

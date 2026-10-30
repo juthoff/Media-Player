@@ -746,7 +746,7 @@ func TestPairingHandlers(t *testing.T) {
 				body: `{"deviceCode":"8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN","userCode":"KRPD-9F4T"}`,
 			},
 			{
-				// Field names match case-insensitively (#99), and that must not
+				// Field names match case-insensitively (#99, ADR 0018), and that must not
 				// become a way round the closed body: a mis-cased user code still
 				// matches nothing a claim declares. Ignored rather than refused, the
 				// unknown device code would answer 404 here instead.
@@ -877,7 +877,7 @@ func TestPairingHandlers(t *testing.T) {
 		// that the attempt it named is still waiting to be approved.
 		t.Parallel()
 
-		// Field names match case-insensitively (#99), so the closed body is what keeps
+		// Field names match case-insensitively (#99, ADR 0018), so the closed body is what keeps
 		// a device code off this route whatever case its name arrives in. The user
 		// code is a real one, so a body that bound it and dropped the extra field
 		// would approve the attempt; the approval afterwards shows it did not.

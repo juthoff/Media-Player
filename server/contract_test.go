@@ -71,7 +71,7 @@
 //     checks: the ordered property set of every request-body schema against a
 //     table that must name each one the document uses, and on PairingClaim and
 //     PairingApproval that the other operation's code is absent. Because the
-//     server binds a field name in any case (#99), this set is also every name
+//     server binds a field name in any case (#99, ADR 0018), this set is also every name
 //     a client may send and have bound
 //  13. no closed request body declares two names that differ only in case —
 //     checks: every pair of property names within each distinct closed
@@ -1477,7 +1477,7 @@ func TestContract(t *testing.T) {
 		t.Parallel()
 
 		// Every request body is pinned, not only the two pairing ones. readBody
-		// matches field names case-insensitively (#99), so the property set is also
+		// matches field names case-insensitively (#99, ADR 0018), so the property set is also
 		// the set of names a client may send in any case; a field added, dropped or
 		// renamed is a change to what a body binds, and should fail here until
 		// someone writes down why.
@@ -1602,7 +1602,7 @@ func TestContract(t *testing.T) {
 		// its property names under case folding.
 		t.Parallel()
 
-		// readBody accepts a field name in any case (#99). That is unambiguous only
+		// readBody accepts a field name in any case (#99, ADR 0018). That is unambiguous only
 		// while no two declared names fold to the same string; two that did would
 		// leave one wire key free to bind either field, and which one would be a
 		// detail of the decoder rather than anything the contract says.

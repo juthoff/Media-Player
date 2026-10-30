@@ -14,6 +14,8 @@ already in force in `.npmrc` and [`architecture.md`](../architecture.md) before
 the record was written; it transcribes an existing rule rather than settling a
 new question. A record may postdate the rule it explains — what it may not do
 is postdate it silently, which is why its **Status** carries both dates.
+[0018](0018-match-closed-body-field-names-without-regard-to-case.md) is the same
+kind: it gathers a decision first recorded in a code comment and the contract.
 
 | # | Decision |
 |---|---|
@@ -34,6 +36,7 @@ is postdate it silently, which is why its **Status** carries both dates.
 | [0015](0015-seal-the-index-pools-once-open-has-filled-them.md) | Seal the index pools once Open has filled them |
 | [0016](0016-metadata-comes-from-sidecars-not-the-network.md) | Metadata comes from sidecar files, not the network |
 | [0017](0017-answer-only-to-host-names-public-dns-cannot-produce.md) | Answer only to host names public DNS cannot produce |
+| [0018](0018-match-closed-body-field-names-without-regard-to-case.md) | Match closed-body field names without regard to case |
 
 ## Writing a new one
 
