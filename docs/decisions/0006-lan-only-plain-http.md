@@ -9,6 +9,8 @@ Corrected 2026-09-06 for
 but two statements of fact in it do not — see **Corrections** at the end.
 Extended 2026-10-29 by [0016](0016-metadata-comes-from-sidecars-not-the-network.md), which rules
 out fetching a title's metadata from the network on the strength of this record.
+Extended 2026-10-30 by [0017](0017-answer-only-to-host-names-public-dns-cannot-produce.md), which
+enforces against DNS rebinding the boundary this record assumes.
 
 ## Context
 

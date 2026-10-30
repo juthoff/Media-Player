@@ -90,6 +90,37 @@
 // and a feature film, and internal/streaming sets its own rolling idle deadline
 // as it copies instead.
 //
+// # Which hosts the server answers to
+//
+// Before anything asks what a request wants, checkHost asks which server it
+// was addressed to. The name it carries — the Host header, or the authority of
+// an absolute-form request line, which net/http prefers — must be one public
+// DNS could not have produced: an IP literal, port and IPv6 zone tolerated;
+// localhost; a single label; a name under .local, .home.arpa or .internal; or
+// one of the exact names the operator configured as Options.AllowedHosts.
+// ASCII case and one trailing dot are ignored, and a configured name matches
+// itself only, never a subdomain. Anything else is answered 421 with
+// misdirected_request, and the refusal is logged once at WARN naming the host,
+// stripped and capped, since that line is how an operator learns which name a
+// locked-out device is using.
+//
+// The reason is DNS rebinding (#372, ADR 0017). ADR 0006's boundary is a
+// direct connection from the LAN, and a household browser sits inside it: a
+// page on the internet can re-point its own name at this server's address,
+// and the browser then sends that page's requests here as same-origin and
+// lets it read the answers. The name is the one thing such a request cannot
+// choose.
+//
+// The check sits in the chain after the write deadline and ahead of
+// authentication, so a refused request is still logged, recovered and
+// bounded, and learns nothing the inner layers would have said: not 401
+// against 404, not whether a credential would do, and nothing against the
+// pairing limiter's budget. Origin is deliberately not consulted. A rebinding
+// page is same-origin, so its Origin names the same host its Host does and
+// adds nothing; a cross-origin page cannot read a response in the first
+// place, and what it can still send blind is the body media-type rule's
+// concern (#359), not this one's.
+//
 // # What authenticates, and where
 //
 // Every route does, except five. The authenticate middleware refuses a request

@@ -32,10 +32,12 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -474,6 +476,7 @@ func run(
 		StartedAt:    startedAt,
 		ThumbnailDir: cfg.ThumbnailDir(),
 		LibraryIDs:   libraryIDs(libraries),
+		AllowedHosts: cfg.HTTP.AllowedHosts,
 	})
 	if err != nil {
 		return err
@@ -764,6 +767,41 @@ func numberingOverrides(cfg config.Config) map[string]map[string]naming.Override
 	return overrides
 }
 
+// privateTLDs are top-level labels that routers and home networks use and that
+// are not delegated in the public root zone, so no outside party can publish a
+// name under them. home, corp and mail are ones ICANN has declined to delegate;
+// test, example, invalid and localhost are reserved by RFC 2606 and RFC 6761;
+// lan, localdomain, intranet and private are simply undelegated conventions.
+// The three zones checkHost answers without configuration are left out, since
+// a name under them never needs an entry.
+var privateTLDs = map[string]bool{
+	"lan": true, "home": true, "corp": true, "mail": true, "localdomain": true,
+	"intranet": true, "private": true, "test": true, "example": true,
+	"invalid": true, "localhost": true,
+}
+
+// underPublicTLD reports whether host, an http.allowedHosts entry as
+// internal/config normalised it, ends in a label that is not one of
+// privateTLDs — the case where listing it reopens DNS rebinding for that name.
+// An address or a single label is never under a TLD at all.
+func underPublicTLD(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	dot := strings.LastIndexByte(host, '.')
+	if dot < 0 {
+		return false
+	}
+	switch tld := host[dot+1:]; tld {
+	case "local", "internal":
+		return false
+	case "arpa":
+		return !strings.HasSuffix(host, ".home.arpa")
+	default:
+		return !privateTLDs[tld]
+	}
+}
+
 // warnAboutConfiguration reports the settings that are legal but probably not
 // what was intended, or that trade away a protection the household should know
 // it gave up, without refusing to start.
@@ -879,6 +917,21 @@ func warnAboutConfiguration(ctx context.Context, logger *slog.Logger, cfg config
 				"only rotating the signing key does",
 			"lifetime", cfg.Streaming.Lifetime,
 			"default", streaming.DefaultLifetime)
+	}
+
+	// Legal, and sometimes the only name a household has, but each such entry
+	// hands back the protection http.allowedHosts exists for: whoever controls
+	// the zone above it can publish that exact name, and a browser resolving
+	// through DNS over HTTPS before falling back to the router can be rebound
+	// through it (ADR 0017). Logged per entry so the household can see which.
+	for _, host := range cfg.HTTP.AllowedHosts {
+		if underPublicTLD(host) {
+			logger.WarnContext(ctx,
+				"an allowed host name sits under a top-level domain that exists in public DNS; "+
+					"whoever controls that zone can publish the same name and rebind a browser to this "+
+					"server through it — prefer the address or a name under .lan, .home.arpa or .local",
+				"host", host)
+		}
 	}
 
 	for _, lib := range cfg.Libraries {

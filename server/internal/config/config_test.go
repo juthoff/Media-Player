@@ -17,7 +17,7 @@
 //  1. the defaults are a configuration the server can start on — checks:
 //     HTTP.Addr, HTTP.MaxConnections, HTTP.MaxConnectionsPerAddress,
 //     HTTP.MaxConnectionsPerAddressGroup and that per-address < group < total,
-//     Data.Dir, Log.Level, Log.Format,
+//     HTTP.AllowedHosts, Data.Dir, Log.Level, Log.Format,
 //     Scan.Extensions, Streaming.SigningKey, Streaming.Lifetime,
 //     Streaming.IdleTimeout, Runtime.MemoryLimitMiB, Libraries, and that
 //     Validate accepts the result
@@ -119,7 +119,7 @@ func TestConfig(t *testing.T) {
 
 	t.Run("the defaults are a configuration the server can start on", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, the three HTTP connection caps and
-		// their ordering, Data.Dir, Log.Level, Log.Format,
+		// their ordering, HTTP.AllowedHosts, Data.Dir, Log.Level, Log.Format,
 		// Scan.Extensions, Streaming.SigningKey, Runtime.MemoryLimitMiB,
 		// Libraries, and Validate's result.
 		t.Parallel()
@@ -169,6 +169,14 @@ func TestConfig(t *testing.T) {
 			t.Errorf("HTTP.MaxConnectionsPerAddressGroup = %d is not below HTTP.MaxConnections = "+
 				"%d; a group cap at or above the total never binds",
 				cfg.HTTP.MaxConnectionsPerAddressGroup, cfg.HTTP.MaxConnections)
+		}
+		// No extra names by default: the names nobody has to configure — an
+		// address, localhost, a single label, a .local name — are what a fresh
+		// checkout is reached by, and any other name is one this household
+		// chose and has to say so.
+		if got := cfg.HTTP.AllowedHosts; len(got) != 0 {
+			t.Errorf("HTTP.AllowedHosts = %v, want none — a default name would be one a "+
+				"rebinding page might own", got)
 		}
 		if got, want := cfg.Data.Dir, "data"; got != want {
 			t.Errorf("Data.Dir = %q, want %q", got, want)
@@ -334,6 +342,10 @@ func TestConfig(t *testing.T) {
 		// A positive value is an operator opting in to a heap ceiling, not a
 		// malformed setting.
 		cfg.Runtime.MemoryLimitMiB = 512
+		// A name under a router's own zone, a single label, an address — which
+		// needs no entry but is no mistake either — and a label with an
+		// underscore, which some routers hand out from a device's own name.
+		cfg.HTTP.AllowedHosts = []string{"media.fritz.box", "nas", "192.168.1.10", "under_score.lan", "xn--strae-oqa.lan"}
 
 		if err := cfg.Validate(); err != nil {
 			t.Errorf("Validate() = %v, want nil", err)
@@ -626,6 +638,83 @@ func TestConfig(t *testing.T) {
 				wantProblems: 1,
 				want:         []string{"scan.extensions[1]", ".mov", "thumbnails"},
 				unwanted:     []string{"scan.extensions[0]"},
+			},
+			{
+				name:         "an empty allowed host, which no request could ever name",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"media.lan", ""} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[1]: must not be empty"},
+				unwanted:     []string{"http.allowedHosts[0]"},
+			},
+			{
+				name: "an allowed host with a leading dot, which reads as a suffix but would " +
+					"match nothing",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{".fritz.box"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", ".fritz.box", "exactly"},
+			},
+			{
+				name:         "an allowed host with a port",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"nas:8080"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "nas:8080", "host name alone"},
+			},
+			{
+				name:         "an allowed host written as a URL",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"http://nas"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "http://nas", "host name alone"},
+			},
+			{
+				name:         "an allowed host with a path",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"nas/x"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "nas/x", "host name alone"},
+			},
+			{
+				name:         "an allowed host written as a wildcard",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"*.lan"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "*.lan", "host name alone"},
+			},
+			{
+				name:         "a bracketed IPv6 address, which needs no entry and is not a host name",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"[::1]"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "[::1]", "host name alone"},
+			},
+			{
+				name:         "a bare IPv6 address, which reads as a name with a port",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"fe80::1"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "fe80::1", "host name alone"},
+			},
+			{
+				name: "an allowed host outside ASCII, which a browser would send in its " +
+					"punycode form and so never match",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"straße.lan"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "straße.lan", "xn--"},
+			},
+			{
+				name: "an allowed host with a label longer than DNS allows",
+				mutate: func(c *config.Config) {
+					c.HTTP.AllowedHosts = []string{strings.Repeat("a", 64) + ".lan"}
+				},
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "not a valid host name"},
+			},
+			{
+				name:         "an allowed host with a trailing dot left over after normalising",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"media.lan."} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "not a valid host name"},
+			},
+			{
+				name:         "an allowed host with an empty label",
+				mutate:       func(c *config.Config) { c.HTTP.AllowedHosts = []string{"media..lan"} },
+				wantProblems: 1,
+				want:         []string{"http.allowedHosts[0]", "not a valid host name"},
 			},
 			{
 				name: "a negative memory limit, which debug.SetMemoryLimit would silently leave " +

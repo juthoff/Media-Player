@@ -89,6 +89,12 @@
 //     The other half of scenario 6: that one pins what the unauthenticated
 //     probe may say, this one pins what the operation the detail moved to must
 //     go on saying
+//  16. every operation declares a 421 referencing MisdirectedRequest — checks:
+//     the `'421'` entry under every operation's responses, that its `$ref` is
+//     exactly `#/components/responses/MisdirectedRequest`, and that the
+//     component resolves to the `Error` schema. Scenario 10 and this one share
+//     a table: the server refuses a host name a DNS-rebinding page could carry
+//     before it looks at the route (#372), so every operation can answer it
 //
 // Out of scope:
 //   - Structural validity of the document (`redocly lint` in CI owns that) and
@@ -1316,76 +1322,103 @@ func TestContract(t *testing.T) {
 		}
 	})
 
-	t.Run("every operation declares a 500 referencing InternalError", func(t *testing.T) {
-		// Attributes checked: the `'500'` entry under every operation's
-		// `responses`, that its `$ref` is exactly the InternalError component
-		// rather than an inline response, that the component exists, and that
-		// it resolves to the Error schema.
-		t.Parallel()
+	// Scenarios 10 and 16: the responses every operation can give, whatever it
+	// does. Universally quantified over every operation rather than over a named
+	// list, unlike the 429 scenario above, because neither depends on the
+	// handler: a panic recovered from any handler at all renders as the 500, and
+	// the host check that answers 421 runs before any handler is chosen.
+	universalResponses := []struct {
+		// status is the response key every operation must declare.
+		status string
+		// component is the shared response that key must reference.
+		component string
+		// missing is what a client generated without the declaration would lack,
+		// for the failure message.
+		missing string
+	}{
+		{
+			status:    "500",
+			component: "InternalError",
+			missing:   "branch for an unexpected failure",
+		},
+		{
+			status:    "421",
+			component: "MisdirectedRequest",
+			missing:   "branch for a host name the server refuses to answer to",
+		},
+	}
 
-		// Universally quantified over every operation rather than over a named
-		// list, unlike the 429 scenario above: every operation can answer this
-		// one, including getHealth, since a panic recovered from any handler at
-		// all renders through it. A floor first, on the same defence every
-		// other universally-quantified scenario in this file takes: without it,
-		// a `paths:` key renamed out from under `operations` would make this
-		// loop run zero times and report nothing wrong.
-		ops := operations(root)
-		if len(ops) == 0 {
-			t.Fatal("the document declares no operations, so this scenario would pass vacuously")
-		}
-
-		const ref500 = "#/components/responses/InternalError"
-
-		for _, op := range ops {
-			t.Run(op.id, func(t *testing.T) {
-				t.Parallel()
-
-				internal := field(field(op.node, "responses"), "500")
-				if internal == nil {
-					var declared []string
-					for _, response := range entries(field(op.node, "responses")) {
-						declared = append(declared, response.key)
-					}
-					t.Fatalf("%s (%s) declares no 500 response (it has %s); a client generated "+
-						"from this document would have no branch for an unexpected failure",
-						op.route(), op.id, strings.Join(declared, ", "))
-				}
-
-				// An inline response is rejected here, unlike the 429 scenario's
-				// tolerance for one: the whole point of a shared component is
-				// that one sentence is inherited by all three generated clients,
-				// and an inline 500 would silently opt one operation out of that.
-				ref := text(field(internal, "$ref"))
-				if ref != ref500 {
-					t.Fatalf("%s (%s): the 500 is %q, want a $ref to %s",
-						op.route(), op.id, ref, ref500)
-				}
-			})
-		}
-
-		t.Run("InternalError resolves to the Error schema", func(t *testing.T) {
-			// Without this, every operation above could point at a component
-			// whose body drifted to something no generated client can decode as
-			// the shared Error type.
+	for _, universal := range universalResponses {
+		t.Run("every operation declares a "+universal.status+" referencing "+universal.component, func(t *testing.T) {
+			// Attributes checked: the entry under every operation's `responses`,
+			// that its `$ref` is exactly the shared component rather than an
+			// inline response, that the component exists, and that it resolves
+			// to the Error schema.
 			t.Parallel()
 
-			defined := field(field(root, "components"), "responses")
-			internalError := field(defined, "InternalError")
-			if internalError == nil {
-				t.Fatal("components.responses.InternalError is not defined, though every operation references it")
+			// A floor first, on the same defence every other
+			// universally-quantified scenario in this file takes: without it, a
+			// `paths:` key renamed out from under `operations` would make this
+			// loop run zero times and report nothing wrong.
+			ops := operations(root)
+			if len(ops) == 0 {
+				t.Fatal("the document declares no operations, so this scenario would pass vacuously")
 			}
-			schemaRef := text(field(field(field(field(internalError, "content"), "application/json"), "schema"), "$ref"))
-			const wantSchema = "#/components/schemas/Error"
-			if schemaRef != wantSchema {
-				t.Fatalf("InternalError's application/json schema is %q, want %q", schemaRef, wantSchema)
+
+			wantRef := "#/components/responses/" + universal.component
+
+			for _, op := range ops {
+				t.Run(op.id, func(t *testing.T) {
+					t.Parallel()
+
+					declared := field(field(op.node, "responses"), universal.status)
+					if declared == nil {
+						var keys []string
+						for _, response := range entries(field(op.node, "responses")) {
+							keys = append(keys, response.key)
+						}
+						t.Fatalf("%s (%s) declares no %s response (it has %s); a client generated "+
+							"from this document would have no %s",
+							op.route(), op.id, universal.status, strings.Join(keys, ", "), universal.missing)
+					}
+
+					// An inline response is rejected here, unlike the 429
+					// scenario's tolerance for one: the whole point of a shared
+					// component is that one sentence is inherited by all three
+					// generated clients, and an inline one would silently opt one
+					// operation out of that.
+					ref := text(field(declared, "$ref"))
+					if ref != wantRef {
+						t.Fatalf("%s (%s): the %s is %q, want a $ref to %s",
+							op.route(), op.id, universal.status, ref, wantRef)
+					}
+				})
 			}
-			if field(field(root, "components"), "schemas") == nil ||
-				field(field(field(root, "components"), "schemas"), "Error") == nil {
-				t.Fatal("components.schemas.Error is not defined, though InternalError references it")
-			}
+
+			t.Run(universal.component+" resolves to the Error schema", func(t *testing.T) {
+				// Without this, every operation above could point at a component
+				// whose body drifted to something no generated client can decode
+				// as the shared Error type.
+				t.Parallel()
+
+				defined := field(field(root, "components"), "responses")
+				response := field(defined, universal.component)
+				if response == nil {
+					t.Fatalf("components.responses.%s is not defined, though every operation references it",
+						universal.component)
+				}
+				schemaRef := text(field(field(field(field(response, "content"), "application/json"), "schema"), "$ref"))
+				const wantSchema = "#/components/schemas/Error"
+				if schemaRef != wantSchema {
+					t.Fatalf("%s's application/json schema is %q, want %q", universal.component, schemaRef, wantSchema)
+				}
+				if field(field(root, "components"), "schemas") == nil ||
+					field(field(field(root, "components"), "schemas"), "Error") == nil {
+					t.Fatalf("components.schemas.Error is not defined, though %s references it", universal.component)
+				}
+			})
 		})
-	})
+	}
 
 	t.Run("every request body is closed to unknown fields", func(t *testing.T) {
 		// Attributes checked, per request body in the document: the `$ref` on its

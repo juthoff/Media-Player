@@ -287,18 +287,17 @@ func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request) {
 // from the empty-pattern case above: a caller with a right path and no token
 // would look identical to one with a wrong path entirely. Rejected in part
 // on a reachability boundary of a direct TCP connection to this port, which
-// today is the LAN (ADR 0006, as corrected for #31) — a boundary this server
-// enforces nowhere else: nothing here validates Host or Origin, so a browser
-// a household member has open on any internet page can be made to treat a
-// LAN address as same-origin by DNS rebinding, and would recover this same
-// fingerprint from outside it — see #372, which tracks that boundary itself
-// rather than this one residual of it. Both halves of the decision as it
-// stands are pinned by auth_test.go: an unmatched path answering 404 rather
-// than 401 ("a path that matches no route"), and every registered route
-// answering 401 with no credential regardless of tier ("every generated
-// route requires a credential"). Which tier a route is in is a separate
-// disclosure refuseAdmin's own 403 makes to a caller already holding a
-// valid device token; see its doc.
+// today is the LAN (ADR 0006, as corrected for #31). A browser a household
+// member has open on any internet page could once cross that boundary by DNS
+// rebinding and recover this same fingerprint from outside it; checkHost now
+// refuses such a request by the name it carries before it reaches this
+// function (ADR 0017, #372), so the probe needs a host already on the LAN.
+// Both halves of the decision as it stands are pinned by auth_test.go: an
+// unmatched path answering 404 rather than 401 ("a path that matches no
+// route"), and every registered route answering 401 with no credential
+// regardless of tier ("every generated route requires a credential"). Which
+// tier a route is in is a separate disclosure refuseAdmin's own 403 makes to
+// a caller already holding a valid device token; see its doc.
 func requirementFor(pattern string) requirement {
 	switch {
 	case pattern == "" || pattern == "/":

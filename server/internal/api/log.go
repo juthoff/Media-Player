@@ -46,12 +46,21 @@ func levelFor(status int) slog.Level {
 // household member's device made the request, and it distinguishes nothing
 // useful in the ordinary case where every request comes from the same handful
 // of phones.
+//
+// The host is present only on a 421, where it is the reason for the answer:
+// an operator reading the log needs it to know which name to add to
+// http.allowedHosts. On every other request it is one of the names the server
+// answers to and says nothing new.
 func attrs(r *http.Request, rec *recorder, elapsed time.Duration) []slog.Attr {
-	return []slog.Attr{
+	record := []slog.Attr{
 		slog.String("method", r.Method),
 		slog.String("path", redactPath(r)),
 		slog.Int("status", rec.status),
 		slog.Int64("bytes", rec.bytes),
 		slog.Int64("duration_ms", elapsed.Milliseconds()),
 	}
+	if rec.status == http.StatusMisdirectedRequest {
+		record = append(record, slog.String("host", loggableHost(r)))
+	}
+	return record
 }

@@ -239,6 +239,10 @@ const (
 	// address that opened it, so a value that did not match would leave the
 	// harness pairing a device no request could have produced.
 	testClientAddr = "192.0.2.1"
+	// harnessHost is the Host httptest.NewRequest writes on every request it
+	// builds. It is a name public DNS can resolve, which the server refuses
+	// unless it was configured to answer to it, so the harness configures it.
+	harnessHost = "example.com"
 )
 
 // testHandler is the server's real handler together with the credentials the
@@ -362,6 +366,11 @@ func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.De
 // the first request arrives, mirroring main.go and newStreamer's Roots. A
 // scenario about a root the boot was not configured with passes the set itself,
 // and a non-nil empty one is a boot that configured none.
+//
+// AllowedHosts left nil defaults to harnessHost, the name every request the
+// harness builds carries, so the host check passes them all. A scenario about
+// what a server answers with nothing configured passes a non-nil empty set,
+// which is that server.
 func newHandler(t *testing.T, opts api.Options) http.Handler {
 	t.Helper()
 
@@ -382,6 +391,9 @@ func newHandler(t *testing.T, opts api.Options) http.Handler {
 	}
 	if opts.ThumbnailDir == "" {
 		opts.ThumbnailDir = t.TempDir()
+	}
+	if opts.AllowedHosts == nil {
+		opts.AllowedHosts = []string{harnessHost}
 	}
 	// Built once here as well, so that a misconfigured harness fails on the test
 	// goroutine. New checks nothing about the library set, so the lazy build

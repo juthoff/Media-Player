@@ -202,6 +202,18 @@ carry a credential of their own, and the two pairing operations, which are the
 only route this API has from no credential to a credential and are rate-limited
 for exactly that reason.
 
+Ahead of every one of those credentials, a request is asked which server it was
+addressed to. `server/internal/api/hostcheck.go` sits in the middleware chain
+between the write deadline and authentication and refuses, with `421`, any
+request whose `Host` names something public DNS could have produced — so a web
+page that re-points its own domain at the server, and is therefore same-origin
+to the browser, gets nothing back: not a route, not a `401`, and nothing against
+the pairing rate limit. IP addresses, `localhost`, single-label names and names
+under `.local`, `.home.arpa` and `.internal` are answered without configuration,
+and anything else has to be listed; see
+[0017](decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)
+and the [README](../README.md#configuration).
+
 Both kinds of traffic share one listener, and it is bounded before either
 credential is looked at, because a connection that never sends a request is
 still memory on a 1 GB Pi and authentication is per request. Three caps, all

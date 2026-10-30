@@ -170,8 +170,8 @@ type Config struct {
 	// folded into Scan.
 	Runtime Runtime
 	// Libraries are the configured roots of the collection, in the order they
-	// were declared. This is the only setting that cannot come from the
-	// environment or a flag.
+	// were declared. Like Scan.Extensions, it cannot come from the environment
+	// or a flag; see the package doc for why.
 	Libraries []Library
 }
 
@@ -260,6 +260,29 @@ type HTTP struct {
 	// unbounded case, where any number of addresses in one /64 each count
 	// afresh.
 	MaxConnectionsPerAddressGroup int
+
+	// AllowedHosts are further host names the server answers to, beyond the
+	// ones it answers to without configuration: an IP address, localhost, a
+	// name of a single label, and a name under .local, .home.arpa or
+	// .internal. Every other name a request carries is refused with 421.
+	//
+	// The refusal is what keeps the LAN-only boundary (ADR 0006) from being
+	// crossed by DNS rebinding: a page on the internet can point its own name
+	// at this server's address, and a browser then reads the answers as
+	// same-origin, but it cannot make its requests carry a name public DNS
+	// could never have given it (ADR 0017). A household reaching the server by
+	// a name its router hands out, such as nas.lan, lists that name here. Each
+	// entry matches exactly, ignoring ASCII case and a trailing dot: no
+	// wildcards and no suffixes, since a suffix is only safe for a zone the
+	// household controls and one exact name covers the real case.
+	//
+	// An entry under a TLD that exists in public DNS gives that protection up
+	// for that one name. fritz.box is the common case: .box is a real TLD, so
+	// whoever controls the zone can publish the exact name, and a browser that
+	// resolves through DNS over HTTPS before falling back to the router can be
+	// rebound through it. cmd/mediaserver warns at startup about every entry
+	// whose last label is not one routers use privately.
+	AllowedHosts []string
 }
 
 // Data is where the server's own state is written.
@@ -629,9 +652,103 @@ func (c Config) Validate() error {
 				"overflowing, %d", c.Runtime.MemoryLimitMiB, maxMemoryLimitMiB))
 	}
 
+	problems = append(problems, c.validateAllowedHosts()...)
 	problems = append(problems, c.validateLibraries()...)
 
 	return errors.Join(problems...)
+}
+
+// maxHostLabel is the longest a single dot-separated label of a DNS name may
+// be (RFC 1035).
+const maxHostLabel = 63
+
+// hostNameSyntax lists what a request's name could carry but an allowed host
+// never should: the pieces of a URL around a name, and a wildcard. Any of
+// them means the entry was written as something other than a bare name, and
+// would match no request.
+const hostNameSyntax = ":/*[]@?#% \t"
+
+// validateAllowedHosts checks HTTP.AllowedHosts, one problem per entry at
+// most, with the advice that entry needs. Each rule guards against a list the
+// server would accept and then never match, which locks out the very name the
+// operator meant to add.
+func (c Config) validateAllowedHosts() []error {
+	var problems []error
+	for i, host := range c.HTTP.AllowedHosts {
+		switch {
+		case host == "":
+			problems = append(problems, fmt.Errorf("http.allowedHosts[%d]: must not be empty", i))
+		case strings.HasPrefix(host, "."):
+			problems = append(problems, fmt.Errorf(
+				"http.allowedHosts[%d]: %q starts with a dot; entries match exactly — "+
+					"names under .local, .home.arpa and .internal need no entry", i, host))
+		case strings.ContainsAny(host, hostNameSyntax):
+			problems = append(problems, fmt.Errorf(
+				"http.allowedHosts[%d]: %q must be a host name alone, without a scheme, port, path or "+
+					"wildcard — IP addresses need no entry", i, host))
+		case !isASCII(host):
+			problems = append(problems, fmt.Errorf(
+				"http.allowedHosts[%d]: %q is not ASCII; write an internationalised name in its "+
+					"xn-- form, which is what a browser sends", i, host))
+		case !validHostName(host):
+			problems = append(problems, fmt.Errorf(
+				"http.allowedHosts[%d]: %q is not a valid host name — ASCII letters, digits, hyphens "+
+					"and underscores in dot-separated labels of at most %d characters", i, host, maxHostLabel))
+		}
+	}
+	return problems
+}
+
+// isASCII reports whether every byte of s is ASCII.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// validHostName reports whether host is made of dot-separated labels of one
+// to maxHostLabel letters, digits, hyphens and underscores. Underscores are
+// outside the hostname grammar but inside what routers hand out from a
+// device's own name, and a browser sends them unchanged.
+//
+// A trailing root dot is not allowed here: normalize has already removed the
+// one a person may write, so a dot still trailing means there were two, and
+// the empty label it leaves is refused like any other.
+func validHostName(host string) bool {
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > maxHostLabel {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			b := label[i]
+			if !('a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '-' || b == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// asciiLower lowercases the ASCII letters of s and nothing else. Not
+// strings.ToLower: Unicode case mapping turns U+212A KELVIN SIGN into k, which
+// would make a non-ASCII entry ASCII before validateAllowedHosts could refuse
+// it — and the name a browser sends would still be a different one.
+//
+// internal/api keeps its own asciiLower for the request side, rather than
+// importing this package to share one, for the reason overridableMode gives
+// about internal/scanner: api.Options carries no dependency on
+// internal/config. The two must lowercase the same bytes, so change both
+// together.
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, s)
 }
 
 // validateLibraries checks the library roots, which carry most of what a human
@@ -808,6 +925,13 @@ func (c *Config) normalize() {
 	c.Scan.Extensions = slices.Clone(c.Scan.Extensions)
 	for i, ext := range c.Scan.Extensions {
 		c.Scan.Extensions[i] = strings.ToLower(strings.TrimSpace(ext))
+	}
+	// Cloned for the same reason, and brought to the spelling a browser sends
+	// a name in — lowercase, without the root dot — so the server matches it
+	// with a plain lookup.
+	c.HTTP.AllowedHosts = slices.Clone(c.HTTP.AllowedHosts)
+	for i, host := range c.HTTP.AllowedHosts {
+		c.HTTP.AllowedHosts[i] = strings.TrimSuffix(asciiLower(strings.TrimSpace(host)), ".")
 	}
 }
 

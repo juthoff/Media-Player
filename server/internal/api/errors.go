@@ -5,9 +5,11 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // Error codes this server emits. The contract describes the set as open, so a
@@ -53,7 +55,17 @@ const (
 	codeInternal = "internal_error"
 	// codeScanInProgress is a second scan asked for while one is running.
 	codeScanInProgress = "scan_in_progress"
+	// codeMisdirected is a request naming a host this server does not answer
+	// to. Named by the contract, which declares the response carrying it on
+	// every operation. See checkHost.
+	codeMisdirected = "misdirected_request"
 )
+
+// maxLoggedHostBytes bounds how much of a refused Host value reaches the log.
+// 255 is the longest name DNS can carry; anything past it is not a name a
+// household could have meant, and the header is the caller's to make as long
+// as net/http's header limit allows.
+const maxLoggedHostBytes = 255
 
 // writeJSON writes v as a JSON response with the given status.
 //
@@ -154,6 +166,32 @@ func (s *Server) tooManyRequests(w http.ResponseWriter, r *http.Request, retryAf
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 
 	s.writeError(w, r, http.StatusTooManyRequests, codeRateLimited, message, "")
+}
+
+// misdirected answers a request naming a host this server does not answer to.
+//
+// It writes no log record of its own. The request line logRequest writes for
+// every response carries the refused name whenever the status is 421 (see
+// attrs), which is what an operator locked out by a name their router hands
+// out needs to see — and one record per refusal rather than two keeps a page
+// that rebound its name and loops on fetch from doubling what it costs the
+// log. The body does not echo the name, for the reason missing gives.
+func (s *Server) misdirected(w http.ResponseWriter, r *http.Request) {
+	s.writeError(w, r, http.StatusMisdirectedRequest, codeMisdirected,
+		"this server does not answer to the host the request named", "")
+}
+
+// loggableHost renders the name a request carried for the log: control and
+// bidi characters stripped, invalid UTF-8 dropped and the result capped at
+// maxLoggedHostBytes, since it is text the caller chose.
+func loggableHost(r *http.Request) string {
+	host := strings.ToValidUTF8(naming.StripControlAndBidi(r.Host), "")
+	if len(host) > maxLoggedHostBytes {
+		// The cut can land inside a multi-byte rune; the half is dropped
+		// rather than logged as a byte that is not text.
+		host = strings.ToValidUTF8(host[:maxLoggedHostBytes], "")
+	}
+	return host
 }
 
 // internalError logs a failure and answers with a body that says nothing about

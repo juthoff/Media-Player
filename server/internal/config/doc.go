@@ -23,8 +23,19 @@
 // an environment variable or a repeated flag that survives contact with a
 // human editing it; Extensions is "only" a list of strings, but a household
 // that wants to change it is choosing a fixed, small set once, not something
-// worth a second surface for. Every other setting is a scalar and can come
-// from a file or the environment; most of them can also come from a flag:
+// worth a second surface for.
+//
+// HTTP.AllowedHosts is a list of strings too, and the first list a variable
+// can set. The difference from Extensions is whose fact it records:
+// Extensions names the containers this server can play, which is the same in
+// every household, while AllowedHosts names whatever the household's own
+// router hands out, which is exactly what belongs on the add-on's options
+// form. The variable is comma-separated, which no host name can contain;
+// entries are trimmed, empty ones dropped, and the result replaces the file's
+// list rather than adding to it.
+//
+// Every other setting is a scalar and can come from a file or the
+// environment; most settings can also come from a flag:
 //
 //	MEDIAPLAYER_CONFIG                                  --config      path to the YAML file
 //	MEDIAPLAYER_HTTP_ADDR                               --http-addr   listen address
@@ -46,6 +57,8 @@
 //	                                                                  16 by default
 //	MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS_GROUP  (no flag)     per-/64 connection cap,
 //	                                                                  128 by default
+//	MEDIAPLAYER_HTTP_ALLOWED_HOSTS                      (no flag)     further host names answered,
+//	                                                                  comma-separated, none by default
 //
 // The variable names are derived mechanically from the YAML paths they mirror,
 // so translating one into the other needs no lookup table. That matters because
@@ -54,13 +67,14 @@
 // the more mechanical the correspondence, the less room there is for them to
 // drift. Adding a setting here means adding it there.
 //
-// Eight settings have no flag, for two different reasons. Neither credential
+// Nine settings have no flag, for two different reasons. Neither credential
 // has one because a flag is visible in the process list to every user on the
 // machine, and both of these are secrets. The runtime memory limit, the three
-// connection caps and the two streaming durations have no flag for an
-// unrelated reason: each is a once-per-deployment tuning value, not something
-// worth overriding for a single invocation the way a listen address or a log
-// level can be.
+// connection caps, the two streaming durations and the allowed hosts have no
+// flag for an unrelated reason: each is a once-per-deployment value, a tuning
+// or a fact about the network the server sits on, not something worth
+// overriding for a single invocation the way a listen address or a log level
+// can be.
 //
 // # What is deliberately permissive, and why
 //
@@ -116,6 +130,13 @@
 // trims surrounding whitespace too, but a blank level is still rejected,
 // because "" is not a level name and there is no zero-value slog.Level to
 // fall through to the way zero is a real memory limit or a real duration.
+//
+// MEDIAPLAYER_HTTP_ALLOWED_HOSTS is not parsed in that sense, but the same
+// form field can leave it blank, so it gets the same treatment: a value that
+// splits into no entries — blank, whitespace, or only commas — counts as
+// unset and leaves the file's list, or the empty default, in place. An empty
+// list is a meaningful value here too: the server answers only the names
+// that need no configuration.
 //
 // A configuration file that was asked for and is not there is always an error,
 // though. Silently starting with defaults because a path was mistyped is how a

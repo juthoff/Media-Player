@@ -35,7 +35,10 @@ the streaming path; the server never transcodes
 
 **The options schema must mirror `server/internal/config`.** It is a second declaration of the same
 shape, in a different language, that nothing checks. When a config field is added on the Go side, it
-has to be added here too or the Supervisor will never offer it. Treat the two as a pair.
+has to be added here too or the Supervisor will never offer it. Treat the two as a pair. An
+`allowed_hosts` option has to be declared as a list of strings and joined with
+commas into `MEDIAPLAYER_HTTP_ALLOWED_HOSTS`; a household reaching the add-on by a router-assigned
+name needs it ([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-public-dns-cannot-produce.md)).
 
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in

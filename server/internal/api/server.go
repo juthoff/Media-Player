@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
@@ -83,6 +84,10 @@ type Server struct {
 	// anything under it (#126); a catalog that still listed those titles would
 	// offer a row that answers 404 on every play (#350). See configured.
 	libraries map[string]struct{}
+	// allowedHosts are the names, lowercased and without a trailing dot, that
+	// the operator configured on top of the ones checkHost answers to without
+	// configuration. Never nil.
+	allowedHosts map[string]struct{}
 }
 
 // Options configures New.
@@ -118,6 +123,12 @@ type Options struct {
 	// configured and the catalog is empty, the same reading streaming gives an
 	// empty set of roots.
 	LibraryIDs []string
+	// AllowedHosts are further host names the server answers to, matched
+	// exactly, ignoring ASCII case and a trailing dot. An IP address,
+	// localhost, a single-label name and a name under .local, .home.arpa or
+	// .internal need no entry; any other name a request carries is answered
+	// 421. Nil or empty means only those. See checkHost.
+	AllowedHosts []string
 }
 
 // Compile-time proof that every operation in the contract has a handler. When
@@ -171,6 +182,12 @@ func New(opts Options) (*Server, error) {
 	for _, id := range opts.LibraryIDs {
 		libraries[id] = struct{}{}
 	}
+	// Copied for the same reason, and normalised once here into the spelling
+	// hostName gives a request's name, so the check is a plain lookup.
+	allowedHosts := make(map[string]struct{}, len(opts.AllowedHosts))
+	for _, host := range opts.AllowedHosts {
+		allowedHosts[asciiLower(strings.TrimSuffix(host, "."))] = struct{}{}
+	}
 	return &Server{
 		logger:       opts.Logger,
 		db:           opts.DB,
@@ -182,6 +199,7 @@ func New(opts Options) (*Server, error) {
 		startedAt:    startedAt,
 		thumbnailDir: opts.ThumbnailDir,
 		libraries:    libraries,
+		allowedHosts: allowedHosts,
 	}, nil
 }
 
@@ -212,8 +230,15 @@ func (s *Server) configured(libraryID string) bool {
 // its deferred record covers a panicking request too; panic recovery is next,
 // where the writer it sees is the recorder and it can tell whether a response
 // has already begun; the write deadline follows because it only concerns
-// handlers that write; and authentication is innermost, so that a refusal is
-// still logged, still recovered and still bounded like every other response.
+// handlers that write; the host check comes next, ahead of everything that
+// could tell a caller anything about the server; and authentication is
+// innermost. Both refusals are therefore still logged, still recovered and
+// still bounded like every other response.
+//
+// The host check sits outside authentication rather than beside it because a
+// request a rebinding page sent must learn nothing at all: not whether a path
+// is a route (401 against 404), not whether a pairing limit is near, and not
+// whether a credential would do. See checkHost.
 //
 // Authentication takes the mux rather than a plain http.Handler, because what a
 // request needs is a property of the route it will reach and only the mux knows
@@ -226,7 +251,7 @@ func (s *Server) configured(libraryID string) bool {
 // method on a real route — the contract describes no 405, so this loses
 // nothing today.
 func (s *Server) Handler() http.Handler {
-	return s.logRequest(s.recoverPanic(s.writeDeadline(s.authenticate(s.routes()))))
+	return s.logRequest(s.recoverPanic(s.writeDeadline(s.checkHost(s.authenticate(s.routes())))))
 }
 
 // routes returns the routing table on its own, without the middleware chain:

@@ -149,6 +149,11 @@
 //     Streaming.SigningKey is byte-for-byte that value when it came from a
 //     plain, a double-quoted or a single-quoted YAML scalar, or from
 //     MEDIAPLAYER_STREAMING_SIGNING_KEY
+//  41. the allowed hosts resolve from the file and the environment — checks:
+//     HTTP.AllowedHosts normalised from the file, replaced by a comma-separated
+//     variable with stray whitespace and an empty entry, left to the file by a
+//     blank variable; that a malformed entry is refused by its index, that the
+//     snake_case key is unknown, and that there is no flag
 //
 // Out of scope:
 //   - The individual validation rules; config_test.go tables them against
@@ -2157,5 +2162,100 @@ libraries:
 				}
 			})
 		}
+	})
+
+	t.Run("the allowed hosts resolve from the file and the environment", func(t *testing.T) {
+		t.Parallel()
+
+		// allowedHostsYAML is a document listing hosts under http.allowedHosts.
+		const allowedHostsYAML = "http:\n  allowedHosts:\n    - Media.Fritz.Box.\n    - nas\n"
+
+		t.Run("the file's list is read and normalised", func(t *testing.T) {
+			// Attributes checked: HTTP.AllowedHosts, lowercased and without the
+			// trailing dot, in the order the file listed them.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, allowedHostsYAML)}, noEnv, io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.AllowedHosts, ","), "media.fritz.box,nas"; got != want {
+				t.Errorf("HTTP.AllowedHosts = %v, want [%s] — a browser sends the name in lowercase "+
+					"and without the root dot, so that is the spelling it is matched against",
+					cfg.HTTP.AllowedHosts, want)
+			}
+		})
+
+		t.Run("the environment's list replaces the file's", func(t *testing.T) {
+			// Attributes checked: HTTP.AllowedHosts after a variable listing two
+			// names with stray whitespace and an empty entry.
+			t.Parallel()
+
+			cfg, err := config.Load([]string{"--config", writeConfigFile(t, allowedHostsYAML)},
+				envOf(map[string]string{config.EnvHTTPAllowedHosts: " a.lan , B.lan,"}), io.Discard)
+			if err != nil {
+				t.Fatalf("Load() = %v", err)
+			}
+			if got, want := strings.Join(cfg.HTTP.AllowedHosts, ","), "a.lan,b.lan"; got != want {
+				t.Errorf("HTTP.AllowedHosts = %v, want [%s] — the add-on form hands over one "+
+					"comma-separated line, and a list from it replaces the file's rather than adding to it",
+					cfg.HTTP.AllowedHosts, want)
+			}
+		})
+
+		t.Run("a blank variable falls through to the file", func(t *testing.T) {
+			// Attributes checked: HTTP.AllowedHosts for an empty and a
+			// whitespace-only variable over a file that lists two names.
+			t.Parallel()
+
+			path := writeConfigFile(t, allowedHostsYAML)
+			for _, blank := range []string{"", "   "} {
+				cfg, err := config.Load([]string{"--config", path},
+					envOf(map[string]string{config.EnvHTTPAllowedHosts: blank}), io.Discard)
+				if err != nil {
+					t.Fatalf("Load() with %s=%q = %v; an empty form field must not stop the server booting",
+						config.EnvHTTPAllowedHosts, blank, err)
+				}
+				if got, want := strings.Join(cfg.HTTP.AllowedHosts, ","), "media.fritz.box,nas"; got != want {
+					t.Errorf("HTTP.AllowedHosts with %s=%q = %v, want [%s]",
+						config.EnvHTTPAllowedHosts, blank, cfg.HTTP.AllowedHosts, want)
+				}
+			}
+		})
+
+		t.Run("a malformed name is refused, naming where it came from", func(t *testing.T) {
+			// Attributes checked: that Load returns an error naming
+			// http.allowedHosts[1] for a name with a port, from the variable.
+			t.Parallel()
+
+			_, err := config.Load(nil, envOf(map[string]string{config.EnvHTTPAllowedHosts: "a.lan,nas:8080"}), io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "http.allowedHosts[1]") {
+				t.Fatalf("Load() = %v, want an error naming http.allowedHosts[1]", err)
+			}
+		})
+
+		t.Run("the snake_case spelling is an unknown key", func(t *testing.T) {
+			// Attributes checked: that a document spelling the key allowed_hosts
+			// is refused rather than silently ignored, which would leave the
+			// household locked out by the very name they meant to add.
+			t.Parallel()
+
+			path := writeConfigFile(t, "http:\n  allowed_hosts:\n    - nas.lan\n")
+			if _, err := config.Load([]string{"--config", path}, noEnv, io.Discard); err == nil {
+				t.Fatal("Load() = nil error for http.allowed_hosts, want the unknown key refused")
+			}
+		})
+
+		t.Run("there is no flag", func(t *testing.T) {
+			// Attributes checked: that Load rejects --http-allowed-hosts as
+			// undefined. The same decision the connection caps got: a
+			// once-per-deployment setting, not a per-invocation override.
+			t.Parallel()
+
+			var usage bytes.Buffer
+			if cfg, err := config.Load([]string{"--http-allowed-hosts", "nas.lan"}, noEnv, &usage); err == nil {
+				t.Fatalf("Load(--http-allowed-hosts) = %+v, nil; want the undefined flag rejected", cfg)
+			}
+		})
 	})
 }

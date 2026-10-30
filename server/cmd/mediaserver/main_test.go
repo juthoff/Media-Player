@@ -101,6 +101,11 @@
 //     configured again — checks: the film listing and the status of the film's
 //     detail route on a boot that no longer names its root and on a later one
 //     that names it again, and run's return value after each
+//  21. a configured host name is answered and a public one is refused —
+//     checks: the status of GET /healthz naming the configured host, the
+//     listening address, a public host, and a public host in an absolute-form
+//     request line, the startup warning that the configured name sits under a
+//     public TLD, and run's return value
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -2047,6 +2052,100 @@ func TestRun(t *testing.T) {
 				"must not record an Authorization header's value")
 		}
 	})
+
+	t.Run("a configured host name is answered and a public one is refused", func(t *testing.T) {
+		// Attributes checked: the status of GET /healthz naming the configured
+		// host, a public host, and a public host in an absolute-form request
+		// line under an allowed Host header, then run's return value.
+		t.Parallel()
+
+		dataDir := filepath.Join(t.TempDir(), "data")
+		configPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(configPath, []byte(
+			"http:\n  allowedHosts:\n    - media.fritz.box\n"), 0o600); err != nil {
+			t.Fatalf("writing the configuration file: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--config", configPath,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+		)
+
+		for _, tc := range []struct {
+			name, requestLine, host string
+			want                    int
+		}{
+			{name: "the configured name", requestLine: "GET /healthz", host: "media.fritz.box", want: http.StatusOK},
+			{name: "the listening address", requestLine: "GET /healthz", host: server.addr.String(), want: http.StatusOK},
+			{name: "a public name", requestLine: "GET /healthz", host: "evil.example", want: http.StatusMisdirectedRequest},
+			{
+				name:        "a public name in the request line",
+				requestLine: "GET http://evil.example/healthz",
+				host:        server.addr.String(),
+				want:        http.StatusMisdirectedRequest,
+			},
+		} {
+			conn := dialServer(t, server.addr)
+			if _, err := conn.conn.Write([]byte(tc.requestLine + " HTTP/1.1\r\nHost: " + tc.host +
+				"\r\nConnection: close\r\n\r\n")); err != nil {
+				t.Fatalf("%s: writing the request: %v", tc.name, err)
+			}
+			resp, err := http.ReadResponse(conn.reader, nil)
+			if err != nil {
+				t.Fatalf("%s: reading the response: %v", tc.name, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Errorf("%s: GET /healthz = %d, want %d — the name a request carries is what "+
+					"tells a household's own client from a page that rebound its name to this server",
+					tc.name, resp.StatusCode, tc.want)
+			}
+		}
+
+		// media.fritz.box sits under .box, a TLD anyone can register under,
+		// so the household is told the name gives the protection back.
+		if line := server.waitForLog(t, "top-level domain that exists in public DNS"); !strings.Contains(line, "media.fritz.box") {
+			t.Errorf("the public-TLD warning does not name the entry it is about: %s", line)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+}
+
+// TestUnderPublicTLD checks which allowed-host entries are reported as sitting
+// under a top-level domain someone outside the household can publish names in.
+func TestUnderPublicTLD(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{host: "media.fritz.box", want: true},
+		{host: "nas.example.com", want: true},
+		{host: "pi.in-addr.arpa", want: true},
+		{host: "nas.lan", want: false},
+		{host: "nas.home", want: false},
+		{host: "nas.localdomain", want: false},
+		{host: "pi.home.arpa", want: false},
+		{host: "pi.local", want: false},
+		{host: "pi.internal", want: false},
+		{host: "nas", want: false},
+		{host: "192.168.1.10", want: false},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			t.Parallel()
+
+			if got := underPublicTLD(tc.host); got != tc.want {
+				t.Errorf("underPublicTLD(%q) = %t, want %t", tc.host, got, tc.want)
+			}
+		})
+	}
 }
 
 // TestApplyMemoryLimit checks applyMemoryLimit's two paths directly: the zero

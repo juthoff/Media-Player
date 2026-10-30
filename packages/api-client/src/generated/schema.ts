@@ -37,11 +37,11 @@ export interface paths {
          *     behind it is actually implemented. Closing it means answering 404
          *     instead of 401 to a credential-less request on a registered path,
          *     which makes a right path with no token indistinguishable from a
-         *     wrong path entirely — weighed against a reachability boundary this
-         *     server enforces nowhere else, since nothing here validates `Host` or
-         *     `Origin`, so the boundary is only as good as DNS rebinding is hard to
-         *     pull off against whoever is browsing the same LAN (ADR 0006, as
-         *     corrected for #31).
+         *     wrong path entirely — weighed against a reachability boundary: only a
+         *     host already on the LAN can run the probe. A page on the internet that
+         *     rebinds its own name to this server's address cannot, because the
+         *     `Host` its requests carry is refused with `421` before any route is
+         *     looked at (ADR 0006, ADR 0017).
          */
         get: operations["getHealth"];
         put?: never;
@@ -930,8 +930,10 @@ export interface components {
             /**
              * @description A short, stable, machine-readable reason — `not_found`,
              *     `unauthorized`, `invalid_request`, `not_playable`,
-             *     `scan_in_progress`, and `internal_error`, which every operation can
-             *     answer with. Safe to branch on, unlike the message.
+             *     `scan_in_progress`, and the two every operation can answer with:
+             *     `internal_error`, and `misdirected_request` for a request naming a
+             *     host this server does not answer to. Safe to branch on, unlike the
+             *     message.
              *
              *     The set is open: it grows as the server does, so a client must treat
              *     an unrecognised code as a generic failure rather than assuming the
@@ -2239,6 +2241,46 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /**
+         * @description The request named a host this server does not answer to, in its `Host`
+         *     header or in an absolute-form request line. `code` is
+         *     `misdirected_request`. Every operation declares it, `getHealth`
+         *     included: the name is checked before the route, the credential or any
+         *     rate limit is looked at, so the answer is the same whatever path was
+         *     asked for and the request costs nothing against any limit.
+         *
+         *     It is what keeps the LAN-only boundary (ADR 0006) from being crossed by
+         *     DNS rebinding. A page on the internet can re-point its own name at
+         *     this server's address, and the browser then treats every request the
+         *     page sends there as same-origin and lets it read the answers. The one
+         *     thing such a request cannot change is the name it carries — so the
+         *     server answers only names public DNS could not have handed the browser
+         *     (ADR 0017):
+         *
+         *     - an IP address, v4 or v6, with or without a port;
+         *     - `localhost`;
+         *     - a name of a single label, with no dot, such as `mediaserver`;
+         *     - a name under `.local`, `.home.arpa` or `.internal`;
+         *     - and any further name the operator configured exactly
+         *       (`http.allowedHosts`), such as one the household's router hands
+         *       out. A configured name under a top-level domain that exists in
+         *       public DNS is outside this protection: whoever controls that zone
+         *       can publish the same name.
+         *
+         *     Case and one trailing dot do not matter. A client that receives this
+         *     has reached the server by a name it was not configured to expect: reach
+         *     it by its address or one of the names above instead, or have the
+         *     operator add the name. `message` is a fixed sentence and the refused
+         *     name is not echoed back.
+         */
+        MisdirectedRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
     };
     parameters: {
         /** @description The movie's identifier, as returned by `listMovies`. */
@@ -2398,6 +2440,7 @@ export interface operations {
                     "application/json": components["schemas"]["HealthStatus"];
                 };
             };
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2425,6 +2468,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            421: components["responses"]["MisdirectedRequest"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
         };
@@ -2484,6 +2528,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            421: components["responses"]["MisdirectedRequest"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
         };
@@ -2507,6 +2552,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2533,6 +2579,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2555,6 +2602,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2581,6 +2629,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2607,6 +2656,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2629,6 +2679,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2663,6 +2714,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2704,6 +2756,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2894,6 +2947,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2951,6 +3005,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2974,6 +3029,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -3030,6 +3086,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -3053,6 +3110,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -3085,6 +3143,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -3139,6 +3198,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            421: components["responses"]["MisdirectedRequest"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
         };
@@ -3163,6 +3223,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -3191,6 +3252,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };

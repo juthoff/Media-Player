@@ -34,6 +34,15 @@ const (
 	// EnvHTTPMaxConnectionsPerAddressGroup overrides
 	// http.maxConnectionsPerAddressGroup, on EnvHTTPMaxConnections' own terms.
 	EnvHTTPMaxConnectionsPerAddressGroup = "MEDIAPLAYER_HTTP_MAX_CONNECTIONS_PER_ADDRESS_GROUP"
+	// EnvHTTPAllowedHosts overrides http.allowedHosts with a comma-separated
+	// list, replacing the file's list rather than adding to it. The one list a
+	// variable can set: unlike scan.extensions, which names the containers this
+	// server can play and is the same everywhere, this names whatever the
+	// household's own router hands out, so it belongs on the add-on's options
+	// form. A host name cannot contain a comma, so the split is unambiguous.
+	// Entries are trimmed and empty ones dropped; a value that leaves nothing
+	// falls through to the file, on EnvRuntimeMemoryLimitMiB's terms. No flag.
+	EnvHTTPAllowedHosts = "MEDIAPLAYER_HTTP_ALLOWED_HOSTS"
 	// EnvDataDir overrides data.dir.
 	EnvDataDir = "MEDIAPLAYER_DATA_DIR"
 	// EnvLogLevel overrides log.level.
@@ -121,6 +130,8 @@ type file struct {
 		// MaxConnectionsPerAddressGroup overrides
 		// HTTP.MaxConnectionsPerAddressGroup.
 		MaxConnectionsPerAddressGroup *int `yaml:"maxConnectionsPerAddressGroup"`
+		// AllowedHosts replaces HTTP.AllowedHosts.
+		AllowedHosts *[]string `yaml:"allowedHosts"`
 	} `yaml:"http"`
 	// Data is the data: block, nil when the document has none.
 	Data *struct {
@@ -366,6 +377,9 @@ func applyFile(cfg *Config, path string) error {
 	if doc.HTTP != nil && doc.HTTP.MaxConnectionsPerAddressGroup != nil {
 		cfg.HTTP.MaxConnectionsPerAddressGroup = *doc.HTTP.MaxConnectionsPerAddressGroup
 	}
+	if doc.HTTP != nil && doc.HTTP.AllowedHosts != nil {
+		cfg.HTTP.AllowedHosts = *doc.HTTP.AllowedHosts
+	}
 	if doc.Data != nil && doc.Data.Dir != nil {
 		cfg.Data.Dir = *doc.Data.Dir
 	}
@@ -461,13 +475,27 @@ func parseCapEnv(name, v string) (n int, set bool, err error) {
 	return n, true, nil
 }
 
+// splitListEnv splits a comma-separated variable into its entries, trimming
+// each and dropping the empty ones, so "a, b," is two entries. A value that is
+// blank, or only commas and spaces, yields none.
+func splitListEnv(v string) []string {
+	var entries []string
+	for entry := range strings.SplitSeq(v, ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
 // applyEnv applies the environment variables that are present. An unset
 // variable is left alone rather than read as an empty string, so exporting
 // nothing is the same as saying nothing. The six parsed variables —
 // EnvRuntimeMemoryLimitMiB, the three connection caps and the two streaming
 // durations — go further, treating one that is exported but blank the same as
 // one that was never exported at all; see EnvRuntimeMemoryLimitMiB's doc
-// comment for why, which the other five follow.
+// comment for why, which the other five follow. EnvHTTPAllowedHosts does the
+// same for a list that splits into no entries.
 func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 	if v, ok := lookupEnv(EnvHTTPAddr); ok {
 		cfg.HTTP.Addr = v
@@ -490,6 +518,11 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		}
 		if set {
 			*c.dst = n
+		}
+	}
+	if v, ok := lookupEnv(EnvHTTPAllowedHosts); ok {
+		if hosts := splitListEnv(v); len(hosts) > 0 {
+			cfg.HTTP.AllowedHosts = hosts
 		}
 	}
 	if v, ok := lookupEnv(EnvDataDir); ok {
