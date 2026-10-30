@@ -31,16 +31,20 @@
 // scan time, so serving episodes in the contract's order is an ORDER BY rather
 // than a computation. The one import that might suggest otherwise is
 // internal/naming's, and it does not sit on this path at all: its single call
-// site here is StartPairing, which runs a pairing device's deviceName through
-// StripControlAndBidi rather than growing a second normaliser beside it, since
-// that name is untrusted text an approver reads off a screen — the class of
-// string that function exists to defuse — even though nothing here touches a
-// filename (#79). It also collapses what survives with strings.Fields, the
-// step StripControlAndBidi's own doc assumes a caller takes; internal/scanner
-// calls the same function from outside internal/naming too, on a scan report
-// row's reason (#310), without taking that step, a residual #371 tracks.
-// StartPairing is the first place the step is actually taken outside
-// internal/naming.
+// site here is pairingDeviceName, behind StartPairing and IssuePairing, which
+// runs a pairing device's deviceName through StripControlAndBidi rather than
+// growing a second normaliser beside it, since that name is untrusted text an
+// approver reads off a screen — the class of string that function exists to
+// defuse — even though nothing here touches a filename (#79). It also
+// collapses what survives with strings.Fields, the step StripControlAndBidi's
+// own doc assumes a caller takes, and then asks VisiblyEmpty of the result in
+// place of a test for "", because the strip keeps a few runes that draw
+// nothing and a name of nothing but those is as blank on the approval screen
+// as an empty one (#369). internal/scanner calls StripControlAndBidi from
+// outside internal/naming too, on a scan report row's reason (#310), without
+// taking the collapse step, a residual #371 tracks. pairingDeviceName is the
+// first place the step is actually taken outside internal/naming, and the
+// only caller of VisiblyEmpty outside it.
 //
 // What the handlers do own is what storage deliberately does not check.
 // upsertProgress reads the title before it writes a position, because storage is

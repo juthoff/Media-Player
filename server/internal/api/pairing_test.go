@@ -2247,6 +2247,14 @@ func TestIssuePairing(t *testing.T) {
 				detail: "deviceName",
 			},
 			{
+				// Survives the scrub as a non-empty string and still draws nothing
+				// on the device list; refused on the operator's route the same way
+				// the device's own is (#369).
+				name:   "a name of only a zero-width joiner, which scrubs to nothing visible",
+				body:   `{"deviceName":` + quote(zeroWidthJoiner) + `}`,
+				detail: "deviceName",
+			},
+			{
 				name:   "a name one character past the contract's bound",
 				body:   `{"deviceName":"` + strings.Repeat("a", deviceNameMaxLength+1) + `"}`,
 				detail: "deviceName",

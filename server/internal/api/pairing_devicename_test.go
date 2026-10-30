@@ -4,7 +4,10 @@
 // then strings.Fields collapses whatever whitespace survives — including an
 // interior tab or forced line break, which the strip alone leaves standing —
 // to a single space with none at either end. Both of the contract's bounds
-// are measured on what comes out of that, not on what arrived (#79).
+// are measured on what comes out of that, not on what arrived (#79), and the
+// lower one is asked as naming.VisiblyEmpty rather than as a test for "", so a
+// name of nothing but runes the strip keeps that draw nothing — a kept joiner,
+// a Hangul filler, a braille pattern blank — is refused as missing too (#369).
 //
 // Package api_test, and every scenario drives the real handler with a real
 // authenticator over a real index, the same as pairing_test.go. That matters
@@ -81,20 +84,37 @@
 //  18. a refused name opens no pairing attempt — checks: the status code and
 //     Error.Message of the refusal, the absence of either code from its body,
 //     and the status code of the pairing that follows it
+//  19. a zero-width joiner alone is refused as required: StripControlAndBidi
+//     keeps it and strings.Fields does not see it, so only a test for what
+//     renders catches it (#369) — checks: the status code, Error.Code,
+//     Error.Message and Error.Details
+//  20. a zero-width non-joiner alone is refused the same way — checks: the
+//     same four
+//  21. a joiner, a space and a non-joiner — what the collapse leaves is two
+//     joiners around a space, still nothing drawn — checks: the same four
+//  22. a braille pattern blank alone, a symbol whose glyph is empty by design,
+//     is refused as required — checks: the same four
+//  23. a Hangul filler alone, default-ignorable but neither Cf nor whitespace,
+//     is refused as required — checks: the same four
+//  24. the two conjoining Hangul fillers together are refused as required —
+//     checks: the same four
+//  25. a variation selector with nothing to select is refused as required —
+//     checks: the same four
+//  26. a run of joiners past the cap is refused as required rather than as too
+//     long, because what renders as nothing is measured before its length is
+//     — checks: the same four
+//  27. a letter followed by a variation selector is accepted and stored as
+//     sent, since the selector has a glyph to modify — checks: the status code
+//     and the stored Device.Name
 //
 // Out of scope:
-//   - Which characters StripControlAndBidi removes and which it keeps.
-//     internal/naming's subject; scenarios 6 and 7 pin only that this call site
-//     takes that function's answer rather than carrying a second, drifting
-//     implementation of the same rule.
+//   - Which characters StripControlAndBidi removes and which it keeps, and
+//     which of the kept ones VisiblyEmpty counts as drawing nothing.
+//     internal/naming's subject; scenarios 6, 7 and 19-27 pin only that this
+//     call site takes those two functions' answers rather than carrying a
+//     second, drifting implementation of either rule.
 //   - A deviceName carrying invalid UTF-8. encoding/json will not decode one
 //     into a Go string unchanged, so no such value can reach this handler.
-//   - A name that reduces to nothing but the two kept joiners (U+200C, U+200D)
-//     or another rune that renders as blank without being whitespace. The
-//     emptiness check here only catches an all-whitespace result, so such a
-//     name is accepted and stored non-empty; #369 tracks closing that,
-//     alongside the identical primitive #342 already tracks in naming's own
-//     parse paths.
 //   - How an approval screen renders a name once it has strong directional
 //     characters in it. Stripping removes the explicit override/embedding/
 //     isolate controls; it cannot and should not remove a legitimate Hebrew or
@@ -127,10 +147,41 @@ const (
 	// the cheapest way to make a name long without making it look long.
 	leftToRightMark = string(rune(0x200E))
 	// zeroWidthJoiner is U+200D, the one half of StripControlAndBidi's carve-out
-	// this file asserts survives — category Cf like the rest, and real content
-	// in the scripts that rely on it.
+	// this file asserts survives between two letters — category Cf like the
+	// rest, and real content in the scripts that rely on it — and asserts is
+	// refused as required when nothing else is there for it to join (#369).
 	zeroWidthJoiner = string(rune(0x200D))
+	// zeroWidthNonJoiner is U+200C, the other half of that carve-out. Kept for
+	// the same reason as the joiner, and like it a name of nothing else draws
+	// nothing on the approval screen (#369).
+	zeroWidthNonJoiner = string(rune(0x200C))
 )
+
+// braillePatternBlank is U+2800, the braille cell with no dots raised: a
+// symbol, category So, that no strip and no whitespace test reaches, whose
+// glyph is empty on purpose — which is what lists of characters for faking an
+// empty name offer it for (#369).
+const braillePatternBlank = string(rune(0x2800))
+
+// hangulFiller is U+3164 HANGUL FILLER, a default-ignorable letter outside
+// category Cf: StripControlAndBidi keeps it, unicode.IsSpace does not know it,
+// and every font draws it as a blank of letter width (#369).
+const hangulFiller = string(rune(0x3164))
+
+// hangulChoseongFiller and hangulJungseongFiller are U+115F and U+1160, the
+// two conjoining-jamo fillers that stand in for a missing initial or medial in
+// a decomposed syllable. Alone, with no syllable to fill, each is as blank as
+// hangulFiller and default-ignorable for the same reason (#369).
+const (
+	hangulChoseongFiller  = string(rune(0x115F))
+	hangulJungseongFiller = string(rune(0x1160))
+)
+
+// variationSelector16 is U+FE0F, the selector that asks for an emoji
+// presentation of the character before it. After a letter it modifies a glyph
+// and is content; alone it has nothing to select and renders as nothing, which
+// is the difference scenarios 25 and 27 pin from either side (#369).
+const variationSelector16 = string(rune(0xFE0F))
 
 // lineSeparator is U+2028, a forced line break that survives
 // StripControlAndBidi (it is neither Cf nor caught by unicode.IsControl) and
@@ -271,7 +322,9 @@ const (
 
 // TestStartPairingStripsDeviceName checks that startPairing strips control and
 // bidi-formatting characters out of a device name before bounding it and before
-// storing it. See the file header for the scenario list.
+// storing it, and refuses as required a name that renders as nothing once
+// stripped and collapsed, not only one that is empty (#369). See the file
+// header for the scenario list.
 func TestStartPairingStripsDeviceName(t *testing.T) {
 	t.Parallel()
 
@@ -399,6 +452,67 @@ func TestStartPairingStripsDeviceName(t *testing.T) {
 			// name, it does not exempt one.
 			sent:        strings.Repeat("a", deviceNameMaxLength+1) + strings.Repeat(rightToLeftOverride, 5),
 			wantMessage: wantTooLong,
+		},
+		{
+			name: "a zero-width joiner alone, kept by the strip and invisible to the collapse",
+			// The issue's own repro (#369). The joiner is content between two
+			// letters — the row above that keeps "Zimmer"+ZWJ+"fernseher" intact
+			// is why StripControlAndBidi never drops it — but with no letter on
+			// either side it joins nothing, and a Go string that is not "" is still
+			// a Device.Name that draws nothing on the one screen an approver
+			// decides from. Only a test for what renders, not for what is left,
+			// can tell the two apart.
+			sent:        zeroWidthJoiner,
+			wantMessage: wantRequired,
+		},
+		{
+			name:        "a zero-width non-joiner alone, the other kept joiner",
+			sent:        zeroWidthNonJoiner,
+			wantMessage: wantRequired,
+		},
+		{
+			name: "a joiner, a space and a non-joiner, which the collapse leaves as two joiners around a space",
+			// strings.Fields sees two non-space runs and keeps the space between
+			// them, so what reaches the emptiness test is three runes long and
+			// renders as nothing at all.
+			sent:        zeroWidthJoiner + " " + zeroWidthNonJoiner,
+			wantMessage: wantRequired,
+		},
+		{
+			name:        "a braille pattern blank alone, a symbol whose glyph is empty by design",
+			sent:        braillePatternBlank,
+			wantMessage: wantRequired,
+		},
+		{
+			name:        "a Hangul filler alone, default-ignorable but neither Cf nor whitespace",
+			sent:        hangulFiller,
+			wantMessage: wantRequired,
+		},
+		{
+			name:        "the two conjoining Hangul fillers together, with no syllable to fill",
+			sent:        hangulChoseongFiller + hangulJungseongFiller,
+			wantMessage: wantRequired,
+		},
+		{
+			name:        "a variation selector alone, with nothing to select",
+			sent:        variationSelector16,
+			wantMessage: wantRequired,
+		},
+		{
+			name: "a run of joiners past the cap, refused as required rather than as too long",
+			// The same ordering scenario 16 pins from the other side: the
+			// "required" test runs before the length test, so a name that renders
+			// as nothing reads as missing however many runes it took to render it.
+			sent:        strings.Repeat(zeroWidthJoiner, deviceNameMaxLength+1),
+			wantMessage: wantRequired,
+		},
+		{
+			name: "a letter followed by a variation selector, which has a glyph to modify",
+			// The selector is kept as content here for the same reason the joiner is
+			// kept between two letters: the test is for a name that draws nothing,
+			// not for one that carries an invisible rune.
+			sent:       "A" + variationSelector16,
+			wantStored: "A" + variationSelector16,
 		},
 	}
 

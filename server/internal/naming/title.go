@@ -454,13 +454,18 @@ func dropsFromTitle(r rune) bool {
 // like one (#494), and EscapeControlAndBidi for any other: Path is the row's
 // key, and dropping a character is exactly what would let two different files
 // claim one key (#488). internal/api's
-// StartPairing applies it to a pairing device's deviceName, which is not
-// filename content at all: it is untrusted display text an approver decides
-// from (#79), and unlike reconcile.go's use it is on its own for the
-// strings.Fields collapse the U+2028/tab paragraphs above assume a caller
-// takes — nothing here does that step for it. reconcile.go's own Reason is
-// display text too, read off a scan-status screen rather than an approval
-// one, and does not take that step either; #371 tracks that residual.
+// pairingDeviceName, behind StartPairing and IssuePairing, applies it to a
+// pairing device's deviceName, which is not filename content at all: it is
+// untrusted display text an approver decides from (#79), and unlike
+// reconcile.go's use it is on its own for the strings.Fields collapse the
+// U+2028/tab paragraphs above assume a caller takes — nothing here does that
+// step for it. It then asks VisiblyEmpty of what the collapse left, the
+// exported face of the visiblyEmpty backstop the title builders here use, so
+// that a name of nothing but the kept runes that draw nothing is refused as
+// missing the way a title of nothing but them is refused as none (#369).
+// reconcile.go's own Reason is display text too, read off a scan-status
+// screen rather than an approval one, and takes neither step; #371 tracks that
+// residual.
 func StripControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
 		if dropsFromTitle(r) {
@@ -528,8 +533,10 @@ func isPrependedConcatenationMark(r rune) bool {
 // behind, by seriesTitle of what its scrub-and-collapse stage rebuilt, and by
 // titleAfterNumber of what followed a season or episode number, on behalf of
 // both parseSeasonFolder and leadingNumber, which share its one call rather
-// than each asking their own. Its narrowness is what makes it an
-// exact test at each of them rather than a heuristic. Most of what this
+// than each asking their own. Outside this package it is asked once, through
+// VisiblyEmpty, by internal/api's pairingDeviceName of a pairing device's
+// name after the same strip and collapse (#369). Its narrowness is what makes
+// it an exact test at each of them rather than a heuristic. Most of what this
 // package knows to be invisible is gone by then: StripControlAndBidi drops the
 // control characters and every format character outright but the joiners and
 // the prepended concatenation marks — and a mark draws, so it makes a string
@@ -605,6 +612,35 @@ func visiblyEmpty(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool {
 		return !drawsNothing(r)
 	})
+}
+
+// VisiblyEmpty reports whether s renders as nothing. It is visiblyEmpty under
+// an exported name and nothing more: the same predicate, over the same
+// drawsNothing set, with the same trivially-true answer for the empty string.
+//
+// Exported because one caller outside this package has display text to ask it
+// of that is not a title and never went through ParseMovie or ParseSeries:
+// internal/api's pairingDeviceName, which builds a pairing device's name by
+// StripControlAndBidi followed by a strings.Fields collapse and then refuses
+// the result as missing. A test for "" there caught a name of nothing but the
+// characters the strip drops and nothing but whitespace, and let through a
+// name of nothing but the runes the strip keeps that draw nothing — a kept
+// joiner, a Hangul filler, a braille pattern blank — which was then stored and
+// shown as a blank line on the one screen an approver decides from (#369).
+// That is the same gap visiblyEmpty closes for a film title (#342), and the
+// same answer: a caller that has stripped and collapsed asks this in place of
+// a test for "", not beside one, because the empty string is visibly empty
+// too.
+//
+// The unexported spelling stays as the one every caller inside this package
+// uses and every comment in it refers to; this is a second name for it, not a
+// second implementation, so the two cannot drift. What the caller does with a
+// true answer is its own, as it is for every in-package site: the pairing
+// route refuses with the same sentence it refuses an empty name with, so the
+// contract's promise that a deviceName is required holds for a name that
+// renders as nothing as it does for one that arrived as nothing.
+func VisiblyEmpty(s string) bool {
+	return visiblyEmpty(s)
 }
 
 // drawsNothing reports whether r is a rune StripControlAndBidi keeps that

@@ -138,6 +138,12 @@
 // that rune. One between two letters is never at an edge and is left exactly
 // as it was typed.
 //
+// That judgement of what renders as nothing is exported as VisiblyEmpty, for
+// the one caller outside this package with text of its own to ask it of:
+// internal/api refuses a pairing device's name as missing when, stripped and
+// collapsed, it is nothing but those runes, which is no title but takes the
+// same answer (#369).
+//
 // A series folder that is nothing but control or bidi-formatting characters is
 // a name this package cannot leave with a real title, so it marks them
 // instead of stripping or keeping them: an unterminated directional override

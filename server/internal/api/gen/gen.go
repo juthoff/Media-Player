@@ -1012,7 +1012,11 @@ type PairingRequest struct {
 	// characters, so a name over 64 characters as sent can still be
 	// accepted once the removed or merged ones are no longer counted,
 	// and a name that reads as non-empty as sent can still be refused as
-	// missing if nothing survives.
+	// missing if nothing that renders survives. "Renders" is the test,
+	// not the byte count: a name made only of characters the stripping
+	// keeps but which draw no glyph — a zero-width joiner, a Hangul
+	// filler, a braille pattern blank — is refused as missing too,
+	// because it is as blank on the approval screen as an empty one.
 	//
 	//
 	// Example: Living room iPad
