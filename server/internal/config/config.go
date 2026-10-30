@@ -52,6 +52,21 @@ const maxMemoryLimitMiB = math.MaxInt >> 20
 // one is a change to a value the other's doc already points at.
 const maxStreamLifetime = time.Hour
 
+// maxStreamIdleTimeout is the longest Streaming.IdleTimeout Validate accepts.
+// Unlike maxStreamLifetime it mirrors nothing: streaming has no cap of its
+// own on the idle timeout and takes any positive value it is handed, so this
+// check is the only one between an operator's value and a connection. The
+// bound is this package's policy, and it exists because the idle timeout is
+// the only thing that ends a stalled stream connection — one that has stopped
+// reading holds its slot against every connection cap api.LimitConnections
+// enforces until the idle window runs out, so an implausibly long window
+// lets a few stalled clients hold a per-address or total cap exhausted for
+// as long as the misconfiguration allows. An hour is thirty times streaming's
+// default and well past any real player's pause, since a paused player
+// re-requests on resume and on every seek anyway; it also matches the
+// lifetime cap, so the two streaming durations share one documented ceiling.
+const maxStreamIdleTimeout = time.Hour
+
 // indexedContainers are the extensions media.containerFromExtension resolves to
 // a named container instead of "unknown" — the same two the contract's
 // container field names, and the only two media.ExtractableContainer ever
@@ -351,10 +366,14 @@ type Streaming struct {
 	// resumes, which it does on every seek anyway, so a low value costs a
 	// resumed pause one request rather than the playback.
 	//
-	// There is no upper bound to refuse, but Validate does refuse a negative
-	// value, which streaming would not: it treats anything at or below zero
-	// as its own default, so a negative one would otherwise be accepted,
-	// ignored, and indistinguishable from having been applied.
+	// Validate holds it to maxStreamIdleTimeout, an hour, because a stalled
+	// connection keeps its slot against every connection cap for the whole
+	// idle window and nothing else ends it; streaming applies no cap of its
+	// own, so a value past that one is refused here or not at all. Validate
+	// also refuses a negative value, which streaming would not: it treats
+	// anything at or below zero as its own default, so a negative one would
+	// otherwise be accepted, ignored, and indistinguishable from having been
+	// applied.
 	IdleTimeout time.Duration
 }
 
@@ -593,8 +612,13 @@ func (c Config) Validate() error {
 			"streaming.lifetime: %s exceeds %s, the contract's own cap on a signed URL",
 			c.Streaming.Lifetime, maxStreamLifetime))
 	}
-	if c.Streaming.IdleTimeout < 0 {
+	switch {
+	case c.Streaming.IdleTimeout < 0:
 		problems = append(problems, errors.New("streaming.idleTimeout: must not be negative"))
+	case c.Streaming.IdleTimeout > maxStreamIdleTimeout:
+		problems = append(problems, fmt.Errorf(
+			"streaming.idleTimeout: %s exceeds %s, the cap on how long a stalled stream may hold a connection slot",
+			c.Streaming.IdleTimeout, maxStreamIdleTimeout))
 	}
 	switch {
 	case c.Runtime.MemoryLimitMiB < 0:

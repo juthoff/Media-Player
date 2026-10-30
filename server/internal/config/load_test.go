@@ -134,10 +134,12 @@
 //     checks, per duration: that the error carries "<setting>: must not be
 //     negative" whether the value came from the file or the environment, and
 //     that Load returned no configuration
-//  38. the lifetime is capped and the idle timeout is not — checks:
+//  38. both streaming durations are capped at an hour — checks:
 //     Streaming.Lifetime at exactly streaming.MaxLifetime, the error naming
-//     streaming.lifetime and quoting the cap one minute past it, and
-//     Streaming.IdleTimeout at a value far beyond that cap
+//     streaming.lifetime and quoting the cap one minute past it, then
+//     Streaming.IdleTimeout at exactly its own hour cap and the error naming
+//     streaming.idleTimeout and quoting that cap for a value of a year, and
+//     that Load returned no configuration alongside either error
 //  39. neither streaming duration has a flag — checks: that Load rejects
 //     --streaming-lifetime and --streaming-idle-timeout as undefined, and that
 //     the usage text reached the usage writer
@@ -2057,17 +2059,19 @@ libraries:
 		}
 	})
 
-	t.Run("the lifetime is capped and the idle timeout is not", func(t *testing.T) {
-		// Attributes checked: Streaming.Lifetime at exactly streaming.MaxLifetime,
-		// the error and its substrings one minute past it, and
-		// Streaming.IdleTimeout at a value far beyond that cap.
+	t.Run("both streaming durations are capped at an hour", func(t *testing.T) {
+		// Attributes checked: Streaming.Lifetime at exactly streaming.MaxLifetime
+		// and the error and its substrings one minute past it; then
+		// Streaming.IdleTimeout at exactly its own hour cap and the error and
+		// its substrings far beyond it.
 		t.Parallel()
 
-		// The one place the two durations stop being interchangeable, which is
-		// why this scenario is written out rather than run over the table. The
-		// cap bounds how long an observed URL keeps working on a plain-HTTP LAN;
-		// nothing equivalent bounds how long a stalled connection may sit, so
-		// the idle timeout takes any non-negative value at all.
+		// The two caps are the same hour but come from different places, which
+		// is why this scenario is written out rather than run over the table:
+		// the lifetime's bounds how long an observed URL keeps working on a
+		// plain-HTTP LAN and is the contract's, while the idle timeout's bounds
+		// how long a stalled connection may hold a connection-cap slot and is
+		// this package's own.
 		cfg, err := config.Load(nil,
 			envOf(map[string]string{config.EnvStreamingLifetime: streaming.MaxLifetime.String()}),
 			io.Discard)
@@ -2098,16 +2102,34 @@ libraries:
 				"Config", cfg)
 		}
 
-		// Well past the lifetime's cap, and legal: this is the assertion that
-		// says the two bounds are separate rather than one rule applied twice.
+		// The idle timeout's cap is unexported and not the contract's, so the
+		// literal hour stands in for it here.
+		cfg, err = config.Load(nil,
+			envOf(map[string]string{config.EnvStreamingIdleTimeout: "1h"}), io.Discard)
+		if err != nil {
+			t.Fatalf("exactly the idle cap: Load() = %v, want nil", err)
+		}
+		if got := cfg.Streaming.IdleTimeout; got != time.Hour {
+			t.Errorf("exactly the idle cap: Streaming.IdleTimeout = %s, want %s", got, time.Hour)
+		}
+
+		// A year held a connection-cap slot for a year before the cap; it is
+		// now the value that proves the idle timeout has a bound of its own.
 		cfg, err = config.Load(nil,
 			envOf(map[string]string{config.EnvStreamingIdleTimeout: "8760h"}), io.Discard)
-		if err != nil {
-			t.Fatalf("an uncapped idle timeout: Load() = %v, want nil", err)
+		if err == nil {
+			t.Fatalf("past the idle cap: Load() = %+v, nil; want the value refused", cfg)
 		}
-		if got, want := cfg.Streaming.IdleTimeout, 8760*time.Hour; got != want {
-			t.Errorf("an uncapped idle timeout: Streaming.IdleTimeout = %s, want %s — nothing "+
-				"bounds this setting from above", got, want)
+		if !strings.Contains(err.Error(), "streaming.idleTimeout: ") {
+			t.Errorf("past the idle cap: Load() = %v, want it to name streaming.idleTimeout", err)
+		}
+		if !strings.Contains(err.Error(), time.Hour.String()) {
+			t.Errorf("past the idle cap: Load() = %v, want it to quote the %s cap, which is the "+
+				"number the operator has to come back under", err, time.Hour)
+		}
+		if cfg.HTTP.Addr != "" {
+			t.Errorf("past the idle cap: Load() returned %+v alongside the error, want the zero "+
+				"Config", cfg)
 		}
 	})
 

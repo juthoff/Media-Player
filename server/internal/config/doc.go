@@ -36,7 +36,7 @@
 //	MEDIAPLAYER_STREAMING_LIFETIME                      (no flag)     signed URL lifetime,
 //	                                                                  5m by default, 1h at most
 //	MEDIAPLAYER_STREAMING_IDLE_TIMEOUT                  (no flag)     stream idle timeout,
-//	                                                                  2m by default
+//	                                                                  2m by default, 1h at most
 //	MEDIAPLAYER_ADMIN_TOKEN                             (no flag)     credential for /api/v1/admin
 //	MEDIAPLAYER_RUNTIME_MEMORY_LIMIT_MIB                (no flag)     debug.SetMemoryLimit ceiling,
 //	                                                                  unset by default

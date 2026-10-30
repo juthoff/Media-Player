@@ -531,22 +531,52 @@ func TestConfig(t *testing.T) {
 				wantProblems: 0,
 			},
 			{
-				// Nothing bounds the idle timeout from above, unlike the
-				// lifetime: the contract caps how long a signed URL may live
-				// because that is the window an observed URL keeps working,
-				// and says nothing about how long a stalled connection may sit.
-				// A year is legal and useless, which is the operator's business
-				// rather than this validator's.
-				name:         "an idle timeout of a year, which nothing caps",
-				mutate:       func(c *config.Config) { c.Streaming.IdleTimeout = 365 * 24 * time.Hour },
+				// The idle-timeout cap is this package's own policy rather
+				// than a contract bound, so streaming exports no constant to
+				// name here and the literal hour stands in for it. An idle
+				// connection holds a connection-cap slot for the whole window,
+				// which is why the bound exists at all.
+				name:         "an idle timeout of exactly the cap is accepted",
+				mutate:       func(c *config.Config) { c.Streaming.IdleTimeout = time.Hour },
 				wantProblems: 0,
 			},
 			{
+				name: "an idle timeout one nanosecond past the cap",
+				mutate: func(c *config.Config) {
+					c.Streaming.IdleTimeout = time.Hour + time.Nanosecond
+				},
+				wantProblems: 1,
+				want:         []string{"streaming.idleTimeout", "exceeds"},
+				unwanted:     []string{"must not be negative", "streaming.lifetime"},
+			},
+			{
+				// The quoted cap is asserted too: the message is the operator's
+				// only pointer to the value they have to come down to.
+				name:         "an idle timeout of a year, which the cap refuses",
+				mutate:       func(c *config.Config) { c.Streaming.IdleTimeout = 365 * 24 * time.Hour },
+				wantProblems: 1,
+				want:         []string{"streaming.idleTimeout", "exceeds", time.Hour.String()},
+				unwanted:     []string{"must not be negative", "streaming.lifetime"},
+			},
+			{
+				// Both over their caps at once, for the same reason as the
+				// both-negative case below: two separate switches, each of
+				// which must still fire when the other one does.
+				name: "both streaming durations past their caps, each reported on its own",
+				mutate: func(c *config.Config) {
+					c.Streaming.Lifetime = streaming.MaxLifetime + time.Minute
+					c.Streaming.IdleTimeout = time.Hour + time.Minute
+				},
+				wantProblems: 2,
+				want:         []string{"streaming.lifetime", "streaming.idleTimeout", "exceeds"},
+				unwanted:     []string{"must not be negative"},
+			},
+			{
 				// Both at once, for the reason the paired connection-cap case
-				// above gives: the lifetime is checked by a switch and the idle
-				// timeout by a separate if, so a validator that fell out of the
-				// switch early or read one field twice still passes each
-				// single-setting case.
+				// above gives: the lifetime and the idle timeout are checked by
+				// two separate switches, so a validator that folded both into
+				// one switch, which stops at its first match, or read one field
+				// twice would still pass each single-setting case.
 				name: "both streaming durations negative, each reported on its own",
 				mutate: func(c *config.Config) {
 					c.Streaming.Lifetime = -time.Second

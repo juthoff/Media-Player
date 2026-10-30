@@ -56,10 +56,12 @@ const (
 	// Streaming.Lifetime states the cap where an operator will read it.
 	EnvStreamingLifetime = "MEDIAPLAYER_STREAMING_LIFETIME"
 	// EnvStreamingIdleTimeout overrides streaming.idleTimeout, on
-	// EnvStreamingLifetime's own terms except the cap: an idle timeout has no
-	// upper bound to exceed. What still fails the boot is text
-	// time.ParseDuration cannot read, and a negative duration, which Validate
-	// refuses for the reason Streaming.IdleTimeout gives.
+	// EnvStreamingLifetime's own terms, cap included: a value past
+	// maxStreamIdleTimeout is refused rather than clamped, because a stalled
+	// stream holds a connection-cap slot for the whole idle window. What
+	// also fails the boot is text time.ParseDuration cannot read, and a
+	// negative duration, which Validate refuses for the reason
+	// Streaming.IdleTimeout gives.
 	EnvStreamingIdleTimeout = "MEDIAPLAYER_STREAMING_IDLE_TIMEOUT"
 	// EnvAdminToken overrides admin.token. It has no flag counterpart either,
 	// and for the same reason.
@@ -157,7 +159,8 @@ type file struct {
 		// time.ParseDuration cannot read.
 		Lifetime *string `yaml:"lifetime"`
 		// IdleTimeout overrides Streaming.IdleTimeout, on Lifetime's own
-		// terms except the cap: nothing bounds an idle timeout from above.
+		// terms: Config.Validate holds it to its own hour cap, and applyFile
+		// only refuses text time.ParseDuration cannot read.
 		IdleTimeout *string `yaml:"idleTimeout"`
 	} `yaml:"streaming"`
 	// Admin is the admin: block, nil when the document has none.
@@ -395,7 +398,7 @@ func applyFile(cfg *Config, path string) error {
 	if doc.Streaming != nil && doc.Streaming.IdleTimeout != nil {
 		idleTimeout, err := time.ParseDuration(*doc.Streaming.IdleTimeout)
 		if err != nil {
-			return fmt.Errorf("%s: streaming.idleTimeout: not a duration such as \"5m\" or \"1h30m\": %w",
+			return fmt.Errorf("%s: streaming.idleTimeout: not a duration such as \"5m\" or \"1h\": %w",
 				path, err)
 		}
 		cfg.Streaming.IdleTimeout = idleTimeout
@@ -524,7 +527,7 @@ func applyEnv(cfg *Config, lookupEnv func(string) (string, bool)) error {
 		if trimmed != "" {
 			idleTimeout, err := time.ParseDuration(trimmed)
 			if err != nil {
-				return fmt.Errorf("%s: %q is not a duration such as \"5m\" or \"1h30m\": %w",
+				return fmt.Errorf("%s: %q is not a duration such as \"5m\" or \"1h\": %w",
 					EnvStreamingIdleTimeout, v, err)
 			}
 			cfg.Streaming.IdleTimeout = idleTimeout
