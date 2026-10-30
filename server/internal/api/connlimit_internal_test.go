@@ -1,8 +1,10 @@
 // Tests for the things in connlimit.go that cannot be reached from outside the
 // package: addrHost and addrGroup, which turn the address a connection arrived
-// from into the keys the per-address and per-address-group caps count against,
-// and the counts and groupCounts maps themselves, which no return value ever
-// exposes.
+// from into the keys the per-address and per-address-group caps count against;
+// the counts and groupCounts maps themselves, which no return value ever
+// exposes; and the throttles behind logRefusal and logSaturation, whose second
+// line inside an interval is an absence no black-box scenario can tell from a
+// slow write.
 //
 // Placement note: this file is `package api` rather than `package api_test`,
 // for image_internal_test.go's reason and ratelimit_test.go's — the latter
@@ -65,6 +67,22 @@
 //  15. a per-address refusal leaves the group table as it found it — checks:
 //     the group's count and how many groups are tracked after the refusal, and
 //     the address's own count
+//  16. a second refusal within the interval is not logged — checks: the number
+//     of refusal records after two calls with nothing between them
+//  17. a refusal after the interval has elapsed is logged again — checks: the
+//     number of refusal records after a call, a backdated lastLogged, and a
+//     second call
+//  18. a nil logger is replaced rather than dereferenced later — checks: that
+//     the constructed limiter's logger is non-nil, and that logRefusal and
+//     logSaturation both run through it without panicking
+//  19. a second saturation within the interval is not logged — checks: the
+//     number of saturation records after two calls with nothing between them
+//  20. a saturation after the interval has elapsed is logged again — checks:
+//     the number of saturation records after a call, a backdated
+//     lastSaturationLogged, and a second call
+//  21. a refusal in the same interval does not suppress the saturation line —
+//     checks: the number of refusal records and of saturation records after a
+//     logRefusal immediately followed by a logSaturation
 //
 // Out of scope:
 //   - X-Forwarded-For and anything else a request header claims. This runs
@@ -72,12 +90,12 @@
 //     address a client cannot choose for itself.
 //   - Every admission and refusal decision, which connlimit_test.go drives
 //     through the exported surface a caller actually has.
-//   - logRefusal's CompareAndSwap losing a race to a concurrent refusal in the
-//     same instant. Reaching it needs two goroutines calling logRefusal at
-//     the same nanosecond, which is not a state a test can stage without
-//     racing the function it is asserting on — the same shape as the
-//     race-only branches image_test.go documents as out of scope for the same
-//     reason. It is the whole of what keeps logRefusal short of 100% measured
+//   - logDue's CompareAndSwap losing a race to a concurrent caller in the same
+//     instant. Reaching it needs two goroutines calling logRefusal or
+//     logSaturation at the same nanosecond, which is not a state a test can
+//     stage without racing the function it is asserting on — the same shape as
+//     the race-only branches image_test.go documents as out of scope for the
+//     same reason. It is the whole of what keeps logDue short of 100% measured
 //     statement coverage.
 package api
 
@@ -721,8 +739,9 @@ func TestConnLimiterCounts(t *testing.T) {
 
 // TestLogRefusal checks the throttle connlimit_test.go's black-box scenario
 // cannot: that a second refusal inside refusalLogInterval of the first is not
-// logged, and that one past the interval is. See the file header for why this
-// test is in-package.
+// logged, and that one past the interval is. It also holds the nil-logger
+// case for both log lines, since LimitConnections substitutes the one logger
+// they share. See the file header for why this test is in-package.
 func TestLogRefusal(t *testing.T) {
 	t.Parallel()
 
@@ -774,20 +793,102 @@ func TestLogRefusal(t *testing.T) {
 
 	t.Run("a nil logger is replaced rather than dereferenced later", func(t *testing.T) {
 		// Attributes checked: that the constructed connLimiter's logger field
-		// is non-nil, and that calling logRefusal through it does not panic.
+		// is non-nil, and that calling logRefusal and logSaturation through it
+		// does not panic.
 		t.Parallel()
 
 		// A nil logger would panic inside the one goroutine that calls
-		// Accept, on the first refusal — under the very flood this type
-		// exists to survive, rather than at construction where a caller
-		// could see the mistake immediately. Checked directly against the
-		// field rather than by racing a real refusal through Accept, which
-		// would only prove the same thing indirectly and more slowly.
-		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{PerAddress: 1}, nil)
+		// Accept, on the first refusal or the first full total — under the
+		// very flood this type exists to survive, rather than at construction
+		// where a caller could see the mistake immediately. Checked directly
+		// against the field rather than by racing a real refusal through
+		// Accept, which would only prove the same thing indirectly and more
+		// slowly. Total is set because logSaturation reads the semaphore's
+		// size, and there is no semaphore without a total cap.
+		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{Total: 1, PerAddress: 1}, nil)
 		if cl.logger == nil {
 			t.Fatal("connLimiter.logger is nil, want LimitConnections to have substituted one")
 		}
 		cl.logRefusal()
+		cl.logSaturation()
+	})
+}
+
+// TestLogSaturation checks the total-cap line's throttle the way TestLogRefusal
+// checks the refusal's, and that the two throttles are independent — the point
+// of the line is to be visible when a refusal flood is already using the other
+// one up. See the file header for why this test is in-package.
+func TestLogSaturation(t *testing.T) {
+	t.Parallel()
+
+	const saturated = "total connection cap is full"
+
+	t.Run("a second saturation within the interval is not logged", func(t *testing.T) {
+		// Attributes checked: the number of log records after two calls to
+		// logSaturation with nothing between them.
+		t.Parallel()
+
+		// Every connection admitted past the per-address checks while the
+		// total is full reaches this line, at whatever rate the flood arrives,
+		// so the same bound refusalLogInterval's doc argues for applies here.
+		var logged bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logged, nil))
+		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{Total: 1, PerAddress: 1}, logger)
+
+		cl.logSaturation()
+		cl.logSaturation()
+
+		if got := strings.Count(logged.String(), saturated); got != 1 {
+			t.Errorf("logSaturation() twice in immediate succession wrote %d record(s), want 1", got)
+		}
+	})
+
+	t.Run("a saturation after the interval has elapsed is logged again", func(t *testing.T) {
+		// Attributes checked: the number of log records after a call to
+		// logSaturation, a manually-expired lastSaturationLogged, and a second
+		// call.
+		t.Parallel()
+
+		var logged bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logged, nil))
+		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{Total: 1, PerAddress: 1}, logger)
+
+		cl.logSaturation()
+		// Backdated rather than slept past, for TestLogRefusal's reason; the
+		// value is on the same monotonic clock logDue reads.
+		cl.lastSaturationLogged.Store(int64(time.Since(connLimiterClockStart) - 2*refusalLogInterval))
+		cl.logSaturation()
+
+		if got := strings.Count(logged.String(), saturated); got != 2 {
+			t.Errorf("logSaturation() before and after the interval elapsed wrote %d record(s), want 2",
+				got)
+		}
+	})
+
+	t.Run("a refusal in the same interval does not suppress the saturation line", func(t *testing.T) {
+		// Attributes checked: the number of refusal records and the number of
+		// saturation records after a logRefusal immediately followed by a
+		// logSaturation.
+		t.Parallel()
+
+		// One shared throttle would let an address flooding past its own cap
+		// consume the single line per interval, and the operator would never
+		// learn that the total was full as well — the harder of the two to
+		// diagnose without it.
+		var logged bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logged, nil))
+		cl := newLimitedListener(&queueListener{incoming: make(chan net.Conn)}, ConnLimits{Total: 1, PerAddress: 1}, logger)
+
+		cl.logRefusal()
+		cl.logSaturation()
+
+		if got := strings.Count(logged.String(), "refused a connection"); got != 1 {
+			t.Errorf("logRefusal() wrote %d record(s), want 1", got)
+		}
+		if got := strings.Count(logged.String(), saturated); got != 1 {
+			t.Errorf("logSaturation() right after logRefusal() wrote %d record(s), want 1: the two "+
+				"throttles are independent", got)
+		}
 	})
 }
 

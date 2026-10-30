@@ -180,7 +180,8 @@ type HTTP struct {
 	// listener with api.LimitConnections when this is positive; a connection
 	// past the cap waits for an existing one to close rather than being
 	// refused outright, so a brief burst above the cap still drains rather
-	// than failing.
+	// than failing. The wait is logged at WARN, at most once a second and
+	// naming this cap, so a log that shows it is the signal to raise this.
 	//
 	// Defaults' 256 is "the low hundreds" this was filed asking for: a
 	// household's browsers and video players do not come close to it even

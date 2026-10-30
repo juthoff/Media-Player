@@ -1655,10 +1655,10 @@ func TestRun(t *testing.T) {
 		}
 		resp.Body.Close()
 
-		// Nothing was refused: the per-address wrapper is the only thing that
-		// logs, and no address came near its cap of 8 here. A refusal in this
-		// log would mean the total cap had been enforced by closing rather
-		// than by waiting.
+		// Nothing was refused: no address came near its cap of 8 here, so the
+		// only line the wrapper may have written is the one saying the total
+		// was full while a connection waited. A refusal in this log would mean
+		// the total cap had been enforced by closing rather than by waiting.
 		if logged := server.stderr.String(); strings.Contains(logged, "refused a connection") {
 			t.Errorf("the log records a refusal: %s — a connection past the total cap waits for a "+
 				"slot, and only a per-address flood is turned away", logged)

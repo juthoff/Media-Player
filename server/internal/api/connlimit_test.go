@@ -10,9 +10,10 @@
 // finds them. cmd/mediaserver wraps its listener with this and nothing else, so
 // asserting from outside is asserting the surface that has a caller.
 // connlimit_internal_test.go holds what cannot be reached from here: addrHost's
-// and addrGroup's fallbacks, logRefusal's throttle, and the per-address and
-// per-group tables themselves — including what they hold after a refusal and
-// after a connection is discarded on the shutdown path.
+// and addrGroup's fallbacks, the logDue throttle behind logRefusal and
+// logSaturation, and the per-address and per-group tables themselves —
+// including what they hold after a refusal and after a connection is discarded
+// on the shutdown path.
 //
 // Most scenarios drive a fake listener rather than a real socket, because the
 // behaviour under test is about telling addresses apart and every connection to
@@ -87,6 +88,15 @@
 //  19. a group refusal names no address and no group — checks: the record's
 //     level and message, and the absence of the refused address, its /64 and
 //     its source port from it
+//  20. a connection parked on the total cap is logged without its address —
+//     checks: that an admission with a slot free logs nothing, the record's
+//     level and message once a connection is parked, that the message is not
+//     the refusal's, the absence of the address and its source port from it,
+//     and that the admission after the wait adds no second record
+//  21. a connection with a slot free is admitted even after Close — checks:
+//     that Accept returns the connection the underlying listener still had
+//     queued when Close was called, that it carries traffic, and that nothing
+//     was logged
 //
 // Out of scope:
 //   - Which cap cmd/mediaserver configures from which setting, and that each
@@ -352,6 +362,24 @@ func stillWaiting(t *testing.T, got <-chan acceptResult, why string) {
 	case r := <-got:
 		t.Fatalf("Accept() returned (%v, %v) instead of waiting: %s", r.conn, r.err, why)
 	case <-time.After(250 * time.Millisecond):
+	}
+}
+
+// awaitLogged returns the log once it contains want, failing the test if it
+// never does. For a line written by the accept goroutine, which the test can
+// observe but not wait on directly.
+func awaitLogged(t *testing.T, logged *lockedBuffer, want string) string {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if record := logged.String(); strings.Contains(record, want) {
+			return record
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the log is %q after 10s, want it to contain %s", logged.String(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -788,10 +816,10 @@ func TestLimitConnections(t *testing.T) {
 		}
 
 		// Three connections from one host, none refused: a per-address cap of
-		// zero is no cap at all, and nothing was logged because nothing was
-		// turned away.
-		if got := logged.String(); got != "" {
-			t.Errorf("the log is %s, want nothing: a per-address cap of zero refuses nothing, "+
+		// zero is no cap at all, so no refusal was logged. The wait itself is
+		// logged, which is scenario 20's subject rather than this one's.
+		if got := logged.String(); strings.Contains(got, "refused a connection") {
+			t.Errorf("the log is %s, want no refusal: a per-address cap of zero refuses nothing, "+
 				"however many connections one host holds", got)
 		}
 	})
@@ -1344,6 +1372,105 @@ func TestLimitConnections(t *testing.T) {
 		port := fmt.Sprint(refused.RemoteAddr().(*net.TCPAddr).Port)
 		if strings.Contains(record, port) {
 			t.Errorf("the log record carries the refused connection's source port: %s", record)
+		}
+	})
+
+	t.Run("a connection parked on the total cap is logged without its address", func(t *testing.T) {
+		// Attributes checked: that an admission with a slot free logs nothing,
+		// the record's level and message once a connection is parked, that the
+		// message is not the refusal's, the absence of the address and its
+		// source port from it, and that the admission after the wait adds no
+		// second record.
+		t.Parallel()
+
+		// An operator reading "the household can't reach the server" needs to
+		// tell a full total cap from one address over its own quota, and the
+		// log is the only thing they have. The total cap refuses nothing, so
+		// without a line of its own it was the one cap that left no trace.
+		const host = "10.0.0.30"
+		const saturated = "a connection is waiting for a slot: the total connection cap is full"
+		logger, logged := newTestLogger()
+		raw := newFakeListener()
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: 1}, logger)
+
+		raw.offer(t, host)
+		held := accept(t, limited)
+		if got := logged.String(); got != "" {
+			t.Fatalf("the log is %s after an admission with a slot free, want nothing", got)
+		}
+
+		waiting := raw.offer(t, host)
+		pending := acceptAsync(limited)
+		stillWaiting(t, pending, "the only slot is held, so this Accept has nothing to return yet")
+
+		// Accept writes the line before it parks, but nothing signals that it
+		// has, so the line is waited for rather than read off the back of
+		// stillWaiting's grace period — which proves Accept has not returned,
+		// not that it has reached the log call.
+		record := awaitLogged(t, logged, saturated)
+		for _, want := range []string{`"level":"WARN"`, saturated} {
+			if !strings.Contains(record, want) {
+				t.Errorf("the log record is %s, want it to contain %s", record, want)
+			}
+		}
+		if got := strings.Count(record, saturated); got != 1 {
+			t.Errorf("the saturation line was written %d time(s) for one parked connection, want 1", got)
+		}
+		// Not the refusal's words: the two lines exist to be told apart.
+		if strings.Contains(record, "refused a connection") {
+			t.Errorf("the log record reads as a refusal, want the total-cap line instead: %s", record)
+		}
+		if strings.Contains(record, host) {
+			t.Errorf("the log record carries the parked connection's address: %s", record)
+		}
+		port := fmt.Sprint(waiting.RemoteAddr().(*net.TCPAddr).Port)
+		if strings.Contains(record, port) {
+			t.Errorf("the log record carries the parked connection's source port: %s", record)
+		}
+
+		if err := held.Close(); err != nil {
+			t.Fatalf("closing the admitted connection: %v", err)
+		}
+		if conn := admitted(t, pending); !carries(t, conn, waiting) {
+			t.Error("the connection admitted once a slot freed was not the one that had been waiting")
+		}
+		if got := strings.Count(logged.String(), saturated); got != 1 {
+			t.Errorf("the saturation line was written %d time(s) by the time the parked connection "+
+				"was admitted, want 1: the admission itself is not news", got)
+		}
+	})
+
+	t.Run("a connection with a slot free is admitted even after Close", func(t *testing.T) {
+		// Attributes checked: that Accept returns the connection the
+		// underlying listener still had queued when Close was called, that it
+		// carries traffic, and that nothing was logged.
+		t.Parallel()
+
+		// Close races the accept loop by design: http.Server.Shutdown closes
+		// the listener while Serve may be mid-Accept. A connection that has
+		// already been dequeued and finds a slot free is admitted rather than
+		// discarded, so that Shutdown drains it like any other; only a
+		// connection that would have to wait is turned back. The fake queue
+		// hands out what it held before it was shut, which is exactly the
+		// dequeued-then-closed ordering a real listener can produce.
+		const host = "10.0.0.31"
+		logger, logged := newTestLogger()
+		raw := newFakeListener()
+		limited := api.LimitConnections(raw, api.ConnLimits{Total: 1}, logger)
+
+		queued := raw.offer(t, host)
+		if err := limited.Close(); err != nil {
+			t.Fatalf("Close() = %v, want nil", err)
+		}
+
+		if conn := accept(t, limited); !carries(t, conn, queued) {
+			t.Error("the connection admitted after Close was not the one that had been queued")
+		}
+		if got := queued.closes.Load(); got != 0 {
+			t.Errorf("the queued connection was closed %d time(s), want 0: a free slot admits it", got)
+		}
+		if got := logged.String(); got != "" {
+			t.Errorf("the log is %s, want nothing: a slot was free, so nothing waited", got)
 		}
 	})
 }

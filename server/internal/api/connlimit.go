@@ -12,7 +12,7 @@ import (
 )
 
 // refusalLogInterval bounds how often Accept logs a per-address or per-group
-// refusal.
+// refusal, and separately how often it logs a full total cap.
 //
 // A flood past the cap can arrive far faster than a legitimate refusal ever
 // would — connect-then-refuse costs the caller two syscalls and nothing
@@ -23,18 +23,21 @@ import (
 // stall the one goroutine calling Accept, which would refuse the flood but
 // admit nothing else either. One line per interval says the same thing an
 // operator needs — this is happening — without costing more per flooded
-// connection than the connection itself already does.
+// connection than the connection itself already does. A flood that stays
+// inside its per-address quota and meets a full total arrives at the same
+// rate, so the saturation line is held to the same bound.
 const refusalLogInterval = time.Second
 
-// connLimiterClockStart anchors logRefusal's throttle to a monotonic reading
-// rather than the wall clock.
+// connLimiterClockStart anchors the logDue throttle behind logRefusal and
+// logSaturation to a monotonic reading rather than the wall clock.
 //
 // A Pi 4 has no battery-backed RTC, so time.Now() can step — backwards as
 // easily as forwards — the moment NTP first synchronises after boot or later
 // corrects a drift. A throttle keyed on time.Now() stepped backwards would
-// compare every later refusal against a lastLogged that reads as being in
-// the future, suppressing every refusal log until real time caught back up
-// to it — silently disabling the one thing logRefusal exists to guarantee.
+// compare every later line against a counter that reads as being in the
+// future, suppressing every refusal and saturation log until real time caught
+// back up to it — silently disabling the one thing the throttle exists to
+// guarantee.
 // time.Since measures against this variable's monotonic reading, which a
 // wall-clock step does not affect; see the "Monotonic Clocks" section of the
 // time package's own doc.
@@ -125,11 +128,11 @@ func LimitConnections(l net.Listener, limits ConnLimits, logger *slog.Logger) ne
 	}
 	if logger == nil {
 		// A nil logger would panic inside the one goroutine that calls
-		// Accept, on the first refusal — under the very flood this type
-		// exists to survive, rather than at construction where a caller
-		// could see the mistake immediately. Discarding is the same
-		// "prefer a quiet degradation to taking the accept loop down"
-		// judgement logRefusal's own throttle makes about a slow log sink.
+		// Accept, on the first refusal or the first full total — under the
+		// very flood this type exists to survive, rather than at construction
+		// where a caller could see the mistake immediately. Discarding is the
+		// same "prefer a quiet degradation to taking the accept loop down"
+		// judgement the log throttle makes about a slow log sink.
 		logger = slog.New(slog.DiscardHandler)
 	}
 
@@ -142,14 +145,16 @@ func LimitConnections(l net.Listener, limits ConnLimits, logger *slog.Logger) ne
 		groupCounts:        make(map[string]int),
 		done:               make(chan struct{}),
 	}
-	// lastLogged's zero value would read as "logged at connLimiterClockStart
-	// itself", which is only safely far in the past if this constructor runs
-	// at least refusalLogInterval after the package initialised — not
-	// guaranteed, and false the moment a test constructs one early in a
-	// process's life. Seeding it a full interval further back than any real
-	// elapsed time can be makes the first refusal log unconditionally,
-	// whatever connLimiterClockStart happens to be.
+	// The throttle counters' zero value would read as "logged at
+	// connLimiterClockStart itself", which is only safely far in the past if
+	// this constructor runs at least refusalLogInterval after the package
+	// initialised — not guaranteed, and false the moment a test constructs
+	// one early in a process's life. Seeding each a full interval further
+	// back than any real elapsed time can be makes the first refusal and the
+	// first saturation line log unconditionally, whatever
+	// connLimiterClockStart happens to be.
 	cl.lastLogged.Store(-int64(refusalLogInterval))
+	cl.lastSaturationLogged.Store(-int64(refusalLogInterval))
 	if limits.Total > 0 {
 		// A buffered channel used as a counting semaphore: a send acquires a
 		// slot, blocking once Total are held, and a receive releases one.
@@ -175,8 +180,9 @@ type connLimiter struct {
 	// maxPerAddressGroup is the per-address-group ceiling, on maxPerAddress'
 	// own terms: zero means no group cap, and it is never negative.
 	maxPerAddressGroup int
-	// logger records a per-address or per-group refusal, at most once per
-	// refusalLogInterval — see logRefusal. Never the address itself, on
+	// logger records a per-address or per-group refusal, and a connection
+	// parked on a full total cap, each at most once per refusalLogInterval —
+	// see logRefusal and logSaturation. Never the address itself, on
 	// ratelimit.go's own reasoning for the pairing limiter: on a home LAN it
 	// identifies which household member's device made the connection, and a
 	// rate limit is not a good enough reason to start.
@@ -184,9 +190,15 @@ type connLimiter struct {
 	// lastLogged is how many nanoseconds after connLimiterClockStart the last
 	// refusal was actually logged, read and written without a lock: a
 	// compare-and-swap race here costs at most one extra log line in the
-	// same interval, which is the failure mode logRefusal already accepts in
+	// same interval, which is the failure mode logDue already accepts in
 	// exchange for never blocking Accept on a mutex.
 	lastLogged atomic.Int64
+	// lastSaturationLogged is lastLogged for the total-cap line. A counter of
+	// its own rather than a share of lastLogged because the two lines exist
+	// to be told apart: one address flooding past its own cap would otherwise
+	// spend the interval's single line on refusals, and the operator would
+	// never learn that the total was full as well.
+	lastSaturationLogged atomic.Int64
 
 	// sem is the total-cap semaphore, nil when there is no total cap.
 	sem chan struct{}
@@ -230,7 +242,15 @@ type connLimiter struct {
 // only once an existing connection closes or the listener itself does. Unlike
 // golang.org/x/net/netutil.LimitListener, that wait happens after this
 // connection is already accepted rather than before — see LimitConnections'
-// doc for why, and for the cost that ordering has.
+// doc for why, and for the cost that ordering has. The wait is logged, at
+// most once per refusalLogInterval and under a throttle of its own, so an
+// operator can tell "the shared total is full" from "one address is over its
+// own cap" from the logs alone; a connection that finds a slot free logs
+// nothing. The free slot is tried first, which also means a connection
+// arriving after Close with a slot still free is admitted rather than
+// discarded — a single select over the slot and Close would pick between them
+// at random — and http.Server's shutdown drains an admitted connection like
+// any other.
 func (l *connLimiter) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
@@ -257,16 +277,27 @@ func (l *connLimiter) Accept() (net.Conn, error) {
 		if l.sem != nil {
 			select {
 			case l.sem <- struct{}{}:
-			case <-l.done:
-				// Shutting down. This connection already holds its
-				// per-address and per-group slots from the admit call
-				// above; give them back before discarding the connection,
-				// then loop — the next call to the underlying Accept
-				// reports the real close error, which is what a caller
-				// needs to see rather than a sentinel invented here.
-				conn.Close()
-				l.releaseAddress(host, group)
-				continue
+			default:
+				// Every slot is held. Say so before parking, because the
+				// wait itself is the only evidence an operator gets that
+				// the total cap — not an address's own — is what is
+				// holding the household up; the connection is neither
+				// refused nor answered until a slot frees.
+				l.logSaturation()
+				select {
+				case l.sem <- struct{}{}:
+				case <-l.done:
+					// Shutting down. This connection already holds its
+					// per-address and per-group slots from the admit call
+					// above; give them back before discarding the
+					// connection, then loop — the next call to the
+					// underlying Accept reports the real close error,
+					// which is what a caller needs to see rather than a
+					// sentinel invented here.
+					conn.Close()
+					l.releaseAddress(host, group)
+					continue
+				}
 			}
 		}
 
@@ -282,17 +313,46 @@ func (l *connLimiter) Accept() (net.Conn, error) {
 // No context to attach this to — there is no request yet, only a connection
 // — so Warn rather than WarnContext.
 func (l *connLimiter) logRefusal() {
-	now := int64(time.Since(connLimiterClockStart))
-	last := l.lastLogged.Load()
-	if now-last < int64(refusalLogInterval) {
-		return
-	}
-	if !l.lastLogged.CompareAndSwap(last, now) {
-		// Lost the race to another refusal logging in the same instant;
-		// that one already said what this one would have.
+	if !logDue(&l.lastLogged) {
 		return
 	}
 	l.logger.Warn("refused a connection: too many already open from one address or address group")
+}
+
+// logSaturation records that a connection is parked on a full total cap, at
+// most once per refusalLogInterval and on a throttle separate from
+// logRefusal's — see lastSaturationLogged for why. The cap's size goes with
+// it under the setting's own name, since raising HTTP.MaxConnections is the
+// operator's likely next move and the line should point at the number they
+// are raising. Never the address: logger's doc has the reasoning.
+//
+// Only called with sem non-nil, which Accept guarantees by reaching the
+// semaphore block at all; cap of a nil channel would read as zero.
+func (l *connLimiter) logSaturation() {
+	if !logDue(&l.lastSaturationLogged) {
+		return
+	}
+	l.logger.Warn("a connection is waiting for a slot: the total connection cap is full",
+		slog.Int("max_connections", cap(l.sem)))
+}
+
+// logDue reports whether a line throttled by last may be written now, and
+// claims the interval if so: it returns true at most once per
+// refusalLogInterval per counter. last holds nanoseconds elapsed since
+// connLimiterClockStart, the monotonic reading that variable's doc argues for.
+//
+// A package function rather than a method because it reads nothing of the
+// limiter but the counter it is handed, and each caller hands it a different
+// one.
+func logDue(last *atomic.Int64) bool {
+	now := int64(time.Since(connLimiterClockStart))
+	prev := last.Load()
+	if now-prev < int64(refusalLogInterval) {
+		return false
+	}
+	// A failed swap means another caller claimed this same instant first;
+	// that one already said what this one would have.
+	return last.CompareAndSwap(prev, now)
 }
 
 // admit reserves one slot for host against maxPerAddress and one for group
