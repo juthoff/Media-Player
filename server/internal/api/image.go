@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // thumbnailExtension is the suffix the scanner's own cache writes every
@@ -19,13 +20,25 @@ import (
 // scanner minted itself, not for one arriving from a URL.
 const thumbnailExtension = ".jpg"
 
-// imageIDPattern is the contract's Id pattern for image ids, checked here
-// because — unlike every other id this package receives, which is looked up
-// in the index rather than opened directly — this one is about to name a
-// file. The generated server binds id as a plain string with no pattern
-// check of its own — ADR 0010 records that as the gap left for issue #196,
-// and this is where #196 closed it — so this package is the only place the
-// check can happen before the file is resolved.
+// imageIDPattern is exactly the shape library.ImageID mints — the image
+// prefix, a separator and 128 bits as 26 characters of lowercase unpadded
+// base32 — checked here because, unlike every other id this package receives,
+// which is looked up in the index rather than opened directly, this one is
+// about to name a file. The generated server binds id as a plain string with
+// no pattern check of its own — ADR 0010 records that as the gap left for
+// issue #196, and this is where #196 closed it — so this package is the only
+// place the check can happen before the file is resolved.
+//
+// It is a strict subset of the contract's shared Id pattern
+// (^[A-Za-z0-9_-]{1,64}$), which stays as declared: every other identifier is
+// still held to that, and the server mints nothing this tighter check refuses.
+// The narrowing is deliberate (#364). Under the contract's pattern an id with
+// an uppercase letter passed, and what happened next depended on the host: a
+// case-insensitive filesystem — APFS on a development machine, an SMB share —
+// opened the lowercase frame and served it under an ETag no scan ever issued,
+// while ext4 on the Pi missed. Admitting only what the minter emits makes the
+// answer the same everywhere, and leaves a caller guessing at spellings
+// nothing to learn from case.
 //
 // The character set excludes '.', which is what makes the check load-bearing
 // rather than a formality: no string matching it can spell "." or "..", so
@@ -33,7 +46,7 @@ const thumbnailExtension = ".jpg"
 // construction alone. That is a property of the string, not of what it
 // resolves to — see openThumbnail's use of os.Root for the rest of the
 // guarantee.
-var imageIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var imageIDPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(library.PrefixImage) + `_[a-z2-7]{26}$`)
 
 // errThumbnailMissing is what openThumbnail returns for every condition
 // GetImage answers with the same 404 as an id naming no cached file and leaves

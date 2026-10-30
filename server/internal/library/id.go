@@ -43,7 +43,7 @@ const (
 
 // NewID returns a fresh opaque identifier carrying the given prefix, in the
 // form "mv_dfx3hg2q…" — 128 bits of randomness in lowercase base32, which fits
-// the contract's Id pattern of ^[A-Za-z0-9_-]{1,64}$ with room to spare.
+// the contract's Id pattern with room to spare.
 //
 // The value is random rather than derived from the file it identifies, for two
 // reasons that both cost more than the lookup they save. A derived identifier
@@ -66,8 +66,14 @@ func NewID(prefix string) string {
 }
 
 // ImageID returns the identifier of the thumbnail derived from one file, in the
-// form "im_dfx3hg2q…" — the same shape NewID produces, and likewise inside the
-// contract's Id pattern of ^[A-Za-z0-9_-]{1,64}$.
+// form "im_dfx3hg2q…": the prefix, a separator and exactly 26 characters of
+// lowercase unpadded base32, 29 characters in all. NewID happens to produce the
+// same shape today, but only this function fixes the length — crypto/rand.Text
+// promises at least 128 bits, not exactly 26 characters.
+// That exact shape is what internal/api checks a requested image id against
+// before opening a file (#364), so the 16-byte truncation and the lowercasing
+// below are load-bearing rather than cosmetic: an id that drifted from either
+// would be minted here and refused there.
 //
 // It is the one identifier in this package that is derived rather than minted,
 // and the two objections NewID raises against derived identifiers are worth

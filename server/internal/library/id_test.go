@@ -31,8 +31,10 @@
 //  4. an empty prefix still yields a legal identifier — checks: the identifier
 //     against the contract's pattern
 //  5. a derived image identifier is shaped like every other one — checks: the
-//     identifier against the contract's pattern, its length, that it is
-//     lowercase, that it carries PrefixImage, and that it has no base32 padding
+//     identifier against the contract's pattern and against the exact shape
+//     internal/api serves (im_ and 26 characters of lowercase base32), its
+//     length, that it is lowercase, that it carries PrefixImage, and that it
+//     has no base32 padding
 //  6. the same file yields the same identifier every time — checks: the
 //     identifier across repeated calls and across an ordinary tuple, an empty
 //     one and a non-ASCII path
@@ -83,6 +85,15 @@ import (
 // and to the thumbnail cache, so the test has to state it independently of
 // whatever the generator emitted.
 var contractIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// mintedImageIDPattern is the exact shape ImageID produces: the image prefix,
+// a separator and 128 bits as 26 characters of lowercase unpadded base32. It is
+// what internal/api checks a requested image id against before opening a file
+// (#364), so it is spelled out here the same way contractIDPattern is — as the
+// promise the minting side makes, stated independently of the serving side
+// that relies on it. The contract's pattern is the superset every identifier
+// has to fit; this one is the subset an image id has to be.
+var mintedImageIDPattern = regexp.MustCompile(`^im_[a-z2-7]{26}$`)
 
 // testImageIDKey is the key every ImageID scenario but TestImageIDKey signs
 // with. Fixed and shared, because those scenarios are about the five data
@@ -291,8 +302,9 @@ func TestImageID(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				// Attributes checked: the identifier against the contract's Id
-				// pattern, its length, that it is lowercase, that it carries
-				// PrefixImage, and that it carries no base32 padding.
+				// pattern and against the exact minted shape, its length, that it
+				// is lowercase, that it carries PrefixImage, and that it carries
+				// no base32 padding.
 				t.Parallel()
 
 				id := tc.input.id(t)
@@ -300,6 +312,12 @@ func TestImageID(t *testing.T) {
 				if !contractIDPattern.MatchString(id) {
 					t.Fatalf("ImageID(%+v) = %q, which does not match %s — this value is joined "+
 						"onto the cache directory to make a filename", tc.input, id, contractIDPattern)
+				}
+				// The serving side refuses anything outside this shape, so an
+				// ImageID that drifted from it would mint ids nothing can fetch.
+				if !mintedImageIDPattern.MatchString(id) {
+					t.Fatalf("ImageID(%+v) = %q, which does not match %s — internal/api holds a "+
+						"requested image id to exactly this shape", tc.input, id, mintedImageIDPattern)
 				}
 				if len(id) > 64 {
 					t.Errorf("ImageID(%+v) = %q, %d characters; the contract allows at most 64",

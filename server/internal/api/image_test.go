@@ -17,9 +17,9 @@
 //
 // Scenarios:
 //  1. a cached frame is served to a caller holding no credential — checks, per
-//     id shape: the status code, Content-Type, X-Content-Type-Options,
-//     Cache-Control, ETag, Content-Length and the response bytes against the
-//     file's own
+//     form of the minted id shape (random, derived, empty frame): the status
+//     code, Content-Type, X-Content-Type-Options, Cache-Control, ETag,
+//     Content-Length and the response bytes against the file's own
 //  2. a client that already holds the frame is told nothing changed — checks,
 //     per If-None-Match and If-Modified-Since form: the status code, the
 //     emptiness of the body, and the ETag and Cache-Control still carried on
@@ -33,10 +33,14 @@
 //  5. an entry that is not a regular file is refused as though it were missing
 //     — checks: the status code, the decoded Error.Code, and the response body
 //     against the well-formed miss
-//  6. a malformed id is refused exactly as a missing one is — checks, per id:
-//     the status code against 404 and against both 400 and 500, the response
-//     body byte for byte against the well-formed miss, and — for the row aiming
-//     at a real file one directory up — that none of that file's bytes came back
+//  6. a malformed id is refused exactly as a missing one is — where malformed
+//     means anything but the shape library.ImageID mints, including an
+//     uppercased spelling a case-insensitive filesystem would resolve to the
+//     real frame (#364) — checks, per id: the status code against 404 and
+//     against both 400 and 500, the response body byte for byte against the
+//     well-formed miss, that no cached frame's bytes came back, and — for the
+//     row aiming at a real file one directory up — that none of that file's
+//     bytes came back
 //  7. a thumbnail directory that cannot be opened is an internal error — checks:
 //     the status code, the decoded Error.Code, the absence of the filesystem
 //     path from the body, and the log record's operation, path and error
@@ -93,6 +97,8 @@ package api_test
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -170,6 +176,37 @@ func fetchImage(t *testing.T, handler http.Handler, id string, headers map[strin
 	return rec
 }
 
+// mintedImageIDKey is the key every id mintedImageID derives under. Any 32
+// bytes will do: ImageID checks the key's length, not that DeriveImageIDKey
+// produced it.
+var mintedImageIDKey = func() []byte {
+	key := sha256.Sum256([]byte("the key these scenarios derive their image ids under"))
+	return key[:]
+}()
+
+// mintedImageID returns a fresh image id of exactly the shape a scan would
+// produce, by going through library.ImageID rather than library.NewID.
+//
+// NewID happens to produce the same 29 characters today, but only because
+// crypto/rand.Text currently returns 26 characters of base32 — a promise Go
+// does not make. An id from NewID that grew past the handler's pattern would
+// turn every 404 these scenarios expect into one the pattern produced rather
+// than the directory, and the tests would keep passing while proving nothing
+// about the check they exist for. Deriving through the real minter ties each
+// fixture to the one function the pattern is written against.
+//
+// The relative path is a random string, so two calls never collide; the
+// other inputs are fixed because nothing here depends on them.
+func mintedImageID(t *testing.T) string {
+	t.Helper()
+
+	id, err := library.ImageID(mintedImageIDKey, "jpeg-v1", "lb_x", rand.Text(), 1, 2)
+	if err != nil {
+		t.Fatalf("deriving an image id: %v", err)
+	}
+	return id
+}
+
 // TestGetImage checks what a request for a cached thumbnail is answered with.
 // See the file header for the scenario list.
 func TestGetImage(t *testing.T) {
@@ -178,46 +215,35 @@ func TestGetImage(t *testing.T) {
 	t.Run("a cached frame is served to a caller holding no credential", func(t *testing.T) {
 		t.Parallel()
 
-		// The ids below are the shapes the contract's pattern admits at both
-		// ends, all held in one directory at once: an ordinary minted id, the
-		// shortest and the longest string that pattern allows, and a frame of no
-		// bytes at all. One directory rather than four, so that serving the right
-		// file is asserted rather than serving the only one there was.
-		minted := library.NewID(library.PrefixImage)
-		longest := "im_" + strings.Repeat("a", 61)
+		// Two ids, both derived by library.ImageID itself, held in one
+		// directory at once: one naming a frame and one naming a file of no
+		// bytes at all. One directory rather than two, so that serving the
+		// right file is asserted rather than serving the only one there was.
+		// Nothing shorter, longer or differently spelled is a positive here any
+		// more — scenario 6 holds those (#364).
+		minted := mintedImageID(t)
+		empty := mintedImageID(t)
 		files := map[string][]byte{
-			minted:          fakeThumbnail,
-			"a":             []byte("one-character id"),
-			longest:         []byte("sixty-four-character id"),
-			"im_emptyframe": nil,
+			minted: fakeThumbnail,
+			empty:  nil,
 		}
 		handler, _ := newImageEndpoint(t, nil, files)
 
 		tests := []struct {
 			name string
 			id   string
-			// why says what the row buys, so a failure message names which half
-			// of the pattern's range moved rather than only which id.
+			// why says what the row buys, so a failure message names which
+			// form of the shape moved rather than only which id.
 			why string
 		}{
 			{
-				name: "an id of the shape library.ImageID mints",
+				name: "an id library.ImageID derived",
 				id:   minted,
-				why:  "this is every id a scan actually produces: the prefix, a separator and 128 bits of base32",
-			},
-			{
-				name: "the shortest id the contract's pattern admits",
-				id:   "a",
-				why:  "the pattern's lower bound is one character, and a check written as a length rather than a range would refuse it",
-			},
-			{
-				name: "the longest id the contract's pattern admits",
-				id:   longest,
-				why:  "sixty-four characters is the pattern's upper bound, and an off-by-one there would refuse an id the contract calls valid",
+				why:  "the pattern the handler checks is spelled independently of the minter, and this is the row that would catch the two drifting apart",
 			},
 			{
 				name: "a cached frame of no bytes",
-				id:   "im_emptyframe",
+				id:   empty,
 				why:  "an interrupted extraction can leave an empty file, and it must be served as the empty body it is rather than mistaken for a missing one",
 			},
 		}
@@ -282,7 +308,7 @@ func TestGetImage(t *testing.T) {
 		// handler set. A handler that set the ETag after calling it would still
 		// serve a correct 200 and never a 304, which is a regression nothing
 		// else here would notice.
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 		handler, dir := newImageEndpoint(t, nil, map[string][]byte{id: fakeThumbnail})
 		etag := `"` + id + `"`
 
@@ -417,7 +443,7 @@ func TestGetImage(t *testing.T) {
 		// between a client that shows a placeholder and an operator paged about a
 		// server that is working correctly.
 		handler, _ := newImageEndpoint(t, nil, nil)
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 
 		rec := fetchImage(t, handler, id, nil)
 		if rec.Code != http.StatusNotFound {
@@ -459,7 +485,7 @@ func TestGetImage(t *testing.T) {
 		absent := filepath.Join(t.TempDir(), "thumbnails-not-created-yet")
 		handler := newHandler(t, api.Options{ThumbnailDir: absent})
 
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 		rec := fetchImage(t, handler, id, nil)
 		if rec.Code == http.StatusInternalServerError {
 			t.Fatalf("GET /api/v1/images/%s before the first scan = %d; a cache that has not been "+
@@ -500,12 +526,12 @@ func TestGetImage(t *testing.T) {
 		// handler that checked only for existence would answer 200 and then a
 		// truncated body. image_unix_test.go covers the symlink half.
 		handler, dir := newImageEndpoint(t, nil, nil)
-		const id = "im_notaframe"
+		id := mintedImageID(t)
 		if err := os.Mkdir(filepath.Join(dir, id+thumbnailExtension), 0o700); err != nil {
 			t.Fatalf("planting a directory where a cached frame belongs: %v", err)
 		}
 
-		reference := fetchImage(t, handler, library.NewID(library.PrefixImage), nil)
+		reference := fetchImage(t, handler, mintedImageID(t), nil)
 		rec := fetchImage(t, handler, id, nil)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("GET /api/v1/images/%s naming a directory = %d, want %d (body: %s)",
@@ -537,7 +563,48 @@ func TestGetImage(t *testing.T) {
 		// through guesses must not learn from the answer whether the shape
 		// they tried was the right one. Identical bodies, not merely
 		// identical statuses, is what says so.
-		handler, dir := newImageEndpoint(t, nil, nil)
+		//
+		// Malformed means anything but the shape library.ImageID mints, not
+		// merely anything outside the contract's Id pattern (#364). The
+		// difference is a cached frame held under the lowercase id below and
+		// requested under an uppercase spelling: APFS opens the same file for
+		// both and the old pattern let that through, answering 200 with an
+		// ETag the minter never issued, while ext4 on the Pi answered 404.
+		// Every row that is inside the contract's pattern but outside the
+		// minted shape has a file planted under its exact spelling too — all
+		// but the fully uppercased one, which reaches the lowercase frame on a
+		// case-insensitive filesystem and nothing at all on ext4 — so that a
+		// pattern which admitted it would serve it rather than miss it, and
+		// the refusal is seen to come from the check and not from the
+		// directory. The two case rows therefore divide the work by host: the
+		// uppercased id is the issue's own reproduction on APFS, and the
+		// single-letter row, with its own file, is what proves the same thing
+		// on the Pi.
+		//
+		// The alphabet is exactly 26 letters, all inside base32's a-z, so this is a
+		// minted-shape id; the rows below splice it so they stay 29 bytes long.
+		const lower = "im_abcdefghijklmnopqrstuvwxyz"
+		// 25 so that one appended character restores the minted length: each
+		// tooShort-plus-one row below is wrong in that character alone.
+		tooShort := "im_" + strings.Repeat("a", 25)
+		tooLong := "im_" + strings.Repeat("a", 27)
+		otherPrefix := library.NewID(library.PrefixMovie)
+		files := map[string][]byte{
+			lower: fakeThumbnail,
+			// On APFS this and lower are one directory entry; both hold the
+			// same bytes, so the order the map writes them in cannot matter.
+			"im_Abcdefghijklmnopqrstuvwxyz": fakeThumbnail,
+			otherPrefix:                     fakeThumbnail,
+			tooShort:                        fakeThumbnail,
+			tooLong:                         fakeThumbnail,
+			tooShort + "0":                  fakeThumbnail,
+			tooShort + "1":                  fakeThumbnail,
+			tooShort + "8":                  fakeThumbnail,
+			tooShort + "9":                  fakeThumbnail,
+			tooShort + "-":                  fakeThumbnail,
+			"im" + strings.Repeat("a", 27):  fakeThumbnail,
+		}
+		handler, dir := newImageEndpoint(t, nil, files)
 
 		// Planted one directory above the thumbnail cache, which is what the
 		// traversal row below aims at. Without the pattern check the join would
@@ -550,7 +617,7 @@ func TestGetImage(t *testing.T) {
 
 		// The answer every row below has to match byte for byte, taken from a
 		// well-formed id that simply names nothing.
-		reference := fetchImage(t, handler, library.NewID(library.PrefixImage), nil)
+		reference := fetchImage(t, handler, mintedImageID(t), nil)
 		if reference.Code != http.StatusNotFound {
 			t.Fatalf("the reference miss = %d, want %d (body: %s)",
 				reference.Code, http.StatusNotFound, reference.Body)
@@ -580,33 +647,89 @@ func TestGetImage(t *testing.T) {
 			},
 			{
 				name: "an id carrying the extension the handler appends",
-				id:   "im_abc.jpg",
+				id:   lower + ".jpg",
 				why:  "a caller that saw a filename and sent it back must not be able to name a file by its full name",
 			},
 			{
 				name: "an escaped separator inside the id",
-				id:   "im%2Fabc",
-				why:  "a separator would make the id name a subdirectory of the cache, which is a path the scanner never writes",
+				// The separator takes the underscore's place, keeping the length.
+				id:  "im%2F" + lower[3:],
+				why: "a separator would make the id name a subdirectory of the cache, which is a path the scanner never writes",
 			},
 			{
 				name: "a non-ASCII character",
-				id:   "im_%C3%A4bc",
-				why:  "the library is full of German titles, and an id is not: the pattern is ASCII, and a filesystem's own normalisation must never get a say in which file is opened",
+				// Two ASCII bytes out and the two UTF-8 bytes of ä in, so the
+				// length still fits and only the character is wrong.
+				id:  lower[:10] + "%C3%A4" + lower[12:],
+				why: "the library is full of German titles, and an id is not: the pattern is ASCII, and a filesystem's own normalisation must never get a say in which file is opened",
 			},
 			{
 				name: "an embedded NUL",
-				id:   "im_abc%00",
+				id:   lower + "%00",
 				why:  "a NUL truncates a path in a syscall, so a name that carries one must be refused before it reaches one",
 			},
 			{
 				name: "a space",
-				id:   "im_abc%20def",
-				why:  "the pattern admits no whitespace, and a name that survived it would be one the scanner could never have written",
+				// One byte for one, for the non-ASCII row's reason.
+				id:  lower[:10] + "%20" + lower[11:],
+				why: "the pattern admits no whitespace, and a name that survived it would be one the scanner could never have written",
 			},
 			{
-				name: "one character past the pattern's upper bound",
-				id:   "im_" + strings.Repeat("a", 62),
-				why:  "sixty-five characters is outside the contract's pattern, and the row above it in scenario 1 is the last one inside it",
+				name: "the cached id uppercased",
+				id:   strings.ToUpper(lower),
+				why: "the minter never emits an uppercase letter, and on a case-insensitive filesystem this " +
+					"spelling opens the lowercase frame — which the old pattern served under an ETag no scan " +
+					"ever handed out, while the Pi's ext4 missed it (#364)",
+			},
+			{
+				name: "one uppercase letter in an otherwise minted id",
+				id:   "im_Abcdefghijklmnopqrstuvwxyz",
+				why:  "on ext4 a file is planted under exactly this spelling, and on APFS it is the lowercase frame's own entry — either way only the pattern stands between it and a 200",
+			},
+			{
+				name: "a minted id under another prefix",
+				id:   otherPrefix,
+				why:  "a movie id is a row in the index, never a file in the cache, and a file planted under it must still not be reachable here",
+			},
+			{
+				name: "one base32 character short",
+				id:   tooShort,
+				why:  "128 bits is 26 characters exactly; a shorter tail is not something ImageID can have produced",
+			},
+			{
+				name: "one base32 character long",
+				id:   tooLong,
+				why:  "the contract's pattern runs to sixty-four characters and the minted shape stops at twenty-nine",
+			},
+			{
+				name: "a trailing zero",
+				id:   tooShort + "0",
+				why:  "base32 has no 0, so this is a 29-character id no scan could have minted",
+			},
+			{
+				name: "a trailing one",
+				id:   tooShort + "1",
+				why:  "base32 has no 1 either",
+			},
+			{
+				name: "a trailing eight",
+				id:   tooShort + "8",
+				why:  "base32 stops at 7",
+			},
+			{
+				name: "a trailing nine",
+				id:   tooShort + "9",
+				why:  "as above, from the other side of the alphabet's gap",
+			},
+			{
+				name: "a hyphen the contract admits and the minter never emits",
+				id:   tooShort + "-",
+				why:  "the contract's Id pattern allows '-' for identifiers in general; an image id has 26 base32 characters and nothing else after its separator",
+			},
+			{
+				name: "no separator after the prefix",
+				id:   "im" + strings.Repeat("a", 27),
+				why:  "the same twenty-nine characters without the underscore are not the minted shape",
 			},
 		}
 
@@ -652,6 +775,10 @@ func TestGetImage(t *testing.T) {
 					t.Fatalf("the response carries the contents of a file outside the thumbnail "+
 						"directory: %s", rec.Body)
 				}
+				if bytes.Contains(rec.Body.Bytes(), fakeThumbnail) {
+					t.Fatalf("the response carries a cached frame; the id was refused by the "+
+						"directory rather than by the pattern, or not refused at all: %s", tc.why)
+				}
 			})
 		}
 	})
@@ -682,7 +809,7 @@ func TestGetImage(t *testing.T) {
 			ThumbnailDir: unopenable,
 		})
 
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 		rec := fetchImage(t, handler, id, nil)
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("GET /api/v1/images/%s against an unopenable cache = %d, want %d (body: %s)",
@@ -740,7 +867,7 @@ func TestGetImage(t *testing.T) {
 
 		handler := newHandler(t, api.Options{ThumbnailDir: notADir})
 
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 		rec := fetchImage(t, handler, id, nil)
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("GET /api/v1/images/%s against a thumbnail directory that is a file = %d, want %d (body: %s)",
@@ -799,7 +926,7 @@ func TestGetImage(t *testing.T) {
 		// 200, 304 and 404 the contract lists, and each row below is a request
 		// that would produce one of those undeclared answers if a delete were
 		// dropped.
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 		handler, _ := newImageEndpoint(t, nil, map[string][]byte{id: fakeThumbnail})
 
 		tests := []struct {
@@ -885,7 +1012,7 @@ func TestGetImage(t *testing.T) {
 		// with the id at all, which is scenario 6's own subject from the
 		// other direction.
 		handler, _ := newImageEndpoint(t, nil, nil)
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/images/"+id, nil)
 		req.Header.Add("If-None-Match", `"firstetag"`)
@@ -921,7 +1048,7 @@ func TestGetImage(t *testing.T) {
 		// getImage; without it the redaction assertion could pass on a 404.
 		var logged bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-		id := library.NewID(library.PrefixImage)
+		id := mintedImageID(t)
 		handler, _ := newImageEndpoint(t, logger, map[string][]byte{id: fakeThumbnail})
 
 		rec := httptest.NewRecorder()

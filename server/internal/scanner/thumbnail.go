@@ -572,8 +572,8 @@ func thumbnailID(key []byte, file library.MediaFile) (string, error) {
 // The join is safe by construction rather than by checking, but only for this
 // caller: every id reaching this function was minted by thumbnailID, so it is
 // already a prefix, an underscore and base32, and can contain neither a
-// separator nor a traversal segment. api.imageIDPattern enforces the
-// contract's Id pattern on the serving side of getImage, against an id that
+// separator nor a traversal segment. api.imageIDPattern enforces exactly the
+// shape thumbnailID mints on the serving side of getImage, against an id that
 // arrives from a URL rather than from thumbnailID — a caller there must not
 // read this comment as license to join an externally-supplied id the way this
 // function joins one it minted itself.

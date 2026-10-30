@@ -59,7 +59,6 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/api"
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
-	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // TestGetImageRefusesSymlinkedFrame covers a link where a frame should be.
@@ -76,7 +75,7 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 	// One real frame in the cache, which one of the links below points at: it is
 	// what makes the two rows different cases rather than two spellings of
 	// "the target does not exist".
-	cached := library.NewID(library.PrefixImage)
+	cached := mintedImageID(t)
 	handler, dir := newImageEndpoint(t, nil, map[string][]byte{cached: fakeThumbnail})
 
 	const planted = "a file the cache does not hold"
@@ -99,8 +98,10 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 		why string
 	}{
 		{
-			name:      "a link to a frame the cache really holds",
-			id:        "im_linkinside",
+			name: "a link to a frame the cache really holds",
+			// Both ids must pass imageIDPattern, or the 404 comes from the
+			// pattern and not from the Lstat this row exists to prove.
+			id:        mintedImageID(t),
 			target:    filepath.Join(dir, cached+thumbnailExtension),
 			forbidden: string(fakeThumbnail),
 			why: "os.Root admits this one — the target is inside the root it was opened on — so " +
@@ -109,7 +110,7 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 		},
 		{
 			name:      "a link out of the cache entirely",
-			id:        "im_linkoutside",
+			id:        mintedImageID(t),
 			target:    outside,
 			forbidden: planted,
 			why: "the case os.Root refuses on its own. It is asserted anyway because the two " +
@@ -125,7 +126,7 @@ func TestGetImageRefusesSymlinkedFrame(t *testing.T) {
 	}
 
 	// The answer every row has to match: a well-formed id naming nothing at all.
-	reference := fetchImage(t, handler, library.NewID(library.PrefixImage), nil)
+	reference := fetchImage(t, handler, mintedImageID(t), nil)
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,7 +193,7 @@ func TestGetImageRefusesHardLinkedFrame(t *testing.T) {
 				if err := os.WriteFile(outside, []byte(secret), 0o600); err != nil {
 					t.Fatalf("planting a file outside the thumbnail directory: %v", err)
 				}
-				id := library.NewID(library.PrefixImage)
+				id := mintedImageID(t)
 				if err := os.Link(outside, filepath.Join(dir, id+thumbnailExtension)); err != nil {
 					t.Fatalf("hard-linking %s into the cache: %v", outside, err)
 				}
@@ -204,7 +205,7 @@ func TestGetImageRefusesHardLinkedFrame(t *testing.T) {
 		{
 			name: "a real cached frame given a second name",
 			stage: func(t *testing.T, dir string) (string, string) {
-				id := library.NewID(library.PrefixImage)
+				id := mintedImageID(t)
 				frame := filepath.Join(dir, id+thumbnailExtension)
 				if err := os.WriteFile(frame, fakeThumbnail, 0o600); err != nil {
 					t.Fatalf("writing a cached frame: %v", err)
@@ -233,7 +234,7 @@ func TestGetImageRefusesHardLinkedFrame(t *testing.T) {
 			handler, dir := newImageEndpoint(t, logger, nil)
 			id, forbidden := tc.stage(t, dir)
 
-			reference := fetchImage(t, handler, library.NewID(library.PrefixImage), nil)
+			reference := fetchImage(t, handler, mintedImageID(t), nil)
 			rec := fetchImage(t, handler, id, nil)
 			if rec.Code != http.StatusNotFound {
 				t.Fatalf("GET /api/v1/images/%s = %d, want %d (body: %s): %s",
@@ -297,7 +298,7 @@ func TestGetImageUnreadableFrame(t *testing.T) {
 	var logged bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	id := library.NewID(library.PrefixImage)
+	id := mintedImageID(t)
 	dir := t.TempDir()
 	frame := filepath.Join(dir, id+".jpg")
 	if err := os.WriteFile(frame, fakeThumbnail, 0o000); err != nil {
@@ -364,7 +365,7 @@ func TestGetImageUnsearchableDirectory(t *testing.T) {
 	var logged bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	id := library.NewID(library.PrefixImage)
+	id := mintedImageID(t)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, id+thumbnailExtension), fakeThumbnail, 0o600); err != nil {
 		t.Fatalf("writing a cached frame: %v", err)

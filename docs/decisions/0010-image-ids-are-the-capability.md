@@ -25,7 +25,8 @@ id sequentially.
 `imageId` was already content-addressed before this record: `library.ImageID`
 hashes the thumbnail recipe, the file's `library_id`, its relative path, size
 and modification time, truncates to 128 bits, and encodes the result as
-unpadded base32. An early draft of this record treated `library_id` — minted
+unpadded lowercase base32 — 29 characters in all: `im_` and 26 of `[a-z2-7]`.
+An early draft of this record treated `library_id` — minted
 by `crypto/rand`, not derived from anything on the share — as the value's only
 secret, on the theory that the hash could not be reconstructed from filesystem
 metadata alone. That theory does not survive contact with the rest of the
@@ -134,10 +135,20 @@ question, addressed honestly in Consequences rather than assumed away.
   serving against a fixed contract: read the cached file for the id, answer
   `404` for one with no file, and validate the id's shape before it is ever
   joined into a path — none of that depends on how the id reached the client.
-  That last part is #196's own work and not something it inherits: nothing
-  enforces the contract's `Id` pattern on the serving side today, because
-  nothing yet binds an untrusted `id` to a filesystem path. The generated
-  server takes `id` as a plain string with no pattern check, and
-  `server/internal/scanner/thumbnail.go`'s `thumbnailPath` joins only ids it
-  minted itself — which its own comment says in as many words, having claimed
-  the opposite before this record was written.
+  That last part was #196's own work and not something it inherited: when
+  this record was written nothing enforced the contract's `Id` pattern on the
+  serving side, because nothing yet bound an untrusted `id` to a filesystem
+  path. The generated server takes `id` as a plain string with no pattern
+  check, and `server/internal/scanner/thumbnail.go`'s `thumbnailPath` joins
+  only ids it minted itself — which its own comment says in as many words,
+  having claimed the opposite before this record was written. #196 closed the
+  gap with `imageIDPattern` in `server/internal/api/image.go`, first as the
+  contract's `Id` pattern, and
+  [#364](https://github.com/juthoff/Media-Player/issues/364) tightened it to
+  exactly the shape `library.ImageID` mints: the contract's pattern admits
+  uppercase, so an uppercased id passed it and was then served from a
+  case-insensitive filesystem (APFS, an SMB share) with the lowercase frame
+  and an ETag no scan ever issued, while ext4 on the Pi missed — the same URL
+  answering differently by host. The contract's shared `Id` schema is
+  unchanged; the server-side check is a strict subset of it, and the server
+  mints nothing that subset refuses.
