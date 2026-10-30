@@ -24,7 +24,8 @@
 //  1. New refuses what it cannot work without — checks, per bad option: the
 //     error, the part of the message naming what is wrong, and that no Streamer
 //     came back; then the lifetime that a Grant reports for a zero, a custom
-//     and a maximum lifetime
+//     and a maximum lifetime, and that Serve plays each grant at the instant
+//     it was issued — the maximum one sitting exactly on Verify's bound
 //  2. Issue hands back a URL that Serve then plays — checks: the /stream/
 //     prefix, Grant.ExpiresAt against the pinned clock and the MaxLifetime cap,
 //     the status code, and the bytes on the wire against the bytes on disk
@@ -454,24 +455,35 @@ func TestStreamer(t *testing.T) {
 		lifetimes := []struct {
 			name     string
 			lifetime time.Duration
-			want     time.Duration
+			// subSecond moves the pinned clock off a whole second, which is where
+			// Issue's rounding of the expiry decides whether Verify accepts it.
+			subSecond time.Duration
+			want      time.Duration
 		}{
 			{name: "zero, which means the default", lifetime: 0, want: streaming.DefaultLifetime},
 			{name: "a lifetime of its own", lifetime: 90 * time.Second, want: 90 * time.Second},
 			{name: "exactly the cap, which is inside it", lifetime: streaming.MaxLifetime, want: streaming.MaxLifetime},
+			{
+				name:      "exactly the cap from a clock half a second past, which rounds down onto the bound",
+				lifetime:  streaming.MaxLifetime,
+				subSecond: 500 * time.Millisecond,
+				want:      streaming.MaxLifetime,
+			},
 		}
 
 		for _, tc := range lifetimes {
 			t.Run(tc.name, func(t *testing.T) {
-				// Attributes checked: Grant.ExpiresAt against the pinned clock.
+				// Attributes checked: Grant.ExpiresAt against the pinned clock, and
+				// the status Serve writes for that grant at the instant it was issued.
 				t.Parallel()
 
+				issuedAt := now.Add(tc.subSecond)
 				p := seedPlayable(t, "Ein Film (2019).mp4", mediaBytes(64))
 				stream := newStreamer(t, streaming.Options{
 					DB:         p.db,
 					SigningKey: []byte(testSigningKey),
 					Lifetime:   tc.lifetime,
-					Now:        func() time.Time { return now },
+					Now:        func() time.Time { return issuedAt },
 				})
 
 				grant, err := stream.Issue(t.Context(), library.ItemMovie, p.movie.ID, streaming.UnpairedDevice)
@@ -480,6 +492,16 @@ func TestStreamer(t *testing.T) {
 				}
 				if want := now.Add(tc.want); !grant.ExpiresAt.Equal(want) {
 					t.Errorf("Grant.ExpiresAt = %s, want %s", grant.ExpiresAt, want)
+				}
+
+				// Verify bounds how far ahead an expiry may lie, so a URL issued at
+				// the full cap sits exactly on that bound and must still play.
+				rec, err := serve(t, stream, strings.TrimPrefix(grant.URL, "/stream/"), nil)
+				if err != nil {
+					t.Fatalf("Serve() = %v, want the file", err)
+				}
+				if rec.Code != http.StatusOK {
+					t.Errorf("Serve() wrote %d, want %d", rec.Code, http.StatusOK)
 				}
 			})
 		}

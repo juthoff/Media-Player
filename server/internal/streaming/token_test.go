@@ -33,8 +33,11 @@
 //     one byte short, which is the assertion that pins the comparison as being
 //     over the full, untruncated MAC
 //  4. expiry is decided by this server's clock — checks: Verify's error one
-//     second before the expiry, at the expiry second itself, and one second
-//     after; and that Sign mints an already-expired token without complaint
+//     second before the expiry, at the expiry second itself, one second after
+//     and a month after; Verify's error with the clock exactly MaxLifetime
+//     behind the expiry, one second further behind, and a month behind, which
+//     is the bound that stops a clock stepped backwards reviving a token; and
+//     that Sign mints an already-expired token without complaint
 //  5. a field carrying a delimiter round-trips unchanged — checks:
 //     Claims.ItemID and Claims.Device for values containing '.', '|' and NUL
 //  6. a payload with trailing bytes is refused even when the MAC is good —
@@ -87,8 +90,9 @@
 //   - The device field as authorisation. Nothing branches on it: the stream
 //     endpoint carries no device credential to check it against, so it is
 //     asserted as a value that round-trips and nothing more.
-//   - The one-hour lifetime cap, which is applied in New where a lifetime is
-//     chosen rather than in Verify. streamer_test.go covers it.
+//   - The one-hour lifetime cap as New applies it, where a lifetime is chosen.
+//     streamer_test.go covers it. Verify's own use of MaxLifetime, as the
+//     furthest ahead of its clock an expiry may lie, is scenario 4.
 //   - How a refusal becomes a status. Serve collapses all three sentinels into
 //     ErrTokenRejected, and internal/api renders that; both are asserted where
 //     they happen.
@@ -568,9 +572,19 @@ func TestSigner(t *testing.T) {
 				want: streaming.ErrTokenExpired,
 			},
 			{
-				name: "long before it, because a clock that went backwards is not a forgery",
-				now:  testExpiry.Add(-30 * 24 * time.Hour),
+				name: "exactly one lifetime before it, which is how a token at the cap is minted",
+				now:  testExpiry.Add(-streaming.MaxLifetime),
 				want: nil,
+			},
+			{
+				name: "a second further back, which no lifetime this server issues reaches",
+				now:  testExpiry.Add(-streaming.MaxLifetime - time.Second),
+				want: streaming.ErrTokenExpired,
+			},
+			{
+				name: "long before it, because a clock stepped backwards must not revive a token",
+				now:  testExpiry.Add(-30 * 24 * time.Hour),
+				want: streaming.ErrTokenExpired,
 			},
 		}
 

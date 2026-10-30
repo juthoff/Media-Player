@@ -64,9 +64,36 @@
 //     cannot be used to probe which files exist.
 //
 // The one-hour cap the contract puts on a lifetime is enforced where a lifetime
-// is chosen, in New, rather than in Verify. The same key only ever signs this
-// server's own tokens, so a verify-side cap would guard against nothing and
-// would turn a clock adjustment into a run of unexplained 403s.
+// is chosen, in New. Verify enforces it a second time, from the other side: it
+// refuses an expiry more than MaxLifetime ahead of its own clock. The same key
+// only ever signs this server's own tokens, so such an expiry is never a forgery;
+// it is a token minted while the clock read later than it does now. A Pi 4 has
+// no battery-backed RTC, so that is an ordinary state rather than a fault: until
+// NTP first synchronises after boot the clock can read hours or months behind,
+// and a correction can step it back later (connLimiterClockStart in internal/api
+// records the same fact). Expiry is a wall-clock comparison against whole Unix
+// seconds off the wire, with no monotonic reading to fall back on. Without the
+// bound, a clock reading behind would revive every stream URL anyone had
+// captured since the time it reads, and on this LAN a signed URL is sniffable by
+// decision.
+//
+// The bound caps that exposure rather than closing it, and both halves of what
+// it leaves are accepted:
+//
+//   - a clock reading behind, by any amount, still accepts every token whose
+//     expiry lies within MaxLifetime ahead of it, until the clock passes that
+//     expiry or NTP corrects it. After a small step those are the URLs that
+//     expired during it; after a boot that restores the clock saved at shutdown,
+//     they are the URLs still live when the Pi went down. The window is the
+//     one-hour cap, not the configured lifetime, so it can hold a dozen
+//     default-length URLs' worth of expiries. Closing it needs a clock
+//     high-water mark persisted across restarts, because a restart is exactly
+//     when the step happens, and nobody can cause the step without control of
+//     the Pi's power or its NTP source;
+//   - a URL issued legitimately just before a backward step is refused once its
+//     expiry lies more than MaxLifetime ahead of the stepped clock. That is one
+//     403 and one fresh URL, the recovery the contract already prescribes for
+//     every refusal, and Verify cannot tell that URL from a captured one.
 //
 // Serve collapses malformed, badly signed and expired into one refusal. The
 // contract gives all three the same status and the same advice — fetch a fresh
@@ -128,7 +155,9 @@
 // same from its side. Revoking a device stops its next API request; the stream
 // URLs it already holds are checked against the signing key rather than against
 // the device, so they keep working until they expire. The one-hour cap on a
-// lifetime is what bounds how long that can be.
+// lifetime is what bounds how long that can be, measured on this server's clock.
+// A clock that goes backwards can stretch it by up to another hour; see the
+// bound Verify applies, above.
 //
 // # Ranges
 //

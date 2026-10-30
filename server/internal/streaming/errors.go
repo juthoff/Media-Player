@@ -80,7 +80,8 @@ var (
 	ErrTokenSignature = errors.New("streaming: the token signature does not verify")
 
 	// ErrTokenExpired is a well-formed, correctly signed token whose expiry has
-	// passed on this server's clock.
+	// passed on this server's clock, or lies further ahead of it than
+	// MaxLifetime — which only a clock that has since gone backwards produces.
 	ErrTokenExpired = errors.New("streaming: the token has expired")
 )
 

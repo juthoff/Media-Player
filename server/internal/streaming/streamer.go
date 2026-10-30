@@ -148,10 +148,10 @@ func New(opts Options) (*Streamer, error) {
 	if opts.Logger == nil {
 		return nil, errors.New("streaming: a logger is required")
 	}
-	// The cap is applied here, where a lifetime is chosen, rather than in
-	// Verify. The same key only ever signs this server's own tokens, so a
-	// verify-side cap would guard against nothing and would turn a clock
-	// adjustment into a run of unexplained 403s.
+	// The cap is applied here, where a lifetime is chosen. Verify applies the
+	// same cap from the other side, as the furthest ahead of its clock an
+	// expiry may lie, which is what bounds a backward clock step; the package
+	// doc carries why. Raising the cap widens both.
 	if opts.Lifetime > MaxLifetime {
 		return nil, fmt.Errorf("streaming: a URL lifetime of %s exceeds the %s cap", opts.Lifetime, MaxLifetime)
 	}

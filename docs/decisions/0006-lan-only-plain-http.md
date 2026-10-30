@@ -11,6 +11,9 @@ Extended 2026-10-29 by [0016](0016-metadata-comes-from-sidecars-not-the-network.
 out fetching a title's metadata from the network on the strength of this record.
 Extended 2026-10-30 by [0017](0017-answer-only-to-host-names-public-dns-cannot-produce.md), which
 enforces against DNS rebinding the boundary this record assumes.
+Corrected 2026-10-30 for
+[#373](https://github.com/juthoff/Media-Player/issues/373): a signed URL's
+lifetime is measured on a clock that can read behind — see **Corrections**.
 
 ## Context
 
@@ -116,3 +119,13 @@ statements of fact in it do not hold as written.
   anywhere. It is bounded by single use, the same short expiry, revoking the
   device the response names, and the admin token needed to mint one at all.
   Attempts opened through `startPairing` keep the address binding unchanged.
+
+Corrected 2026-10-30 for
+[#373](https://github.com/juthoff/Media-Player/issues/373). The round above
+says a signed URL "cannot outlive its signed lifetime". That holds only as
+measured by the server's clock, and the Pi has no battery-backed RTC: before
+NTP first synchronises after a boot, or after a backward step, that clock reads
+behind, and a captured URL whose expiry it has not yet reached verifies again.
+Verify now refuses an expiry more than the one-hour cap ahead of its clock,
+which bounds what a step can revive to one hour's worth of expiries without
+closing it. `server/internal/streaming/doc.go` records the accepted remainder.

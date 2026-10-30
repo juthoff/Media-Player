@@ -41,6 +41,9 @@ const (
 	// puts on it. internal/config keeps its own copy, maxStreamLifetime,
 	// rather than importing this package for one constant; the two move
 	// together by convention, not by the compiler.
+	//
+	// Verify reads it too, as the furthest ahead of its own clock an expiry may
+	// lie, so raising it also raises how much a backward clock step can revive.
 	MaxLifetime = time.Hour
 
 	// DefaultLifetime is how long a URL lives when Options names no lifetime.
@@ -296,7 +299,9 @@ func (s *Signer) Sign(c Claims) (string, error) {
 //   - the signature is checked before the payload is decoded, so a forged
 //     payload never reaches the parser;
 //   - the expiry is evaluated against this server's clock, never against
-//     anything the caller could restate.
+//     anything the caller could restate, and an expiry further ahead of that
+//     clock than MaxLifetime is refused as expired too, since only a clock
+//     that has gone backwards produces one.
 //
 // Nothing here touches the filesystem, which is the other half of the
 // requirement: a bad token cannot be used to probe which files exist.
@@ -346,8 +351,19 @@ func (s *Signer) Verify(token string) (Claims, error) {
 		return Claims{}, err
 	}
 
-	if !s.now().Before(c.ExpiresAt) {
-		return Claims{}, ErrTokenExpired
+	now := s.now()
+	if !now.Before(c.ExpiresAt) {
+		return Claims{}, fmt.Errorf("streaming: expiry has passed: %w", ErrTokenExpired)
+	}
+	// No lifetime New accepts mints an expiry this far ahead, so a token that
+	// shows one was minted while the clock read later than it does now — the
+	// RTC-less Pi before NTP has synchronised, or after a backward step. Refusing
+	// it caps what such a step can revive at MaxLifetime's window of expiries —
+	// not the configured lifetime — instead of every URL captured since.
+	// INVARIANT: After, not !Before — a URL minted at the full cap lands exactly
+	// on this bound, and only because Issue truncates its expiry down to the second.
+	if c.ExpiresAt.After(now.Add(MaxLifetime)) {
+		return Claims{}, fmt.Errorf("streaming: expiry beyond the longest lifetime this server issues: %w", ErrTokenExpired)
 	}
 	return c, nil
 }
