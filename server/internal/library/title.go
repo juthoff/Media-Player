@@ -62,6 +62,11 @@ type Movie struct {
 	DurationSeconds *float64
 	// ImageID is the cached thumbnail, absent until a scan has generated one.
 	ImageID *string
+	// Description is the plot text the film's .nfo sidecar carried on the last
+	// scan. Nil when there was none, or when the sidecar has since gone: the
+	// file beside the media is the source of truth, so a scan that no longer
+	// finds one clears this rather than carrying the stale text forward.
+	Description *string
 	// AddedAt is when the scanner first indexed this film.
 	AddedAt time.Time
 	// UpdatedAt is when the index entry last changed, because the file was
@@ -85,6 +90,9 @@ type Series struct {
 	Year *int
 	// ImageID is the cached thumbnail, absent until a scan has generated one.
 	ImageID *string
+	// Description is the plot text the series folder's tvshow.nfo carried on
+	// the last scan. Nil when there was none — see Movie.Description.
+	Description *string
 	// AddedAt is when the scanner first indexed this series.
 	AddedAt time.Time
 	// UpdatedAt is when the series or any of its episodes last changed in the
@@ -125,6 +133,9 @@ type Season struct {
 	// NumberingMode is how this folder's episode numbers are read. Every season
 	// has a resolved mode; ambiguous is a value, not an absence.
 	NumberingMode NumberingMode
+	// Description is the plot text the season folder's season.nfo carried on
+	// the last scan. Nil when there was none — see Movie.Description.
+	Description *string
 	// EpisodeCount is how many episodes this season has, counted at read
 	// time. Counts only an episode whose media file is not currently
 	// tombstoned — see Series.EpisodeCount's own doc for why.
@@ -177,6 +188,9 @@ type Episode struct {
 	DurationSeconds *float64
 	// ImageID is the cached thumbnail, absent until a scan has generated one.
 	ImageID *string
+	// Description is the plot text the episode's .nfo sidecar carried on the
+	// last scan. Nil when there was none — see Movie.Description.
+	Description *string
 	// AddedAt is when the scanner first indexed this episode.
 	AddedAt time.Time
 	// UpdatedAt is when the index entry last changed.

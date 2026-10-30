@@ -22,13 +22,17 @@ import (
 //
 // images are the thumbnails this scan cached, keyed by media file identifier and
 // produced by thumbnailAll. A file missing from it means "keep whatever the row
-// holds", which carryImage is what applies.
+// holds", which carryImage is what applies. desc is what this scan's sidecars
+// said, keyed by the file's relative path and produced by readSidecars; a
+// file missing from it means "no description", which descriptions.resolve
+// applies — the opposite rule, for the reason its own doc gives.
 func (s *Scanner) reconcileMovies(
 	ctx context.Context,
 	lib library.Library,
 	current map[string]library.MediaFile,
 	index rootIndex,
 	images map[string]string,
+	desc *descriptions,
 ) ([]finding, error) {
 	var findings []finding
 
@@ -53,12 +57,16 @@ func (s *Scanner) reconcileMovies(
 		// This scan's image when it produced one, and otherwise whatever the row
 		// already held: Upsert writes every column it is given, so rebuilding a
 		// film's row must not throw away the picture a previous scan generated
-		// for it. A film with no row yet has nothing to fall back to.
-		var storedImage *string
+		// for it. A film with no row yet has nothing to fall back to. The
+		// description's stored value is only ever a fallback for a sidecar
+		// that could not be read — see descriptions.resolve.
+		var storedImage, storedDescription *string
 		if known {
 			storedImage = have.ImageID
+			storedDescription = have.Description
 		}
 		want.ImageID = carryImage(images, file.ID, storedImage)
+		want.Description = desc.resolve(relPath, storedDescription)
 
 		if known && movieUnchanged(have, want) {
 			continue
@@ -79,5 +87,6 @@ func movieUnchanged(have, want library.Movie) bool {
 	return have.Title == want.Title &&
 		samePtr(have.Year, want.Year) &&
 		samePtr(have.DurationSeconds, want.DurationSeconds) &&
-		samePtr(have.ImageID, want.ImageID)
+		samePtr(have.ImageID, want.ImageID) &&
+		samePtr(have.Description, want.Description)
 }

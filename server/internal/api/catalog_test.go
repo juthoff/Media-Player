@@ -75,6 +75,13 @@
 //     and order of ScanReport.Libraries, and per entry LibraryId, Name, Type,
 //     FilesSeen, FilesAdded, FilesUpdated, FilesRemoved and AmbiguousSeasons,
 //     including its absence from the movie root's entry
+//  15. a title's description is on its detail and off the listings — checks:
+//     Movie.Description, Series.Description, Season.Description,
+//     EpisodeSummary.Description and Episode.Description on the three detail
+//     responses for rows that carry one, the absence of the `description` key
+//     on a film that carries none, a nil EpisodeSummary.Description for an
+//     episode that carries none, and the key's absence from every item of the
+//     two list responses whatever the rows hold (#583)
 //
 // Out of scope:
 //   - The successful reads and the 404s of all five operations, which are
@@ -456,6 +463,132 @@ func TestCatalogConversions(t *testing.T) {
 		for _, key := range []string{"bitrateBps", "faststart"} {
 			if value, present := media[key]; present {
 				t.Errorf("mediaInfo carries %s = %v, want it omitted", key, value)
+			}
+		}
+	})
+
+	t.Run("a title's description is on its detail and off the listings", func(t *testing.T) {
+		// Attributes checked: Movie.Description, Series.Description,
+		// Season.Description, EpisodeSummary.Description and Episode.Description
+		// as decoded, the presence of the `description` key on the wire for a row
+		// that carries one and its absence for a row that does not, and its
+		// absence from every item of listMovies and listSeries.
+		t.Parallel()
+
+		db, _ := openIndexAt(t)
+		handler := newHandler(t, api.Options{DB: db})
+		films := seedRoot(t, db, "Filme", library.TypeMovie)
+		shows := seedRoot(t, db, "Serien", library.TypeSeries)
+
+		described := seedMovie(t, db, films, library.Movie{
+			Title:       "Der dritte Mann",
+			Description: ptr("Holly Martins kommt nach Wien."),
+		})
+		bare := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
+
+		series, err := db.Series().Upsert(t.Context(), library.Series{
+			LibraryID:   shows.ID,
+			FolderName:  "Dark",
+			Title:       "Dark",
+			Description: ptr("Ein Kind verschwindet in Winden."),
+		})
+		if err != nil {
+			t.Fatalf("writing the series: %v", err)
+		}
+		season, err := db.Seasons().Upsert(t.Context(), library.Season{
+			SeriesID:      series.ID,
+			Number:        1,
+			FolderName:    "Staffel 01",
+			NumberingMode: library.NumberingSeasonRelative,
+			Description:   ptr("Der erste Zyklus."),
+		})
+		if err != nil {
+			t.Fatalf("writing the season: %v", err)
+		}
+		pilot := seedEpisode(t, db, shows, season, library.Episode{
+			SeasonNumber: 1, EpisodeNumber: 1, Title: "Geheimnisse",
+			Description: ptr("Ein Junge verschwindet im Wald."),
+		})
+		seedEpisode(t, db, shows, season, library.Episode{
+			SeasonNumber: 1, EpisodeNumber: 2, Title: "Lügen",
+		})
+
+		// The film detail carries the text, decoded and on the wire.
+		rec := do(t, handler, http.MethodGet, "/api/v1/movies/"+described.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET the described film = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		var movie gen.Movie
+		decodeJSON(t, rec, &movie)
+		if movie.Description == nil || *movie.Description != "Holly Martins kommt nach Wien." {
+			t.Errorf("Movie.Description = %v, want the stored plot", movie.Description)
+		}
+
+		// A film with none omits the key rather than sending null or an empty
+		// string: the contract makes it optional, and a client's "has a plot"
+		// test is the key's presence.
+		rec = do(t, handler, http.MethodGet, "/api/v1/movies/"+bare.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET the bare film = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		if value, present := decodeObject(t, rec)["description"]; present {
+			t.Errorf("the bare film carries description = %v, want the key omitted", value)
+		}
+
+		// The series detail carries it at all three levels.
+		rec = do(t, handler, http.MethodGet, "/api/v1/series/"+series.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET the series = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		var detail gen.Series
+		decodeJSON(t, rec, &detail)
+		if detail.Description == nil || *detail.Description != "Ein Kind verschwindet in Winden." {
+			t.Errorf("Series.Description = %v, want the stored plot", detail.Description)
+		}
+		if len(detail.Seasons) != 1 {
+			t.Fatalf("the series carries %d seasons, want 1", len(detail.Seasons))
+		}
+		if got := detail.Seasons[0].Description; got == nil || *got != "Der erste Zyklus." {
+			t.Errorf("Season.Description = %v, want the stored plot", got)
+		}
+		if len(detail.Seasons[0].Episodes) != 2 {
+			t.Fatalf("the season carries %d episodes, want 2", len(detail.Seasons[0].Episodes))
+		}
+		if got := detail.Seasons[0].Episodes[0].Description; got == nil || *got != "Ein Junge verschwindet im Wald." {
+			t.Errorf("EpisodeSummary.Description = %v, want the stored plot", got)
+		}
+		if got := detail.Seasons[0].Episodes[1].Description; got != nil {
+			t.Errorf("EpisodeSummary.Description = %q for an episode with none, want nil", *got)
+		}
+
+		// The episode detail inherits the summary's field through the contract's
+		// allOf, so it has to carry the same text the season listing does.
+		rec = do(t, handler, http.MethodGet, "/api/v1/episodes/"+pilot.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET the episode = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		var episode gen.Episode
+		decodeJSON(t, rec, &episode)
+		if episode.Description == nil || *episode.Description != "Ein Junge verschwindet im Wald." {
+			t.Errorf("Episode.Description = %v, want the stored plot", episode.Description)
+		}
+
+		// Neither listing carries it, whatever the rows hold: the contract keeps
+		// the summaries small, and a plot per tile is the detail page's to fetch.
+		for _, target := range []string{"/api/v1/movies", "/api/v1/series"} {
+			rec = do(t, handler, http.MethodGet, target)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want %d (body: %s)", target, rec.Code, http.StatusOK, rec.Body)
+			}
+			items, isList := decodeObject(t, rec)["items"].([]any)
+			if !isList || len(items) == 0 {
+				t.Fatalf("GET %s returned no items to inspect: %s", target, rec.Body)
+			}
+			for _, item := range items {
+				if value, present := item.(map[string]any)["description"]; present {
+					t.Errorf("an item of %s carries description = %v, want the key absent from a listing",
+						target, value)
+				}
 			}
 		}
 	})

@@ -172,6 +172,12 @@ const maxRootEpisodeSlotHeldFindings = 50
 // Episodes take theirs through carryImage; the series takes one of its
 // episodes', through seriesImage.
 //
+// desc is what this root's sidecars said, from readSidecars: a series takes
+// its tvshow.nfo's text by folder name, a season its season.nfo's by series
+// folder and season folder, and an episode its own .nfo's by path. A title
+// desc says nothing about is written with no description, unlike a missing
+// image — see descriptions.resolve.
+//
 // reapable is removeVanished's set of media_file rows this walk confirmed
 // gone, passed through to every writeEpisodes call so a present file stalled
 // on a slot one of them holds can take it in this scan (#375). It is nil for
@@ -206,6 +212,7 @@ func (s *Scanner) reconcileSeries(
 	removed []library.MediaFile,
 	index rootIndex,
 	images map[string]string,
+	desc *descriptions,
 	summary *LibrarySummary,
 	reapable map[string]struct{},
 ) ([]finding, error) {
@@ -329,7 +336,7 @@ func (s *Scanner) reconcileSeries(
 			continue
 		}
 
-		seriesID, changed, err := s.upsertSeries(ctx, lib, parsed, index, images, current)
+		seriesID, changed, err := s.upsertSeries(ctx, lib, parsed, index, images, desc, current)
 		if err != nil {
 			return nil, err
 		}
@@ -357,7 +364,11 @@ func (s *Scanner) reconcileSeries(
 					"library", lib.Name, "series", parsed.FolderName, "season", season.FolderName)
 			}
 
-			seasonID, seasonChanged, err := s.upsertSeason(ctx, seriesID, season, index)
+			// The season's sidecar is keyed by its folder under the series
+			// folder — descriptions' own rule — and only this loop knows both
+			// names, so the key is built here rather than in upsertSeason.
+			seasonKey := parsed.FolderName + "/" + season.FolderName
+			seasonID, seasonChanged, err := s.upsertSeason(ctx, seriesID, season, index, desc, seasonKey)
 			if err != nil {
 				return nil, err
 			}
@@ -365,7 +376,7 @@ func (s *Scanner) reconcileSeries(
 				touched[seriesID] = struct{}{}
 			}
 
-			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, current, index, images)...)
+			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, current, index, images, desc)...)
 		}
 
 		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, lib.ID, folder, queue, holders, parsedPaths, reapable)
@@ -929,18 +940,21 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 }
 
 // upsertSeries writes a series row when it is new, when its parsed detail moved,
-// or when the image it carries did, and returns its identifier either way.
+// when the image it carries did, or when its tvshow.nfo's text did, and
+// returns its identifier either way.
 //
 // The third case is the one that is easy to miss: a series whose title and year
 // are unchanged but which has just acquired its first thumbnail has to be
 // written, or the image would be computed on every scan and dropped on every
-// scan.
+// scan. The fourth is the same shape with a narrower fallback — see
+// descriptions.resolve.
 func (s *Scanner) upsertSeries(
 	ctx context.Context,
 	lib library.Library,
 	parsed naming.ParsedSeries,
 	index rootIndex,
 	images map[string]string,
+	desc *descriptions,
 	current map[string]library.MediaFile,
 ) (string, bool, error) {
 	want := library.Series{
@@ -951,11 +965,13 @@ func (s *Scanner) upsertSeries(
 	}
 
 	have, known := index.series[parsed.FolderName]
-	var storedImage *string
+	var storedImage, storedDescription *string
 	if known {
 		storedImage = have.ImageID
+		storedDescription = have.Description
 	}
 	want.ImageID = seriesImage(parsed, current, index, images, storedImage)
+	want.Description = desc.resolve(parsed.FolderName, storedDescription)
 
 	if known {
 		// ImageID joins the comparison rather than being carried past it. This
@@ -964,7 +980,8 @@ func (s *Scanner) upsertSeries(
 		// so without the third term the image would be computed and then
 		// dropped, on every scan, for ever.
 		if have.Title == want.Title && samePtr(have.Year, want.Year) &&
-			samePtr(have.ImageID, want.ImageID) {
+			samePtr(have.ImageID, want.ImageID) &&
+			samePtr(have.Description, want.Description) {
 			return have.ID, false, nil
 		}
 	}
@@ -976,18 +993,25 @@ func (s *Scanner) upsertSeries(
 	return stored.ID, true, nil
 }
 
-// upsertSeason writes a season row when it is new or its parsed detail moved,
-// and returns its identifier either way.
+// upsertSeason writes a season row when it is new, when its parsed detail
+// moved or when its season.nfo's text did, and returns its identifier either
+// way.
 //
 // The identifier is threaded to the episodes rather than looked up again,
 // because the season row that has just been written is by definition the one
 // they belong to — and a season whose folder was renamed keeps its identifier,
 // so re-reading it would only be a chance to disagree.
+//
+// descriptionKey arrives built rather than derived here, because it is the
+// season folder under the series folder and this function knows only the
+// season — the caller has both names in hand.
 func (s *Scanner) upsertSeason(
 	ctx context.Context,
 	seriesID string,
 	parsed naming.ParsedSeason,
 	index rootIndex,
+	desc *descriptions,
+	descriptionKey string,
 ) (string, bool, error) {
 	want := library.Season{
 		SeriesID:      seriesID,
@@ -998,8 +1022,14 @@ func (s *Scanner) upsertSeason(
 	}
 
 	have, known := index.seasons[seriesID][parsed.Number]
+	var storedDescription *string
+	if known {
+		storedDescription = have.Description
+	}
+	want.Description = desc.resolve(descriptionKey, storedDescription)
 	if known && have.FolderName == want.FolderName &&
-		samePtr(have.Title, want.Title) && have.NumberingMode == want.NumberingMode {
+		samePtr(have.Title, want.Title) && have.NumberingMode == want.NumberingMode &&
+		samePtr(have.Description, want.Description) {
 		return have.ID, false, nil
 	}
 
@@ -1027,13 +1057,17 @@ type pendingEpisode struct {
 // not see the write freeing its slot would give up on it.
 //
 // images are this scan's thumbnails, keyed by media file identifier, and an
-// episode missing from it keeps whatever its row already held.
+// episode missing from it keeps whatever its row already held. desc is this
+// scan's sidecar texts, keyed by the file's relative path, and an episode
+// missing from it has none — see descriptions.resolve for why the two fall
+// back differently.
 func pendingEpisodes(
 	seriesID, seasonID string,
 	parsed naming.ParsedSeason,
 	current map[string]library.MediaFile,
 	index rootIndex,
 	images map[string]string,
+	desc *descriptions,
 ) []pendingEpisode {
 	queue := make([]pendingEpisode, 0, len(parsed.Episodes))
 
@@ -1061,12 +1095,16 @@ func pendingEpisodes(
 		// This scan's image when it produced one, and otherwise whatever the row
 		// already held: Upsert writes every column it is given, so rewriting an
 		// episode must not throw away the thumbnail a previous scan generated for
-		// it. An episode with no row yet has nothing to fall back to.
-		var storedImage *string
+		// it. An episode with no row yet has nothing to fall back to. The
+		// description's stored value is only ever a fallback for a sidecar
+		// that could not be read — see descriptions.resolve.
+		var storedImage, storedDescription *string
 		if known {
 			storedImage = have.ImageID
+			storedDescription = have.Description
 		}
 		want.ImageID = carryImage(images, file.ID, storedImage)
+		want.Description = desc.resolve(parsedEpisode.Path, storedDescription)
 
 		if known && episodeUnchanged(have, want) {
 			continue
@@ -1557,7 +1595,8 @@ func episodeUnchanged(have, want library.Episode) bool {
 		samePtr(have.AbsoluteNumber, want.AbsoluteNumber) &&
 		have.Title == want.Title &&
 		samePtr(have.DurationSeconds, want.DurationSeconds) &&
-		samePtr(have.ImageID, want.ImageID)
+		samePtr(have.ImageID, want.ImageID) &&
+		samePtr(have.Description, want.Description)
 }
 
 // prune removes the season and series rows nothing points at any more.

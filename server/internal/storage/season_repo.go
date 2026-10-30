@@ -13,7 +13,7 @@ import (
 // seasonColumns selects a season along with its episode count, which is counted
 // rather than stored for the same reason the series counts are.
 const seasonColumns = `s.id, s.series_id, s.number, s.folder_name, s.title,
-	s.numbering_mode, s.added_at, s.updated_at,
+	s.numbering_mode, s.description, s.added_at, s.updated_at,
 	(SELECT count(*) FROM episode
 	   JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL
 	  WHERE episode.season_id = s.id) AS episode_count`
@@ -26,7 +26,7 @@ const seasonColumns = `s.id, s.series_id, s.number, s.folder_name, s.title,
 // nothing reads. See ListByLibraryLean's own doc for the one caller this exists
 // for (#320).
 const seasonColumnsLean = `s.id, s.series_id, s.number, s.folder_name, s.title,
-	s.numbering_mode, s.added_at, s.updated_at`
+	s.numbering_mode, s.description, s.added_at, s.updated_at`
 
 // SeasonRepo reads and writes seasons.
 //
@@ -71,16 +71,19 @@ func (r *SeasonRepo) Upsert(ctx context.Context, season library.Season) (library
 			}
 		}
 
+		// Spelled out rather than built from seasonColumns, which is alias-qualified
+		// and computes episode_count: a column added there is never written unless added here.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO season (id, series_id, number, folder_name, title, numbering_mode, added_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO season (id, series_id, number, folder_name, title, numbering_mode, description, added_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				folder_name = excluded.folder_name,
 				title = excluded.title,
 				numbering_mode = excluded.numbering_mode,
+				description = excluded.description,
 				updated_at = excluded.updated_at`,
 			stored.ID, stored.SeriesID, stored.Number, stored.FolderName,
-			nullString(stored.Title), string(stored.NumberingMode),
+			nullString(stored.Title), string(stored.NumberingMode), nullString(stored.Description),
 			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
 		return err
 	})
@@ -312,18 +315,20 @@ func scanSeason(row rowScanner) (library.Season, error) {
 		season   library.Season
 		title    sql.NullString
 		mode     string
+		desc     sql.NullString
 		addedAt  string
 		updated  string
 		episodes int
 	)
 	err := row.Scan(&season.ID, &season.SeriesID, &season.Number, &season.FolderName,
-		&title, &mode, &addedAt, &updated, &episodes)
+		&title, &mode, &desc, &addedAt, &updated, &episodes)
 	if err != nil {
 		return library.Season{}, err
 	}
 
 	season.Title = stringPtr(title)
 	season.NumberingMode = library.NumberingMode(mode)
+	season.Description = stringPtr(desc)
 	season.EpisodeCount = episodes
 
 	if season.AddedAt, err = parseTime(addedAt); err != nil {
@@ -344,17 +349,19 @@ func scanSeasonLean(row rowScanner) (library.Season, error) {
 		season  library.Season
 		title   sql.NullString
 		mode    string
+		desc    sql.NullString
 		addedAt string
 		updated string
 	)
 	err := row.Scan(&season.ID, &season.SeriesID, &season.Number, &season.FolderName,
-		&title, &mode, &addedAt, &updated)
+		&title, &mode, &desc, &addedAt, &updated)
 	if err != nil {
 		return library.Season{}, err
 	}
 
 	season.Title = stringPtr(title)
 	season.NumberingMode = library.NumberingMode(mode)
+	season.Description = stringPtr(desc)
 
 	if season.AddedAt, err = parseTime(addedAt); err != nil {
 		return library.Season{}, err

@@ -57,8 +57,13 @@
 // opened once and read in bounded batches, which answers "is this a directory"
 // without a stat and never holds a whole listing at once. A file is statted only
 // when its extension is one the configuration lists, so a root full of
-// subtitles, artwork and sidecar files costs a couple of directory reads per
-// directory and nothing more.
+// subtitles, artwork and other sidecar files costs a couple of directory reads
+// per directory and nothing more. The one sidecar that is read is a Kodi-style
+// .nfo: the walk collects those by name, and once the removal pass has run a
+// pass of its own (readSidecars) reads each one's plot and hands it to the
+// title passes as the title's description — keyed to the media file sharing
+// its base name, or to the series or season folder for tvshow.nfo and
+// season.nfo (#583, ADR 0016).
 //
 // An ordinary file or directory whose name starts with "." is never descended
 // into or reported on: a ".DS_Store" or a "._" AppleDouble resource fork is what

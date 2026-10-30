@@ -1,8 +1,10 @@
 // Package naming derives titles and episode numbers from paths.
 //
-// There is no metadata scraping in this server, so a path is the only thing a
-// title can come from. That makes this package the whole of what the index
-// knows about a film beyond its bytes, and the reason it is deliberately
+// There is no online metadata scraping in this server, so a path is the only
+// thing a title can come from. That makes this package nearly the whole of
+// what the index knows about a film beyond its bytes — the one exception is
+// the plot text internal/media reads from a Kodi-style .nfo sidecar, which
+// names nothing this package derives — and the reason it is deliberately
 // conservative: a parser that guesses is a library that is quietly wrong, and
 // nothing downstream can tell the difference.
 //

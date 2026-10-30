@@ -1,0 +1,258 @@
+package scanner
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/media"
+)
+
+// sidecarsUnreadableWarning is the one line per root the description pass
+// writes when sidecars it was handed could not be read for a reason that
+// says nothing about their content — a permission refusal, an I/O error, a
+// symbolic link standing in for the file, or this root's description budget
+// running out. The aggregate, like thumbnailAll's geometry line, so a flaky
+// mount does not turn into a warning per file per scan; the per-file detail,
+// with the error, goes out at debug level. A sidecar that was read and held
+// nothing usable is not counted here at all: a scraper that wrote a bare URL
+// into every .nfo is a normal state of a Kodi library, and warning about it
+// on every scan for ever would teach the operator to ignore the line.
+const sidecarsUnreadableWarning = "sidecars under a library root could not be read"
+
+// maxDescriptionBytesPerRoot bounds how many bytes of description text one
+// root's pass holds at once. The walk's own bounds price an entry at a few
+// hundred bytes of path; a description is up to media's 8 KiB, so a planted
+// tree of .nfo files inside the walk's budgets could still cost the Pi its
+// memory without this. 32 MiB is some four thousand maximal plots, or a
+// hundred thousand ordinary ones — far past a household library — and a
+// root past it keeps the descriptions its titles already have, as
+// descriptions.resolve explains, rather than losing them. Sized against
+// the per-stage ceilings walk.go sets out so that it adds one bounded term
+// to a saturated root's total rather than a new unbounded one.
+const maxDescriptionBytesPerRoot = 32 << 20
+
+// seriesSidecarName is the base name of the sidecar Kodi keeps in a series
+// folder, and seasonSidecarName of the one Jellyfin keeps in a season folder.
+// Both are matched lowercased, as isSidecar matches the extension.
+const (
+	seriesSidecarName = "tvshow"
+	seasonSidecarName = "season"
+)
+
+// descriptions is what one root's sidecars said, as readSidecars gathered it
+// and as the title passes read it through resolve. A nil *descriptions is a
+// root with no sidecars at all, and every method accepts one.
+type descriptions struct {
+	// text holds each description that was read, keyed by the slash-relative
+	// path of the title it describes: a media file's own path for a movie or
+	// an episode, the series folder for tvshow.nfo, the season folder —
+	// series folder, slash, season folder — for season.nfo.
+	text map[string]string
+	// unreadable holds the same keys for every sidecar that could not be
+	// read for a reason that says nothing about its content, so the title
+	// pass carries forward whatever its row already holds rather than
+	// clearing it on a mount's bad afternoon.
+	unreadable map[string]struct{}
+}
+
+// resolve is what a title row's Description should hold: the text this
+// scan read under key; the stored value when the sidecar is there but could
+// not be read this scan; and nil when no sidecar describes the title.
+//
+// Not carryImage's shape, deliberately, on the middle case apart. A
+// thumbnail missing from this scan's output may mean the extraction failed,
+// so the row keeps the picture it had; a description missing from this
+// scan's output means there is no sidecar, or it holds nothing usable, and
+// the file beside the media is the source of truth for it — carrying stale
+// text forward would leave a household member who deleted a wrong plot
+// looking at it for ever. The one case that is carried is a sidecar that
+// is plainly there and could not be opened or read: that says nothing about
+// what it holds, and clearing on it would write the row twice across a
+// flaky mount's two scans and move updated_at both times for nothing. The
+// debug line readSidecars wrote is the operator's signal for that case.
+//
+// The no-op rescan invariant holds the same way it does for images: an
+// unchanged sidecar yields the same text, so samePtr reads the row as
+// unchanged.
+func (d *descriptions) resolve(key string, stored *string) *string {
+	if d == nil {
+		return nil
+	}
+	if text, ok := d.text[key]; ok {
+		return &text
+	}
+	if _, ok := d.unreadable[key]; ok {
+		return stored
+	}
+	return nil
+}
+
+// readSidecars reads every Kodi-style .nfo the walk collected under one root
+// and returns what each said, keyed as descriptions documents, for the title
+// passes to look their rows up by through resolve (#583).
+//
+// Sequential and read-only: one bounded read per sidecar, no probing, no
+// database. It runs on every scan, by the household's choice — a sidecar is
+// a few kilobytes on a share the walk has just listed anyway, and tracking
+// each one's size and modification time to skip the read would cost a column
+// per table and a write per title for a saving nobody has yet needed. That
+// tracking is the thing to add here if rescans of a large library ever get
+// slow on this pass, not in the walk.
+//
+// A sidecar is keyed only to a title the index will hold. A media file's
+// sidecar matches by base name, and only a file in current; tvshow.nfo and
+// season.nfo match only a folder with a media file in current under it. An
+// orphan — a sidecar beside a file that has vanished, that the walk could
+// not stat, or that was never media, or a folder sidecar in a folder holding
+// nothing — is dropped before it is read, so it costs no read and can never
+// put text on a row other than its own title's. Two media files sharing a
+// base name (Foo.mp4 and Foo.m4v) take the first in path order, which is
+// the same arbitrary-but-stable choice the parser's slot handling would
+// make for them. In a movie root tvshow.nfo and season.nfo are ordinary
+// base names: a film could be called either.
+//
+// What a read's failure means is media.ReadSidecar's to say and this
+// function's to classify. ErrNoDescription and ErrSidecarTooLarge are facts
+// about the file's content, so the title's description is cleared — the
+// sidecar is the source of truth and it says nothing usable — and the file
+// gets a debug line. Anything else says nothing about the content: the key
+// goes into unreadable, the title keeps what it had, the file gets a debug
+// line and the root one sidecarsUnreadableWarning line counting them. The
+// same treatment covers every sidecar past maxDescriptionBytesPerRoot,
+// which is not read at all. Never a finding, never a failed scan.
+// Cancellation returns what has been read so far; the title passes that
+// follow stop on the same context before they write any of it.
+func (s *Scanner) readSidecars(
+	ctx context.Context,
+	lib library.Library,
+	sidecars []string,
+	current map[string]library.MediaFile,
+) *descriptions {
+	if len(sidecars) == 0 {
+		return nil
+	}
+
+	index := indexForSidecars(current)
+	result := &descriptions{
+		text:       make(map[string]string),
+		unreadable: make(map[string]struct{}),
+	}
+	heldBytes := 0
+	unreadable := 0
+	for _, relPath := range sidecars {
+		if ctx.Err() != nil {
+			return result
+		}
+		key, ok := sidecarKey(relPath, lib.Type, index)
+		if !ok {
+			continue
+		}
+		// Checked before the read, so the total can end up one description —
+		// media's byte cap, 8 KiB — past the budget.
+		if heldBytes >= maxDescriptionBytesPerRoot {
+			// Not read: the budget is what bounds this pass's memory, and a
+			// title past it keeps its stored text through resolve's
+			// unreadable branch rather than losing it to the budget.
+			result.unreadable[key] = struct{}{}
+			unreadable++
+			continue
+		}
+		text, err := media.ReadSidecar(ctx, lib.Path, relPath)
+		switch {
+		case err == nil:
+			result.text[key] = text
+			heldBytes += len(text)
+		case errors.Is(err, media.ErrNoDescription), errors.Is(err, media.ErrSidecarTooLarge):
+			// The sidecar's relative path, never the mount's: the same thing
+			// thumbnailAll's per-file lines carry, for the same reason.
+			s.logger.DebugContext(ctx, "a sidecar carried no description",
+				"library", lib.Name, "file", relPath, "error", err)
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return result
+		default:
+			result.unreadable[key] = struct{}{}
+			unreadable++
+			s.logger.DebugContext(ctx, "a sidecar could not be read",
+				"library", lib.Name, "file", relPath, "error", err)
+		}
+	}
+
+	if unreadable > 0 {
+		s.logger.WarnContext(ctx, sidecarsUnreadableWarning, "library", lib.Name, "count", unreadable)
+	}
+	return result
+}
+
+// sidecarIndex is what sidecarKey needs to know about a root's media files:
+// each path without its extension, and the folders that hold one.
+type sidecarIndex struct {
+	// byBase maps a media file's path without extension to the path itself,
+	// first in path order winning where two share a base.
+	byBase map[string]string
+	// dirs holds every directory a media file sits in directly.
+	dirs map[string]struct{}
+	// tops holds every top-level folder with a media file anywhere under it.
+	tops map[string]struct{}
+}
+
+// indexForSidecars builds the sidecarIndex for one root's current media
+// files. Paths are visited sorted so the first-wins rule on a shared base
+// name is stable across scans — a map's own order would let the no-op
+// rescan rewrite a row on a coin toss.
+func indexForSidecars(current map[string]library.MediaFile) sidecarIndex {
+	index := sidecarIndex{
+		byBase: make(map[string]string, len(current)),
+		dirs:   make(map[string]struct{}),
+		tops:   make(map[string]struct{}),
+	}
+	for _, relPath := range slices.Sorted(maps.Keys(current)) {
+		base := strings.TrimSuffix(relPath, path.Ext(relPath))
+		if _, taken := index.byBase[base]; !taken {
+			index.byBase[base] = relPath
+		}
+		index.dirs[path.Dir(relPath)] = struct{}{}
+		if top, _, nested := strings.Cut(relPath, "/"); nested {
+			index.tops[top] = struct{}{}
+		}
+	}
+	return index
+}
+
+// sidecarKey decides which title the sidecar at relPath describes, as the
+// key descriptions stores it under, and reports false for one that describes
+// nothing the index will hold.
+//
+// In a series root a tvshow.nfo directly under a top-level folder keys that
+// folder when a media file sits anywhere beneath it, and a season.nfo
+// directly under a season folder keys that folder when a media file sits
+// directly in it; either name anywhere else — at the root, a level too deep,
+// or in a folder holding no media — is an orphan, since the series layout
+// is strictly folder, season folder, file. Any other name, in either kind of
+// root, is a media file's sidecar and keys the file sharing its path without
+// extension.
+func sidecarKey(relPath string, kind library.Type, index sidecarIndex) (string, bool) {
+	base := strings.TrimSuffix(relPath, path.Ext(relPath))
+	if kind == library.TypeSeries {
+		dir := path.Dir(relPath)
+		// INVARIANT: byte-equal to what reconcileSeries looks up — parsed.FolderName,
+		// and its seasonKey for a season; a mismatch drops the text without an error.
+		switch strings.ToLower(path.Base(base)) {
+		case seriesSidecarName:
+			// tops holds top-level segments only, so membership is also the
+			// depth check.
+			_, held := index.tops[dir]
+			return dir, held
+		case seasonSidecarName:
+			// dirs holds a folder at any depth, so the depth is checked here.
+			_, held := index.dirs[dir]
+			return dir, held && strings.Count(dir, "/") == 1
+		}
+	}
+	file, ok := index.byBase[base]
+	return file, ok
+}

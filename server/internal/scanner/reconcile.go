@@ -196,6 +196,11 @@ type rootIndex struct {
 //   - Thumbnails are extracted after the removal and before the titles. After,
 //     so that no frame is grabbed from a file that has gone; before, because the
 //     title rows are what carry the identifiers the extraction produces.
+//   - Sidecars are read after the removal and before the titles, by
+//     readSidecars. After, so that a sidecar beside a file that has gone is an
+//     orphan rather than text for a row about to be deleted; before, because
+//     the title passes are what write each description onto its row. Read on
+//     every scan, and never a finding or a failed root (#583).
 //   - The unmatched set is written last, in one transaction, so that a root
 //     which failed anywhere above leaves the previous scan's report intact
 //     rather than a half-erased one.
@@ -738,11 +743,17 @@ func (s *Scanner) scanRoot(
 		produced[id] = struct{}{}
 	}
 
+	// After the removal pass, so a sidecar whose file has gone is an orphan
+	// rather than a description for a row about to be deleted, and before the
+	// titles, which are what write it. Read every scan — see readSidecars for
+	// the cost and the alternative it records.
+	desc := s.readSidecars(ctx, lib, walked.sidecars, current)
+
 	var parseFindings []finding
 	if lib.Type == library.TypeSeries {
-		parseFindings, err = s.reconcileSeries(ctx, lib, plan, current, removed, index, images, &summary, reapable)
+		parseFindings, err = s.reconcileSeries(ctx, lib, plan, current, removed, index, images, desc, &summary, reapable)
 	} else {
-		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images)
+		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images, desc)
 	}
 	if err != nil {
 		return summary, nil, nil, err

@@ -3,7 +3,7 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: eight migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
+**Status: nine migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
 index is built on, `0002_device_pairing.sql` adds the two that device pairing needs — `device`
 and `pairing_attempt` — `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
 `media_file.bits_per_raw_sample`, the two probe-reported fields the extraction pass's byte-aware
@@ -19,9 +19,11 @@ along with a partial index on `deleted_at IS NOT NULL` that keeps reaping a tomb
 scanning every row under a root, and `0007_pairing_attempt_admin_issued.sql` adds
 `pairing_attempt.admin_issued`, marking an attempt an operator opened, already approved, through
 `issuePairing` — one neither pairing cap counts and `Claim` accepts from any address (#362),
-and `0008_episode_series_matches_season.sql` holds `episode.series_id` to the series of the
+`0008_episode_series_matches_season.sql` holds `episode.series_id` to the series of the
 episode's season with a composite foreign key onto `season (id, series_id)`, reconciling any row
-that had already drifted to its season's series (#321).
+that had already drifted to its season's series (#321), and `0009_title_descriptions.sql` adds a
+nullable `description` to `movie`, `series`, `season` and `episode` for the plot text a scan reads
+from the Kodi-style `.nfo` sidecar beside each title — no backfill, the next scan fills it (#583).
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
 

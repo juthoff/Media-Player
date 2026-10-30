@@ -16,13 +16,15 @@ import (
 // ListByLibraryIncludingTombstoned's query, which joins nothing and so has no
 // ambiguity to resolve.
 const episodeColumns = `id, series_id, season_id, media_file_id, season_number,
-	episode_number, absolute_number, title, duration_seconds, image_id, added_at, updated_at`
+	episode_number, absolute_number, title, duration_seconds, image_id, description,
+	added_at, updated_at`
 
 // episodeSelectColumns is episodeColumns qualified against the e alias, for a
 // query that joins media_file — episode and media_file both have an id
 // column, so an unqualified select through that join would be ambiguous.
 const episodeSelectColumns = `e.id, e.series_id, e.season_id, e.media_file_id, e.season_number,
-	e.episode_number, e.absolute_number, e.title, e.duration_seconds, e.image_id, e.added_at, e.updated_at`
+	e.episode_number, e.absolute_number, e.title, e.duration_seconds, e.image_id, e.description,
+	e.added_at, e.updated_at`
 
 // EpisodeRepo reads and writes episodes.
 //
@@ -181,7 +183,7 @@ func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now tim
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO episode (`+episodeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			series_id = excluded.series_id,
 			season_id = excluded.season_id,
@@ -191,10 +193,12 @@ func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now tim
 			title = excluded.title,
 			duration_seconds = excluded.duration_seconds,
 			image_id = excluded.image_id,
+			description = excluded.description,
 			updated_at = excluded.updated_at`,
 		stored.ID, stored.SeriesID, stored.SeasonID, stored.MediaFileID,
 		stored.SeasonNumber, stored.EpisodeNumber, nullInt(stored.AbsoluteNumber),
 		stored.Title, nullFloat64(stored.DurationSeconds), nullString(stored.ImageID),
+		nullString(stored.Description),
 		formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
 	if err != nil {
 		return library.Episode{}, err
@@ -317,12 +321,13 @@ func scanEpisode(row rowScanner) (library.Episode, error) {
 		absolute sql.NullInt64
 		duration sql.NullFloat64
 		imageID  sql.NullString
+		desc     sql.NullString
 		addedAt  string
 		updated  string
 	)
 	err := row.Scan(&episode.ID, &episode.SeriesID, &episode.SeasonID, &episode.MediaFileID,
 		&episode.SeasonNumber, &episode.EpisodeNumber, &absolute, &episode.Title,
-		&duration, &imageID, &addedAt, &updated)
+		&duration, &imageID, &desc, &addedAt, &updated)
 	if err != nil {
 		return library.Episode{}, err
 	}
@@ -330,6 +335,7 @@ func scanEpisode(row rowScanner) (library.Episode, error) {
 	episode.AbsoluteNumber = intPtr(absolute)
 	episode.DurationSeconds = float64Ptr(duration)
 	episode.ImageID = stringPtr(imageID)
+	episode.Description = stringPtr(desc)
 
 	if episode.AddedAt, err = parseTime(addedAt); err != nil {
 		return library.Episode{}, err

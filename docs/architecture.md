@@ -38,9 +38,9 @@ empty.
 | `server/internal/auth/` | Device tokens, the pairing flow that issues them, and the admin token. |
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
-| `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. |
+| `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction — and the bounded reader for a title's Kodi-style `.nfo` sidecar. |
 | `server/internal/naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. |
-| `server/internal/scanner/` | The incremental walk: reconcile what is on disk against what is in the index. |
+| `server/internal/scanner/` | The incremental walk: reconcile what is on disk against what is in the index, including the plot text each title's `.nfo` sidecar carries. |
 | `server/internal/storage/` | SQLite, migrations and repositories. |
 | `server/internal/streaming/` | HTTP range serving and HMAC-signed stream URLs. |
 | `server/internal/webui/` | `go:embed` of the built web assets. |

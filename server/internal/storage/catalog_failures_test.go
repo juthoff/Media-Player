@@ -740,10 +740,10 @@ func TestMovieRepositoryFailures(t *testing.T) {
 				   (title, id, library_id, media_file_id, year, duration_seconds, image_id,
 				    added_at, updated_at, overflow)`,
 				`CREATE VIEW movie (id, library_id, media_file_id, title, year, duration_seconds,
-				                    image_id, added_at, updated_at) AS
+				                    image_id, description, added_at, updated_at) AS
 				   SELECT id, library_id,
 				          CASE WHEN overflow < 0 THEN abs(overflow) ELSE media_file_id END,
-				          title, year, duration_seconds, image_id, added_at, updated_at
+				          title, year, duration_seconds, image_id, description, added_at, updated_at
 				     FROM movie_source`)
 
 			// MovieRepo.List's statement for an empty libraryID, restated — including
@@ -752,7 +752,7 @@ func TestMovieRepositoryFailures(t *testing.T) {
 			// See the root listing above for why the plan is asserted rather than
 			// assumed.
 			const listing = `SELECT m.id, m.library_id, m.media_file_id, m.title, m.year, ` +
-				`m.duration_seconds, m.image_id, m.added_at, m.updated_at FROM movie m ` +
+				`m.duration_seconds, m.image_id, m.description, m.added_at, m.updated_at FROM movie m ` +
 				`JOIN media_file mf ON mf.id = m.media_file_id AND mf.deleted_at IS NULL ` +
 				`ORDER BY m.title, m.id`
 			if plan := queryPlan(t, path, listing); strings.Contains(plan, "TEMP B-TREE") {
@@ -1140,10 +1140,10 @@ func TestSeriesRepositoryFailures(t *testing.T) {
 				   (title, id, library_id, folder_name, year, image_id, added_at, updated_at,
 				    overflow)`,
 				`CREATE VIEW series (id, library_id, folder_name, title, year, image_id,
-				                     added_at, updated_at) AS
+				                     description, added_at, updated_at) AS
 				   SELECT id, library_id,
 				          CASE WHEN overflow < 0 THEN abs(overflow) ELSE folder_name END,
-				          title, year, image_id, added_at, updated_at
+				          title, year, image_id, description, added_at, updated_at
 				     FROM series_source`)
 
 			// SeriesRepo.List's statement for an empty libraryID, restated with its two
@@ -1153,7 +1153,7 @@ func TestSeriesRepositoryFailures(t *testing.T) {
 				`JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL ` +
 				`WHERE episode.series_id = s.id)`
 			const listing = `SELECT s.id, s.library_id, s.folder_name, s.title, s.year, ` +
-				`s.image_id, s.added_at, s.updated_at, ` +
+				`s.image_id, s.description, s.added_at, s.updated_at, ` +
 				`(SELECT count(*) FROM season WHERE season.series_id = s.id AND EXISTS (` +
 				`SELECT 1 FROM episode JOIN media_file mf ON mf.id = episode.media_file_id ` +
 				`AND mf.deleted_at IS NULL WHERE episode.season_id = season.id)) AS season_count, ` +
@@ -1472,17 +1472,17 @@ func TestSeasonRepositoryFailures(t *testing.T) {
 				   (series_id, number, id, folder_name, title, numbering_mode, added_at,
 				    updated_at, overflow)`,
 				`CREATE VIEW season (id, series_id, number, folder_name, title, numbering_mode,
-				                     added_at, updated_at) AS
+				                     description, added_at, updated_at) AS
 				   SELECT id, series_id, number,
 				          CASE WHEN overflow < 0 THEN abs(overflow) ELSE folder_name END,
-				          title, numbering_mode, added_at, updated_at
+				          title, numbering_mode, description, added_at, updated_at
 				     FROM season_source`)
 
 			// SeasonRepo.ListBySeries' statement, restated with the bound series
 			// written out and with the live-episode filter it and its count gained in
 			// #98; see the root listing above for why the plan is asserted.
 			const listing = `SELECT s.id, s.series_id, s.number, s.folder_name, s.title, ` +
-				`s.numbering_mode, s.added_at, s.updated_at, ` +
+				`s.numbering_mode, s.description, s.added_at, s.updated_at, ` +
 				`(SELECT count(*) FROM episode ` +
 				`JOIN media_file mf ON mf.id = episode.media_file_id AND mf.deleted_at IS NULL ` +
 				`WHERE episode.season_id = s.id) AS episode_count ` +
@@ -1535,7 +1535,7 @@ func TestSeasonRepositoryFailures(t *testing.T) {
 					`ALTER TABLE season RENAME TO season_source`,
 					`CREATE VIEW season AS
 					   SELECT id, series_id, 'Staffel' AS number, folder_name, title,
-					          numbering_mode, added_at, updated_at
+					          numbering_mode, description, added_at, updated_at
 					     FROM season_source`,
 				},
 				want: "Staffel",
@@ -1903,11 +1903,11 @@ func TestEpisodeRepositoryFailures(t *testing.T) {
 				    overflow)`,
 				`CREATE VIEW episode (id, series_id, season_id, media_file_id, season_number,
 				                      episode_number, absolute_number, title, duration_seconds,
-				                      image_id, added_at, updated_at) AS
+				                      image_id, description, added_at, updated_at) AS
 				   SELECT id, series_id, season_id, media_file_id, season_number, episode_number,
 				          absolute_number,
 				          CASE WHEN overflow < 0 THEN abs(overflow) ELSE title END,
-				          duration_seconds, image_id, added_at, updated_at
+				          duration_seconds, image_id, description, added_at, updated_at
 				     FROM episode_source`)
 
 			// EpisodeRepo.ListBySeason's statement, restated with the bound season
@@ -1915,7 +1915,7 @@ func TestEpisodeRepositoryFailures(t *testing.T) {
 			// listing above for why the plan is asserted.
 			const listing = `SELECT e.id, e.series_id, e.season_id, e.media_file_id, ` +
 				`e.season_number, e.episode_number, e.absolute_number, e.title, ` +
-				`e.duration_seconds, e.image_id, e.added_at, e.updated_at FROM episode e ` +
+				`e.duration_seconds, e.image_id, e.description, e.added_at, e.updated_at FROM episode e ` +
 				`JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL ` +
 				`WHERE e.season_id = 'sea_x' ORDER BY e.episode_number`
 			if plan := queryPlan(t, path, listing); strings.Contains(plan, "TEMP B-TREE") {

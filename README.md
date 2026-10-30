@@ -148,7 +148,7 @@ Every setting has a working default and the file is optional, so `make run` star
 
 ## Episode numbering
 
-There is no metadata scraping, so titles and episode numbers come from the file paths. Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.
+There is no online metadata scraping, so titles and episode numbers come from the file paths (a title's plot text comes from a sidecar file beside it — see [Descriptions](#descriptions)). Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.
 
 This is resolved **per season folder**, not per file:
 
@@ -197,6 +197,23 @@ libraries:
 An entry that would override nothing is refused rather than ignored, since it is always a line somebody meant to finish: every `seasons` entry needs a `mode` of its own, and a `series` entry needs a `mode`, a `seasons` list, or both. Naming one series twice under a root, or one season number twice within a series, is refused on the same principle — which of the two won would otherwise be a rule nobody wrote down. What an override never changes is anything but the mode: a file the parser could not place is still reported, and a season inside a series folder the scan could only read part of still resolves without an anchor, so forcing it to `absolute` stores its numbers exactly as written.
 
 Files that cannot be classified at all are recorded with a reason and reported. Nothing is silently dropped.
+
+## Descriptions
+
+The one piece of text a title carries that is not derived from its path is its plot, and it comes from the share too, never from the network: a scan reads the Kodi-style `.nfo` XML sidecar that Kodi and Jellyfin leave beside media, and stores its `<plot>` as the title's `description` ([ADR 0016](docs/decisions/0016-metadata-comes-from-sidecars-not-the-network.md)). The layout is Kodi's, with Jellyfin's season file:
+
+| Title | Sidecar | Root element |
+|---|---|---|
+| Movie `Foo (2001).mp4` | `Foo (2001).nfo` beside it, same base name | `<movie>` |
+| Series folder `Show/` | `Show/tvshow.nfo` | `<tvshow>` |
+| Season folder `Show/Season 01/` | `Show/Season 01/season.nfo` | `<season>` |
+| Episode `Show/Season 01/03 - Title.mp4` | `03 - Title.nfo` beside it | `<episodedetails>` (the first, if several) |
+
+The description is the text of the first `<plot>`, or of `<outline>` when there is no non-blank plot; it is trimmed, stripped of control characters other than newlines and tabs, and cut at 4000 characters or 8 KiB, whichever comes first. Nothing else in the file is read: **plot only** — titles, years and episode numbers keep coming from paths, and a sidecar never overrides them. The extension is matched without regard to case, a dot-prefixed `.nfo` is ignored like any hidden file, and a sidecar for a media file is keyed by its base name to a file the scan indexed, so a stray `.nfo` with no media beside it puts text on nothing.
+
+The sidecar is the source of truth and is re-read on every scan, with each read bounded at 64 KiB and a root's descriptions at 32 MiB in all. A row is rewritten only when the text differs, so a rescan of an untouched library still writes nothing; editing a sidecar changes the description on the next scan, and **removing one clears it** — unlike a thumbnail, which a scan that cannot regenerate keeps. A sidecar that cannot be parsed, or holds no plot, costs its title the description and nothing more: it is never a scan failure and never an entry in the unmatched report, only a debug line. A sidecar that is there but cannot be read — a permission refusal, an I/O error, a symbolic link in its place — says nothing about its content, so the title keeps the text it had, and the scan writes one warning per root counting such files.
+
+The description is served on a movie's and a series' detail, on each season and on each episode summary. The list endpoints deliberately do not carry it.
 
 ## Development
 

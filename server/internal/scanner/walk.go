@@ -42,6 +42,19 @@ type walkResult struct {
 	// present, so that the removal pass does not delete the index entry of a
 	// file that is plainly still on the mount.
 	retained []string
+	// sidecars are the slash-relative paths of every Kodi-style .nfo the walk
+	// saw, for the description pass to read (#583). They are in no other list:
+	// a sidecar is not media, so it is never statted, probed, counted as
+	// present or reported as a file this server cannot play — and not
+	// retained either, since a title's row does not depend on its sidecar
+	// being there. The walk only names them; readSidecars decides which title
+	// each one describes, and an orphan is dropped there. Bounded like every
+	// other entry: each one costs a slot against maxWalkedFiles and its path
+	// bytes against maxWalkedBytes before it is ever appended here, so a
+	// planted flood of .nfo files truncates the walk the same way a flood of
+	// any other unindexed file does, and no separate cap is needed. Nil for a
+	// root with none.
+	sidecars []string
 	// findings are the paths that could not be placed, with their reasons. An
 	// entry carries no path when no single file is responsible for it — the
 	// walk's own truncation, and a path that turned out not to be below the
@@ -1567,6 +1580,16 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			// run.
 			continue
 
+		case isSidecar(entry.Name()):
+			// After the hidden check, for the same "._Foo.nfo" reason, and
+			// before the extension check, because a sidecar is the one
+			// unindexed extension that is read rather than reported: its
+			// text becomes a title's description in the pass that follows the
+			// walk (#583). Nothing else happens to it here — see sidecars'
+			// own doc for everything it deliberately stays out of.
+			result.sidecars = append(result.sidecars, relPath)
+			continue
+
 		case !s.indexes(entry.Name()):
 			result.findings = append(result.findings, finding{relPath, ReasonUnplayableExtension})
 			continue
@@ -1643,6 +1666,20 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 func (s *Scanner) indexes(name string) bool {
 	_, ok := s.extensions[strings.ToLower(filepath.Ext(name))]
 	return ok
+}
+
+// sidecarExtension is the extension of a Kodi-style metadata sidecar, the one
+// file beside a title this server reads for something other than playback.
+const sidecarExtension = ".nfo"
+
+// isSidecar reports whether a filename is a Kodi-style .nfo sidecar, on the
+// lowercased extension for the reason indexes folds it: a share written from
+// several machines carries both spellings of the same kind of file. The base
+// name is not consulted here — tvshow.nfo, season.nfo and a media file's
+// own <base>.nfo are told apart by readSidecars, which has the media files
+// to match them against.
+func isSidecar(name string) bool {
+	return strings.ToLower(filepath.Ext(name)) == sidecarExtension
 }
 
 // isHidden reports whether a name is one the walk excludes outright: a

@@ -149,7 +149,7 @@ func TestReconcileMoviesPropagatesAWriteFailure(t *testing.T) {
 		relPath: {ID: "mf_one", LibraryID: lib.ID, RelativePath: relPath},
 	}
 
-	findings, err := s.reconcileMovies(t.Context(), lib, current, rootIndex{}, nil)
+	findings, err := s.reconcileMovies(t.Context(), lib, current, rootIndex{}, nil, nil)
 	if err == nil {
 		t.Fatal("reconcileMovies() = nil error against a closed index, want the write failure — " +
 			"swallowing it would report a scan as complete over a library nothing was written to")
@@ -363,7 +363,7 @@ func TestReconcileSeriesPropagatesEachPassFailure(t *testing.T) {
 
 			findings, err := s.reconcileSeries(t.Context(), seriesLibrary(),
 				s.planSeries(seriesLibrary(), current, false, false, nil, tc.index),
-				current, nil, tc.index, nil, &summary, nil)
+				current, nil, tc.index, nil, nil, &summary, nil)
 			if err == nil {
 				t.Fatalf("reconcileSeries() = nil error against a closed index, want the failure "+
 					"from %s — the staging makes that the first call this pass reaches, and a "+
@@ -428,7 +428,7 @@ func TestPendingEpisodesSkipsAnEpisodeWithNoIndexedFile(t *testing.T) {
 	// An empty file map: the parser placed the episode, and the scan holds no
 	// row for the path it placed.
 	queue := pendingEpisodes("se_one", "sn_one", parsed.Seasons[0],
-		map[string]library.MediaFile{}, rootIndex{}, nil)
+		map[string]library.MediaFile{}, rootIndex{}, nil, nil)
 	if len(queue) != 0 {
 		t.Errorf("pendingEpisodes() queued %d episodes for a path with no media_file row, want 0 — "+
 			"an episode row references a file, and writing one for a path this scan holds nothing "+

@@ -27,7 +27,7 @@ import (
 // row at all yet is a real, older case that still counts, and only a season
 // with episode rows that are all tombstoned does not.
 const seriesColumns = `s.id, s.library_id, s.folder_name, s.title, s.year, s.image_id,
-	s.added_at, s.updated_at,
+	s.description, s.added_at, s.updated_at,
 	(SELECT count(*) FROM season
 	  WHERE season.series_id = s.id
 	    AND (
@@ -83,16 +83,19 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 			}
 		}
 
+		// Spelled out rather than built from seriesColumns, which is alias-qualified
+		// and computes both counts: a column added there is never written unless added here.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO series (id, library_id, folder_name, title, year, image_id, added_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO series (id, library_id, folder_name, title, year, image_id, description, added_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				title = excluded.title,
 				year = excluded.year,
 				image_id = excluded.image_id,
+				description = excluded.description,
 				updated_at = excluded.updated_at`,
 			stored.ID, stored.LibraryID, stored.FolderName, stored.Title,
-			nullInt(stored.Year), nullString(stored.ImageID),
+			nullInt(stored.Year), nullString(stored.ImageID), nullString(stored.Description),
 			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
 		return err
 	})
@@ -273,17 +276,19 @@ func scanSeries(row rowScanner) (library.Series, error) {
 		series  library.Series
 		year    sql.NullInt64
 		imageID sql.NullString
+		desc    sql.NullString
 		addedAt string
 		updated string
 	)
 	err := row.Scan(&series.ID, &series.LibraryID, &series.FolderName, &series.Title,
-		&year, &imageID, &addedAt, &updated, &series.SeasonCount, &series.EpisodeCount)
+		&year, &imageID, &desc, &addedAt, &updated, &series.SeasonCount, &series.EpisodeCount)
 	if err != nil {
 		return library.Series{}, err
 	}
 
 	series.Year = intPtr(year)
 	series.ImageID = stringPtr(imageID)
+	series.Description = stringPtr(desc)
 
 	if series.AddedAt, err = parseTime(addedAt); err != nil {
 		return library.Series{}, err

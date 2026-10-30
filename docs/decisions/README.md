@@ -32,6 +32,7 @@ is postdate it silently, which is why its **Status** carries both dates.
 | [0013](0013-reap-a-tombstoned-slot-holder-when-a-present-file-claims-it.md) | Reap a tombstoned slot holder when a present file claims its slot |
 | [0014](0014-reap-the-oldest-tombstones-when-a-root-is-over-its-index-ceiling.md) | Reap the oldest tombstones when a root is over its index ceiling |
 | [0015](0015-seal-the-index-pools-once-open-has-filled-them.md) | Seal the index pools once Open has filled them |
+| [0016](0016-metadata-comes-from-sidecars-not-the-network.md) | Metadata comes from sidecar files, not the network |
 
 ## Writing a new one
 

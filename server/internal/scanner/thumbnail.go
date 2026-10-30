@@ -688,6 +688,12 @@ func writeThumbnail(path string, image []byte) error {
 // It is also what makes the no-op rescan invariant hold. An unchanged file
 // yields the identifier it yielded last time, so the value compares equal to the
 // stored one through samePtr and the title is not rewritten.
+//
+// descriptions.resolve is this function's counterpart for a title's
+// description and falls back to the stored value only for a sidecar that is
+// there but could not be read: a missing thumbnail may be a failed
+// extraction, a missing description means the sidecar is gone. See its own
+// doc for the reasoning.
 func carryImage(images map[string]string, mediaFileID string, stored *string) *string {
 	if id, ok := images[mediaFileID]; ok {
 		return &id

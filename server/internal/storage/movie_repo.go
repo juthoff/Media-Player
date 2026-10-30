@@ -16,14 +16,14 @@ import (
 // ListIncludingTombstoned's query, which joins nothing and so has no
 // ambiguity to resolve.
 const movieColumns = `id, library_id, media_file_id, title, year, duration_seconds,
-	image_id, added_at, updated_at`
+	image_id, description, added_at, updated_at`
 
 // movieSelectColumns is movieColumns qualified against the m alias, for a
 // query that joins media_file — movie and media_file both have an id and a
 // library_id column, so an unqualified select through that join would be
 // ambiguous.
 const movieSelectColumns = `m.id, m.library_id, m.media_file_id, m.title, m.year,
-	m.duration_seconds, m.image_id, m.added_at, m.updated_at`
+	m.duration_seconds, m.image_id, m.description, m.added_at, m.updated_at`
 
 // MovieRepo reads and writes films.
 type MovieRepo struct {
@@ -64,16 +64,18 @@ func (r *MovieRepo) Upsert(ctx context.Context, movie library.Movie) (library.Mo
 
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO movie (`+movieColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				library_id = excluded.library_id,
 				title = excluded.title,
 				year = excluded.year,
 				duration_seconds = excluded.duration_seconds,
 				image_id = excluded.image_id,
+				description = excluded.description,
 				updated_at = excluded.updated_at`,
 			stored.ID, stored.LibraryID, stored.MediaFileID, stored.Title,
 			nullInt(stored.Year), nullFloat64(stored.DurationSeconds), nullString(stored.ImageID),
+			nullString(stored.Description),
 			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
 		return err
 	})
@@ -183,11 +185,12 @@ func scanMovie(row rowScanner) (library.Movie, error) {
 		year     sql.NullInt64
 		duration sql.NullFloat64
 		imageID  sql.NullString
+		desc     sql.NullString
 		addedAt  string
 		updated  string
 	)
 	err := row.Scan(&movie.ID, &movie.LibraryID, &movie.MediaFileID, &movie.Title,
-		&year, &duration, &imageID, &addedAt, &updated)
+		&year, &duration, &imageID, &desc, &addedAt, &updated)
 	if err != nil {
 		return library.Movie{}, err
 	}
@@ -195,6 +198,7 @@ func scanMovie(row rowScanner) (library.Movie, error) {
 	movie.Year = intPtr(year)
 	movie.DurationSeconds = float64Ptr(duration)
 	movie.ImageID = stringPtr(imageID)
+	movie.Description = stringPtr(desc)
 
 	if movie.AddedAt, err = parseTime(addedAt); err != nil {
 		return library.Movie{}, err

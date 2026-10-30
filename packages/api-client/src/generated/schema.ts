@@ -1103,7 +1103,7 @@ export interface components {
             id: components["schemas"]["Id"];
             libraryId: components["schemas"]["Id"];
             /**
-             * @description The movie's title, parsed from its filename — there is no metadata scraping.
+             * @description The movie's title, parsed from its filename — there is no online metadata scraping; descriptions come from `.nfo` sidecar files.
              * @example The Third Man
              */
             title: string;
@@ -1125,6 +1125,16 @@ export interface components {
         };
         /** @description One movie, with everything a detail page and a play button need. */
         Movie: components["schemas"]["MovieSummary"] & {
+            /**
+             * @description The plot text read from the movie's `.nfo` sidecar, when one sits
+             *     beside the file. Omitted when there is none, and cleared by the
+             *     next scan once the sidecar is gone. Plain text: paragraphs are
+             *     separated by `\n`, tabs are kept, every other control character is
+             *     removed, and the text is cut to at most 4000 characters and 8 KiB.
+             *     Untrusted, like every string here — render it as text.
+             * @example A pulp novelist arrives in post-war Vienna to find the friend who invited him has just died.
+             */
+            description?: string | null;
             mediaInfo: components["schemas"]["MediaInfo"];
             /** @description The viewer's position in this movie. Omitted if they have not started it. */
             progress?: components["schemas"]["Progress"];
@@ -1173,6 +1183,13 @@ export interface components {
         };
         /** @description One series, with its seasons and their episodes. */
         Series: components["schemas"]["SeriesSummary"] & {
+            /**
+             * @description The plot text read from the series folder's `tvshow.nfo`, when there
+             *     is one. Omitted when there is none. The same plain-text form and
+             *     bounds as `Movie.description`.
+             * @example An Oxford detective inspector with a taste for opera and real ale solves murders among the colleges.
+             */
+            description?: string | null;
             /** @description Every indexed season, ordered by season number. */
             seasons: components["schemas"]["Season"][];
             /**
@@ -1206,6 +1223,13 @@ export interface components {
              * @example The Final Cases
              */
             title?: string | null;
+            /**
+             * @description The plot text read from the season folder's `season.nfo`, when there is
+             *     one. Omitted when there is none. The same plain-text form and bounds as
+             *     `Movie.description`.
+             * @example Morse's last cases, ending with his collapse in the quad.
+             */
+            description?: string | null;
             numberingMode: components["schemas"]["NumberingMode"];
             /**
              * @description How many episodes were indexed in this season. Gaps are expected and do not imply a missing file.
@@ -1253,6 +1277,15 @@ export interface components {
              * @example The Wench Is Dead
              */
             title: string;
+            /**
+             * @description The plot text read from the episode's `.nfo` sidecar, when one sits
+             *     beside the file. Omitted when there is none. The same plain-text form
+             *     and bounds as `Movie.description`. Carried here as well as on the
+             *     episode detail because a season's episodes are only ever listed inside
+             *     a series detail, never in a list response.
+             * @example From his hospital bed, Morse reopens a Victorian canal murder.
+             */
+            description?: string | null;
             /**
              * Format: double
              * @description Runtime in seconds, repeated from the probed media details so a season

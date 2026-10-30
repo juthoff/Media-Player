@@ -62,6 +62,11 @@
 //  6. a movie is keyed on the file it plays from — checks: the returned ID and
 //     AddedAt across two writes, the updated Title, the nullable fields, and
 //     the order and filtering of List
+//  20. a title's description round-trips and clears — checks: Movie, Series,
+//     Season and Episode .Description read back nil before any write, the text
+//     after a write through Get and through ListIncludingTombstoned,
+//     ListBySeries and ListByLibraryLean, and nil again after a write that
+//     carried none (#583)
 //  7. a series reports the seasons and episodes it actually has — checks:
 //     Series.SeasonCount, Series.EpisodeCount and Season.EpisodeCount as
 //     episodes are added, and the order of ListBySeason and ListBySeries
@@ -286,6 +291,47 @@ func seedEpisode(t *testing.T, db *storage.DB, libraryID, seriesID, seasonID str
 		t.Fatalf("writing the episode %q: %v", title, err)
 	}
 	return stored
+}
+
+// mustGetMovie reads a film back by identifier, failing the test if it is not
+// there — for a scenario asserting on fields of a row it has just written.
+func mustGetMovie(t *testing.T, db *storage.DB, id string) library.Movie {
+	t.Helper()
+	got, err := db.Movies().Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Movies().Get(%q) = %v, want the film", id, err)
+	}
+	return got
+}
+
+// mustGetSeries is mustGetMovie for a series.
+func mustGetSeries(t *testing.T, db *storage.DB, id string) library.Series {
+	t.Helper()
+	got, err := db.Series().Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Series().Get(%q) = %v, want the series", id, err)
+	}
+	return got
+}
+
+// mustGetSeason is mustGetMovie for a season.
+func mustGetSeason(t *testing.T, db *storage.DB, id string) library.Season {
+	t.Helper()
+	got, err := db.Seasons().Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Seasons().Get(%q) = %v, want the season", id, err)
+	}
+	return got
+}
+
+// mustGetEpisode is mustGetMovie for an episode.
+func mustGetEpisode(t *testing.T, db *storage.DB, id string) library.Episode {
+	t.Helper()
+	got, err := db.Episodes().Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Episodes().Get(%q) = %v, want the episode", id, err)
+	}
+	return got
 }
 
 // seedProgress records a playback position for the household profile.
@@ -1194,6 +1240,127 @@ func TestRepositories(t *testing.T) {
 
 		if _, err := db.Movies().Get(t.Context(), "mv_does_not_exist"); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("Get() for an unknown film = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("a title's description round-trips and clears", func(t *testing.T) {
+		// Attributes checked: Movie, Series, Season and Episode .Description read
+		// back through Get, and through one listing per table that selects a
+		// different column list from Get's — the movie and series scanner
+		// snapshots, the by-series season and episode listings, and
+		// SeasonRepo.ListByLibraryLean, whose column list stands alone — after a
+		// write that set it, and after a second write that left it nil.
+		t.Parallel()
+
+		db := openIndex(t)
+		films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+		shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		file := seedFile(t, db, films.ID, "Manitu.mp4")
+		movie := seedMovie(t, db, films.ID, file.ID, "Der Schuh des Manitu")
+		series := seedSeries(t, db, shows.ID, "Dark")
+		season := seedSeason(t, db, series.ID, 1)
+		episode := seedEpisode(t, db, shows.ID, series.ID, season.ID, 1, 1, "Geheimnisse")
+
+		// Nothing was written yet, so nothing reads back — the column is nullable
+		// and the next scan is what fills it.
+		for name, got := range map[string]*string{
+			"Movie":   mustGetMovie(t, db, movie.ID).Description,
+			"Series":  mustGetSeries(t, db, series.ID).Description,
+			"Season":  mustGetSeason(t, db, season.ID).Description,
+			"Episode": mustGetEpisode(t, db, episode.ID).Description,
+		} {
+			if got != nil {
+				t.Errorf("%s.Description = %q before anything wrote one, want nil", name, *got)
+			}
+		}
+
+		movie.Description = ptr("Abahachi and Ranger owe the mob.")
+		series.Description = ptr("A missing child in Winden.")
+		season.Description = ptr("The first cycle.")
+		episode.Description = ptr("A boy vanishes in the woods.")
+		if _, err := db.Movies().Upsert(t.Context(), movie); err != nil {
+			t.Fatalf("Movies().Upsert() with a description = %v, want nil", err)
+		}
+		if _, err := db.Series().Upsert(t.Context(), series); err != nil {
+			t.Fatalf("Series().Upsert() with a description = %v, want nil", err)
+		}
+		if _, err := db.Seasons().Upsert(t.Context(), season); err != nil {
+			t.Fatalf("Seasons().Upsert() with a description = %v, want nil", err)
+		}
+		if _, err := db.Episodes().Upsert(t.Context(), episode); err != nil {
+			t.Fatalf("Episodes().Upsert() with a description = %v, want nil", err)
+		}
+
+		assertDescription := func(name string, got *string, want string) {
+			t.Helper()
+			if got == nil {
+				t.Errorf("%s.Description = nil, want %q", name, want)
+			} else if *got != want {
+				t.Errorf("%s.Description = %q, want %q", name, *got, want)
+			}
+		}
+		assertDescription("Get Movie", mustGetMovie(t, db, movie.ID).Description, *movie.Description)
+		assertDescription("Get Series", mustGetSeries(t, db, series.ID).Description, *series.Description)
+		assertDescription("Get Season", mustGetSeason(t, db, season.ID).Description, *season.Description)
+		assertDescription("Get Episode", mustGetEpisode(t, db, episode.ID).Description, *episode.Description)
+
+		// The listings are what the scanner's snapshot and the API read, so each
+		// column list has to carry the field too, not just the one Get uses.
+		movies, err := db.Movies().ListIncludingTombstoned(t.Context(), films.ID)
+		if err != nil || len(movies) != 1 {
+			t.Fatalf("Movies().ListIncludingTombstoned() = %d rows, %v; want 1, nil", len(movies), err)
+		}
+		assertDescription("List Movie", movies[0].Description, *movie.Description)
+
+		allSeries, err := db.Series().ListIncludingTombstoned(t.Context(), shows.ID)
+		if err != nil || len(allSeries) != 1 {
+			t.Fatalf("Series().ListIncludingTombstoned() = %d rows, %v; want 1, nil", len(allSeries), err)
+		}
+		assertDescription("List Series", allSeries[0].Description, *series.Description)
+
+		seasons, err := db.Seasons().ListBySeries(t.Context(), series.ID)
+		if err != nil || len(seasons) != 1 {
+			t.Fatalf("Seasons().ListBySeries() = %d rows, %v; want 1, nil", len(seasons), err)
+		}
+		assertDescription("ListBySeries Season", seasons[0].Description, *season.Description)
+
+		lean, err := db.Seasons().ListByLibraryLean(t.Context(), shows.ID)
+		if err != nil || len(lean) != 1 {
+			t.Fatalf("Seasons().ListByLibraryLean() = %d rows, %v; want 1, nil", len(lean), err)
+		}
+		assertDescription("ListByLibraryLean Season", lean[0].Description, *season.Description)
+
+		episodes, err := db.Episodes().ListBySeries(t.Context(), series.ID)
+		if err != nil || len(episodes) != 1 {
+			t.Fatalf("Episodes().ListBySeries() = %d rows, %v; want 1, nil", len(episodes), err)
+		}
+		assertDescription("ListBySeries Episode", episodes[0].Description, *episode.Description)
+
+		// A sidecar that has gone means no description: a nil on the next write
+		// clears the stored text rather than leaving the stale one in place.
+		movie.Description, series.Description, season.Description, episode.Description = nil, nil, nil, nil
+		if _, err := db.Movies().Upsert(t.Context(), movie); err != nil {
+			t.Fatalf("Movies().Upsert() clearing the description = %v, want nil", err)
+		}
+		if _, err := db.Series().Upsert(t.Context(), series); err != nil {
+			t.Fatalf("Series().Upsert() clearing the description = %v, want nil", err)
+		}
+		if _, err := db.Seasons().Upsert(t.Context(), season); err != nil {
+			t.Fatalf("Seasons().Upsert() clearing the description = %v, want nil", err)
+		}
+		if _, err := db.Episodes().Upsert(t.Context(), episode); err != nil {
+			t.Fatalf("Episodes().Upsert() clearing the description = %v, want nil", err)
+		}
+		for name, got := range map[string]*string{
+			"Movie":   mustGetMovie(t, db, movie.ID).Description,
+			"Series":  mustGetSeries(t, db, series.ID).Description,
+			"Season":  mustGetSeason(t, db, season.ID).Description,
+			"Episode": mustGetEpisode(t, db, episode.ID).Description,
+		} {
+			if got != nil {
+				t.Errorf("%s.Description = %q after a write that carried none, want nil", name, *got)
+			}
 		}
 	})
 

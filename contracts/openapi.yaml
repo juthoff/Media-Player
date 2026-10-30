@@ -59,12 +59,14 @@ info:
     change.
 
     One thing every client author needs to know before rendering anything: there
-    is no metadata scraping here, so **every human-readable string in a response
-    is derived from a filename** — titles, series and season names, library
-    names, unmatched-file paths and reasons alike. They are whatever whoever
-    added the file chose to call it, which makes them untrusted input rather than
-    server-authored text. Render them as text. A file named to look like markup
-    becomes markup in a client that interpolates it unescaped.
+    is no online metadata scraping here, so **every human-readable string in a
+    response is derived from a file on the library share** — titles, series and
+    season names, library names, unmatched-file paths and reasons come from
+    filenames, and a title's `description` is the plot text of a Kodi-style
+    `.nfo` sidecar beside it. They are whatever whoever added the file chose to
+    write, which makes them untrusted input rather than server-authored text.
+    Render them as text. A file named to look like markup, or a sidecar holding
+    markup, becomes markup in a client that interpolates it unescaped.
 
 servers:
   - url: /
@@ -1962,7 +1964,7 @@ components:
           $ref: '#/components/schemas/Id'
         title:
           type: string
-          description: The movie's title, parsed from its filename — there is no metadata scraping.
+          description: The movie's title, parsed from its filename — there is no online metadata scraping; descriptions come from `.nfo` sidecar files.
           example: The Third Man
         year:
           type: integer
@@ -1993,6 +1995,17 @@ components:
             - addedAt
             - updatedAt
           properties:
+            description:
+              type: string
+              description: |
+                The plot text read from the movie's `.nfo` sidecar, when one sits
+                beside the file. Omitted when there is none, and cleared by the
+                next scan once the sidecar is gone. Plain text: paragraphs are
+                separated by `\n`, tabs are kept, every other control character is
+                removed, and the text is cut to at most 4000 characters and 8 KiB.
+                Untrusted, like every string here — render it as text.
+              nullable: true
+              example: A pulp novelist arrives in post-war Vienna to find the friend who invited him has just died.
             mediaInfo:
               $ref: '#/components/schemas/MediaInfo'
             progress:
@@ -2059,6 +2072,14 @@ components:
             - addedAt
             - updatedAt
           properties:
+            description:
+              type: string
+              description: |
+                The plot text read from the series folder's `tvshow.nfo`, when there
+                is one. Omitted when there is none. The same plain-text form and
+                bounds as `Movie.description`.
+              nullable: true
+              example: An Oxford detective inspector with a taste for opera and real ale solves murders among the colleges.
             seasons:
               type: array
               description: Every indexed season, ordered by season number.
@@ -2103,6 +2124,14 @@ components:
           description: A season title, when the folder name carried one beyond the number.
           nullable: true
           example: The Final Cases
+        description:
+          type: string
+          description: |
+            The plot text read from the season folder's `season.nfo`, when there is
+            one. Omitted when there is none. The same plain-text form and bounds as
+            `Movie.description`.
+          nullable: true
+          example: Morse's last cases, ending with his collapse in the quad.
         numberingMode:
           $ref: '#/components/schemas/NumberingMode'
         episodeCount:
@@ -2163,6 +2192,16 @@ components:
           type: string
           description: The episode title, parsed from the filename after the leading digits and separator.
           example: The Wench Is Dead
+        description:
+          type: string
+          description: |
+            The plot text read from the episode's `.nfo` sidecar, when one sits
+            beside the file. Omitted when there is none. The same plain-text form
+            and bounds as `Movie.description`. Carried here as well as on the
+            episode detail because a season's episodes are only ever listed inside
+            a series detail, never in a list response.
+          nullable: true
+          example: From his hospital bed, Morse reopens a Victorian canal murder.
         durationSeconds:
           type: number
           format: double

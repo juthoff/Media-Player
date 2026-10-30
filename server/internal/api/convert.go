@@ -40,6 +40,9 @@ func deviceResponse(d library.Device) gen.Device {
 }
 
 // movieSummary converts a movie for a list response.
+//
+// Description is left off on purpose: the contract keeps a listing's items
+// small, and a plot is the detail page's to fetch, through movieDetail.
 func movieSummary(movie library.Movie) gen.MovieSummary {
 	return gen.MovieSummary{
 		Id:              movie.ID,
@@ -64,6 +67,7 @@ func movieDetail(movie library.Movie, file library.MediaFile, progress *library.
 		Year:            movie.Year,
 		DurationSeconds: movie.DurationSeconds,
 		ImageId:         movie.ImageID,
+		Description:     movie.Description,
 		MediaInfo:       mediaInfo(file),
 		Progress:        progressBody(progress),
 		AddedAt:         movie.AddedAt,
@@ -72,6 +76,9 @@ func movieDetail(movie library.Movie, file library.MediaFile, progress *library.
 }
 
 // seriesSummary converts a series for a list response.
+//
+// Description is left off for the reason movieSummary gives; seriesDetail
+// carries it.
 func seriesSummary(series library.Series) gen.SeriesSummary {
 	return gen.SeriesSummary{
 		Id:           series.ID,
@@ -112,6 +119,7 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 			SeriesId:      season.SeriesID,
 			Number:        season.Number,
 			Title:         season.Title,
+			Description:   season.Description,
 			NumberingMode: gen.NumberingMode(season.NumberingMode),
 			EpisodeCount:  season.EpisodeCount,
 			Episodes:      bySeason[season.ID],
@@ -124,6 +132,7 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 		Title:        series.Title,
 		Year:         series.Year,
 		ImageId:      series.ImageID,
+		Description:  series.Description,
 		SeasonCount:  series.SeasonCount,
 		EpisodeCount: series.EpisodeCount,
 		Seasons:      converted,
@@ -141,6 +150,10 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 // normally gave the season its mode too, but a season row relabelled by a
 // winning folder can list episodes that still carry one, so AbsoluteNumber is
 // copied as stored, never derived from the season's mode.
+//
+// Unlike the movie and series summaries it carries Description: an episode
+// summary only ever appears inside a series detail, which is a detail page,
+// not a listing.
 func episodeSummary(episode library.Episode) gen.EpisodeSummary {
 	return gen.EpisodeSummary{
 		Id:              episode.ID,
@@ -152,6 +165,7 @@ func episodeSummary(episode library.Episode) gen.EpisodeSummary {
 		Title:           episode.Title,
 		DurationSeconds: episode.DurationSeconds,
 		ImageId:         episode.ImageID,
+		Description:     episode.Description,
 	}
 }
 
@@ -168,6 +182,7 @@ func episodeDetail(episode library.Episode, seriesTitle string, file library.Med
 		Title:           episode.Title,
 		DurationSeconds: episode.DurationSeconds,
 		ImageId:         episode.ImageID,
+		Description:     episode.Description,
 		SeriesTitle:     seriesTitle,
 		MediaInfo:       mediaInfo(file),
 		Progress:        progressBody(progress),

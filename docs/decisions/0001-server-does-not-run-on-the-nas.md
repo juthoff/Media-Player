@@ -4,6 +4,8 @@
 
 Accepted, 2026-08-14. Taken during planning and first recorded in the project
 README; transcribed here in full.
+Extended 2026-10-29 by [0016](0016-metadata-comes-from-sidecars-not-the-network.md), which settles
+where a title's descriptive text may come from given that the share is read-only.
 
 ## Context
 

@@ -285,6 +285,16 @@ type Episode struct {
 	// Example: 2026-08-01T09:00:00Z
 	AddedAt time.Time `json:"addedAt"`
 
+	// Description The plot text read from the episode's `.nfo` sidecar, when one sits
+	// beside the file. Omitted when there is none. The same plain-text form
+	// and bounds as `Movie.description`. Carried here as well as on the
+	// episode detail because a season's episodes are only ever listed inside
+	// a series detail, never in a list response.
+	//
+	//
+	// Example: From his hospital bed, Morse reopens a Victorian canal murder.
+	Description *string `json:"description,omitempty"`
+
 	// DurationSeconds Runtime in seconds, repeated from the probed media details so a season
 	// listing needs no extra request. Null when the file has not been probed
 	// yet or the probe could not read a duration.
@@ -400,6 +410,16 @@ type EpisodeSummary struct {
 	//
 	// Example: 61
 	AbsoluteNumber *int `json:"absoluteNumber,omitempty"`
+
+	// Description The plot text read from the episode's `.nfo` sidecar, when one sits
+	// beside the file. Omitted when there is none. The same plain-text form
+	// and bounds as `Movie.description`. Carried here as well as on the
+	// episode detail because a season's episodes are only ever listed inside
+	// a series detail, never in a list response.
+	//
+	//
+	// Example: From his hospital bed, Morse reopens a Victorian canal murder.
+	Description *string `json:"description,omitempty"`
 
 	// DurationSeconds Runtime in seconds, repeated from the probed media details so a season
 	// listing needs no extra request. Null when the file has not been probed
@@ -740,6 +760,17 @@ type Movie struct {
 	// Example: 2026-08-01T09:00:00Z
 	AddedAt time.Time `json:"addedAt"`
 
+	// Description The plot text read from the movie's `.nfo` sidecar, when one sits
+	// beside the file. Omitted when there is none, and cleared by the
+	// next scan once the sidecar is gone. Plain text: paragraphs are
+	// separated by `\n`, tabs are kept, every other control character is
+	// removed, and the text is cut to at most 4000 characters and 8 KiB.
+	// Untrusted, like every string here — render it as text.
+	//
+	//
+	// Example: A pulp novelist arrives in post-war Vienna to find the friend who invited him has just died.
+	Description *string `json:"description,omitempty"`
+
 	// DurationSeconds Runtime in seconds, repeated from the probed media details so a list
 	// needs no extra request. Null when the file has not been probed yet or
 	// the probe could not read a duration.
@@ -791,7 +822,7 @@ type Movie struct {
 	// Progress The viewer's position in this movie. Omitted if they have not started it.
 	Progress *Progress `json:"progress,omitempty"`
 
-	// Title The movie's title, parsed from its filename — there is no metadata scraping.
+	// Title The movie's title, parsed from its filename — there is no online metadata scraping; descriptions come from `.nfo` sidecar files.
 	//
 	// Example: The Third Man
 	Title string `json:"title"`
@@ -867,7 +898,7 @@ type MovieSummary struct {
 	// Example: mv_9f2c1a7b
 	LibraryId Id `json:"libraryId"`
 
-	// Title The movie's title, parsed from its filename — there is no metadata scraping.
+	// Title The movie's title, parsed from its filename — there is no online metadata scraping; descriptions come from `.nfo` sidecar files.
 	//
 	// Example: The Third Man
 	Title string `json:"title"`
@@ -1391,6 +1422,14 @@ type ScanStatus struct {
 // comes from the folder name — `Season 01` or `Staffel 01` — and a filename
 // never overrides it.
 type Season struct {
+	// Description The plot text read from the season folder's `season.nfo`, when there is
+	// one. Omitted when there is none. The same plain-text form and bounds as
+	// `Movie.description`.
+	//
+	//
+	// Example: Morse's last cases, ending with his collapse in the quad.
+	Description *string `json:"description,omitempty"`
+
 	// EpisodeCount How many episodes were indexed in this season. Gaps are expected and do not imply a missing file.
 	//
 	// Example: 4
@@ -1471,6 +1510,14 @@ type Series struct {
 	//
 	// Example: 2026-08-01T09:00:00Z
 	AddedAt time.Time `json:"addedAt"`
+
+	// Description The plot text read from the series folder's `tvshow.nfo`, when there
+	// is one. Omitted when there is none. The same plain-text form and
+	// bounds as `Movie.description`.
+	//
+	//
+	// Example: An Oxford detective inspector with a taste for opera and real ale solves murders among the colleges.
+	Description *string `json:"description,omitempty"`
 
 	// EpisodeCount How many episodes were indexed across every season.
 	//

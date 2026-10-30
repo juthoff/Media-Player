@@ -37,7 +37,10 @@ const (
 	// server indexes. It is recorded rather than skipped because a library that
 	// is quietly smaller than the disk it came from gives the household no way
 	// to discover what is missing — the same rule that governs everything else
-	// in this table.
+	// in this table. One extension is exempt: a Kodi-style .nfo is a sidecar
+	// the scan reads for a title's description rather than a file anyone
+	// expected to play, so it is collected for that pass and never reported
+	// here (#583).
 	ReasonUnplayableExtension = "the file's extension is not one this server plays"
 
 	// ReasonNotRegularFile is a symbolic link, a device node, a socket or a
