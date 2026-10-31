@@ -6,7 +6,13 @@ Accepted, 2026-08-14. Taken during planning and first recorded in the project
 README; transcribed here in full. Bounded by the hardware chosen in
 [0002](0002-run-as-a-home-assistant-add-on.md), and the reason
 [0004](0004-react-pwa-instead-of-native-ios.md) can rely on a plain `<video>`
-element.
+element. Extended 2026-10-31 by
+[0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md)
+for [#603](https://github.com/juthoff/Media-Player/issues/603): choosing among a
+file's audio and subtitle tracks re-encodes nothing, and `ffmpeg` gains one
+scan-time use beside the thumbnail — converting each text subtitle track to
+WebVTT once and caching it on the server's disk — so the Decision's "used only
+to extract a thumbnail frame" carries that one exception.
 
 ## Context
 

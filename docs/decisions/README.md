@@ -37,6 +37,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0016](0016-metadata-comes-from-sidecars-not-the-network.md) | Metadata comes from sidecar files, not the network |
 | [0017](0017-answer-only-to-host-names-public-dns-cannot-produce.md) | Answer only to host names public DNS cannot produce |
 | [0018](0018-match-closed-body-field-names-without-regard-to-case.md) | Match closed-body field names without regard to case |
+| [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md) | Select tracks in the player; convert text subtitles to WebVTT once, at scan time |
 
 ## Writing a new one
 
