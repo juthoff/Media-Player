@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
+
+	"github.com/juthoff/Media-Player/server/internal/rootdir"
 )
 
 // osErrPathEscapes is the text os.Root's own unexported errPathEscapes renders
@@ -109,16 +111,6 @@ func resolutionRefused(err error) bool {
 	return escapesRoot(err) || intermediateNotDir(err)
 }
 
-// sameDirectory reports whether root, as opened, is the directory checked
-// describes. The Stat goes through the descriptor root holds rather than
-// resolving the root's path again, so it describes what was actually opened;
-// os.SameFile then compares device and inode, which a substitute cannot match
-// however it is named.
-func sameDirectory(checked fs.FileInfo, root *os.Root) bool {
-	opened, err := root.Stat(".")
-	return err == nil && os.SameFile(checked, opened)
-}
-
 // openInRoot opens name beneath rootPath and returns it with the stat of the
 // descriptor it actually got. name is already in the operating system's own form
 // and has already been checked local.
@@ -171,29 +163,23 @@ func sameDirectory(checked fs.FileInfo, root *os.Root) bool {
 // (#279), but this reopens it by name for every file after that check has run,
 // and os.OpenRoot follows a symbolic link — so a root swapped for one mid-scan
 // would have its files probed and their frames cached from wherever the link
-// points. A root that is not a directory by Lstat, or whose opened descriptor is
-// not the directory that Lstat saw, is another substitution and is refused with
-// ErrNotRegularFile on the same reasoning: the file the walk classified is not
-// the one this would open. internal/streaming makes the identical check per
-// request (#351).
+// points. rootdir.Open refuses a root that is not a directory by Lstat, or whose
+// opened descriptor is not the directory that Lstat saw; either is another
+// substitution and is refused with ErrNotRegularFile on the same reasoning: the
+// file the walk classified is not the one this would open. internal/streaming
+// makes the identical check per request (#351).
 func openInRoot(rootPath, name string) (*os.File, fs.FileInfo, error) {
-	// Worded as the open's own failure: an unmounted share fails here now rather
-	// than in os.OpenRoot, and what the scanner reports is unchanged by that.
-	checked, err := os.Lstat(rootPath)
-	if err != nil {
-		return nil, nil, pathFree("opening the library root", err)
-	}
-	if !checked.IsDir() {
+	root, err := rootdir.Open(rootPath)
+	if errors.Is(err, rootdir.ErrNotDirectory) || errors.Is(err, rootdir.ErrReplaced) {
 		return nil, nil, ErrNotRegularFile
 	}
-	root, err := os.OpenRoot(rootPath)
 	if err != nil {
+		// One wording for the Lstat failing and the open failing: an unmounted
+		// share fails at the Lstat, and what the scanner reports is the same
+		// whichever step it was.
 		return nil, nil, pathFree("opening the library root", err)
 	}
 	defer root.Close()
-	if !sameDirectory(checked, root) {
-		return nil, nil, ErrNotRegularFile
-	}
 
 	// Lstat rather than Stat, and IsRegular rather than !IsDir: this states the
 	// policy, refusing a directory, a device node, a socket, a named pipe, and a

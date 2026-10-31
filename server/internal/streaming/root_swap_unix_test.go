@@ -29,8 +29,8 @@
 // produce legitimately. What it cannot catch is a missing guard: with identical
 // occupants, a request that opened the swapped-in directory serves the same
 // bytes as one that did not, so this states the invariant around the guard
-// rather than the guard itself. root_internal_unix_test.go's scenario 6 holds
-// the comparison to account deterministically.
+// rather than the guard itself. internal/rootdir's TestEnter holds the
+// comparison to account deterministically.
 //
 // Scenarios, numbered on from roots_unix_test.go's:
 //  5. a configured root swapped for a different real directory while requests

@@ -36,8 +36,8 @@
 //     refusal scenario 1 asserts
 //
 // Scenarios 3 and 4 need a symbolic link and live in roots_unix_test.go,
-// scenario 5 in root_swap_unix_test.go, and scenario 6 in
-// root_internal_unix_test.go.
+// and scenario 5 in root_swap_unix_test.go. The descriptor comparison that
+// tells a swapped root apart is internal/rootdir's, and tested there.
 //
 // Out of scope:
 //   - Roots naming something that is not a directory, or that is not there at

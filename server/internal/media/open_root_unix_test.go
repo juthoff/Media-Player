@@ -10,15 +10,16 @@
 // therefore makes the same Lstat-and-SameFile check internal/streaming makes per
 // request (#351).
 //
-// Package media, not media_test: openInRoot and sameDirectory are unexported.
+// Package media, not media_test: openInRoot is unexported.
 //
 // Scenarios:
 //  1. a root replaced by a symbolic link to a directory holding a regular file at
 //     the same relative path is refused — checks: openInRoot returns
 //     ErrNotRegularFile and no file
-//  2. a descriptor opened on one directory is not taken for another — checks:
-//     sameDirectory reports false for an Lstat of one directory and a root opened
-//     on a different one, and true when both describe the same directory
+//
+// Out of scope:
+//   - A descriptor opened on one directory being told apart from another, which
+//     is internal/rootdir's comparison and its TestEnter's subject.
 package media
 
 import (
@@ -59,39 +60,5 @@ func TestOpenInRootRefusesASymlinkedRoot(t *testing.T) {
 	}
 	if !errors.Is(err, ErrNotRegularFile) {
 		t.Errorf("openInRoot() with the root replaced by a symlink = %v, want ErrNotRegularFile", err)
-	}
-}
-
-// TestSameDirectory is scenario 2. See the file header.
-func TestSameDirectory(t *testing.T) {
-	t.Parallel()
-
-	checkedDir := t.TempDir()
-	otherDir := t.TempDir()
-	checked, err := os.Lstat(checkedDir)
-	if err != nil {
-		t.Fatalf("Lstat of the checked directory: %v", err)
-	}
-
-	tests := []struct {
-		name   string
-		opened string
-		want   bool
-	}{
-		{name: "the directory that was checked", opened: checkedDir, want: true},
-		{name: "a different directory", opened: otherDir, want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r, err := os.OpenRoot(tt.opened)
-			if err != nil {
-				t.Fatalf("opening the root: %v", err)
-			}
-			defer r.Close()
-
-			if got := sameDirectory(checked, r); got != tt.want {
-				t.Errorf("sameDirectory() = %t, want %t", got, tt.want)
-			}
-		})
 	}
 }

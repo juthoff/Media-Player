@@ -13,6 +13,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/naming"
+	"github.com/juthoff/Media-Player/server/internal/rootdir"
 )
 
 // walkedFile is one file the walk found and could stat: where it is, and the
@@ -1157,57 +1158,43 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		atEOF bool
 	}
 
-	// Checked with Lstat, not the Open below, and before it: os.Open follows a
-	// symbolic link, and the interior irregular-entry check in the main loop
-	// below (entry type read from the dirent, never followed) only ever runs
-	// for something this walk found inside the root — nothing stopped the configured root
-	// itself from being one. A library's root is operator-configured, not
-	// attacker-chosen, but the share it points at is writable by every device
-	// on it, and replacing the root's own directory with a link elsewhere —
-	// to a private share, or to "/" — costs whoever can already write to the
-	// mount nothing. Refused the same way an unreadable directory is: nothing
-	// below a root that fails this check is ever opened, walked or indexed.
+	// The interior irregular-entry check in the main loop below (entry type
+	// read from the dirent, never followed) only ever runs for something this
+	// walk found inside the root — nothing there stops the configured root
+	// itself from being a symbolic link, or from being swapped for one, or for
+	// another directory entirely, between being checked and being opened. A
+	// library's root is operator-configured, not attacker-chosen, but the share
+	// it points at is writable by every device on it, and replacing the root's
+	// own directory with a link elsewhere — to a private share, or to "/" —
+	// costs whoever can already write to the mount nothing. rootdir.Open
+	// refuses all of these (#279), and a root it refuses is treated like an
+	// unreadable one: nothing below it is ever opened, walked or indexed.
 	//
-	// rootInfo is kept past this guard, not just used inside it: the
-	// establishment-confinement check below compares the root directory
-	// handle's own Stat against it with os.SameFile, which is what closes the
-	// window this Lstat alone leaves open — see that check's own doc for why
-	// this one is not enough by itself (#279).
-	rootInfo, statErr := os.Lstat(lib.Path)
-	if statErr != nil || !rootInfo.IsDir() {
-		if statErr == nil {
-			statErr = errors.New("not a directory")
-		}
-		s.logger.WarnContext(ctx, "a library root could not be read",
-			"library", lib.Name, "error", bareCause(statErr))
-		return walkResult{}, errRootUnreadable
-	}
-
-	// os.OpenRoot itself opens lib.Path exactly like os.Open would — the Lstat
-	// above is still what refuses a symlinked root, not this. What os.Root
-	// buys is everything resolved through it afterward: every directory this
-	// walk descends into is confined to lib.Path's subtree at open time, not
-	// merely checked against it beforehand. Held for the whole walk and
-	// closed once here, not renewed per directory: minting a nested *os.Root
-	// per level instead would still close the escape this way does, but
-	// Root.OpenRoot takes no flags of its own (O_NOFOLLOW|O_CLOEXEC only —
-	// os/root_unix.go, openRootInRoot), so it cannot carry O_NONBLOCK and
-	// would leave every level's own open blockable on a substituted FIFO,
-	// which is the other half of what openDirInRoot exists to close.
+	// The log line separates only os.OpenRoot refusing a directory the Lstat
+	// accepted, which reads as any other directory that could not be opened.
+	// A root that is missing, not a directory, or swapped mid-establishment
+	// shares one message: an operator cannot act differently on "the root was
+	// swapped" than on "the root could not be read", and a distinct message
+	// would be a distinct branch for scanRoot to get right for no gain the
+	// household could name.
 	//
-	// This open is itself the other half of the window rootInfo is kept for:
-	// os.OpenRoot resolves lib.Path by name exactly like os.Open would —
-	// verified against the Go 1.26 stdlib, os/root_unix.go's
-	// openRootNolog — a plain open(name, O_CLOEXEC, 0), no O_NOFOLLOW. So the
-	// configured root can still be swapped for a symlink, or for another
-	// directory entirely, in the gap between the Lstat above and this call
-	// succeeding, and this open alone cannot tell that apart from the root
-	// never having moved at all. See the confinement check below, which is
-	// what does (#279).
-	root, err := os.OpenRoot(lib.Path)
+	// What os.Root buys is everything resolved through it afterward: every
+	// directory this walk descends into is confined to lib.Path's subtree at
+	// open time, not merely checked against it beforehand. Held for the whole
+	// walk and closed once here, not renewed per directory: minting a nested
+	// *os.Root per level instead would still close the escape this way does,
+	// but Root.OpenRoot takes no flags of its own (O_NOFOLLOW|O_CLOEXEC only —
+	// os/root_unix.go, openRootInRoot), so it cannot carry O_NONBLOCK and would
+	// leave every level's own open blockable on a substituted FIFO, which is
+	// the other half of what openDirInRoot exists to close.
+	root, err := rootdir.Open(lib.Path)
 	if err != nil {
-		s.logger.WarnContext(ctx, "a directory under a library root could not be read",
-			"library", lib.Name, "error", bareCause(err))
+		message := "a library root could not be read"
+		var openErr *rootdir.OpenError
+		if errors.As(err, &openErr) {
+			message = "a directory under a library root could not be read"
+		}
+		s.logger.WarnContext(ctx, message, "library", lib.Name, "error", bareCause(err))
 		return walkResult{}, errRootUnreadable
 	}
 	defer root.Close()
@@ -1215,51 +1202,13 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// Opened again as ".": *os.Root exposes no ReadDir and no accessor for
 	// the descriptor it holds, and its one listing route, Root.FS(), reads a
 	// directory whole and sorts it — exactly what readDirBatchSize and #229
-	// exist to avoid.
+	// exist to avoid. "." is resolved against the descriptor rootdir.Open has
+	// already compared with the Lstat, not looked up by name again, so this is
+	// the directory that check approved.
 	rootDir, err := openDirInRoot(root, ".")
 	if err != nil {
 		s.logger.WarnContext(ctx, "a directory under a library root could not be read",
 			"library", lib.Name, "error", bareCause(err))
-		return walkResult{}, errRootUnreadable
-	}
-
-	// The check the two comments above are both building toward, and the one
-	// that closes the root's own establishment the same way #236 already
-	// closed every directory beneath it. rootInfo is the Lstat this function
-	// took before os.OpenRoot or openDirInRoot ever ran; rootDir is the
-	// descriptor those two calls actually produced, resolving lib.Path by
-	// name exactly as os.Open would, with no O_NOFOLLOW of their own. Between
-	// the two, whoever can already write to the mount could swap the
-	// configured root's own directory for a symlink — or for an entirely
-	// different real directory — and neither of those calls succeeding would
-	// tell the difference: an open that resolves a name afresh follows
-	// whatever is standing there by the time it runs, not whatever the Lstat
-	// above already approved.
-	//
-	// os.SameFile compares the two FileInfo values' underlying device and
-	// inode, not their paths or their moment in time, so it is the one
-	// comparison here that cannot be fooled by a substitute that happens to
-	// share the configured root's name — including one that is itself an
-	// ordinary, readable directory. Stat is called on the descriptor rather
-	// than the name for the same reason openDirInRoot's own O_DIRECTORY flag
-	// is checked by the open itself rather than by a Stat afterward: what is
-	// checked has to be what the kernel actually resolved, not a name that
-	// could have changed again since.
-	//
-	// Refused exactly as the Lstat guard above refuses a root that fails its
-	// own check, including the identical log line: an operator cannot act
-	// differently on "the root was swapped mid-establishment" than on "the
-	// root could not be read", and a distinct message here would be a
-	// distinct branch for scanRoot to get right for no gain the household
-	// could name. rootDir is closed on this path rather than left to the
-	// deferred stack-sweep below, since it was never pushed onto stack.
-	if rootDirInfo, statErr := rootDir.Stat(); statErr != nil || !os.SameFile(rootInfo, rootDirInfo) {
-		_ = rootDir.Close()
-		if statErr == nil {
-			statErr = errors.New("the root directory changed after it was checked")
-		}
-		s.logger.WarnContext(ctx, "a library root could not be read",
-			"library", lib.Name, "error", bareCause(statErr))
 		return walkResult{}, errRootUnreadable
 	}
 

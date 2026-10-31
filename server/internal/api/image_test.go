@@ -82,8 +82,9 @@
 //     alongside the build tag that says so; scenario 5 covers the same
 //     regular-file refusal the symlink rows meet through a directory, which is
 //     portable.
+//   - The os.SameFile mismatch after os.OpenRoot, which is rootdir.Open's and
+//     staged deterministically by internal/rootdir's TestEnter.
 //   - The branches in openThumbnail that only a race can reach: the
-//     os.SameFile mismatch after os.OpenRoot, and — one level down — the
 //     not-exist error from OpenFile, the Stat on the already-open descriptor
 //     and the regular-file check that follows it. Each needs the directory or
 //     the entry to be replaced in the instant between the Lstat that approved

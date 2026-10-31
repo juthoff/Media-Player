@@ -116,10 +116,11 @@
 // scan (#279), but every probe reopens it by name afterwards, and os.OpenRoot
 // follows a symbolic link — so a root swapped for one mid-scan would have its
 // files probed and their frames cached from wherever the link points. openInRoot
-// lstats the root, refuses anything but a directory, and compares that lstat
-// with a stat of the descriptor os.OpenRoot produced, reporting a mismatch as
-// ErrNotRegularFile: the file the walk classified is not the one that would be
-// opened. internal/streaming makes the identical check per request (#351).
+// opens the root through internal/rootdir, which refuses one that is not a
+// directory by lstat or whose opened descriptor is not the directory that lstat
+// saw, and reports either as ErrNotRegularFile: the file the walk classified is
+// not the one that would be opened. internal/streaming makes the identical check
+// per request (#351).
 //
 // Three steps, doing three different jobs:
 //

@@ -6,8 +6,8 @@
 // subject is unexported and nothing outside can name it; more to the point, the
 // one decision inside it — a type assertion rather than errors.As — cannot be
 // reached through a request at all, because every failing syscall openThumbnail
-// makes hands it an unwrapped *fs.PathError, and openThumbnail's own two
-// constructed errors are never wrapped either. What a request can see of this
+// makes on the entry hands it an unwrapped *fs.PathError, and what rootdir.Open
+// refuses the cache directory with has had its path stripped already. What a request can see of this
 // helper, which is that the configured path reaches neither the response nor
 // the log record, is asserted from outside in image_test.go's scenario 7.
 //

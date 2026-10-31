@@ -42,8 +42,8 @@ var (
 // errRootUnreadable is what a walk returns when the root itself could not be
 // read: its own stat failing, the configured path turning out not to be a
 // directory, its open failing, one of its own batched reads failing partway
-// through, or the directory os.OpenRoot and openDirInRoot resolved turning
-// out not to be the one the earlier stat approved (#279). Every one of those
+// through, or the directory os.OpenRoot resolved turning out not to be the one
+// rootdir.Open's earlier Lstat approved (#279). Every one of those
 // gives the whole root up, and the caller leaves every row under it exactly
 // as the index already had it.
 //

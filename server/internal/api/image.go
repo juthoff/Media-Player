@@ -11,6 +11,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/api/gen"
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/rootdir"
 )
 
 // thumbnailExtension is the suffix the scanner's own cache writes every
@@ -97,16 +98,14 @@ var errThumbnailLinked = errors.New("the cached thumbnail has more than one hard
 // The caller owns the returned *os.File and must close it; every error
 // return leaves nothing open, including the *os.Root this opens internally.
 //
-// dir is Lstat'ed before os.OpenRoot resolves it, and the two are compared
-// with os.SameFile afterward, mirroring scanner.walk's establishment check on
-// a library root (#279): os.OpenRoot resolves a path by name exactly like
-// os.Open would, with no O_NOFOLLOW of its own, so a symlink or a swap
+// dir is opened through rootdir.Open, the same establishment check the scanner
+// makes on a library root (#279): os.OpenRoot resolves a path by name exactly
+// like os.Open would, with no O_NOFOLLOW of its own, so a symlink or a swap
 // standing at dir's name would otherwise be followed or opened rather than
-// refused, and the two calls happening a moment apart leaves a window a
-// substitution landing between them would pass through unnoticed. This route
-// is unauthenticated, which is why a check the scanner runs once per scan on
-// a path an operator configured is worth repeating on every request here,
-// against a path nothing outside this server ever writes to.
+// refused. This route is unauthenticated, which is why a check the scanner
+// runs once per scan on a path an operator configured is worth repeating on
+// every request here, against a path nothing outside this server ever writes
+// to.
 //
 // The entry gets the same two-sided treatment for the reason
 // internal/streaming.openInRoot gives, which this mirrors after os.Root's own
@@ -132,37 +131,22 @@ var errThumbnailLinked = errors.New("the cached thumbnail has more than one hard
 // already-open *os.File, and nothing past this point opens anything else
 // inside dir.
 func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
-	rootInfo, err := os.Lstat(dir)
+	root, err := rootdir.Open(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		// Not a failure: nothing creates the directory until the first scan's
 		// thumbnailer runs, and a server started before that has cached
 		// nothing to serve, for every id, until then — see
-		// config.Config.ThumbnailDir's doc for the other half of this.
+		// config.Config.ThumbnailDir's doc for the other half of this. Matched
+		// through an *rootdir.OpenError too: dir can be removed in the instant
+		// between rootdir's Lstat and its open, and that race answers the same.
 		return nil, nil, errThumbnailMissing
-	case err != nil:
-		return nil, nil, err
-	case !rootInfo.IsDir():
+	case errors.Is(err, rootdir.ErrNotDirectory):
 		return nil, nil, errors.New("the thumbnail cache path is not a directory")
-	}
-
-	root, err := os.OpenRoot(dir)
-	// Not made unreachable by the Lstat above: dir can be removed in the
-	// instant between the two calls, and this is what that race answers.
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, errThumbnailMissing
-	}
-	if err != nil {
+	case err != nil:
 		return nil, nil, err
 	}
 	defer root.Close()
-
-	if confirmInfo, err := root.Stat("."); err != nil || !os.SameFile(rootInfo, confirmInfo) {
-		if err == nil {
-			err = errors.New("the thumbnail cache directory changed after it was checked")
-		}
-		return nil, nil, err
-	}
 
 	info, err := root.Lstat(name)
 	switch {
@@ -383,9 +367,10 @@ func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId
 // further than intended, while the *os.Root methods name the id-derived
 // basename and *os.File.Stat the two joined — and since ADR 0010 that id is
 // the whole of getImage's authentication, so it belongs in a log even less.
-// openThumbnail's two constructed errors — a misconfigured cache path and a
-// directory that changed after it was checked — carry no path either way, so
-// passing them through this function unwrapped costs nothing. That is the
+// What rootdir.Open refuses the cache directory with — a misconfigured cache
+// path, a directory that changed after it was checked, or os.OpenRoot's own
+// failure — carries no path either way, since rootdir strips it before
+// returning, so passing it through this function costs nothing. That is the
 // reasoning redactPath already applies to the request's own path, applied to
 // the filesystem error GetImage's internalError call logs beside it.
 //

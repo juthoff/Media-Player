@@ -1165,21 +1165,23 @@
 // its own — so the configured root path is the one place that guarantee does
 // not reach, and reaching it would mean giving up the confinement every open
 // below it now depends on. Unchanged, either way, from the walk's behavior
-// before it held an *os.Root at all. The same reasoning the root-Lstat guard
-// above rests on applies here too: a library's root is operator-configured,
-// not attacker-chosen, so this is a narrower and differently-shaped exposure
-// than the one #236 closed for every directory beneath it.
+// before it held an *os.Root at all. The same reasoning the root check
+// described next rests on applies here too: a library's root is
+// operator-configured, not attacker-chosen, so this is a narrower and
+// differently-shaped exposure than the one #236 closed for every directory
+// beneath it.
 //
 // os.OpenRoot also resolves the configured root by name exactly as the Lstat
-// guard above did, which used to leave the root check-then-use the same way a
+// before it does, which used to leave the root check-then-use the same way a
 // directory beneath it was before #236 — a root swapped for a symlink, or for
 // another directory entirely, in the gap between the two would be opened
 // rather than refused, and #236 scoped itself to every directory beneath the
 // root rather than to this. #279 closed it the same way #236 closed the
-// interior case: walkRoot Stats the descriptor os.OpenRoot and
-// openDirInRoot(root, ".") actually produced and compares it against the
-// earlier Lstat with os.SameFile, refusing with errRootUnreadable on a
-// mismatch. What that does not reach is the residual just above — an
+// interior case: the descriptor os.OpenRoot produced is compared against the
+// earlier Lstat with os.SameFile, and walkRoot refuses with errRootUnreadable
+// on a mismatch. internal/rootdir owns that check, and internal/media and
+// internal/streaming make the same one through it per file and per request
+// (#351). What that does not reach is the residual just above — an
 // os.OpenRoot that resolves to a named pipe still blocks before this
 // comparison ever runs, since nothing can be checked about a descriptor that
 // open(2) has not yet returned.

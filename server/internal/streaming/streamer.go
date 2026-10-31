@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/rootdir"
 	"github.com/juthoff/Media-Player/server/internal/storage"
 )
 
@@ -699,24 +700,11 @@ func statInRoot(rootPath, relPath string) error {
 // and a corrupt row should become an ordinary 404 rather than a syscall.
 //
 // The root itself is confirmed to be the directory standing at rootPath, not
-// merely something that opens under that name. locate validated the string; the
-// share is writable by anyone on it, so the directory that string resolves to can
-// have been swapped for a symlink to somewhere else since the scan, and
-// os.OpenRoot follows one — it is a plain open(2) with no O_NOFOLLOW. An Lstat
-// refuses a root that is a symlink or not a directory, and os.SameFile between
-// that Lstat and a Stat taken through the opened descriptor refuses one swapped
-// in the gap between the two: device and inode cannot be matched by a
-// substitute, however it is named. This is the scanner's own establishment check
-// (#279), applied per request because the root is opened per request (#351).
-//
-// Only the final component of rootPath is held to this. The Lstat and the open
-// both follow a symlink earlier in the path alike, so the comparison passes
-// through it. Above the share's mount point that is the operator's own
-// filesystem; below it, a root configured deeper than the mount leaves its
-// intermediate directories as swappable by a share writer as the root itself
-// was, which the scanner's check accepts in the same way. The open between the
-// two checks can still block on a named pipe swapped in at rootPath, since
-// os.OpenRoot takes no flags; the package doc records that residual.
+// merely something that opens under that name: locate validated the string, but
+// the directory it resolves to can have been swapped for a symlink to somewhere
+// else since the scan. rootdir.Open makes that check — the scanner's own
+// establishment check (#279), applied per request because the root is opened per
+// request (#351) — and its package documentation records what it does not cover.
 //
 // The caller closes the returned root. Every failure — a path that is not local,
 // a root that will not open, which on this deployment means the mount has gone,
@@ -727,30 +715,9 @@ func enterRoot(rootPath, relPath string) (*os.Root, string, error) {
 	if !filepath.IsLocal(name) {
 		return nil, "", ErrFileGone
 	}
-	checked, err := os.Lstat(rootPath)
-	if err != nil || !checked.IsDir() {
-		return nil, "", ErrFileGone
-	}
-	root, err := os.OpenRoot(rootPath)
+	root, err := rootdir.Open(rootPath)
 	if err != nil {
 		return nil, "", ErrFileGone
 	}
-	if !sameDirectory(checked, root) {
-		root.Close()
-		return nil, "", ErrFileGone
-	}
 	return root, name, nil
-}
-
-// sameDirectory reports whether root, as opened, is the directory checked
-// describes.
-//
-// "." through the root is an fstatat on the descriptor os.OpenRoot holds, not a
-// fresh lookup of the root's path, so it describes what was actually opened;
-// os.SameFile then compares device and inode, which a substitute cannot match
-// however it is named. A Stat that fails counts as a mismatch: a root that cannot
-// describe itself is not one this package can vouch for.
-func sameDirectory(checked fs.FileInfo, root *os.Root) bool {
-	opened, err := root.Stat(".")
-	return err == nil && os.SameFile(checked, opened)
 }

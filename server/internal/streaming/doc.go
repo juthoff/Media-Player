@@ -231,10 +231,11 @@
 // IsLocal-checked name beneath it, and refuses a root that is no longer the
 // directory configured at that path — a symlink, a non-directory, or a directory
 // swapped in between its Lstat and the open. That is the establishment check the
-// scanner makes once per walk (#279), made here once per request (#351).
+// scanner makes once per walk (#279), made here once per request (#351), and
+// internal/rootdir is where all three callers make it.
 //
 // One open still cannot be made non-blocking: os.OpenRoot itself, which takes
-// no flags. enterRoot's Lstat refuses a named pipe already standing at a
+// no flags. rootdir.Open's Lstat refuses a named pipe already standing at a
 // configured root, but one substituted after that Lstat parks open(2) before the
 // descriptor check can see it, with no context to cancel it, no write deadline
 // armed yet and no Server.WriteTimeout by design. internal/scanner accepts the

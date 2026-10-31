@@ -19,6 +19,7 @@ contains.
 | `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | real |
 | `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
+| `rootdir/` | Opens a library root or the thumbnail cache as an `*os.Root`, refusing one that is a symlink or not the directory its Lstat saw. | real |
 | `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, and sweep the thumbnail cache. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |
@@ -43,6 +44,7 @@ contains.
         └──► config/                  (read once at startup, passed down)
 
       library/  ─── types only; imported by the packages above, imports none of them
+      rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
 ```
 
 One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA

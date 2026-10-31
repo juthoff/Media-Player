@@ -1,18 +1,18 @@
 //go:build unix
 
-// Tests for the interval between walkRoot's os.Lstat(lib.Path) guard and the
-// descriptor os.OpenRoot and openDirInRoot(root, ".") go on to produce a few
-// lines later — the window #279 closes for the root's own establishment, the
-// same class of TOCTOU #236 already closed for every directory beneath it.
+// Tests for the interval between the os.Lstat(lib.Path) guard rootdir.Open runs
+// for walkRoot and the descriptor os.OpenRoot goes on to produce — the window
+// #279 closes for the root's own establishment, the same class of TOCTOU #236
+// already closed for every directory beneath it. rootdir's TestEnter states the
+// comparison deterministically; this states that walkRoot honours it.
 //
 // A separate file, and build-tagged, for substitution_unix_test.go's own
 // reason: the fixture below alternates the root's own directory in place
 // from a second goroutine while several others walk it, and only a live race
-// can land inside a window this narrow — three syscalls (the Lstat, the open
-// behind os.OpenRoot, and the open behind openDirInRoot) with nothing between
-// them that yields deliberately. Package scanner, not scanner_test, for
-// walk_internal_test.go's own reason: walkRoot, walkResult, errRootUnreadable
-// and walkFixture are all unexported.
+// can land inside a window this narrow — two syscalls (the Lstat and the open
+// behind os.OpenRoot) with nothing between them that yields deliberately.
+// Package scanner, not scanner_test, for walk_internal_test.go's own reason:
+// walkRoot, walkResult, errRootUnreadable and walkFixture are all unexported.
 //
 // What this is not. walk_root_confinement_unix_test.go's own scenarios 33 and
 // 34 close the identical class of window one level down — between the dirent
@@ -36,19 +36,18 @@
 // which reads as a real, momentarily empty root — reports one of two
 // unremarkable results and cannot be told which occupant it actually saw.
 // What can be told apart from the outside is only ever one of two things:
-// the walk's own Lstat and the descriptor os.OpenRoot and openDirInRoot went
-// on to produce agreed, and the walk completed exactly as it would over an
-// untouched root, or they disagreed and walkRoot refused with
-// errRootUnreadable. Nothing else in this fixture can produce that error —
+// the Lstat and the descriptor os.OpenRoot went on to produce agreed, and the
+// walk completed exactly as it would over an untouched root, or they disagreed
+// and walkRoot refused with errRootUnreadable. Nothing else in this fixture can produce that error —
 // the root path is never absent (the swap replaces its content, not its
 // existence), it is always a directory, and once establishment has
 // succeeded the walk holds an open descriptor a later swap cannot
 // invalidate — so every occurrence of errRootUnreadable here is, by
-// construction, the confinement check in walkRoot firing.
+// construction, the confinement check rootdir.Open makes for walkRoot firing.
 //
 // Scenario:
 //  35. a library root swapped for a different real directory between the
-//     os.Lstat guard and the descriptor os.OpenRoot and openDirInRoot produce
+//     os.Lstat guard and the descriptor os.OpenRoot produces
 //     is refused rather than opened — checks: every walk's error against nil
 //     or errRootUnreadable and nothing else, a successful walk's
 //     walkResult.files, walkResult.truncated, walkResult.retained,
@@ -362,9 +361,8 @@ func runRootSwapRace(t *testing.T, root, staging string) rootSwapRun {
 }
 
 // TestWalkConfinesARootSwappedBetweenLstatAndOpen covers the window between
-// walkRoot's own os.Lstat guard and the descriptor os.OpenRoot and
-// openDirInRoot(root, ".") go on to produce. See scenario 35 in this file's
-// header.
+// the os.Lstat guard rootdir.Open runs for walkRoot and the descriptor
+// os.OpenRoot goes on to produce. See scenario 35 in this file's header.
 //
 // Not parallel, for the reason nothing in this package's walk tests is, and
 // with more reason than most: this scenario deliberately runs more walking
