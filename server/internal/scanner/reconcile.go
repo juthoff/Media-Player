@@ -1606,8 +1606,10 @@ func dotSibling(dirPath string) string {
 // media.Info's scalar fields mirror the probe-derived half of library.MediaFile
 // field for field, so this is a copy rather than a conversion. ProbedAt is the
 // one value that is not in the Info: it is this package's clock, which is why
-// internal/media has none. Info's audio and subtitle track lists have no column
-// to copy into and are dropped here until #605 stores them.
+// internal/media has none. The audio and subtitle track lists are copied element
+// by element, library having no dependency on media's types; TracksProbed is
+// what tells MediaFileRepo they are the whole set, to store in place of the
+// last probe's.
 func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.Time) library.MediaFile {
 	return library.MediaFile{
 		LibraryID:         libraryID,
@@ -1636,8 +1638,54 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 		TagEpisode:        info.TagEpisode,
 		TagEpisodeID:      info.TagEpisodeID,
 		TagMediaKind:      info.TagMediaKind,
+		AudioTracks:       audioTracksFrom(info.AudioTracks),
+		SubtitleTracks:    subtitleTracksFrom(info.SubtitleTracks),
+		TracksProbed:      true,
 		ProbedAt:          &at,
 	}
+}
+
+// audioTracksFrom copies the probe's audio tracks into the index's own type,
+// nil for nil.
+func audioTracksFrom(probed []media.AudioTrack) []library.AudioTrack {
+	if probed == nil {
+		return nil
+	}
+	tracks := make([]library.AudioTrack, len(probed))
+	for i, track := range probed {
+		tracks[i] = library.AudioTrack{
+			Index:             track.Index,
+			Codec:             track.Codec,
+			Language:          track.Language,
+			Title:             track.Title,
+			Default:           track.Default,
+			Forced:            track.Forced,
+			Channels:          track.Channels,
+			Playable:          track.Playable,
+			PlayabilityReason: track.PlayabilityReason,
+		}
+	}
+	return tracks
+}
+
+// subtitleTracksFrom copies the probe's subtitle tracks into the index's own
+// type, nil for nil. WebVTTName stays nil: no probe knows it.
+func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
+	if probed == nil {
+		return nil
+	}
+	tracks := make([]library.SubtitleTrack, len(probed))
+	for i, track := range probed {
+		tracks[i] = library.SubtitleTrack{
+			Index:    track.Index,
+			Codec:    track.Codec,
+			Language: track.Language,
+			Title:    track.Title,
+			Default:  track.Default,
+			Forced:   track.Forced,
+		}
+	}
+	return tracks
 }
 
 // dedupeFindings reduces a run's findings for one root to one entry per path,

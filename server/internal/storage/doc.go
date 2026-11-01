@@ -13,6 +13,13 @@
 // nowhere, and SeriesRepo rolls them up from its live episodes' genres on every
 // read (genre_repo.go, ADR 0023).
 //
+// The track tables, audio_track and subtitle_track, are the same: a file's
+// tracks are part of its probe, so MediaFileRepo writes them in the upsert that
+// writes a probed file's row, and GetWithTracks reads the live ones back
+// (track_repo.go, #605). They differ from the genre tables in being soft-deleted
+// like media_file itself: a track a re-probe no longer finds is retired rather
+// than dropped, and only reaping the file removes it.
+//
 // Nothing above this package sees a database handle, a SQL string or a driver
 // error. Repositories take a context and return the domain types from
 // internal/library, so the layers above are written against what the index

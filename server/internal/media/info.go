@@ -6,8 +6,9 @@ package media
 // one, including the pointers, so the scanner copies them across by assignment
 // rather than by conversion. A scalar added here has to be added there too;
 // nothing in the compiler will say so. AudioTracks and SubtitleTracks are the
-// exception: they are lists with no column of their own, and the scanner does
-// not store them yet (#605).
+// exception: they mirror library.AudioTrack and library.SubtitleTrack, which
+// the scanner copies element by element and storage keeps in tables of their
+// own (#605). A track field added here has to be added there too.
 //
 // Nil means "the file reports nothing", not "not probed yet" — that distinction
 // belongs to library.MediaFile.ProbedAt, which is the scanner's clock and

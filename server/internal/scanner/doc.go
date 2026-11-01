@@ -251,6 +251,10 @@
 // nothing about it is written at all — not the row, not its timestamp, not its
 // identifier.
 //
+// A probed file's audio and subtitle tracks are written with its row, in the
+// same transaction, so an unchanged file keeps the tracks its last probe found
+// and a re-probed one never reads back beside the previous probe's set.
+//
 // The two are compared as a pair because neither is trustworthy alone across
 // SMB: a NAS-side copy can preserve the modification time, and its granularity
 // is coarse enough to hide two edits within a second. A restore that preserves

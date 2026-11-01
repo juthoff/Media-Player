@@ -55,20 +55,6 @@ func assertGenres(t *testing.T, what string, got, want []string) {
 	}
 }
 
-// countGenreRows returns how many rows table holds, through a raw connection
-// to the index at path — the genre tables have no repository of their own to
-// ask.
-func countGenreRows(t *testing.T, path, table string) int {
-	t.Helper()
-
-	raw := openEnforcing(t, path)
-	var count int
-	if err := raw.QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil {
-		t.Fatalf("counting %s: %v", table, err)
-	}
-	return count
-}
-
 // openIndexAt opens a migrated index at path and closes it when the test ends,
 // for a scenario that also needs a raw connection to the same file.
 func openIndexAt(t *testing.T, path string) *storage.DB {
@@ -145,7 +131,7 @@ func TestTitleGenres(t *testing.T) {
 			}
 		}
 		for _, table := range []string{"movie_genre", "episode_genre"} {
-			if got := countGenreRows(t, path, table); got != 0 {
+			if got := countRows(t, path, table); got != 0 {
 				t.Errorf("%s holds %d rows after its title's file was reaped, want 0", table, got)
 			}
 		}
@@ -285,7 +271,7 @@ func TestTitleGenres(t *testing.T) {
 		if !errors.Is(results[1].Err, storage.ErrConflict) {
 			t.Fatalf("the rival's result = %v, want ErrConflict", results[1].Err)
 		}
-		if got := countGenreRows(t, path, "episode_genre"); got != 1 {
+		if got := countRows(t, path, "episode_genre"); got != 1 {
 			t.Errorf("episode_genre holds %d rows, want 1 — the slot holder's alone", got)
 		}
 		assertGenres(t, "the slot holder", mustGetEpisode(t, db, holder.ID).Genres, []string{"Mystery"})

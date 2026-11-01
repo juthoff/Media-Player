@@ -110,6 +110,22 @@ type MediaFile struct {
 	// Any other value from 0 to 255 is stored as read, not filtered to those
 	// two, so a consumer has to decide for itself what the rest mean.
 	TagMediaKind *int
+	// AudioTracks is every audio stream the last probe listed, in stream
+	// order, when TracksProbed is set. Nil when there are none — and nil on
+	// any row whose tracks were not loaded, which only TracksProbed tells
+	// apart.
+	AudioTracks []AudioTrack
+	// SubtitleTracks is every subtitle stream the last probe listed, in stream
+	// order, read and written as AudioTracks is.
+	SubtitleTracks []SubtitleTrack
+	// TracksProbed says AudioTracks and SubtitleTracks are a probe's complete
+	// set rather than lists nobody filled. A write replaces the stored tracks
+	// only when it is set, so a row read without them — through
+	// MediaFileRepo.Get or ListByLibrary — can be written back without
+	// retiring every track the file has. The scanner sets it on every row it
+	// builds from a probe; MediaFileRepo.GetWithTracks sets it on what it
+	// returns.
+	TracksProbed bool
 	// ProbedAt is when ffprobe last inspected this file. Nil means never.
 	ProbedAt *time.Time
 	// CreatedAt is when the file first entered the index.

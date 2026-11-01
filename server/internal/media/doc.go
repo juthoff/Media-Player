@@ -29,10 +29,10 @@
 // Info also lists every audio and subtitle track with an index, language,
 // title, default and forced flags and, for audio, a channel count (tracks.go,
 // #604) — the tracks a player will let a viewer choose between (ADR 0019).
-// Those lists mirror nothing yet: the scanner does not store them (#605). A
-// track's language and title are untrusted text from the share like any tag,
-// so a title is cleaned to one line and a language that is not a two- or
-// three-letter code is nil.
+// Those lists mirror library.AudioTrack and library.SubtitleTrack, which the
+// scanner stores per file (#605). A track's language and title are untrusted
+// text from the share like any tag, so a title is cleaned to one line and a
+// language that is not a two- or three-letter code is nil.
 //
 // The same probe also reads what the file says about itself. ffprobe's
 // -show_format already prints the container's metadata as format.tags, so

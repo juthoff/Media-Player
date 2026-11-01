@@ -39,6 +39,11 @@ type MediaFileRepo struct {
 // created_at, deleted_at cleared — rather than minting a fresh one alongside
 // it. The returned value carries the identifier and timestamps as stored.
 //
+// A write with TracksProbed set also makes file's AudioTracks and
+// SubtitleTracks the file's live tracks, in the same transaction; a track the
+// probe no longer lists is retired rather than deleted. A write without it
+// leaves the stored tracks as they were, whatever its lists hold.
+//
 // This is the one-row form, and nothing outside a test calls it: the scanner's
 // probe pass collects a root's rows and writes them through UpsertMany, which
 // puts the set in one transaction rather than one per file. Kept as the
@@ -66,7 +71,8 @@ func (r *MediaFileRepo) Upsert(ctx context.Context, file library.MediaFile) (lib
 // stored identifier and timestamps straight back onto the entry it came from.
 // An empty or nil files returns nil, nil without opening a transaction, which
 // is what keeps the rescan where nothing was re-probed off the single writer
-// connection entirely.
+// connection entirely. Each probed row's tracks are synced as Upsert describes,
+// inside the same transaction, so a rollback takes them with the rows.
 //
 // Unlike EpisodeRepo.UpsertMany, this is all-or-nothing, the same shape
 // DeleteMany uses: a failure rolls the whole batch back rather than leaving
@@ -155,6 +161,10 @@ func mediaFileArgs(f library.MediaFile) []any {
 // stamps created_at and updated_at from the same instant. Errors come back as
 // the driver reported them: both callers run inside writeTx, which translates
 // on the way out.
+//
+// When file.TracksProbed is set, the row is followed by syncTracks in the same
+// transaction; the lookup's result tells it whether the row already existed,
+// so a brand-new file skips retiring tracks it cannot have.
 //
 // The lookup and the INSERT below are two statements, not one, and nothing
 // makes them atomic against each other except that they always run this way:
@@ -245,6 +255,17 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 		return library.MediaFile{}, err
 	}
 
+	// Only a write that carries a probe's whole track set replaces the stored
+	// one. Any other row has nil lists because nothing looked — a walk-only
+	// row, or one read back through ListByLibrary or Get — not because the
+	// file has none, and must not retire what the last probe stored.
+	if file.TracksProbed {
+		existed := existingID != ""
+		if err := syncTracks(ctx, tx, stored.ID, existed, file.AudioTracks, file.SubtitleTracks, now); err != nil {
+			return library.MediaFile{}, err
+		}
+	}
+
 	// Return the timestamps as they were stored rather than as they were
 	// computed, so a caller comparing a returned value against a later read
 	// does not trip over the sub-second precision that storage discards.
@@ -253,7 +274,8 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 	return stored, nil
 }
 
-// GetByLocation returns the file at a path under a root, or ErrNotFound.
+// GetByLocation returns the file at a path under a root, without its tracks,
+// or ErrNotFound.
 //
 // This is the lookup a scan performs per file, to decide from the stored size
 // and modification time whether the file needs probing again. Deliberately
@@ -272,7 +294,37 @@ func (r *MediaFileRepo) GetByLocation(ctx context.Context, libraryID, relativePa
 	return file, nil
 }
 
-// Get returns one file by identifier, or ErrNotFound.
+// GetWithTracks returns one file by identifier as Get does, together with its
+// live tracks, or ErrNotFound. The returned file has TracksProbed set, so
+// writing it back keeps the tracks it carries.
+//
+// The row and both track lists are read in one read-only transaction, so they
+// come from a single snapshot: a scan committing between the statements cannot
+// pair the row with another probe's tracks.
+func (r *MediaFileRepo) GetWithTracks(ctx context.Context, id string) (library.MediaFile, error) {
+	tx, err := r.db.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return library.MediaFile{}, fmt.Errorf("reading an indexed file: %w", translate(err))
+	}
+	// Nothing was written, so rolling back is how a read transaction ends;
+	// its error after a successful read says nothing worth reporting.
+	defer func() { _ = tx.Rollback() }()
+
+	file, err := scanMediaFile(tx.QueryRowContext(ctx,
+		`SELECT `+mediaFileColumns+` FROM media_file WHERE id = ?`, id))
+	if err != nil {
+		return library.MediaFile{}, fmt.Errorf("reading an indexed file: %w", translate(err))
+	}
+	if file.AudioTracks, file.SubtitleTracks, err = loadTracks(ctx, tx, file.ID); err != nil {
+		return library.MediaFile{}, fmt.Errorf("reading an indexed file's tracks: %w", translate(err))
+	}
+	file.TracksProbed = true
+	return file, nil
+}
+
+// Get returns one file by identifier, without its tracks, or ErrNotFound.
+// The stream route calls it on every range request, which is why the tracks
+// are left to GetWithTracks.
 //
 // Deliberately unfiltered on deleted_at. Every caller that must not see a
 // tombstoned file's row reaches it only through a movie or episode id an
@@ -302,6 +354,12 @@ func (r *MediaFileRepo) Get(ctx context.Context, id string) (library.MediaFile, 
 // find the ones that have come back: a tombstoned row still in this list is
 // exactly what a resurrection needs to see. Deliberately unfiltered on
 // deleted_at for that reason; nothing outside the scanner calls this.
+//
+// It does not load tracks: every row comes back with nil AudioTracks and
+// SubtitleTracks and TracksProbed unset, the scanner having no use for them
+// and loadRoot's ceiling bounding rows and path bytes rather than track text.
+// Written back as it is, such a row leaves the stored tracks alone;
+// GetWithTracks is the read that carries them.
 func (r *MediaFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]library.MediaFile, error) {
 	rows, err := r.db.reader.QueryContext(ctx,
 		`SELECT `+mediaFileColumns+` FROM media_file WHERE library_id = ? ORDER BY relative_path`,
@@ -403,6 +461,9 @@ func (r *MediaFileRepo) MeasureByLibrary(ctx context.Context, libraryID string) 
 // not there, or one already tombstoned, is not an error: a scan tombstoning a
 // file it has already tombstoned has nothing to report.
 //
+// The file's track rows are left alone: the file's own deleted_at already
+// hides them, and a resurrection finds them as they were.
+//
 // Nothing outside a test calls this. It is the one-row counterpart to
 // TombstoneMany, which is what the scanner actually uses — a removal pass has
 // a whole root's vanished rows in hand at once and wants them marked
@@ -452,11 +513,11 @@ var tombstoneManyPlaceholders = placeholders(tombstoneManyChunkSize)
 // standing rather than a root half-tombstoned, however many statements the
 // transaction took to issue.
 //
-// An id that is not there, or one already tombstoned, is not an error, for
-// Tombstone's reason. An empty or nil ids opens no transaction at all — not
-// only a saving on the rescan where nothing vanished, which is the common
-// case rather than the edge one, but a necessity, since an UPDATE with an
-// empty IN list does not parse.
+// An id that is not there, or one already tombstoned, is not an error, and
+// track rows are left alone, both for Tombstone's reasons. An empty or nil
+// ids opens no transaction at all — not only a saving on the rescan where
+// nothing vanished, which is the common case rather than the edge one, but a
+// necessity, since an UPDATE with an empty IN list does not parse.
 //
 // ids is split into tombstoneManyChunkSize-sized groups, each its own UPDATE
 // with an IN list, all inside the one transaction — so no single statement's
@@ -518,6 +579,9 @@ func (r *MediaFileRepo) TombstoneMany(ctx context.Context, ids []string) error {
 // its own probe-or-no-probe pass has finished — rather than forcing every
 // returning file through a probe it does not need.
 //
+// Track rows are not touched either way. Tombstoning never retired them, so
+// clearing the file's marker is all it takes for its tracks to read back again.
+//
 // An id that is not there, or one that is not currently tombstoned, is not
 // an error, for the same reason Tombstone's own is not: the caller is
 // reporting what it found present, not asserting a prior state.
@@ -573,7 +637,8 @@ const reapChunkSize = 500
 
 // ReapTombstoned permanently removes every tombstoned file under a root whose
 // deleted_at is older than before, firing the schema's ON DELETE CASCADE onto
-// the movie or episode that played from it — the cascade Tombstone/
+// the movie or episode that played from it and onto the file's audio and
+// subtitle track rows, retired ones included — the cascade Tombstone/
 // TombstoneMany deliberately never fire, deferred until a mount has had a
 // full retention window to come back rather than skipped. It returns how many
 // rows were reaped, for the caller to log.
@@ -625,11 +690,11 @@ func (r *MediaFileRepo) ReapTombstoned(ctx context.Context, libraryID string, be
 			}
 			// RowsAffected reports media_file rows alone: SQLite's changes(), which
 			// database/sql surfaces here, deliberately excludes rows a foreign-key
-			// cascade removed. The movie/episode rows this DELETE cascades onto never
-			// inflate chunkReaped, so both the count ReapTombstoned hands back to the
-			// caller to log and this loop's own chunkReaped < reapChunkSize exit test
-			// stay meaningful regardless of how many episodes or movies a chunk's
-			// files cascaded away.
+			// cascade removed. The movie, episode and track rows this DELETE cascades
+			// onto never inflate chunkReaped, so both the count ReapTombstoned hands
+			// back to the caller to log and this loop's own chunkReaped < reapChunkSize
+			// exit test stay meaningful regardless of how many titles or tracks a
+			// chunk's files cascaded away.
 			chunkReaped, err = result.RowsAffected()
 			return err
 		})
