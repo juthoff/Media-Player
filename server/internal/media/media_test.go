@@ -599,6 +599,11 @@ func checkInfo(t *testing.T, got, want media.Info) {
 		t.Errorf("Info.PlayabilityReason = %s, want %s",
 			show(got.PlayabilityReason), show(want.PlayabilityReason))
 	}
+	// Every track, not only the one the verdict was rendered on (#604). Compared
+	// in every row for the same reason the tags are: a fixture with one AAC track
+	// is also a statement that it lists exactly that one and no subtitles.
+	checkAudioTracks(t, got.AudioTracks, want.AudioTracks)
+	checkSubtitleTracks(t, got.SubtitleTracks, want.SubtitleTracks)
 	// The descriptive tags (#598). Compared in every row, so every untagged
 	// fixture in every table also says that a file with nothing to say about
 	// itself comes back with all nine nil.
@@ -628,6 +633,86 @@ func checkInfo(t *testing.T, got, want media.Info) {
 	}
 	if !equal(got.TagMediaKind, want.TagMediaKind) {
 		t.Errorf("Info.TagMediaKind = %s, want %s", show(got.TagMediaKind), show(want.TagMediaKind))
+	}
+}
+
+// aacTrack is the audio track aacStream, or any other playable default AAC
+// stream carrying no tags and no channel count, is listed as.
+func aacTrack(index int) media.AudioTrack {
+	return media.AudioTrack{Index: index, Codec: ptr("aac"), Default: true, Playable: true}
+}
+
+// checkAudioTracks compares two audio track lists position by position, field
+// by field. The count is checked first and the rest skipped when it differs,
+// because every position after a missing or extra track would only repeat it.
+func checkAudioTracks(t *testing.T, got, want []media.AudioTrack) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Errorf("len(Info.AudioTracks) = %d, want %d", len(got), len(want))
+		return
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.Index != w.Index {
+			t.Errorf("Info.AudioTracks[%d].Index = %d, want %d", i, g.Index, w.Index)
+		}
+		if !equal(g.Codec, w.Codec) {
+			t.Errorf("Info.AudioTracks[%d].Codec = %s, want %s", i, show(g.Codec), show(w.Codec))
+		}
+		if !equal(g.Language, w.Language) {
+			t.Errorf("Info.AudioTracks[%d].Language = %s, want %s", i, show(g.Language), show(w.Language))
+		}
+		if !equal(g.Title, w.Title) {
+			t.Errorf("Info.AudioTracks[%d].Title = %s, want %s", i, show(g.Title), show(w.Title))
+		}
+		if g.Default != w.Default {
+			t.Errorf("Info.AudioTracks[%d].Default = %t, want %t", i, g.Default, w.Default)
+		}
+		if g.Forced != w.Forced {
+			t.Errorf("Info.AudioTracks[%d].Forced = %t, want %t", i, g.Forced, w.Forced)
+		}
+		if !equal(g.Channels, w.Channels) {
+			t.Errorf("Info.AudioTracks[%d].Channels = %s, want %s", i, show(g.Channels), show(w.Channels))
+		}
+		if g.Playable != w.Playable {
+			t.Errorf("Info.AudioTracks[%d].Playable = %t, want %t", i, g.Playable, w.Playable)
+		}
+		if !equal(g.PlayabilityReason, w.PlayabilityReason) {
+			t.Errorf("Info.AudioTracks[%d].PlayabilityReason = %s, want %s",
+				i, show(g.PlayabilityReason), show(w.PlayabilityReason))
+		}
+	}
+}
+
+// checkSubtitleTracks is checkAudioTracks for the subtitle list.
+func checkSubtitleTracks(t *testing.T, got, want []media.SubtitleTrack) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Errorf("len(Info.SubtitleTracks) = %d, want %d", len(got), len(want))
+		return
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.Index != w.Index {
+			t.Errorf("Info.SubtitleTracks[%d].Index = %d, want %d", i, g.Index, w.Index)
+		}
+		if !equal(g.Codec, w.Codec) {
+			t.Errorf("Info.SubtitleTracks[%d].Codec = %s, want %s", i, show(g.Codec), show(w.Codec))
+		}
+		if !equal(g.Language, w.Language) {
+			t.Errorf("Info.SubtitleTracks[%d].Language = %s, want %s", i, show(g.Language), show(w.Language))
+		}
+		if !equal(g.Title, w.Title) {
+			t.Errorf("Info.SubtitleTracks[%d].Title = %s, want %s", i, show(g.Title), show(w.Title))
+		}
+		if g.Default != w.Default {
+			t.Errorf("Info.SubtitleTracks[%d].Default = %t, want %t", i, g.Default, w.Default)
+		}
+		if g.Forced != w.Forced {
+			t.Errorf("Info.SubtitleTracks[%d].Forced = %t, want %t", i, g.Forced, w.Forced)
+		}
 	}
 }
 

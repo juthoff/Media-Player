@@ -26,6 +26,14 @@
 // ProbedAt — which is why Info has no timestamp of its own and this package
 // needs no clock.
 //
+// Info also lists every audio and subtitle track with an index, language,
+// title, default and forced flags and, for audio, a channel count (tracks.go,
+// #604) — the tracks a player will let a viewer choose between (ADR 0019).
+// Those lists mirror nothing yet: the scanner does not store them (#605). A
+// track's language and title are untrusted text from the share like any tag,
+// so a title is cleaned to one line and a language that is not a two- or
+// three-letter code is nil.
+//
 // The same probe also reads what the file says about itself. ffprobe's
 // -show_format already prints the container's metadata as format.tags, so
 // nine descriptive fields — title, year, genre, description, show, season,
@@ -38,8 +46,8 @@
 // survive either is nil rather than a failed probe. No tag reaches
 // PlayabilityReason.
 //
-// Every field but Playable and its reason is a pointer, and nil means the file
-// reports nothing. That is a real state rather than a defensive one: a container
+// Every scalar field but Playable and its reason is a pointer, and nil means
+// the file reports nothing. That is a real state rather than a defensive one: a container
 // can omit its bitrate, and the schema makes those columns nullable precisely so
 // that an honest "unknown" is expressible. Nothing here synthesises a value it
 // was not told — a bitrate is not computed from size over duration.
@@ -95,6 +103,13 @@
 // video rather than as a still image; and where a file offers several audio
 // tracks, the one the muxer marked default decides the verdict, so a second
 // AC-3 track cannot condemn a file whose primary AAC track plays.
+//
+// Each listed audio track also gets a verdict of its own, from the same audio
+// rules in the same words. It is information alongside the file's verdict,
+// never an input to it: an AAC track behind an AC-3 default does not make the
+// file playable, because the player would start on the default and play no
+// sound (ADR 0019). Subtitle tracks carry no verdict here and never affect the
+// file's.
 //
 // Reason strings are persisted in media_file.playability_reason and served in
 // the 409 that getStreamUrl returns, which makes them API text: they live

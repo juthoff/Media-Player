@@ -224,10 +224,11 @@ func probeArgs(operand string) []string {
 // rather than the file's own name, since the child is handed a descriptor, so
 // it identifies nothing and is skipped for being useless rather than, as it
 // once was, for being the mount layout this package keeps out of its errors.
-// Of format.tags only the descriptive keys applyTags names are read;
-// major_brand is discussed in the package comment. format.size is
-// what the scanner's own stat already knows, and coded_width/coded_height
-// carry macroblock padding rather than the display size.
+// Of format.tags only the descriptive keys applyTags names are read, and of a
+// stream's tags only language and title; major_brand is discussed in the
+// package comment. format.size is what the scanner's own stat already knows,
+// and coded_width/coded_height carry macroblock padding rather than the
+// display size.
 type probeOutput struct {
 	// Error is present only when ffprobe failed, and is the whole reason
 	// -show_error is passed.
@@ -306,8 +307,14 @@ type probeStream struct {
 	// other numeric field ffprobe emits. Frequently absent even for an
 	// ordinary 8-bit stream — the codec has to report it, and many do not.
 	BitsPerRawSample string `json:"bits_per_raw_sample"`
+	// Channels is an audio track's channel count, printed as a JSON number like
+	// Width and Height. Absent for any other kind of track.
+	Channels int `json:"channels"`
 	// Disposition is the set of flags the muxer attached to the track.
 	Disposition probeDisposition `json:"disposition"`
+	// Tags is the track's own metadata, of which only language and title are
+	// read. Raw values for the reason probeFormat.Tags gives.
+	Tags map[string]json.RawMessage `json:"tags"`
 }
 
 // probeDisposition is the narrowed disposition block. Its fields are JSON
@@ -315,6 +322,10 @@ type probeStream struct {
 type probeDisposition struct {
 	// Default marks the track a player should pick when it has a choice.
 	Default int `json:"default"`
+	// Forced marks a subtitle track meant to be shown even when subtitles are
+	// off — typically only the lines spoken in another language. It is read
+	// off audio tracks too, where it is merely recorded.
+	Forced int `json:"forced"`
 	// AttachedPic marks a video track that is really cover art.
 	AttachedPic int `json:"attached_pic"`
 	// StillImage marks a track holding a single frame, which some muxers set on

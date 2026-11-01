@@ -93,7 +93,8 @@ func isEncrypted(s *probeStream) bool {
 // commentary angle or a logo — so this picks rather than refuses. Several audio
 // streams are ordinary in this library, and picking the default one is what
 // stops a German AC-3 second track from condemning a file whose English AAC
-// track plays fine.
+// track plays fine. That second track is still listed, with its own verdict, by
+// audioTracks; this picks only the one the file's verdict is rendered on.
 func selectStream(streams []probeStream, codecType string, exclude func(*probeStream) bool) *probeStream {
 	var first *probeStream
 	for i := range streams {
@@ -173,27 +174,39 @@ func codecName(s *probeStream) string {
 // earlier scan saying something else until the library is rescanned, so they are
 // kept here, together, and treated as stable.
 func verdict(isMP4 bool, container string, video, audio *probeStream) (bool, *string) {
-	reason := func(s string) (bool, *string) { return false, &s }
-
 	// INVARIANT: the case order is the reason precedence, and it is persisted.
-	// An eighth rule belongs inside its own tier, never at the top.
+	// An eighth rule belongs inside its own tier, never at the top. The audio
+	// tier is audioVerdict, last because it was always last.
 	switch {
 	case !isMP4:
-		return reason("unsupported container: " + container)
+		return unplayable("unsupported container: " + container)
 
 	case video == nil:
-		return reason("no video stream")
+		return unplayable("no video stream")
 	case isEncrypted(video):
-		return reason("encrypted or DRM-protected video track")
+		return unplayable("encrypted or DRM-protected video track")
 	case !slices.Contains(supportedVideoCodecs, video.CodecName):
-		return reason("unsupported video codec: " + codecName(video))
+		return unplayable("unsupported video codec: " + codecName(video))
+	}
+	return audioVerdict(audio)
+}
 
+// audioVerdict is the audio tier of verdict, on its own so that every audio
+// track can be judged in the same words the file is (ADR 0019). A nil stream
+// is the file with no audio at all; a listed track is never nil.
+func audioVerdict(audio *probeStream) (bool, *string) {
+	switch {
 	case audio == nil:
-		return reason("no audio stream")
+		return unplayable("no audio stream")
 	case isEncrypted(audio):
-		return reason("encrypted or DRM-protected audio track")
+		return unplayable("encrypted or DRM-protected audio track")
 	case audio.CodecName != supportedAudioCodec:
-		return reason("unsupported audio codec: " + codecName(audio))
+		return unplayable("unsupported audio codec: " + codecName(audio))
 	}
 	return true, nil
+}
+
+// unplayable is the verdict for a rule that failed: not playable, for reason.
+func unplayable(reason string) (bool, *string) {
+	return false, &reason
 }

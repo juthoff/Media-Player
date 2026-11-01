@@ -252,6 +252,7 @@ func TestProbeIntermediateLinkInsideRoot(t *testing.T) {
 		DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 		VideoStreamIndex: ptr(0),
 		BitrateBps:       ptr(int64(222536)), Playable: true,
+		AudioTracks: []media.AudioTrack{aacTrack(1)},
 	})
 	// The whole Info above could be produced by a probe that never happened only
 	// if the fake's document arrived from somewhere else, which it cannot — but

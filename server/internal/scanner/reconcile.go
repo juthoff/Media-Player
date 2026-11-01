@@ -1603,10 +1603,11 @@ func dotSibling(dirPath string) string {
 
 // mediaFileFrom builds the row for a file that has just been probed.
 //
-// media.Info mirrors the probe-derived half of library.MediaFile field for
-// field, so this is a copy rather than a conversion. ProbedAt is the one value
-// that is not in the Info: it is this package's clock, which is why internal/media
-// has none.
+// media.Info's scalar fields mirror the probe-derived half of library.MediaFile
+// field for field, so this is a copy rather than a conversion. ProbedAt is the
+// one value that is not in the Info: it is this package's clock, which is why
+// internal/media has none. Info's audio and subtitle track lists have no column
+// to copy into and are dropped here until #605 stores them.
 func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.Time) library.MediaFile {
 	return library.MediaFile{
 		LibraryID:         libraryID,

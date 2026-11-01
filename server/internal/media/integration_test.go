@@ -257,6 +257,16 @@ func h264AAC() []string {
 		"-c:a", "aac", "-shortest")
 }
 
+// audioChannels is the channel count of info's first audio track, or nil when
+// it lists none, so that a row can take the encoder's answer without indexing
+// past an empty list.
+func audioChannels(info media.Info) *int {
+	if len(info.AudioTracks) == 0 {
+		return nil
+	}
+	return info.AudioTracks[0].Channels
+}
+
 // TestIntegrationPlayable covers a file that should read as playable in every
 // field. See scenario 1 in the file header.
 func TestIntegrationPlayable(t *testing.T) {
@@ -292,7 +302,18 @@ func TestIntegrationPlayable(t *testing.T) {
 		// the geometry beside it came from.
 		VideoStreamIndex: ptr(0),
 		Faststart:        ptr(true), Playable: true,
+		// The audio source is mapped second, so it is stream 1. ffmpeg's mp4
+		// muxer writes "und" for a track nobody gave a language, which reads as
+		// none; the channel count is the encoder's choice, so it is copied from
+		// got here and the check below is the one that actually tests it.
+		AudioTracks: []media.AudioTrack{{
+			Index: 1, Codec: ptr("aac"), Default: true, Playable: true,
+			Channels: audioChannels(got),
+		}},
 	})
+	if channels := audioChannels(got); channels == nil || *channels < 1 {
+		t.Errorf("Info.AudioTracks[0].Channels = %s, want a positive channel count", show(channels))
+	}
 	// Duration and bitrate depend on the encoder's exact output, so they are
 	// checked for plausibility rather than for a value.
 	if got.DurationSeconds == nil || *got.DurationSeconds < 0.5 || *got.DurationSeconds > 2 {

@@ -79,6 +79,15 @@
 //     synopsis → description → comment fallback including a synopsis that is
 //     blank once cleaned, a title carrying newlines and control and bidi
 //     characters, a season of zero, and that a tag never reaches the verdict
+//  10. every audio and subtitle stream is listed, each audio track with a
+//     verdict of its own (#604, ADR 0019) — checks: every Info field, over a
+//     table covering a single AAC track, a default AAC track beside an AC-3 and
+//     an encrypted one, a default AC-3 track ahead of an AAC one, three subtitle
+//     tracks with their default and forced flags, a language key in capitals,
+//     the undetermined language, a language that is no code or no string, a
+//     title carrying newlines and control and bidi characters or nothing at
+//     all, a channel count of zero, a track with no index, tracks out of index
+//     order, cover art and data tracks, and a file with no sound
 //
 // Out of scope:
 //   - The box walk behind Info.Faststart, which faststart_test.go drives with
@@ -277,6 +286,7 @@ func TestProbeInfo(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -288,6 +298,7 @@ func TestProbeInfo(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(3840), Height: ptr(2160),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -299,6 +310,7 @@ func TestProbeInfo(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -309,6 +321,7 @@ func TestProbeInfo(t *testing.T) {
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -320,6 +333,7 @@ func TestProbeInfo(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -329,6 +343,7 @@ func TestProbeInfo(t *testing.T) {
 			want: media.Info{
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -339,6 +354,7 @@ func TestProbeInfo(t *testing.T) {
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0),
 				BitrateBps: ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -349,6 +365,7 @@ func TestProbeInfo(t *testing.T) {
 				Container: ptr("mp4"), VideoCodec: ptr("h264"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), VideoStreamIndex: ptr(0),
 				BitrateBps: ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -365,6 +382,7 @@ func TestProbeInfo(t *testing.T) {
 				PixFmt: ptr("yuv420p10le"), BitsPerRawSample: ptr(int64(10)),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -380,6 +398,7 @@ func TestProbeInfo(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				PixFmt: ptr("yuv420p"), VideoStreamIndex: ptr(0),
 				BitrateBps: ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -396,6 +415,7 @@ func TestProbeInfo(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -410,6 +430,7 @@ func TestProbeInfo(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				PixFmt: ptr("yuv420p"), VideoStreamIndex: ptr(0),
 				BitrateBps: ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -431,6 +452,7 @@ func TestProbeInfo(t *testing.T) {
 				Container: ptr("mp4"), AudioCodec: ptr("aac"),
 				DurationSeconds: ptr(1.0), BitrateBps: ptr(int64(222536)),
 				PlayabilityReason: ptr("no video stream"),
+				AudioTracks:       []media.AudioTrack{aacTrack(1)},
 			},
 		},
 	}
@@ -583,6 +605,7 @@ func TestProbeTags(t *testing.T) {
 			want.Container, want.VideoCodec, want.AudioCodec = ptr("mp4"), ptr("h264"), ptr("aac")
 			want.DurationSeconds, want.Width, want.Height = ptr(1.0), ptr(320), ptr(240)
 			want.VideoStreamIndex, want.BitrateBps, want.Playable = ptr(0), ptr(int64(222536)), true
+			want.AudioTracks = []media.AudioTrack{aacTrack(1)}
 
 			got, err := probeCanned(t, "Manitu.mp4", tc.document)
 			if err != nil {
@@ -713,6 +736,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -723,6 +747,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -732,6 +757,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				Container: ptr("mp4"), AudioCodec: ptr("aac"), DurationSeconds: ptr(1.0),
 				BitrateBps: ptr(int64(222536)),
 				Playable:   false, PlayabilityReason: ptr("no video stream"),
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -742,6 +768,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -765,6 +792,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(1920), Height: ptr(1080),
 				VideoStreamIndex: ptr(2),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -786,6 +814,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				Container: ptr("mp4"), AudioCodec: ptr("aac"), DurationSeconds: ptr(1.0),
 				BitrateBps: ptr(int64(222536)),
 				Playable:   false, PlayabilityReason: ptr("no video stream"),
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -805,6 +834,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(1),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(2)},
 			},
 		},
 		{
@@ -820,6 +850,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(1),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(2)},
 			},
 		},
 		{
@@ -842,6 +873,7 @@ func TestProbeStreamSelection(t *testing.T) {
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)),
 				Playable:         false, PlayabilityReason: ptr("unsupported video codec: unknown"),
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -852,6 +884,12 @@ func TestProbeStreamSelection(t *testing.T) {
 				DurationSeconds: ptr(1.0), Width: ptr(320), Height: ptr(240),
 				VideoStreamIndex: ptr(0),
 				BitrateBps:       ptr(int64(222536)), Playable: true,
+				// The AC-3 track is still listed, with its own reason; it only
+				// does not decide the file.
+				AudioTracks: []media.AudioTrack{
+					{Index: 1, Codec: ptr("ac3"), PlayabilityReason: ptr("unsupported audio codec: ac3")},
+					aacTrack(2),
+				},
 			},
 		},
 	}
@@ -867,6 +905,283 @@ func TestProbeStreamSelection(t *testing.T) {
 				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 			}
 			checkInfo(t, got, tc.want)
+		})
+	}
+}
+
+// The stream blocks scenario 10 lists tracks from. They carry what
+// -show_streams prints for a track and the earlier fixtures leave out: the
+// channel count, the forced flag and the stream's own language and title tags.
+const (
+	// engAACStream is the default English stereo track a viewer hears.
+	engAACStream = `{"index":1,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
+		`"channels":2,"disposition":{"default":1,"forced":0,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"eng","title":"Stereo"}}`
+	// deuAC3Stream is the German 5.1 track a European release adds beside it.
+	deuAC3Stream = `{"index":2,"codec_type":"audio","codec_name":"ac3","codec_tag_string":"ac-3",` +
+		`"channels":6,"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"deu"}}`
+	// encaCommentaryStream is an encrypted extra track, which plays no more on
+	// its own than an encrypted default track would.
+	encaCommentaryStream = `{"index":3,"codec_type":"audio","codec_name":"aac","codec_tag_string":"enca",` +
+		`"channels":2,"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"eng","title":"Commentary"}}`
+	// undefaultedAACStream is an AAC track behind a default one that will not
+	// play — the case where any-AAC-plays would disagree with ADR 0019.
+	undefaultedAACStream = `{"index":2,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
+		`"channels":2,"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0}}`
+	// engSubtitleStream is the default text subtitle an MP4 carries.
+	engSubtitleStream = `{"index":4,"codec_type":"subtitle","codec_name":"mov_text","codec_tag_string":"tx3g",` +
+		`"disposition":{"default":1,"forced":0,"attached_pic":0,"still_image":0},"tags":{"language":"eng"}}`
+	// forcedSubtitleStream carries only the foreign-language lines, which is
+	// what the forced flag marks.
+	forcedSubtitleStream = `{"index":5,"codec_type":"subtitle","codec_name":"mov_text","codec_tag_string":"tx3g",` +
+		`"disposition":{"default":0,"forced":1,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"deu","title":"Forced"}}`
+	// pgsSubtitleStream is a Blu-ray bitmap subtitle. It is listed like any
+	// other; whether it can be offered is #607's question, not the probe's.
+	pgsSubtitleStream = `{"index":6,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","codec_tag_string":"[0][0][0][0]",` +
+		`"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0},"tags":{"language":"fra"}}`
+	// indexlessAudioStream names no index, so nothing downstream could address it.
+	indexlessAudioStream = `{"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
+		`"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0}}`
+	// dataStream is a timecode-style data track carrying a language tag of its
+	// own, which still does not make it something to listen to.
+	dataStream = `{"index":3,"codec_type":"data","codec_name":"bin_data","codec_tag_string":"text",` +
+		`"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0},"tags":{"language":"eng"}}`
+)
+
+// taggedAACStream is a default AAC track at index 1 with fields, a run of
+// JSON members each followed by a comma, spliced in ahead of its disposition.
+// It is what the tag-cleaning rows of scenario 10 vary.
+func taggedAACStream(fields string) string {
+	return `{"index":1,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` + fields +
+		`"disposition":{"default":1,"forced":0,"attached_pic":0,"still_image":0}}`
+}
+
+// subtitleAt is a plain untagged mov_text track at the given index, for the
+// rows that are about which tracks are listed rather than what each says.
+func subtitleAt(index string) string {
+	return `{"index":` + index + `,"codec_type":"subtitle","codec_name":"mov_text","codec_tag_string":"tx3g",` +
+		`"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0}}`
+}
+
+// TestProbeTracks covers the audio and subtitle track lists. See scenario 10 in
+// the file header.
+func TestProbeTracks(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		document string
+		// want holds the audio half of the verdict and the track lists; the
+		// h264Stream picture fields every row shares are filled in below.
+		want media.Info
+	}{
+		{
+			name:     "a file with one AAC track lists that track and no subtitles",
+			document: minimalMP4JSON,
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+			},
+		},
+		{
+			// Each extra track keeps the reason it would have had as the file's
+			// only one, in the same words.
+			name:     "every audio track carries its own verdict while the default one decides the file",
+			document: probeJSON(mp4Format, h264Stream, engAACStream, deuAC3Stream, encaCommentaryStream),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{
+					{
+						Index: 1, Codec: ptr("aac"), Language: ptr("eng"), Title: ptr("Stereo"),
+						Default: true, Channels: ptr(2), Playable: true,
+					},
+					{
+						Index: 2, Codec: ptr("ac3"), Language: ptr("deu"), Channels: ptr(6),
+						PlayabilityReason: ptr("unsupported audio codec: ac3"),
+					},
+					{
+						Index: 3, Codec: ptr("aac"), Language: ptr("eng"), Title: ptr("Commentary"),
+						Channels: ptr(2), PlayabilityReason: ptr("encrypted or DRM-protected audio track"),
+					},
+				},
+			},
+		},
+		{
+			// ADR 0019 rejected letting any AAC track make a file playable: the
+			// player would start on the default track and play no sound.
+			name:     "a playable track behind a default one that is not does not make the file playable",
+			document: probeJSON(mp4Format, h264Stream, ac3Stream, undefaultedAACStream),
+			want: media.Info{
+				AudioCodec: ptr("ac3"), PlayabilityReason: ptr("unsupported audio codec: ac3"),
+				AudioTracks: []media.AudioTrack{
+					{
+						Index: 1, Codec: ptr("ac3"), Default: true,
+						PlayabilityReason: ptr("unsupported audio codec: ac3"),
+					},
+					{Index: 2, Codec: ptr("aac"), Channels: ptr(2), Playable: true},
+				},
+			},
+		},
+		{
+			name: "every subtitle track is listed in file order with its flags, and none touches the verdict",
+			document: probeJSON(mp4Format, h264Stream, aacStream,
+				engSubtitleStream, forcedSubtitleStream, pgsSubtitleStream),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+				SubtitleTracks: []media.SubtitleTrack{
+					{Index: 4, Codec: ptr("mov_text"), Language: ptr("eng"), Default: true},
+					{Index: 5, Codec: ptr("mov_text"), Language: ptr("deu"), Title: ptr("Forced"), Forced: true},
+					{Index: 6, Codec: ptr("hdmv_pgs_subtitle"), Language: ptr("fra")},
+				},
+			},
+		},
+		{
+			name:     "a language key in capitals is the same tag, and the code is lowercased",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"LANGUAGE":"ENG"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{{
+					Index: 1, Codec: ptr("aac"), Language: ptr("eng"), Default: true, Playable: true,
+				}},
+			},
+		},
+		{
+			// und is what ffmpeg's mp4 muxer writes for a track nobody labelled,
+			// so it says no more than an absent tag does.
+			name:     "the undetermined language is no language",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"und"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+			},
+		},
+		{
+			// A language is shown to the household as a label, so only something
+			// shaped like a language code gets that far.
+			name:     "a language that is not a language code is absent",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"english!!"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+			},
+		},
+		{
+			name: "a language that is not a string is absent and the title beside it survives",
+			document: probeJSON(mp4Format, h264Stream,
+				taggedAACStream(`"tags":{"language":7,"title":"Stereo"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{{
+					Index: 1, Codec: ptr("aac"), Title: ptr("Stereo"), Default: true, Playable: true,
+				}},
+			},
+		},
+		{
+			name: "a title with newlines, controls and a bidi override is one clean line",
+			document: probeJSON(mp4Format, h264Stream,
+				taggedAACStream(`"tags":{"title":" Director's\n\u0007Cut ‮"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{{
+					Index: 1, Codec: ptr("aac"), Title: ptr("Director's Cut"), Default: true, Playable: true,
+				}},
+			},
+		},
+		{
+			name:     "a title that is blank once cleaned is absent",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"title":" \n‮ "},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+			},
+		},
+		{
+			name:     "a channel count of zero is not a channel count",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"channels":0,`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+			},
+		},
+		{
+			// The index is the only handle #605 and #607 have on a track, so a
+			// track without one cannot be listed. It is still a stream, though,
+			// and the verdict is rendered on the default track regardless.
+			name: "a track with no index is left out of the lists",
+			document: probeJSON(mp4Format, h264Stream, aacStream, indexlessAudioStream,
+				`{"codec_type":"subtitle","codec_name":"mov_text","disposition":{"default":0,"forced":0}}`),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+			},
+		},
+		{
+			// The edge Info.AudioTracks' doc names: selection does not need an
+			// index, listing does, so the verdict here is rendered on an AC-3
+			// track the list cannot show.
+			name: "a default track with no index still decides the file but is not listed",
+			document: probeJSON(mp4Format, h264Stream, undefaultedAACStream,
+				`{"codec_type":"audio","codec_name":"ac3","codec_tag_string":"ac-3",`+
+					`"disposition":{"default":1,"forced":0}}`),
+			want: media.Info{
+				AudioCodec: ptr("ac3"), PlayabilityReason: ptr("unsupported audio codec: ac3"),
+				AudioTracks: []media.AudioTrack{{Index: 2, Codec: ptr("aac"), Channels: ptr(2), Playable: true}},
+			},
+		},
+		{
+			// File order, not index order: ffprobe's own order is the one the
+			// player's track menu will follow.
+			name:     "tracks keep the order ffprobe printed them in",
+			document: probeJSON(mp4Format, h264Stream, aacStream, subtitleAt("5"), subtitleAt("3")),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+				SubtitleTracks: []media.SubtitleTrack{
+					{Index: 5, Codec: ptr("mov_text")},
+					{Index: 3, Codec: ptr("mov_text")},
+				},
+			},
+		},
+		{
+			name:     "cover art and data tracks are neither audio nor subtitles",
+			document: probeJSON(mp4Format, coverArtStream, h264Stream, aacStream, dataStream),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+			},
+		},
+		{
+			name:     "a file with no sound lists no audio tracks and keeps its reason",
+			document: probeJSON(mp4Format, h264Stream, engSubtitleStream),
+			want: media.Info{
+				PlayabilityReason: ptr("no audio stream"),
+				SubtitleTracks: []media.SubtitleTrack{
+					{Index: 4, Codec: ptr("mov_text"), Language: ptr("eng"), Default: true},
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: every field of the returned Info, the track
+			// lists field by field and position by position.
+			t.Parallel()
+
+			want := tc.want
+			want.Container, want.VideoCodec, want.VideoStreamIndex = ptr("mp4"), ptr("h264"), ptr(0)
+			want.DurationSeconds, want.Width, want.Height = ptr(1.0), ptr(320), ptr(240)
+			want.BitrateBps = ptr(int64(222536))
+
+			got, err := probeCanned(t, "Manitu.mp4", tc.document)
+			if err != nil {
+				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+			}
+			checkInfo(t, got, want)
 		})
 	}
 }

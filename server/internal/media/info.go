@@ -2,10 +2,12 @@ package media
 
 // Info is what one probe learned about one file.
 //
-// The fields mirror the probe-derived half of library.MediaFile one for one,
-// including the pointers, so the scanner copies them across by assignment
-// rather than by conversion. A field added here has to be added there too;
-// nothing in the compiler will say so.
+// The scalar fields mirror the probe-derived half of library.MediaFile one for
+// one, including the pointers, so the scanner copies them across by assignment
+// rather than by conversion. A scalar added here has to be added there too;
+// nothing in the compiler will say so. AudioTracks and SubtitleTracks are the
+// exception: they are lists with no column of their own, and the scanner does
+// not store them yet (#605).
 //
 // Nil means "the file reports nothing", not "not probed yet" — that distinction
 // belongs to library.MediaFile.ProbedAt, which is the scanner's clock and
@@ -89,6 +91,23 @@ type Info struct {
 	// format identifiers drawn from ffprobe's own tables — never a filename and
 	// never a value copied out of the file itself.
 	PlayabilityReason *string
+
+	// AudioTracks is every audio stream ffprobe printed an index for, in its
+	// order, each with the verdict it would earn on its own. Playable and
+	// PlayabilityReason above stay the selected track's alone — the default
+	// one, or the first where none is marked (ADR 0019) — so an AAC track
+	// behind an AC-3 default does not make the file playable. Nil when there
+	// are none.
+	//
+	// The selected track is normally in this list, but not always: selection
+	// does not require an index, so a document whose default audio stream has
+	// none renders the file's verdict on a track listed nowhere. Real ffprobe
+	// always prints an index; the file verdict is left as it was rather than
+	// changed for a document only a hand could write.
+	AudioTracks []AudioTrack
+	// SubtitleTracks is every subtitle stream ffprobe printed an index for, in
+	// its order. Nil when there are none. A subtitle never affects Playable.
+	SubtitleTracks []SubtitleTrack
 
 	// The descriptive tags the file carries about itself, read from ffprobe's
 	// format.tags (#598). Each is nil when the file has no such tag or one

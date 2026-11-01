@@ -358,9 +358,8 @@ func TestProbeReportsAnUnusableDescriptor(t *testing.T) {
 			"file's index row for any refusal ffprobe explains, and this one explains nothing "+
 			"about the file (issue #324)", err)
 	}
-	if info != (media.Info{}) {
-		t.Errorf("Probe() info = %+v, want the zero Info: nothing was learned about the file", info)
-	}
+	// Nothing was learned about the file, so every field is the zero value.
+	checkInfo(t, info, media.Info{})
 	if strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "Winnetou") {
 		t.Errorf("Probe() error = %q, want it to disclose neither the root %q nor the file name — "+
 			"this string reaches a scan report", err.Error(), root)
@@ -396,9 +395,8 @@ func TestProbeReportsAnUnusableDescriptorForEACCES(t *testing.T) {
 			"file's index row for any refusal ffprobe explains, and this one explains nothing "+
 			"about the file", err)
 	}
-	if info != (media.Info{}) {
-		t.Errorf("Probe() info = %+v, want the zero Info: nothing was learned about the file", info)
-	}
+	// Nothing was learned about the file, so every field is the zero value.
+	checkInfo(t, info, media.Info{})
 	if strings.Contains(err.Error(), root) || strings.Contains(err.Error(), "Winnetou") {
 		t.Errorf("Probe() error = %q, want it to disclose neither the root %q nor the file name — "+
 			"this string reaches a scan report", err.Error(), root)
