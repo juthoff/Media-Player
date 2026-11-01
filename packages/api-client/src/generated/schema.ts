@@ -1105,12 +1105,12 @@ export interface components {
             id: components["schemas"]["Id"];
             libraryId: components["schemas"]["Id"];
             /**
-             * @description The movie's title, parsed from its filename — there is no online metadata scraping; descriptions come from `.nfo` sidecar files.
+             * @description The movie's title — the title tag embedded in the file when it carries one, and otherwise parsed from its filename. There is no online metadata scraping.
              * @example The Third Man
              */
             title: string;
             /**
-             * @description The release year, when the filename carried one.
+             * @description The release year — the file's embedded date tag when it carries one, and otherwise the year in brackets in its filename, if any.
              * @example 1949
              */
             year?: number | null;
@@ -1128,9 +1128,10 @@ export interface components {
         /** @description One movie, with everything a detail page and a play button need. */
         Movie: components["schemas"]["MovieSummary"] & {
             /**
-             * @description The plot text read from the movie's `.nfo` sidecar, when one sits
-             *     beside the file. Omitted when there is none, and cleared by the
-             *     next scan once the sidecar is gone. Plain text: paragraphs are
+             * @description The description embedded in the movie's file, when it carries one,
+             *     and otherwise the plot text read from its `.nfo` sidecar, when one
+             *     sits beside the file. Omitted when there is neither, and cleared by
+             *     the next scan once both are gone. Plain text: paragraphs are
              *     separated by `\n`, tabs are kept, every other control character is
              *     removed, and the text is cut to at most 4000 characters and 8 KiB.
              *     Untrusted, like every string here — render it as text.
@@ -1161,7 +1162,7 @@ export interface components {
             id: components["schemas"]["Id"];
             libraryId: components["schemas"]["Id"];
             /**
-             * @description The show's title, taken from its folder name under the library root.
+             * @description The show's title — the show name most of its episodes embed, when any embed one, and otherwise taken from its folder name under the library root.
              * @example Inspector Morse
              */
             title: string;
@@ -1208,16 +1209,18 @@ export interface components {
             updatedAt: string;
         };
         /**
-         * @description One season folder, and the episodes found inside it. The season number
+         * @description One season of a series, and the episodes in it. The season number
          *     comes from the folder name — `Season 01` or `Staffel 01`, or, in a
          *     library configured to accept it, a bare number with a title such as
-         *     `04 - The Final Case` — and a filename never overrides it.
+         *     `04 - The Final Case` — and a filename never overrides it. A file's own
+         *     embedded season tag does: it places that file in the season it names,
+         *     which may then be a season no folder holds, with no title.
          */
         Season: {
             id: components["schemas"]["Id"];
             seriesId: components["schemas"]["Id"];
             /**
-             * @description The season number, read from the containing folder, which is authoritative.
+             * @description The season number, read from the containing folder or from its files' embedded season tags.
              * @example 4
              */
             number: number;
@@ -1252,13 +1255,14 @@ export interface components {
             seriesId: components["schemas"]["Id"];
             seasonId: components["schemas"]["Id"];
             /**
-             * @description The season this episode belongs to, from its containing folder.
+             * @description The season this episode belongs to — the file's embedded season tag when it carries one, and otherwise its containing folder.
              * @example 4
              */
             seasonNumber: number;
             /**
-             * @description The episode's position within its season, always season-relative. When
-             *     the season is numbered absolutely this is the filename's number minus
+             * @description The episode's position within its season, always season-relative. A
+             *     file's embedded episode tag is taken as it stands. Otherwise, when the
+             *     season is numbered absolutely, this is the filename's number minus
              *     the previous season's highest, so `61` in a season following one that
              *     ended at `60` is episode 1.
              * @example 1
@@ -1267,7 +1271,8 @@ export interface components {
             /**
              * @description The episode's position within the whole series, kept alongside the
              *     season-relative number when the file's folder was numbered absolutely.
-             *     Null otherwise. This normally matches the season's `numberingMode`,
+             *     Null otherwise, and always null for an episode placed by its embedded
+             *     episode tag. This normally matches the season's `numberingMode`,
              *     but when a second folder claims the same season number, the season
              *     takes the winning folder's mode while the losing folder's episodes
              *     keep theirs, so a `season-relative` season can list episodes that
@@ -1276,13 +1281,14 @@ export interface components {
              */
             absoluteNumber?: number | null;
             /**
-             * @description The episode title, parsed from the filename after the leading digits and separator.
+             * @description The episode title — the title tag embedded in the file when it carries one, and otherwise parsed from the filename after the leading digits and separator.
              * @example The Wench Is Dead
              */
             title: string;
             /**
-             * @description The plot text read from the episode's `.nfo` sidecar, when one sits
-             *     beside the file. Omitted when there is none. The same plain-text form
+             * @description The description embedded in the episode's file, when it carries one,
+             *     and otherwise the plot text read from its `.nfo` sidecar, when one
+             *     sits beside the file. Omitted when there is neither. The same plain-text form
              *     and bounds as `Movie.description`. Carried here as well as on the
              *     episode detail because a season's episodes are only ever listed inside
              *     a series detail, never in a list response.

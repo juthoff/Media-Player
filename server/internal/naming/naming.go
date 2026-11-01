@@ -31,10 +31,14 @@ import (
 // unmatched, an inconsistency with no rule behind it other than which layout
 // happened to be used. The cost is documented, not hidden: naming the folder
 // well does not rescue a file named badly, because only the base name is ever
-// read.
+// read. What does rescue one is a title tag inside the file, which applies to
+// every layout alike — but that is internal/scanner's to apply, field by field
+// over this function's answer (#599); nothing here reads a tag.
 //
 // Exactly one of the two results is meaningful. The Unmatched is nil when the
-// film was parsed, and otherwise says why the path could not be placed.
+// film was parsed, and otherwise says why the path could not be placed. A
+// caller with a usable title tag may index the film anyway, except on
+// ReasonPathNotRelative, which refuses the path rather than its name.
 func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 	cleaned, ok := cleanRelative(relativePath)
 	if !ok {
@@ -69,10 +73,12 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 	return ParsedMovie{Title: title, Year: year}, nil
 }
 
-// Override forces the numbering mode this package would otherwise detect for
-// one series' seasons, taking the place of resolveMode for whichever seasons
-// it names, and carries the one opt-in that widens which folders are seasons
-// at all (BareSeasonFolders).
+// Override is everything a caller hands ParseSeries beyond the paths
+// themselves: the numbering mode it forces for whichever seasons it names, in
+// place of resolveMode; the one opt-in that widens which folders are seasons at
+// all (BareSeasonFolders); and what each file embeds about its own season,
+// episode and title (Embedded), which outranks the path. Its zero value asks
+// for none of the three.
 //
 // It carries no dependency on internal/config: a caller reads whatever
 // configuration format it likes and hands this package the resolved values,
@@ -106,6 +112,12 @@ type Override struct {
 	// shape and groupBySeason for the rule that a series holding any word-form
 	// folder reads no bare one.
 	BareSeasonFolders bool
+	// Embedded holds what each file's own metadata says, keyed by the path
+	// exactly as it is handed in filePaths. Not a numbering mode either: it
+	// rides here for the reason BareSeasonFolders does, and a nil map — every
+	// untagged library — leaves every file to its path. See Embedded for what
+	// each field outranks, and groupBySeason for the scopes no tag can leave.
+	Embedded map[string]Embedded
 }
 
 // ParseSeries resolves one series folder in full: its title, each season
@@ -173,11 +185,28 @@ type Override struct {
 // back ReasonBareSeasonIncomplete and its number in WithheldSeasons, because
 // the folder that would have refused it may be among the files not handed in.
 //
+// override.Embedded places each file it names by what the file embeds rather
+// than by its path, field by field (#599): an embedded season puts the file in
+// that season wherever it sits below folderName, an embedded episode number
+// replaces the filename's digits, and an embedded title that EmbeddedTitle
+// accepts replaces what followed them. A file with no entry, or a field the
+// entry leaves nil, is read off its path exactly as without one. A tagged
+// episode number is season-relative by definition: it never reads as absolute,
+// so its AbsoluteNumber is nil, and it has no say in its season's mode, though
+// it still counts toward the anchor the next season reads. Two scopes no tag
+// can leave or enter: a file inside a withheld season folder stays reported
+// with that folder's reason, and a file whose tag names a withheld season
+// number is reported with that number's reason rather than placed —
+// groupBySeason has the detail. A path that is not relative is refused
+// whatever it carries.
+//
 // override forces the numbering mode for whichever seasons it names, in place
-// of this function's own detection; its zero value overrides nothing. It
-// changes only how that season's own numbers are read: the anchor it leaves
-// for the next season is the highest number as written rather than the
-// resolved one, so forcing one season never renumbers the one after it. See
+// of this function's own detection; its zero value overrides nothing. A season
+// holding only tagged files is the exception: it has no filename numbers to
+// read either way, and resolves season-relative whatever the override asks. A
+// forced mode changes only how that season's own numbers are read: the anchor
+// it leaves for the next season is the highest number as written rather than
+// the resolved one, so forcing one season never renumbers the one after it. See
 // the package comment's "The anchor is the number as written" for why that
 // distinction exists at all.
 //
@@ -205,7 +234,7 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	parsedTitle, year := parseTitleAndYear(folder)
 	parsed := ParsedSeries{FolderName: folder, Title: seriesTitle(folder, parsedTitle), Year: year}
 
-	groups, withheldSeasons, unmatched := groupBySeason(folder, filePaths, truncated, override.BareSeasonFolders)
+	groups, withheldSeasons, unmatched := groupBySeason(folder, filePaths, truncated, override.BareSeasonFolders, override.Embedded)
 	parsed.WithheldSeasons = withheldSeasons
 
 	// Mandatory rather than tidy: groupBySeason returns its groups in map order,
@@ -361,21 +390,24 @@ func seriesTitle(folder, parsedTitle string) string {
 }
 
 // seasonGroup is one season folder's files, collected before any of them are
-// numbered. The numbering rules are per folder, so nothing can be resolved
-// until every file below the folder has been seen.
+// numbered, together with every file whose embedded season places it in that
+// season from elsewhere. The numbering rules are per folder, so nothing can be
+// resolved until every file below the folder has been seen.
 //
 // A withheld group is the exception: it stands for a season number rather than
 // a folder, spans every folder that claimed the number, and carries nothing but
 // number and highest — see withheld.
 type seasonGroup struct {
-	// number is the season number from the folder name — every claiming
+	// number is the season number from the folder name, or from the embedded
+	// season of the files groupBySeason placed by their tags — every claiming
 	// folder's, for a withheld group, since they all parsed to it.
 	number int
 	// folderName is the directory name that won the folder for this number.
-	// Empty for a withheld group, where no folder won it.
+	// Empty for a withheld group, where no folder won it, and for a season only
+	// embedded tags name, where no folder claimed it.
 	folderName string
-	// title is what that folder name carried beyond the number. Nil for a
-	// withheld group, for the same reason folderName is empty.
+	// title is what that folder name carried beyond the number. Nil wherever
+	// folderName is empty.
 	title *string
 	// files are the files inside it, in the order the caller's paths sorted in,
 	// so that every tie is broken the same way on every run. Empty for a
@@ -402,13 +434,14 @@ type seasonGroup struct {
 	withheld bool
 }
 
-// seasonFile is one file inside a season folder, with the number and title read
-// off its name.
+// seasonFile is one file inside a season, with the number and title read off
+// its name or out of its own tags.
 //
-// INVARIANT: every field is derived from path, so two values are equal exactly
-// when they describe the same file. confusableCollision and scriptTwinCollision
-// rely on that to set the winner aside by value; a field that could differ
-// between two copies of one file would change which claimants they compare.
+// INVARIANT: every field is derived from path and that path's one Embedded
+// entry, so two values are equal exactly when they describe the same file.
+// confusableCollision and scriptTwinCollision rely on that to set the winner
+// aside by value; a field that could differ between two copies of one file
+// would change which claimants they compare.
 type seasonFile struct {
 	// path is the file's path relative to the library root.
 	path string
@@ -416,11 +449,34 @@ type seasonFile struct {
 	// included. shownOnShare and shownWithoutExtension render it when two files
 	// claim one episode slot; the renderers decide which parts of it count.
 	name string
-	// written is the number as it appears at the front of the filename.
+	// written is the number as it appears at the front of the filename, or the
+	// file's embedded episode number when tagged is set.
 	written int
-	// title is what followed that number, exactly as the app shows it
-	// (ParsedEpisode.Title), and what shownInApp renders (#429).
+	// anchor is what the file contributes to its season's highest: the number
+	// at the front of the filename whenever there is a usable one, tagged or
+	// not, and the embedded episode number only for a name with none. See
+	// episodeOf for why the anchor does not follow the tag.
+	anchor int
+	// title is the title the app shows (ParsedEpisode.Title) — the embedded one
+	// when EmbeddedTitle accepts it, otherwise what followed the number — and
+	// what shownInApp renders (#429).
 	title string
+	// tagged is whether written came from the file's embedded episode number.
+	// Such a number is season-relative by definition, so resolve neither lets
+	// it decide the folder's mode nor transforms it.
+	tagged bool
+}
+
+// slot is the season-relative number f is stored under and the absolute number
+// kept beside it, given the season's anchor and resolved mode: resolveNumber's
+// answer for a number read off the filename, and the number untouched with no
+// absolute one for an embedded episode number, which is season-relative
+// already.
+func (f seasonFile) slot(prevMax int, mode library.NumberingMode) (int, *int) {
+	if f.tagged {
+		return f.written, nil
+	}
+	return resolveNumber(f.written, prevMax, mode)
 }
 
 // shownOnShare is the file as a share listing draws it, extension and all
@@ -498,10 +554,30 @@ type seasonClaim struct {
 // ReasonBareSeasonIncomplete, its number in withheld and a withheld group left
 // to anchor the next season, exactly as for a lookalike-withheld number.
 //
+// embedded is Override.Embedded, and each field of a file's entry outranks
+// what the path says (#599). An embedded season places the file in that
+// season whatever folder it sits in, or none — loose in the series folder,
+// nested deeper, below a folder that lost its number or a bare folder turned
+// away — and a season no folder claims is grouped with no folder name or
+// title. Two scopes no tag can leave or enter: a file inside a folder whose
+// season is withheld stays reported with that folder's reason, so a share
+// writer cannot tag their way out of a lookalike collision; and a file whose
+// tag names a withheld season number is reported with that number's reason —
+// ReasonConfusableSeasonFolder, its Collision grouping it with the folder
+// beatsClaim picked, or ReasonBareSeasonIncomplete — rather than writing into
+// a season this call leaves alone. The episode number and title outrank the
+// filename's as episodeOf reads them. A file tagged with a season but no
+// episode keeps its filename's number, and that number joins the target
+// season's mode detection like any other written there: a stray "05 - x.mp4"
+// tagged into an absolutely numbered season can tip its mode, exactly as the
+// same file dropped into that season's folder would. A file tagged into a
+// different season than its folder's makes no bid for the folder's number
+// (claimSeasonFolders).
+//
 // The groups come back in map order, which is randomised. Ordering them is the
 // caller's job, which is what makes the season order a property of ParseSeries
 // rather than of however the disk was walked.
-func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare bool) (groups []*seasonGroup, withheld []int, unmatched []Unmatched) {
+func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare bool, embedded map[string]Embedded) (groups []*seasonGroup, withheld []int, unmatched []Unmatched) {
 	// Sorting up front is what makes the tie-breaks deterministic: the first
 	// file to claim an episode number keeps it — unless a lookalike of it
 	// claims the number too, see resolve — decided by this order rather than by
@@ -523,7 +599,7 @@ func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare
 	// the call, leaving what a complete scan indexed for it untouched.
 	bare := allowBare && !explicit && !truncated
 
-	claims := claimSeasonFolders(sorted, bare)
+	claims := claimSeasonFolders(sorted, bare, embedded)
 
 	for number, claim := range claims {
 		if claim.confusable {
@@ -533,12 +609,24 @@ func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare
 
 	bySeason := map[int]*seasonGroup{}
 
+	// placedByTag holds the paths whose embedded season places them, in path
+	// order, for the pass after this loop: whether the season they name is
+	// withheld is only settled once every bare folder has been met below.
+	var placedByTag []string
+
 	for _, filePath := range sorted {
+		entry := embedded[filePath]
 		found, reason, ok := seasonFolderOf(filePath, allowBare)
 
 		// Reported relative to the library root, which is what the index stores
 		// and what a scan report shows.
 		rooted := path.Join(seriesFolder, found.cleaned)
+
+		if entry.Season != nil && reason != ReasonPathNotRelative && !inWithheldFolder(found, ok, claims, bare, explicit) {
+			placedByTag = append(placedByTag, filePath)
+
+			continue
+		}
 
 		// A folder only the bare form reads, in a series where that form is off
 		// for this call. It says which rule turned it away rather than that it
@@ -556,7 +644,7 @@ func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare
 			if !slices.Contains(withheld, found.number) {
 				withheld = append(withheld, found.number)
 			}
-			withholdSeason(bySeason, found.number, found.fileName)
+			withholdSeason(bySeason, found.number, found.fileName, entry)
 
 			continue
 		}
@@ -595,7 +683,7 @@ func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare
 				Group:    path.Join(seriesFolder, claim.folderName),
 				Claimant: path.Join(seriesFolder, folderName),
 			}})
-			withholdSeason(bySeason, number, fileName)
+			withholdSeason(bySeason, number, fileName, entry)
 
 			continue
 		}
@@ -605,21 +693,57 @@ func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare
 			continue
 		}
 
-		written, episodeTitle, reason, ok := writtenNumber(fileName)
+		file, reason, ok := episodeOf(rooted, fileName, entry)
 		if !ok {
 			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: reason})
 
 			continue
 		}
 
-		group, seen := bySeason[number]
-		if !seen {
-			group = &seasonGroup{number: number, folderName: claim.folderName, title: claim.title}
-			bySeason[number] = group
+		addToSeason(bySeason, number, claims, file)
+	}
+
+	for _, filePath := range placedByTag {
+		entry := embedded[filePath]
+		// INVARIANT: only a path cleanRelative accepted is placed by tag, so ok
+		// is never false here.
+		cleaned, _ := cleanRelative(filePath)
+		rooted := path.Join(seriesFolder, cleaned)
+		number := *entry.Season
+
+		if slices.Contains(withheld, number) {
+			if claim := claims[number]; claim.confusable {
+				unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonConfusableSeasonFolder, Collision: Collision{
+					Group:    path.Join(seriesFolder, claim.folderName),
+					Claimant: rooted,
+				}})
+			} else {
+				unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonBareSeasonIncomplete})
+			}
+			// Reported, but still part of the season it names, so it raises
+			// the withheld season's anchor exactly as a file inside one of its
+			// folders would (#407).
+			withholdSeason(bySeason, number, path.Base(cleaned), entry)
+
+			continue
 		}
 
-		group.files = append(group.files, seasonFile{path: rooted, name: fileName, written: written, title: episodeTitle})
-		group.highest = max(group.highest, written)
+		file, reason, ok := episodeOf(rooted, path.Base(cleaned), entry)
+		if !ok {
+			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: reason})
+
+			continue
+		}
+
+		addToSeason(bySeason, number, claims, file)
+	}
+
+	// The second pass appended out of path order, and resolve breaks every tie
+	// by it. Stable, so a path handed in twice keeps both copies in place.
+	if len(placedByTag) > 0 {
+		for _, group := range bySeason {
+			slices.SortStableFunc(group.files, func(a, b seasonFile) int { return cmp.Compare(a.path, b.path) })
+		}
 	}
 
 	// Sorted here rather than once the claims are read: a truncated call adds
@@ -627,6 +751,81 @@ func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare
 	slices.Sort(withheld)
 
 	return slices.Collect(maps.Values(bySeason)), withheld, unmatched
+}
+
+// inWithheldFolder reports whether the season folder a path sits in — found,
+// with ok as seasonFolderOf returned them — is one groupBySeason withholds
+// whole: a bare folder on a truncated call that saw no word-form folder, or a
+// folder claiming a number under a lookalike name. A file there stays reported
+// whatever its embedded season says. bare and explicit are groupBySeason's own
+// series-wide settings. A bare folder turned away by a word-form one is not
+// withheld — it is refused, and a tag is free to place what it holds.
+func inWithheldFolder(found seasonPath, ok bool, claims map[int]seasonClaim, bare, explicit bool) bool {
+	if !ok {
+		return false
+	}
+	if found.bare && !bare {
+		return !explicit
+	}
+	return claims[found.number].confusable
+}
+
+// episodeOf reads one file's episode number and title, each field from the
+// file's embedded entry when it carries one and from fileName otherwise, and
+// builds the seasonFile groupBySeason places at rooted.
+//
+// An embedded episode number makes the file's digits irrelevant to its slot,
+// so it places a name with none; its title is then whatever the name holds,
+// read as though it followed a number. Without one, reason and ok carry
+// writtenNumber's contract unchanged.
+//
+// The anchor is read apart from the slot. A filename's own number stays the
+// file's contribution to the next season's anchor even when a tag outranks it
+// for the slot, because the anchor is the number as written (see the package
+// comment) and the untouched season after it was numbered against exactly
+// that: tagging an absolutely numbered season with its season-relative tves
+// must not renumber the season that follows. Only a name with no usable
+// number anchors on the tag.
+func episodeOf(rooted, fileName string, entry Embedded) (seasonFile, string, bool) {
+	written, title, reason, ok := writtenNumber(fileName)
+	anchor := written
+	tagged := entry.Episode != nil
+	if tagged {
+		// writtenNumber leaves the title empty only for a name with no digits at all;
+		// a number it refuses as too large or as zero still reports the title (#382).
+		if reason == ReasonNoEpisodeNumber {
+			title = titleAfterNumber(stripExtension(fileName))
+		}
+		if !ok {
+			anchor = *entry.Episode
+		}
+		written, ok = *entry.Episode, true
+	}
+	if !ok {
+		return seasonFile{}, reason, false
+	}
+
+	if embeddedTitle := EmbeddedTitle(entry.Title); embeddedTitle != nil {
+		title = *embeddedTitle
+	}
+
+	return seasonFile{path: rooted, name: fileName, written: written, anchor: anchor, title: title, tagged: tagged}, "", true
+}
+
+// addToSeason appends file to the season numbered number, creating the group
+// the first time the number is met. A group takes its folder name and title
+// from the folder that claimed the number, and has neither when no folder did
+// — a season only embedded tags name.
+func addToSeason(bySeason map[int]*seasonGroup, number int, claims map[int]seasonClaim, file seasonFile) {
+	group, seen := bySeason[number]
+	if !seen {
+		claim := claims[number]
+		group = &seasonGroup{number: number, folderName: claim.folderName, title: claim.title}
+		bySeason[number] = group
+	}
+
+	group.files = append(group.files, file)
+	group.highest = max(group.highest, file.anchor)
 }
 
 // inWordSeasonFolder reports whether filePath's first segment is a folder the
@@ -653,20 +852,22 @@ func inWordSeasonFolder(filePath string) bool {
 
 // withholdSeason records a file under a season number whose claimants collided
 // confusably: the file itself is already reported, so all it contributes is the
-// number written at the front of its name, raising the withheld group's
-// highest. That number is read through writtenNumber, exactly as groupBySeason
-// reads an indexed season's files, so a withheld season leaves the same anchor
-// it would have left had it been resolved (#407).
+// number written at the front of its name, or its embedded episode number,
+// raising the withheld group's highest. That number is read through episodeOf,
+// exactly as groupBySeason reads an indexed season's files, so a withheld
+// season leaves the same anchor it would have left had it been resolved
+// (#407).
 //
-// A file whose name yields no number contributes nothing, exactly as it would
-// to a season that was resolved — down to not creating the group: a season
-// whose files yield no number at all has no group either way, so it leaves the
+// A file that yields no number contributes nothing, exactly as it would to a
+// season that was resolved — down to not creating the group: a season whose
+// files yield no number at all has no group either way, so it leaves the
 // anchor where the season before it put it rather than resetting it to zero.
-func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string) {
-	// INVARIANT: this must stay writtenNumber, the reading groupBySeason gives
-	// an indexed season's files, or withholding a season moves the anchor it
-	// leaves. The reason is dropped because the path is already reported.
-	written, _, _, ok := writtenNumber(fileName)
+func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string, entry Embedded) {
+	// INVARIANT: this must stay episodeOf, the reading groupBySeason gives an
+	// indexed season's files, or withholding a season moves the anchor it
+	// leaves. The reason is dropped because the path is already reported, and
+	// the path itself because only the number is kept.
+	file, _, ok := episodeOf("", fileName, entry)
 	if !ok {
 		return
 	}
@@ -677,7 +878,7 @@ func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string) 
 		bySeason[number] = group
 	}
 
-	group.highest = max(group.highest, written)
+	group.highest = max(group.highest, file.anchor)
 }
 
 // claimSeasonFolders decides which folder owns each season number, before any
@@ -697,7 +898,15 @@ func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string) 
 // groupBySeason never reaches it either. allowBare is passed through to
 // seasonFolderOf, and must be the value groupBySeason itself reads with — the
 // series-wide one it settles, not the caller's opt-in — for that to hold.
-func claimSeasonFolders(sortedPaths []string, allowBare bool) map[int]seasonClaim {
+//
+// A file whose embedded season names another number is no bid for its
+// folder's: the tag takes it out of that season altogether, so a folder holding
+// nothing else must not win the number from a folder whose files do belong to
+// it, nor lend a season it has no file in its name. embedded is
+// Override.Embedded. A tag naming the folder's own number bids as before, so a
+// lookalike folder cannot shed its collision by tagging its files with the
+// season they already sit in.
+func claimSeasonFolders(sortedPaths []string, allowBare bool, embedded map[string]Embedded) map[int]seasonClaim {
 	claims := map[int]seasonClaim{}
 	folderNames := map[int][]string{}
 	// folderTitles holds each name's title beside folderNames, in the same
@@ -708,6 +917,9 @@ func claimSeasonFolders(sortedPaths []string, allowBare bool) map[int]seasonClai
 		// The reason is dropped: groupBySeason reports the same path with it.
 		found, _, ok := seasonFolderOf(filePath, allowBare)
 		if !ok {
+			continue
+		}
+		if season := embedded[filePath].Season; season != nil && *season != found.number {
 			continue
 		}
 
@@ -2176,7 +2388,10 @@ func seasonFolderOf(filePath string, allowBare bool) (seasonPath, string, bool) 
 // forced NumberingAbsolute that would break that invariant would store a
 // season-relative number at or below zero, so a forced NumberingAbsolute is
 // applied only when the same condition holds, and left unapplied — falling
-// back to whatever resolveMode itself decides — otherwise.
+// back to whatever resolveMode itself decides — otherwise. The other exception
+// is a group of nothing but tagged files: it has no filename numbers for any
+// mode to transform, so it is season-relative whatever forced says, and its
+// tagged numbers are never what decides the mode of a group that has others.
 func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season *ParsedSeason, withheld []EpisodeSlot, unmatched []Unmatched) {
 	if len(g.files) == 0 {
 		return nil, nil, nil
@@ -2185,15 +2400,31 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season
 	// The other half of the pair is g.highest, accumulated while the files were
 	// grouped. Both are needed by the rules in the package comment, and they are
 	// computed in different places, so a change to what counts toward one has to
-	// be made to the other.
-	lowest := g.files[0].written
+	// be made to the other — and they deliberately differ on one point. An
+	// embedded episode number is season-relative by definition, so it has no
+	// say in whether the folder's own names are numbered absolutely and is left
+	// out of lowest. highest takes each file's anchor instead, which is its
+	// filename's number whenever it has one, tagged or not — see episodeOf.
+	lowest, sawUntagged := 0, false
 	for _, file := range g.files {
-		lowest = min(lowest, file.written)
+		if file.tagged {
+			continue
+		}
+		if !sawUntagged || file.written < lowest {
+			lowest, sawUntagged = file.written, true
+		}
 	}
 
-	mode := resolveMode(lowest, prevMax)
-	if forced != "" && (forced != library.NumberingAbsolute || lowest > prevMax) {
-		mode = forced
+	// A season of nothing but tagged files has no names to detect a mode from,
+	// and every number in it is season-relative already — so that is its mode,
+	// whatever an override asks for, which would otherwise be applied to numbers
+	// it can never transform.
+	mode := library.NumberingSeasonRelative
+	if sawUntagged {
+		mode = resolveMode(lowest, prevMax)
+		if forced != "" && (forced != library.NumberingAbsolute || lowest > prevMax) {
+			mode = forced
+		}
 	}
 
 	// Every slot is judged before any file is placed, because whether the
@@ -2207,7 +2438,7 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season
 		// INVARIANT: the same call the placement loop below makes, so a verdict
 		// is keyed on exactly the slot that taken and the index's uniqueness key
 		// will use.
-		number, _ := resolveNumber(file.written, prevMax, mode)
+		number, _ := file.slot(prevMax, mode)
 		claimants[number] = append(claimants[number], file)
 	}
 
@@ -2243,8 +2474,17 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season
 			mixedScripts(files[0].shownInApp())) {
 			withheldSlot[number] = true
 			// resolveNumber maps each written number to one slot, so every
-			// claimant here wrote the same number and the first one speaks for all.
-			withheld = append(withheld, EpisodeSlot{Season: g.number, Episode: number, Written: files[0].written})
+			// untagged claimant here wrote the same number, and one of them
+			// speaks for the slot. A tagged claimant beside them in an absolute
+			// season carries the season-relative number instead, which is the
+			// slot's Episode already, so a caller matching a stored tagged row
+			// has that to compare against; only a slot whose every claimant is
+			// tagged takes the first one's.
+			written := files[0].written
+			if i := slices.IndexFunc(files, func(f seasonFile) bool { return !f.tagged }); i >= 0 {
+				written = files[i].written
+			}
+			withheld = append(withheld, EpisodeSlot{Season: g.number, Episode: number, Written: written})
 		}
 	}
 	slices.SortFunc(withheld, func(a, b EpisodeSlot) int { return cmp.Compare(a.Episode, b.Episode) })
@@ -2255,7 +2495,7 @@ func (g *seasonGroup) resolve(prevMax int, forced library.NumberingMode) (season
 	)
 
 	for _, file := range g.files {
-		number, absolute := resolveNumber(file.written, prevMax, mode)
+		number, absolute := file.slot(prevMax, mode)
 
 		// A slot whose winner has a lookalike is withheld whole, exactly as
 		// claimSeasonFolders withholds a season number: the byte comparison

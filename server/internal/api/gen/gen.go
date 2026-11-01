@@ -270,7 +270,8 @@ type DeviceToken struct {
 type Episode struct {
 	// AbsoluteNumber The episode's position within the whole series, kept alongside the
 	// season-relative number when the file's folder was numbered absolutely.
-	// Null otherwise. This normally matches the season's `numberingMode`,
+	// Null otherwise, and always null for an episode placed by its embedded
+	// episode tag. This normally matches the season's `numberingMode`,
 	// but when a second folder claims the same season number, the season
 	// takes the winning folder's mode while the losing folder's episodes
 	// keep theirs, so a `season-relative` season can list episodes that
@@ -285,8 +286,9 @@ type Episode struct {
 	// Example: 2026-08-01T09:00:00Z
 	AddedAt time.Time `json:"addedAt"`
 
-	// Description The plot text read from the episode's `.nfo` sidecar, when one sits
-	// beside the file. Omitted when there is none. The same plain-text form
+	// Description The description embedded in the episode's file, when it carries one,
+	// and otherwise the plot text read from its `.nfo` sidecar, when one
+	// sits beside the file. Omitted when there is neither. The same plain-text form
 	// and bounds as `Movie.description`. Carried here as well as on the
 	// episode detail because a season's episodes are only ever listed inside
 	// a series detail, never in a list response.
@@ -303,8 +305,9 @@ type Episode struct {
 	// Example: 5460.5
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
 
-	// EpisodeNumber The episode's position within its season, always season-relative. When
-	// the season is numbered absolutely this is the filename's number minus
+	// EpisodeNumber The episode's position within its season, always season-relative. A
+	// file's embedded episode tag is taken as it stands. Otherwise, when the
+	// season is numbered absolutely, this is the filename's number minus
 	// the previous season's highest, so `61` in a season following one that
 	// ended at `60` is episode 1.
 	//
@@ -355,7 +358,7 @@ type Episode struct {
 	// Example: mv_9f2c1a7b
 	SeasonId Id `json:"seasonId"`
 
-	// SeasonNumber The season this episode belongs to, from its containing folder.
+	// SeasonNumber The season this episode belongs to — the file's embedded season tag when it carries one, and otherwise its containing folder.
 	//
 	// Example: 4
 	SeasonNumber int `json:"seasonNumber"`
@@ -384,7 +387,7 @@ type Episode struct {
 	// Example: Inspector Morse
 	SeriesTitle string `json:"seriesTitle"`
 
-	// Title The episode title, parsed from the filename after the leading digits and separator.
+	// Title The episode title — the title tag embedded in the file when it carries one, and otherwise parsed from the filename after the leading digits and separator.
 	//
 	// Example: The Wench Is Dead
 	Title string `json:"title"`
@@ -401,7 +404,8 @@ type Episode struct {
 type EpisodeSummary struct {
 	// AbsoluteNumber The episode's position within the whole series, kept alongside the
 	// season-relative number when the file's folder was numbered absolutely.
-	// Null otherwise. This normally matches the season's `numberingMode`,
+	// Null otherwise, and always null for an episode placed by its embedded
+	// episode tag. This normally matches the season's `numberingMode`,
 	// but when a second folder claims the same season number, the season
 	// takes the winning folder's mode while the losing folder's episodes
 	// keep theirs, so a `season-relative` season can list episodes that
@@ -411,8 +415,9 @@ type EpisodeSummary struct {
 	// Example: 61
 	AbsoluteNumber *int `json:"absoluteNumber,omitempty"`
 
-	// Description The plot text read from the episode's `.nfo` sidecar, when one sits
-	// beside the file. Omitted when there is none. The same plain-text form
+	// Description The description embedded in the episode's file, when it carries one,
+	// and otherwise the plot text read from its `.nfo` sidecar, when one
+	// sits beside the file. Omitted when there is neither. The same plain-text form
 	// and bounds as `Movie.description`. Carried here as well as on the
 	// episode detail because a season's episodes are only ever listed inside
 	// a series detail, never in a list response.
@@ -429,8 +434,9 @@ type EpisodeSummary struct {
 	// Example: 5460.5
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
 
-	// EpisodeNumber The episode's position within its season, always season-relative. When
-	// the season is numbered absolutely this is the filename's number minus
+	// EpisodeNumber The episode's position within its season, always season-relative. A
+	// file's embedded episode tag is taken as it stands. Otherwise, when the
+	// season is numbered absolutely, this is the filename's number minus
 	// the previous season's highest, so `61` in a season following one that
 	// ended at `60` is episode 1.
 	//
@@ -473,7 +479,7 @@ type EpisodeSummary struct {
 	// Example: mv_9f2c1a7b
 	SeasonId Id `json:"seasonId"`
 
-	// SeasonNumber The season this episode belongs to, from its containing folder.
+	// SeasonNumber The season this episode belongs to — the file's embedded season tag when it carries one, and otherwise its containing folder.
 	//
 	// Example: 4
 	SeasonNumber int `json:"seasonNumber"`
@@ -494,7 +500,7 @@ type EpisodeSummary struct {
 	// Example: mv_9f2c1a7b
 	SeriesId Id `json:"seriesId"`
 
-	// Title The episode title, parsed from the filename after the leading digits and separator.
+	// Title The episode title — the title tag embedded in the file when it carries one, and otherwise parsed from the filename after the leading digits and separator.
 	//
 	// Example: The Wench Is Dead
 	Title string `json:"title"`
@@ -762,9 +768,10 @@ type Movie struct {
 	// Example: 2026-08-01T09:00:00Z
 	AddedAt time.Time `json:"addedAt"`
 
-	// Description The plot text read from the movie's `.nfo` sidecar, when one sits
-	// beside the file. Omitted when there is none, and cleared by the
-	// next scan once the sidecar is gone. Plain text: paragraphs are
+	// Description The description embedded in the movie's file, when it carries one,
+	// and otherwise the plot text read from its `.nfo` sidecar, when one
+	// sits beside the file. Omitted when there is neither, and cleared by
+	// the next scan once both are gone. Plain text: paragraphs are
 	// separated by `\n`, tabs are kept, every other control character is
 	// removed, and the text is cut to at most 4000 characters and 8 KiB.
 	// Untrusted, like every string here — render it as text.
@@ -824,7 +831,7 @@ type Movie struct {
 	// Progress The viewer's position in this movie. Omitted if they have not started it.
 	Progress *Progress `json:"progress,omitempty"`
 
-	// Title The movie's title, parsed from its filename — there is no online metadata scraping; descriptions come from `.nfo` sidecar files.
+	// Title The movie's title — the title tag embedded in the file when it carries one, and otherwise parsed from its filename. There is no online metadata scraping.
 	//
 	// Example: The Third Man
 	Title string `json:"title"`
@@ -834,7 +841,7 @@ type Movie struct {
 	// Example: 2026-08-01T09:00:00Z
 	UpdatedAt time.Time `json:"updatedAt"`
 
-	// Year The release year, when the filename carried one.
+	// Year The release year — the file's embedded date tag when it carries one, and otherwise the year in brackets in its filename, if any.
 	//
 	// Example: 1949
 	Year *int `json:"year,omitempty"`
@@ -900,12 +907,12 @@ type MovieSummary struct {
 	// Example: mv_9f2c1a7b
 	LibraryId Id `json:"libraryId"`
 
-	// Title The movie's title, parsed from its filename — there is no online metadata scraping; descriptions come from `.nfo` sidecar files.
+	// Title The movie's title — the title tag embedded in the file when it carries one, and otherwise parsed from its filename. There is no online metadata scraping.
 	//
 	// Example: The Third Man
 	Title string `json:"title"`
 
-	// Year The release year, when the filename carried one.
+	// Year The release year — the file's embedded date tag when it carries one, and otherwise the year in brackets in its filename, if any.
 	//
 	// Example: 1949
 	Year *int `json:"year,omitempty"`
@@ -1424,10 +1431,12 @@ type ScanStatus struct {
 	UnmatchedCount *int `json:"unmatchedCount,omitempty"`
 }
 
-// Season One season folder, and the episodes found inside it. The season number
+// Season One season of a series, and the episodes in it. The season number
 // comes from the folder name — `Season 01` or `Staffel 01`, or, in a
 // library configured to accept it, a bare number with a title such as
-// `04 - The Final Case` — and a filename never overrides it.
+// `04 - The Final Case` — and a filename never overrides it. A file's own
+// embedded season tag does: it places that file in the season it names,
+// which may then be a season no folder holds, with no title.
 type Season struct {
 	// Description The plot text read from the season folder's `season.nfo`, when there is
 	// one. Omitted when there is none. The same plain-text form and bounds as
@@ -1461,7 +1470,7 @@ type Season struct {
 	// Example: mv_9f2c1a7b
 	Id Id `json:"id"`
 
-	// Number The season number, read from the containing folder, which is authoritative.
+	// Number The season number, read from the containing folder or from its files' embedded season tags.
 	//
 	// Example: 4
 	Number int `json:"number"`
@@ -1574,7 +1583,7 @@ type Series struct {
 	// Seasons Every indexed season, ordered by season number.
 	Seasons []Season `json:"seasons"`
 
-	// Title The show's title, taken from its folder name under the library root.
+	// Title The show's title — the show name most of its episodes embed, when any embed one, and otherwise taken from its folder name under the library root.
 	//
 	// Example: Inspector Morse
 	Title string `json:"title"`
@@ -1650,7 +1659,7 @@ type SeriesSummary struct {
 	// Example: 8
 	SeasonCount int `json:"seasonCount"`
 
-	// Title The show's title, taken from its folder name under the library root.
+	// Title The show's title — the show name most of its episodes embed, when any embed one, and otherwise taken from its folder name under the library root.
 	//
 	// Example: Inspector Morse
 	Title string `json:"title"`

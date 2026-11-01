@@ -93,11 +93,12 @@ type Info struct {
 	// The descriptive tags the file carries about itself, read from ffprobe's
 	// format.tags (#598). Each is nil when the file has no such tag or one
 	// that does not survive cleaning or parsing; a probe never fails over one.
-	// They are recorded only — what takes precedence over the path and the
-	// .nfo sidecar is the scanner's business — and they are as writable by
-	// anyone on the share as a filename is, so text is cleaned the way a
-	// sidecar plot is — the one-line fields further cut to maxTagLineRunes —
-	// and none of it ever reaches PlayabilityReason.
+	// This package only records them; internal/scanner puts the title, year,
+	// description, show, season and episode ahead of the .nfo sidecar and the
+	// path when it indexes (#599, ADR 0021). They are as writable by anyone on
+	// the share as a filename is, so text is cleaned the way a sidecar plot is
+	// — the one-line fields further cut to maxTagLineRunes — and none of it
+	// ever reaches PlayabilityReason.
 
 	// TagTitle is the ©nam atom, ffprobe's title: a movie's or an episode's
 	// title, on one line.

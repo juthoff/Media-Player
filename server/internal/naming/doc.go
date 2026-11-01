@@ -1,12 +1,15 @@
-// Package naming derives titles and episode numbers from paths.
+// Package naming derives titles and episode numbers from paths, and from the
+// numbers and titles a file embeds about itself when a caller hands those over.
 //
-// There is no online metadata scraping in this server, so a path is the only
-// thing a title can come from. That makes this package nearly the whole of
-// what the index knows about a film beyond its bytes — the one exception is
-// the plot text internal/media reads from a Kodi-style .nfo sidecar, which
-// names nothing this package derives — and the reason it is deliberately
-// conservative: a parser that guesses is a library that is quietly wrong, and
-// nothing downstream can tell the difference.
+// There is no online metadata scraping in this server, so what a title can come
+// from is the file's own embedded tags, a Kodi-style .nfo sidecar beside it, and
+// its path — in that order of precedence, field by field (#599, ADR 0021). The
+// path is the one every file has, which makes this package the floor of what
+// the index knows about a title beyond its bytes, and the reason it is
+// deliberately conservative: a parser that guesses is a library that is quietly
+// wrong, and nothing downstream can tell the difference. The tags reach it
+// already read, through Override.Embedded; the sidecar names nothing this
+// package derives and never reaches it at all.
 //
 // Nothing here touches a filesystem. The functions take path strings and return
 // values — no os, no io/fs, no context, no clock, and no configuration this
@@ -42,7 +45,9 @@
 // The shape a series must have is <Season folder>/<file>, exactly two segments
 // below the series folder. A file loose in the series folder, a file under a
 // directory that is not a season folder, and a file nested deeper are all the
-// same answer: there is no season folder above it, so it cannot be placed.
+// same answer: there is no season folder above it, so it cannot be placed —
+// unless the file embeds its own season number, which places it wherever it
+// sits (see "What a file says about itself" below).
 //
 // A caller that could not hand over the whole series says so through
 // ParseSeries's truncated parameter, rather than silently passing a partial
@@ -191,15 +196,16 @@
 // "Season.04.The.Final.Cases" reads the same as the dash-separated spelling
 // above (#392).
 //
-// Season 0 is accepted, because the folder is authoritative and 0 is a number.
+// Season 0 is accepted, because the folder is authoritative over everything in
+// the path and 0 is a number.
 // It is excluded from the anchor chain, though: specials are numbered
 // independently of the run of episodes, and letting a bonus disc set the anchor
 // would make season 1 answerable to it.
 //
 // # Episode numbering
 //
-// The episode number is the leading run of digits in the filename and nothing
-// else. The rest of the name is a title, never a number. In particular there is
+// Read off a path, the episode number is the leading run of digits in the
+// filename and nothing else. The rest of the name is a title, never a number. In particular there is
 // no combined form: a leading 103 is episode 103, never season 1 episode 3.
 // Splitting digits that way is unresolvable without knowing which convention
 // wrote the file, and guessing it silently renumbers a whole series.
@@ -208,7 +214,8 @@
 // position within the whole series — and which one is resolved per season
 // folder, from the numbers themselves:
 //
-//   - The season number comes from the folder. A filename never overrides it.
+//   - The season number comes from the folder. A filename never overrides it;
+//     only an embedded season tag does.
 //   - For each folder, take the minimum and the maximum of its numbers.
 //   - A minimum at or below MaxSeasonRelativeStart reads as season-relative.
 //   - A minimum above the previous season's maximum reads as absolute, and the
@@ -282,8 +289,8 @@
 // per-season entry winning. Whatever it names replaces what the rules above
 // would have decided for that season folder.
 //
-// The seam is deliberately that narrow. An override stands in for resolveMode's
-// answer and nothing else — it does not change which files are placed, which
+// The seam is deliberately that narrow. A mode override stands in for
+// resolveMode's answer and nothing else — it does not change which files are placed, which
 // folder owns a season number, or what the next season is compared against,
 // since the anchor is the highest number as written rather than the resolved
 // one. A season forced to absolute with no anchor behind it therefore has
@@ -300,6 +307,43 @@
 // the refusal of ambiguous as something worth forcing, are internal/config's
 // rules; an Override that carries ambiguous anyway is applied as given, and one
 // naming a season this series does not have simply matches nothing.
+//
+// # What a file says about itself
+//
+// A file can carry its own season number, episode number and title — the MP4
+// atoms tvsn, tves and ©nam — and a caller that has read them hands them to
+// ParseSeries in Override.Embedded, keyed by path (#599). Each field a file
+// carries outranks the one its path would have given; a field it does not
+// carry is left to the path exactly as before, so an untagged library parses
+// as it always did. A path that does not stay below the series folder is
+// refused whatever it carries: that is containment, not naming.
+//
+// An embedded season places the file in that season wherever it sits — loose in
+// the series folder, nested deeper, under a folder that lost its number to
+// another, or under a bare folder a word-form one turned away — and a season
+// only tags name has no folder name and no title. An embedded episode number
+// replaces the filename's digits, and so places a name that has none. It is
+// season-relative by definition: it never reads as absolute and carries no
+// AbsoluteNumber, and it has no say in its folder's mode, so a season made only
+// of tagged files is season-relative whatever an override asks. It still counts
+// toward the anchor the next season reads, being the number the household's
+// file says it is. An embedded title replaces what followed the number, unless
+// it renders as nothing — EmbeddedTitle holds a tag to the rule a path title
+// already meets.
+//
+// Two scopes no tag can leave or enter. A file inside a withheld season folder
+// — a lookalike claimant, or a bare folder on a truncated call — stays reported
+// with that folder's reason, so a share writer cannot tag their way out of a
+// collision; and a file whose tag names a withheld season number is reported
+// with that number's reason rather than writing into a season this call leaves
+// alone. A tagged file and a path-numbered one claiming one slot are two
+// claimants like any other, settled by path order and the lookalike rules.
+//
+// A film's title and a series' title are not this package's to override.
+// internal/scanner puts a film's title tag ahead of ParseMovie's answer —
+// rescuing a film ParseMovie could not place — and the show name most of a
+// series' episodes embed ahead of ParsedSeries.Title, while the folder name
+// stays the series' key.
 //
 // # The results are this package's own types
 //
@@ -544,10 +588,12 @@
 // lookalike of it. A walk does not produce that, and de-duplicating
 // here would hide a caller sending the same file twice rather than fix it.
 //
-// A movie takes its title from its own filename only. A file named movie.mp4
-// inside a folder named Blade Runner (1982) is titled "movie", because reaching
-// for the folder is right for exactly one library layout and wrong for the one
-// this server is built around, where a movie root holds files.
+// Of its path, a movie takes its title from its own filename only. A file named
+// movie.mp4 inside a folder named Blade Runner (1982) is titled "movie", because
+// reaching for the folder is right for exactly one library layout and wrong for
+// the one this server is built around, where a movie root holds files. A title
+// tag the file carries is what fixes that, and it is applied by internal/scanner,
+// not here.
 //
 // A dot-segment that mixes a few ordinary bytes with an invalid UTF-8 byte
 // cannot always be told apart from a short foreign-language title fragment

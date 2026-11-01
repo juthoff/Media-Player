@@ -63,7 +63,8 @@
 // pass of its own (readSidecars) reads each one's plot and hands it to the
 // title passes as the title's description — keyed to the media file sharing
 // its base name, or to the series or season folder for tvshow.nfo and
-// season.nfo (#583, ADR 0016).
+// season.nfo (#583, ADR 0016). A description the media file embeds outranks
+// its own .nfo; see "Where a title's fields come from" below.
 //
 // An ordinary file or directory whose name starts with "." is never descended
 // into or reported on: a ".DS_Store" or a "._" AppleDouble resource fork is what
@@ -689,10 +690,11 @@
 // from content — costs a full read of every file on every scan, over the
 // network.
 //
-// Should the new name be one ParseMovie or ParseSeries rejects, that new
-// identifier never gets a movie or episode built for it — it is indexed all
-// the same, because ffprobe read it before the name was ever tried, and
-// reported all the same, because the name failed. The two are not in
+// Should the new name be one ParseMovie or ParseSeries rejects, and the file
+// carry no tag that places it anyway, that new identifier never gets a movie or
+// episode built for it — it is indexed all the same, because ffprobe read it
+// before the name was ever tried, and reported all the same, because the name
+// failed. The two are not in
 // tension with each other; it is the same state a duplicate episode slot
 // already leaves its loser in, not a gap the rename introduces.
 //
@@ -1199,6 +1201,37 @@
 // staleness this package already treats as a single run's problem to absorb,
 // not a reason to reopen partway through and risk resolving the second half
 // of a tree against a root the first half never saw.
+//
+// # Where a title's fields come from
+//
+// Three sources describe a title, and for every field this package fills from
+// them the order is the same: the tag the file embeds about itself, which the
+// probe recorded on its media_file row, then the .nfo sidecar beside it, then
+// its path or folder (#599, ADR 0021). A source that says nothing usable about
+// a field leaves it to the next, field by field, so a file that tags only its
+// year still takes its title from its name, and an untagged library indexes
+// exactly as its paths say.
+//
+// For a film, ©nam outranks the title naming.ParseMovie reads off the base
+// name, ©day the bracketed year, and the embedded synopsis the .nfo. A film
+// whose name yields no title is still indexed when its ©nam renders as
+// something, rather than reported; a path that is not relative is refused
+// whatever it carries. For an episode, tvsn, tves and ©nam go to
+// naming.ParseSeries through naming.Override.Embedded, which places and
+// numbers the file by them — a tagged file needs no season folder, and its
+// tagged number is season-relative, never absolute — and the embedded synopsis
+// outranks the episode's .nfo here, as for a film.
+//
+// A series' title is the show name, tvsh, carried by the most of its placed
+// episodes, a tie going to the name whose first carrier sorts first by path,
+// and the folder's parsed title when none carries one; the folder name stays
+// the series' key, so a retag renames the row rather than minting a new one.
+// A series' or season's description is its own .nfo's alone, whatever its
+// episodes embed.
+//
+// A tag is as writable as a filename, so it is held to the same refusals: a
+// title that renders as nothing is no title (naming.EmbeddedTitle), and no tag
+// can carry a file into or out of a season naming.ParseSeries withholds.
 //
 // # Numbering-mode overrides
 //

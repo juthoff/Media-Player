@@ -66,10 +66,11 @@ func isNumberSeparator(r rune) bool {
 // parseSeasonFolder reads a season number, and any title beyond it, out of a
 // directory name.
 //
-// The number is authoritative: it is what every file inside the folder is
-// attributed to, and nothing in a filename overrides it. Season 0 is accepted —
-// the folder says 0 and 0 is a number — but never anchors the numbering chain,
-// which ParseSeries is where to see.
+// The number is authoritative over the path: it is what every file inside the
+// folder is attributed to, and nothing in a filename overrides it — only a
+// file's own embedded season tag does, for that file (Embedded). Season 0 is
+// accepted — the folder says 0 and 0 is a number — but never anchors the
+// numbering chain, which ParseSeries is where to see.
 //
 // The title is whatever the name carried past the digits, tidied by
 // titleAfterNumber — see its own doc for the pipeline and its ordering. It is

@@ -11,10 +11,18 @@ import (
 
 // reconcileMovies turns the indexed files under a movie root into films.
 //
-// One file is one film. internal/naming reads the base name and nothing else,
-// which is deliberate: a movie root holds files, so reaching for the containing
-// folder would be right for one library layout and wrong for the one this
-// server is built around.
+// One file is one film. Each field is taken from the file's embedded tag when
+// it carries a usable one and from the path otherwise (#599): the title from
+// ©nam ahead of what naming.ParseMovie read off the base name, the year from
+// ©day ahead of the name's bracketed year, the description from the file's
+// own synopsis ahead of its .nfo sidecar. Of the path, internal/naming reads
+// the base name and nothing else, which is deliberate: a movie root holds
+// files, so reaching for the containing folder would be right for one library
+// layout and wrong for the one this server is built around. A title tag is
+// what rescues a badly named file instead, in every layout alike: a name that
+// yields no title is still indexed when the file's ©nam renders as something,
+// and reported only when it does not. A path that is not relative is never
+// rescued — that refusal is about containment, not naming.
 //
 // A film whose row would not change is not written. That is what keeps a rescan
 // of an untouched library from moving every updated_at in the table, and with it
@@ -23,9 +31,10 @@ import (
 // images are the thumbnails this scan cached, keyed by media file identifier and
 // produced by thumbnailAll. A file missing from it means "keep whatever the row
 // holds", which carryImage is what applies. desc is what this scan's sidecars
-// said, keyed by the file's relative path and produced by readSidecars; a
-// file missing from it means "no description", which descriptions.resolve
-// applies — the opposite rule, for the reason its own doc gives.
+// said, keyed by the file's relative path and produced by readSidecars, and
+// consulted only for a file with no embedded description; a file missing from
+// it means "no description", which descriptions.resolveTagged applies — the
+// opposite rule, for the reason descriptions.resolve's doc gives.
 func (s *Scanner) reconcileMovies(
 	ctx context.Context,
 	lib library.Library,
@@ -40,9 +49,16 @@ func (s *Scanner) reconcileMovies(
 		file := current[relPath]
 
 		parsed, unmatched := naming.ParseMovie(relPath)
+		tagTitle := naming.EmbeddedTitle(file.TagTitle)
 		if unmatched != nil {
-			findings = append(findings, finding{unmatched.Path, unmatched.Reason})
-			continue
+			// A name that yields no title is rescued by a title tag: the file
+			// says what it is even when its name does not. A path that is not
+			// relative is never rescued — that is a containment refusal, not a
+			// naming one, and no tag gets to talk its way past it.
+			if tagTitle == nil || unmatched.Reason == naming.ReasonPathNotRelative {
+				findings = append(findings, finding{unmatched.Path, unmatched.Reason})
+				continue
+			}
 		}
 
 		want := library.Movie{
@@ -51,6 +67,14 @@ func (s *Scanner) reconcileMovies(
 			Title:           parsed.Title,
 			Year:            parsed.Year,
 			DurationSeconds: file.DurationSeconds,
+		}
+		// Field by field, the tag first and the path behind it, so a file that
+		// tags only its year still takes its title from its name.
+		if tagTitle != nil {
+			want.Title = *tagTitle
+		}
+		if file.TagYear != nil {
+			want.Year = file.TagYear
 		}
 
 		have, known := index.movies[file.ID]
@@ -66,7 +90,7 @@ func (s *Scanner) reconcileMovies(
 			storedDescription = have.Description
 		}
 		want.ImageID = carryImage(images, file.ID, storedImage)
-		want.Description = desc.resolve(relPath, storedDescription)
+		want.Description = desc.resolveTagged(relPath, file.TagDescription, storedDescription)
 
 		if known && movieUnchanged(have, want) {
 			continue

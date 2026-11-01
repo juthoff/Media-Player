@@ -29,9 +29,10 @@
 // -show_format already prints the container's metadata as format.tags, so
 // nine descriptive fields — title, year, genre, description, show, season,
 // episode, episode identifier and media kind, the iTunes atoms ©nam through
-// stik — cost no second process (tags.go, #598). They are recorded, not acted
-// on: whether a tag outranks the path or the .nfo sidecar is the scanner's
-// call. A tag is untrusted text from the share, so it is cleaned the way a
+// stik — cost no second process (tags.go, #598). This package records them and
+// decides nothing from them; internal/scanner is what indexes from them, giving
+// a usable tag precedence over the .nfo sidecar and the path, field by field
+// (#599, ADR 0021). A tag is untrusted text from the share, so it is cleaned the way a
 // sidecar plot is, a number is range-checked, and anything that does not
 // survive either is nil rather than a failed probe. No tag reaches
 // PlayabilityReason.

@@ -151,11 +151,11 @@ Every setting has a working default and the file is optional, so `make run` star
 
 ## Episode numbering
 
-There is no online metadata scraping, so titles and episode numbers come from the file paths (a title's plot text comes from a sidecar file beside it — see [Descriptions](#descriptions)). Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.
+There is no online metadata scraping. A title's name, year and numbers come from the metadata the file carries about itself when it has any, and from its path otherwise — see [Embedded tags](#embedded-tags) — and its plot text from a sidecar file beside it when the file carries none (see [Descriptions](#descriptions)). The rules below are how a path is read. Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.
 
 This is resolved **per season folder**, not per file:
 
-1. The season number comes from the containing folder (`Season 01` / `Staffel 01`). The folder is authoritative; filenames never override it. A root with `bareSeasonFolders: true` also reads a bare number with a title, such as `04 - The Final Case`: one or two digits, a separator, and a title, so `2019 - Extras`, `1080p` and a lone `04` are still not seasons. A series holding any `Season`/`Staffel` folder reads none of its bare ones ([ADR 0020](docs/decisions/0020-read-bare-number-season-folders-behind-an-opt-in.md)).
+1. The season number comes from the containing folder (`Season 01` / `Staffel 01`). The folder is authoritative over the path; filenames never override it, and only a file's own season tag does. A root with `bareSeasonFolders: true` also reads a bare number with a title, such as `04 - The Final Case`: one or two digits, a separator, and a title, so `2019 - Extras`, `1080p` and a lone `04` are still not seasons. A series holding any `Season`/`Staffel` folder reads none of its bare ones ([ADR 0020](docs/decisions/0020-read-bare-number-season-folders-behind-an-opt-in.md)).
 2. The episode number is the **leading digit run** of the filename. The rest — separator, title — is ignored for numbering.
 3. For each season folder, compute the **min** and **max** of those numbers. Seasons are processed in order, and season 1 anchors the series.
 4. `min ≈ 1` → **season-relative**. This is normal for *any* season; a fourth season whose files start at `01` is not an anomaly.
@@ -201,9 +201,30 @@ An entry that would override nothing is refused rather than ignored, since it is
 
 Files that cannot be classified at all are recorded with a reason and reported. Nothing is silently dropped.
 
+## Embedded tags
+
+What an MP4 says about itself has the highest priority when it is indexed ([ADR 0021](docs/decisions/0021-embedded-tags-take-precedence.md)). Each field is taken from the first source that supplies it — the file's embedded tag, then its `.nfo` sidecar, then its path — and falls through on its own, so a file that tags only its year still takes its title from its name, and an untagged library indexes exactly as the rules above describe.
+
+| Field | Tag | Otherwise |
+|---|---|---|
+| Movie title | `©nam` | the filename |
+| Movie year | `©day` | the `(YYYY)` in the filename |
+| Episode title | `©nam` | what follows the filename's number |
+| Season number | `tvsn` | the season folder |
+| Episode number | `tves` | the filename's leading digits |
+| Description (movies, episodes) | `ldes`, then `desc`, then `©cmt` | the `.nfo` sidecar |
+| Series title | the `tvsh` most of its episodes carry | the folder name |
+
+- A tag year wins over the filename's even when they disagree. A tag that renders as nothing — only invisible characters — counts as absent.
+- A film whose name yields no title is indexed from its `©nam` rather than reported.
+- A series is still keyed by its folder; retagging a show renames it. When its episodes disagree on `tvsh`, the name most of them carry wins, a tie going to the one whose first file sorts first.
+- A season tag places a file wherever it sits below the series folder, even loose or in `Extras/`; a season only tags name has no folder name, no title and no `season.nfo`. A tagged episode number is season-relative: it is never read as absolute and does not decide the season's numbering mode, while the next season is still anchored on the numbers written on the files.
+- A tag never takes a file out of a season withheld for a lookalike folder name, nor puts one into it.
+- Two files that swap episode tags move in one scan.
+
 ## Descriptions
 
-The one piece of text a title carries that is not derived from its path is its plot, and it comes from the share too, never from the network: a scan reads the Kodi-style `.nfo` XML sidecar that Kodi and Jellyfin leave beside media, and stores its `<plot>` as the title's `description` ([ADR 0016](docs/decisions/0016-metadata-comes-from-sidecars-not-the-network.md)). The layout is Kodi's, with Jellyfin's season file:
+The one piece of text a title carries that is not derived from its name is its plot, and it comes from the share too, never from the network: a movie or an episode takes the description embedded in the file when it carries one ([Embedded tags](#embedded-tags)), and otherwise a scan reads the Kodi-style `.nfo` XML sidecar that Kodi and Jellyfin leave beside media, and stores its `<plot>` as the title's `description` ([ADR 0016](docs/decisions/0016-metadata-comes-from-sidecars-not-the-network.md)). The layout is Kodi's, with Jellyfin's season file:
 
 | Title | Sidecar | Root element |
 |---|---|---|
@@ -212,7 +233,7 @@ The one piece of text a title carries that is not derived from its path is its p
 | Season folder `Show/Season 01/` | `Show/Season 01/season.nfo` | `<season>` |
 | Episode `Show/Season 01/03 - Title.mp4` | `03 - Title.nfo` beside it | `<episodedetails>` (the first, if several) |
 
-The description is the text of the first `<plot>`, or of `<outline>` when there is no non-blank plot; it is trimmed, stripped of control characters other than newlines and tabs, and cut at 4000 characters or 8 KiB, whichever comes first. Nothing else in the file is read: **plot only** — titles, years and episode numbers keep coming from paths, and a sidecar never overrides them. The extension is matched without regard to case, a dot-prefixed `.nfo` is ignored like any hidden file, and a sidecar for a media file is keyed by its base name to a file the scan indexed, so a stray `.nfo` with no media beside it puts text on nothing.
+The description is the text of the first `<plot>`, or of `<outline>` when there is no non-blank plot; it is trimmed, stripped of control characters other than newlines and tabs, and cut at 4000 characters or 8 KiB, whichever comes first. Nothing else in the file is read: **plot only** — titles, years and episode numbers come from the file's tags and its path, and a sidecar never overrides them. The extension is matched without regard to case, a dot-prefixed `.nfo` is ignored like any hidden file, and a sidecar for a media file is keyed by its base name to a file the scan indexed, so a stray `.nfo` with no media beside it puts text on nothing.
 
 The sidecar is the source of truth and is re-read on every scan, with each read bounded at 64 KiB and a root's descriptions at 32 MiB in all. A row is rewritten only when the text differs, so a rescan of an untouched library still writes nothing; editing a sidecar changes the description on the next scan, and **removing one clears it** — unlike a thumbnail, which a scan that cannot regenerate keeps. A sidecar that cannot be parsed, or holds no plot, costs its title the description and nothing more: it is never a scan failure and never an entry in the unmatched report, only a debug line. A sidecar that is there but cannot be read — a permission refusal, an I/O error, a symbolic link in its place — says nothing about its content, so the title keeps the text it had, and the scan writes one warning per root counting such files.
 

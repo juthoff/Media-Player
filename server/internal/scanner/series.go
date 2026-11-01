@@ -174,9 +174,18 @@ const maxRootEpisodeSlotHeldFindings = 50
 //
 // desc is what this root's sidecars said, from readSidecars: a series takes
 // its tvshow.nfo's text by folder name, a season its season.nfo's by series
-// folder and season folder, and an episode its own .nfo's by path. A title
-// desc says nothing about is written with no description, unlike a missing
-// image — see descriptions.resolve.
+// folder and season folder, and an episode its own .nfo's by path when the
+// file embeds no description of its own, which outranks it. A season no
+// folder claims, placed only by its episodes' embedded season tags, has no
+// season folder and so no season.nfo. A title desc says nothing about is
+// written with no description, unlike a missing image — see
+// descriptions.resolve.
+//
+// What each file embeds outranks its path field by field (#599): planSeries
+// hands every tagged file's season, episode and title to naming.ParseSeries
+// through plan.parse, which places and numbers the episodes by them, and
+// upsertSeries titles the series by the show name its placed episodes embed.
+// The series folder stays the series' key whatever its title becomes.
 //
 // reapable is removeVanished's set of media_file rows this walk confirmed
 // gone, passed through to every writeEpisodes call so a present file stalled
@@ -360,15 +369,24 @@ func (s *Scanner) reconcileSeries(
 				// an operator deciding what to override needs to know which
 				// season it was. No path is logged — the folder names are what
 				// identify it.
+				// The number beside the folder name: a season only embedded tags
+				// name has no folder, and the number is then all there is.
 				s.logger.InfoContext(ctx, "a season's episode numbering could not be classified",
-					"library", lib.Name, "series", parsed.FolderName, "season", season.FolderName)
+					"library", lib.Name, "series", parsed.FolderName, "season", season.FolderName,
+					"number", season.Number)
 			}
 
 			// The season's sidecar is keyed by its folder under the series
 			// folder — descriptions' own rule — and only this loop knows both
-			// names, so the key is built here rather than in upsertSeason.
+			// names, so the key is built here rather than in upsertSeason. A
+			// season with no folder has no season.nfo to read, so it is handed
+			// no descriptions at all rather than a key that can match nothing.
 			seasonKey := parsed.FolderName + "/" + season.FolderName
-			seasonID, seasonChanged, err := s.upsertSeason(ctx, seriesID, season, index, desc, seasonKey)
+			seasonDesc := desc
+			if season.FolderName == "" {
+				seasonDesc = nil
+			}
+			seasonID, seasonChanged, err := s.upsertSeason(ctx, seriesID, season, index, seasonDesc, seasonKey)
 			if err != nil {
 				return nil, err
 			}
@@ -608,6 +626,12 @@ type seriesPlan struct {
 	// bareSeasonFolders is whether this library opted into bare-number season
 	// folders, handed to every naming.ParseSeries call through parse.
 	bareSeasonFolders bool
+	// embedded maps each series folder to what its tagged files embed about
+	// their season, episode and title, keyed by the same folder-relative path
+	// folders holds, and handed to naming.ParseSeries through parse (#599).
+	// Only a file carrying at least one of the three has an entry, so a folder
+	// with no such file has none, and an untagged library's map is empty.
+	embedded map[string]map[string]naming.Embedded
 	// findings are the report rows the grouping itself produced, in the order
 	// reconcileSeries has always appended them: files lying directly in the
 	// root, then one row per capped folder, then the files of every withheld
@@ -719,6 +743,7 @@ func (s *Scanner) planSeries(
 		rootTruncated:     walkTruncated || prunedIncomplete,
 		overrides:         s.numberingOverrides[lib.Name],
 		bareSeasonFolders: bareSeasonFolders,
+		embedded:          make(map[string]map[string]naming.Embedded),
 		index:             index,
 		scopes:            make(map[string]withheldScope),
 	}
@@ -747,6 +772,20 @@ func (s *Scanner) planSeries(
 		// The folder segment is stripped here and internal/naming joins it back
 		// on, so every path it returns is root-relative — the key current holds.
 		plan.folders[folder] = append(plan.folders[folder], below)
+
+		// Recorded for a capped file's predecessors only, like the path itself:
+		// a tag on a file the cap dropped describes nothing ParseSeries sees. TagShow
+		// is not among them: seriesShow reads it off current once episodes are placed.
+		if file := current[relPath]; file.TagSeason != nil || file.TagEpisode != nil || file.TagTitle != nil {
+			if plan.embedded[folder] == nil {
+				plan.embedded[folder] = make(map[string]naming.Embedded)
+			}
+			plan.embedded[folder][below] = naming.Embedded{
+				Season:  file.TagSeason,
+				Episode: file.TagEpisode,
+				Title:   file.TagTitle,
+			}
+		}
 	}
 	for _, folder := range slices.Sorted(maps.Keys(plan.capped)) {
 		plan.findings = append(plan.findings, finding{folder, ReasonSeriesFolderTruncated})
@@ -854,6 +893,9 @@ func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatch
 	// where logUnmatchedOverrides would take every folder for a configured one.
 	override := p.overrides[folder]
 	override.BareSeasonFolders = p.bareSeasonFolders
+	// The same reasoning keeps the folder's embedded tags out of overrides:
+	// they belong to its files this scan, not to the household's configuration.
+	override.Embedded = p.embedded[folder]
 
 	return naming.ParseSeries(folder, p.folders[folder], p.truncated(folder), override)
 }
@@ -936,6 +978,11 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 			}
 			for _, slot := range parsed.WithheldEpisodes {
 				scope.slots[writtenSlot{slot.Season, slot.Written}] = struct{}{}
+				// A claimant placed by its embedded episode number is stored with
+				// no absolute number, so episodeWritten reads its EpisodeNumber —
+				// the slot's season-relative number, which differs from Written in
+				// an absolute season holding untagged claimants too (#599).
+				scope.slots[writtenSlot{slot.Season, slot.Episode}] = struct{}{}
 			}
 		}
 		p.scopes[folder] = scope
@@ -955,15 +1002,25 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 	return false
 }
 
-// upsertSeries writes a series row when it is new, when its parsed detail moved,
-// when the image it carries did, or when its tvshow.nfo's text did, and
+// upsertSeries writes a series row when it is new, when its title or year
+// moved, when the image it carries did, or when its tvshow.nfo's text did, and
 // returns its identifier either way.
+//
+// The title is seriesShow's: the show name most of the placed episodes embed
+// when any carries a usable one, the title naming.ParseSeries read off the
+// folder otherwise, so retagging the episodes renames the series in place.
+// The row is keyed by parsed.FolderName either way. The year is the folder's
+// alone, and the description the tvshow.nfo's alone — no episode's embedded
+// description describes the series.
 //
 // The third case is the one that is easy to miss: a series whose title and year
 // are unchanged but which has just acquired its first thumbnail has to be
 // written, or the image would be computed on every scan and dropped on every
 // scan. The fourth is the same shape with a narrower fallback — see
 // descriptions.resolve.
+//
+// current is the root's indexed files by relative path, read for the tags of
+// the episodes parsed places.
 func (s *Scanner) upsertSeries(
 	ctx context.Context,
 	lib library.Library,
@@ -976,7 +1033,7 @@ func (s *Scanner) upsertSeries(
 	want := library.Series{
 		LibraryID:  lib.ID,
 		FolderName: parsed.FolderName,
-		Title:      parsed.Title,
+		Title:      seriesShow(parsed, current),
 		Year:       parsed.Year,
 	}
 
@@ -1007,6 +1064,58 @@ func (s *Scanner) upsertSeries(
 		return "", false, err
 	}
 	return stored.ID, true, nil
+}
+
+// seriesShow is the title a series row carries: the show name its episodes
+// embed (tvsh) when any of them carries a usable one, and the title
+// naming.ParseSeries read off the folder otherwise (#599).
+//
+// The episodes vote, and the name most of them carry wins, because one
+// mis-tagged file among a season of correctly tagged ones should not rename
+// the series. A tie goes to the name whose first carrier sorts first by path —
+// the same arbitrary-but-stable choice the parser's slot handling makes — so
+// the title does not flip between scans of an unchanged library. Only the
+// episodes parsed carries are counted, the set seriesImage walks too: a file
+// that was reported rather than placed has no say in what the series is
+// called.
+//
+// The folder name stays the series' key whatever this returns, so retagging a
+// show renames the row rather than minting a new one.
+func seriesShow(parsed naming.ParsedSeries, current map[string]library.MediaFile) string {
+	var paths []string
+	for _, season := range parsed.Seasons {
+		for _, episode := range season.Episodes {
+			paths = append(paths, episode.Path)
+		}
+	}
+	slices.Sort(paths)
+
+	// names keeps each show name in the order its first carrier sorts, so the
+	// scan below meets the tie-break's winner first.
+	votes := map[string]int{}
+	var names []string
+	for _, p := range paths {
+		show := naming.EmbeddedTitle(current[p].TagShow)
+		if show == nil {
+			continue
+		}
+		if votes[*show] == 0 {
+			names = append(names, *show)
+		}
+		votes[*show]++
+	}
+	if len(names) == 0 {
+		return parsed.Title
+	}
+
+	best := names[0]
+	for _, name := range names[1:] {
+		// Strictly greater, so an equal count leaves the earlier name standing.
+		if votes[name] > votes[best] {
+			best = name
+		}
+	}
+	return best
 }
 
 // upsertSeason writes a season row when it is new, when its parsed detail
@@ -1072,11 +1181,16 @@ type pendingEpisode struct {
 // written, because an episode can move between seasons and a queue that could
 // not see the write freeing its slot would give up on it.
 //
+// The season, episode number and title come from parsed, where
+// naming.ParseSeries already let each file's embedded tags outrank its path;
+// the description is the one field settled here, the file's embedded
+// description ahead of its .nfo (descriptions.resolveTagged).
+//
 // images are this scan's thumbnails, keyed by media file identifier, and an
 // episode missing from it keeps whatever its row already held. desc is this
 // scan's sidecar texts, keyed by the file's relative path, and an episode
-// missing from it has none — see descriptions.resolve for why the two fall
-// back differently.
+// with no embedded description that is missing from it has none — see
+// descriptions.resolve for why the two fall back differently.
 func pendingEpisodes(
 	seriesID, seasonID string,
 	parsed naming.ParsedSeason,
@@ -1120,7 +1234,7 @@ func pendingEpisodes(
 			storedDescription = have.Description
 		}
 		want.ImageID = carryImage(images, file.ID, storedImage)
-		want.Description = desc.resolve(parsedEpisode.Path, storedDescription)
+		want.Description = desc.resolveTagged(parsedEpisode.Path, file.TagDescription, storedDescription)
 
 		if known && episodeUnchanged(have, want) {
 			continue
@@ -1296,7 +1410,10 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // aside the files that have gone, which the reap below deals with, what is
 // left is genuinely a shift, and a
 // shift is a chain rather than a cycle: writing the end of the chain first
-// frees the next link.
+// frees the next link. Embedded episode numbers are the one source of a true
+// cycle — files trading tves with no path changing — and parkCycles
+// breaks each one at the stall below by parking a member at a free number,
+// after which it is a chain like any other (#599).
 //
 // Which end that is depends on the direction, and the scanner cannot know it
 // without modelling the whole permutation — so the passes alternate. Descending
@@ -1408,6 +1525,15 @@ func (s *Scanner) writeEpisodes(
 	// reapTried caps the early reap at one per call, which is what keeps the
 	// loop's termination argument intact: every other stall still returns.
 	reapTried := false
+	// parkTried caps cycle parking at one round per call, the same way. One is
+	// enough: the round parks a member of every cycle the stall holds, and no
+	// write this loop makes can close a new one — see parkCycles.
+	parkTried := false
+	// parking hands out the free episode numbers a cycle's member is parked at,
+	// counted from every number the queue wants as well as every one the index
+	// held, so a parked row never takes a slot anything this call writes later.
+	// Built from the whole queue here, before any of it is written and shrunk.
+	parking := newParkingSlots(queue, holders)
 
 	// episodes' backing array is sized once, at the widest a pass ever needs —
 	// the queue only shrinks pass over pass — and resliced below rather than
@@ -1493,6 +1619,24 @@ func (s *Scanner) writeEpisodes(
 					}
 				}
 			}
+			// A cycle — a blocked row whose slot is held by another blocked
+			// row, which wants a slot the first holds, and so on round — is
+			// broken by moving one member out of the way. Paths alone never
+			// make one, since a file keeps its number until it is renamed into
+			// another identity; embedded numbers do, two files trading tves
+			// without either path changing (#599).
+			if !parkTried {
+				parkTried = true
+				parked, err := s.parkCycles(ctx, blocked, holders, parking)
+				if err != nil {
+					return nil, changed, err
+				}
+				if parked > 0 {
+					changed = true
+					queue = blocked
+					continue
+				}
+			}
 			// Neither direction freed anything, so no later pass will either.
 			// holders still describes the index correctly here even though
 			// passes above may have written rows: naming's per-parse
@@ -1502,7 +1646,11 @@ func (s *Scanner) writeEpisodes(
 			// under this pre-write snapshot. isSameScanRival then judges each
 			// loser by that holder: a same-scan rival, or a row left standing.
 			// A queued sibling whose own move was blocked never wrote, so the
-			// snapshot still names it at its old slot (#468).
+			// snapshot still names it at its old slot (#468). A parked row is
+			// the one row this loop moves out from under the snapshot, and it
+			// cannot mislead it: every slot it held is wanted only by a member
+			// of its own cycle, and a cycle unrolls whole once one member is
+			// parked, so no loser reported here wants a slot a parked row held.
 			findings := make([]finding, 0, len(blocked))
 			slotHeld := 0
 			for _, item := range blocked {
@@ -1538,6 +1686,150 @@ func (s *Scanner) writeEpisodes(
 		queue = blocked
 	}
 	return nil, changed, nil
+}
+
+// parkingSlots hands out episode numbers no row in a season holds or is
+// queued to take, one season at a time, for parkCycles.
+type parkingSlots struct {
+	// next is, per season row identifier, the number the next park in that
+	// season takes: one past everything the index held there and everything
+	// the queue wants there, advanced past each number handed out.
+	next map[string]int
+	// wanted is the highest episode number the call's whole queue wants in
+	// each season, by season row identifier.
+	wanted map[string]int
+	// holders is the index's pre-write slot snapshot, read the first time a
+	// season is asked for, so a call that never parks never pays for it.
+	holders func() map[episodeSlot]slotHolder
+}
+
+// newParkingSlots seeds parkingSlots from a writeEpisodes call's whole queue
+// and the index's holders, before any of the queue is written.
+func newParkingSlots(queue []pendingEpisode, holders func() map[episodeSlot]slotHolder) *parkingSlots {
+	wanted := make(map[string]int)
+	for _, item := range queue {
+		wanted[item.episode.SeasonID] = max(wanted[item.episode.SeasonID], item.episode.EpisodeNumber)
+	}
+	return &parkingSlots{next: make(map[string]int), wanted: wanted, holders: holders}
+}
+
+// take returns a free episode number in the season seasonID names and marks
+// it taken.
+func (p *parkingSlots) take(seasonID string) int {
+	number, seeded := p.next[seasonID]
+	if !seeded {
+		number = p.first(seasonID)
+	}
+	p.next[seasonID] = number + 1
+	return number
+}
+
+// first is the first number a season hands out: one past the highest number
+// the queue wants there and the highest the index held there.
+func (p *parkingSlots) first(seasonID string) int {
+	highest := p.wanted[seasonID]
+	for slot := range p.holders() {
+		if slot.seasonID == seasonID {
+			highest = max(highest, slot.number)
+		}
+	}
+	return highest + 1
+}
+
+// parkCycles breaks every slot cycle among blocked, a fully stalled pass's
+// rows, and returns how many rows it parked to do so.
+//
+// Each blocked row points at the blocked row whose stored row holds the slot
+// it wants, or at nothing when the holder is not one of them; since a slot
+// has one holder and naming lets one row want it, the links form chains and
+// cycles and nothing else, and one walk with a mark per row finds every cycle
+// in time linear in blocked. A chain that ends anywhere but back at itself —
+// at a row this call never queued, a withheld claimant's or a stale one's — is
+// left to be reported as it always was: parking a link of it would renumber
+// rows that have no way into their own slot (#468). Rows are walked in
+// blocked's order — the ascending pass's — and each cycle parks the first
+// member that walk meets, so the choice is the same on every scan.
+//
+// A parked member is written at a parking number in the season it is moving
+// to — a slot nothing held and nothing in this call wants — which frees the
+// slot its stored row sat in. Every cycle's member is parked in the one
+// UpsertMany, so a season retagged into many independent swaps costs a
+// constant number of passes rather than a few per swap. The retry then writes
+// the rows that wanted those slots, each cycle unrolls as a chain, and the
+// parked members are written into their own wanted slots last. Between those
+// writes a parked row reads at its parking number, which a client listing the
+// season in that instant may see; the scan's last write for the series leaves
+// it where it belongs. No write this loop makes afterwards can close a new
+// cycle — a written row leaves the queue, and the slots the rest want do not
+// change — which is why writeEpisodes parks only once.
+//
+// A parked member keeps every other field of the row it wants, so the park is
+// the same row one number off rather than a different one, and its
+// identifier — what progress joins on — does not move. A park that itself
+// conflicts, which a correct parking number makes impossible, is simply not
+// counted: its cycle stays blocked and is reported as it would have been.
+func (s *Scanner) parkCycles(
+	ctx context.Context,
+	blocked []pendingEpisode,
+	holders func() map[episodeSlot]slotHolder,
+	parking *parkingSlots,
+) (int, error) {
+	queued := make(map[string]int, len(blocked))
+	for i, item := range blocked {
+		queued[item.episode.MediaFileID] = i
+	}
+	next := make([]int, len(blocked))
+	for i, item := range blocked {
+		next[i] = -1
+		holder, held := holders()[episodeSlot{item.episode.SeasonID, item.episode.EpisodeNumber}]
+		if !held {
+			continue
+		}
+		if j, inQueue := queued[holder.fileID]; inQueue && j != i {
+			next[i] = j
+		}
+	}
+
+	// walkedBy records which start's walk first reached each row, 0 meaning
+	// none yet: meeting a row the same walk already reached means the walk has
+	// closed a cycle, while meeting one an earlier walk reached means it has
+	// joined a path already accounted for.
+	walkedBy := make([]int, len(blocked))
+	var parked []library.Episode
+	for start := range blocked {
+		at := start
+		for at >= 0 && walkedBy[at] == 0 {
+			walkedBy[at] = start + 1
+			at = next[at]
+		}
+		if at < 0 || walkedBy[at] != start+1 {
+			continue
+		}
+		// at is on the cycle this walk closed, and the first of its members
+		// the walk met.
+		park := blocked[at].episode
+		park.EpisodeNumber = parking.take(park.SeasonID)
+		parked = append(parked, park)
+	}
+	if len(parked) == 0 {
+		return 0, nil
+	}
+
+	results, err := s.db.Episodes().UpsertMany(ctx, parked)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, result := range results {
+		if result.Err != nil {
+			if !errors.Is(result.Err, storage.ErrConflict) {
+				return count, result.Err
+			}
+			continue
+		}
+		count++
+	}
+	return count, nil
 }
 
 // reapableHolders returns the media_file identifiers, sorted and without

@@ -6,6 +6,8 @@ Accepted 2026-10-29, for [#583](https://github.com/juthoff/Media-Player/issues/5
 [0001](0001-server-does-not-run-on-the-nas.md) and [0006](0006-lan-only-plain-http.md), which
 both stand: the share stays read-only and the server still makes no connection beyond the LAN.
 This record settles where a title's descriptive text may come from, given those two.
+Superseded in part by [0021](0021-embedded-tags-take-precedence.md): a movie's or an episode's own
+embedded tags now outrank its sidecar and its path, field by field.
 
 ## Context
 

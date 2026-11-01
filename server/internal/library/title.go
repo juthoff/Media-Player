@@ -53,19 +53,22 @@ type Movie struct {
 	// back. The delete lands only once MediaFileRepo.ReapTombstoned takes the
 	// file, a retention window later.
 	MediaFileID string
-	// Title is the display title parsed from the filename.
+	// Title is the display title: the file's own title tag when it carries one
+	// that renders, the title parsed from the filename otherwise.
 	Title string
-	// Year is the release year, when the filename carried one.
+	// Year is the release year: the file's date tag's year when it carries
+	// one, the filename's bracketed year otherwise, nil when neither does.
 	Year *int
 	// DurationSeconds is the runtime, repeated from the probed media details so
 	// that a list page can render without a second query per row.
 	DurationSeconds *float64
 	// ImageID is the cached thumbnail, absent until a scan has generated one.
 	ImageID *string
-	// Description is the plot text the film's .nfo sidecar carried on the last
-	// scan. Nil when there was none, or when the sidecar has since gone: the
-	// file beside the media is the source of truth, so a scan that no longer
-	// finds one clears this rather than carrying the stale text forward.
+	// Description is the plot text the film's own synopsis tag carried on the
+	// last scan, or failing that its .nfo sidecar's. Nil when there was
+	// neither, or when both have since gone: the file and the sidecar beside
+	// it are the source of truth, so a scan that no longer finds either clears
+	// this rather than carrying the stale text forward.
 	Description *string
 	// AddedAt is when the scanner first indexed this film.
 	AddedAt time.Time
@@ -84,7 +87,8 @@ type Series struct {
 	// natural key — a series is its folder — and is kept separate from Title so
 	// that a parsed or overridden title can change without moving anything.
 	FolderName string
-	// Title is the display title parsed from the folder name.
+	// Title is the display title: the show name most of its episodes embed
+	// when any carries one, the title parsed from the folder name otherwise.
 	Title string
 	// Year is the first-broadcast year, when the folder name carried one.
 	Year *int
@@ -116,19 +120,22 @@ type Series struct {
 	EpisodeCount int
 }
 
-// Season is one numbered folder inside a series.
+// Season is one numbered season inside a series: a season folder, or a season
+// only its episodes' embedded season tags name.
 type Season struct {
 	// ID is the opaque identifier the API exposes.
 	ID string
 	// SeriesID is the series this season belongs to.
 	SeriesID string
-	// Number is the season number read from the containing folder, which is
-	// authoritative — the scanner never infers it from the files inside.
+	// Number is the season number, read from the season folder's name or from
+	// the embedded season tag of the files placed in it. Nothing in a filename
+	// overrides a folder's number; a file's season tag does, for that file.
 	Number int
-	// FolderName is the directory name below the series folder.
+	// FolderName is the directory name below the series folder. Empty for a
+	// season no folder claims.
 	FolderName string
 	// Title is whatever the folder name carried beyond the number. Nil when it
-	// carried nothing else.
+	// carried nothing else, and for a season with no folder.
 	Title *string
 	// NumberingMode is how this folder's episode numbers are read. Every season
 	// has a resolved mode; ambiguous is a value, not an absence.
@@ -176,20 +183,24 @@ type Episode struct {
 	// whichever way the folder itself was numbered.
 	EpisodeNumber int
 	// AbsoluteNumber is the number as written on the file, kept when the file's
-	// folder was numbered absolutely as the row was written, and nil otherwise.
+	// folder was numbered absolutely as the row was written, and nil otherwise
+	// — always nil for an episode numbered by its embedded episode tag, which
+	// is season-relative by definition.
 	// It normally matches the season's NumberingMode, but a season row a
 	// winning folder relabelled keeps the losing folder's rows, so a
 	// season-relative season can hold episodes that carry one.
 	AbsoluteNumber *int
-	// Title is the display title parsed from the filename.
+	// Title is the display title: the file's own title tag when it carries one
+	// that renders, the title parsed from the filename otherwise.
 	Title string
 	// DurationSeconds is the runtime, repeated from the probed media details so
 	// a season listing needs no extra query per episode.
 	DurationSeconds *float64
 	// ImageID is the cached thumbnail, absent until a scan has generated one.
 	ImageID *string
-	// Description is the plot text the episode's .nfo sidecar carried on the
-	// last scan. Nil when there was none — see Movie.Description.
+	// Description is the plot text the episode's own synopsis tag carried on
+	// the last scan, or failing that its .nfo sidecar's. Nil when there was
+	// neither — see Movie.Description.
 	Description *string
 	// AddedAt is when the scanner first indexed this episode.
 	AddedAt time.Time

@@ -10,6 +10,7 @@ import (
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // sidecarsUnreadableWarning is the one line per root the description pass
@@ -90,6 +91,25 @@ func (d *descriptions) resolve(key string, stored *string) *string {
 		return stored
 	}
 	return nil
+}
+
+// resolveTagged is resolve for a title backed by a media file of its own — a
+// movie or an episode — whose embedded description, tag, outranks the sidecar
+// (#599). A tag that renders as something is the answer and the sidecar is not
+// consulted; a nil one, or one naming.VisiblyEmpty refuses, leaves the choice
+// to resolve exactly as before, so a file carrying no usable description is
+// described by its .nfo as it always was.
+//
+// The stored value matters only on resolve's unreadable-sidecar path: with a
+// tag in hand the file itself is the source of truth, and nothing a flaky
+// mount does to the sidecar beside it can move the row.
+func (d *descriptions) resolveTagged(key string, tag, stored *string) *string {
+	// The same rule a title tag is held to: a synopsis that renders as
+	// nothing describes nothing, and must not outrank a sidecar that does.
+	if tag != nil && !naming.VisiblyEmpty(*tag) {
+		return tag
+	}
+	return d.resolve(key, stored)
 }
 
 // readSidecars reads every Kodi-style .nfo the walk collected under one root
