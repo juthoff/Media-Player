@@ -1470,6 +1470,20 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:     3,
 	},
 	{
+		// #601: the series-folder withholding for a series keyed by the show
+		// its files embed, tiered with its folder counterpart.
+		name:           "shows under lookalike names outrank junk",
+		namingConstant: "ReasonConfusableShow",
+		reason:         naming.ReasonConfusableShow,
+		want:           3,
+	},
+	{
+		name:     "a lookalike show's indexed claimant ranks with its base reason",
+		constant: "ReasonConfusableShowIndexed",
+		reason:   ReasonConfusableShowIndexed,
+		want:     3,
+	},
+	{
 		// The bulk of a pathological Extras tree, and so the entries the cap
 		// exists to drop first.
 		name:     "an extension this server does not play is ordinary junk",

@@ -158,6 +158,16 @@ const (
 	// different member: every folder withheld is a lookalike of another.
 	ReasonConfusableSeriesFolder = "this series folder's name looks the same as another series folder's in this library"
 
+	// ReasonConfusableShow is ReasonConfusableSeriesFolder for a series keyed
+	// by show (#601): a TV-Show-tagged file whose embedded show name renders
+	// the same as another show's in the same library — "Die Anfänge" tagged once
+	// decomposed and once precomposed, or with a zero-width character spliced
+	// in. Like the folder reason it folds no scripts (#503). Withheld whole for
+	// the same reason — two tiles that read alike, one of them anybody with
+	// write access to the share can plant — and reported, under ClaimShows, at
+	// the file's own path, since a show has no folder.
+	ReasonConfusableShow = "this file's embedded show name looks the same as another show's in this library"
+
 	// ReasonPathNotRelative is a path that is empty, absolute, or climbing out
 	// of the library root, or a series folder that is not a single directory
 	// below it. Nothing upstream should produce one; rejecting them all here is

@@ -2,15 +2,17 @@ package library
 
 import "time"
 
-// Type is what a configured library root holds. Each root declares its own
-// type, so the scanner never has to infer movie-versus-series from the shape of
-// a path.
+// Type is what a configured library root holds by default. Each root declares
+// its own type, so the scanner never has to infer movie-versus-series from the
+// shape of a path; a file's own embedded media kind outranks it, so a movie
+// root can hold series and a series root films (ADR 0022).
 type Type string
 
 const (
-	// TypeMovie is a root whose immediate children are films.
+	// TypeMovie is a root whose files are films unless they say otherwise.
 	TypeMovie Type = "movie"
-	// TypeSeries is a root whose immediate children are series folders.
+	// TypeSeries is a root whose immediate children are series folders, and
+	// whose files are episodes unless they say otherwise.
 	TypeSeries Type = "series"
 )
 

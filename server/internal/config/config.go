@@ -464,9 +464,11 @@ type Runtime struct {
 
 // Library is one configured root of the collection.
 //
-// The root declares what it holds, which is the whole point of the shape: the
-// scanner never has to infer movie-versus-series from the shape of a path, and
-// adding a location is a line of configuration rather than a code change.
+// The root declares what it holds by default, which is the whole point of the
+// shape: the scanner never has to infer movie-versus-series from the shape of a
+// path — a file's embedded media kind is the only thing that outranks it (ADR
+// 0022) — and adding a location is a line of configuration rather than a code
+// change.
 type Library struct {
 	// Name is the display name, surfaced in scan reports.
 	Name string

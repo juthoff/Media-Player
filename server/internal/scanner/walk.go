@@ -408,11 +408,10 @@ const maxWalkedFiles = 200_000
 // 64 MiB of such paths would reach ReplaceForLibrary as up to 384 MiB of
 // escaped copies, held beside the raw ones — the documented worst case,
 // missed by a factor the household never sees. So reportedWidth charges each
-// ordinary file path at the length its root's report writes it (#547): on a
-// series root, the length EscapeLookalikePath writes it, the wider of the two
-// forms and the one any indexed file there can end up reported in; on a movie
-// root, which never writes a lookalike row (see dedupeFindings), the length
-// EscapeControlAndBidi writes it. Neither length is ever less than the raw
+// ordinary file path at the length EscapeLookalikePath writes it, the wider of
+// the two forms and the one any indexed file can end up reported in — on a
+// movie root too, since #601 lets one hold a series of TV-Show-tagged files.
+// That length is never less than the raw
 // one: the raw copies the walk holds stay under this budget, and the escaped
 // copies dedupeFindings adds beside them are under it too. What the walk and
 // the report hold between them at peak is therefore at most twice this figure
@@ -423,22 +422,21 @@ const maxWalkedFiles = 200_000
 // Han, Kana, Bopomofo, Hangul — is written exactly as it is, so 200,000
 // entries at 300 such bytes still cost the ~60 MB above. A share a Mac wrote
 // decomposed costs a little more, each combining mark at seven or eight bytes
-// rather than its own two or three. On a series root, so does a path mixing
+// rather than its own two or three. So does a path mixing
 // scripts beyond those combinations, each letter outside its dominant script
 // spelled out (#504) — a Cyrillic or Greek letter in a Latin path at seven
 // bytes rather than two, a Latin letter in a Cyrillic path at six rather than
 // one — and a path with no Latin letter, nor one of a script that may stand
 // beside Latin, is spelled out letter by letter (#533), each two-byte
-// Cyrillic, Greek or Arabic letter at seven bytes. A series library named
-// wholly in such a script therefore holds fewer files under this bound: a
-// 300-byte path of about 130 such letters is charged about 950 bytes, so the
+// Cyrillic, Greek or Arabic letter at seven bytes. A library named wholly in
+// such a script, of either type, therefore holds fewer files under this bound:
+// a 300-byte path of about 130 such letters is charged about 950 bytes, so the
 // walk truncates after roughly 70,000 of them rather than maxWalkedFiles'
 // 200,000 — still several times a household's video library, and the price of
-// their report rows reading apart from a Latin twin's. A movie root pays none
-// of that: its rows are written in the ordinary form, which leaves letters of
-// every script as they are, so a film library named wholly in Cyrillic, Greek
-// or Arabic is charged its raw bytes and 200,000 entries at 300 of them still
-// cost the ~60 MB above (#547). A root of control-character names
+// their report rows reading apart from a Latin twin's. From #547 to #601 a
+// movie root was spared that, charged the ordinary form's raw-letter width
+// because it could raise no lookalike row; reportedWidth's doc says why it no
+// longer is. A root of control-character names
 // trips this bound after as little as a sixth of the raw volume an ordinary
 // root affords — about 11 MiB of it — which is the point: the report those
 // names would produce is the thing being bounded.
@@ -491,11 +489,11 @@ const maxWalkedBytes = 64 << 20
 // retuned.
 //
 // The written width here is naming.EscapedLookalikeWidth's whatever the root's
-// kind — the width reportedWidth charges a series root's files against
-// maxWalkedBytes, not the kind-dependent one it charges a movie root's. A
+// kind — the width reportedWidth charges every root's files against
+// maxWalkedBytes. A
 // pruned path is only ever reported under ReasonSubtreeTooDeep or
 // ReasonSubtreeUnreadable, or not at all for a hidden directory, and neither is
-// a lookalike reason — but on a series root dedupeFindings also writes an
+// a lookalike reason — but dedupeFindings also writes an
 // ordinary row in the lookalike form when its raw path draws like a surviving
 // lookalike row's in the same report (#494), and any number of distinct raw
 // names can draw like one claimant, so a pruned row there is not bound to the
@@ -512,15 +510,10 @@ const maxWalkedBytes = 64 << 20
 // measuring once it refuses — so a bare flood of mkdir calls buys transient
 // allocation bounded by this budget, not retained memory.
 //
-// Two classes of pruned path are over-charged by that one width, deliberately.
-// A hidden directory is never reported at all and so can only ever cost its
-// raw copy. A movie root's pruned rows are always written in the ordinary
-// form, since no lookalike row is ever beside them to draw like (see
-// reportedWidth), so there the lookalike width bills escapes the report never
-// writes — the cost #547 removed from a movie root's files, left in place for
-// its pruned paths. Both are kept so one width covers every path this budget
-// prices rather than splitting it by a distinction the bound gains nothing
-// from.
+// One class of pruned path is over-charged by that width, deliberately: a
+// hidden directory is never reported at all and so can only ever cost its raw
+// copy. It is kept so one width covers every path this budget prices rather
+// than splitting it by a distinction the bound gains nothing from.
 //
 // Unlike maxWalkedBytes, spending this budget does not stop the walk: past
 // this many bytes, chargePruned simply stops granting further skipped or
@@ -548,39 +541,35 @@ const maxWalkedBytes = 64 << 20
 const maxPrunedBytes = maxWalkedBytes
 
 // reportedWidth is what one ordinary file path costs against maxWalkedBytes:
-// the length kind's report writes it at, never less than the raw length
-// (#493).
+// the length a report writes it at, never less than the raw length (#493).
 //
-// On a series root that is naming.EscapeLookalikePath's length, the wider of
-// the two forms a report row can take. Any file kept there can end up a
-// lookalike claimant — every ReasonConfusable* finding is raised on an indexed
-// file's path — so the lookalike width is the honest worst case, and charging
-// it keeps both the raw copy the walk holds and the escaped copy
-// dedupeFindings later adds inside the one budget. A path mixing scripts
-// beyond the combinations UTS #39 lets mix is wider than its raw length, each
-// letter outside its dominant script charged at its escape (#504), and so is a
-// path whose letters are in no script that may stand beside Latin — one wholly
-// in Cyrillic, Greek or Arabic, say — every letter of which is charged at its
-// escape (#533).
+// That is naming.EscapeLookalikePath's length, the wider of the two forms a
+// report row can take. Any file kept can end up a lookalike claimant — every
+// ReasonConfusable* finding is raised on an indexed file's path — so the
+// lookalike width is the honest worst case, and charging it keeps both the
+// raw copy the walk holds and the escaped copy dedupeFindings later adds
+// inside the one budget. A path mixing scripts beyond the combinations UTS #39
+// lets mix is wider than its raw length, each letter outside its dominant
+// script charged at its escape (#504), and so is a path whose letters are in
+// no script that may stand beside Latin — one wholly in Cyrillic, Greek or
+// Arabic, say — every letter of which is charged at its escape (#533).
 //
-// On any other root it is naming.EscapeControlAndBidi's length (#547). Only a
-// series root's plan raises lookalike rows — scanRoot builds one for no other
-// kind, so dedupeFindings has no claimant to draw a movie root's row towards
-// (#494) and writes every row it gets in the ordinary form. Charging the
-// lookalike width there would bill a film library named in Cyrillic, Greek or
-// Arabic three and a half times its raw bytes for escapes its report never
-// writes. kind is tested with plansSeries, the same test scanRoot makes before
-// building a plan, so the two cannot disagree about which roots get one.
+// Every root is charged it, whatever its type. From #547 to #601 a movie root
+// was charged naming.EscapeControlAndBidi's narrower length instead, since
+// only a series root's plan raised lookalike rows; a TV-Show-tagged file can
+// now give a movie root a series of its own, whose slots raise them too, and
+// whether one will is not known until the probe pass, long after the walk has
+// spent its budget. The price is a film library named wholly in Cyrillic,
+// Greek or Arabic truncating at roughly maxWalkedBytes' 70,000 files rather
+// than maxWalkedFiles' 200,000.
 //
-// For a path with nothing to escape, almost every path a household has, both
-// widths are the raw length.
+// For a path with nothing to escape, almost every path a household has, the
+// width is the raw length.
 //
-// Both measures run the escaper's own marking passes and sum what they would
-// write, so each width is read off naming's rules rather than off a second
+// The measure runs the escaper's own marking passes and sums what it would
+// write, so the width is read off naming's rules rather than off a second
 // copy of them kept in step by hand, and no string is built to be measured and
-// dropped (#490). naming.EscapedControlAndBidiWidth allocates nothing for a
-// path with nothing to escape, and one tokens slice for any other.
-// naming.EscapedLookalikeWidth always builds one tokens slice, eight bytes per
+// dropped (#490). naming.EscapedLookalikeWidth always builds one tokens slice, eight bytes per
 // rune (#498), released at once; its NFC segment checks allocate nothing for
 // ASCII text and once for each segment holding anything else, and its script
 // count spills to the heap only for a path spelling more than four scripts. A
@@ -594,21 +583,8 @@ const maxPrunedBytes = maxWalkedBytes
 // escape) at its escaped width would bill every space in an ordinary
 // library's names six times over, and every mark of a decomposed one, and
 // could trip the budget on a large library with nothing to escape at all.
-func reportedWidth(relPath string, kind library.Type) int {
-	if plansSeries(kind) {
-		return naming.EscapedLookalikeWidth(relPath)
-	}
-	return naming.EscapedControlAndBidiWidth(relPath)
-}
-
-// plansSeries reports whether scanRoot builds a series plan for a root of
-// kind — and so whether that root's report can hold a lookalike row at all,
-// since every source of one (a withheld folder, a ReasonConfusable* finding)
-// is the plan's. scanRoot and reportedWidth both ask it, so the walk's charge
-// and the report it prices cannot drift apart over which kinds those are
-// (#547).
-func plansSeries(kind library.Type) bool {
-	return kind == library.TypeSeries
+func reportedWidth(relPath string) int {
+	return naming.EscapedLookalikeWidth(relPath)
 }
 
 // maxWalkedIrregular bounds how many non-regular entries one root's walk will
@@ -1017,9 +993,8 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 	// surviving lookalike row's path (#494), so the escaped copy
 	// dedupeFindings keeps is inside this budget as well as the raw one
 	// whichever form it takes (#493). It is that width whatever lib.Type is,
-	// not reportedWidth's kind-dependent one: see maxPrunedBytes for the
-	// per-path measuring cost and why the hidden-directory and movie-root
-	// over-charges are kept (#547).
+	// the same one reportedWidth charges: see maxPrunedBytes for the per-path
+	// measuring cost and why the hidden-directory over-charge is kept.
 	// Unlike truncate, exhausting this budget never stops the walk: once
 	// spent, it stays spent for the rest of this run, and every further skip
 	// or hidden directory is still pruned and still costs nothing to its own
@@ -1503,7 +1478,7 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 		// copy a finding carries is inside the bound too — see reportedWidth
 		// (#493). A symbolic link or other non-regular entry never reaches
 		// this charge at all — see the irregular-entry check above.
-		pathBytes += reportedWidth(relPath, lib.Type)
+		pathBytes += reportedWidth(relPath)
 		if pathBytes > maxWalkedBytes {
 			truncate("bytes", maxWalkedBytes)
 			return result, nil

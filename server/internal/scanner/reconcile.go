@@ -83,18 +83,22 @@ type rootIndex struct {
 	files []library.MediaFile
 	// byPath is the same rows keyed by their relative path.
 	byPath map[string]library.MediaFile
-	// movies are the films of a movie root, keyed by the file they play from.
+	// movies are the root's films, keyed by the file they play from. Either
+	// kind of root can hold them since #601, so every root loads them.
+	// reconcileTitles deletes the entry of a file it drops as a skipped kind.
 	movies map[string]library.Movie
-	// series are the series of a series root, keyed by folder name, which is
-	// their natural key.
+	// series are the root's series, keyed by folder name — or by
+	// naming.ShowKey for a series that exists only through its episodes'
+	// tags — which is their natural key.
 	series map[string]library.Series
-	// seasons are the seasons of a series root, keyed by series identifier and
-	// then by season number. A series with no seasons has no entry at all,
-	// not an empty inner map, so an outer-key presence check reads as "has a
+	// seasons are the root's seasons, keyed by series identifier and then by
+	// season number. A series with no seasons has no entry at all, not an
+	// empty inner map, so an outer-key presence check reads as "has a
 	// season", not as "series is known".
 	seasons map[string]map[int]library.Season
-	// episodes are the episodes of a series root, keyed by the file they play
-	// from.
+	// episodes are the root's episodes, keyed by the file they play from.
+	// reconcileTitles deletes an entry once a kind change or a skip has removed
+	// its row, so the slot-holder pass never waits on an episode that is gone.
 	episodes map[string]library.Episode
 }
 
@@ -169,16 +173,20 @@ type rootIndex struct {
 //     the two cases this whole check is skipped for: the removal pass is
 //     skipped for both too, so the rows it would protect are already safe
 //     without it.
-//   - A series root's plan is built once the probe pass has settled what is
-//     indexed and before the removal pass, by planSeries: how the indexed
-//     files group into series folders, which folders are capped or withheld
+//   - Each indexed file is routed by the media kind it embeds, routeFiles
+//     settling once whether it becomes a film, an episode or nothing (#601),
+//     so every pass below reads one answer.
+//   - The series plan is built once the probe pass has settled what is
+//     indexed and before the removal pass, by planSeries: how the episode
+//     files group into series folders or shows, which folders are capped or withheld
 //     as lookalikes, and which parses are truncated. Before the removal pass
 //     because that pass asks the plan whether a vanished row backs an episode
 //     inside a series folder, season or slot this scan withheld for a
 //     lookalike name, and keeps it if so (#443); built once because
 //     reconcileSeries then parses every folder from the same plan, so the
 //     withheld scopes the removal pass judged by are the ones the titles are
-//     written under. A movie root has no plan.
+//     written under. A movie root with no series to write or prune has no
+//     plan.
 //   - The removal pass runs before the titles are written, so that a file this
 //     scan found gone is already settled by the time anything below claims a
 //     slot. Since #98 the pass tombstones rather than deletes, and a
@@ -201,6 +209,8 @@ type rootIndex struct {
 //     orphan rather than text for a row about to be deleted; before, because
 //     the title passes are what write each description onto its row. Read on
 //     every scan, and never a finding or a failed root (#583).
+//   - The titles are written by reconcileTitles, whose doc has the order that
+//     moves a file whose kind changed from its old title to its new one.
 //   - The unmatched set is written last, in one transaction, so that a root
 //     which failed anywhere above leaves the previous scan's report intact
 //     rather than a half-erased one.
@@ -217,7 +227,7 @@ type rootIndex struct {
 // unmatched it returns — the escaped Path, as stored — to the group that row
 // collided with, so the scan report can admit or drop each group whole at its
 // cap (#458); the caller hands both to Report.addUnmatched together. They are
-// nil for a movie root, for a root with no lookalikes, and on every error
+// nil for a root with no plan, for a root with no lookalikes, and on every error
 // return. A key can also name a row that dedupeFindings kept under another,
 // earlier reason; addUnmatched groups only rows in tierLookalike, so such a
 // key groups nothing.
@@ -612,29 +622,31 @@ func (s *Scanner) scanRoot(
 		return summary, nil, nil, err
 	}
 
-	// A series root's plan is built before the removal pass, because that pass
-	// asks it which vanished rows sit in a series folder, season or episode slot
-	// this scan withheld for a lookalike name, and keeps those (#443). Only a
-	// series root takes the incompleteness signals — walked.truncated,
-	// walked.prunedIncomplete and skippedSet — since no movie rule reads another
-	// file, so a partial file list cannot change how one is numbered. A movie
-	// root's plan stays nil, which holds nothing.
+	// Each file's embedded media kind decides what it becomes, the root's type
+	// only the default for a file that names none (#601). Settled once here, so
+	// every pass below reads the same answer.
+	routes := s.routeFiles(ctx, lib, current, probes)
+
+	// The plan is built before the removal pass, because that pass asks it
+	// which vanished rows sit in a series folder, season or episode slot this
+	// scan withheld for a lookalike name, and keeps those (#443). It is built
+	// for a series root always, and for a movie root that has an episode to
+	// write or a series already indexed — the second so that a movie root
+	// whose last TV-Show file changed kind still prunes the series it leaves
+	// empty. An untagged movie root's plan stays nil, which holds nothing, so
+	// it reconciles exactly as before #601. Only the plan takes the
+	// incompleteness signals — walked.truncated, walked.prunedIncomplete and
+	// skippedSet — since no movie rule reads another file, so a partial file
+	// list cannot change how one is numbered.
 	//
 	// INVARIANT: skippedSet is complete by here — the dot-rename loop above is
 	// its last writer, so a prefix added after this call would never reach the
 	// numbering it exists to protect. walked.prunedIncomplete travels alongside
 	// it, for the gap skippedSet alone cannot cover once it runs out: see
 	// planSeries' own doc for walkTruncated and prunedIncomplete (#295).
-	//
-	// INVARIANT: a nil plan is what keeps every row of this root's report in
-	// the ordinary form — no withheld folders, no ReasonConfusable* finding, so
-	// no claimant for dedupeFindings to escape another row against. The walk
-	// leans on that: reportedWidth charges every root plansSeries refuses at
-	// the ordinary width (#547), so a lookalike row raised for any such root
-	// would be written past the walk's byte budget.
 	var plan *seriesPlan
-	if plansSeries(lib.Type) {
-		plan = s.planSeries(lib, current, walked.truncated, walked.prunedIncomplete, skippedSet, index)
+	if lib.Type == library.TypeSeries || len(routes.episodes) > 0 || len(index.series) > 0 {
+		plan = s.planSeries(lib, routes.episodes, walked.truncated, walked.prunedIncomplete, skippedSet, index)
 	}
 
 	// A truncated walk is not proof that anything past its cut has left the
@@ -728,7 +740,12 @@ func (s *Scanner) scanRoot(
 	// last run or whose images somebody deleted. None of those is ever a probe
 	// target, so tying the two together would make a backfill cost a full
 	// re-probe of the library over SMB.
-	images, err := s.thumbnailAll(ctx, lib, current)
+	//
+	// A skipped file is left out, after protectSurvivors has seen it in current
+	// and so declined to pin its frame: it has no title to show one, and the
+	// sweep collects whatever an earlier scan cached for it.
+	indexed := routes.indexed()
+	images, err := s.thumbnailAll(ctx, lib, indexed)
 	if err != nil {
 		// The partial images are not folded into produced: the only error is a key
 		// fault, returned bare, so no sweep runs this scan for them to be spared from.
@@ -747,14 +764,9 @@ func (s *Scanner) scanRoot(
 	// rather than a description for a row about to be deleted, and before the
 	// titles, which are what write it. Read every scan — see readSidecars for
 	// the cost and the alternative it records.
-	desc := s.readSidecars(ctx, lib, walked.sidecars, current)
+	desc := s.readSidecars(ctx, lib, walked.sidecars, indexed)
 
-	var parseFindings []finding
-	if lib.Type == library.TypeSeries {
-		parseFindings, err = s.reconcileSeries(ctx, lib, plan, current, removed, index, images, desc, &summary, reapable)
-	} else {
-		parseFindings, err = s.reconcileMovies(ctx, lib, current, index, images, desc)
-	}
+	parseFindings, err := s.reconcileTitles(ctx, lib, plan, routes, removed, index, images, desc, &summary, reapable)
 	if err != nil {
 		return summary, nil, nil, err
 	}
@@ -789,6 +801,13 @@ func (s *Scanner) scanRoot(
 	// holds for a ReasonEpisodeSlotHeldRootTruncated finding naming a folder
 	// whose parse was also truncated; the per-root cap's WARN line still
 	// records the overflow.
+	//
+	// A series keyed by show has no folder, so those three folder-level rows
+	// name its first file instead (#601), and can share a path with that file's
+	// own finding. The same first-wins bargain settles it: the file keeps one
+	// entry, whichever was appended first. renameFindings cannot collide with
+	// one either, since a file the walk found is live evidence under its own
+	// directories.
 	//
 	// pruneFindings is pathless, like walked.findings' own ReasonWalkTruncated —
 	// the two can never both be non-empty for the same run, since the switch
@@ -1033,10 +1052,11 @@ const mediaFileReapAfter = 30 * 24 * time.Hour
 //
 // Every table below those two checks comes back in one query however large
 // the root is otherwise, which is what stops change detection from becoming a
-// lookup per file or per series: a series root costs four more queries —
-// files, series, seasons and episodes, each listed by library and grouped in
-// Go — and a movie root two, however many titles or files either of them
-// holds under the two ceilings.
+// lookup per file or per series: every root costs five more queries — files,
+// movies, series, seasons and episodes, each listed by library and grouped in
+// Go — however many titles or files it holds under the two ceilings. A movie
+// root paid two before #601, when it could hold no series; the three extra
+// come back empty for an untagged one.
 func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walkResult) (rootIndex, error) {
 	count, pathBytes, err := s.db.MediaFiles().MeasureByLibrary(ctx, lib.ID)
 	if err != nil {
@@ -1106,16 +1126,17 @@ func (s *Scanner) loadRoot(ctx context.Context, lib library.Library, walked walk
 		index.byPath[file.RelativePath] = file
 	}
 
-	if lib.Type != library.TypeSeries {
-		movies, err := s.db.Movies().ListIncludingTombstoned(ctx, lib.ID)
-		if err != nil {
-			return rootIndex{}, err
-		}
-		index.movies = make(map[string]library.Movie, len(movies))
-		for _, movie := range movies {
-			index.movies[movie.MediaFileID] = movie
-		}
-		return index, nil
+	// Both kinds for every root, whatever its type: a file's embedded media
+	// kind can make a film of a series root's file and an episode of a movie
+	// root's, and a file that changes kind between scans has to be found under
+	// the kind it was (#601).
+	movies, err := s.db.Movies().ListIncludingTombstoned(ctx, lib.ID)
+	if err != nil {
+		return rootIndex{}, err
+	}
+	index.movies = make(map[string]library.Movie, len(movies))
+	for _, movie := range movies {
+		index.movies[movie.MediaFileID] = movie
 	}
 
 	all, err := s.db.Series().ListIncludingTombstoned(ctx, lib.ID)
@@ -1341,8 +1362,8 @@ func (s *Scanner) applyProbes(
 // could stall on its slot. writeEpisodes reaps a member early only when a
 // file this scan found present stalls on the slot that member's episode holds
 // (#375, ADR 0013); membership alone reaps nothing. It is non-nil, possibly
-// empty, on success for a series root, and nil for a movie root — whose nil
-// plan marks it, and whose titles hold no slot to free — and on every error
+// empty, on success for a root with a plan, and nil for one without — a movie
+// root with no series, whose films hold no slot to free — and on every error
 // return. scanRoot passes nil in
 // its place for a root that skips this pass, so nothing it did not confirm
 // gone is ever reaped early.
@@ -1408,7 +1429,7 @@ func (s *Scanner) applyProbes(
 // directory is still there under a different, dot-prefixed name, rather
 // than the walk simply never having finished with it.
 //
-// plan is the series root's seriesPlan, nil for a movie root, and is the
+// plan is the root's seriesPlan, nil for a movie root with no series, and is the
 // fourth reason a row survives: one backing an episode inside a series
 // folder, season or episode slot this scan withheld for a lookalike name is
 // kept rather than tombstoned, since nothing in that scope is written while
@@ -1453,7 +1474,7 @@ func (s *Scanner) removeVanished(
 	plan *seriesPlan,
 	summary *LibrarySummary,
 ) (removed []library.MediaFile, survivors []library.MediaFile, reapable map[string]struct{}, err error) {
-	// Only a series root has episode slots to free, so a movie root (nil plan)
+	// Only a root with series has episode slots to free, so one with no plan
 	// builds no set that nothing would ever read.
 	if plan != nil {
 		reapable = make(map[string]struct{})
@@ -1671,9 +1692,9 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 // like each other, with no lookalike row between them, are left as they are.
 // Every other path goes through naming.EscapeControlAndBidi, which writes
 // out what a scrub would remove, a backslash and a byte that is not valid
-// UTF-8, and leaves everything else as it is. withheld is the series root's
+// UTF-8, and leaves everything else as it is. withheld is the root's
 // naming.ClaimSeriesFolders set, as seriesPlan.withheldFolders hands it over;
-// it is nil for a movie root and for a series root with no lookalike folders,
+// it is nil for a root with no plan and for one with no lookalike folders,
 // and then only the reason decides the form. Both forms reorder nothing and are
 // injective, and they spell their escapes the same way, so two distinct
 // on-disk paths never share a stored path, within one form or across the two:
@@ -1780,7 +1801,9 @@ func escapesAsLookalike(item finding, withheld map[string]struct{}) bool {
 func escapesPath(reason string) bool {
 	switch reason {
 	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder, naming.ReasonConfusableSeriesFolder,
-		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed, ReasonConfusableSeriesFolderIndexed:
+		naming.ReasonConfusableShow,
+		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed, ReasonConfusableSeriesFolderIndexed,
+		ReasonConfusableShowIndexed:
 		return true
 	default:
 		return false

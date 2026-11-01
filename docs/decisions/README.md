@@ -40,6 +40,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0019](0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md) | Select tracks in the player; convert text subtitles to WebVTT once, at scan time |
 | [0020](0020-read-bare-number-season-folders-behind-an-opt-in.md) | Read bare-number season folders behind a per-library opt-in |
 | [0021](0021-embedded-tags-take-precedence.md) | A file's own tags take precedence over its sidecar and its path |
+| [0022](0022-route-titles-by-their-embedded-media-kind.md) | A file's embedded media kind decides whether it is a film or an episode |
 
 ## Writing a new one
 

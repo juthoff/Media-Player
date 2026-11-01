@@ -187,6 +187,14 @@ const maxRootEpisodeSlotHeldFindings = 50
 // upsertSeries titles the series by the show name its placed episodes embed.
 // The series folder stays the series' key whatever its title becomes.
 //
+// A series keyed by show (#601) — the TV-Show-tagged files in no series
+// folder, which planSeries groups under naming.ShowKey — is reconciled in the
+// same loop, its key sorting ahead of every folder, and differs in three ways:
+// it is parsed by naming.ParseShow, it is handed no descriptions for its own
+// row since it has no folder for a tvshow.nfo to sit in, and a finding that
+// would name its folder names its first file instead. current is the root's
+// episode files, as routeFiles split them, whichever type the root is.
+//
 // reapable is removeVanished's set of media_file rows this walk confirmed
 // gone, passed through to every writeEpisodes call so a present file stalled
 // on a slot one of them holds can take it in this scan (#375). It is nil for
@@ -248,7 +256,12 @@ func (s *Scanner) reconcileSeries(
 	// place it still exists.
 	// An empty removed is not ambiguous: scanRoot skips the removal pass outright
 	// on a truncated walk, and there too nothing was deleted to stamp a series for.
-	touched := make(map[string]struct{})
+	// Seeded with the series reconcileTitles took an episode from — a file now
+	// skipped, or now a film — for the same reason.
+	touched := maps.Clone(plan.lost)
+	if touched == nil {
+		touched = make(map[string]struct{})
+	}
 	for _, stored := range removed {
 		if episode, wasEpisode := index.episodes[stored.ID]; wasEpisode {
 			touched[episode.SeriesID] = struct{}{}
@@ -287,6 +300,12 @@ func (s *Scanner) reconcileSeries(
 				m[folder+"/"+below] = struct{}{}
 			}
 		}
+		// A show's paths are root-relative already.
+		for _, paths := range plan.shows {
+			for _, p := range paths {
+				m[p] = struct{}{}
+			}
+		}
 		return m
 	})
 
@@ -314,7 +333,11 @@ func (s *Scanner) reconcileSeries(
 	// would otherwise vary between two scans of one unchanged library. The
 	// paths within a folder need no further sorting here — planSeries appended
 	// them in path order, and ParseSeries sorts what it returns regardless.
-	for _, folder := range slices.Sorted(maps.Keys(folders)) {
+	// Show keys sort among the folders by their leading slash; all the order
+	// needs is to stay fixed across scans.
+	keys := slices.Concat(slices.Collect(maps.Keys(folders)), slices.Collect(maps.Keys(plan.shows)))
+	slices.Sort(keys)
+	for _, folder := range keys {
 		// Read before every folder rather than left to the writes below, because
 		// the parse is this loop's CPU-bound step and nothing after it reliably
 		// notices a cancel: a folder with no seasons writes nothing, and on an
@@ -323,6 +346,8 @@ func (s *Scanner) reconcileSeries(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// A show key never finds an override: config refuses any series name
+		// naming.ValidFolderName rejects, and every show key is one.
 		override, hasOverride := overridesForLib[folder]
 		parsed, unmatched := plan.parse(folder)
 		if hasOverride {
@@ -345,7 +370,16 @@ func (s *Scanner) reconcileSeries(
 			continue
 		}
 
-		seriesID, changed, err := s.upsertSeries(ctx, lib, parsed, index, images, desc, current)
+		// A series keyed by show has no folder, so no tvshow.nfo describes it;
+		// handing it no descriptions says so rather than relying on its key
+		// never matching one. Its episodes still read their own sidecars.
+		seriesDesc, reportPath := desc, folder
+		if naming.IsShowKey(folder) {
+			// The key is no path, and a report row must name one: the show's
+			// first file stands in for it.
+			seriesDesc, reportPath = nil, plan.shows[folder][0]
+		}
+		seriesID, changed, err := s.upsertSeries(ctx, lib, parsed, index, images, seriesDesc, current)
 		if err != nil {
 			return nil, err
 		}
@@ -397,7 +431,7 @@ func (s *Scanner) reconcileSeries(
 			queue = append(queue, pendingEpisodes(seriesID, seasonID, season, current, index, images, desc)...)
 		}
 
-		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, lib.ID, folder, queue, holders, parsedPaths, reapable)
+		episodeFindings, episodeChanged, err := s.writeEpisodes(ctx, lib.ID, reportPath, queue, holders, parsedPaths, reapable)
 		if err != nil {
 			return nil, err
 		}
@@ -408,7 +442,7 @@ func (s *Scanner) reconcileSeries(
 				slotHeldEntries++
 				if slotHeldEntries > maxRootEpisodeSlotHeldFindings {
 					if overflowFolder == "" {
-						overflowFolder = folder
+						overflowFolder = reportPath
 					}
 					continue
 				}
@@ -447,7 +481,11 @@ func (s *Scanner) reconcileSeries(
 		return nil, err
 	}
 
-	summary.AmbiguousSeasons = &ambiguous
+	// The contract omits the count for a library that reconciled no series: a
+	// movie root whose plan exists only to prune what it no longer holds.
+	if lib.Type == library.TypeSeries || len(keys) > 0 {
+		summary.AmbiguousSeasons = &ambiguous
+	}
 	return findings, nil
 }
 
@@ -564,7 +602,8 @@ func (s *Scanner) logWithheld(ctx context.Context, lib library.Library, series, 
 		"library", lib.Name, "series", series, "seasons", seasons, "slots", slots, "kept", kept)
 }
 
-// seriesPlan is how a series root's files group into series folders this scan,
+// seriesPlan is how a root's episode files group into series this scan — by
+// series folder, or by the show they embed when no folder holds them (#601) —
 // worked out by planSeries once the probe pass has settled what is indexed and
 // before the removal pass runs.
 //
@@ -587,8 +626,9 @@ func (s *Scanner) logWithheld(ctx context.Context, lib library.Library, series, 
 // is no longer thirty days off but in the same scan, so there is no such
 // "first" (#375, ADR 0013).
 //
-// Built by planSeries once per series root per scan and discarded with it; a
-// movie root has none, and a nil *seriesPlan holds nothing. Not safe for
+// Built by planSeries once per root per scan and discarded with it, for a
+// series root always and for a movie root only when it has a series to write
+// or to prune; otherwise there is none, and a nil *seriesPlan holds nothing. Not safe for
 // concurrent use: holds fills scopes and counts kept as it goes, and
 // noteCollision fills collisions, which is sound only because removeVanished
 // and reconcileSeries run one after the other within a single scanRoot call.
@@ -597,6 +637,22 @@ type seriesPlan struct {
 	// folder, that are handed to naming.ParseSeries — in path order, cut at
 	// maxSeriesFolderFiles, and without the folders in withheld.
 	folders map[string][]string
+	// shows maps each naming.ShowKey to the root-relative paths of the files
+	// routeOf keyed by that show — TV Show files in no series folder — handed
+	// to naming.ParseShow in path order (#601), cut at maxSeriesFolderFiles
+	// like a folder, and without the shows naming.ClaimShows withheld.
+	shows map[string][]string
+	// withheldShows is naming.ClaimShows' set of lookalike show keys, rendered
+	// once, already taken out of shows; holds keeps a vanished row whose show
+	// renders like one of them. The zero set when no two shows render alike.
+	withheldShows naming.RenderedSet
+	// rootType is the configured type of the root, which routeOf needs to
+	// tell a row's show key in holds.
+	rootType library.Type
+	// lost is every series reconcileTitles deleted an episode of before
+	// reconcileSeries ran — a file now skipped, or now a film — which
+	// reconcileSeries stamps as changed. Nil until reconcileTitles sets it.
+	lost map[string]struct{}
 	// capped is every folder that had paths cut at maxSeriesFolderFiles.
 	capped map[string]struct{}
 	// withheld is naming.ClaimSeriesFolders' set of lookalike series folders,
@@ -630,7 +686,9 @@ type seriesPlan struct {
 	// their season, episode and title, keyed by the same folder-relative path
 	// folders holds, and handed to naming.ParseSeries through parse (#599).
 	// Only a file carrying at least one of the three has an entry, so a folder
-	// with no such file has none, and an untagged library's map is empty.
+	// with no such file has none, and an untagged library's map is empty. A
+	// show key's entry is keyed by root-relative path, as shows holds them,
+	// and has every file of the show.
 	embedded map[string]map[string]naming.Embedded
 	// findings are the report rows the grouping itself produced, in the order
 	// reconcileSeries has always appended them: files lying directly in the
@@ -680,12 +738,15 @@ type writtenSlot struct {
 	written int
 }
 
-// planSeries groups a series root's indexed files into series folders and
-// withholds the lookalike ones, ready for both the removal pass and
+// planSeries groups a root's episode files into series folders and shows and
+// withholds the lookalike folders, ready for both the removal pass and
 // reconcileSeries.
 //
-// current is applyProbes' map of every indexed path, and only those are
-// grouped: a file ffprobe refused is not an episode. The paths are sorted
+// current is the files routeFiles made episodes, and only those are grouped:
+// a file ffprobe refused is not an episode, and neither is one tagged as a
+// film or as a kind this server does not index. A file routeOf keys by show
+// goes to the show it embeds, wherever it sits, and every other one to its
+// first path segment as before (#601). The paths are sorted
 // before grouping because once a folder can overflow maxSeriesFolderFiles,
 // which paths are kept has to be the same on every scan of an unchanged
 // library; a lexical sort also clusters each folder's paths in their own
@@ -738,6 +799,8 @@ func (s *Scanner) planSeries(
 
 	plan := &seriesPlan{
 		folders:           make(map[string][]string),
+		shows:             make(map[string][]string),
+		rootType:          lib.Type,
 		capped:            make(map[string]struct{}),
 		skipped:           make(map[string]struct{}, len(skipped)),
 		rootTruncated:     walkTruncated || prunedIncomplete,
@@ -748,7 +811,27 @@ func (s *Scanner) planSeries(
 		scopes:            make(map[string]withheldScope),
 	}
 
+	// cappedShows is every show cut at maxSeriesFolderFiles, reported once each
+	// below at its first file's path, since a show key is no path.
+	cappedShows := make(map[string]struct{})
 	for _, relPath := range slices.Sorted(maps.Keys(current)) {
+		file := current[relPath]
+		if key, keyed := showKeyOf(file, lib.Type); keyed {
+			// Capped like a folder, and for the same reason: one ParseShow call
+			// holds every file it is handed, and a share can tag any number of
+			// files with one show from anywhere in the root.
+			if len(plan.shows[key]) >= maxSeriesFolderFiles {
+				cappedShows[key] = struct{}{}
+				continue
+			}
+			plan.shows[key] = append(plan.shows[key], relPath)
+			if plan.embedded[key] == nil {
+				plan.embedded[key] = make(map[string]naming.Embedded)
+			}
+			plan.embedded[key][relPath] = naming.Embedded{Season: file.TagSeason, Episode: file.TagEpisode, Title: file.TagTitle}
+			continue
+		}
+
 		folder, below, nested := strings.Cut(relPath, "/")
 		if !nested {
 			// A file lying directly in the series root has no series folder to
@@ -776,7 +859,7 @@ func (s *Scanner) planSeries(
 		// Recorded for a capped file's predecessors only, like the path itself:
 		// a tag on a file the cap dropped describes nothing ParseSeries sees. TagShow
 		// is not among them: seriesShow reads it off current once episodes are placed.
-		if file := current[relPath]; file.TagSeason != nil || file.TagEpisode != nil || file.TagTitle != nil {
+		if file.TagSeason != nil || file.TagEpisode != nil || file.TagTitle != nil {
 			if plan.embedded[folder] == nil {
 				plan.embedded[folder] = make(map[string]naming.Embedded)
 			}
@@ -790,6 +873,9 @@ func (s *Scanner) planSeries(
 	for _, folder := range slices.Sorted(maps.Keys(plan.capped)) {
 		plan.findings = append(plan.findings, finding{folder, ReasonSeriesFolderTruncated})
 	}
+	for _, key := range slices.Sorted(maps.Keys(cappedShows)) {
+		plan.findings = append(plan.findings, finding{plan.shows[key][0], ReasonSeriesFolderTruncated})
+	}
 
 	withheld, lookalikes := naming.ClaimSeriesFolders(plan.folders)
 	plan.withheld = withheld
@@ -800,6 +886,20 @@ func (s *Scanner) planSeries(
 	}
 	for folder := range withheld {
 		delete(plan.folders, folder)
+	}
+
+	// Shows whose names render alike are withheld whole like lookalike folders
+	// (#414): two tiles that read the same, either of which a share writer can
+	// plant from anywhere in the root. Their rows stay as an earlier scan
+	// indexed them while the collision stands.
+	withheldShows, showLookalikes := naming.ClaimShows(plan.shows)
+	plan.withheldShows = naming.NewRenderedSet(withheldShows)
+	for _, item := range showLookalikes {
+		plan.findings = append(plan.findings, finding{item.Path, incumbentReason(item, current, index)})
+		plan.noteCollision(item)
+	}
+	for key := range withheldShows {
+		delete(plan.shows, key)
 	}
 
 	// Reduced to skipped's top-level segments once here rather than searched
@@ -818,8 +918,8 @@ func (s *Scanner) planSeries(
 	return plan
 }
 
-// withheldFolders is the plan's withheld set, or nil for a movie root's nil
-// plan, which withholds nothing — the same nil-plan convention holds follows.
+// withheldFolders is the plan's withheld set, or nil for a nil plan — a movie
+// root with no series — which withholds nothing — the same nil-plan convention holds follows.
 func (p *seriesPlan) withheldFolders() map[string]struct{} {
 	if p == nil {
 		return nil
@@ -846,8 +946,8 @@ func (p *seriesPlan) noteCollision(item naming.Unmatched) {
 	p.collisions[naming.EscapeLookalikePath(item.Path)] = item.Collision
 }
 
-// lookalikeCollisions is the plan's collisions, or nil for a movie root's nil
-// plan, which has no lookalike groups — the convention withheldFolders follows.
+// lookalikeCollisions is the plan's collisions, or nil for a nil plan, which
+// has no lookalike groups — the convention withheldFolders follows.
 // It is what scanRoot returns beside its unmatched rows; the map is the plan's
 // own, so a caller reads it and never writes to it.
 func (p *seriesPlan) lookalikeCollisions() map[string]naming.Collision {
@@ -871,9 +971,9 @@ func (p *seriesPlan) truncated(folder string) bool {
 }
 
 // parse is the one naming.ParseSeries call this package makes for a series
-// folder, shared by holds and reconcileSeries so that the removal pass judges a
-// folder's withheld seasons and slots from exactly the parse its episodes are
-// then written from.
+// folder, and the one naming.ParseShow call for a show key, shared by holds and
+// reconcileSeries so that the removal pass judges a series' withheld seasons
+// and slots from exactly the parse its episodes are then written from.
 //
 // The result is not kept: a folder holds had to parse is parsed again by
 // reconcileSeries, a second pass paid only for a folder that lost a row this
@@ -888,6 +988,12 @@ func (p *seriesPlan) truncated(folder string) bool {
 // before every call, so a cancel is noticed between folders rather than
 // within one (#446, #511).
 func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatched) {
+	// A series keyed by show has no folder to read, no override that could
+	// name it and nothing bare about it: its files are placed by their tags.
+	if show, keyed := naming.ShowOf(folder); keyed {
+		return naming.ParseShow(folder, show, p.shows[folder], p.embedded[folder])
+	}
+
 	// The opt-in is the library's, not the series': it is laid onto whichever
 	// override the folder has, or none, here rather than stored in overrides,
 	// where logUnmatchedOverrides would take every folder for a configured one.
@@ -927,7 +1033,10 @@ func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatch
 // withheld series. Once the twin is gone nothing is withheld, holds answers
 // false, and the next scan tombstones what is gone.
 //
-// A nil plan, as a movie root has, holds nothing.
+// A nil plan, as a movie root with no series has, holds nothing. A row of a
+// series keyed by show is judged by the show its stored tags name, as a
+// folder's row is by its folder: held when that show was withheld, or renders
+// like one that was, or when the slot is one ParseShow withheld (#601).
 //
 // It takes no context, though a question may cost a ParseSeries call, because
 // removeVanished reads its own before each question (#446): holds stays a
@@ -942,24 +1051,40 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 		return false
 	}
 
-	folder, _, nested := strings.Cut(stored.RelativePath, "/")
-	if !nested {
-		return false
-	}
-
-	// A folder not grouped this scan was not parsed: it was withheld itself,
-	// renders like a folder that was — the indexed spelling renamed to a third
-	// lookalike while the twin stands — or is simply gone or renamed, and only
-	// the first two keep its rows. A grouped folder can never render like a
-	// withheld one, since ClaimSeriesFolders compared it against them and would
-	// have withheld it too, so RendersLikeAny is asked of ungrouped folders alone.
-	// A withheld folder renders like itself, so the one lookup answers both.
-	if _, grouped := p.folders[folder]; !grouped {
-		held := naming.RendersLikeAny(folder, p.withheldRendered)
-		if held {
-			p.kept++
+	// A row keyed by show is judged by the show its stored tags name, the way a
+	// folder's row is by its folder: a show not grouped this scan keeps its
+	// rows only when it renders like a withheld one, and a grouped show only
+	// in a slot ParseShow withheld.
+	folder, keyed := showKeyOf(stored, p.rootType)
+	if keyed {
+		if _, grouped := p.shows[folder]; !grouped {
+			held := naming.RendersLikeAny(folder, p.withheldShows)
+			if held {
+				p.kept++
+			}
+			return held
 		}
-		return held
+	} else {
+		var nested bool
+		folder, _, nested = strings.Cut(stored.RelativePath, "/")
+		if !nested {
+			return false
+		}
+
+		// A folder not grouped this scan was not parsed: it was withheld itself,
+		// renders like a folder that was — the indexed spelling renamed to a third
+		// lookalike while the twin stands — or is simply gone or renamed, and only
+		// the first two keep its rows. A grouped folder can never render like a
+		// withheld one, since ClaimSeriesFolders compared it against them and would
+		// have withheld it too, so RendersLikeAny is asked of ungrouped folders alone.
+		// A withheld folder renders like itself, so the one lookup answers both.
+		if _, grouped := p.folders[folder]; !grouped {
+			held := naming.RendersLikeAny(folder, p.withheldRendered)
+			if held {
+				p.kept++
+			}
+			return held
+		}
 	}
 
 	scope, cached := p.scopes[folder]
@@ -1386,6 +1511,8 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 		indexed = ReasonConfusableSeasonFolderIndexed
 	case naming.ReasonConfusableSeriesFolder:
 		indexed = ReasonConfusableSeriesFolderIndexed
+	case naming.ReasonConfusableShow:
+		indexed = ReasonConfusableShowIndexed
 	default:
 		return item.Reason
 	}
@@ -1477,7 +1604,7 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // case it is reported naming.ReasonDuplicateEpisode instead; that helper's doc
 // carries the rule and why (#268, #427). What is specific to this function is
 // the set the rule joins against: parsedPaths, the paths this run actually
-// handed to naming.ParseSeries, which reconcileSeries builds alongside folders
+// handed to naming.ParseSeries or naming.ParseShow, which reconcileSeries builds alongside folders
 // and passes down rather than current itself. A file past maxSeriesFolderFiles'
 // cut is walked and probed, so it stays in current with its row and its slot
 // untouched, and drops out of parsedPaths one loop later, in the same way the
@@ -1494,7 +1621,9 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 //
 // More than maxEpisodeSlotHeldFindings blocked files reporting
 // ReasonEpisodeSlotHeld folds every one of them into a single
-// ReasonEpisodeSlotHeldTruncated finding naming the folder instead — never a
+// ReasonEpisodeSlotHeldTruncated finding naming folder instead — the series
+// folder, or for a series keyed by show the path of its first file, since a
+// show key is no path a report can carry (#601) — never a
 // mix of some individual and some aggregated, the same all-or-nothing shape
 // ReasonSeriesFolderTruncated already gives reconcileSeries' own cap. A
 // naming.ReasonDuplicateEpisode finding in the same blocked batch is
@@ -1504,7 +1633,7 @@ func incumbentReason(item naming.Unmatched, current map[string]library.MediaFile
 // maxEpisodeSlotHeldFindings' and ReasonEpisodeSlotHeldTruncated's own docs
 // for why (#298).
 //
-// That fold bounds one call, which is one series folder, and nothing here
+// That fold bounds one call, which is one series, and nothing here
 // knows about any other. reconcileSeries counts what every call for one root
 // returns that isSlotHeld matches — the individual ReasonEpisodeSlotHeld
 // entries and the folded ReasonEpisodeSlotHeldTruncated alike — against

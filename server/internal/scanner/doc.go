@@ -341,11 +341,11 @@
 // indexed and being reported never rule out, between them, is each other —
 // what they do rule out is a file that is neither: no row, no report entry,
 // gone in a way nothing downstream can detect. The
-// four exceptions below are the only place that
+// five exceptions below are the only place that
 // happens on purpose. A library that is quietly smaller than the disk it
 // came from gives the household no way to discover what is missing.
 //
-// There are four exceptions, and all of them are deliberate. An ordinary file or
+// There are five exceptions, and all of them are deliberate. An ordinary file or
 // directory whose name starts with "." is dropped where the walk finds it,
 // for the reason given above: it is an artefact of the client that wrote it
 // rather than something the household put there, and there is nothing to be
@@ -380,7 +380,16 @@
 // once it is spent, and reasons.go's ReasonIrregularEntriesTruncated for the
 // aggregate finding's own doc.
 //
-// The series folder's bound is not a fifth, and what it costs a file depends
+// The fifth is a file whose embedded media kind is one this server does not
+// play — music, an audiobook, a music video, a podcast (#601). Its media_file
+// row is kept, so an unchanged file is not probed again only to be skipped
+// again, but it gets no title and no report entry: the household tagged it as
+// what it is, and a share holding a music-video collection beside its films
+// would otherwise bury every real finding under one row per clip. What stands
+// in for the entry is an Info line naming the file and its kind, written each
+// time the file is probed (see routeFiles).
+//
+// The series folder's bound is not a sixth, and what it costs a file depends
 // on whether that file already had an episode number. One an earlier, smaller
 // scan already numbered keeps that number and stays playable; one that is new
 // this run is indexed all the same but never reaches the parser to be given a
@@ -389,7 +398,7 @@
 // part of it went unnumbered — it does not distinguish the two cases, because
 // doing so per file would be the flood the bound exists to avoid.
 //
-// The per-folder cap on ReasonEpisodeSlotHeld findings is not a fifth either,
+// The per-folder cap on ReasonEpisodeSlotHeld findings is not a sixth either,
 // and its shape mirrors the series folder bound just above rather than
 // either walk-time exception: nothing about whether a blocked file's row
 // survives changes past maxEpisodeSlotHeldFindings — it already lost the
@@ -405,7 +414,7 @@
 // have the fuller account of what a dot-rename plus a same-numbered
 // replacement folder could do to a report before this cap existed.
 //
-// A skipped subtree is not a fifth either, and for the opposite reason to the
+// A skipped subtree is not a sixth either, and for the opposite reason to the
 // series folder's: nothing below it is dropped, because nothing below it was
 // ever looked at. The directory itself is named by an entry saying which of
 // the two it was — unreadable, or nested too deep to descend into — and every
@@ -418,7 +427,7 @@
 // would have chained its anchor off the hidden one comes back ambiguous
 // instead — see "Known and accepted limits" below.
 //
-// A subtree pruned past maxPrunedBytes is not a fifth either, and since #283
+// A subtree pruned past maxPrunedBytes is not a sixth either, and since #283
 // not even the near miss it used to be. Past that budget the walk stops
 // recording what it prunes, so such a subtree gets no entry naming it — but
 // nothing under it is dropped from the index in exchange, because a record
@@ -892,17 +901,16 @@
 // assumes on disk alone, so a plausible count of them would exhaust the
 // machine without the count ever being reached. maxWalkedBytes is what
 // makes the assumption unnecessary. It charges each ordinary file path at the
-// width its root's report writes it at — on a series root the wider of the
-// two forms, naming.EscapeLookalikePath's, read off
-// naming.EscapedLookalikeWidth; on a movie root, which never writes a
-// lookalike row, naming.EscapeControlAndBidi's, read off
-// naming.EscapedControlAndBidiWidth (#547) — without building the string,
-// rather than at its width on disk — up to six times as
+// width a report could write it at — the wider of the two forms,
+// naming.EscapeLookalikePath's, read off naming.EscapedLookalikeWidth, on
+// every root, since a movie root can hold a series of TV-Show-tagged files
+// whose rows are lookalike claimants too (#547, #601) — without building the
+// string, rather than at its width on disk — up to six times as
 // much for a name made of control bytes — so the escaped copy the report
 // keeps beside the raw one is inside the bound rather than up to six times
 // past it (#493). maxPrunedBytes charges a pruned subtree's path the
-// same way, but at the lookalike width whatever the root's kind: such a row is
-// ordinary, but on a series root it takes the lookalike form when it draws
+// same way: such a row is
+// ordinary, but it takes the lookalike form when it draws
 // like a lookalike row's path (#494), and any number of distinct names can
 // draw like one claimant.
 //
@@ -1232,6 +1240,33 @@
 // A tag is as writable as a filename, so it is held to the same refusals: a
 // title that renders as nothing is no title (naming.EmbeddedTitle), and no tag
 // can carry a file into or out of a season naming.ParseSeries withholds.
+//
+// # Which kind a file is
+//
+// A root's configured type is the kind its files are by default, and the
+// media kind a file embeds — the MP4 stik atom, which ffprobe reports as
+// media_type — outranks it (#601, ADR 0022). routeOf has the table: Movie
+// makes a film and TV Show an episode, in either kind of root; TV Show needs
+// tvsh, tvsn and tves as well, and a file lacking any of them takes the root's
+// type with a warning naming what it lacks; a kind media.ClassifyKind knows to
+// be no film and no episode is not indexed; and no stik, or one it does not
+// recognise, takes the root's type. Only stik moves a file: show, season and
+// episode tags without it change nothing about where the file goes, so a
+// library tagged before #601 indexes as it did.
+//
+// An episode inside a series folder joins that folder's series, as ever. One
+// in no series folder — anywhere in a movie root, or loose in a series root —
+// joins the series keyed by its show, naming.ShowKey, which no folder name can
+// equal; naming.ParseShow places it by its tags alone, and the series reads no
+// tvshow.nfo, having no folder to read one from. A loose file tagged with a
+// folder's own show name is therefore a second series beside the folder's.
+// Shows are bounded as folders are: each is cut at maxSeriesFolderFiles, and
+// shows whose names render alike are withheld whole under
+// naming.ReasonConfusableShow.
+//
+// A file whose kind changes between two scans moves from one title to the
+// other, its playback positions with it — reconcileTitles has the order — and
+// one whose new title is refused keeps its old one until a scan can place it.
 //
 // # Numbering-mode overrides
 //

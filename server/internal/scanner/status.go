@@ -638,7 +638,9 @@ func unmatchedPriority(reason string) int {
 		ReasonEpisodeSlotHeldTruncated, ReasonEpisodeSlotHeldRootTruncated:
 		return tierOperational
 	case naming.ReasonConfusableEpisode, naming.ReasonConfusableSeasonFolder, naming.ReasonConfusableSeriesFolder,
-		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed, ReasonConfusableSeriesFolderIndexed:
+		naming.ReasonConfusableShow,
+		ReasonConfusableEpisodeIndexed, ReasonConfusableSeasonFolderIndexed, ReasonConfusableSeriesFolderIndexed,
+		ReasonConfusableShowIndexed:
 		return tierLookalike
 	default:
 		return tierOrdinary

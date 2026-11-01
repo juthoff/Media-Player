@@ -1355,7 +1355,8 @@ func liveFileID(t *testing.T, db *storage.DB, id string) library.MediaFile {
 	return file
 }
 
-// moviesUnder reads back a movie root's films, ordered by title.
+// moviesUnder reads back a root's films, ordered by title — either type of
+// root can hold them since #601.
 func moviesUnder(t *testing.T, db *storage.DB, libraryID string) []library.Movie {
 	t.Helper()
 
@@ -1366,7 +1367,8 @@ func moviesUnder(t *testing.T, db *storage.DB, libraryID string) []library.Movie
 	return movies
 }
 
-// seriesUnder reads back a series root's series, ordered by title.
+// seriesUnder reads back a root's series, ordered by title — either type of
+// root can hold them since #601.
 func seriesUnder(t *testing.T, db *storage.DB, libraryID string) []library.Series {
 	t.Helper()
 

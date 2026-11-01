@@ -831,8 +831,15 @@ export interface components {
          */
         NumberingMode: "season-relative" | "absolute" | "ambiguous";
         /**
-         * @description What a configured library root holds. Each root declares its own type, so
-         *     the scanner never infers movie-versus-series from the shape of a path.
+         * @description What a configured library root holds by default. A file's own embedded
+         *     media kind (the MP4 `stik` atom) outranks it: a file tagged Movie is
+         *     indexed as a movie, and one tagged TV Show — carrying its show, season
+         *     and episode tags as well — as an episode, in either type of root; a file
+         *     tagged as any other kind (music, an audiobook, a music video, a podcast)
+         *     is not indexed. A file with no media kind, or one the server does not
+         *     recognise, takes the root's type, so an untagged library indexes as its
+         *     root declares. The scanner never infers movie-versus-series from the
+         *     shape of a path.
          * @example series
          * @enum {string}
          */
@@ -1543,8 +1550,9 @@ export interface components {
              *     is a prompt to set the mode in configuration. It is a count and
              *     nothing more — the report does not name the seasons it counted, so
              *     finding them means reading `Season.numberingMode` per season from
-             *     `getSeries`. Omitted for a movie library, which has no seasons to
-             *     classify.
+             *     `getSeries`. Omitted when the run reconciled no series in this
+             *     library — a movie library none of whose files is tagged as a TV
+             *     show, which has no seasons to classify.
              * @example 0
              */
             ambiguousSeasons?: number;

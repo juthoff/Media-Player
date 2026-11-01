@@ -46,6 +46,14 @@
 //     plan holds (#375) — checks: the paths of the reapable set's
 //     identifiers, the removed and survivors slices by path, and that the
 //     plan held the withheld row
+//  6. holds answers the rows of a series keyed by show (#601) — checks: the
+//     bool holds returns for a vanished row in a slot ParseShow withheld, one
+//     in a slot it did not, and one of a show the scan grouped nothing for
+//  7. planSeries withholds shows whose names render alike and cuts a show at
+//     maxSeriesFolderFiles (#601) — checks: the shows left grouped, the
+//     capped show's file count, the plan's findings (one truncation row at
+//     the capped show's first file, one lookalike row per withheld file), and
+//     that holds keeps a vanished row of a withheld show
 //
 // Out of scope: which names count as lookalikes, internal/naming's subject,
 // and logWithheld's line, which TestWithheldScopesKeepVanishedRows asserts
@@ -55,11 +63,13 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
+	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
 // TestSeriesPlanHolds pins every answer seriesPlan.holds gives. See scenario 1
@@ -260,6 +270,99 @@ func TestSeriesPlanHolds(t *testing.T) {
 				"the withheld warning reports, one per row held", plan.kept, wantKept)
 		}
 	})
+}
+
+// TestSeriesPlanHoldsShowKeyedRows pins holds for the rows of a series keyed
+// by show rather than folder (#601). See scenario 6 in the file header.
+func TestSeriesPlanHoldsShowKeyedRows(t *testing.T) {
+	t.Parallel()
+
+	const combiningGraphemeJoiner = string(rune(0x034F))
+	stik, season := 10, 1
+	text := func(v string) *string { return &v }
+	tv := func(id, relPath, show string, episode int) library.MediaFile {
+		return library.MediaFile{ID: id, RelativePath: relPath, TagMediaKind: &stik, TagShow: text(show),
+			TagSeason: &season, TagEpisode: &episode}
+	}
+
+	// Two lookalike files claim Dark's season 1 slot 2 in a movie root, so the
+	// slot is withheld; slot 1 is not.
+	current := map[string]library.MediaFile{}
+	for _, file := range []library.MediaFile{
+		tv("current 1", "Dark S1E1.mp4", "Dark", 1),
+		tv("current 2", "Lügen.mp4", "Dark", 2),
+		tv("current 3", "Lu"+combiningGraphemeJoiner+combiningDiaeresis+"gen.mp4", "Dark", 2),
+	} {
+		current[file.RelativePath] = file
+	}
+
+	tests := []struct {
+		name   string
+		stored library.MediaFile
+		want   bool
+	}{
+		{name: "a row in the withheld slot", stored: tv("stored a", "alt/Dark Alt.mp4", "Dark", 2), want: true},
+		{name: "a row in a slot that is not withheld", stored: tv("stored b", "Dark S1E3.mp4", "Dark", 3)},
+		{name: "a row of a show this scan grouped nothing for", stored: tv("stored c", "Other.mp4", "Other", 2)},
+	}
+	index := rootIndex{episodes: map[string]library.Episode{}}
+	for _, tc := range tests {
+		index.episodes[tc.stored.ID] = library.Episode{SeasonNumber: 1, EpisodeNumber: *tc.stored.TagEpisode}
+	}
+	plan := (&Scanner{}).planSeries(library.Library{Name: "Filme", Type: library.TypeMovie}, current, false, false, nil, index)
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the bool holds returns.
+			if got := plan.holds(tc.stored); got != tc.want {
+				t.Errorf("holds(%q) = %v, want %v", tc.stored.RelativePath, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPlanSeriesWithholdsAndCapsShows pins planSeries' two bounds on a series
+// keyed by show (#601). See scenario 7 in the file header.
+func TestPlanSeriesWithholdsAndCapsShows(t *testing.T) {
+	t.Parallel()
+
+	stik, season := 10, 1
+	tv := func(relPath, show string, episode int) library.MediaFile {
+		return library.MediaFile{ID: "current " + relPath, RelativePath: relPath, TagMediaKind: &stik,
+			TagShow: &show, TagSeason: &season, TagEpisode: &episode}
+	}
+	composed, decomposed := "Die Anfänge", "Die Anfa"+combiningDiaeresis+"nge"
+
+	current := map[string]library.MediaFile{}
+	for _, file := range []library.MediaFile{tv("a.mp4", composed, 1), tv("b.mp4", decomposed, 2)} {
+		current[file.RelativePath] = file
+	}
+	for i := range maxSeriesFolderFiles + 1 {
+		file := tv(fmt.Sprintf("big/%05d.mp4", i), "Big", i+1)
+		current[file.RelativePath] = file
+	}
+
+	stored := tv("gone.mp4", composed, 3)
+	index := rootIndex{episodes: map[string]library.Episode{stored.ID: {SeasonNumber: 1, EpisodeNumber: 3}}}
+	plan := (&Scanner{}).planSeries(library.Library{Name: "Filme", Type: library.TypeMovie}, current, false, false, nil, index)
+
+	if got := slices.Sorted(maps.Keys(plan.shows)); !slices.Equal(got, []string{naming.ShowKey("Big")}) {
+		t.Errorf("shows = %v, want only the Big show, its lookalike neighbours withheld", got)
+	}
+	if got := len(plan.shows[naming.ShowKey("Big")]); got != maxSeriesFolderFiles {
+		t.Errorf("Big holds %d files, want the cap of %d", got, maxSeriesFolderFiles)
+	}
+	want := []finding{
+		{"big/00000.mp4", ReasonSeriesFolderTruncated},
+		{"a.mp4", naming.ReasonConfusableShow},
+		{"b.mp4", naming.ReasonConfusableShow},
+	}
+	if !slices.Equal(plan.findings, want) {
+		t.Errorf("findings = %v, want %v", plan.findings, want)
+	}
+	if !plan.holds(stored) {
+		t.Error("holds(a vanished row of a withheld show) = false, want true")
+	}
 }
 
 // TestRemoveVanishedConsultsTheSeriesPlan pins how removeVanished treats a

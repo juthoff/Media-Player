@@ -1046,6 +1046,25 @@ func beatsClaim(folderName string, title *string, best seasonClaim) bool {
 // Cyrillic "Сар" beside "Cap", is a second series rather than a lookalike. The
 // package doc says why series folders take no script rule (#503).
 func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct{}, unmatched []Unmatched) {
+	return claimByRendering(folders, ReasonConfusableSeriesFolder, func(name, below string) string { return name + "/" + below })
+}
+
+// ClaimShows is ClaimSeriesFolders for the series keyed by show (#601): shows
+// maps each ShowKey to the root-relative paths of its files, and the keys whose
+// shows render alike are withheld, every one of their files reported
+// ReasonConfusableShow at its own path. A Collision's Group and Claimant are
+// show keys, which no path can equal, so a show's group never merges with a
+// folder's.
+func ClaimShows(shows map[string][]string) (withheld map[string]struct{}, unmatched []Unmatched) {
+	return claimByRendering(shows, ReasonConfusableShow, func(_, filePath string) string { return filePath })
+}
+
+// claimByRendering is the grouping ClaimSeriesFolders and ClaimShows share:
+// the names, folders' keys, are compared by renderedName, every name whose
+// rendering another name shares is withheld, and each of a withheld name's
+// entries is reported under reason at the path pathOf builds from the name and
+// the entry.
+func claimByRendering(folders map[string][]string, reason string, pathOf func(name, entry string) string) (withheld map[string]struct{}, unmatched []Unmatched) {
 	// The smallest name per rendering rather than the first seen, so the Group
 	// a collision is reported under does not depend on map order.
 	leastByRendering := make(map[string]string, len(folders))
@@ -1067,7 +1086,7 @@ func ClaimSeriesFolders(folders map[string][]string) (withheld map[string]struct
 	for name := range withheld {
 		collision := Collision{Group: leastByRendering[renderedName(name)], Claimant: name}
 		for _, below := range folders[name] {
-			unmatched = append(unmatched, Unmatched{Path: name + "/" + below, Reason: ReasonConfusableSeriesFolder, Collision: collision})
+			unmatched = append(unmatched, Unmatched{Path: pathOf(name, below), Reason: reason, Collision: collision})
 		}
 	}
 

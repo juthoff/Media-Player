@@ -11,6 +11,10 @@ alone. Everything else in 0016 stands — nothing is fetched from the network, t
 re-read on every scan and still the source for series and seasons, and its bounds and its
 handling of an unreadable sidecar are unchanged.
 
+Amended in part by [0022](0022-route-titles-by-their-embedded-media-kind.md): the rejected
+alternative "Key a series by its `tvsh`" still holds inside a series folder, but a TV-Show-tagged
+file in no series folder is keyed by its show.
+
 ## Context
 
 Since [#598](https://github.com/juthoff/Media-Player/issues/598) the probe decodes `format.tags` —

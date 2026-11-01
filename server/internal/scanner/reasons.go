@@ -414,6 +414,12 @@ const (
 	// older than #414 had already split into two series. See
 	// ReasonConfusableEpisodeIndexed.
 	ReasonConfusableSeriesFolderIndexed = "this series folder's name looks the same as another series folder's in this library; this file is one the library currently plays"
+
+	// ReasonConfusableShowIndexed is naming.ReasonConfusableShow for a file of a
+	// withheld show that already backs an episode in the index (#601). See
+	// ReasonConfusableEpisodeIndexed. The text is the base reason word for
+	// word plus the same closing clause, so it must follow any rewording of it.
+	ReasonConfusableShowIndexed = "this file's embedded show name looks the same as another show's in this library; this file is one the library currently plays"
 )
 
 // isSlotHeld reports whether reason is one of the findings the slot-held caps

@@ -19,6 +19,79 @@ const maxTagLineRunes = 256
 // maxMediaKind is the largest stik value there is: the atom is one byte.
 const maxMediaKind = 255
 
+// Kind is what a file's stik byte says it is, reduced to the four answers the
+// scanner routes by (#601).
+type Kind int
+
+const (
+	// KindUnrecognised is a file with no stik, or one this package does not
+	// know a meaning for. The scanner indexes it as whatever its root holds.
+	KindUnrecognised Kind = iota
+	// KindMovie is stik 9, Movie.
+	KindMovie
+	// KindTVShow is stik 10, TV Show.
+	KindTVShow
+	// KindOther is a kind that is no film and no episode — music, an
+	// audiobook, a music video, a podcast — which the scanner does not index.
+	KindOther
+)
+
+// stikNames are the stik bytes this package recognises, as mp4v2's
+// MP4ItmfStik and the taggers built on it (Subler, AtomicParsley) name them.
+//
+// Short Film is not among them because it has no byte of its own: the
+// taggers that offer it write 9, so it reads as a movie. Home Video (0) is
+// listed for the log line but classified as unrecognised: taggers from before
+// iTunes 9 wrote 0 for every film, and skipping those would empty a library
+// tagged a decade ago.
+var stikNames = map[int]string{
+	0:  "Home Video",
+	1:  "Music",
+	2:  "Audiobook",
+	5:  "Whacked Bookmark",
+	6:  "Music Video",
+	9:  "Movie",
+	10: "TV Show",
+	11: "Booklet",
+	14: "Ringtone",
+	21: "Podcast",
+	23: "iTunes U",
+}
+
+// ClassifyKind sorts a TagMediaKind value into the Kind the scanner routes the
+// file by. A nil stik, 0, and every byte stikNames does not list are
+// KindUnrecognised; 9 and 10 are KindMovie and KindTVShow; every other listed
+// byte is KindOther.
+func ClassifyKind(stik *int) Kind {
+	if stik == nil {
+		return KindUnrecognised
+	}
+	switch *stik {
+	case 9:
+		return KindMovie
+	case 10:
+		return KindTVShow
+	// INVARIANT: ahead of the listed check — 0 is in stikNames for KindName, and
+	// read as KindOther it would skip every film tagged before iTunes 9.
+	case 0:
+		return KindUnrecognised
+	}
+	if _, listed := stikNames[*stik]; listed {
+		return KindOther
+	}
+	return KindUnrecognised
+}
+
+// KindName is the name a log line gives a stik byte: stikNames' entry, or
+// "unknown" for one it does not list. ffprobe reports the byte alone, so this
+// is the only place a reader of the log learns what it meant.
+func KindName(stik int) string {
+	if name, listed := stikNames[stik]; listed {
+		return name
+	}
+	return "unknown"
+}
+
 // descriptionTags are the keys a description is taken from, in the order the
 // first non-blank one wins: ldes (the long synopsis), desc, then ©cmt.
 var descriptionTags = []string{"synopsis", "description", "comment"}
@@ -53,6 +126,7 @@ func applyTags(info *Info, tags map[string]json.RawMessage) {
 	info.TagSeason = boundedTagInt(text("season_number"), 0, naming.MaxNumber)
 	info.TagEpisode = boundedTagInt(text("episode_sort"), 1, naming.MaxNumber)
 	info.TagEpisodeID = nonBlank(cleanTagLine(text("episode_id")))
+	// stik: mov.c reads the one-byte atom and reports it as media_type.
 	info.TagMediaKind = boundedTagInt(text("media_type"), 0, maxMediaKind)
 }
 

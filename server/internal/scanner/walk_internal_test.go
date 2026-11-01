@@ -337,14 +337,12 @@
 // One more of the same kind, added for #547 and left out of the sequence for
 // the same reason: a 300-byte path with no Latin letter outside its extension,
 // the shape maxWalkedFiles' arithmetic assumes but spelt wholly in Cyrillic,
-// charged at a movie root's width fits maxWalkedFiles of it inside
-// maxWalkedBytes, while at a series root's width it is the lookalike form's
-// and the budget holds roughly the 70,000 maxWalkedBytes' doc states —
-// checks: maxWalkedFiles times reportedWidth for a movie root against
-// maxWalkedBytes, reportedWidth for a series root against
-// naming.EscapedLookalikeWidth, and maxWalkedBytes over that width against
-// the documented figure. It is TestWalkSingleScriptMovieRootFitsFileBound,
-// beside the #526 test, and needs no fixture for the same reason.
+// is charged the lookalike form's width on any root since #601, and the budget
+// holds roughly the 70,000 maxWalkedBytes' doc states — checks: reportedWidth
+// against naming.EscapedLookalikeWidth, and maxWalkedBytes over that width
+// against the documented figure. It is
+// TestWalkSingleScriptRootsChargeLookalikeWidth, beside the #526 test, and
+// needs no fixture for the same reason.
 //
 // Scenarios 3 and 7 are a set, and neither is worth much alone: a truncation
 // that always blamed the entry count would pass 3 and fail 7, and it would
@@ -576,8 +574,8 @@ func walkFixture(t *testing.T, root string) (*Scanner, library.Library, *bytes.B
 }
 
 // walkFixtureOf builds a Scanner over a root of the given kind, with the log
-// it wrote available to read back. The kind decides which width reportedWidth
-// charges each file path at (#547), so a scenario about that charge names it.
+// it wrote available to read back. The kind no longer decides the width
+// reportedWidth charges (#601), but a scenario proving that names it.
 //
 // The Scanner is a struct literal rather than the product of New, because
 // walkRoot reads exactly two of its fields: the extension set and the logger.
@@ -686,11 +684,9 @@ type budgetLogRecord struct {
 	// depth was large as well as deep.
 	Visited int `json:"visited"`
 	// PathBytes is how many bytes of relative path the walk had charged when it
-	// stopped — each path at the width the root's report form writes it at:
-	// naming.EscapeControlAndBidi's for a movie root, whose rows are never
-	// lookalike rows, and naming.EscapeLookalikePath's for a series root, whose
-	// can be (#493, #547; see reportedWidth). Either is the raw length unless
-	// the path holds something that form escapes. Zero is a claim rather
+	// stopped — each path at naming.EscapeLookalikePath's width, the widest a
+	// report row can be written at (#493, #601; see reportedWidth). That is
+	// the raw length unless the path holds something the form escapes. Zero is a claim rather
 	// than an absence on a root built out of nothing but directories and
 	// symbolic links: neither shape is charged here, so anything above zero is
 	// a byte billed to a budget that was never supposed to see it.
@@ -3472,20 +3468,18 @@ const (
 	singleScriptSeriesSlack = 10_000
 )
 
-// TestWalkSingleScriptMovieRootFitsFileBound holds reportedWidth to the two
-// figures maxWalkedBytes' doc states for a library named wholly in Cyrillic
-// (#547).
+// TestWalkSingleScriptRootsChargeLookalikeWidth holds reportedWidth to the
+// figure maxWalkedBytes' doc states for a library named wholly in Cyrillic
+// (#547), for both kinds of root (#601).
 //
 // Since #533 the lookalike form spells out every letter of a path with no
 // letter of a script that may stand beside Latin, so a 300-byte Cyrillic path
 // of about 130 letters is written about 950 bytes wide. That width is the
-// honest charge for a series root, whose files can be lookalike claimants,
-// and the doc puts its cost at roughly 70,000 files under the budget. A movie
-// root writes no lookalike row, so its files are reported in the ordinary
-// form, which leaves Cyrillic raw; charging them at the lookalike width
-// anyway would truncate a Cyrillic film library at that same 70,000 rather
-// than at maxWalkedFiles' 200,000, with nothing in its report ever as wide as
-// it was billed.
+// honest charge for any root whose files can be lookalike claimants, and the
+// doc puts its cost at roughly 70,000 files under the budget. Since a file
+// tagged as a TV show can make a movie root hold a series, a movie root's
+// files can be claimants too, so it is charged the same; charging it less
+// would let a lookalike row in its report run past the walk's budget.
 //
 // No fixture, for the reason TestWalkIrregularBoundFitsPathCeiling has none:
 // a tree of 200,000 files proves nothing the multiplication does not. The
@@ -3494,10 +3488,9 @@ const (
 // script rule leaves out of the count (#504), so no Latin letter decides its
 // dominant script. singleScriptSeriesFiles is a copy of the doc's figure,
 // kept in step by hand as irregularPathBudget is.
-func TestWalkSingleScriptMovieRootFitsFileBound(t *testing.T) {
+func TestWalkSingleScriptRootsChargeLookalikeWidth(t *testing.T) {
 	// Attributes checked: len of the built path; that EscapeLookalikePath
-	// changes it; maxWalkedFiles × reportedWidth(p, TypeMovie) against
-	// maxWalkedBytes; reportedWidth(p, TypeSeries) against
+	// changes it; reportedWidth(p) against
 	// naming.EscapedLookalikeWidth(p); and maxWalkedBytes over that width
 	// against singleScriptSeriesFiles ± singleScriptSeriesSlack.
 	//
@@ -3516,19 +3509,11 @@ func TestWalkSingleScriptMovieRootFitsFileBound(t *testing.T) {
 			"be one whose lookalike form spells every letter out (#533), and this one is not", p)
 	}
 
-	if movie := reportedWidth(p, library.TypeMovie); maxWalkedFiles*movie > maxWalkedBytes {
-		t.Errorf("reportedWidth(p, TypeMovie) = %d bytes for a %d-byte Cyrillic path, so %d files cost "+
-			"%d bytes against the %d-byte maxWalkedBytes — a movie root never writes a lookalike row, "+
-			"so charging it the lookalike width truncates a Cyrillic film library after %d files "+
-			"rather than maxWalkedFiles' %d",
-			movie, len(p), maxWalkedFiles, maxWalkedFiles*movie, maxWalkedBytes,
-			maxWalkedBytes/movie, maxWalkedFiles)
-	}
-
-	series := reportedWidth(p, library.TypeSeries)
+	// Any root's files can be lookalike claimants, a movie root's through a
+	// series of TV-Show-tagged files, and their rows are written that wide.
+	series := reportedWidth(p)
 	if want := naming.EscapedLookalikeWidth(p); series != want {
-		t.Fatalf("reportedWidth(p, TypeSeries) = %d, want naming.EscapedLookalikeWidth's %d — a series "+
-			"root's files can be lookalike claimants, and their rows are written that wide", series, want)
+		t.Fatalf("reportedWidth(p) = %d, want naming.EscapedLookalikeWidth's %d", series, want)
 	}
 	// The lookalike width of a 300-byte path is at least 300, so with the check
 	// above passed the division below cannot be by zero.

@@ -9,7 +9,9 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/naming"
 )
 
-// reconcileMovies turns the indexed files under a movie root into films.
+// reconcileMovies turns the files routeOf makes films into films: every file
+// of a movie root but those its embedded media kind routes elsewhere, and the
+// Movie-tagged files of a series root (#601).
 //
 // One file is one film. Each field is taken from the file's embedded tag when
 // it carries a usable one and from the path otherwise (#599): the title from

@@ -31,8 +31,8 @@
 //     Movie.Title and .Year, Series.Title, Season.Number and .FolderName,
 //     Episode numbers and titles
 //  10. a rescan of an untouched tagged library rewrites no title, an episode
-//     placed by its tags included — checks: Movie, Series, Season and
-//     Episode .UpdatedAt across two scans
+//     placed by its tags and a series keyed by show in a movie root included
+//     — checks: Movie, Series, Season and Episode .UpdatedAt across two scans
 //
 // Out of scope:
 //   - What the probe decodes from format.tags — internal/media's tag tests.
@@ -359,9 +359,12 @@ func TestTaggedRescanRewritesNothing(t *testing.T) {
 
 	db := openIndex(t)
 	fake := newFFprobe(t)
-	films := writeTree(t, "casablanca_final.mp4")
+	films := writeTree(t, "casablanca_final.mp4", "Lose Folge.mp4")
 	fake.printsDocumentFor(t, "casablanca_final.mp4",
 		tagged(`{"title":"Casablanca","date":"1942","synopsis":"Rick's café."}`))
+	// A TV Show in a movie root becomes a series keyed by its show (#601).
+	fake.printsDocumentFor(t, "Lose Folge.mp4",
+		tagged(`{"media_type":"10","show":"Lose","season_number":"1","episode_sort":"1"}`))
 	// Extras is no season folder, so only its tags place dalek.mp4 at all.
 	series := writeTree(t, "DW/Season 01/01 - Rose.mp4", "DW/Extras/dalek.mp4")
 	fake.printsDocumentFor(t, "01 - Rose.mp4",
@@ -379,6 +382,8 @@ func TestTaggedRescanRewritesNothing(t *testing.T) {
 	showBefore := seriesNamed(t, db, roots[1].ID, "DW")
 	seasonsBefore := seasonsOf(t, db, showBefore.ID)
 	episodesBefore := episodesOf(t, db, showBefore.ID)
+	looseBefore := seriesNamed(t, db, roots[0].ID, "/Lose")
+	looseEpisodesBefore := episodesOf(t, db, looseBefore.ID)
 	if filmBefore.Title != "Casablanca" || showBefore.Title != "Doctor Who" || len(episodesBefore) != 2 {
 		t.Fatalf("the first scan indexed {%q, %q} with %d episodes, want the tagged titles "+
 			"{Casablanca, Doctor Who} with two", filmBefore.Title, showBefore.Title, len(episodesBefore))
@@ -403,5 +408,11 @@ func TestTaggedRescanRewritesNothing(t *testing.T) {
 		if !after.UpdatedAt.Equal(episodesBefore[i].UpdatedAt) {
 			t.Errorf("Episode{%s}.UpdatedAt moved across a no-op rescan", after.Title)
 		}
+	}
+	if after := seriesNamed(t, db, roots[0].ID, "/Lose"); !after.UpdatedAt.Equal(looseBefore.UpdatedAt) {
+		t.Errorf("Series{/Lose}.UpdatedAt moved from %v to %v across a no-op rescan", looseBefore.UpdatedAt, after.UpdatedAt)
+	}
+	if after := episodesOf(t, db, looseBefore.ID); len(after) != 1 || !after[0].UpdatedAt.Equal(looseEpisodesBefore[0].UpdatedAt) {
+		t.Errorf("the /Lose episode was rewritten across a no-op rescan: %+v", after)
 	}
 }

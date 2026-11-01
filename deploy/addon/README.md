@@ -43,7 +43,8 @@ name needs it ([ADR 0017](../../docs/decisions/0017-answer-only-to-host-names-pu
 **Each library root is its own mount.** The library is several independent roots, each declaring its
 own type, so each maps to a separate Home Assistant network storage mount and a separate entry in
 the options. The scanner never infers movie-versus-series from a path shape because the root already
-says.
+says — as the default kind of its files, which a file's own embedded MP4 media kind outranks
+([ADR 0022](../../docs/decisions/0022-route-titles-by-their-embedded-media-kind.md)).
 
 **Mount the library read-only.** The server indexes and serves; it has no reason to write to the NAS,
 and the mount is the cheapest place to guarantee that.

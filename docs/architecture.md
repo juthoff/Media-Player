@@ -39,8 +39,8 @@ empty.
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
 | `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, including a file's embedded MP4 tags, and thumbnail extraction — and the bounded reader for a title's Kodi-style `.nfo` sidecar. |
-| `server/internal/naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, with a file's embedded season, episode and title taking precedence over its path. |
-| `server/internal/scanner/` | The incremental walk: reconcile what is on disk against what is in the index, taking each field from the file's embedded tag, then its `.nfo` sidecar, then its path (ADR 0021). |
+| `server/internal/naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, with a file's embedded season, episode and title taking precedence over its path, and the series keyed by an embedded show name for TV-Show files in no series folder. |
+| `server/internal/scanner/` | The incremental walk: reconcile what is on disk against what is in the index, routing each file by its embedded media kind with the root's type as the default (ADR 0022), and taking each field from the file's embedded tag, then its `.nfo` sidecar, then its path (ADR 0021). |
 | `server/internal/storage/` | SQLite, migrations and repositories. |
 | `server/internal/streaming/` | HTTP range serving and HMAC-signed stream URLs. |
 | `server/internal/webui/` | `go:embed` of the built web assets. |
