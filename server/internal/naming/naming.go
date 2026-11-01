@@ -71,7 +71,8 @@ func ParseMovie(relativePath string) (ParsedMovie, *Unmatched) {
 
 // Override forces the numbering mode this package would otherwise detect for
 // one series' seasons, taking the place of resolveMode for whichever seasons
-// it names.
+// it names, and carries the one opt-in that widens which folders are seasons
+// at all (BareSeasonFolders).
 //
 // It carries no dependency on internal/config: a caller reads whatever
 // configuration format it likes and hands this package the resolved values,
@@ -96,6 +97,15 @@ type Override struct {
 	// it lists — so this is a shape only a direct caller of this package can
 	// build.
 	Seasons map[int]library.NumberingMode
+	// BareSeasonFolders lets a folder named with a bare number and a title —
+	// "04 - The Final Case" — be read as a season beside the "Season 04" /
+	// "Staffel 04" form, which is read either way (#613). Not a numbering
+	// mode: it rides here because Override is already the per-call setting
+	// every caller passes, and a field of its own leaves every call that does
+	// not set it reading exactly as before. See parseBareSeasonFolder for the
+	// shape and groupBySeason for the rule that a series holding any word-form
+	// folder reads no bare one.
+	BareSeasonFolders bool
 }
 
 // ParseSeries resolves one series folder in full: its title, each season
@@ -155,6 +165,14 @@ type Override struct {
 // left out, so a caller can tell a season or episode withheld from one the
 // household removed (#443).
 //
+// override.BareSeasonFolders also reads a folder named with a bare number and
+// a title as a season, unless some folder in the series carries the season
+// word, in which case every bare folder's files come back
+// ReasonBareSeasonBesideExplicit (#613). On a truncated call that sees no such
+// folder, every bare season is withheld rather than read, its files coming
+// back ReasonBareSeasonIncomplete and its number in WithheldSeasons, because
+// the folder that would have refused it may be among the files not handed in.
+//
 // override forces the numbering mode for whichever seasons it names, in place
 // of this function's own detection; its zero value overrides nothing. It
 // changes only how that season's own numbers are read: the anchor it leaves
@@ -187,7 +205,7 @@ func ParseSeries(folderName string, filePaths []string, truncated bool, override
 	parsedTitle, year := parseTitleAndYear(folder)
 	parsed := ParsedSeries{FolderName: folder, Title: seriesTitle(folder, parsedTitle), Year: year}
 
-	groups, withheldSeasons, unmatched := groupBySeason(folder, filePaths)
+	groups, withheldSeasons, unmatched := groupBySeason(folder, filePaths, truncated, override.BareSeasonFolders)
 	parsed.WithheldSeasons = withheldSeasons
 
 	// Mandatory rather than tidy: groupBySeason returns its groups in map order,
@@ -469,33 +487,79 @@ type seasonClaim struct {
 // file's own season folder, so every file below one folder shares a claimant.
 // Every other row this function reports carries the zero Collision.
 //
+// allowBare is Override.BareSeasonFolders. It is applied to the series as a
+// whole rather than per folder: when any path sits below a folder the word form
+// reads, at any depth, no folder is read in the bare form, and a file whose
+// folder only the bare form would have read is reported
+// ReasonBareSeasonBesideExplicit rather than ReasonNoSeasonFolder, so the
+// household sees which rule refused it. When no such path is present but
+// truncated is set, the word-form folder may be among the files never handed
+// in, so every bare season is withheld instead — its files reported
+// ReasonBareSeasonIncomplete, its number in withheld and a withheld group left
+// to anchor the next season, exactly as for a lookalike-withheld number.
+//
 // The groups come back in map order, which is randomised. Ordering them is the
 // caller's job, which is what makes the season order a property of ParseSeries
 // rather than of however the disk was walked.
-func groupBySeason(seriesFolder string, filePaths []string) (groups []*seasonGroup, withheld []int, unmatched []Unmatched) {
+func groupBySeason(seriesFolder string, filePaths []string, truncated, allowBare bool) (groups []*seasonGroup, withheld []int, unmatched []Unmatched) {
 	// Sorting up front is what makes the tie-breaks deterministic: the first
 	// file to claim an episode number keeps it — unless a lookalike of it
 	// claims the number too, see resolve — decided by this order rather than by
 	// the order the caller walked the disk in.
 	sorted := slices.Sorted(slices.Values(filePaths))
 
-	claims := claimSeasonFolders(sorted)
+	// One word-form folder anywhere in the series turns every bare one away, so
+	// "01 - Extras" beside "Season 01" never competes for the number (#613).
+	// Asked of every path's first segment rather than through seasonFolderOf,
+	// so a word-form folder with nothing directly inside it — "Season
+	// 01/Disc 1/01.mp4" — counts too. Decided once, up front, and handed to
+	// claimSeasonFolders and the loop below alike so the two keep reading paths
+	// through the same filter (#407).
+	explicit := slices.ContainsFunc(sorted, inWordSeasonFolder)
+
+	// A truncated list may have cut off exactly the word-form folder that would
+	// have turned the bare ones away — "0" sorts before "S", so it is the bare
+	// folders a cap keeps. Rather than guess, every bare season is withheld for
+	// the call, leaving what a complete scan indexed for it untouched.
+	bare := allowBare && !explicit && !truncated
+
+	claims := claimSeasonFolders(sorted, bare)
 
 	for number, claim := range claims {
 		if claim.confusable {
 			withheld = append(withheld, number)
 		}
 	}
-	slices.Sort(withheld)
 
 	bySeason := map[int]*seasonGroup{}
 
 	for _, filePath := range sorted {
-		found, reason, ok := seasonFolderOf(filePath)
+		found, reason, ok := seasonFolderOf(filePath, allowBare)
 
 		// Reported relative to the library root, which is what the index stores
 		// and what a scan report shows.
 		rooted := path.Join(seriesFolder, found.cleaned)
+
+		// A folder only the bare form reads, in a series where that form is off
+		// for this call. It says which rule turned it away rather than that it
+		// is no season folder at all: the household opted in and needs to know.
+		if ok && found.bare && !bare {
+			if explicit {
+				unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonBareSeasonBesideExplicit})
+
+				continue
+			}
+
+			// truncated: withheld like a lookalike season, anchoring the next
+			// one from the numbers written on its files all the same.
+			unmatched = append(unmatched, Unmatched{Path: rooted, Reason: ReasonBareSeasonIncomplete})
+			if !slices.Contains(withheld, found.number) {
+				withheld = append(withheld, found.number)
+			}
+			withholdSeason(bySeason, found.number, found.fileName)
+
+			continue
+		}
 
 		if !ok {
 			// A path that does not stay below the series folder is reported
@@ -558,7 +622,33 @@ func groupBySeason(seriesFolder string, filePaths []string) (groups []*seasonGro
 		group.highest = max(group.highest, written)
 	}
 
+	// Sorted here rather than once the claims are read: a truncated call adds
+	// the bare numbers it withholds in path order, inside the loop.
+	slices.Sort(withheld)
+
 	return slices.Collect(maps.Values(bySeason)), withheld, unmatched
+}
+
+// inWordSeasonFolder reports whether filePath's first segment is a folder the
+// word form reads as a season — "Season 01", "Staffel 2 - Rückkehr" — however
+// deep the file sits below it. It is groupBySeason's test for whether a series
+// uses the word form at all, which is a question about its folders rather than
+// about where its files sit, so unlike seasonFolderOf it accepts a file nested
+// below the season folder and refuses only a path that does not clean as
+// relative or a file loose in the series folder, which has no folder to ask.
+func inWordSeasonFolder(filePath string) bool {
+	cleaned, ok := cleanRelative(filePath)
+	if !ok {
+		return false
+	}
+
+	folderName, _, nested := strings.Cut(cleaned, "/")
+	if !nested {
+		return false
+	}
+
+	_, _, ok = parseSeasonFolder(folderName)
+	return ok
 }
 
 // withholdSeason records a file under a season number whose claimants collided
@@ -604,8 +694,10 @@ func withholdSeason(bySeason map[int]*seasonGroup, number int, fileName string) 
 // number after all. A path counts as a bid only when seasonFolderOf accepts it
 // — the filter groupBySeason applies too — so a number absent from the result
 // is one that no path below the series folder had as its season folder, and
-// groupBySeason never reaches it either.
-func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
+// groupBySeason never reaches it either. allowBare is passed through to
+// seasonFolderOf, and must be the value groupBySeason itself reads with — the
+// series-wide one it settles, not the caller's opt-in — for that to hold.
+func claimSeasonFolders(sortedPaths []string, allowBare bool) map[int]seasonClaim {
 	claims := map[int]seasonClaim{}
 	folderNames := map[int][]string{}
 	// folderTitles holds each name's title beside folderNames, in the same
@@ -614,7 +706,7 @@ func claimSeasonFolders(sortedPaths []string) map[int]seasonClaim {
 
 	for _, filePath := range sortedPaths {
 		// The reason is dropped: groupBySeason reports the same path with it.
-		found, _, ok := seasonFolderOf(filePath)
+		found, _, ok := seasonFolderOf(filePath, allowBare)
 		if !ok {
 			continue
 		}
@@ -1990,14 +2082,20 @@ type seasonPath struct {
 	// fileName is the path's last segment, extension included and unscrubbed,
 	// which is the form writtenNumber expects. "" on a refusal.
 	fileName string
-	// number is the season number parseSeasonFolder read off folderName, padding
-	// discounted. Zero is a real season (specials) on success and only a
+	// number is the season number parseSeasonFolder, or parseBareSeasonFolder
+	// when bare is set, read off folderName, padding discounted in the value
+	// either way. Zero is a real season (specials) on success and only a
 	// placeholder on a refusal, so ok, not number, says which.
 	number int
 	// title is what folderName carried beyond its number, nil when nothing
 	// survived; the nil-versus-text difference is what beatsClaim ranks folders
-	// by. See parseSeasonFolder.
+	// by. Never nil when bare is set, since the bare form requires a title. See
+	// parseSeasonFolder and parseBareSeasonFolder.
 	title *string
+	// bare is whether folderName was read by parseBareSeasonFolder rather than
+	// parseSeasonFolder. Only ever true when seasonFolderOf was asked to allow
+	// the bare form; false on a refusal.
+	bare bool
 }
 
 // seasonFolderOf reads a path below a series folder as a file directly inside a
@@ -2010,11 +2108,18 @@ type seasonPath struct {
 // fileName yields an episode number is writtenNumber's question, asked later by
 // groupBySeason.
 //
+// The folder is read in the word form first, and in the bare form only when
+// allowBare is set and the word form declined it; bare on the result says
+// which. A folder both forms decline is ReasonNoSeasonFolder either way.
+//
 // When ok is false the reason is ReasonPathNotRelative for a path cleanRelative
 // refuses, with every field zero, or ReasonNoSeasonFolder for one with no
 // season folder above it, with only cleaned set. The reason is "" when ok is
-// true.
-func seasonFolderOf(filePath string) (seasonPath, string, bool) {
+// true. It never returns ReasonBareSeasonBesideExplicit: whether a word-form
+// folder elsewhere in the series turned a bare one away is a series-wide fact
+// this per-path filter cannot see, so groupBySeason substitutes that reason
+// itself.
+func seasonFolderOf(filePath string, allowBare bool) (seasonPath, string, bool) {
 	cleaned, ok := cleanRelative(filePath)
 	if !ok {
 		return seasonPath{}, ReasonPathNotRelative, false
@@ -2025,12 +2130,17 @@ func seasonFolderOf(filePath string) (seasonPath, string, bool) {
 		return seasonPath{cleaned: cleaned}, ReasonNoSeasonFolder, false
 	}
 
-	number, title, ok := parseSeasonFolder(folderName)
-	if !ok {
-		return seasonPath{cleaned: cleaned}, ReasonNoSeasonFolder, false
+	if number, title, ok := parseSeasonFolder(folderName); ok {
+		return seasonPath{cleaned: cleaned, folderName: folderName, fileName: fileName, number: number, title: title}, "", true
 	}
 
-	return seasonPath{cleaned: cleaned, folderName: folderName, fileName: fileName, number: number, title: title}, "", true
+	if allowBare {
+		if number, title, ok := parseBareSeasonFolder(folderName); ok {
+			return seasonPath{cleaned: cleaned, folderName: folderName, fileName: fileName, number: number, title: title, bare: true}, "", true
+		}
+	}
+
+	return seasonPath{cleaned: cleaned}, ReasonNoSeasonFolder, false
 }
 
 // resolve turns one season folder's collected files into a season, given

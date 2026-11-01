@@ -34,6 +34,27 @@ const (
 	// not a season folder, or nested deeper than that.
 	ReasonNoSeasonFolder = "no season folder above the file"
 
+	// ReasonBareSeasonBesideExplicit is a file below a bare-number folder —
+	// "01 - Extras" — in a series that also holds a "Season" or "Staffel"
+	// folder, under a library opted into the bare form (#613). The folder would
+	// have been read as a season on its own; it is refused because a series
+	// laid out with the season word is taken to use it for every season, and a
+	// numbered folder beside those is far likelier extras than a season. Never
+	// reported without the opt-in, where such a file is ReasonNoSeasonFolder as
+	// it always was. The text names the two words rather than the folder, for
+	// the reason the list above gives.
+	ReasonBareSeasonBesideExplicit = "this series has Season or Staffel folders, so a folder named with a bare number is not read as a season"
+
+	// ReasonBareSeasonIncomplete is a file below a bare-number folder, under a
+	// library opted into the bare form, in a series this scan could not read in
+	// full — over the per-folder file cap, with a subtree skipped, or under a
+	// truncated walk (#613). A "Season" or "Staffel" folder among the files it
+	// never saw would turn every bare folder away, so rather than guess, the
+	// season is withheld the way a lookalike one is: nothing is written for it,
+	// what an earlier complete scan indexed stays as it was, and the next
+	// complete scan reads it.
+	ReasonBareSeasonIncomplete = "this series could not be read in full this scan, so a folder named with a bare number is kept as it was until it can be"
+
 	// ReasonNoEpisodeNumber is a filename that does not begin with digits.
 	// There is nowhere else to look — the number is the leading run or it is
 	// not there.

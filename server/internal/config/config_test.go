@@ -830,6 +830,25 @@ func TestConfig(t *testing.T) {
 				want:         []string{"libraries[0].numberingOverrides", "movie"},
 			},
 			{
+				name: "bare season folders on a movie root, which has no season folders to read",
+				mutate: func(c *config.Config) {
+					root := movieRoot("Films", "/media/films")
+					root.BareSeasonFolders = true
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 1,
+				want:         []string{"libraries[0].bareSeasonFolders", "movie"},
+			},
+			{
+				name: "bare season folders on a series root",
+				mutate: func(c *config.Config) {
+					root := seriesRoot("Shows", "/media/shows")
+					root.BareSeasonFolders = true
+					c.Libraries = []config.Library{root}
+				},
+				wantProblems: 0,
+			},
+			{
 				name: "a numbering override with no series name",
 				mutate: func(c *config.Config) {
 					root := seriesRoot("Shows", "/media/shows")

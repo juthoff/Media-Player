@@ -2152,7 +2152,7 @@ func TestClaimSeasonFoldersScriptChecks(t *testing.T) {
 			// that season 1 is claimed at all.
 			t.Parallel()
 
-			claims := claimSeasonFolders(slices.Sorted(slices.Values(tc.paths)))
+			claims := claimSeasonFolders(slices.Sorted(slices.Values(tc.paths)), false)
 
 			claim, ok := claims[1]
 			if !ok {

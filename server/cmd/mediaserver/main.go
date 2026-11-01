@@ -387,6 +387,7 @@ func run(
 		Extensions:         cfg.Scan.Extensions,
 		Logger:             logger,
 		NumberingOverrides: numberingOverrides(cfg),
+		BareSeasonFolders:  bareSeasonFolders(cfg),
 		ImageIDKey:         imageIDKey,
 		Roots:              libraryPaths(libraries),
 	})
@@ -765,6 +766,21 @@ func numberingOverrides(cfg config.Config) map[string]map[string]naming.Override
 		overrides[lib.Name] = perSeries
 	}
 	return overrides
+}
+
+// bareSeasonFolders collects the names of the libraries in cfg that opted into
+// bare-number season folders, the set internal/scanner's
+// Options.BareSeasonFolders reads (#613). Keyed by name for the reason
+// numberingOverrides gives. Never nil, so the scanner holds an empty set
+// rather than a nil one when nothing opted in.
+func bareSeasonFolders(cfg config.Config) map[string]struct{} {
+	optedIn := make(map[string]struct{})
+	for _, lib := range cfg.Libraries {
+		if lib.BareSeasonFolders {
+			optedIn[lib.Name] = struct{}{}
+		}
+	}
+	return optedIn
 }
 
 // privateTLDs are top-level labels that routers and home networks use and that

@@ -216,6 +216,12 @@ type file struct {
 				Mode string `yaml:"mode"`
 			} `yaml:"seasons"`
 		} `yaml:"numberingOverrides"`
+		// BareSeasonFolders opts the root into bare-number season folders,
+		// copied to Library.BareSeasonFolders by applyFile and refused on a
+		// movie root by Config.Validate. Not a pointer, as Name is not: an
+		// absent key and false both mean the default, off, so there is no
+		// "unset" to tell apart from it.
+		BareSeasonFolders bool `yaml:"bareSeasonFolders"`
 	} `yaml:"libraries"`
 }
 
@@ -427,9 +433,10 @@ func applyFile(cfg *Config, path string) error {
 		cfg.Libraries = make([]Library, 0, len(*doc.Libraries))
 		for _, entry := range *doc.Libraries {
 			lib := Library{
-				Name: entry.Name,
-				Type: library.Type(entry.Type),
-				Path: entry.Path,
+				Name:              entry.Name,
+				Type:              library.Type(entry.Type),
+				Path:              entry.Path,
+				BareSeasonFolders: entry.BareSeasonFolders,
 			}
 			for _, series := range entry.NumberingOverrides {
 				override := SeriesNumberingOverride{

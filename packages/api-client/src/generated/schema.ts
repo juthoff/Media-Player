@@ -1209,8 +1209,9 @@ export interface components {
         };
         /**
          * @description One season folder, and the episodes found inside it. The season number
-         *     comes from the folder name — `Season 01` or `Staffel 01` — and a filename
-         *     never overrides it.
+         *     comes from the folder name — `Season 01` or `Staffel 01`, or, in a
+         *     library configured to accept it, a bare number with a title such as
+         *     `04 - The Final Case` — and a filename never overrides it.
          */
         Season: {
             id: components["schemas"]["Id"];

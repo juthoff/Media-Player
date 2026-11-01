@@ -14,6 +14,12 @@ import (
 // package declines is reported rather than dropped, so the household finds out
 // and can rename it.
 //
+// The one shape added since is the bare number with a title, "04 - The Final
+// Case", and only behind a per-library opt-in (#613, ADR 0020). It is not a
+// third word: it is parseBareSeasonFolder's own grammar, narrowed so that
+// "1080p", a year and a lone "01" still fall outside it, and groupBySeason
+// refuses it outright in any series that also uses a word from this list.
+//
 // Both entries are lowercase ASCII, and a third would have to be: cutSeasonWord
 // matches by slicing the folder name to a word's byte length, which stays exact
 // only while case-folding a word cannot change how many bytes it occupies.
@@ -23,6 +29,13 @@ var seasonWords = []string{"season", "staffel"}
 // television series and short enough that no run of digits overflows the
 // conversion.
 const maxSeasonDigits = 4
+
+// maxBareSeasonDigits bounds the digits of a bare-number season folder, counted
+// as written rather than once padding is discounted. Two is every season a
+// series realistically has while keeping out the four-digit years and
+// resolutions a bare number is otherwise indistinguishable from; see
+// parseBareSeasonFolder.
+const maxBareSeasonDigits = 2
 
 // numberSeparators are the characters skipped between the season word and its
 // number, so that "Season 4", "Season_04" and "Season.4" all read alike.
@@ -66,11 +79,13 @@ func isNumberSeparator(r rune) bool {
 // keeps the number when two folders claim it.
 //
 // ok is false for any name that is not one of the season words followed by
-// digits, which is the whole of what this package recognises as a season
-// folder, and for one whose digits run past maxSeasonDigits significant ones
+// digits, and for one whose digits run past maxSeasonDigits significant ones
 // once padding is discounted — "Staffel 00012" is season 12, "Season 12345" is
-// not a season folder at all. A false ok comes back with 0 and a nil title, so
-// there is no partial answer to mistake for a season nobody claimed.
+// not a season folder at all. This is the word form only: a bare-number folder
+// is declined here even under the opt-in, and it is seasonFolderOf that asks
+// parseBareSeasonFolder after this declines (#613). A false ok comes back with
+// 0 and a nil title, so there is no partial answer to mistake for a season
+// nobody claimed.
 //
 // What may stand between the word and the digits is any run of runes
 // isNumberSeparator accepts — anything in numberSeparators, whitespace of any
@@ -114,6 +129,50 @@ func parseSeasonFolder(name string) (int, *string, bool) {
 	return number, &title, true
 }
 
+// parseBareSeasonFolder reads a season number and title out of a directory
+// name that has no season word in front of its digits — "04 - The Final Case"
+// — the second shape a season folder may take, and only for a caller that
+// opted into it (Override.BareSeasonFolders, #613).
+//
+// The shape is narrower than the word form on every axis, because without the
+// word nothing but the shape says the folder is a season. The digits are
+// counted as written, padding included, and capped at maxBareSeasonDigits, so
+// "004 - X" is refused where "Staffel 004" is not, and a year or a resolution
+// never fits. At least one isNumberSeparator rune must follow them, so "1080p"
+// and "4K" are refused for running straight into letters. And a title must
+// survive titleAfterNumber, so a lone "04" — as often a disc or a part as a
+// season — is refused too; an untitled season is what the word form is for.
+//
+// The title is never nil on success, which beatsClaim relies on only in that a
+// bare folder never outranks a plain word-form one; the per-series rule in
+// groupBySeason keeps the two from meeting at all.
+func parseBareSeasonFolder(name string) (int, *string, bool) {
+	digits, rest := cutLeadingDigits(strings.TrimSpace(name))
+	if digits == "" || len(digits) > maxBareSeasonDigits {
+		return 0, nil, false
+	}
+
+	// A separator is required rather than merely skipped: it is what tells
+	// "4 K" apart from "4K".
+	if strings.TrimLeftFunc(rest, isNumberSeparator) == rest {
+		return 0, nil, false
+	}
+
+	title := titleAfterNumber(rest)
+	if title == "" {
+		return 0, nil, false
+	}
+
+	// Never refuses past the as-written cap above, the stricter of the two
+	// (ADR 0020 guard 1); it is kept for the conversion the word form shares.
+	number, ok := boundedNumber(digits, maxBareSeasonDigits)
+	if !ok {
+		return 0, nil, false
+	}
+
+	return number, &title, true
+}
+
 // cutSeasonWord removes a leading season word, comparing without case so that
 // "SEASON 01" and "staffel 01" read the same as the spellings a household
 // actually types. What comes back is everything past the word, for the caller
@@ -141,7 +200,8 @@ func cutSeasonWord(name string) (string, bool) {
 // everything past that run, the way cutSeasonWord splits off a season word.
 // digits is empty when s begins with anything else, and rest is then s
 // unchanged, the way strings.CutPrefix hands back its input. That differs from
-// cutSeasonWord's "", though neither caller reads rest on that path.
+// cutSeasonWord's "", though no caller — leadingNumber, parseSeasonFolder or
+// parseBareSeasonFolder — reads rest on that path.
 //
 // Both halves come out of one scan of one string, so the remainder can only
 // start where the digits stopped — never off some other string sliced by

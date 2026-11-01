@@ -1425,8 +1425,9 @@ type ScanStatus struct {
 }
 
 // Season One season folder, and the episodes found inside it. The season number
-// comes from the folder name — `Season 01` or `Staffel 01` — and a filename
-// never overrides it.
+// comes from the folder name — `Season 01` or `Staffel 01`, or, in a
+// library configured to accept it, a bare number with a title such as
+// `04 - The Final Case` — and a filename never overrides it.
 type Season struct {
 	// Description The plot text read from the season folder's `season.nfo`, when there is
 	// one. Omitted when there is none. The same plain-text form and bounds as

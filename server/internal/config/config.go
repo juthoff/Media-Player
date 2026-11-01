@@ -489,6 +489,13 @@ type Library struct {
 	// the series (and the season, for a Seasons entry) — see
 	// scanner.Scanner's logUnmatchedOverrides.
 	NumberingOverrides []SeriesNumberingOverride
+	// BareSeasonFolders lets a scan of this root read a season folder named
+	// with a bare number and a title — "04 - The Final Case" — as well as the
+	// "Season 04" / "Staffel 04" form it always reads (#613, ADR 0020). Off by
+	// default, so a root that never set it indexes exactly as before. Only
+	// meaningful for a Type of library.TypeSeries; Validate rejects it on any
+	// other type.
+	BareSeasonFolders bool
 }
 
 // SeriesNumberingOverride forces the numbering mode for one series, named by
@@ -804,6 +811,12 @@ func (c Config) validateLibraries() []error {
 		}
 
 		problems = append(problems, validateNumberingOverrides(i, lib)...)
+
+		if lib.BareSeasonFolders && lib.Type != library.TypeSeries {
+			problems = append(problems, fmt.Errorf(
+				"libraries[%d].bareSeasonFolders: only meaningful for a series library, this one is %q",
+				i, lib.Type))
+		}
 	}
 
 	return problems

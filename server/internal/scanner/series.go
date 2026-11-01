@@ -605,6 +605,9 @@ type seriesPlan struct {
 	// overrides is this library's configured numbering overrides, keyed by
 	// series folder name.
 	overrides map[string]naming.Override
+	// bareSeasonFolders is whether this library opted into bare-number season
+	// folders, handed to every naming.ParseSeries call through parse.
+	bareSeasonFolders bool
 	// findings are the report rows the grouping itself produced, in the order
 	// reconcileSeries has always appended them: files lying directly in the
 	// root, then one row per capped folder, then the files of every withheld
@@ -707,14 +710,17 @@ func (s *Scanner) planSeries(
 	skipped skippedPrefixes,
 	index rootIndex,
 ) *seriesPlan {
+	_, bareSeasonFolders := s.bareSeasonFolders[lib.Name]
+
 	plan := &seriesPlan{
-		folders:       make(map[string][]string),
-		capped:        make(map[string]struct{}),
-		skipped:       make(map[string]struct{}, len(skipped)),
-		rootTruncated: walkTruncated || prunedIncomplete,
-		overrides:     s.numberingOverrides[lib.Name],
-		index:         index,
-		scopes:        make(map[string]withheldScope),
+		folders:           make(map[string][]string),
+		capped:            make(map[string]struct{}),
+		skipped:           make(map[string]struct{}, len(skipped)),
+		rootTruncated:     walkTruncated || prunedIncomplete,
+		overrides:         s.numberingOverrides[lib.Name],
+		bareSeasonFolders: bareSeasonFolders,
+		index:             index,
+		scopes:            make(map[string]withheldScope),
 	}
 
 	for _, relPath := range slices.Sorted(maps.Keys(current)) {
@@ -835,11 +841,21 @@ func (p *seriesPlan) truncated(folder string) bool {
 // scan, rather than holding every folder's whole parse in memory between the
 // two passes.
 //
+// The library's bare-season-folder opt-in rides on the override it passes, for
+// every folder alike, whether or not the folder has a numbering override of its
+// own (#613).
+//
 // It takes no context: removeVanished and reconcileSeries each read their own
 // before every call, so a cancel is noticed between folders rather than
 // within one (#446, #511).
 func (p *seriesPlan) parse(folder string) (naming.ParsedSeries, []naming.Unmatched) {
-	return naming.ParseSeries(folder, p.folders[folder], p.truncated(folder), p.overrides[folder])
+	// The opt-in is the library's, not the series': it is laid onto whichever
+	// override the folder has, or none, here rather than stored in overrides,
+	// where logUnmatchedOverrides would take every folder for a configured one.
+	override := p.overrides[folder]
+	override.BareSeasonFolders = p.bareSeasonFolders
+
+	return naming.ParseSeries(folder, p.folders[folder], p.truncated(folder), override)
 }
 
 // holds reports whether stored, a row the removal pass found absent, sits in a

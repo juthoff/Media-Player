@@ -1499,6 +1499,24 @@ var unmatchedPriorityCases = []unmatchedPriorityCase{
 		want:           4,
 	},
 	{
+		// #613: the opt-in's refusal of a bare folder beside word-form ones is
+		// the same household-naming outcome as ReasonNoSeasonFolder, which is
+		// what it would have been without the opt-in.
+		name:           "a bare-number folder beside word-form season folders is ordinary junk",
+		namingConstant: "ReasonBareSeasonBesideExplicit",
+		reason:         naming.ReasonBareSeasonBesideExplicit,
+		want:           4,
+	},
+	{
+		// #613: a bare season withheld because the series could not be read in
+		// full. Ordinary, like its sibling above: the folder-level truncation
+		// row that explains it is already ranked in tierOperational.
+		name:           "a bare-number folder withheld for an incomplete series is ordinary junk",
+		namingConstant: "ReasonBareSeasonIncomplete",
+		reason:         naming.ReasonBareSeasonIncomplete,
+		want:           4,
+	},
+	{
 		name:           "a filename with no leading episode number is ordinary junk",
 		namingConstant: "ReasonNoEpisodeNumber",
 		reason:         naming.ReasonNoEpisodeNumber,

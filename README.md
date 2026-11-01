@@ -110,7 +110,7 @@ libraries:
   - { name: "Series (2)", type: series, path: /media/series-b }
 ```
 
-Because the root declares its type, the scanner never has to infer movie-versus-series from the shape of a path. Adding another location is a config line, not a code change. Each root maps to its own Home Assistant network-storage mount. A `series` root may carry one more key, `numberingOverrides`, which is the subject of [Episode numbering](#episode-numbering) below; on a `movie` root it is refused rather than ignored.
+Because the root declares its type, the scanner never has to infer movie-versus-series from the shape of a path. Adding another location is a config line, not a code change. Each root maps to its own Home Assistant network-storage mount. A `series` root may carry two more keys, `numberingOverrides` and `bareSeasonFolders`, which are the subject of [Episode numbering](#episode-numbering) below; on a `movie` root either is refused rather than ignored.
 
 The rest of the settings are scalars, apart from one list of host names. Each can come from a file or the environment, and most can also come from a flag — defaults, then that YAML file, then the environment, then the command line, each overriding the one before it. Only what a source actually specifies is overridden, so an unset variable is not the same as an empty one:
 
@@ -155,7 +155,7 @@ There is no online metadata scraping, so titles and episode numbers come from th
 
 This is resolved **per season folder**, not per file:
 
-1. The season number comes from the containing folder (`Season 01` / `Staffel 01`). The folder is authoritative; filenames never override it.
+1. The season number comes from the containing folder (`Season 01` / `Staffel 01`). The folder is authoritative; filenames never override it. A root with `bareSeasonFolders: true` also reads a bare number with a title, such as `04 - The Final Case`: one or two digits, a separator, and a title, so `2019 - Extras`, `1080p` and a lone `04` are still not seasons. A series holding any `Season`/`Staffel` folder reads none of its bare ones ([ADR 0020](docs/decisions/0020-read-bare-number-season-folders-behind-an-opt-in.md)).
 2. The episode number is the **leading digit run** of the filename. The rest — separator, title — is ignored for numbering.
 3. For each season folder, compute the **min** and **max** of those numbers. Seasons are processed in order, and season 1 anchors the series.
 4. `min ≈ 1` → **season-relative**. This is normal for *any* season; a fourth season whose files start at `01` is not an anomaly.

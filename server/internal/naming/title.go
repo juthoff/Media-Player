@@ -79,7 +79,7 @@ const titleSeparators = " -–—_.:"
 // behind it exactly as a joiner did: "01 - Der.Tote" with a no-break space
 // after the digits stored "- Der.Tote" (#391). That only bit where no
 // whitespace collapse ran ahead of the trim, which is titleAfterNumber — the
-// one pipeline leadingNumber and parseSeasonFolder both build a title
+// one pipeline leadingNumber and the two season-folder parsers build a title
 // through, and the one site that collapses after this trim rather than
 // before it (#392). The other two sites have a strings.Fields collapse in
 // front of them, parseTitleAndYear its own and extractYear its caller's, and
@@ -218,9 +218,9 @@ func parseTitleAndYear(name string) (string, *int) {
 // this guard decides how a whole name's punctuation reads, not whether one
 // trailing dot-segment is an extension. titleAfterNumber reaches the same
 // outcome for a name with a control-whitespace character right at its edge —
-// for leadingNumber and parseSeasonFolder alike, since both title through it —
-// but by trimming the character off before this runs (#391), never through
-// this guard asking a wider question than it does.
+// for leadingNumber and both season-folder parsers alike, since all three
+// title through it — but by trimming the character off before this runs
+// (#391), never through this guard asking a wider question than it does.
 //
 // The guard is also what pins titleAfterNumber's ordering rather than leaving
 // it a preference: the separator joining a number to its title is a space
@@ -236,12 +236,13 @@ func normalizeSeparators(name string) string {
 }
 
 // titleAfterNumber tidies whatever a filename or season-folder name carried
-// past its leading number into a title, and is the one pipeline both
-// leadingNumber and parseSeasonFolder use to build theirs: scrubbed of
-// control and bidi-formatting characters, trimmed of separators and of every
-// rune that draws nothing (drawsNothing — the two kept zero-width joiners,
-// whitespace of any kind, the default-ignorables outside category Cf and the
-// blank glyphs, #451), and with dots and underscores normalised to spaces. It
+// past its leading number into a title, and is the one pipeline
+// leadingNumber, parseSeasonFolder and parseBareSeasonFolder all use to build
+// theirs: scrubbed of control and bidi-formatting characters, trimmed of
+// separators and of every rune that draws nothing (drawsNothing — the two kept
+// zero-width joiners, whitespace of any kind, the default-ignorables outside
+// category Cf and the blank glyphs, #451), and with dots and underscores
+// normalised to spaces. It
 // returns "" for a remainder that renders as nothing, never a string that
 // looks empty but is not — trim first, collapse second is why.
 //
@@ -259,7 +260,7 @@ func normalizeSeparators(name string) string {
 // that already has a space in it, and the separator joining the number to
 // its title is exactly that kind of space until the trim removes it —
 // "01 - Der.Tote" would otherwise look already spaced and keep its dots
-// (#392). Neither caller collapses through strings.Fields of its own ahead
+// (#392). No caller collapses through strings.Fields of its own ahead
 // of this, so an edge no-break space or whitespace control reaches the trim
 // here or nowhere at all — that used to shield the dash behind it, leaving a
 // title beginning "- " (trimTitle, #391).
@@ -274,7 +275,9 @@ func normalizeSeparators(name string) string {
 // carry a title, so an episode number refused for being too large or for being
 // zero reports the title an accepted one would have; parseSeasonFolder calls it
 // only once the name is a season at all, and turns the "" into a nil title,
-// which is the distinction beatsClaim reads.
+// which is the distinction beatsClaim reads. parseBareSeasonFolder turns the
+// same "" into a refusal instead: a bare number is only a season when a title
+// follows it (#613).
 func titleAfterNumber(rest string) string {
 	// INVARIANT: scrub, trim, collapse, in that order; the doc comment says
 	// why (#387, #392).
@@ -532,8 +535,8 @@ func isPrependedConcatenationMark(r rune) bool {
 // finished with, by extractYear of what lifting a bracketed year would leave
 // behind, by seriesTitle of what its scrub-and-collapse stage rebuilt, and by
 // titleAfterNumber of what followed a season or episode number, on behalf of
-// both parseSeasonFolder and leadingNumber, which share its one call rather
-// than each asking their own. Outside this package it is asked once, through
+// leadingNumber and both season-folder parsers, which share its one call
+// rather than each asking their own. Outside this package it is asked once, through
 // VisiblyEmpty, by internal/api's pairingDeviceName of a pairing device's
 // name after the same strip and collapse (#369). Its narrowness is what makes
 // it an exact test at each of them rather than a heuristic. Most of what this

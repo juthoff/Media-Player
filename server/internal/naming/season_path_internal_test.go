@@ -27,13 +27,17 @@
 //     non-season folder written with "./" and a doubled slash, which comes back
 //     cleaned
 //  3. a file directly inside a season folder is read in full — checks: every
-//     seasonPath field (cleaned, folderName, fileName, number, title), the
-//     reason being "" and ok, over a German folder with no title, an English
-//     one carrying a title, season zero, a padded number, a folder name padded
-//     with whitespace, which is kept as written, a path written with "./" and a
-//     doubled slash, which comes back cleaned, non-ASCII folder and file names,
-//     and a file name yielding no episode number, which this filter does not
-//     judge
+//     seasonPath field (cleaned, folderName, fileName, number, title, and bare,
+//     which stays false), the reason being "" and ok, over a German folder
+//     with no title, an English one carrying a title, season zero, a padded
+//     number, a folder name padded with whitespace, which is kept as written, a
+//     path written with "./" and a doubled slash, which comes back cleaned,
+//     non-ASCII folder and file names, and a file name yielding no episode
+//     number, which this filter does not judge
+//  4. allowBare decides whether a bare-number folder is a season (#613) —
+//     checks: every seasonPath field, bare included, and ok, over a bare folder
+//     with the shape allowed and not allowed, and a word-form folder with it
+//     allowed, which is not marked bare
 //
 // Out of scope: anchorsNext and writtenNumber, the other two #407 helpers.
 // Both are fully observable through ParseSeries — season zero and a truncated
@@ -78,7 +82,7 @@ func TestSeasonFolderOfRefusesNonRelative(t *testing.T) {
 			// the reason and ok.
 			t.Parallel()
 
-			got, reason, ok := seasonFolderOf(tc.filePath)
+			got, reason, ok := seasonFolderOf(tc.filePath, false)
 			if ok {
 				t.Fatalf("seasonFolderOf(%q) ok = true with %s, want a refusal — the path is not "+
 					"below the series folder", tc.filePath, describeSeasonPath(got))
@@ -156,7 +160,7 @@ func TestSeasonFolderOfRefusesNoSeasonFolder(t *testing.T) {
 			// field being zero, the reason and ok.
 			t.Parallel()
 
-			got, reason, ok := seasonFolderOf(tc.filePath)
+			got, reason, ok := seasonFolderOf(tc.filePath, false)
 			if ok {
 				t.Fatalf("seasonFolderOf(%q) ok = true with %s, want a refusal — there is no "+
 					"season folder directly above the file", tc.filePath, describeSeasonPath(got))
@@ -285,7 +289,7 @@ func TestSeasonFolderOfAccepts(t *testing.T) {
 			// .number and .title, the reason and ok.
 			t.Parallel()
 
-			got, reason, ok := seasonFolderOf(tc.filePath)
+			got, reason, ok := seasonFolderOf(tc.filePath, false)
 			if !ok {
 				t.Fatalf("seasonFolderOf(%q) refused it with reason %q, want it read as a file in "+
 					"season %d", tc.filePath, reason, tc.want.number)
@@ -302,11 +306,80 @@ func TestSeasonFolderOfAccepts(t *testing.T) {
 	}
 }
 
+// TestSeasonFolderOfBare pins what allowBare changes: a bare-number folder is
+// read, and marked bare, only when it is set, and a word-form folder reads the
+// same either way. See scenario 4 in the file header.
+func TestSeasonFolderOfBare(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		filePath  string
+		allowBare bool
+		wantOK    bool
+		want      seasonPath
+	}{
+		{
+			name:      "a bare folder with the shape allowed",
+			filePath:  "04 - The Final Case/01 - Pilot.mp4",
+			allowBare: true,
+			wantOK:    true,
+			want: seasonPath{
+				cleaned:    "04 - The Final Case/01 - Pilot.mp4",
+				folderName: "04 - The Final Case",
+				fileName:   "01 - Pilot.mp4",
+				number:     4,
+				title:      stringPointer("The Final Case"),
+				bare:       true,
+			},
+		},
+		{
+			// Refused exactly as before the shape existed: cleaned and nothing
+			// else, so a caller cannot tell a disallowed bare folder from any
+			// other folder that is not a season.
+			name:      "a bare folder with the shape not allowed",
+			filePath:  "04 - The Final Case/01 - Pilot.mp4",
+			allowBare: false,
+			want:      seasonPath{cleaned: "04 - The Final Case/01 - Pilot.mp4"},
+		},
+		{
+			name:      "a word-form folder with the shape allowed",
+			filePath:  "Season 04/01 - Pilot.mp4",
+			allowBare: true,
+			wantOK:    true,
+			want: seasonPath{
+				cleaned:    "Season 04/01 - Pilot.mp4",
+				folderName: "Season 04",
+				fileName:   "01 - Pilot.mp4",
+				number:     4,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: every seasonPath field, bare included, and ok.
+			t.Parallel()
+
+			got, reason, ok := seasonFolderOf(tc.filePath, tc.allowBare)
+			if ok != tc.wantOK {
+				t.Fatalf("seasonFolderOf(%q, %t) ok = %t (reason %q), want %t", tc.filePath,
+					tc.allowBare, ok, reason, tc.wantOK)
+			}
+			if !sameSeasonPath(got, tc.want) {
+				t.Errorf("seasonFolderOf(%q, %t) returned %s, want %s", tc.filePath, tc.allowBare,
+					describeSeasonPath(got), describeSeasonPath(tc.want))
+			}
+		})
+	}
+}
+
 // sameSeasonPath reports whether two seasonPaths hold the same values, title
 // compared by what it points at rather than by address, since every call to
-// parseSeasonFolder allocates its own. reflect.DeepEqual rather than a
-// field-by-field comparison, so a field added to seasonPath later is compared
-// too instead of silently passing the every-other-field-zero checks.
+// parseSeasonFolder or parseBareSeasonFolder allocates its own.
+// reflect.DeepEqual rather than a field-by-field comparison, so a field added
+// to seasonPath later — as bare was (#613) — is compared too instead of
+// silently passing the every-other-field-zero checks.
 func sameSeasonPath(a, b seasonPath) bool {
 	return reflect.DeepEqual(a, b)
 }
@@ -319,8 +392,8 @@ func describeSeasonPath(p seasonPath) string {
 		title = fmt.Sprintf("%q", *p.title)
 	}
 
-	return fmt.Sprintf("seasonPath{cleaned: %q, folderName: %q, fileName: %q, number: %d, title: %s}",
-		p.cleaned, p.folderName, p.fileName, p.number, title)
+	return fmt.Sprintf("seasonPath{cleaned: %q, folderName: %q, fileName: %q, number: %d, title: %s, bare: %t}",
+		p.cleaned, p.folderName, p.fileName, p.number, title, p.bare)
 }
 
 // stringPointer returns a pointer to s, for a seasonPath.title in a table.

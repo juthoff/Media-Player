@@ -561,6 +561,39 @@ libraries:
 		}
 	})
 
+	t.Run("a series library opts into bare season folders", func(t *testing.T) {
+		// Attributes checked: Library.BareSeasonFolders for a root that sets it
+		// and for one that leaves it out, which stays off (#613).
+		t.Parallel()
+
+		path := writeConfigFile(t, `
+libraries:
+  - name: Serien
+    type: series
+    path: /media/serien
+    bareSeasonFolders: true
+  - name: Kinderserien
+    type: series
+    path: /media/kinderserien
+`)
+
+		cfg, err := config.Load([]string{"--config", path}, noEnv, io.Discard)
+		if err != nil {
+			t.Fatalf("Load() = %v, want nil", err)
+		}
+
+		if len(cfg.Libraries) != 2 {
+			t.Fatalf("Libraries = %v, want 2 roots", cfg.Libraries)
+		}
+		if !cfg.Libraries[0].BareSeasonFolders {
+			t.Errorf("Libraries[0].BareSeasonFolders = false, want true — the file set it")
+		}
+		if cfg.Libraries[1].BareSeasonFolders {
+			t.Errorf("Libraries[1].BareSeasonFolders = true, want false — the shape is opt-in, so a " +
+				"root that says nothing must index exactly as before")
+		}
+	})
+
 	t.Run("the environment overrides the file", func(t *testing.T) {
 		// Attributes checked: HTTP.Addr, Data.Dir, Log.Level, Log.Format,
 		// Streaming.SigningKey, Admin.Token and Runtime.MemoryLimitMiB, each

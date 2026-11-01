@@ -167,9 +167,23 @@
 //
 // A season folder is the word "season" or the word "staffel", in any case,
 // followed by digits — the library is bilingual and those are the two words it
-// uses. Nothing else is accepted: not S01, not a bare 01, not Specials. Every
+// uses. Nothing else is accepted by default: not S01, not a bare 01, not
+// Specials, and not the titled bare number the opt-in below admits. Every
 // shape a parser accepts is a folder it can misread, and a folder this package
 // declines is reported rather than dropped, so the household finds out.
+//
+// A caller can opt one call into a second shape, Override.BareSeasonFolders:
+// a bare number of one or two digits as written, a separator, and a title, as
+// in "04 - The Final Case" (#613, ADR 0020). Each part of that grammar keeps
+// out a folder the closed list exists to keep out — three or more digits a
+// year or "1080", the required separator "4K", the required title a lone
+// "01" — and a series holding any word-form folder reads no bare folder at
+// all, reporting every bare folder's files ReasonBareSeasonBesideExplicit, so
+// an extras folder named "01 - Making of" beside "Season 01" never competes
+// for the number. A series this call was not handed in full has every bare
+// season withheld instead (ReasonBareSeasonIncomplete), since the word-form
+// folder that would refuse them may be among the files left out. Without the
+// opt-in a bare folder is declined as it always was.
 //
 // Whatever follows the number becomes the season title, which is where
 // "Season 04 - The Final Cases" gets its second half. That title is tidied

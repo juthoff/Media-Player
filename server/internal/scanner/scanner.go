@@ -88,6 +88,18 @@ type Options struct {
 	// so a field added there would silently vanish before reconcileSeries
 	// ever saw it.
 	NumberingOverrides map[string]map[string]naming.Override
+	// BareSeasonFolders names, by library name, the series libraries whose
+	// season folders may also be named with a bare number and a title — "04 -
+	// The Final Case" — as config.Library.BareSeasonFolders supplies it (#613).
+	// A library absent from the set reads only the "Season 04" / "Staffel 04"
+	// form, and nil opts none in. Keyed by name rather than carried on
+	// library.Library for the reason NumberingOverrides gives.
+	//
+	// Only series reconciliation consults it, so a movie library named here is
+	// inert rather than refused; config.Validate is where that combination is
+	// turned away. The map is retained, not copied, and read from the scan
+	// goroutine, so a caller must not write to it after New returns.
+	BareSeasonFolders map[string]struct{}
 	// Roots is the set of library root paths cmd/mediaserver was actually
 	// configured with this boot. A library row whose path is outside this set
 	// is never walked, probed or thumbnailed, because the index is not evidence
@@ -143,6 +155,9 @@ type Scanner struct {
 	// against a nil map are safe, so reconcileSeries needs no separate check
 	// for a Scanner with none configured.
 	numberingOverrides map[string]map[string]naming.Override
+	// bareSeasonFolders is Options.BareSeasonFolders, unchanged. Reads against
+	// a nil map are safe, so a Scanner built without it opts no library in.
+	bareSeasonFolders map[string]struct{}
 	// roots is Options.Roots as a set, each entry filepath.Clean'd once here so
 	// resolveRoots normalises only the stored row it is testing. Never nil, and
 	// empty when no library was configured — in which state no root is scanned.
@@ -274,6 +289,7 @@ func New(opts Options) (*Scanner, error) {
 		thumbnailConcurrency: thumbnailConcurrency,
 		imageIDKey:           opts.ImageIDKey,
 		numberingOverrides:   opts.NumberingOverrides,
+		bareSeasonFolders:    opts.BareSeasonFolders,
 		roots:                roots,
 
 		ctx:    ctx,
