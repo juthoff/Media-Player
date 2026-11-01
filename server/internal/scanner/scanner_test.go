@@ -661,6 +661,50 @@ func matroskaFormat(duration float64) string {
 		`"size":"112","bit_rate":"222536"}`, duration)
 }
 
+// taggedMP4Format is mp4Format at defaultDuration with tags, a JSON object,
+// in the place ffprobe's -show_format prints a file's metadata.
+func taggedMP4Format(tags string) string {
+	return fmt.Sprintf(`{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"%f",`+
+		`"size":"112","bit_rate":"222536","tags":%s}`, defaultDuration, tags)
+}
+
+// checkTags compares the nine Tag fields of a stored row against an
+// expectation, one by one, naming the scan the row came out of.
+func checkTags(t *testing.T, when string, got, want library.MediaFile) {
+	t.Helper()
+
+	if !equal(got.TagTitle, want.TagTitle) {
+		t.Errorf("after %s, MediaFile.TagTitle = %s, want %s", when, show(got.TagTitle), show(want.TagTitle))
+	}
+	if !equal(got.TagYear, want.TagYear) {
+		t.Errorf("after %s, MediaFile.TagYear = %s, want %s", when, show(got.TagYear), show(want.TagYear))
+	}
+	if !equal(got.TagGenre, want.TagGenre) {
+		t.Errorf("after %s, MediaFile.TagGenre = %s, want %s", when, show(got.TagGenre), show(want.TagGenre))
+	}
+	if !equal(got.TagDescription, want.TagDescription) {
+		t.Errorf("after %s, MediaFile.TagDescription = %s, want %s",
+			when, show(got.TagDescription), show(want.TagDescription))
+	}
+	if !equal(got.TagShow, want.TagShow) {
+		t.Errorf("after %s, MediaFile.TagShow = %s, want %s", when, show(got.TagShow), show(want.TagShow))
+	}
+	if !equal(got.TagSeason, want.TagSeason) {
+		t.Errorf("after %s, MediaFile.TagSeason = %s, want %s", when, show(got.TagSeason), show(want.TagSeason))
+	}
+	if !equal(got.TagEpisode, want.TagEpisode) {
+		t.Errorf("after %s, MediaFile.TagEpisode = %s, want %s", when, show(got.TagEpisode), show(want.TagEpisode))
+	}
+	if !equal(got.TagEpisodeID, want.TagEpisodeID) {
+		t.Errorf("after %s, MediaFile.TagEpisodeID = %s, want %s",
+			when, show(got.TagEpisodeID), show(want.TagEpisodeID))
+	}
+	if !equal(got.TagMediaKind, want.TagMediaKind) {
+		t.Errorf("after %s, MediaFile.TagMediaKind = %s, want %s",
+			when, show(got.TagMediaKind), show(want.TagMediaKind))
+	}
+}
+
 // probeJSON renders an ffprobe document from a format block and the stream
 // blocks that follow it.
 func probeJSON(format string, streams ...string) string {

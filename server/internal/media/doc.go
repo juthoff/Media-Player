@@ -25,6 +25,17 @@
 // ProbedAt — which is why Info has no timestamp of its own and this package
 // needs no clock.
 //
+// The same probe also reads what the file says about itself. ffprobe's
+// -show_format already prints the container's metadata as format.tags, so
+// nine descriptive fields — title, year, genre, description, show, season,
+// episode, episode identifier and media kind, the iTunes atoms ©nam through
+// stik — cost no second process (tags.go, #598). They are recorded, not acted
+// on: whether a tag outranks the path or the .nfo sidecar is the scanner's
+// call. A tag is untrusted text from the share, so it is cleaned the way a
+// sidecar plot is, a number is range-checked, and anything that does not
+// survive either is nil rather than a failed probe. No tag reaches
+// PlayabilityReason.
+//
 // Every field but Playable and its reason is a pointer, and nil means the file
 // reports nothing. That is a real state rather than a defensive one: a container
 // can omit its bitrate, and the schema makes those columns nullable precisely so
@@ -51,9 +62,9 @@
 // container of the name it is indexed under, rather than of whatever was read.
 //
 // format.tags.major_brand would let a QuickTime file hiding behind an .mp4 name
-// be spotted. It is deliberately not consulted: such a file, if it holds H.264
-// and AAC, plays in Safari exactly like any other, so acting on the brand would
-// flag a file that works.
+// be spotted. It is deliberately not consulted, though the descriptive tags
+// beside it now are: such a file, if it holds H.264 and AAC, plays in Safari
+// exactly like any other, so acting on the brand would flag a file that works.
 //
 // # Faststart is read, not fixed
 //

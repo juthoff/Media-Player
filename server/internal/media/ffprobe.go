@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"os"
 	"os/exec"
@@ -223,7 +224,8 @@ func probeArgs(operand string) []string {
 // rather than the file's own name, since the child is handed a descriptor, so
 // it identifies nothing and is skipped for being useless rather than, as it
 // once was, for being the mount layout this package keeps out of its errors.
-// format.tags.major_brand is discussed in the package comment, format.size is
+// Of format.tags only the descriptive keys applyTags names are read;
+// major_brand is discussed in the package comment. format.size is
 // what the scanner's own stat already knows, and coded_width/coded_height
 // carry macroblock padding rather than the display size.
 type probeOutput struct {
@@ -256,6 +258,11 @@ type probeFormat struct {
 	// BitRate is the overall bitrate in bits per second, likewise as text, and
 	// absent for a container that reports none.
 	BitRate string `json:"bit_rate"`
+	// Tags is the container's metadata, which applyTags reads the descriptive
+	// fields out of. Raw values rather than strings: ffprobe prints every tag as
+	// text, but a value of any other JSON type would otherwise fail the whole
+	// document's decode, and a file's own metadata is not worth its probe.
+	Tags map[string]json.RawMessage `json:"tags"`
 }
 
 // probeStream is one track.

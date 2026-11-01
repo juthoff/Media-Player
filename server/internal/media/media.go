@@ -480,6 +480,9 @@ func (p *Prober) Probe(ctx context.Context, rootPath, relPath string) (Info, err
 		info.VideoStreamIndex = video.Index
 	}
 	info.Playable, info.PlayabilityReason = verdict(isMP4, container, video, audio)
+	// After the verdict and independent of it: what a file says about itself
+	// has no bearing on whether it plays.
+	applyTags(&info, output.Format.Tags)
 
 	return info, nil
 }

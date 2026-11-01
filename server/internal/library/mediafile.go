@@ -83,6 +83,33 @@ type MediaFile struct {
 	// silently: an unplayable file always carries a reason a human can act on.
 	// Nil when the file plays.
 	PlayabilityReason *string
+	// TagTitle is the title the file's own metadata gives it (the ©nam atom),
+	// as the last probe read it. It and the eight Tag fields below are what
+	// the file says about itself; each is nil when the file carries no such
+	// tag or none worth keeping. See internal/media.Info for how each is read.
+	TagTitle *string
+	// TagYear is the year the file's date tag starts with.
+	TagYear *int
+	// TagGenre is the file's genre tag.
+	TagGenre *string
+	// TagDescription is the file's synopsis tag, or failing that its
+	// description tag, or failing that its comment tag — the first in that
+	// fixed order that is not blank, whatever order the file stores them in.
+	// Unlike the other text tags it keeps its line breaks.
+	TagDescription *string
+	// TagShow is the series the file's metadata says it belongs to.
+	TagShow *string
+	// TagSeason is the file's season-number tag. Zero is a season: specials.
+	TagSeason *int
+	// TagEpisode is the file's episode-number tag. Never zero, unlike
+	// TagSeason: taggers write zero to mean unset, so it is stored as nil.
+	TagEpisode *int
+	// TagEpisodeID is the file's free-form episode identifier tag.
+	TagEpisodeID *string
+	// TagMediaKind is the file's stik value: 9 for a movie, 10 for a TV show.
+	// Any other value from 0 to 255 is stored as read, not filtered to those
+	// two, so a consumer has to decide for itself what the rest mean.
+	TagMediaKind *int
 	// ProbedAt is when ffprobe last inspected this file. Nil means never.
 	ProbedAt *time.Time
 	// CreatedAt is when the file first entered the index.

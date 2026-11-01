@@ -26,6 +26,12 @@ const MaxSeasonRelativeStart = 3
 // named after a date carries, which is the case this bound is really for.
 const maxEpisodeDigits = 4
 
+// MaxNumber is the largest season or episode number a path can carry: the
+// widest run maxEpisodeDigits and maxSeasonDigits each admit. Exported so that
+// internal/media holds a number read out of a file's own tags to the same
+// ceiling, and a tag can never number a title further than its filename could.
+const MaxNumber = 9999
+
 // leadingNumber reads the episode number a filename begins with, and the title
 // that follows it.
 //

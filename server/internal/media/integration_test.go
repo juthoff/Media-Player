@@ -111,6 +111,11 @@
 //     never emits "0:v:N" at all (see TestExtractStreamSelector), so this
 //     is the only place the claim about what it would have done is proven
 //     rather than left as prose (#328)
+//  18. iTunes-style tags a real mp4 muxer wrote come back as the nine Tag
+//     fields (#598) — checks: every Tag field for a file written with -metadata
+//     for each atom, which is what proves the ffprobe key names the canned
+//     documents in probe_test.go assume (episode_sort for tves, media_type for
+//     stik, synopsis for ldes) are the ones a real ffprobe prints
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -305,6 +310,58 @@ func TestIntegrationPlayable(t *testing.T) {
 	if got.BitsPerRawSample != nil && *got.BitsPerRawSample != 8 {
 		t.Errorf("Info.BitsPerRawSample = %s for a yuv420p encode, want 8 or nothing at all",
 			show(got.BitsPerRawSample))
+	}
+}
+
+// TestIntegrationTags covers embedded metadata as a real muxer writes it. See
+// scenario 18 in the file header.
+func TestIntegrationTags(t *testing.T) {
+	// Attributes checked: the nine Tag fields. The rest of the Info is
+	// TestIntegrationPlayable's subject and is not repeated here.
+	t.Parallel()
+
+	prober := requireTools(t)
+	requireEncoder(t, "libx264")
+
+	// The mp4 muxer maps each of these keys onto its iTunes atom: title to
+	// ©nam, date to ©day, synopsis to ldes, show to tvsh, season_number to
+	// tvsn, episode_sort to tves, episode_id to tven and media_type to stik.
+	args := append(h264AAC(),
+		"-metadata", "title=Pilot",
+		"-metadata", "date=2008-01-20",
+		"-metadata", "genre=Drama",
+		"-metadata", "synopsis=A chemistry teacher.",
+		"-metadata", "show=Breaking Bad",
+		"-metadata", "season_number=1",
+		"-metadata", "episode_sort=2",
+		"-metadata", "episode_id=S01E02",
+		"-metadata", "media_type=10",
+	)
+	root, rel := encode(t, "Pilot.m4v", append(args, "-f", "mp4")...)
+
+	got, err := prober.Probe(t.Context(), root, rel)
+	if err != nil {
+		t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+	}
+
+	for _, check := range []struct {
+		field     string
+		got, want string
+	}{
+		{"TagTitle", show(got.TagTitle), "Pilot"},
+		{"TagYear", show(got.TagYear), "2008"},
+		{"TagGenre", show(got.TagGenre), "Drama"},
+		{"TagDescription", show(got.TagDescription), "A chemistry teacher."},
+		{"TagShow", show(got.TagShow), "Breaking Bad"},
+		{"TagSeason", show(got.TagSeason), "1"},
+		{"TagEpisode", show(got.TagEpisode), "2"},
+		{"TagEpisodeID", show(got.TagEpisodeID), "S01E02"},
+		{"TagMediaKind", show(got.TagMediaKind), "10"},
+	} {
+		if check.got != check.want {
+			t.Errorf("Info.%s = %s, want %s — the muxer wrote it, so a mismatch means this "+
+				"ffprobe prints that atom under a different key than the package reads", check.field, check.got, check.want)
+		}
 	}
 }
 

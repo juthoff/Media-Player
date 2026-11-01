@@ -43,7 +43,8 @@
 //     same bound accepting the largest run that does convert
 //  2. the two bounds this package actually passes leave that branch dormant —
 //     checks: boundedNumber's returned number and ok for a full-width run at
-//     maxEpisodeDigits and at maxSeasonDigits
+//     maxEpisodeDigits and at maxSeasonDigits, and that number against
+//     MaxNumber
 //  3. the marking fallback marks the two zero-width joiners along with
 //     everything else it recognises, with no carve-out — checks:
 //     markControlAndBidi's returned string, rune for rune, over the joiners,
@@ -221,6 +222,13 @@ func TestBoundedNumberAtItsRealBounds(t *testing.T) {
 			}
 			if number != want {
 				t.Errorf("boundedNumber(%q, %d) = %d, want %d", digits, tc.maxDigit, number, want)
+			}
+			// MaxNumber is the exported statement of this same ceiling, which
+			// internal/media holds a file's own season and episode tags to.
+			if number != MaxNumber {
+				t.Errorf("the widest run bound %d admits is %d, but MaxNumber is %d — a tag could "+
+					"then number a title further, or less far, than its filename could",
+					tc.maxDigit, number, MaxNumber)
 			}
 		})
 	}

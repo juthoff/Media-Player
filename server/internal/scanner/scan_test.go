@@ -30,7 +30,12 @@
 //     which files were probed, FilesAdded and FilesUpdated, MediaFile.ID,
 //     MediaFile.DurationSeconds, Movie.DurationSeconds, and the siblings'
 //     UpdatedAt
-//  4. a full scan re-probes every file without re-minting anything — checks:
+//  4. the tags a file carries ride the probe-on-change path (#598) — checks:
+//     the nine MediaFile Tag fields after the first scan, that an untouched
+//     rescan probes nothing and leaves them and UpdatedAt as they were, and
+//     that a file whose modification time moved is re-probed and its tags
+//     replaced, including one the new probe no longer reports
+//  5. a full scan re-probes every file without re-minting anything — checks:
 //     the number of probes, FilesUpdated and FilesAdded, and every
 //     MediaFile.ID and Movie.ID against the first run's
 //
@@ -594,6 +599,63 @@ func TestScan(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("a file's tags are stored, survive an untouched rescan and follow a changed file", func(t *testing.T) {
+		// Attributes checked: the nine MediaFile Tag fields after each of the
+		// three scans, the probes the fake recorded for the second and third,
+		// and MediaFile.UpdatedAt across the no-op rescan.
+		t.Parallel()
+
+		db := openIndex(t)
+		fake := newFFprobe(t)
+		films := writeTree(t, "Casablanca.mp4")
+		roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+		s := newScanner(t, db, fake)
+
+		fake.printsDocument(t, probeJSON(taggedMP4Format(`{"title":"Casablanca","date":"1942-11-26",`+
+			`"genre":"Drama","synopsis":"Rick's café.","media_type":"9"}`), h264Stream, aacStream))
+		runScan(t, s, scanner.Request{})
+		firstProbes := fake.probes(t)
+		first := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		checkTags(t, "the first scan", first, library.MediaFile{
+			TagTitle: ptr("Casablanca"), TagYear: ptr(1942), TagGenre: ptr("Drama"),
+			TagDescription: ptr("Rick's café."), TagMediaKind: ptr(9),
+		})
+
+		// See the untouched-library scenario above for why the clock moves.
+		time.Sleep(1100 * time.Millisecond)
+
+		// The fake now answers differently, so a rescan that probed after all
+		// would show in the row as well as in the log.
+		fake.printsDocument(t, playableMP4JSON(defaultDuration))
+		runScan(t, s, scanner.Request{})
+		if gained := probesAfter(t, fake, firstProbes); len(gained) != 0 {
+			t.Fatalf("the rescan probed %v, want nothing — the tags are stored precisely so that "+
+				"reading them costs no fork once the file is indexed", gained)
+		}
+		kept := mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4")
+		checkTags(t, "an untouched rescan", kept, first)
+		if !kept.UpdatedAt.Equal(first.UpdatedAt) {
+			t.Errorf("MediaFile.UpdatedAt moved from %v to %v across a no-op rescan",
+				first.UpdatedAt, kept.UpdatedAt)
+		}
+
+		secondProbes := fake.probes(t)
+		moved := time.Date(2021, 6, 5, 4, 3, 2, 0, time.UTC)
+		if err := os.Chtimes(filepath.Join(films, "Casablanca.mp4"), moved, moved); err != nil {
+			t.Fatalf("moving the modification time: %v", err)
+		}
+		// A re-tag that drops the genre: the old value must go with it rather
+		// than survive because the new probe said nothing about it.
+		fake.printsDocument(t, probeJSON(taggedMP4Format(`{"title":"Casablanca (Restored)",`+
+			`"date":"1942","media_type":"9"}`), h264Stream, aacStream))
+		runScan(t, s, scanner.Request{})
+		if gained := probesAfter(t, fake, secondProbes); len(gained) != 1 {
+			t.Fatalf("the rescan after the change probed %v, want the one file that changed", gained)
+		}
+		checkTags(t, "a rescan of the changed file", mediaFileAt(t, db, roots[0].ID, "Casablanca.mp4"),
+			library.MediaFile{TagTitle: ptr("Casablanca (Restored)"), TagYear: ptr(1942), TagMediaKind: ptr(9)})
 	})
 
 	t.Run("a full scan re-probes every file without re-minting anything", func(t *testing.T) {

@@ -475,7 +475,9 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 				   mtime_unix_nano, container, video_codec, audio_codec, duration_seconds,
 				   width, height, pix_fmt, bits_per_raw_sample, video_stream_index,
 				   bitrate_bps, faststart, playable, playability_reason, probed_at,
-				   created_at, updated_at
+				   created_at, updated_at, deleted_at, tag_title, tag_year, tag_genre,
+				   tag_description, tag_show, tag_season, tag_episode, tag_episode_id,
+				   tag_media_kind
 				 FROM media_file_source`)
 
 			// MediaFileRepo.ListByLibrary's statement, restated with the root the call
@@ -487,7 +489,9 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 			listing := `SELECT id, library_id, relative_path, size_bytes, mtime_unix_nano, ` +
 				`container, video_codec, audio_codec, duration_seconds, width, height, pix_fmt, ` +
 				`bits_per_raw_sample, video_stream_index, bitrate_bps, faststart, playable, ` +
-				`playability_reason, probed_at, created_at, updated_at ` +
+				`playability_reason, probed_at, created_at, updated_at, deleted_at, tag_title, ` +
+				`tag_year, tag_genre, tag_description, tag_show, tag_season, tag_episode, ` +
+				`tag_episode_id, tag_media_kind ` +
 				`FROM media_file WHERE library_id = '` + root.ID + `' ORDER BY relative_path`
 			if plan := queryPlan(t, path, listing); strings.Contains(plan, "TEMP B-TREE") {
 				t.Fatalf("the plan for the file listing is %q, which sorts before it yields: this "+

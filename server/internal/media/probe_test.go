@@ -12,7 +12,7 @@
 // the helpers used below.
 //
 // Scenarios:
-//  1. a document becomes an Info — checks: all thirteen Info fields, over a table
+//  1. a document becomes an Info — checks: every Info field, over a table
 //     covering the playable case, HEVC, an .m4v extension, an absent bitrate,
 //     absent and half-present dimensions, a duration that only the video track
 //     reports, ffprobe's "N/A", a stream naming both its pixel format and its
@@ -72,6 +72,13 @@
 //     started with no environment of its own — cmd.Env = []string{} is what
 //     keeps MEDIAPLAYER_STREAMING_SIGNING_KEY out of a process parsing bytes
 //     nobody here wrote (#197)
+//  9. format.tags become the nine descriptive Tag fields (#598) — checks: every
+//     Info field, over a table covering a fully tagged file, an absent and an
+//     empty tags object, keys in capitals, a lowercase key beside a capitalised
+//     one, malformed dates and numbers, a tag that is not a string, the
+//     synopsis → description → comment fallback including a synopsis that is
+//     blank once cleaned, a title carrying newlines and control and bidi
+//     characters, a season of zero, and that a tag never reaches the verdict
 //
 // Out of scope:
 //   - The box walk behind Info.Faststart, which faststart_test.go drives with
@@ -438,6 +445,150 @@ func TestProbeInfo(t *testing.T) {
 				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
 			}
 			checkInfo(t, got, tc.want)
+		})
+	}
+}
+
+// taggedMP4JSON is minimalMP4JSON with tags, a JSON object, added to its
+// format block — the place ffprobe's -show_format prints a file's metadata.
+func taggedMP4JSON(tags string) string {
+	return probeJSON(`{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"1.000000",`+
+		`"bit_rate":"222536","tags":`+tags+`}`, h264Stream, aacStream)
+}
+
+// TestProbeTags covers the descriptive tags. See scenario 9 in the file header.
+func TestProbeTags(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		document string
+		// want holds only the Tag fields; the rest of the expected Info is the
+		// playable minimal MP4 every row shares.
+		want media.Info
+	}{
+		{
+			// The shape a real ffprobe prints for an iTunes-style episode, every
+			// value a string, including the numbers.
+			name: "a fully tagged file reports all nine fields",
+			document: taggedMP4JSON(`{"major_brand":"M4V ","title":"Pilot","date":"2008-01-20T08:00:00Z",` +
+				`"genre":"Drama","synopsis":"A chemistry teacher.","show":"Breaking Bad",` +
+				`"season_number":"1","episode_sort":"1","episode_id":"S01E01","media_type":"10"}`),
+			want: media.Info{
+				TagTitle: ptr("Pilot"), TagYear: ptr(2008), TagGenre: ptr("Drama"),
+				TagDescription: ptr("A chemistry teacher."), TagShow: ptr("Breaking Bad"),
+				TagSeason: ptr(1), TagEpisode: ptr(1), TagEpisodeID: ptr("S01E01"), TagMediaKind: ptr(10),
+			},
+		},
+		{
+			name:     "an empty tags object reports nothing",
+			document: taggedMP4JSON(`{}`),
+		},
+		{
+			// major_brand is always there and is still not descriptive metadata.
+			name:     "tags that describe only the container report nothing",
+			document: taggedMP4JSON(`{"major_brand":"isom","minor_version":"512","encoder":"Lavf61.7.100"}`),
+		},
+		{
+			name:     "keys in capitals are the same tags",
+			document: taggedMP4JSON(`{"TITLE":"Manitu","DATE":"2001","GENRE":"Comedy"}`),
+			want:     media.Info{TagTitle: ptr("Manitu"), TagYear: ptr(2001), TagGenre: ptr("Comedy")},
+		},
+		{
+			name:     "the lowercase key wins over a capitalised one",
+			document: taggedMP4JSON(`{"TITLE":"upper","title":"lower"}`),
+			want:     media.Info{TagTitle: ptr("lower")},
+		},
+		{
+			// Each one a value a tagger really writes, and none of them worth
+			// failing the probe over: the fields are nullable exactly so that a
+			// file with nothing usable to say says nothing.
+			name: "malformed dates and numbers are absent rather than errors",
+			document: taggedMP4JSON(`{"title":"Manitu","date":"N/A","season_number":"-1",` +
+				`"episode_sort":"0","media_type":"256"}`),
+			want: media.Info{TagTitle: ptr("Manitu")},
+		},
+		{
+			name:     "an undelimited date and a season past four digits are absent",
+			document: taggedMP4JSON(`{"date":"20010719","season_number":"10000","episode_sort":"abc"}`),
+		},
+		{
+			name:     "a year before film is absent",
+			document: taggedMP4JSON(`{"date":"1700"}`),
+		},
+		{
+			// ffprobe prints strings, but a number here must cost one tag rather
+			// than the whole document: decoding into map[string]string would
+			// have failed the unmarshal and the probe with it.
+			name:     "a tag that is not a string is absent and the rest survive",
+			document: taggedMP4JSON(`{"title":42,"genre":"Comedy"}`),
+			want:     media.Info{TagGenre: ptr("Comedy")},
+		},
+		{
+			name:     "synopsis is the first choice for the description",
+			document: taggedMP4JSON(`{"synopsis":"long","description":"short","comment":"note"}`),
+			want:     media.Info{TagDescription: ptr("long")},
+		},
+		{
+			name:     "description is the second",
+			document: taggedMP4JSON(`{"description":"short","comment":"note"}`),
+			want:     media.Info{TagDescription: ptr("short")},
+		},
+		{
+			name:     "comment is the last",
+			document: taggedMP4JSON(`{"comment":"note"}`),
+			want:     media.Info{TagDescription: ptr("note")},
+		},
+		{
+			// The fallback runs on what would be stored, so a synopsis made of
+			// nothing but whitespace and controls does not shadow a real one.
+			name:     "a synopsis that is blank once cleaned falls through",
+			document: taggedMP4JSON(`{"synopsis":" ‮\n ","description":"short"}`),
+			want:     media.Info{TagDescription: ptr("short")},
+		},
+		{
+			// A description keeps its line breaks the way a sidecar plot does.
+			name:     "a description keeps its newlines",
+			document: taggedMP4JSON(`{"synopsis":"first\nsecond"}`),
+			want:     media.Info{TagDescription: ptr("first\nsecond")},
+		},
+		{
+			name:     "a title with newlines, controls and a bidi override is one clean line",
+			document: taggedMP4JSON(`{"title":" Der Schuh\n\u0007des ‮Manitu "}`),
+			want:     media.Info{TagTitle: ptr("Der Schuh des Manitu")},
+		},
+		{
+			// Season 0 is where specials live, so it is a season number, not a
+			// missing one.
+			name:     "a season of zero is kept",
+			document: taggedMP4JSON(`{"show":"Doctor Who","season_number":"0","episode_sort":"3"}`),
+			want:     media.Info{TagShow: ptr("Doctor Who"), TagSeason: ptr(0), TagEpisode: ptr(3)},
+		},
+		{
+			// stik is a byte, and its meaning is the indexing sub-issues' to
+			// decide; the probe records any value that fits.
+			name:     "a media kind other than movie or episode is still recorded",
+			document: taggedMP4JSON(`{"media_type":"0"}`),
+			want:     media.Info{TagMediaKind: ptr(0)},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: every field of the returned Info — the shared
+			// playable fields as well, so a tag cannot leak into the verdict.
+			t.Parallel()
+
+			want := tc.want
+			want.Container, want.VideoCodec, want.AudioCodec = ptr("mp4"), ptr("h264"), ptr("aac")
+			want.DurationSeconds, want.Width, want.Height = ptr(1.0), ptr(320), ptr(240)
+			want.VideoStreamIndex, want.BitrateBps, want.Playable = ptr(0), ptr(int64(222536)), true
+
+			got, err := probeCanned(t, "Manitu.mp4", tc.document)
+			if err != nil {
+				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+			}
+			checkInfo(t, got, want)
 		})
 	}
 }

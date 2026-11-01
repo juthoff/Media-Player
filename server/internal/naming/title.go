@@ -8,15 +8,17 @@ import (
 )
 
 const (
-	// minYear is the earliest year a bracketed number is read as. 1888 is the
+	// MinYear is the earliest year a bracketed number is read as. 1888 is the
 	// year of the oldest surviving film, so anything below it is a number that
-	// happens to have four digits rather than a release year.
-	minYear = 1888
-	// maxYear is the latest. It is a fixed bound rather than "this year plus
+	// happens to have four digits rather than a release year. Exported so that
+	// internal/media reads a year out of a file's date tag by the same bound a
+	// filename's year is read by.
+	MinYear = 1888
+	// MaxYear is the latest. It is a fixed bound rather than "this year plus
 	// a few", because a pure package has no clock and a parser whose answers
 	// change at midnight on New Year's Eve is worse than one that accepts a
 	// year too many.
-	maxYear = 2999
+	MaxYear = 2999
 	// yearDigits is how many digits a bracketed year has. A two-digit year is
 	// deliberately not recognised: (82) is as likely to be a disc number.
 	yearDigits = 4
@@ -821,7 +823,7 @@ func extractYear(name string) (string, *int) {
 		}
 
 		year, err := strconv.Atoi(name[i+1 : closeAt])
-		if err != nil || year < minYear || year > maxYear {
+		if err != nil || year < MinYear || year > MaxYear {
 			continue
 		}
 

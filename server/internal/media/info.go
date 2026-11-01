@@ -89,4 +89,41 @@ type Info struct {
 	// format identifiers drawn from ffprobe's own tables — never a filename and
 	// never a value copied out of the file itself.
 	PlayabilityReason *string
+
+	// The descriptive tags the file carries about itself, read from ffprobe's
+	// format.tags (#598). Each is nil when the file has no such tag or one
+	// that does not survive cleaning or parsing; a probe never fails over one.
+	// They are recorded only — what takes precedence over the path and the
+	// .nfo sidecar is the scanner's business — and they are as writable by
+	// anyone on the share as a filename is, so text is cleaned the way a
+	// sidecar plot is — the one-line fields further cut to maxTagLineRunes —
+	// and none of it ever reaches PlayabilityReason.
+
+	// TagTitle is the ©nam atom, ffprobe's title: a movie's or an episode's
+	// title, on one line.
+	TagTitle *string
+	// TagYear is the year the ©day atom, ffprobe's date, starts with. The atom
+	// may be a bare year or a full timestamp; anything outside naming's year
+	// range is nil.
+	TagYear *int
+	// TagGenre is the ©gen atom, on one line.
+	TagGenre *string
+	// TagDescription is the first of ldes, desc and ©cmt — ffprobe's synopsis,
+	// description and comment — that is not blank once cleaned. It keeps its
+	// line breaks, like a sidecar plot.
+	TagDescription *string
+	// TagShow is the tvsh atom: the series an episode belongs to, on one line.
+	TagShow *string
+	// TagSeason is the tvsn atom, ffprobe's season_number. Zero is kept,
+	// because season 0 is where specials live.
+	TagSeason *int
+	// TagEpisode is the tves atom, ffprobe's episode_sort. Zero is nil, because
+	// taggers write it to mean unset and no episode is numbered zero.
+	TagEpisode *int
+	// TagEpisodeID is the tven atom, a free-form episode identifier, on one line.
+	TagEpisodeID *string
+	// TagMediaKind is the stik atom, ffprobe's media_type: 9 for a movie, 10 for
+	// a TV show, and other values for other kinds. Any value that fits the
+	// atom's single byte is recorded, unfiltered.
+	TagMediaKind *int
 }

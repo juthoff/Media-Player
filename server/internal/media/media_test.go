@@ -599,6 +599,36 @@ func checkInfo(t *testing.T, got, want media.Info) {
 		t.Errorf("Info.PlayabilityReason = %s, want %s",
 			show(got.PlayabilityReason), show(want.PlayabilityReason))
 	}
+	// The descriptive tags (#598). Compared in every row, so every untagged
+	// fixture in every table also says that a file with nothing to say about
+	// itself comes back with all nine nil.
+	if !equal(got.TagTitle, want.TagTitle) {
+		t.Errorf("Info.TagTitle = %s, want %s", show(got.TagTitle), show(want.TagTitle))
+	}
+	if !equal(got.TagYear, want.TagYear) {
+		t.Errorf("Info.TagYear = %s, want %s", show(got.TagYear), show(want.TagYear))
+	}
+	if !equal(got.TagGenre, want.TagGenre) {
+		t.Errorf("Info.TagGenre = %s, want %s", show(got.TagGenre), show(want.TagGenre))
+	}
+	if !equal(got.TagDescription, want.TagDescription) {
+		t.Errorf("Info.TagDescription = %s, want %s", show(got.TagDescription), show(want.TagDescription))
+	}
+	if !equal(got.TagShow, want.TagShow) {
+		t.Errorf("Info.TagShow = %s, want %s", show(got.TagShow), show(want.TagShow))
+	}
+	if !equal(got.TagSeason, want.TagSeason) {
+		t.Errorf("Info.TagSeason = %s, want %s", show(got.TagSeason), show(want.TagSeason))
+	}
+	if !equal(got.TagEpisode, want.TagEpisode) {
+		t.Errorf("Info.TagEpisode = %s, want %s", show(got.TagEpisode), show(want.TagEpisode))
+	}
+	if !equal(got.TagEpisodeID, want.TagEpisodeID) {
+		t.Errorf("Info.TagEpisodeID = %s, want %s", show(got.TagEpisodeID), show(want.TagEpisodeID))
+	}
+	if !equal(got.TagMediaKind, want.TagMediaKind) {
+		t.Errorf("Info.TagMediaKind = %s, want %s", show(got.TagMediaKind), show(want.TagMediaKind))
+	}
 }
 
 // TestNew checks how a Prober is built and what it resolves. See the file header

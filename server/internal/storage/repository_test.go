@@ -184,6 +184,15 @@ const defaultPage = 50
 // otherwise needs a named variable per field.
 func ptr[T any](v T) *T { return &v }
 
+// deref returns what p points at, or an untyped nil for a nil p, so that an
+// expectation written as a plain value compares unequal to a missing one.
+func deref[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
 // storedTime is what a timestamp looks like after a round trip: UTC, truncated
 // to the second. Assertions compare against this rather than against the value
 // they passed in, because storing more precision than is read back would make a
@@ -588,6 +597,21 @@ func TestRepositories(t *testing.T) {
 		probed.Faststart = ptr(true)
 		probed.Playable = true
 		probed.ProbedAt = ptr(time.Date(2024, 4, 2, 9, 30, 15, 500_000_000, time.UTC))
+		// What the file says about itself (#598). Set on the re-probe rather
+		// than on the first insert, so they travel through the ON CONFLICT
+		// update — the SET list there is written out by hand, and a column
+		// missing from it stores on a new row and never again. Season zero
+		// rather than one: it is a real season (specials) and the value a
+		// column that turned NULL into 0, or 0 into NULL, would get wrong.
+		probed.TagTitle = ptr("Pilot")
+		probed.TagYear = ptr(2008)
+		probed.TagGenre = ptr("Drama")
+		probed.TagDescription = ptr("A chemistry teacher.\nA diagnosis.")
+		probed.TagShow = ptr("Breaking Bad")
+		probed.TagSeason = ptr(0)
+		probed.TagEpisode = ptr(7)
+		probed.TagEpisodeID = ptr("S00E07")
+		probed.TagMediaKind = ptr(10)
 
 		second, err := db.MediaFiles().Upsert(t.Context(), probed)
 		if err != nil {
@@ -664,6 +688,27 @@ func TestRepositories(t *testing.T) {
 		if read.ProbedAt == nil || !read.ProbedAt.Equal(storedTime(*probed.ProbedAt)) {
 			t.Errorf("MediaFile.ProbedAt = %v, want %v", read.ProbedAt, storedTime(*probed.ProbedAt))
 		}
+		// Each tag compared on its own, so a transposition between two columns
+		// of the same type — the one mistake scanMediaFile cannot catch for
+		// itself — names both fields it swapped.
+		for _, tag := range []struct {
+			field     string
+			got, want any
+		}{
+			{"TagTitle", deref(read.TagTitle), "Pilot"},
+			{"TagYear", deref(read.TagYear), 2008},
+			{"TagGenre", deref(read.TagGenre), "Drama"},
+			{"TagDescription", deref(read.TagDescription), "A chemistry teacher.\nA diagnosis."},
+			{"TagShow", deref(read.TagShow), "Breaking Bad"},
+			{"TagSeason", deref(read.TagSeason), 0},
+			{"TagEpisode", deref(read.TagEpisode), 7},
+			{"TagEpisodeID", deref(read.TagEpisodeID), "S00E07"},
+			{"TagMediaKind", deref(read.TagMediaKind), 10},
+		} {
+			if tag.got != tag.want {
+				t.Errorf("MediaFile.%s = %v after a re-probe, want %v", tag.field, tag.got, tag.want)
+			}
+		}
 
 		// A file that could not be played carries a reason a human can act on.
 		unplayable := seedFile(t, db, root.ID, "Kaputt/Kaputt.mp4")
@@ -696,6 +741,13 @@ func TestRepositories(t *testing.T) {
 		if readBack.VideoStreamIndex != nil {
 			t.Errorf("MediaFile.VideoStreamIndex = %v for a file nothing has probed, want nil",
 				readBack.VideoStreamIndex)
+		}
+		// An untagged file has to come back untagged: nil, not "" or 0, which
+		// the indexing rules would read as a title or a season it never had.
+		if readBack.TagTitle != nil || readBack.TagYear != nil || readBack.TagGenre != nil ||
+			readBack.TagDescription != nil || readBack.TagShow != nil || readBack.TagSeason != nil ||
+			readBack.TagEpisode != nil || readBack.TagEpisodeID != nil || readBack.TagMediaKind != nil {
+			t.Errorf("an untagged file read back with a tag set: %+v", readBack)
 		}
 
 		// Listing is by path, because a scan compares it against what the walk saw

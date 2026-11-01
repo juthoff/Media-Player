@@ -17,7 +17,9 @@ import (
 const mediaFileColumns = `id, library_id, relative_path, size_bytes, mtime_unix_nano,
 	container, video_codec, audio_codec, duration_seconds, width, height, pix_fmt,
 	bits_per_raw_sample, video_stream_index, bitrate_bps, faststart, playable,
-	playability_reason, probed_at, created_at, updated_at, deleted_at`
+	playability_reason, probed_at, created_at, updated_at, deleted_at, tag_title,
+	tag_year, tag_genre, tag_description, tag_show, tag_season, tag_episode,
+	tag_episode_id, tag_media_kind`
 
 // MediaFileRepo reads and writes the indexed files.
 type MediaFileRepo struct {
@@ -138,6 +140,9 @@ func mediaFileArgs(f library.MediaFile) []any {
 		nullInt64(f.BitrateBps), nullBool(f.Faststart), f.Playable,
 		nullString(f.PlayabilityReason), nullTime(f.ProbedAt),
 		formatTime(f.CreatedAt), formatTime(f.UpdatedAt), nullTime(f.DeletedAt),
+		nullString(f.TagTitle), nullInt(f.TagYear), nullString(f.TagGenre),
+		nullString(f.TagDescription), nullString(f.TagShow), nullInt(f.TagSeason),
+		nullInt(f.TagEpisode), nullString(f.TagEpisodeID), nullInt(f.TagMediaKind),
 	}
 }
 
@@ -225,7 +230,16 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 			playability_reason = excluded.playability_reason,
 			probed_at = excluded.probed_at,
 			updated_at = excluded.updated_at,
-			deleted_at = excluded.deleted_at`,
+			deleted_at = excluded.deleted_at,
+			tag_title = excluded.tag_title,
+			tag_year = excluded.tag_year,
+			tag_genre = excluded.tag_genre,
+			tag_description = excluded.tag_description,
+			tag_show = excluded.tag_show,
+			tag_season = excluded.tag_season,
+			tag_episode = excluded.tag_episode,
+			tag_episode_id = excluded.tag_episode_id,
+			tag_media_kind = excluded.tag_media_kind`,
 		args...)
 	if err != nil {
 		return library.MediaFile{}, err
@@ -859,10 +873,20 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 		createdAt        string
 		updatedAt        string
 		deletedAt        sql.NullString
+		tagTitle         sql.NullString
+		tagYear          sql.NullInt64
+		tagGenre         sql.NullString
+		tagDescription   sql.NullString
+		tagShow          sql.NullString
+		tagSeason        sql.NullInt64
+		tagEpisode       sql.NullInt64
+		tagEpisodeID     sql.NullString
+		tagMediaKind     sql.NullInt64
 	)
-	// A transposition inside either same-typed run below — the three
-	// sql.NullStrings (container, videoCodec, audioCodec) or the four
-	// sql.NullInt64s (bitsPerRawSample, videoStreamIndex, bitrate, faststart) —
+	// A transposition between same-typed neighbours below — the three
+	// sql.NullStrings (container, videoCodec, audioCodec), the four
+	// sql.NullInt64s (bitsPerRawSample, videoStreamIndex, bitrate, faststart),
+	// or any two of the nine tag columns of one type —
 	// scans cleanly with no error at all, and the wrong value simply reaches
 	// whichever field it landed on. This order has to match mediaFileColumns exactly,
 	// and nothing but this comment enforces that outside a test that reads a
@@ -871,7 +895,8 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 		&file.ID, &file.LibraryID, &file.RelativePath, &file.SizeBytes, &mtimeUnixNano,
 		&container, &videoCodec, &audioCodec, &duration, &width, &height, &pixFmt,
 		&bitsPerRawSample, &videoStreamIndex, &bitrate, &faststart, &file.Playable, &reason, &probedAt,
-		&createdAt, &updatedAt, &deletedAt)
+		&createdAt, &updatedAt, &deletedAt, &tagTitle, &tagYear, &tagGenre, &tagDescription,
+		&tagShow, &tagSeason, &tagEpisode, &tagEpisodeID, &tagMediaKind)
 	if err != nil {
 		return library.MediaFile{}, err
 	}
@@ -889,6 +914,15 @@ func scanMediaFile(row rowScanner) (library.MediaFile, error) {
 	file.BitrateBps = int64Ptr(bitrate)
 	file.Faststart = boolPtr(faststart)
 	file.PlayabilityReason = stringPtr(reason)
+	file.TagTitle = stringPtr(tagTitle)
+	file.TagYear = intPtr(tagYear)
+	file.TagGenre = stringPtr(tagGenre)
+	file.TagDescription = stringPtr(tagDescription)
+	file.TagShow = stringPtr(tagShow)
+	file.TagSeason = intPtr(tagSeason)
+	file.TagEpisode = intPtr(tagEpisode)
+	file.TagEpisodeID = stringPtr(tagEpisodeID)
+	file.TagMediaKind = intPtr(tagMediaKind)
 
 	if file.ProbedAt, err = timePtr(probedAt); err != nil {
 		return library.MediaFile{}, err

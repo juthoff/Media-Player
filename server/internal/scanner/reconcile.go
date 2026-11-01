@@ -1605,6 +1605,15 @@ func mediaFileFrom(libraryID string, found walkedFile, info media.Info, at time.
 		Faststart:         info.Faststart,
 		Playable:          info.Playable,
 		PlayabilityReason: info.PlayabilityReason,
+		TagTitle:          info.TagTitle,
+		TagYear:           info.TagYear,
+		TagGenre:          info.TagGenre,
+		TagDescription:    info.TagDescription,
+		TagShow:           info.TagShow,
+		TagSeason:         info.TagSeason,
+		TagEpisode:        info.TagEpisode,
+		TagEpisodeID:      info.TagEpisodeID,
+		TagMediaKind:      info.TagMediaKind,
 		ProbedAt:          &at,
 	}
 }
