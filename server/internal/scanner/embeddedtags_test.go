@@ -31,8 +31,9 @@
 //     Movie.Title and .Year, Series.Title, Season.Number and .FolderName,
 //     Episode numbers and titles
 //  10. a rescan of an untouched tagged library rewrites no title, an episode
-//     placed by its tags and a series keyed by show in a movie root included
-//     — checks: Movie, Series, Season and Episode .UpdatedAt across two scans
+//     placed by its tags, a series keyed by show in a movie root and titles
+//     carrying genre tags included — checks: Movie, Series, Season and
+//     Episode .UpdatedAt across two scans
 //
 // Out of scope:
 //   - What the probe decodes from format.tags — internal/media's tag tests.
@@ -361,14 +362,14 @@ func TestTaggedRescanRewritesNothing(t *testing.T) {
 	fake := newFFprobe(t)
 	films := writeTree(t, "casablanca_final.mp4", "Lose Folge.mp4")
 	fake.printsDocumentFor(t, "casablanca_final.mp4",
-		tagged(`{"title":"Casablanca","date":"1942","synopsis":"Rick's café."}`))
+		tagged(`{"title":"Casablanca","date":"1942","synopsis":"Rick's café.","genre":"Drama; Romanze"}`))
 	// A TV Show in a movie root becomes a series keyed by its show (#601).
 	fake.printsDocumentFor(t, "Lose Folge.mp4",
 		tagged(`{"media_type":"10","show":"Lose","season_number":"1","episode_sort":"1"}`))
 	// Extras is no season folder, so only its tags place dalek.mp4 at all.
 	series := writeTree(t, "DW/Season 01/01 - Rose.mp4", "DW/Extras/dalek.mp4")
 	fake.printsDocumentFor(t, "01 - Rose.mp4",
-		tagged(`{"show":"Doctor Who","description":"Rose trifft den Doktor."}`))
+		tagged(`{"show":"Doctor Who","description":"Rose trifft den Doktor.","genre":"Science Fiction"}`))
 	fake.printsDocumentFor(t, "dalek.mp4",
 		tagged(`{"title":"Dalek","season_number":"1","episode_sort":"6"}`))
 	roots := seedRoots(t, db,
@@ -387,6 +388,10 @@ func TestTaggedRescanRewritesNothing(t *testing.T) {
 	if filmBefore.Title != "Casablanca" || showBefore.Title != "Doctor Who" || len(episodesBefore) != 2 {
 		t.Fatalf("the first scan indexed {%q, %q} with %d episodes, want the tagged titles "+
 			"{Casablanca, Doctor Who} with two", filmBefore.Title, showBefore.Title, len(episodesBefore))
+	}
+	if len(filmBefore.Genres) != 2 || len(showBefore.Genres) != 1 {
+		t.Fatalf("the first scan stored genres %q and %q, want the tagged ones; the rescan below "+
+			"would prove nothing about them", filmBefore.Genres, showBefore.Genres)
 	}
 
 	// Stored to the second — see TestScan's own rescan scenario.

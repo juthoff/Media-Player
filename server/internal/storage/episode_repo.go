@@ -133,7 +133,10 @@ func (r *EpisodeRepo) UpsertMany(ctx context.Context, episodes []library.Episode
 				// Translated here rather than left for writeTx: a conflict is
 				// swallowed below instead of returned from the closure, so
 				// writeTx's own translate on the closure's return never sees it.
-				if translated := translate(err); errors.Is(translated, ErrConflict) {
+				// A failed genre write is never a taken slot, whatever constraint
+				// it names: the row before it was already written, so carrying
+				// on would commit a title without the genres it was given.
+				if translated := translate(err); errors.Is(translated, ErrConflict) && !errors.Is(err, errGenreWrite) {
 					results[i] = EpisodeUpsertResult{Err: translated}
 					continue
 				}
@@ -159,6 +162,10 @@ func (r *EpisodeRepo) UpsertMany(ctx context.Context, episodes []library.Episode
 // them: both callers run inside writeTx, which translates on the way out, and
 // UpsertMany translates a row's error itself to tell a taken slot from a
 // failure worth abandoning the batch for.
+//
+// episode.Genres replaces the episode's genre rows whole, written only once
+// the row itself has been accepted, so a row refused for its slot leaves no
+// genres behind; a nil Genres clears them.
 func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now time.Time) (library.Episode, error) {
 	stored := episode
 	stored.UpdatedAt = now
@@ -203,6 +210,13 @@ func upsertOne(ctx context.Context, tx *sql.Tx, episode library.Episode, now tim
 	if err != nil {
 		return library.Episode{}, err
 	}
+	// After the row, so a row refused for its slot returns above and writes no
+	// genres: UpsertMany's per-statement rollback undoes only the statement
+	// that failed, and genres written first would outlive the episode they were
+	// written for.
+	if err := replaceGenres(ctx, tx, episodeGenres, stored.ID, existingID != "", stored.Genres); err != nil {
+		return library.Episode{}, fmt.Errorf("%w: %w", errGenreWrite, err)
+	}
 
 	stored.AddedAt = stored.AddedAt.UTC().Truncate(time.Second)
 	stored.UpdatedAt = stored.UpdatedAt.UTC().Truncate(time.Second)
@@ -223,6 +237,12 @@ func (r *EpisodeRepo) Get(ctx context.Context, id string) (library.Episode, erro
 	if err != nil {
 		return library.Episode{}, fmt.Errorf("reading an episode: %w", translate(err))
 	}
+	genres, err := loadGenres(ctx, r.db.reader,
+		`SELECT episode_id, genre FROM episode_genre WHERE episode_id = ? ORDER BY position`, id)
+	if err != nil {
+		return library.Episode{}, fmt.Errorf("reading an episode's genres: %w", translate(err))
+	}
+	episode.Genres = genres[episode.ID]
 	return episode, nil
 }
 
@@ -237,7 +257,7 @@ func (r *EpisodeRepo) Get(ctx context.Context, id string) (library.Episode, erro
 // Kept as the per-season slice of ListBySeries, filtered on the same terms, for
 // a caller that has a season identifier and nothing above it.
 func (r *EpisodeRepo) ListBySeason(ctx context.Context, seasonID string) ([]library.Episode, error) {
-	return r.list(ctx, `
+	return r.list(ctx, `e.season_id = ?`, `
 		SELECT `+episodeSelectColumns+`
 		FROM episode e
 		JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
@@ -251,7 +271,7 @@ func (r *EpisodeRepo) ListBySeason(ctx context.Context, seasonID string) ([]libr
 // tombstoned — see Get's own doc for why. This is the order the supporting
 // index is built for, so the whole listing comes back without a sort.
 func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]library.Episode, error) {
-	return r.list(ctx, `
+	return r.list(ctx, `e.series_id = ?`, `
 		SELECT `+episodeSelectColumns+`
 		FROM episode e
 		JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
@@ -284,16 +304,22 @@ func (r *EpisodeRepo) ListBySeries(ctx context.Context, seriesID string) ([]libr
 // holds it to the season's own series with a composite foreign key: a row
 // filed under one series' season and naming another cannot be written (#321).
 func (r *EpisodeRepo) ListByLibraryIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Episode, error) {
-	return r.list(ctx,
+	return r.list(ctx, `e.series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)`,
 		`SELECT `+episodeColumns+` FROM episode
 		  WHERE series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)
 		  ORDER BY series_id, season_number, episode_number`,
 		libraryID)
 }
 
-// list runs an episode query and collects the rows. The listings above differ
-// only in their WHERE and ORDER BY clauses, so the loop is written once.
-func (r *EpisodeRepo) list(ctx context.Context, query string, args ...any) ([]library.Episode, error) {
+// list runs an episode query and collects the rows, each with its genres. The
+// listings above differ only in their WHERE and ORDER BY clauses, so the loop
+// is written once.
+//
+// genreScope is the listing's own filter restated against the episode alias e,
+// taking the same args, and scopes the one genre query beside it. Like
+// MovieRepo.list's, it takes no notice of tombstones: a genre of an episode
+// the listing left out is never looked up.
+func (r *EpisodeRepo) list(ctx context.Context, genreScope, query string, args ...any) ([]library.Episode, error) {
 	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing episodes: %w", translate(err))
@@ -310,6 +336,19 @@ func (r *EpisodeRepo) list(ctx context.Context, query string, args ...any) ([]li
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing episodes: %w", translate(err))
+	}
+
+	genres, err := loadGenres(ctx, r.db.reader, `
+		SELECT g.episode_id, g.genre
+		  FROM episode_genre g
+		  JOIN episode e ON e.id = g.episode_id
+		 WHERE `+genreScope+`
+		 ORDER BY g.episode_id, g.position`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing episodes' genres: %w", translate(err))
+	}
+	for i := range episodes {
+		episodes[i].Genres = genres[episodes[i].ID]
 	}
 	return episodes, nil
 }

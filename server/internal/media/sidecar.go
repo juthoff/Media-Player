@@ -37,14 +37,21 @@ const maxDescriptionRunes = 4000
 // fits.
 const maxDescriptionBytes = 8 << 10
 
+// maxSidecarGenres is the most <genre> elements ReadSidecar returns. Twice
+// naming.MaxGenres, because one element can name several genres or repeat
+// another and the scanner's split is what applies the title's own cap; this
+// one bounds what a planted sidecar of tiny elements can make a scan hold.
+const maxSidecarGenres = 32
+
 var (
 	// ErrNoDescription reports that the sidecar was read and holds nothing
-	// usable: no root element this package knows, no <plot> or <outline>
-	// under it, only blank ones, or a plot the decoder gave up inside — and a
-	// file that is not XML at all, which a Kodi sidecar occasionally is when
-	// a scraper wrote a bare URL and nothing else. It is a fact about that
-	// file, worth a debug line and nothing more; the scanner records no
-	// description and carries on.
+	// usable: no root element this package knows, no <plot>, <outline> or
+	// <genre> under it, only blank ones, or a plot the decoder gave up inside
+	// with nothing else read whole before it — and a file that is not XML at
+	// all, which a Kodi sidecar occasionally is when a scraper wrote a bare
+	// URL and nothing else. It is a fact about that file, worth a debug line
+	// and nothing more; the scanner records neither description nor genres
+	// and carries on.
 	ErrNoDescription = errors.New("media: the sidecar carries no description")
 
 	// ErrSidecarTooLarge reports that the sidecar is larger than
@@ -53,9 +60,10 @@ var (
 	ErrSidecarTooLarge = errors.New("media: the sidecar exceeded the size limit")
 )
 
-// sidecarRoots are the Kodi root elements this package reads a plot from,
-// one per kind of title: a movie's own .nfo, a series folder's tvshow.nfo, a
-// season folder's season.nfo and an episode's own .nfo.
+// sidecarRoots are the Kodi root elements this package reads a plot and genres
+// from, one per kind of title: a movie's own .nfo, a series folder's tvshow.nfo,
+// a season folder's season.nfo and an episode's own .nfo. Every root is read
+// alike; which fields of which root the index uses is internal/scanner's call.
 var sidecarRoots = map[string]bool{
 	"movie":          true,
 	"tvshow":         true,
@@ -71,10 +79,11 @@ var lineBreakElements = map[string]bool{
 	"p":  true,
 }
 
-// ReadSidecar reads the plot of the Kodi-style .nfo at relPath beneath
-// rootPath and returns it cleaned: trimmed, with every control and format
-// character other than newline and tab removed, and cut to
-// maxDescriptionRunes and maxDescriptionBytes.
+// ReadSidecar reads the plot and the genres of the Kodi-style .nfo at relPath
+// beneath rootPath. The plot comes back cleaned: trimmed, with every control
+// and format character other than newline and tab removed, and cut to
+// maxDescriptionRunes and maxDescriptionBytes. The genres come back as
+// Sidecar.Genres describes (#600).
 //
 // relPath is the slash-separated, root-relative form the walk recorded, the
 // same shape Probe and Extract take. It is cleaned and checked local before
@@ -86,9 +95,10 @@ var lineBreakElements = map[string]bool{
 //
 // The description is the text of the first <plot> under the first root
 // element sidecarRoots names, falling back to the first non-blank <outline>
-// when there is no non-blank <plot>. Reading stops at that plot, or at the
-// end of the root element, so the bare URL Kodi leaves after </movie> and a
-// second <episodedetails> in a multi-episode file are never parsed. The
+// when there is no non-blank <plot>; the genres are that root's own <genre>
+// children. Reading stops at the end of the root element, so the bare URL
+// Kodi leaves after </movie> and a second <episodedetails> in a
+// multi-episode file are never parsed. The
 // decoder is non-strict, resolves HTML entities and auto-closes HTML void
 // elements, because scrapers leave &eacute;, &nbsp; and <br> inside a plot
 // as a matter of course; a <br> or <p> inside the plot becomes a newline.
@@ -110,32 +120,32 @@ var lineBreakElements = map[string]bool{
 // scanner tells them apart from the rest, which say nothing about it. None
 // names the file: a scan logs these beside a library name, and the package
 // rule pathFree states applies.
-func ReadSidecar(ctx context.Context, rootPath, relPath string) (string, error) {
+func ReadSidecar(ctx context.Context, rootPath, relPath string) (Sidecar, error) {
 	if !filepath.IsAbs(rootPath) {
-		return "", errors.New("media: an absolute library root is required")
+		return Sidecar{}, errors.New("media: an absolute library root is required")
 	}
 	// Cleaned before the locality check, for the reason Extract's identical
 	// lines give (#327).
 	name := filepath.Clean(filepath.FromSlash(relPath))
 	if !filepath.IsLocal(name) {
-		return "", errors.New("media: a path inside the library root is required")
+		return Sidecar{}, errors.New("media: a path inside the library root is required")
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return Sidecar{}, err
 	}
 
 	file, info, err := openInRoot(rootPath, name)
 	if err != nil {
-		return "", err
+		return Sidecar{}, err
 	}
 	defer file.Close()
 
 	// The fstat is of the descriptor about to be read, so this refuses the
 	// file as it is rather than as the walk saw it. The LimitReader below
 	// still bounds the read for a file that grows in between; a plot it cuts
-	// short is refused by firstPlot rather than stored as a fragment.
+	// short is refused by readRoot rather than stored as a fragment.
 	if info.Size() > maxSidecarBytes {
-		return "", ErrSidecarTooLarge
+		return Sidecar{}, ErrSidecarTooLarge
 	}
 
 	decoder := xml.NewDecoder(&controlFreeReader{src: io.LimitReader(file, maxSidecarBytes)})
@@ -144,30 +154,48 @@ func ReadSidecar(ctx context.Context, rootPath, relPath string) (string, error) 
 	decoder.AutoClose = xml.HTMLAutoClose
 	decoder.CharsetReader = sidecarCharset
 
-	return firstPlot(decoder)
+	return readRoot(decoder)
 }
 
-// firstPlot walks the decoder's tokens to the description ReadSidecar
-// describes, and returns ErrNoDescription when there is none. It reads no
-// further than it must: a non-blank <plot> returns at once, and the end of
-// the root element returns whatever <outline> was seen.
+// Sidecar is what one .nfo sidecar says about its title, as ReadSidecar read
+// it. At least one field is set whenever ReadSidecar returns no error.
+type Sidecar struct {
+	// Plot is the description, cleaned as ReadSidecar describes, or empty when
+	// the root element carried no non-blank <plot> or <outline>.
+	Plot string
+	// Genres are the root element's <genre> elements in document order, each
+	// cleaned to one line by cleanTagLine, blank ones dropped, at most
+	// maxSidecarGenres of them. Each is the element's text as written: a
+	// scraper that puts "Action / Adventure" in one element is split by the
+	// scanner through naming.SplitGenres, the same rule a ©gen tag goes through,
+	// rather than here. Nil when there are none.
+	Genres []string
+}
+
+// readRoot walks the decoder's tokens through the first root element and
+// collects what ReadSidecar describes: the first non-blank <plot>, the first
+// non-blank <outline> to stand in for it, and every <genre>, each a direct
+// child of the root. It reads to the end of the root rather than stopping at
+// the plot, because Kodi writes <genre> after <plot> as often as before it,
+// and returns ErrNoDescription when the root held neither a plot nor a genre.
 //
-// A plot the decoder gave up inside — a bare "<" in the text, or a file the
-// byte cap cut short — is never returned, even when some of it was read: a
+// An element the decoder gave up inside — a bare "<" in the text, or a file
+// the byte cap cut short — is never returned, even when some of it was read: a
 // fragment stored as the whole plot would be a quiet lie on the detail page,
-// where no description at all is an honest gap. The outline, if one was
-// read whole before that point, stands in instead.
-func firstPlot(decoder *xml.Decoder) (string, error) {
-	// depth is how many elements are open. The root is depth 1 and the plot
-	// is a direct child of it; the decoder's non-strict mode tolerates a
+// where no description at all is an honest gap. What was read whole before
+// that point stands: the plot, the outline in its place, and the genres.
+func readRoot(decoder *xml.Decoder) (Sidecar, error) {
+	// depth is how many elements are open. The root is depth 1 and the fields
+	// are direct children of it; the decoder's non-strict mode tolerates a
 	// mismatched end tag, so the count can drift on a malformed file, which
-	// costs that file its description and nothing more.
+	// costs that file its fields and nothing more.
 	depth := 0
+	var found Sidecar
 	outline := ""
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return settle(outline, err)
+			return settle(found, outline, err)
 		}
 		switch t := token.(type) {
 		case xml.StartElement:
@@ -175,50 +203,60 @@ func firstPlot(decoder *xml.Decoder) (string, error) {
 			local := strings.ToLower(t.Name.Local)
 			if depth == 1 {
 				if !sidecarRoots[local] {
-					return "", ErrNoDescription
+					return Sidecar{}, ErrNoDescription
 				}
 				continue
 			}
-			if depth != 2 || (local != "plot" && local != "outline") {
+			if depth != 2 || (local != "plot" && local != "outline" && local != "genre") {
 				continue
 			}
 			text, err := elementText(decoder)
 			if err != nil {
-				return settle(outline, err)
+				return settle(found, outline, err)
 			}
 			// elementText consumed this element's own end tag.
 			depth--
-			cleaned := cleanDescription(text)
-			if cleaned == "" {
-				continue
-			}
-			if local == "plot" {
-				return cleaned, nil
-			}
-			if outline == "" {
-				outline = cleaned
+			switch local {
+			case "genre":
+				// Past the cap the rest are still read through, for the depth
+				// count, and dropped.
+				if genre := cleanTagLine(text); genre != "" && len(found.Genres) < maxSidecarGenres {
+					found.Genres = append(found.Genres, genre)
+				}
+			case "plot":
+				if found.Plot == "" {
+					found.Plot = cleanDescription(text)
+				}
+			case "outline":
+				if outline == "" {
+					outline = cleanDescription(text)
+				}
 			}
 		case xml.EndElement:
 			depth--
 			if depth <= 0 {
-				return settle(outline, io.EOF)
+				return settle(found, outline, io.EOF)
 			}
 		}
 	}
 }
 
-// settle is what firstPlot returns once it will read no further: the
-// outline it has, or ErrNoDescription — bare at a clean end of input, and
+// settle is what readRoot returns once it will read no further: what it
+// found, with the outline standing in for a missing plot, or
+// ErrNoDescription when that is nothing — bare at a clean end of input, and
 // wrapping the decoder's own complaint otherwise, so the debug line the
 // scanner writes says why.
-func settle(outline string, err error) (string, error) {
-	if outline != "" {
-		return outline, nil
+func settle(found Sidecar, outline string, err error) (Sidecar, error) {
+	if found.Plot == "" {
+		found.Plot = outline
+	}
+	if found.Plot != "" || len(found.Genres) > 0 {
+		return found, nil
 	}
 	if errors.Is(err, io.EOF) {
-		return "", ErrNoDescription
+		return Sidecar{}, ErrNoDescription
 	}
-	return "", fmt.Errorf("%w: %w", ErrNoDescription, err)
+	return Sidecar{}, fmt.Errorf("%w: %w", ErrNoDescription, err)
 }
 
 // elementText returns the character data inside the element whose start tag
@@ -226,7 +264,7 @@ func settle(outline string, err error) (string, error) {
 // element's tags dropped and its text kept — a <b> inside a plot contributes
 // its words and nothing else, and a <br> or <p> contributes a line break in
 // their place. On a decoder error it returns what it had read along with
-// the error; firstPlot decides that a partial read is not worth keeping.
+// the error; readRoot decides that a partial read is not worth keeping.
 func elementText(decoder *xml.Decoder) (string, error) {
 	var text strings.Builder
 	nested := 0

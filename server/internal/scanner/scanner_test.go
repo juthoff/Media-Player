@@ -146,11 +146,17 @@ const hangDeadline = 60 * time.Second
 
 // scanDeadline bounds how long a scenario waits for a run to leave the running
 // state. Generous on purpose: most scans here are a handful of files against a
-// local disk, and the fixtures built to reach a production cap fit inside it
-// without -race, so anything approaching this is a scanner that has stopped
-// rather than one that is slow. raceDeadlineScale stretches it under -race,
-// where those cap-sized fixtures run in parallel at the detector's slowdown.
-const scanDeadline = raceDeadlineScale * hangDeadline
+// local disk, so anything approaching this is a scanner that has stopped
+// rather than one that is slow.
+//
+// Twice hangDeadline even without -race. The fixtures built to reach a
+// production cap — five thousand files forking the fake ffprobe each — take
+// some eight seconds alone, but run in parallel with one another, and under
+// make test with every other package's tests too; measured there, several came
+// within a few seconds of one minute, and a change that added nothing to their
+// own path was enough to push two past it. raceDeadlineScale stretches it
+// further under -race, at the detector's slowdown.
+const scanDeadline = raceDeadlineScale * 2 * hangDeadline
 
 // ptr returns a pointer to v. The domain types use pointers for everything a
 // probe or a filename may say nothing about, so building an expected value

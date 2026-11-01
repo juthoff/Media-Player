@@ -8,6 +8,9 @@ both stand: the share stays read-only and the server still makes no connection b
 This record settles where a title's descriptive text may come from, given those two.
 Superseded in part by [0021](0021-embedded-tags-take-precedence.md): a movie's or an episode's own
 embedded tags now outrank its sidecar and its path, field by field.
+Superseded in part by [0023](0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md) as
+well: a movie's or an episode's `.nfo` now supplies its `<genre>` elements too, so the plot is no
+longer the only field read from a sidecar.
 
 ## Context
 

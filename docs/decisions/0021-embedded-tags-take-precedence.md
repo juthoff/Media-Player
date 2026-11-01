@@ -15,6 +15,9 @@ Amended in part by [0022](0022-route-titles-by-their-embedded-media-kind.md): th
 alternative "Key a series by its `tvsh`" still holds inside a series folder, but a TV-Show-tagged
 file in no series folder is keyed by its show.
 
+Extended by [0023](0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md), which adds
+genres to this record's table: `©gen` first, then the `.nfo` sidecar's `<genre>` elements.
+
 ## Context
 
 Since [#598](https://github.com/juthoff/Media-Player/issues/598) the probe decodes `format.tags` —

@@ -151,7 +151,7 @@ Every setting has a working default and the file is optional, so `make run` star
 
 ## Episode numbering
 
-There is no online metadata scraping. A title's name, year and numbers come from the metadata the file carries about itself when it has any, and from its path otherwise — see [Embedded tags](#embedded-tags) — and its plot text from a sidecar file beside it when the file carries none (see [Descriptions](#descriptions)). The rules below are how a path is read. Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.
+There is no online metadata scraping. A title's name, year and numbers come from the metadata the file carries about itself when it has any, and from its path otherwise — see [Embedded tags](#embedded-tags) — and its plot text and genres from a sidecar file beside it when the file carries none (see [Descriptions](#descriptions) and [Genres](#genres)). The rules below are how a path is read. Series are organised into season folders, and episode filenames begin with digits — but those digits mean one of two things: the position **within the season**, or the position **within the whole series**. Both conventions appear in the library.
 
 This is resolved **per season folder**, not per file:
 
@@ -213,6 +213,7 @@ What an MP4 says about itself has the highest priority when it is indexed ([ADR 
 | Season number | `tvsn` | the season folder |
 | Episode number | `tves` | the filename's leading digits |
 | Description (movies, episodes) | `ldes`, then `desc`, then `©cmt` | the `.nfo` sidecar |
+| Genres (movies, episodes) | `©gen` | the `.nfo` sidecar's `<genre>` elements, else none |
 | Series title | the `tvsh` most of its episodes carry | the folder name |
 
 - A tag year wins over the filename's even when they disagree. A tag that renders as nothing — only invisible characters — counts as absent.
@@ -224,7 +225,7 @@ What an MP4 says about itself has the highest priority when it is indexed ([ADR 
 
 ## Descriptions
 
-The one piece of text a title carries that is not derived from its name is its plot, and it comes from the share too, never from the network: a movie or an episode takes the description embedded in the file when it carries one ([Embedded tags](#embedded-tags)), and otherwise a scan reads the Kodi-style `.nfo` XML sidecar that Kodi and Jellyfin leave beside media, and stores its `<plot>` as the title's `description` ([ADR 0016](docs/decisions/0016-metadata-comes-from-sidecars-not-the-network.md)). The layout is Kodi's, with Jellyfin's season file:
+A title's plot is one of the two pieces of text it carries that are not derived from its name — its [genres](#genres) are the other — and it comes from the share too, never from the network: a movie or an episode takes the description embedded in the file when it carries one ([Embedded tags](#embedded-tags)), and otherwise a scan reads the Kodi-style `.nfo` XML sidecar that Kodi and Jellyfin leave beside media, and stores its `<plot>` as the title's `description` ([ADR 0016](docs/decisions/0016-metadata-comes-from-sidecars-not-the-network.md)). The layout is Kodi's, with Jellyfin's season file:
 
 | Title | Sidecar | Root element |
 |---|---|---|
@@ -233,11 +234,21 @@ The one piece of text a title carries that is not derived from its name is its p
 | Season folder `Show/Season 01/` | `Show/Season 01/season.nfo` | `<season>` |
 | Episode `Show/Season 01/03 - Title.mp4` | `03 - Title.nfo` beside it | `<episodedetails>` (the first, if several) |
 
-The description is the text of the first `<plot>`, or of `<outline>` when there is no non-blank plot; it is trimmed, stripped of control characters other than newlines and tabs, and cut at 4000 characters or 8 KiB, whichever comes first. Nothing else in the file is read: **plot only** — titles, years and episode numbers come from the file's tags and its path, and a sidecar never overrides them. The extension is matched without regard to case, a dot-prefixed `.nfo` is ignored like any hidden file, and a sidecar for a media file is keyed by its base name to a file the scan indexed, so a stray `.nfo` with no media beside it puts text on nothing.
+The description is the text of the first `<plot>`, or of `<outline>` when there is no non-blank plot; it is trimmed, stripped of control characters other than newlines and tabs, and cut at 4000 characters or 8 KiB, whichever comes first. The only other thing read from the file is its `<genre>` elements (see [Genres](#genres)). Titles, years and episode numbers come from the file's tags and its path, and a sidecar never overrides them. The extension is matched without regard to case, a dot-prefixed `.nfo` is ignored like any hidden file, and a sidecar for a media file is keyed by its base name to a file the scan indexed, so a stray `.nfo` with no media beside it puts text on nothing.
 
 The sidecar is the source of truth and is re-read on every scan, with each read bounded at 64 KiB and a root's descriptions at 32 MiB in all. A row is rewritten only when the text differs, so a rescan of an untouched library still writes nothing; editing a sidecar changes the description on the next scan, and **removing one clears it** — unlike a thumbnail, which a scan that cannot regenerate keeps. A sidecar that cannot be parsed, or holds no plot, costs its title the description and nothing more: it is never a scan failure and never an entry in the unmatched report, only a debug line. A sidecar that is there but cannot be read — a permission refusal, an I/O error, a symbolic link in its place — says nothing about its content, so the title keeps the text it had, and the scan writes one warning per root counting such files.
 
 The description is served on a movie's and a series' detail, on each season and on each episode summary. The list endpoints deliberately do not carry it.
+
+## Genres
+
+A movie or an episode takes its genres from the file's `©gen` tag when that names any, and otherwise from the `<genre>` elements directly under the root of its own `.nfo` sidecar; with neither it has none, and nothing is read from the path ([ADR 0023](docs/decisions/0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md)). The tag and the sidecar are weighed separately from the description, so a file whose synopsis tag outranks its `.nfo` still takes its genres from that `.nfo` when it has no `©gen`.
+
+Either source may name several genres in one value, as in `Drama; Thriller`, `Action/Adventure` or `Krimi, Drama`. Each value is split on `;`, `/` and `,`, and each piece is trimmed, with blank pieces dropped. A genre named twice, compared without regard to case, is kept once with its first spelling. A title keeps at most 16 genres, in the order its source wrote them. There is no fixed vocabulary: a genre is whatever text the share holds.
+
+A series has no genres of its own, and its `tvshow.nfo`'s `<genre>` elements are not read; neither are `season.nfo`'s. A series' genres are worked out each time it is read, as every genre its live episodes carry. They are ordered by how many episodes carry each, most first, and then alphabetically, and where two episodes spell one differently the earliest episode's spelling is kept. Like a title, a series carries at most 16 of them. A season carries no genres.
+
+Genres are served as an optional `genres` array on every movie, series and episode, in list items as well as on detail pages, because a list is what genres filter. The array is omitted when a title has none. Like a description, editing a tag or a sidecar changes the genres on the next scan, and removing both clears them.
 
 ## Development
 

@@ -39,10 +39,21 @@ func deviceResponse(d library.Device) gen.Device {
 	}
 }
 
+// genresBody converts a title's genres for a response: nil for none, so the
+// field is omitted rather than sent as an empty array, which the contract's
+// minItems forbids.
+func genresBody(genres []string) *gen.Genres {
+	if len(genres) == 0 {
+		return nil
+	}
+	return &genres
+}
+
 // movieSummary converts a movie for a list response.
 //
 // Description is left off on purpose: the contract keeps a listing's items
-// small, and a plot is the detail page's to fetch, through movieDetail.
+// small, and a plot is the detail page's to fetch, through movieDetail. Genres
+// are a few short words, and what a list filters by, so they stay on.
 func movieSummary(movie library.Movie) gen.MovieSummary {
 	return gen.MovieSummary{
 		Id:              movie.ID,
@@ -51,6 +62,7 @@ func movieSummary(movie library.Movie) gen.MovieSummary {
 		Year:            movie.Year,
 		DurationSeconds: movie.DurationSeconds,
 		ImageId:         movie.ImageID,
+		Genres:          genresBody(movie.Genres),
 	}
 }
 
@@ -67,6 +79,7 @@ func movieDetail(movie library.Movie, file library.MediaFile, progress *library.
 		Year:            movie.Year,
 		DurationSeconds: movie.DurationSeconds,
 		ImageId:         movie.ImageID,
+		Genres:          genresBody(movie.Genres),
 		Description:     movie.Description,
 		MediaInfo:       mediaInfo(file),
 		Progress:        progressBody(progress),
@@ -78,7 +91,7 @@ func movieDetail(movie library.Movie, file library.MediaFile, progress *library.
 // seriesSummary converts a series for a list response.
 //
 // Description is left off for the reason movieSummary gives; seriesDetail
-// carries it.
+// carries it. Genres stay on, as they do there.
 func seriesSummary(series library.Series) gen.SeriesSummary {
 	return gen.SeriesSummary{
 		Id:           series.ID,
@@ -86,6 +99,7 @@ func seriesSummary(series library.Series) gen.SeriesSummary {
 		Title:        series.Title,
 		Year:         series.Year,
 		ImageId:      series.ImageID,
+		Genres:       genresBody(series.Genres),
 		SeasonCount:  series.SeasonCount,
 		EpisodeCount: series.EpisodeCount,
 	}
@@ -132,6 +146,7 @@ func seriesDetail(series library.Series, seasons []library.Season, episodes []li
 		Title:        series.Title,
 		Year:         series.Year,
 		ImageId:      series.ImageID,
+		Genres:       genresBody(series.Genres),
 		Description:  series.Description,
 		SeasonCount:  series.SeasonCount,
 		EpisodeCount: series.EpisodeCount,
@@ -165,6 +180,7 @@ func episodeSummary(episode library.Episode) gen.EpisodeSummary {
 		Title:           episode.Title,
 		DurationSeconds: episode.DurationSeconds,
 		ImageId:         episode.ImageID,
+		Genres:          genresBody(episode.Genres),
 		Description:     episode.Description,
 	}
 }
@@ -182,6 +198,7 @@ func episodeDetail(episode library.Episode, seriesTitle string, file library.Med
 		Title:           episode.Title,
 		DurationSeconds: episode.DurationSeconds,
 		ImageId:         episode.ImageID,
+		Genres:          genresBody(episode.Genres),
 		Description:     episode.Description,
 		SeriesTitle:     seriesTitle,
 		MediaInfo:       mediaInfo(file),

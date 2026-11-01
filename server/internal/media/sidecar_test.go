@@ -37,6 +37,13 @@
 //  8. no error carries the path — checks: every error string from the
 //     scenarios above against the root and the relative path, since what the
 //     scanner logs beside a library name must not be the mount layout
+//  9. the genres of the root element are read beside its plot (#600) —
+//     checks: repeated <genre> elements come back in document order, one
+//     after the plot is still read, one nested deeper than the root's own
+//     children is not, a blank one is dropped, a multi-line one is cleaned to
+//     a single line, genres alone are a result rather than ErrNoDescription,
+//     genres read before the decoder gives up are kept, genres in a second
+//     root element are ignored, and the count is capped
 //
 // Out of scope:
 //   - A symbolic link standing where the sidecar was — sidecar_unix_test.go,
@@ -49,6 +56,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +71,10 @@ const sidecarCap = 64 << 10
 // descriptionCap restates the rune cap on a returned description, on the
 // same terms as sidecarCap.
 const descriptionCap = 4000
+
+// genreCap restates how many <genre> elements ReadSidecar returns at most, on
+// the same terms as sidecarCap.
+const genreCap = 32
 
 // writeSidecar puts content at relPath under root and returns the slash-form
 // relative path ReadSidecar wants, creating any directory in between.
@@ -103,11 +115,27 @@ func TestReadSidecar(t *testing.T) {
 	// counted bytes would land mid-character and read back differently.
 	long := strings.Repeat("ä", descriptionCap+1)
 
+	// manyGenres is a root element with more <genre> children than the cap,
+	// each distinct so a cap applied after deduplication would read the same.
+	var manyGenres strings.Builder
+	var cappedGenres []string
+	manyGenres.WriteString("<movie>")
+	for i := range genreCap + 8 {
+		genre := "Genre " + strings.Repeat("x", i+1)
+		manyGenres.WriteString("<genre>" + genre + "</genre>")
+		if i < genreCap {
+			cappedGenres = append(cappedGenres, genre)
+		}
+	}
+	manyGenres.WriteString("</movie>")
+
 	cases := []struct {
 		name    string
 		content string
 		// want is the description, when wantErr is nil.
 		want string
+		// wantGenres is the genres, when wantErr is nil; nil means none.
+		wantGenres []string
 		// wantErr is the sentinel errors.Is has to match, or nil for success.
 		wantErr error
 		// wantAnyErr is for a failure that has no sentinel of its own: an error
@@ -273,6 +301,59 @@ func TestReadSidecar(t *testing.T) {
 			content: padded(`<movie><plot>Ein Satz.</plot></movie>`, sidecarCap),
 			want:    "Ein Satz.",
 		},
+		// Scenario 9.
+		{
+			name:       "repeated genres in document order",
+			content:    `<movie><genre>Drama</genre><genre>Krimi</genre><plot>Ein Satz.</plot></movie>`,
+			want:       "Ein Satz.",
+			wantGenres: []string{"Drama", "Krimi"},
+		},
+		{
+			name:       "a genre after the plot is still read",
+			content:    `<episodedetails><plot>Ein Satz.</plot><genre>Mystery</genre></episodedetails>`,
+			want:       "Ein Satz.",
+			wantGenres: []string{"Mystery"},
+		},
+		{
+			name:       "a genre nested below the root's own children is ignored",
+			content:    `<movie><plot>Ein Satz.</plot><set><genre>Sammlung</genre></set><genre>Drama</genre></movie>`,
+			want:       "Ein Satz.",
+			wantGenres: []string{"Drama"},
+		},
+		{
+			name:       "a blank genre is dropped",
+			content:    `<movie><plot>Ein Satz.</plot><genre>  </genre><genre>Drama</genre></movie>`,
+			want:       "Ein Satz.",
+			wantGenres: []string{"Drama"},
+		},
+		{
+			name:       "a multi-line genre is cleaned to one line",
+			content:    "<movie><plot>Ein Satz.</plot><genre>Science\n\t Fiction\u0007</genre></movie>",
+			want:       "Ein Satz.",
+			wantGenres: []string{"Science Fiction"},
+		},
+		{
+			name:       "genres without a plot are a result",
+			content:    `<tvshow><title>Dark</title><genre>Mystery</genre></tvshow>`,
+			wantGenres: []string{"Mystery"},
+		},
+		{
+			name:       "genres read before the decoder gives up are kept",
+			content:    `<movie><genre>Drama</genre><plot>Ein Satz, dann a < b und weiter.</plot></movie>`,
+			wantGenres: []string{"Drama"},
+		},
+		{
+			name: "genres in a second root element are ignored",
+			content: `<episodedetails><plot>Die erste Folge.</plot><genre>Drama</genre></episodedetails>` +
+				`<episodedetails><plot>Die zweite Folge.</plot><genre>Komödie</genre></episodedetails>`,
+			want:       "Die erste Folge.",
+			wantGenres: []string{"Drama"},
+		},
+		{
+			name:       "genres past the cap are dropped",
+			content:    manyGenres.String(),
+			wantGenres: cappedGenres,
+		},
 	}
 
 	for _, tc := range cases {
@@ -288,21 +369,24 @@ func TestReadSidecar(t *testing.T) {
 			switch {
 			case tc.wantAnyErr:
 				if err == nil {
-					t.Fatalf("ReadSidecar() = %q, nil; want an error", got)
+					t.Fatalf("ReadSidecar() = %+v, nil; want an error", got)
 				}
 			case tc.wantErr != nil:
 				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("ReadSidecar() = %q, %v; want %v", got, err, tc.wantErr)
+					t.Fatalf("ReadSidecar() = %+v, %v; want %v", got, err, tc.wantErr)
 				}
-				if got != "" {
-					t.Errorf("ReadSidecar() returned %q alongside %v, want an empty description", got, err)
+				if got.Plot != "" || got.Genres != nil {
+					t.Errorf("ReadSidecar() returned %+v alongside %v, want an empty sidecar", got, err)
 				}
 			default:
 				if err != nil {
 					t.Fatalf("ReadSidecar() = %v, want nil", err)
 				}
-				if got != tc.want {
-					t.Errorf("ReadSidecar() = %q, want %q", got, tc.want)
+				if got.Plot != tc.want {
+					t.Errorf("ReadSidecar().Plot = %q, want %q", got.Plot, tc.want)
+				}
+				if !slices.Equal(got.Genres, tc.wantGenres) {
+					t.Errorf("ReadSidecar().Genres = %q, want %q", got.Genres, tc.wantGenres)
 				}
 			}
 		})
@@ -343,7 +427,7 @@ func TestReadSidecarRefusesEscapes(t *testing.T) {
 			got, err := media.ReadSidecar(t.Context(), root, tc.relPath)
 
 			if err == nil {
-				t.Fatalf("ReadSidecar() = %q, nil; want a refusal for a path outside the root", got)
+				t.Fatalf("ReadSidecar() = %+v, nil; want a refusal for a path outside the root", got)
 			}
 			assertPathFree(t, err, root, tc.relPath)
 			if strings.Contains(err.Error(), outside) {

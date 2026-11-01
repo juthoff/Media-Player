@@ -315,6 +315,11 @@ type Episode struct {
 	// Example: 1
 	EpisodeNumber int `json:"episodeNumber"`
 
+	// Genres The episode's genres, from the genre tag embedded in its file or
+	// failing that its `.nfo` sidecar, as `Genres` describes. Omitted when
+	// neither names any.
+	Genres *Genres `json:"genres,omitempty"`
+
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
 	// string: a library identifier survives rescans of an unchanged file and a
 	// device identifier lasts as long as the pairing does, but nothing about
@@ -444,6 +449,11 @@ type EpisodeSummary struct {
 	// Example: 1
 	EpisodeNumber int `json:"episodeNumber"`
 
+	// Genres The episode's genres, from the genre tag embedded in its file or
+	// failing that its `.nfo` sidecar, as `Genres` describes. Omitted when
+	// neither names any.
+	Genres *Genres `json:"genres,omitempty"`
+
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
 	// string: a library identifier survives rescans of an unchanged file and a
 	// device identifier lasts as long as the pairing does, but nothing about
@@ -543,6 +553,19 @@ type Error struct {
 	// Example: no movie with that identifier
 	Message string `json:"message"`
 }
+
+// Genres A title's genres, in the order their source lists them. A movie's or an
+// episode's come from the genre tag embedded in its file when that names
+// any, and otherwise from the `<genre>` elements of its `.nfo` sidecar.
+// Either source may name several genres in one value; it is split on `;`,
+// `/` and `,`, each piece trimmed, blank pieces dropped, and a genre named
+// twice — compared without regard to case — kept once, as first written.
+// There is no fixed vocabulary: a genre is whatever text the file or
+// sidecar holds, one line of at most 256 characters. Untrusted, like every
+// string here — render it as text.
+//
+// Example: ["Film noir","Thriller"]
+type Genres = []string
 
 // HealthStatus The server's liveness, and deliberately nothing else. Every caller that
 // can reach the port can read this one, so it says only what a liveness
@@ -803,6 +826,12 @@ type Movie struct {
 	// Example: 5460.5
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
 
+	// Genres The movie's genres, from the genre tag embedded in its file or failing
+	// that its `.nfo` sidecar, as `Genres` describes. Omitted when neither
+	// names any — never sent empty — and cleared by the next scan once both
+	// are gone.
+	Genres *Genres `json:"genres,omitempty"`
+
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
 	// string: a library identifier survives rescans of an unchanged file and a
 	// device identifier lasts as long as the pairing does, but nothing about
@@ -886,6 +915,12 @@ type MovieSummary struct {
 	//
 	// Example: 5460.5
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
+
+	// Genres The movie's genres, from the genre tag embedded in its file or failing
+	// that its `.nfo` sidecar, as `Genres` describes. Omitted when neither
+	// names any — never sent empty — and cleared by the next scan once both
+	// are gone.
+	Genres *Genres `json:"genres,omitempty"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
 	// string: a library identifier survives rescans of an unchanged file and a
@@ -1555,6 +1590,16 @@ type Series struct {
 	// Example: 33
 	EpisodeCount int `json:"episodeCount"`
 
+	// Genres The series' genres: every genre any of its episodes carries, ordered
+	// by how many episodes carry it, most first, and then alphabetically
+	// by the language-neutral Unicode collation ignoring case, with a
+	// genre two episodes write in different case spelled as the earliest
+	// episode spells it. Only the first 16 in that order are sent, and
+	// only episodes counted in `episodeCount` take part. A series has no genres of its own — a `tvshow.nfo`'s
+	// `<genre>` elements are not read — so this is omitted when no episode
+	// carries any.
+	Genres *Genres `json:"genres,omitempty"`
+
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
 	// string: a library identifier survives rescans of an unchanged file and a
 	// device identifier lasts as long as the pairing does, but nothing about
@@ -1633,6 +1678,16 @@ type SeriesSummary struct {
 	//
 	// Example: 33
 	EpisodeCount int `json:"episodeCount"`
+
+	// Genres The series' genres: every genre any of its episodes carries, ordered
+	// by how many episodes carry it, most first, and then alphabetically
+	// by the language-neutral Unicode collation ignoring case, with a
+	// genre two episodes write in different case spelled as the earliest
+	// episode spells it. Only the first 16 in that order are sent, and
+	// only episodes counted in `episodeCount` take part. A series has no genres of its own — a `tvshow.nfo`'s
+	// `<genre>` elements are not read — so this is omitted when no episode
+	// carries any.
+	Genres *Genres `json:"genres,omitempty"`
 
 	// Id An opaque, stable identifier. Clients should treat it as an unparsed
 	// string: a library identifier survives rescans of an unchanged file and a

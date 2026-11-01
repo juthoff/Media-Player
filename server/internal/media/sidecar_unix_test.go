@@ -37,7 +37,7 @@ func TestReadSidecarRefusesSymlink(t *testing.T) {
 	got, err := media.ReadSidecar(t.Context(), root, "Film.nfo")
 
 	if !errors.Is(err, media.ErrNotRegularFile) {
-		t.Fatalf("ReadSidecar() over a symbolic link = %q, %v; want ErrNotRegularFile", got, err)
+		t.Fatalf("ReadSidecar() over a symbolic link = %+v, %v; want ErrNotRegularFile", got, err)
 	}
 	assertPathFree(t, err, root, "Film.nfo")
 }

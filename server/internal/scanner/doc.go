@@ -60,11 +60,13 @@
 // subtitles, artwork and other sidecar files costs a couple of directory reads
 // per directory and nothing more. The one sidecar that is read is a Kodi-style
 // .nfo: the walk collects those by name, and once the removal pass has run a
-// pass of its own (readSidecars) reads each one's plot and hands it to the
-// title passes as the title's description — keyed to the media file sharing
-// its base name, or to the series or season folder for tvshow.nfo and
-// season.nfo (#583, ADR 0016). A description the media file embeds outranks
-// its own .nfo; see "Where a title's fields come from" below.
+// pass of its own (readSidecars) reads each one's plot and genres and hands
+// them to the title passes as the title's description and genres — keyed to
+// the media file sharing its base name, or to the series or season folder for
+// tvshow.nfo and season.nfo (#583, ADR 0016). Only a movie's or an episode's
+// own .nfo supplies genres (#600, ADR 0023). A description or genre the media
+// file embeds outranks its own .nfo; see "Where a title's fields come from"
+// below.
 //
 // An ordinary file or directory whose name starts with "." is never descended
 // into or reported on: a ".DS_Store" or a "._" AppleDouble resource fork is what
@@ -1230,12 +1232,20 @@
 // tagged number is season-relative, never absolute — and the embedded synopsis
 // outranks the episode's .nfo here, as for a film.
 //
+// Genres follow the same order for a film and an episode alike, and are
+// weighed independently of the description: the genres ©gen names, then the
+// .nfo's <genre> elements, then none — never anything from the path. Both are
+// split on ; / and , by naming.SplitGenres, deduplicated without regard to
+// case and capped at naming.MaxGenres (#600, ADR 0023).
+//
 // A series' title is the show name, tvsh, carried by the most of its placed
 // episodes, a tie going to the name whose first carrier sorts first by path,
 // and the folder's parsed title when none carries one; the folder name stays
 // the series' key, so a retag renames the row rather than minting a new one.
 // A series' or season's description is its own .nfo's alone, whatever its
-// episodes embed.
+// episodes embed. A series' genres are the reverse: nothing here writes them,
+// and internal/storage rolls them up from its live episodes' genres whenever
+// the series is read, so tvshow.nfo's <genre> elements are never consulted.
 //
 // A tag is as writable as a filename, so it is held to the same refusals: a
 // title that renders as nothing is no title (naming.EmbeddedTitle), and no tag

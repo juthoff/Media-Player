@@ -26,6 +26,11 @@
 //  2. contracts/openapi.yaml's components.schemas.UnmatchedFile.properties.
 //     path.maxLength equals maxUnmatchedPathRunes — checks: the integer value
 //     of that node against the constant, and that the node exists at all.
+//  3. contracts/openapi.yaml's components.schemas.Genres.maxItems equals
+//     library.MaxGenres — checks: the integer value of that node against the
+//     constant, and that the node exists at all. Here rather than in
+//     internal/library because this file already reads the contract, and the
+//     scanner is what writes the genres the cap bounds.
 package scanner
 
 import (
@@ -35,6 +40,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
 // contractPath locates the checked-in contract by walking up from the test's
@@ -181,5 +188,38 @@ func TestMaxUnmatchedPathRunesMatchesContract(t *testing.T) {
 		t.Errorf("contracts/openapi.yaml:%d: %s is %d, but maxUnmatchedPathRunes (status.go) is %d — "+
 			"the two express the same cap on UnmatchedFile.path and must be changed together",
 			maxLength.Line, path, got, maxUnmatchedPathRunes)
+	}
+}
+
+// TestMaxGenresMatchesContract asserts that library.MaxGenres and the
+// contract's Genres.maxItems express the same cap — scenario 3.
+//
+// Added with #600 for the reason the two tests above exist: the generated
+// server validates no response body against maxItems, so a cap raised in the
+// contract alone would promise clients a bound the server does not apply, and
+// one raised in Go alone would send arrays the contract forbids.
+func TestMaxGenresMatchesContract(t *testing.T) {
+	// Attributes checked: the presence of Genres.maxItems, and its integer value
+	// against library.MaxGenres.
+	root := loadContract(t)
+
+	const path = "components.schemas.Genres.maxItems"
+
+	maxItems := field(field(field(field(root, "components"), "schemas"), "Genres"), "maxItems")
+	if maxItems == nil {
+		t.Fatalf("contracts/openapi.yaml: %s not found — either the schema was renamed or the "+
+			"cap was dropped, and this test can no longer compare it against library.MaxGenres", path)
+	}
+
+	got, err := strconv.Atoi(maxItems.Value)
+	if err != nil {
+		t.Fatalf("contracts/openapi.yaml:%d: %s is %q, not an integer: %v",
+			maxItems.Line, path, maxItems.Value, err)
+	}
+
+	if got != library.MaxGenres {
+		t.Errorf("contracts/openapi.yaml:%d: %s is %d, but library.MaxGenres is %d — "+
+			"the two express the same cap on a title's genres and must be changed together",
+			maxItems.Line, path, got, library.MaxGenres)
 	}
 }

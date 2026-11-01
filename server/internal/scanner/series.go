@@ -179,7 +179,10 @@ const maxRootEpisodeSlotHeldFindings = 50
 // folder claims, placed only by its episodes' embedded season tags, has no
 // season folder and so no season.nfo. A title desc says nothing about is
 // written with no description, unlike a missing image — see
-// descriptions.resolve.
+// descriptions.resolve. Of genres only an episode's are written, from its ©gen
+// ahead of its own .nfo (descriptions.resolveGenres); a series' are rolled up
+// from its episodes' when it is read, so tvshow.nfo's and season.nfo's
+// <genre> elements are never used (ADR 0023).
 //
 // What each file embeds outranks its path field by field (#599): planSeries
 // hands every tagged file's season, episode and title to naming.ParseSeries
@@ -1308,8 +1311,9 @@ type pendingEpisode struct {
 //
 // The season, episode number and title come from parsed, where
 // naming.ParseSeries already let each file's embedded tags outrank its path;
-// the description is the one field settled here, the file's embedded
-// description ahead of its .nfo (descriptions.resolveTagged).
+// the description and the genres are the two fields settled here, each the
+// file's embedded tag ahead of its .nfo (descriptions.resolveTagged and
+// descriptions.resolveGenres), each weighed on its own.
 //
 // images are this scan's thumbnails, keyed by media file identifier, and an
 // episode missing from it keeps whatever its row already held. desc is this
@@ -1351,15 +1355,18 @@ func pendingEpisodes(
 		// already held: Upsert writes every column it is given, so rewriting an
 		// episode must not throw away the thumbnail a previous scan generated for
 		// it. An episode with no row yet has nothing to fall back to. The
-		// description's stored value is only ever a fallback for a sidecar
-		// that could not be read — see descriptions.resolve.
+		// description's and the genres' stored values are only ever a fallback
+		// for a sidecar that could not be read — see descriptions.resolve.
 		var storedImage, storedDescription *string
+		var storedGenres []string
 		if known {
 			storedImage = have.ImageID
 			storedDescription = have.Description
+			storedGenres = have.Genres
 		}
 		want.ImageID = carryImage(images, file.ID, storedImage)
 		want.Description = desc.resolveTagged(parsedEpisode.Path, file.TagDescription, storedDescription)
+		want.Genres = desc.resolveGenres(parsedEpisode.Path, file.TagGenre, storedGenres)
 
 		if known && episodeUnchanged(have, want) {
 			continue
@@ -2033,7 +2040,10 @@ func episodeUnchanged(have, want library.Episode) bool {
 		have.Title == want.Title &&
 		samePtr(have.DurationSeconds, want.DurationSeconds) &&
 		samePtr(have.ImageID, want.ImageID) &&
-		samePtr(have.Description, want.Description)
+		samePtr(have.Description, want.Description) &&
+		// INVARIANT: EpisodeRepo.ListByLibraryIncludingTombstoned must load genres, or
+		// every episode with any is rewritten on each scan. Order counts: position is stored.
+		slices.Equal(have.Genres, want.Genres)
 }
 
 // prune removes the season and series rows nothing points at any more.

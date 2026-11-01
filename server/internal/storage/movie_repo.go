@@ -36,6 +36,10 @@ type MovieRepo struct {
 // The file is the identity: one file is one film, and re-parsing a filename
 // must update the existing row rather than create a second one beside it. The
 // returned value carries the identifier and timestamps as stored.
+//
+// movie.Genres replaces the film's genre rows whole, in its order, in the same
+// transaction as the row itself, so a nil Genres clears them; a reader never
+// sees the film beside another write's genres.
 func (r *MovieRepo) Upsert(ctx context.Context, movie library.Movie) (library.Movie, error) {
 	var stored library.Movie
 
@@ -77,7 +81,10 @@ func (r *MovieRepo) Upsert(ctx context.Context, movie library.Movie) (library.Mo
 			nullInt(stored.Year), nullFloat64(stored.DurationSeconds), nullString(stored.ImageID),
 			nullString(stored.Description),
 			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
-		return err
+		if err != nil {
+			return err
+		}
+		return replaceGenres(ctx, tx, movieGenres, stored.ID, existingID != "", stored.Genres)
 	})
 	if err != nil {
 		return library.Movie{}, fmt.Errorf("writing a movie: %w", err)
@@ -104,6 +111,12 @@ func (r *MovieRepo) Get(ctx context.Context, id string) (library.Movie, error) {
 	if err != nil {
 		return library.Movie{}, fmt.Errorf("reading a movie: %w", translate(err))
 	}
+	genres, err := loadGenres(ctx, r.db.reader,
+		`SELECT movie_id, genre FROM movie_genre WHERE movie_id = ? ORDER BY position`, id)
+	if err != nil {
+		return library.Movie{}, fmt.Errorf("reading a movie's genres: %w", translate(err))
+	}
+	movie.Genres = genres[movie.ID]
 	return movie, nil
 }
 
@@ -122,25 +135,7 @@ func (r *MovieRepo) List(ctx context.Context, libraryID string) ([]library.Movie
 		args = append(args, libraryID)
 	}
 	query += ` ORDER BY m.title, m.id`
-
-	rows, err := r.db.reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("listing movies: %w", translate(err))
-	}
-	defer rows.Close()
-
-	var movies []library.Movie
-	for rows.Next() {
-		movie, err := scanMovie(rows)
-		if err != nil {
-			return nil, fmt.Errorf("listing movies: %w", translate(err))
-		}
-		movies = append(movies, movie)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing movies: %w", translate(err))
-	}
-	return movies, nil
+	return r.list(ctx, libraryID, query, args...)
 }
 
 // ListIncludingTombstoned is List without the tombstone filter, for
@@ -157,7 +152,15 @@ func (r *MovieRepo) ListIncludingTombstoned(ctx context.Context, libraryID strin
 		args = append(args, libraryID)
 	}
 	query += ` ORDER BY title, id`
+	return r.list(ctx, libraryID, query, args...)
+}
 
+// list runs a movie query and collects the rows, each with its genres. The two
+// listings above differ only in their filter, so the loop — and the one genre
+// query beside it, scoped to the same root, or to every root for an empty
+// libraryID — is written once. The genre query takes no notice of tombstones:
+// a genre of a film the listing left out is simply never looked up.
+func (r *MovieRepo) list(ctx context.Context, libraryID, query string, args ...any) ([]library.Movie, error) {
 	rows, err := r.db.reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing movies: %w", translate(err))
@@ -174,6 +177,20 @@ func (r *MovieRepo) ListIncludingTombstoned(ctx context.Context, libraryID strin
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing movies: %w", translate(err))
+	}
+
+	genreQuery := `SELECT g.movie_id, g.genre FROM movie_genre g JOIN movie m ON m.id = g.movie_id`
+	var genreArgs []any
+	if libraryID != "" {
+		genreQuery += ` WHERE m.library_id = ?`
+		genreArgs = append(genreArgs, libraryID)
+	}
+	genres, err := loadGenres(ctx, r.db.reader, genreQuery+` ORDER BY g.movie_id, g.position`, genreArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("listing movies' genres: %w", translate(err))
+	}
+	for i := range movies {
+		movies[i].Genres = genres[movies[i].ID]
 	}
 	return movies, nil
 }

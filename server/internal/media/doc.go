@@ -2,7 +2,8 @@
 // over a file, once, and turning what it says into the fields the index holds
 // and a verdict on whether the file can be played; running ffmpeg over it to
 // grab the single frame a scan caches as that title's thumbnail; and reading
-// the plot out of the Kodi-style .nfo sidecar beside a title (ReadSidecar),
+// the plot and the <genre> elements out of the Kodi-style .nfo sidecar beside a
+// title (ReadSidecar),
 // which lives here rather than in the scanner because it opens the file on the
 // same root-confined terms the other two do — see openInRoot — and a fourth
 // copy of that policy is the thing to avoid.

@@ -6,6 +6,13 @@
 // index holds of it is the image_id column on movie, series and episode, so the
 // repository is over that set rather than over a row.
 //
+// The two genre join tables, movie_genre and episode_genre, are the other way
+// round: tables with no repository of their own. A title's genres are part of
+// the title, so MovieRepo and EpisodeRepo write them in the same transaction as
+// the title's row and read them back with it; a series' genres are stored
+// nowhere, and SeriesRepo rolls them up from its live episodes' genres on every
+// read (genre_repo.go, ADR 0023).
+//
 // Nothing above this package sees a database handle, a SQL string or a driver
 // error. Repositories take a context and return the domain types from
 // internal/library, so the layers above are written against what the index

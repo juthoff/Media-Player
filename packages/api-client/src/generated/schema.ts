@@ -1105,6 +1105,22 @@ export interface components {
             completed?: boolean;
         };
         /**
+         * @description A title's genres, in the order their source lists them. A movie's or an
+         *     episode's come from the genre tag embedded in its file when that names
+         *     any, and otherwise from the `<genre>` elements of its `.nfo` sidecar.
+         *     Either source may name several genres in one value; it is split on `;`,
+         *     `/` and `,`, each piece trimmed, blank pieces dropped, and a genre named
+         *     twice — compared without regard to case — kept once, as first written.
+         *     There is no fixed vocabulary: a genre is whatever text the file or
+         *     sidecar holds, one line of at most 256 characters. Untrusted, like every
+         *     string here — render it as text.
+         * @example [
+         *       "Film noir",
+         *       "Thriller"
+         *     ]
+         */
+        Genres: string[];
+        /**
          * @description A movie as it appears in a list — enough to render a poster tile, without
          *     the probed media details a detail page needs.
          */
@@ -1131,6 +1147,13 @@ export interface components {
             durationSeconds?: number | null;
             /** @description The thumbnail to fetch from `getImage`. Omitted until a scan has generated one. */
             imageId?: components["schemas"]["Id"];
+            /**
+             * @description The movie's genres, from the genre tag embedded in its file or failing
+             *     that its `.nfo` sidecar, as `Genres` describes. Omitted when neither
+             *     names any — never sent empty — and cleared by the next scan once both
+             *     are gone.
+             */
+            genres?: components["schemas"]["Genres"];
         };
         /** @description One movie, with everything a detail page and a play button need. */
         Movie: components["schemas"]["MovieSummary"] & {
@@ -1190,6 +1213,17 @@ export interface components {
             episodeCount: number;
             /** @description The thumbnail to fetch from `getImage`. Omitted until a scan has generated one. */
             imageId?: components["schemas"]["Id"];
+            /**
+             * @description The series' genres: every genre any of its episodes carries, ordered
+             *     by how many episodes carry it, most first, and then alphabetically
+             *     by the language-neutral Unicode collation ignoring case, with a
+             *     genre two episodes write in different case spelled as the earliest
+             *     episode spells it. Only the first 16 in that order are sent, and
+             *     only episodes counted in `episodeCount` take part. A series has no genres of its own — a `tvshow.nfo`'s
+             *     `<genre>` elements are not read — so this is omitted when no episode
+             *     carries any.
+             */
+            genres?: components["schemas"]["Genres"];
         };
         /** @description One series, with its seasons and their episodes. */
         Series: components["schemas"]["SeriesSummary"] & {
@@ -1312,6 +1346,12 @@ export interface components {
             durationSeconds?: number | null;
             /** @description The thumbnail to fetch from `getImage`. Omitted until a scan has generated one. */
             imageId?: components["schemas"]["Id"];
+            /**
+             * @description The episode's genres, from the genre tag embedded in its file or
+             *     failing that its `.nfo` sidecar, as `Genres` describes. Omitted when
+             *     neither names any.
+             */
+            genres?: components["schemas"]["Genres"];
         };
         /** @description One episode, with everything a detail page and a play button need. */
         Episode: components["schemas"]["EpisodeSummary"] & {

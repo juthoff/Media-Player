@@ -124,8 +124,8 @@ contract, the two generated trees and the docs, `server/` reads its configuratio
 SQLite index and answers the contract's metadata operations; `config/`, `library/`, `storage/`,
 `api/`, `scanner/`, `streaming/` and `auth/` are real, `media/` probes a file with `ffprobe` and
 rules on whether it can be direct-played and grabs the frame a scan caches as that title's
-thumbnail and reads the plot out of a Kodi-style `.nfo` sidecar, which a scan stores as the title's
-description (ADR 0016), and `naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs
+thumbnail and reads the plot and genres out of a Kodi-style `.nfo` sidecar, which a scan stores as
+the title's description (ADR 0016) and, failing a `©gen` tag, its genres (ADR 0023), and `naming/` turns paths into titles, seasons and episode numbers. `streaming/` signs
 expiring stream URLs and range-serves the files behind them. `auth/` runs the device-token pairing
 lifecycle the contract specifies — two codes, an approval behind the admin token, one issuance,
 and revocation — and stores every token and code as a hash; `api/` refuses any request that does

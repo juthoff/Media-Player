@@ -57,6 +57,10 @@ type SeriesRepo struct {
 // The folder is the identity — a series is its folder — so renaming the folder
 // creates a new series and leaves the old one for the scan's removal pass,
 // which is the same thing that happens on disk.
+//
+// series.Genres is ignored: a series' genres are never stored, only rolled up
+// from its episodes' when it is read (seriesGenreRollup), and the returned
+// value carries whatever Genres it was given.
 func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library.Series, error) {
 	var stored library.Series
 
@@ -200,18 +204,28 @@ func (r *SeriesRepo) Get(ctx context.Context, id string) (library.Series, error)
 	if err != nil {
 		return library.Series{}, fmt.Errorf("reading a series: %w", translate(err))
 	}
+	genres, err := seriesGenreRollup(ctx, r.db.reader, `e.series_id = ?`, id)
+	if err != nil {
+		return library.Series{}, err
+	}
+	series.Genres = genres[series.ID]
 	return series, nil
 }
 
 // List returns series ordered by title, excluding one with no live episode.
 // An empty libraryID lists every series in the collection. See
-// liveEpisodeExists.
+// liveEpisodeExists. Each carries its genres, rolled up by one query for the
+// whole listing — see seriesGenreRollup.
 func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Series, error) {
 	query := `SELECT ` + seriesColumns + ` FROM series s WHERE ` + liveEpisodeExists
 	var args []any
+	// The rollup's scope: every episode for an empty libraryID, so a
+	// tautology rather than a missing WHERE.
+	genreScope := `1 = 1`
 	if libraryID != "" {
 		query += ` AND s.library_id = ?`
 		args = append(args, libraryID)
+		genreScope = `e.series_id IN (SELECT series.id FROM series WHERE series.library_id = ?)`
 	}
 	query += ` ORDER BY s.title, s.id`
 
@@ -232,6 +246,16 @@ func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Seri
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing series: %w", translate(err))
 	}
+
+	// genreScope is bound with the listing's args as they stand, so it must take
+	// exactly the placeholders the query does; a filter added above is restated there.
+	genres, err := seriesGenreRollup(ctx, r.db.reader, genreScope, args...)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		all[i].Genres = genres[all[i].ID]
+	}
 	return all, nil
 }
 
@@ -240,7 +264,9 @@ func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Seri
 // needs every series row that exists — including one whose episodes are all
 // currently tombstoned — to tell a genuinely new series from one whose files
 // have merely vanished and may yet return. See MovieRepo.ListIncludingTombstoned
-// for the identical reasoning applied to films.
+// for the identical reasoning applied to films. Genres are left nil: the
+// scanner never writes or compares a series' genres, so the rollup would be a
+// query per scan for nothing.
 func (r *SeriesRepo) ListIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Series, error) {
 	query := `SELECT ` + seriesColumns + ` FROM series s`
 	var args []any

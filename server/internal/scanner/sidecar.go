@@ -45,15 +45,21 @@ const (
 	seasonSidecarName = "season"
 )
 
-// descriptions is what one root's sidecars said, as readSidecars gathered it
-// and as the title passes read it through resolve. A nil *descriptions is a
-// root with no sidecars at all, and every method accepts one.
+// descriptions is what one root's sidecars said — their plots and their genres
+// — as readSidecars gathered it and as the title passes read it through
+// resolve, resolveTagged and resolveGenres. A nil *descriptions is a root with
+// no sidecars at all, and every method accepts one.
 type descriptions struct {
 	// text holds each description that was read, keyed by the slash-relative
 	// path of the title it describes: a media file's own path for a movie or
 	// an episode, the series folder for tvshow.nfo, the season folder —
 	// series folder, slash, season folder — for season.nfo.
 	text map[string]string
+	// genres holds each sidecar's genres, split by naming.SplitGenres and
+	// keyed as text is. A sidecar that names none has no entry. Only the keys
+	// of a movie's or an episode's own .nfo are ever looked up: a series'
+	// genres are its episodes', and a season has none.
+	genres map[string][]string
 	// unreadable holds the same keys for every sidecar that could not be
 	// read for a reason that says nothing about its content, so the title
 	// pass carries forward whatever its row already holds rather than
@@ -112,6 +118,34 @@ func (d *descriptions) resolveTagged(key string, tag, stored *string) *string {
 	return d.resolve(key, stored)
 }
 
+// resolveGenres is resolveTagged for a title's genres (#600): the genres the
+// embedded ©gen tag names, split by naming.SplitGenres, when it names any; the
+// genres of the sidecar under key otherwise; the stored ones when that sidecar
+// is there but could not be read this scan; and nil when nothing names any.
+//
+// The tag and the sidecar are weighed independently of the description: a file
+// whose synopsis tag outranks its .nfo's plot still takes its genres from that
+// .nfo when it carries no genre tag. A tag that splits into nothing — only
+// separators, or pieces that draw nothing — counts as no tag, on the terms
+// resolveTagged holds a blank synopsis to.
+func (d *descriptions) resolveGenres(key string, tag *string, stored []string) []string {
+	if tag != nil {
+		if genres := naming.SplitGenres(*tag); genres != nil {
+			return genres
+		}
+	}
+	if d == nil {
+		return nil
+	}
+	if genres, ok := d.genres[key]; ok {
+		return genres
+	}
+	if _, ok := d.unreadable[key]; ok {
+		return stored
+	}
+	return nil
+}
+
 // readSidecars reads every Kodi-style .nfo the walk collected under one root
 // and returns what each said, keyed as descriptions documents, for the title
 // passes to look their rows up by through resolve (#583).
@@ -136,11 +170,14 @@ func (d *descriptions) resolveTagged(key string, tag, stored *string) *string {
 // make for them. In a movie root tvshow.nfo and season.nfo are ordinary
 // base names: a film could be called either.
 //
+// A sidecar's genres are kept beside its text, under the same key, and count
+// against the same maxDescriptionBytesPerRoot budget.
+//
 // What a read's failure means is media.ReadSidecar's to say and this
 // function's to classify. ErrNoDescription and ErrSidecarTooLarge are facts
-// about the file's content, so the title's description is cleared — the
-// sidecar is the source of truth and it says nothing usable — and the file
-// gets a debug line. Anything else says nothing about the content: the key
+// about the file's content, so the title's description and genres are cleared
+// — the sidecar is the source of truth and it says nothing usable — and the
+// file gets a debug line. Anything else says nothing about the content: the key
 // goes into unreadable, the title keeps what it had, the file gets a debug
 // line and the root one sidecarsUnreadableWarning line counting them. The
 // same treatment covers every sidecar past maxDescriptionBytesPerRoot,
@@ -160,6 +197,7 @@ func (s *Scanner) readSidecars(
 	index := indexForSidecars(current)
 	result := &descriptions{
 		text:       make(map[string]string),
+		genres:     make(map[string][]string),
 		unreadable: make(map[string]struct{}),
 	}
 	heldBytes := 0
@@ -182,11 +220,28 @@ func (s *Scanner) readSidecars(
 			unreadable++
 			continue
 		}
-		text, err := media.ReadSidecar(ctx, lib.Path, relPath)
+		sidecar, err := media.ReadSidecar(ctx, lib.Path, relPath)
 		switch {
 		case err == nil:
-			result.text[key] = text
-			heldBytes += len(text)
+			// A sidecar holding genres and no plot is a read with no
+			// description, which resolve treats as none: no entry in text.
+			if sidecar.Plot != "" {
+				result.text[key] = sidecar.Plot
+				heldBytes += len(sidecar.Plot)
+			}
+			// Only a media file's own sidecar keeps its genres: a folder's
+			// tvshow.nfo or season.nfo keys a folder, which no title pass looks
+			// genres up by, so holding them would spend the budget on nothing.
+			// A file's key is its path in current; a folder's never is.
+			if _, ownsFile := current[key]; !ownsFile {
+				continue
+			}
+			if genres := naming.SplitGenres(sidecar.Genres...); genres != nil {
+				result.genres[key] = genres
+				for _, genre := range genres {
+					heldBytes += len(genre)
+				}
+			}
 		case errors.Is(err, media.ErrNoDescription), errors.Is(err, media.ErrSidecarTooLarge):
 			// The sidecar's relative path, never the mount's: the same thing
 			// thumbnailAll's per-file lines carry, for the same reason.

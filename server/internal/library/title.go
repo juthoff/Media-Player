@@ -70,6 +70,12 @@ type Movie struct {
 	// it are the source of truth, so a scan that no longer finds either clears
 	// this rather than carrying the stale text forward.
 	Description *string
+	// Genres are the film's genres in the order its source lists them: its
+	// own ©gen tag when that names any, its .nfo sidecar's <genre> elements
+	// otherwise, split by naming.SplitGenres. Nil when neither names one, on
+	// the same source-of-truth terms as Description; never an empty slice, so
+	// a scan's unchanged-row check compares like with like.
+	Genres []string
 	// AddedAt is when the scanner first indexed this film.
 	AddedAt time.Time
 	// UpdatedAt is when the index entry last changed, because the file was
@@ -97,6 +103,15 @@ type Series struct {
 	// Description is the plot text the series folder's tvshow.nfo carried on
 	// the last scan. Nil when there was none — see Movie.Description.
 	Description *string
+	// Genres are the genres of the series' episodes rolled up by RollupGenres,
+	// over only the episodes whose file is not tombstoned. Computed when the
+	// series is read through SeriesRepo.Get or List and never stored:
+	// SeriesRepo.Upsert ignores it, and the scanner's own
+	// ListIncludingTombstoned snapshot leaves it nil, having nothing to compare
+	// it against. A series has no file of its own to carry a tag, and
+	// tvshow.nfo's <genre> elements are not read either. Nil when no live
+	// episode carries one.
+	Genres []string
 	// AddedAt is when the scanner first indexed this series.
 	AddedAt time.Time
 	// UpdatedAt is when the series or any of its episodes last changed in the
@@ -202,6 +217,9 @@ type Episode struct {
 	// the last scan, or failing that its .nfo sidecar's. Nil when there was
 	// neither — see Movie.Description.
 	Description *string
+	// Genres are the episode's genres, from its own ©gen tag or failing that
+	// its .nfo sidecar — see Movie.Genres.
+	Genres []string
 	// AddedAt is when the scanner first indexed this episode.
 	AddedAt time.Time
 	// UpdatedAt is when the index entry last changed.

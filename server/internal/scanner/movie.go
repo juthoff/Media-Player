@@ -17,7 +17,8 @@ import (
 // it carries a usable one and from the path otherwise (#599): the title from
 // ©nam ahead of what naming.ParseMovie read off the base name, the year from
 // ©day ahead of the name's bracketed year, the description from the file's
-// own synopsis ahead of its .nfo sidecar. Of the path, internal/naming reads
+// own synopsis ahead of its .nfo sidecar, and the genres from its ©gen ahead of
+// that sidecar's <genre> elements (#600). Of the path, internal/naming reads
 // the base name and nothing else, which is deliberate: a movie root holds
 // files, so reaching for the containing folder would be right for one library
 // layout and wrong for the one this server is built around. A title tag is
@@ -84,15 +85,18 @@ func (s *Scanner) reconcileMovies(
 		// already held: Upsert writes every column it is given, so rebuilding a
 		// film's row must not throw away the picture a previous scan generated
 		// for it. A film with no row yet has nothing to fall back to. The
-		// description's stored value is only ever a fallback for a sidecar
-		// that could not be read — see descriptions.resolve.
+		// description's and the genres' stored values are only ever a fallback
+		// for a sidecar that could not be read — see descriptions.resolve.
 		var storedImage, storedDescription *string
+		var storedGenres []string
 		if known {
 			storedImage = have.ImageID
 			storedDescription = have.Description
+			storedGenres = have.Genres
 		}
 		want.ImageID = carryImage(images, file.ID, storedImage)
 		want.Description = desc.resolveTagged(relPath, file.TagDescription, storedDescription)
+		want.Genres = desc.resolveGenres(relPath, file.TagGenre, storedGenres)
 
 		if known && movieUnchanged(have, want) {
 			continue
@@ -114,5 +118,8 @@ func movieUnchanged(have, want library.Movie) bool {
 		samePtr(have.Year, want.Year) &&
 		samePtr(have.DurationSeconds, want.DurationSeconds) &&
 		samePtr(have.ImageID, want.ImageID) &&
-		samePtr(have.Description, want.Description)
+		samePtr(have.Description, want.Description) &&
+		// INVARIANT: MovieRepo.ListIncludingTombstoned must load genres, or every film
+		// with any is rewritten on each scan. Order counts: position is stored.
+		slices.Equal(have.Genres, want.Genres)
 }

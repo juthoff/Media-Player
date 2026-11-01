@@ -41,6 +41,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0020](0020-read-bare-number-season-folders-behind-an-opt-in.md) | Read bare-number season folders behind a per-library opt-in |
 | [0021](0021-embedded-tags-take-precedence.md) | A file's own tags take precedence over its sidecar and its path |
 | [0022](0022-route-titles-by-their-embedded-media-kind.md) | A file's embedded media kind decides whether it is a film or an episode |
+| [0023](0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md) | Genres are a list, read from the file's tag and then its sidecar |
 
 ## Writing a new one
 
