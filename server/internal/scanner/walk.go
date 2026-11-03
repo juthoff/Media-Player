@@ -31,6 +31,17 @@ type walkedFile struct {
 	modTime time.Time
 }
 
+// walkedSubtitle is one subtitle sidecar the walk found: where it is, and the
+// fingerprint it had if the walk could stat it.
+type walkedSubtitle struct {
+	walkedFile
+	// statted is whether size and modTime hold what lstat reported. A file the
+	// walk saw and could not stat has no fingerprint to compare, so the
+	// discovery pass examines it as though it had changed rather than reading
+	// a zero size and time as a match or as the file being gone.
+	statted bool
+}
+
 // walkResult is everything one root's walk learned.
 //
 // A walk that failed returns the zero value instead, so every field here
@@ -56,6 +67,16 @@ type walkResult struct {
 	// any other unindexed file does, and no separate cap is needed. Nil for a
 	// root with none.
 	sidecars []string
+	// subtitles are the .srt, .vtt and .ass files the walk saw, each with the
+	// size and modification time its lstat reported, for the discovery pass
+	// that records them as their videos' tracks (#606). Like sidecars they are
+	// in no other list — not media, never counted as present, never reported —
+	// and bounded the same way, against maxWalkedFiles and maxWalkedBytes
+	// before they are appended. Unlike a .nfo each carries its fingerprint,
+	// because a subtitle file is not read every scan: the pass compares the
+	// pair against the stored row and opens only what changed. Nil for a root
+	// with none.
+	subtitles []walkedSubtitle
 	// findings are the paths that could not be placed, with their reasons. An
 	// entry carries no path when no single file is responsible for it — the
 	// walk's own truncation, and a path that turned out not to be below the
@@ -1514,6 +1535,19 @@ func (s *Scanner) walkRoot(ctx context.Context, lib library.Library) (walkResult
 			result.sidecars = append(result.sidecars, relPath)
 			continue
 
+		case isSubtitleSidecar(entry.Name()):
+			// After the hidden check for the "._Foo.srt" reason, and before the
+			// extension check for the .nfo's: a subtitle file beside a video is
+			// one of its tracks (#606), not a file the household should be told
+			// cannot be played. An orphan is dropped by the discovery pass, not
+			// here, since only it has the videos to match against.
+			sub := walkedSubtitle{walkedFile: walkedFile{relPath: relPath}}
+			if info, infoErr := entry.Info(); infoErr == nil {
+				sub.size, sub.modTime, sub.statted = info.Size(), info.ModTime(), true
+			}
+			result.subtitles = append(result.subtitles, sub)
+			continue
+
 		case !s.indexes(entry.Name()):
 			result.findings = append(result.findings, finding{relPath, ReasonUnplayableExtension})
 			continue
@@ -1604,6 +1638,24 @@ const sidecarExtension = ".nfo"
 // to match them against.
 func isSidecar(name string) bool {
 	return strings.ToLower(filepath.Ext(name)) == sidecarExtension
+}
+
+// subtitleCodecs maps each subtitle sidecar extension to the format it names,
+// in ffprobe's codec names so a sidecar reads like an embedded track: SubRip,
+// WebVTT and Advanced SubStation Alpha, the three text formats ADR 0019
+// converts to WebVTT.
+var subtitleCodecs = map[string]string{
+	".srt": "subrip",
+	".vtt": "webvtt",
+	".ass": "ass",
+}
+
+// isSubtitleSidecar reports whether a filename is a subtitle file the
+// discovery pass records, on the lowercased extension for the reason indexes
+// folds it.
+func isSubtitleSidecar(name string) bool {
+	_, ok := subtitleCodecs[strings.ToLower(filepath.Ext(name))]
+	return ok
 }
 
 // isHidden reports whether a name is one the walk excludes outright: a

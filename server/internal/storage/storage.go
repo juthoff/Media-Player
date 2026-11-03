@@ -1452,6 +1452,19 @@ func (db *DB) Libraries() *LibraryRepo { return &LibraryRepo{db: db} }
 // MediaFiles returns the repository for indexed files.
 func (db *DB) MediaFiles() *MediaFileRepo { return &MediaFileRepo{db: db} }
 
+// SidecarSubtitles returns the repository for the subtitle files found beside
+// indexed files.
+func (db *DB) SidecarSubtitles() *SidecarSubtitleRepo { return &SidecarSubtitleRepo{db: db} }
+
+// SubtitleTracks returns the repository the WebVTT conversion reads a root's
+// embedded subtitle tracks through and names their cached files with.
+func (db *DB) SubtitleTracks() *SubtitleTrackRepo { return &SubtitleTrackRepo{db: db} }
+
+// WebVTTs returns the repository for the cached subtitles the index refers to.
+//
+// Like Images, an accessor whose repository is not a table's; see WebVTTRepo.
+func (db *DB) WebVTTs() *WebVTTRepo { return &WebVTTRepo{db: db} }
+
 // Movies returns the repository for films.
 func (db *DB) Movies() *MovieRepo { return &MovieRepo{db: db} }
 
@@ -1478,8 +1491,8 @@ func (db *DB) Devices() *DeviceRepo { return &DeviceRepo{db: db} }
 
 // Images returns the repository for the thumbnails the index refers to.
 //
-// The one accessor here whose repository is not a table's; see ImageRepo for
-// why the thumbnail cache has none.
+// One of the two accessors here whose repository is not a table's, WebVTTs
+// being the other; see ImageRepo for why the thumbnail cache has none.
 func (db *DB) Images() *ImageRepo { return &ImageRepo{db: db} }
 
 // PairingAttempts returns the repository for pairings in flight.

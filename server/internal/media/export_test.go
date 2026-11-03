@@ -1,16 +1,17 @@
-// export_test.go exposes two constructors this package's own tests use
-// throughout: NewForTest and NewThumbnailerForTest build a Prober or
-// Thumbnailer exactly as New and NewThumbnailer do, except with
-// Options.SkipArgvSelfCheck / ThumbnailOptions.SkipArgvSelfCheck already set
+// export_test.go exposes three constructors this package's own tests use
+// throughout: NewForTest, NewThumbnailerForTest and
+// NewSubtitleConverterForTest build a Prober, Thumbnailer or
+// SubtitleConverter exactly as New, NewThumbnailer and NewSubtitleConverter
+// do, except with each options type's SkipArgvSelfCheck already set
 // — a convenience over spelling that field out at every one of this
 // package's own fake-binary call sites, not a second mechanism: the field
 // itself is public API (see its own doc comment), because internal/scanner's
 // fake-ffprobe harness needs the identical exemption from outside this
 // package, where a _test.go file cannot reach it.
 //
-// The _test.go suffix here keeps NewForTest and NewThumbnailerForTest
-// themselves out of every non-test build, so only this package's own test
-// binary carries the shorter names.
+// The _test.go suffix here keeps these constructors, and ProbeArgsForTest
+// below, out of every non-test build, so only this package's own test binary
+// carries them.
 package media
 
 // NewForTest is New with Options.SkipArgvSelfCheck forced true.
@@ -46,6 +47,14 @@ func NewForTest(opts Options) (*Prober, error) {
 func NewThumbnailerForTest(opts ThumbnailOptions) (*Thumbnailer, error) {
 	opts.SkipArgvSelfCheck = true
 	return NewThumbnailer(opts)
+}
+
+// NewSubtitleConverterForTest is NewSubtitleConverter with
+// SubtitleConverterOptions.SkipArgvSelfCheck forced true, for the fake-ffmpeg
+// harness in webvtt_test.go, on NewForTest's terms.
+func NewSubtitleConverterForTest(opts SubtitleConverterOptions) (*SubtitleConverter, error) {
+	opts.SkipArgvSelfCheck = true
+	return NewSubtitleConverter(opts)
 }
 
 // ProbeArgsForTest returns the argv probeArgs builds, unmodified.

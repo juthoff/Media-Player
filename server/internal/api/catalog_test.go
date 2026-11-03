@@ -85,7 +85,8 @@
 //  16. a title's genres are on its detail and on the listings — checks: the
 //     `genres` array on the film detail, on every listMovies item, on the
 //     series detail and every listSeries item as the rollup of its episodes,
-//     on each EpisodeSummary and on the episode detail, and the key's absence
+//     or its folder's tvshow.nfo genres when no episode carries any (#619), on
+//     each EpisodeSummary and on the episode detail, and the key's absence
 //     wherever the row carries none, rather than null or an empty array (#600)
 //
 // Out of scope:
@@ -675,13 +676,37 @@ func TestCatalogConversions(t *testing.T) {
 			expect("the listMovies item "+id, genresOf("a listMovies item", object), wantMovie[id])
 		}
 
-		// A series has no genres of its own: they are its episodes', rolled up.
-		wantSeries := []string{"Drama", "Mystery"}
-		detail := get("/api/v1/series/" + dark.ID)
-		expect("the series detail", genresOf("the series detail", detail), wantSeries)
-		for _, item := range get("/api/v1/series")["items"].([]any) {
-			expect("a listSeries item", genresOf("a listSeries item", item.(map[string]any)), wantSeries)
+		// Tatort's one episode carries nothing, so its folder's tvshow.nfo genres
+		// speak for it (#619).
+		tatort, err := db.Series().Upsert(t.Context(), library.Series{
+			LibraryID: shows.ID, FolderName: "Tatort", Title: "Tatort", FolderGenres: []string{"Krimi"},
+		})
+		if err != nil {
+			t.Fatalf("writing the series: %v", err)
 		}
+		tatortSeason, err := db.Seasons().Upsert(t.Context(), library.Season{
+			SeriesID: tatort.ID, Number: 1, FolderName: "Staffel 01", NumberingMode: library.NumberingSeasonRelative,
+		})
+		if err != nil {
+			t.Fatalf("writing the season: %v", err)
+		}
+		seedEpisode(t, db, shows, tatortSeason, library.Episode{SeasonNumber: 1, EpisodeNumber: 1, Title: "Taxi nach Leipzig"})
+
+		// Dark's genres are its episodes', rolled up; Tatort's are its folder's.
+		wantSeries := map[string][]string{dark.ID: {"Drama", "Mystery"}, tatort.ID: {"Krimi"}}
+		for id, want := range wantSeries {
+			expect("the series detail "+id, genresOf("the series detail", get("/api/v1/series/"+id)), want)
+		}
+		listed := get("/api/v1/series")["items"].([]any)
+		if len(listed) != len(wantSeries) {
+			t.Fatalf("listSeries returned %d items, want %d", len(listed), len(wantSeries))
+		}
+		for _, item := range listed {
+			object := item.(map[string]any)
+			id, _ := object["id"].(string)
+			expect("the listSeries item "+id, genresOf("a listSeries item", object), wantSeries[id])
+		}
+		detail := get("/api/v1/series/" + dark.ID)
 
 		wantEpisode := map[string][]string{pilot.ID: {"Mystery", "Drama"}, plain.ID: nil}
 		seasons := detail["seasons"].([]any)

@@ -16,11 +16,11 @@ contains.
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
 | `config/` | Library roots, paths and secrets, as supplied by the add-on options. | real |
 | `library/` | The domain: movies, series, seasons, episodes. **No I/O.** | real |
-| `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection and thumbnail extraction. | real |
+| `media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, thumbnail extraction and subtitle conversion to WebVTT. | real |
 | `memlimit/` | A re-exec trampoline that bounds a child process's total virtual memory. | real |
 | `naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection. | real |
 | `rootdir/` | Opens a library root or the thumbnail cache as an `*os.Root`, refusing one that is a symlink or not the directory its Lstat saw. | real |
-| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, and sweep the thumbnail cache. | real |
+| `scanner/` | The incremental walk: reconcile what is on disk against what is in the index, convert each text subtitle track once, and sweep the thumbnail and subtitle caches. | real |
 | `storage/` | SQLite, migrations and repositories. | real |
 | `streaming/` | HTTP range serving and HMAC-signed stream URLs. | real |
 | `webui/` | `go:embed` of the built web assets. | empty |

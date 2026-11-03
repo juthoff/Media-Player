@@ -1,24 +1,47 @@
 // Package storage owns the SQLite index: opening it, migrating it, and reading
 // and writing it through one repository per table.
 //
-// One repository is the exception, and names the rule by breaking it: ImageRepo
-// answers for the thumbnail cache, which deliberately has no table. What the
-// index holds of it is the image_id column on movie, series and episode, so the
-// repository is over that set rather than over a row.
+// Two repositories are the exception, and name the rule by breaking it:
+// ImageRepo answers for the thumbnail cache, which deliberately has no table.
+// What the index holds of it is the image_id column on movie, series and
+// episode, so the repository is over that set rather than over a row. WebVTTRepo
+// does the same for the subtitle cache (#607), over the webvtt_name columns of
+// subtitle_track and sidecar_subtitle.
 //
-// The two genre join tables, movie_genre and episode_genre, are the other way
-// round: tables with no repository of their own. A title's genres are part of
-// the title, so MovieRepo and EpisodeRepo write them in the same transaction as
-// the title's row and read them back with it; a series' genres are stored
-// nowhere, and SeriesRepo rolls them up from its live episodes' genres on every
-// read (genre_repo.go, ADR 0023).
+// The three genre join tables, movie_genre, episode_genre and series_genre, are
+// the other way round: tables with no repository of their own. A title's genres
+// are part of the title, so MovieRepo, EpisodeRepo and SeriesRepo write them in
+// the same transaction as the title's row and read them back with it. What
+// series_genre holds is not what a client sees, though: it is the series
+// folder's tvshow.nfo genres, Series.FolderGenres, and SeriesRepo rolls a
+// series' visible genres up from its live episodes' genres on every read,
+// falling back to those folder genres only when the rollup names nothing
+// (genre_repo.go, ADR 0023, ADR 0024).
 //
 // The track tables, audio_track and subtitle_track, are the same: a file's
 // tracks are part of its probe, so MediaFileRepo writes them in the upsert that
 // writes a probed file's row, and GetWithTracks reads the live ones back
 // (track_repo.go, #605). They differ from the genre tables in being soft-deleted
 // like media_file itself: a track a re-probe no longer finds is retired rather
-// than dropped, and only reaping the file removes it.
+// than dropped, and only reaping the file removes it. subtitle_track carries two
+// columns the subtitle conversion writes through SubtitleTrackRepo after the
+// fact: webvtt_name, which no probe sets, and unsupported_reason, which a probe
+// sets to its codec verdict and the conversion to a failure ffmpeg reported. The
+// track sync clears the name and replaces the reason only when the file's size
+// or modification time has moved, so a recorded failure is not retried until the
+// bytes change (subtitle_track_repo.go, #607).
+//
+// sidecar_subtitle, the subtitle files a scan found beside a video (#606), is
+// a track table that is not part of the probe, and so has a repository of its
+// own: SidecarSubtitleRepo, whose one writer is the scanner's discovery pass,
+// which hands it a root's whole set of changes in one Apply. MediaFileRepo's
+// track sync never reaches it, so a re-probe of the video leaves those rows
+// alone. Its webvtt_name and unsupported_reason are the conversion's, written
+// through RecordConversions and cleared by Apply when the sidecar's fingerprint
+// moves. Its rows are hard-deleted rather than soft-deleted — nothing would
+// reap a retired one, and a share anyone can write to could leave one behind
+// per rename per scan — and reaping the file takes them with it by cascade
+// (sidecar_subtitle_repo.go, migration 0013).
 //
 // Nothing above this package sees a database handle, a SQL string or a driver
 // error. Repositories take a context and return the domain types from

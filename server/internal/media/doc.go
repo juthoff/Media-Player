@@ -1,18 +1,25 @@
-// Package media inspects the files on the mount. Three things: running ffprobe
+// Package media inspects the files on the mount. Five things: running ffprobe
 // over a file, once, and turning what it says into the fields the index holds
 // and a verdict on whether the file can be played; running ffmpeg over it to
-// grab the single frame a scan caches as that title's thumbnail; and reading
-// the plot and the <genre> elements out of the Kodi-style .nfo sidecar beside a
-// title (ReadSidecar),
-// which lives here rather than in the scanner because it opens the file on the
-// same root-confined terms the other two do — see openInRoot — and a fourth
-// copy of that policy is the thing to avoid.
+// grab the single frame a scan caches as that title's thumbnail; running
+// ffmpeg once more over a subtitle track — a stream inside the file, or a
+// .srt, .vtt or .ass sidecar beside it — to produce the WebVTT a scan caches
+// for the player (SubtitleConverter, #607); reading the plot and the <genre>
+// elements out of the Kodi-style .nfo sidecar beside a title (ReadSidecar);
+// and opening a subtitle sidecar, without reading a byte of it, for the size
+// and modification time a rescan compares (CheckSubtitleSidecar, #606). The
+// last two live here rather than in the scanner because they open the file on
+// the same root-confined terms the first three do — see openInRoot — and a
+// further copy of that policy is the thing to avoid.
 //
 // Nothing here re-encodes or rewrites anything on the mount. ADR 0005 makes
 // direct play the whole playback model and the mount is read-only in any case,
-// so this package reads and reports; the one thing it produces is a thumbnail,
-// which is a new image handed back to the caller rather than a change to
-// anything it read. ADR 0005 names that as the sole use of ffmpeg here.
+// so this package reads and reports; the two things it produces are a
+// thumbnail and a WebVTT file, each new bytes handed back to the caller rather
+// than a change to anything it read. ADR 0005 names the frame as the sole use
+// of ffmpeg here, and ADR 0019 adds the subtitle conversion as the one
+// exception: text cues re-serialised once at scan time, never a picture or a
+// sound re-encoded.
 //
 // # What one probe learns
 //
@@ -27,12 +34,16 @@
 // needs no clock.
 //
 // Info also lists every audio and subtitle track with an index, language,
-// title, default and forced flags and, for audio, a channel count (tracks.go,
-// #604) — the tracks a player will let a viewer choose between (ADR 0019).
+// title, default and forced flags, for audio a channel count and for subtitles
+// a hearing-impaired flag (tracks.go, #604, #630) — the tracks a player will
+// let a viewer choose between (ADR 0019).
 // Those lists mirror library.AudioTrack and library.SubtitleTrack, which the
 // scanner stores per file (#605). A track's language and title are untrusted
 // text from the share like any tag, so a title is cleaned to one line and a
-// language that is not a two- or three-letter code is nil.
+// language that is not a two- or three-letter code, optionally with a script
+// and a region, or is und or zxx, is nil. A language that is one comes back in
+// naming.LanguageCode's canonical form, so a file's deu and ger tracks both
+// read de (#623) and a pt-br one pt-BR (#625).
 //
 // The same probe also reads what the file says about itself. ffprobe's
 // -show_format already prints the container's metadata as format.tags, so
@@ -340,6 +351,18 @@
 // rule above holds for it by construction rather than by care: a bare exit
 // status was never going to carry a path in the first place.
 //
+// The subtitle conversion reuses the extraction side's errors where they mean
+// the same thing — ErrExtractUnavailable, *ExtractError, ErrExtractInterrupted,
+// ErrExtractMemoryLimitFailed — and has its own where they do not:
+// ErrConvertTooLarge past MaxWebVTTBytes, ErrNoWebVTT for a clean exit whose
+// output lacks the WEBVTT signature, ErrSidecarTooLarge for a sidecar grown past
+// MaxSubtitleSidecarBytes since the scan measured it, and ErrConvertArgvRejected
+// and ErrConvertMemoryCeilingUnusable from NewSubtitleConverter's construction
+// checks. Here the type is acted on: the scanner records the four that describe
+// the bytes as the track's unsupported reason, so a track ffmpeg refused is not
+// converted again until its file changes. That is safe for the same reason as
+// above — none of their texts carries a path.
+//
 // # Cost, and reading files nobody in the household wrote
 //
 // Each Probe forks a process and holds one file handle for as long as it runs,
@@ -455,15 +478,16 @@
 // scanner/probe.go's classifyProbeFailure) rather than about the file that
 // never actually reached ffprobe.
 //
-// A nonzero Options.MemoryLimit or ThumbnailOptions.MemoryLimit is a request
-// for that ceiling, not a guarantee of it. The trampoline execs this
-// process's own binary, and New and NewThumbnailer resolve that path once at
+// A nonzero Options.MemoryLimit, ThumbnailOptions.MemoryLimit or
+// SubtitleConverterOptions.MemoryLimit is a request for that ceiling, not a
+// guarantee of it. The trampoline execs this process's own binary, and New,
+// NewThumbnailer and NewSubtitleConverter resolve that path once at
 // construction; when it cannot be resolved — a linux host with no /proc
 // mounted, or a platform where os.Executable is unsupported; a binary
 // replaced under a live process is not this case, since /proc/self/exe is
 // preferred precisely to survive it — the ceiling is withdrawn rather than the
-// constructor refused: the limit the Prober or Thumbnailer carries is zeroed
-// together with the path, every later probe or extraction runs under a
+// constructor refused: the limit the Prober, Thumbnailer or SubtitleConverter
+// carries is zeroed together with the path, every later run goes under a
 // direct exec with no aggregate bound, and the only signal is one ERROR line
 // written at construction, since nothing on getServerInfo or getHealth
 // reports the degraded state. resolveTrampolineSelf is the mechanism and says

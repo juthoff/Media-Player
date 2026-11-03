@@ -179,10 +179,10 @@ const maxRootEpisodeSlotHeldFindings = 50
 // folder claims, placed only by its episodes' embedded season tags, has no
 // season folder and so no season.nfo. A title desc says nothing about is
 // written with no description, unlike a missing image — see
-// descriptions.resolve. Of genres only an episode's are written, from its ©gen
-// ahead of its own .nfo (descriptions.resolveGenres); a series' are rolled up
-// from its episodes' when it is read, so tvshow.nfo's and season.nfo's
-// <genre> elements are never used (ADR 0023).
+// descriptions.resolve. An episode's genres are written from its ©gen ahead of
+// its own .nfo (descriptions.resolveGenres); a series' row carries its
+// tvshow.nfo's <genre> elements as FolderGenres, which a read falls back to
+// only when no episode names a genre (ADR 0024); a season.nfo's are never used.
 //
 // What each file embeds outranks its path field by field (#599): planSeries
 // hands every tagged file's season, episode and title to naming.ParseSeries
@@ -1131,21 +1131,23 @@ func (p *seriesPlan) holds(stored library.MediaFile) bool {
 }
 
 // upsertSeries writes a series row when it is new, when its title or year
-// moved, when the image it carries did, or when its tvshow.nfo's text did, and
-// returns its identifier either way.
+// moved, when the image it carries did, or when its tvshow.nfo's text or
+// genres did, and returns its identifier either way.
 //
 // The title is seriesShow's: the show name most of the placed episodes embed
 // when any carries a usable one, the title naming.ParseSeries read off the
 // folder otherwise, so retagging the episodes renames the series in place.
 // The row is keyed by parsed.FolderName either way. The year is the folder's
-// alone, and the description the tvshow.nfo's alone — no episode's embedded
-// description describes the series.
+// alone, and the description and folder genres the tvshow.nfo's alone — no
+// episode's embedded description describes the series, and the episodes'
+// genres are weighed against the folder's only when the series is read
+// (ADR 0024), so an episode retagged never rewrites this row.
 //
 // The third case is the one that is easy to miss: a series whose title and year
 // are unchanged but which has just acquired its first thumbnail has to be
 // written, or the image would be computed on every scan and dropped on every
-// scan. The fourth is the same shape with a narrower fallback — see
-// descriptions.resolve.
+// scan. The fourth and fifth are the same shape with a narrower fallback — see
+// descriptions.resolve and resolveGenres.
 //
 // current is the root's indexed files by relative path, read for the tags of
 // the episodes parsed places.
@@ -1167,12 +1169,17 @@ func (s *Scanner) upsertSeries(
 
 	have, known := index.series[parsed.FolderName]
 	var storedImage, storedDescription *string
+	var storedFolderGenres []string
 	if known {
 		storedImage = have.ImageID
 		storedDescription = have.Description
+		storedFolderGenres = have.FolderGenres
 	}
 	want.ImageID = seriesImage(parsed, current, index, images, storedImage)
 	want.Description = desc.resolve(parsed.FolderName, storedDescription)
+	// No tag: a series has no file of its own to carry one, so this is the
+	// tvshow.nfo's list, or the stored one while it cannot be read.
+	want.FolderGenres = desc.resolveGenres(parsed.FolderName, nil, storedFolderGenres)
 
 	if known {
 		// ImageID joins the comparison rather than being carried past it. This
@@ -1182,7 +1189,10 @@ func (s *Scanner) upsertSeries(
 		// dropped, on every scan, for ever.
 		if have.Title == want.Title && samePtr(have.Year, want.Year) &&
 			samePtr(have.ImageID, want.ImageID) &&
-			samePtr(have.Description, want.Description) {
+			samePtr(have.Description, want.Description) &&
+			// INVARIANT: SeriesRepo.ListIncludingTombstoned must load FolderGenres, or every
+			// series whose tvshow.nfo names any is rewritten on each scan. Order counts: position is stored.
+			slices.Equal(have.FolderGenres, want.FolderGenres) {
 			return have.ID, false, nil
 		}
 	}

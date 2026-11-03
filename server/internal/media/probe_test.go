@@ -83,11 +83,16 @@
 //     verdict of its own (#604, ADR 0019) — checks: every Info field, over a
 //     table covering a single AAC track, a default AAC track beside an AC-3 and
 //     an encrypted one, a default AC-3 track ahead of an AAC one, three subtitle
-//     tracks with their default and forced flags, a language key in capitals,
-//     the undetermined language, a language that is no code or no string, a
-//     title carrying newlines and control and bidi characters or nothing at
-//     all, a channel count of zero, a track with no index, tracks out of index
-//     order, cover art and data tracks, and a file with no sound
+//     tracks with their default and forced flags and the bitmap one's
+//     unsupported reason (#607), a hearing-impaired track beside a forced
+//     one (#630), every language tag in its canonical code (eng
+//     as en, deu as de, #623), a language key in capitals, a region subtag
+//     kept and upper-cased (pt-br as pt-BR) and a script subtag kept (#625), a
+//     tag with private use, the undetermined language, a language that is no
+//     code or no string, a title carrying newlines and control and bidi
+//     characters or nothing at all, a channel count of zero, a track with no
+//     index, tracks out of index order, cover art and data tracks, and a file
+//     with no sound
 //
 // Out of scope:
 //   - The box walk behind Info.Faststart, which faststart_test.go drives with
@@ -938,8 +943,15 @@ const (
 	forcedSubtitleStream = `{"index":5,"codec_type":"subtitle","codec_name":"mov_text","codec_tag_string":"tx3g",` +
 		`"disposition":{"default":0,"forced":1,"attached_pic":0,"still_image":0},` +
 		`"tags":{"language":"deu","title":"Forced"}}`
+	// sdhSubtitleStream is an English track for deaf and hard-of-hearing
+	// viewers, which ffprobe reports through the hearing_impaired disposition
+	// (#630). It is not forced, so a flag read into the wrong field shows.
+	sdhSubtitleStream = `{"index":7,"codec_type":"subtitle","codec_name":"subrip","codec_tag_string":"[0][0][0][0]",` +
+		`"disposition":{"default":0,"forced":0,"hearing_impaired":1,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"eng","title":"SDH"}}`
 	// pgsSubtitleStream is a Blu-ray bitmap subtitle. It is listed like any
-	// other; whether it can be offered is #607's question, not the probe's.
+	// other, carrying the UnsupportedReason that says no WebVTT can be made of
+	// it (#607); the file's own verdict is untouched.
 	pgsSubtitleStream = `{"index":6,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","codec_tag_string":"[0][0][0][0]",` +
 		`"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0},"tags":{"language":"fra"}}`
 	// indexlessAudioStream names no index, so nothing downstream could address it.
@@ -995,15 +1007,15 @@ func TestProbeTracks(t *testing.T) {
 				AudioCodec: ptr("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{
 					{
-						Index: 1, Codec: ptr("aac"), Language: ptr("eng"), Title: ptr("Stereo"),
+						Index: 1, Codec: ptr("aac"), Language: ptr("en"), Title: ptr("Stereo"),
 						Default: true, Channels: ptr(2), Playable: true,
 					},
 					{
-						Index: 2, Codec: ptr("ac3"), Language: ptr("deu"), Channels: ptr(6),
+						Index: 2, Codec: ptr("ac3"), Language: ptr("de"), Channels: ptr(6),
 						PlayabilityReason: ptr("unsupported audio codec: ac3"),
 					},
 					{
-						Index: 3, Codec: ptr("aac"), Language: ptr("eng"), Title: ptr("Commentary"),
+						Index: 3, Codec: ptr("aac"), Language: ptr("en"), Title: ptr("Commentary"),
 						Channels: ptr(2), PlayabilityReason: ptr("encrypted or DRM-protected audio track"),
 					},
 				},
@@ -1033,20 +1045,67 @@ func TestProbeTracks(t *testing.T) {
 				AudioCodec: ptr("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 4, Codec: ptr("mov_text"), Language: ptr("eng"), Default: true},
-					{Index: 5, Codec: ptr("mov_text"), Language: ptr("deu"), Title: ptr("Forced"), Forced: true},
-					{Index: 6, Codec: ptr("hdmv_pgs_subtitle"), Language: ptr("fra")},
+					{Index: 4, Codec: ptr("mov_text"), Language: ptr("en"), Default: true},
+					{Index: 5, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"), Forced: true},
+					{Index: 6, Codec: ptr("hdmv_pgs_subtitle"), Language: ptr("fr"),
+						UnsupportedReason: ptr("unsupported subtitle codec: hdmv_pgs_subtitle")},
 				},
 			},
 		},
 		{
-			name:     "a language key in capitals is the same tag, and the code is lowercased",
+			// The forced track beside it carries no hearing_impaired key at all,
+			// which reads as false rather than inheriting anything.
+			name: "a subtitle track with the hearing_impaired disposition is marked hearing-impaired",
+			document: probeJSON(mp4Format, h264Stream, aacStream,
+				forcedSubtitleStream, sdhSubtitleStream),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+				SubtitleTracks: []media.SubtitleTrack{
+					{Index: 5, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"), Forced: true},
+					{Index: 7, Codec: ptr("subrip"), Language: ptr("en"), Title: ptr("SDH"), HearingImpaired: true},
+				},
+			},
+		},
+		{
+			name:     "a language key in capitals is the same tag, and the code is canonical",
 			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"LANGUAGE":"ENG"},`)),
 			want: media.Info{
 				AudioCodec: ptr("aac"), Playable: true,
 				AudioTracks: []media.AudioTrack{{
-					Index: 1, Codec: ptr("aac"), Language: ptr("eng"), Default: true, Playable: true,
+					Index: 1, Codec: ptr("aac"), Language: ptr("en"), Default: true, Playable: true,
 				}},
+			},
+		},
+		{
+			// Matroska's LanguageIETF carries a full BCP 47 tag; the region is the
+			// difference between two dubs, so it is kept, in the same canonical
+			// casing a sidecar's Film.pt-br.srt gets (#625).
+			name:     "a region subtag is kept and cased canonically",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"pt-br"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{{
+					Index: 1, Codec: ptr("aac"), Language: ptr("pt-BR"), Default: true, Playable: true,
+				}},
+			},
+		},
+		{
+			name:     "a script subtag is kept",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"zh-Hant"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{{
+					Index: 1, Codec: ptr("aac"), Language: ptr("zh-Hant"), Default: true, Playable: true,
+				}},
+			},
+		},
+		{
+			name:     "a tag with private use is no language",
+			document: probeJSON(mp4Format, h264Stream, taggedAACStream(`"tags":{"language":"en-US-x-foo"},`)),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
 			},
 		},
 		{
@@ -1160,7 +1219,7 @@ func TestProbeTracks(t *testing.T) {
 			want: media.Info{
 				PlayabilityReason: ptr("no audio stream"),
 				SubtitleTracks: []media.SubtitleTrack{
-					{Index: 4, Codec: ptr("mov_text"), Language: ptr("eng"), Default: true},
+					{Index: 4, Codec: ptr("mov_text"), Language: ptr("en"), Default: true},
 				},
 			},
 		},

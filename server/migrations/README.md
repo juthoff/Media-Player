@@ -3,7 +3,7 @@
 SQL migrations for the SQLite index. Applied in order at startup, before the server accepts a
 request.
 
-**Status: twelve migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
+**Status: seventeen migrations, all applied.** `0001_initial_schema.sql` creates the nine tables the
 index is built on, `0002_device_pairing.sql` adds the two that device pairing needs — `device`
 and `pairing_attempt` — `0003_decode_byte_budget.sql` adds `media_file.pix_fmt` and
 `media_file.bits_per_raw_sample`, the two probe-reported fields the extraction pass's byte-aware
@@ -30,17 +30,55 @@ season, episode, episode identifier and media kind — no backfill: a row fills 
 changes or on a full scan (#598), `0011_title_genres.sql` adds `movie_genre` and
 `episode_genre`, one row per genre of a title in source order, each referencing its title with
 `ON DELETE CASCADE` — the schema's first join tables, and no backfill: the next scan fills them
-from the stored `tag_genre` or the sidecar without re-probing anything. A series has no genre table;
-its genres are rolled up from its episodes' at read time (#600,
+from the stored `tag_genre` or the sidecar without re-probing anything. A series got no genre table
+then; its genres were rolled up from its episodes' at read time alone (#600,
 [ADR 0023](../../docs/decisions/0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md)),
-and `0012_media_file_tracks.sql` adds `audio_track` and `subtitle_track`, one row per stream of a
+`0012_media_file_tracks.sql` adds `audio_track` and `subtitle_track`, one row per stream of a
 file keyed by its ffprobe index, each referencing `media_file` with `ON DELETE CASCADE` and
 soft-deleted through its own `deleted_at` when a re-probe stops finding it; `subtitle_track`
 carries the `webvtt_name` the subtitle conversion will fill — no backfill: a file's tracks fill
 when it next changes or on a full scan (#605,
-[ADR 0019](../../docs/decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md)).
+[ADR 0019](../../docs/decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md)),
+`0013_sidecar_subtitles.sql` adds `sidecar_subtitle`, one row per `.srt`, `.vtt` or `.ass`
+file a scan found beside a video, keyed by the file and the subtitle's own relative path, with the
+size and modification time a rescan compares; it references `media_file` with `ON DELETE CASCADE`,
+is hard-deleted rather than soft-deleted when the subtitle file goes, and carries a `webvtt_name`
+of its own for the conversion — a table apart from `subtitle_track` because a re-probe retires that
+one's rows wholesale — no backfill: the next scan finds every sidecar new (#606),
+`0014_subtitle_unsupported_reason.sql` adds `unsupported_reason` to both `subtitle_track` and
+`sidecar_subtitle`, the subtitle counterpart of `audio_track.playability_reason`: why a track
+cannot become WebVTT — a bitmap codec, set by every probe, or a conversion ffmpeg refused, set by
+the conversion and kept until the file changes — `NULL` for one the conversion handles or has not
+tried — no backfill: a track probed earlier gets its codec's reason when its file is next probed
+(#607), `0015_series_genres.sql` adds `series_genre`, in `0011`'s shape and with its
+`ON DELETE CASCADE`, holding the `<genre>` elements of a series folder's `tvshow.nfo` in written
+order — not the series' genres as a client sees them, which are still its live episodes' rolled up,
+but the list a read falls back to when that rollup names nothing — no backfill: the first scan
+after it writes every folder series whose `tvshow.nfo` names genres, moving that series'
+`updatedAt` once (#619,
+[ADR 0024](../../docs/decisions/0024-fall-back-to-tvshow-nfo-genres-when-no-episode-carries-any.md)),
+and `0016_sidecar_subtitle_flags.sql` adds `forced` and `hearing_impaired` to `sidecar_subtitle`,
+read off a name such as `Film.en.forced.srt` or `Film.en.sdh.srt` — each `DEFAULT 0`, since SQLite
+will not add a `NOT NULL` column without one — no backfill: no stored row came from a flagged name,
+which was an orphan until then, and a full scan relabels any row the new rule reads differently
+(#625), and `0017_subtitle_track_hearing_impaired.sql` gives `subtitle_track` the same
+`hearing_impaired` flag, read off ffprobe's disposition of an embedded track — `DEFAULT 0` for the
+same reason — no backfill: a stored row reads 0 until its file is probed again, which a full scan
+does for every file (#630).
 `0001` reserved the pairing tables by name and said why they were not written
 yet: their shape depended on how pairing worked, which the contract settled first.
+
+Two comments in `0012` and `0013` say a re-probe or a rescan "leaves" `webvtt_name`. Since `0014`
+that holds only for an unchanged file: a re-probe of a file whose size or modification time moved,
+and an `Apply` of a sidecar whose fingerprint moved, clear the name in the same transaction, because
+the cached file was converted from the file as it was. Those headers cannot be edited, for the
+reason the next paragraph gives about `0001`; the record is corrected here.
+
+The subtitle cache needs no table either, on the thumbnail cache's argument below. A converted
+subtitle is a file on the server's own disk named by a keyed digest of its own bytes, and the
+`webvtt_name` columns on `subtitle_track` and `sidecar_subtitle` are the whole of what the index
+holds; `internal/storage`'s `WebVTTRepo` reads their union when a scan that reconciled every root
+decides which cached subtitles nothing points at any more.
 
 The thumbnail cache needs no table, and that is the decision `0001` was waiting on rather than an
 omission. An image is addressed by an identifier derived from the file it was taken from — the

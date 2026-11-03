@@ -256,7 +256,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		binary, _ := stageSelfCheckBinary(t, "ffprobe",
 			"wc -c <&3\nprintf '%s' 'a diagnostic line' >&2\nexit 0\n")
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, func(string) []string { return []string{"-v", "error"} })
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} })
 
 		if err != nil {
 			t.Fatalf("runDescriptorSelfCheck() err = %v, want nil: the fake exits 0", err)
@@ -283,7 +283,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 
 		binary, _ := exitingBinary(t, "ffprobe", contentRefusalJSON, "refused\n", 1)
 
-		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, func(string) []string { return []string{"-v", "error"} })
+		stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} })
 
 		if err == nil {
 			t.Fatal("runDescriptorSelfCheck() err = nil, want a failure: the fake exits 1")
@@ -320,7 +320,7 @@ func TestRunDescriptorSelfCheckHandsTheFileToTheChild(t *testing.T) {
 		defer cancel()
 		binary := unresponsiveBinary(t, "ffprobe")
 
-		_, _, timedOut, err := runDescriptorSelfCheck(ctx, binary, func(string) []string { return []string{"-v", "error"} })
+		_, _, timedOut, err := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, func(string) []string { return []string{"-v", "error"} })
 
 		if !timedOut {
 			t.Error("runDescriptorSelfCheck() timedOut = false, want true: the fake outlives its " +

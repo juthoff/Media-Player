@@ -15,9 +15,14 @@
 //     finding; and the media file beside a sidecar is indexed as before
 //  2. a hidden sidecar is dropped like any hidden file — checks: a dot-named
 //     .nfo reaches neither sidecars nor findings
-//  3. a root with no sidecar hands on none — checks: walkResult.sidecars is
-//     nil for a root of media alone, so a caller may range over it without a
-//     length check
+//  3. a root with no sidecar hands on none — checks: walkResult.sidecars and
+//     walkResult.subtitles are nil for a root of media alone, so a caller may
+//     range over either without a length check
+//  4. a subtitle file is collected with its size and time and nothing else
+//     (#606) — checks: walkResult.subtitles holds every .srt, .vtt and .ass at
+//     any depth, matched case-insensitively, each with the size and
+//     modification time stat reported; a dot-named one is dropped; and none of
+//     them is in sidecars, files, retained or findings
 package scanner
 
 import (
@@ -25,6 +30,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // writeFixtureEntry writes one empty file at a slash-separated path below
@@ -43,7 +49,7 @@ func writeFixtureEntry(t *testing.T, root, relPath string) {
 	}
 }
 
-// TestWalkCollectsSidecars covers scenarios 1 to 3. See the file header.
+// TestWalkCollectsSidecars covers scenarios 1 to 4. See the file header.
 func TestWalkCollectsSidecars(t *testing.T) {
 	t.Parallel()
 
@@ -55,7 +61,7 @@ func TestWalkCollectsSidecars(t *testing.T) {
 		for _, name := range []string{
 			"Casablanca.mp4",
 			"Casablanca.nfo",
-			"Casablanca.srt",
+			"Casablanca.jpg",
 			"Dark/tvshow.NFO",
 			"Dark/Season 01/season.nfo",
 			"Dark/Season 01/01 - Geheimnisse.mp4",
@@ -100,7 +106,7 @@ func TestWalkCollectsSidecars(t *testing.T) {
 			}
 			reported = append(reported, item.path)
 		}
-		if want := []string{"Casablanca.srt"}; !slices.Equal(reported, want) {
+		if want := []string{"Casablanca.jpg"}; !slices.Equal(reported, want) {
 			t.Errorf("walkResult.findings name %v, want %v — a sidecar the description pass reads is "+
 				"not a file the household should be told cannot be played, while any other "+
 				"unindexed extension still is", reported, want)
@@ -129,7 +135,7 @@ func TestWalkCollectsSidecars(t *testing.T) {
 	})
 
 	t.Run("a root with no sidecar hands on none", func(t *testing.T) {
-		// Attributes checked: walkResult.sidecars.
+		// Attributes checked: walkResult.sidecars and subtitles.
 		t.Parallel()
 
 		root := t.TempDir()
@@ -140,6 +146,67 @@ func TestWalkCollectsSidecars(t *testing.T) {
 
 		if result.sidecars != nil {
 			t.Errorf("walkResult.sidecars = %v, want nil", result.sidecars)
+		}
+		if result.subtitles != nil {
+			t.Errorf("walkResult.subtitles = %v, want nil", result.subtitles)
+		}
+	})
+
+	t.Run("a subtitle file is collected with its size and time and nothing else", func(t *testing.T) {
+		// Attributes checked: walkResult.subtitles' paths, sizes, times and
+		// statted flags, sidecars, files, retained and findings.
+		t.Parallel()
+
+		root := t.TempDir()
+		for _, name := range []string{
+			"Casablanca.mp4",
+			"Casablanca.srt",
+			"Casablanca.en.VTT",
+			"Dark/Season 01/01 - Geheimnisse.mp4",
+			"Dark/Season 01/01 - Geheimnisse.de.ass",
+			"._Casablanca.srt",
+		} {
+			writeFixtureEntry(t, root, name)
+		}
+		if err := os.WriteFile(filepath.Join(root, "Casablanca.srt"), []byte("1\n00:00:01,000 --> 00:00:02,000\nHallo\n"), 0o644); err != nil {
+			t.Fatalf("writing the subtitle: %v", err)
+		}
+		stamp := time.Date(2024, 3, 1, 12, 30, 0, 0, time.UTC)
+		if err := os.Chtimes(filepath.Join(root, "Casablanca.srt"), stamp, stamp); err != nil {
+			t.Fatalf("stamping the subtitle: %v", err)
+		}
+		s, lib, _ := walkFixture(t, root)
+
+		result := walk(t, s, lib)
+
+		var got []string
+		for _, sub := range result.subtitles {
+			got = append(got, sub.relPath)
+			if !sub.statted {
+				t.Errorf("walkResult.subtitles[%q].statted = false, want true for a file the walk could stat", sub.relPath)
+			}
+			if sub.relPath == "Casablanca.srt" {
+				if sub.size != int64(len("1\n00:00:01,000 --> 00:00:02,000\nHallo\n")) || !sub.modTime.Equal(stamp) {
+					t.Errorf("walkResult.subtitles[Casablanca.srt] = %d bytes at %v, want the file's own "+
+						"size and %v — the pair the discovery pass compares against the stored row",
+						sub.size, sub.modTime, stamp)
+				}
+			}
+		}
+		slices.Sort(got)
+		want := []string{"Casablanca.en.VTT", "Casablanca.srt", "Dark/Season 01/01 - Geheimnisse.de.ass"}
+		if !slices.Equal(got, want) {
+			t.Errorf("walkResult.subtitles = %v, want %v — every .srt, .vtt and .ass at any depth, "+
+				"the extension matched without regard to case, and a dot-named one dropped", got, want)
+		}
+
+		if len(result.sidecars) != 0 || len(result.retained) != 0 || len(result.findings) != 0 {
+			t.Errorf("sidecars = %v, retained = %v, findings = %v; want all empty — a subtitle file "+
+				"is not media, not a .nfo, and not a file the household should be told cannot be played",
+				result.sidecars, result.retained, result.findings)
+		}
+		if len(result.files) != 2 {
+			t.Errorf("walkResult.files = %v, want the two videos only", result.files)
 		}
 	})
 }

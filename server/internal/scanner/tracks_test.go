@@ -8,13 +8,17 @@
 //
 // Scenarios:
 //  1. a scan stores every audio and subtitle track — checks: each field of
-//     AudioTracks and SubtitleTracks, the AC-3 track's verdict and reason
+//     AudioTracks and SubtitleTracks, the AC-3 track's verdict and reason, and
+//     that deu and ger are both stored as de
 //  2. a rescan of an untouched file leaves its tracks as they were — checks:
 //     both lists, though the fake would now print a different document
 //  3. a changed file whose probe drops the subtitle retires it — checks:
 //     SubtitleTracks nil and AudioTracks unchanged
 //  4. a full scan fills the tracks of a file stored without them — checks:
 //     both lists before and after Request{Full: true}
+//  5. an embedded subtitle with the hearing_impaired disposition is stored as
+//     hearing-impaired — checks: HearingImpaired and Forced of each stored
+//     subtitle track (#630)
 //
 // Out of scope: how a stream is read and judged, which is internal/media's;
 // how a retired row is kept, which is internal/storage's track_test.go.
@@ -33,7 +37,8 @@ import (
 )
 
 const (
-	// germanAACStream is aacStream with a language and a title.
+	// germanAACStream is aacStream with a title and a German language tag in
+	// ISO 639-2's terminological code, deu.
 	germanAACStream = `{"index":1,"codec_type":"audio","codec_name":"aac","codec_tag_string":"mp4a",` +
 		`"channels":2,"duration":"1500.000000","tags":{"language":"deu","title":"Stereo"},` +
 		`"disposition":{"default":1,"forced":0,"attached_pic":0,"still_image":0}}`
@@ -41,10 +46,17 @@ const (
 	surroundAC3Stream = `{"index":2,"codec_type":"audio","codec_name":"ac3","codec_tag_string":"ac-3",` +
 		`"channels":6,"duration":"1500.000000","tags":{"language":"eng"},` +
 		`"disposition":{"default":0,"forced":0,"attached_pic":0,"still_image":0}}`
-	// forcedSubtitleStream is a forced German mov_text track.
+	// forcedSubtitleStream is a forced German mov_text track tagged with the
+	// bibliographic code, ger, where germanAACStream carries deu — the pair
+	// scenario 1 needs to show both stored as de.
 	forcedSubtitleStream = `{"index":3,"codec_type":"subtitle","codec_name":"mov_text","codec_tag_string":"tx3g",` +
 		`"duration":"1500.000000","tags":{"language":"ger","title":"Forced"},` +
 		`"disposition":{"default":0,"forced":1,"attached_pic":0,"still_image":0}}`
+	// sdhSubtitleStream is an English subrip track for deaf and hard-of-hearing
+	// viewers, marked so by the hearing_impaired disposition and not forced.
+	sdhSubtitleStream = `{"index":4,"codec_type":"subtitle","codec_name":"subrip","codec_tag_string":"[0][0][0][0]",` +
+		`"duration":"1500.000000","tags":{"language":"eng","title":"SDH"},` +
+		`"disposition":{"default":0,"forced":0,"hearing_impaired":1,"attached_pic":0,"still_image":0}}`
 )
 
 // fileOfOnlyMovie reads back the media file behind the one film a root holds,
@@ -86,18 +98,19 @@ func TestScanStoresTracks(t *testing.T) {
 	t.Run("a scan stores every audio and subtitle track", func(t *testing.T) {
 		// Attributes checked: each track's fields, and the AC-3 verdict.
 		stereo, surround, subs := stored.AudioTracks[0], stored.AudioTracks[1], stored.SubtitleTracks[0]
-		if stereo.Index != 1 || show(stereo.Codec) != "aac" || show(stereo.Language) != "deu" ||
+		if stereo.Index != 1 || show(stereo.Codec) != "aac" || show(stereo.Language) != "de" ||
 			show(stereo.Title) != "Stereo" || !stereo.Default || stereo.Forced || show(stereo.Channels) != "2" ||
 			!stereo.Playable || stereo.PlayabilityReason != nil {
 			t.Errorf("AudioTracks[0] = %+v, want the playable German AAC track at index 1", stereo)
 		}
-		if surround.Index != 2 || show(surround.Codec) != "ac3" || show(surround.Language) != "eng" ||
+		if surround.Index != 2 || show(surround.Codec) != "ac3" || show(surround.Language) != "en" ||
 			surround.Default || show(surround.Channels) != "6" || surround.Playable || surround.PlayabilityReason == nil {
 			t.Errorf("AudioTracks[1] = %+v, want the unplayable AC-3 track at index 2 with a reason", surround)
 		}
-		// German is "deu" above and "ger" here: ISO 639-2 has a /T and a /B code
-		// for it, and the probe keeps whichever the file carries rather than unifying.
-		if subs.Index != 3 || show(subs.Codec) != "mov_text" || show(subs.Language) != "ger" ||
+		// The file tags German "deu" on the audio and "ger" here, ISO 639-2's /T
+		// and /B codes for it; both are stored as de, so a preference for one
+		// matches the other (#623).
+		if subs.Index != 3 || show(subs.Codec) != "mov_text" || show(subs.Language) != "de" ||
 			show(subs.Title) != "Forced" || subs.Default || !subs.Forced || subs.WebVTTName != nil {
 			t.Errorf("SubtitleTracks[0] = %+v, want the forced German mov_text track at index 3", subs)
 		}
@@ -130,6 +143,34 @@ func TestScanStoresTracks(t *testing.T) {
 			t.Errorf("after the re-probe, AudioTracks = %+v, want them unchanged", changed.AudioTracks)
 		}
 	})
+}
+
+// TestScanStoresHearingImpairedTrack covers scenario 5. See the file header.
+func TestScanStoresHearingImpairedTrack(t *testing.T) {
+	// Attributes checked: HearingImpaired and Forced of both subtitle tracks,
+	// the forced one being the control a swapped flag would show on.
+	t.Parallel()
+
+	db := openIndex(t)
+	fake := newFFprobe(t)
+	films := writeTree(t, "Casablanca.mp4")
+	fake.printsDocumentFor(t, "Casablanca.mp4",
+		probeJSON(mp4Format(defaultDuration), h264Stream, germanAACStream, forcedSubtitleStream, sdhSubtitleStream))
+	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: films})
+	scanCompleted(t, newScanner(t, db, fake))
+
+	subs := fileOfOnlyMovie(t, db, roots[0].ID).SubtitleTracks
+	if len(subs) != 2 {
+		t.Fatalf("%d subtitle tracks are stored, want 2", len(subs))
+	}
+	if forced := subs[0]; !forced.Forced || forced.HearingImpaired {
+		t.Errorf("SubtitleTracks[0] at index %d: forced=%t hearing-impaired=%t, want forced and not hearing-impaired",
+			forced.Index, forced.Forced, forced.HearingImpaired)
+	}
+	if sdh := subs[1]; sdh.Index != 4 || sdh.Forced || !sdh.HearingImpaired {
+		t.Errorf("SubtitleTracks[1] at index %d: forced=%t hearing-impaired=%t, want index 4, hearing-impaired and not forced",
+			sdh.Index, sdh.Forced, sdh.HearingImpaired)
+	}
 }
 
 // TestFullScanFillsTracks covers scenario 4. See the file header.

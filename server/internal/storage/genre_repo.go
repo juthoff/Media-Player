@@ -9,9 +9,10 @@ import (
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
-// genreTable names one of the join tables 0011_title_genres.sql adds, and the
-// column in it that references the title. The two are spliced into SQL text,
-// so they only ever come from the two values below, never from a caller.
+// genreTable names one of the genre join tables — 0011_title_genres.sql's two
+// and 0015_series_genres.sql's one — and the column in it that references the
+// title. The two are spliced into SQL text, so they only ever come from the
+// values below, never from a caller.
 type genreTable struct {
 	// table is the join table's name.
 	table string
@@ -30,7 +31,22 @@ var (
 	movieGenres = genreTable{table: "movie_genre", titleColumn: "movie_id"}
 	// episodeGenres is an episode's genres.
 	episodeGenres = genreTable{table: "episode_genre", titleColumn: "episode_id"}
+	// seriesGenres is a series folder's tvshow.nfo genres — Series.FolderGenres,
+	// not the rolled-up list a client sees.
+	seriesGenres = genreTable{table: "series_genre", titleColumn: "series_id"}
 )
+
+// effectiveSeriesGenres is the one place a series' visible genres are chosen
+// (ADR 0024): its episodes' rollup when that names anything, its folder's
+// tvshow.nfo genres otherwise, and never the two merged. A non-nil check is
+// enough because library.RollupGenres returns nil, never an empty list, for
+// episodes that carry nothing.
+func effectiveSeriesGenres(rolled, folder []string) []string {
+	if rolled != nil {
+		return rolled
+	}
+	return folder
+}
 
 // replaceGenres makes genres the whole of the title id's genre rows, in
 // order, inside the caller's transaction — the same one that wrote the
@@ -95,8 +111,9 @@ func loadGenres(ctx context.Context, reader *sql.DB, query string, args ...any) 
 	return genres, nil
 }
 
-// seriesGenreRollup computes Series.Genres for every series a query scopes to:
-// it reads the genres of their episodes whose file is not tombstoned, grouped
+// seriesGenreRollup computes the episode half of Series.Genres for every series
+// a query scopes to — effectiveSeriesGenres weighs it against FolderGenres: it
+// reads the genres of their episodes whose file is not tombstoned, grouped
 // per episode in season and episode order, and hands each series' episodes to
 // library.RollupGenres. scope is a WHERE condition on the episode alias e, and
 // args are its parameters.

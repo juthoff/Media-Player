@@ -211,6 +211,13 @@ type rootIndex struct {
 //     every scan, and never a finding or a failed root (#583).
 //   - The titles are written by reconcileTitles, whose doc has the order that
 //     moves a file whose kind changed from its old title to its new one.
+//   - Subtitle sidecars are recorded after the titles, by discoverSubtitles:
+//     after the removal pass on the descriptions' reasoning, and after the
+//     titles so that a fault writing sidecar_subtitle, which holds no title,
+//     cannot cost the root its titles (#606).
+//   - Subtitle tracks are converted to WebVTT after that, by
+//     convertSubtitles, so the sidecar rows it reads are this scan's and the
+//     track rows are applyProbes' (#607).
 //   - The unmatched set is written last, in one transaction, so that a root
 //     which failed anywhere above leaves the previous scan's report intact
 //     rather than a half-erased one.
@@ -218,7 +225,8 @@ type rootIndex struct {
 // produced collects the image identifier of every frame this root has in the
 // cache — the ones extracted this run, the ones already there that it found,
 // and the ones protectSurvivors spares on behalf of a file this run left
-// unconfirmed rather than looked at — for the scan-wide sweep to spare. It is
+// unconfirmed rather than looked at — and the name of every subtitle this root
+// converted or found cached, for the scan-wide sweep to spare. It is
 // filled rather than returned because it is scan-wide state that no single
 // root owns, and because a root that fails part way through has still put
 // real files on disk that the sweep must not treat as orphans.
@@ -768,6 +776,23 @@ func (s *Scanner) scanRoot(
 
 	parseFindings, err := s.reconcileTitles(ctx, lib, plan, routes, removed, index, images, desc, &summary, reapable)
 	if err != nil {
+		return summary, nil, nil, err
+	}
+
+	// After the removal pass for the same reason as the sidecars, and after
+	// the titles so that a fault writing this table, which holds no title,
+	// cannot also cost the root its titles: the subtitle rows hang off media
+	// files, and every file in indexed has had its id since applyProbes. An
+	// unchanged root costs one read here and no write.
+	if err := s.discoverSubtitles(ctx, lib, walked, indexed, skippedSet, mode.full); err != nil {
+		return summary, nil, nil, err
+	}
+
+	// After the discovery pass, so the sidecar rows it converts are this
+	// scan's, and after applyProbes for the same reason about the track rows.
+	// Every name it converts or finds goes into produced, as every frame does
+	// (#607).
+	if err := s.convertSubtitles(ctx, lib, indexed, produced); err != nil {
 		return summary, nil, nil, err
 	}
 
@@ -1669,7 +1694,9 @@ func audioTracksFrom(probed []media.AudioTrack) []library.AudioTrack {
 }
 
 // subtitleTracksFrom copies the probe's subtitle tracks into the index's own
-// type, nil for nil. WebVTTName stays nil: no probe knows it.
+// type, nil for nil. WebVTTName stays nil: no probe knows it, and the
+// conversion pass writes it after the fact (convertSubtitles). The probe's
+// verdict on the codec travels with the track.
 func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 	if probed == nil {
 		return nil
@@ -1677,12 +1704,14 @@ func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 	tracks := make([]library.SubtitleTrack, len(probed))
 	for i, track := range probed {
 		tracks[i] = library.SubtitleTrack{
-			Index:    track.Index,
-			Codec:    track.Codec,
-			Language: track.Language,
-			Title:    track.Title,
-			Default:  track.Default,
-			Forced:   track.Forced,
+			Index:             track.Index,
+			Codec:             track.Codec,
+			Language:          track.Language,
+			Title:             track.Title,
+			Default:           track.Default,
+			Forced:            track.Forced,
+			HearingImpaired:   track.HearingImpaired,
+			UnsupportedReason: track.UnsupportedReason,
 		}
 	}
 	return tracks

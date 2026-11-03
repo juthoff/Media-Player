@@ -189,6 +189,13 @@ const (
 	// disagreed had its cached thumbnail made from the wrong stream, silently,
 	// and only a bump replaces it.
 	ThumbnailRecipe = "jpeg-v2"
+
+	// mp4FamilyDemuxers is the -format_whitelist every run over a media file
+	// carries, a frame's and a subtitle track's alike: the one demuxer name
+	// ffmpeg gives the whole MP4 family. One constant rather than a literal at
+	// each argv, so the two cannot drift apart; thumbnailArgs' own comment on
+	// the flag says how the list relates to indexedContainers.
+	mp4FamilyDemuxers = "mov,mp4,m4a,3gp,3g2,mj2"
 )
 
 // ExtractMemoryLimit is the RLIMIT_AS ceiling a caller passes as
@@ -206,7 +213,9 @@ const (
 // defaultThumbnailConcurrency is 1 against defaultProbeConcurrency's 2, and
 // the extraction pass never overlaps the probe pass (scanner/reconcile.go's
 // scanRoot runs them strictly in sequence), so this constant's worst case is
-// itself alone, never itself plus two of ProbeMemoryLimit.
+// itself alone, never itself plus two of ProbeMemoryLimit. The subtitle
+// conversion pass (#607) runs after both, under the same concurrency and this
+// same ceiling, on the same argument.
 const ExtractMemoryLimit = 512 << 20
 
 // ExtractableContainer reports whether a container name is one Extract can grab
@@ -661,23 +670,7 @@ func (t *Thumbnailer) Extract(ctx context.Context, rootPath, relPath string, dur
 	}
 
 	if runErr != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(runErr, &exitErr) {
-			return nil, fmt.Errorf("running ffmpeg: %w", runErr)
-		}
-		// A signal is not a verdict, on the rule ProbeError states: ExitCode
-		// reports -1 for a process killed by one, and blaming a title for the Pi
-		// running out of memory would be wrong.
-		if exitErr.ExitCode() < 0 {
-			return nil, ErrExtractInterrupted
-		}
-		// Nor, when the trampoline is in play, is an ordinary positive exit
-		// automatically one either — see Prober.output's identical check for
-		// why. Only reachable when a limit was actually configured.
-		if t.memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
-			return nil, ErrExtractMemoryLimitFailed
-		}
-		return nil, &ExtractError{ExitCode: exitErr.ExitCode()}
+		return nil, ffmpegExit(runErr, t.memoryLimit)
 	}
 
 	// After the exit status, on the same precedence Probe uses: a file ffmpeg
@@ -836,7 +829,7 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 		// answers from, but not by copying it: admitting a container there needs
 		// the demuxer that reads it named here, and the two vocabularies do not
 		// line up term for term.
-		"-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2",
+		"-format_whitelist", mp4FamilyDemuxers,
 		// -threads and -max_pixels stand before -i and must stay there. Both are codec
 		// options, so after the input they bind the MJPEG encoder instead of the
 		// decoder — and ffmpeg takes them there without a word: exit zero, a
@@ -930,19 +923,41 @@ func thumbnailArgs(offset time.Duration, streamIndex int, operand string) []stri
 // by verifyExtractDescriptor and never reclassified per file — see
 // ErrExtractDescriptorUnusable for why the two sides differ there.
 func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Duration, streamIndex int) (stdout, stderr *cappedBuffer, err error) {
-	stdout = &cappedBuffer{limit: maxImage}
+	return runFFmpeg(ctx, t.binary, t.self, t.memoryLimit, file, maxImage,
+		func(operand string) []string { return thumbnailArgs(offset, streamIndex, operand) })
+}
+
+// runFFmpeg is the one exec every ffmpeg run in this package goes through —
+// Thumbnailer.run for a frame, SubtitleConverter's two methods for WebVTT. It
+// attaches file as the child's descriptor, builds the argv around the operand
+// that attachment yields, substitutes the memory-limit trampoline when
+// memoryLimit is nonzero, caps both output streams and runs the child under
+// ctx with an empty environment. stdoutLimit is the cap on what the child may
+// print, maxImage for a frame and MaxWebVTTBytes for a subtitle; stderr is
+// always capped at maxStderr.
+//
+// A non-zero exit comes back in err uninterpreted, for the caller to classify
+// through ffmpegExit — except that a cancelled or expired ctx replaces it, so
+// the caller can tell a deadline from a verdict. Only on the failing path: a
+// run that finished a moment before the deadline produced usable output, and
+// throwing it away would turn a success into a retry.
+func runFFmpeg(ctx context.Context, binary, self string, memoryLimit uint64, file *os.File,
+	stdoutLimit int, buildArgs func(operand string) []string) (stdout, stderr *cappedBuffer, err error) {
+	stdout = &cappedBuffer{limit: stdoutLimit}
 	stderr = &cappedBuffer{limit: maxStderr}
 
 	var extraFiles []*os.File
 	operand := attachDescriptor(&extraFiles, file)
 
 	// See Prober.run: the trampoline stands in for ffmpeg only when a memory
-	// limit was configured. cmd/mediaserver's real Thumbnailer sets one
-	// (ExtractMemoryLimit); a Thumbnailer built with ThumbnailOptions.MemoryLimit
-	// left at zero — every fake-backed test in this package — never takes it.
-	binary, args := t.binary, thumbnailArgs(offset, streamIndex, operand)
-	if t.memoryLimit > 0 {
-		binary, args = t.self, memlimit.Args(t.memoryLimit, t.binary, args)
+	// limit was configured. cmd/mediaserver's real Thumbnailer and converter set
+	// one (ExtractMemoryLimit); one built with its MemoryLimit left at zero —
+	// every fake-backed test in this package — never takes it.
+	args := buildArgs(operand)
+	if memoryLimit > 0 {
+		// One tuple assignment on purpose: memlimit.Args must be handed ffmpeg's
+		// path, which binary holds until self replaces it on this same line.
+		binary, args = self, memlimit.Args(memoryLimit, binary, args)
 	}
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Stdout = stdout
@@ -961,13 +976,38 @@ func (t *Thumbnailer) run(ctx context.Context, file *os.File, offset time.Durati
 
 	err = cmd.Run()
 	// A cancelled or expired context surfaces as a signal in err, which says
-	// nothing about which of the two it was. Only on the failing path: an
-	// extraction that finished a moment before the deadline produced a usable
-	// image, and throwing it away would turn a success into a retry.
+	// nothing about which of the two it was; see the function comment for why
+	// only the failing path asks.
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return stdout, stderr, ctxErr
 		}
 	}
 	return stdout, stderr, err
+}
+
+// ffmpegExit classifies a failed runFFmpeg: what a non-nil err from it means
+// for the file, on the rules Extract documents.
+//
+// Anything but an exit status is ffmpeg having failed to start — a resolved
+// path that stopped existing, a trampoline that could not exec — and is
+// returned as a plain error naming the running of ffmpeg. A negative exit code
+// is a signal, which is not a verdict on the rule ProbeError states: blaming a
+// title for the Pi running out of memory would be wrong. When the trampoline is
+// in play an ordinary positive exit is not automatically one either — see
+// Prober.output's identical check — so memlimit.Failed is asked first, and only
+// when a limit was actually configured. What is left is ffmpeg having run and
+// refused the file, an *ExtractError carrying the status and nothing else.
+func ffmpegExit(err error, memoryLimit uint64) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return fmt.Errorf("running ffmpeg: %w", err)
+	}
+	if exitErr.ExitCode() < 0 {
+		return ErrExtractInterrupted
+	}
+	if memoryLimit > 0 && memlimit.Failed(exitErr.ExitCode()) {
+		return ErrExtractMemoryLimitFailed
+	}
+	return &ExtractError{ExitCode: exitErr.ExitCode()}
 }

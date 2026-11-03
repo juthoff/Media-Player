@@ -1,17 +1,18 @@
 package media
 
-import "strings"
+import (
+	"slices"
 
-// undeterminedLanguage is ISO 639-2's code for "undetermined", which ffmpeg's
-// mp4 muxer writes on every track nobody gave a language.
-const undeterminedLanguage = "und"
+	"github.com/juthoff/Media-Player/server/internal/naming"
+)
 
 // AudioTrack is one audio stream of a file, as the probe found it, with the
 // direct-play verdict that stream would earn on its own.
 //
 // Language and Title come out of the file, so they are as writable by anyone on
-// the share as a filename is: both are cleaned, and neither ever reaches a
-// PlayabilityReason.
+// the share as a filename is: Language is held to naming.LanguageCode, which
+// canonicalizes it or refuses it, Title is cleaned to one line, and neither ever
+// reaches a PlayabilityReason.
 type AudioTrack struct {
 	// Index is ffprobe's absolute stream number, the one -map addresses the
 	// track by. A stream ffprobe printed without one is not listed at all.
@@ -19,9 +20,10 @@ type AudioTrack struct {
 	// Codec is the track's codec, such as aac or ac3. Nil where ffprobe named
 	// none.
 	Codec *string
-	// Language is the track's language tag, lowercased: an ISO 639 code of two
-	// or three letters. Nil when the tag is absent, undetermined, or not shaped
-	// like a code.
+	// Language is the track's language tag in naming.LanguageCode's canonical
+	// form, the BCP 47 primary subtag with any script and region kept: de for a
+	// tag of de, deu or ger, pt-BR for pt-br (#625). Nil when the tag is
+	// absent, undetermined, zxx, or not shaped like one.
 	Language *string
 	// Title is the track's title tag on one line, such as "Commentary", cut to
 	// maxTagLineRunes. Nil when absent or blank once cleaned.
@@ -48,9 +50,9 @@ type AudioTrack struct {
 
 // SubtitleTrack is one subtitle stream of a file, as the probe found it.
 //
-// It carries no verdict: whether a subtitle codec can be converted to WebVTT is
-// decided where the conversion lives (#607), and a subtitle never affects
-// whether the file plays. Language and Title are cleaned as AudioTrack's are.
+// Its one verdict is UnsupportedReason, which says whether the WebVTT
+// conversion (#607) can turn the track into text; a subtitle never affects
+// whether the file plays. Language and Title are read as AudioTrack's are.
 type SubtitleTrack struct {
 	// Index is ffprobe's absolute stream number, as for AudioTrack.
 	Index int
@@ -66,6 +68,46 @@ type SubtitleTrack struct {
 	// Forced marks a track to show even with subtitles off, which is how a
 	// release carries only the lines spoken in another language.
 	Forced bool
+	// HearingImpaired is whether the muxer marked the track as written for deaf
+	// and hard-of-hearing viewers — sounds and speakers described, the SDH of a
+	// disc release — through ffprobe's hearing_impaired disposition.
+	HearingImpaired bool
+	// UnsupportedReason is WebVTTUnsupportedReason's answer for Codec: nil for
+	// a track the conversion handles, otherwise why it cannot — a bitmap codec
+	// that would need OCR, or one this package does not know.
+	UnsupportedReason *string
+}
+
+// convertibleSubtitleCodecs are the codecs the WebVTT conversion handles, by
+// ffprobe's names: the text formats, every one of which ffmpeg decodes to ASS
+// dialogue the webvtt encoder consumes (ADR 0019). The bitmap codecs —
+// hdmv_pgs_subtitle, dvd_subtitle, dvb_subtitle — are not listed because they
+// cannot become text without OCR, and an unknown name is treated like them
+// rather than tried: a conversion that fails every scan costs a process and a
+// warning per track for ever, which is what the verdict exists to avoid.
+var convertibleSubtitleCodecs = []string{"mov_text", "subrip", "webvtt", "ass", "ssa"}
+
+// WebVTTUnsupportedReason reports why a subtitle track with the given codec
+// cannot be converted to WebVTT, or nil when it can.
+//
+// The reason reads like Info.PlayabilityReason's vocabulary — "unsupported
+// subtitle codec: hdmv_pgs_subtitle" — because it is stored beside it and may
+// one day be served the same way. A nil codec is a track ffprobe could not
+// name, reported as unknownCodec the way a reason string would.
+//
+// Exported because two callers decide from it: the probe records it on the
+// track, and the scanner's conversion pass asks it again rather than trusting
+// a stored column that a row from before the column existed would leave NULL.
+func WebVTTUnsupportedReason(codec *string) *string {
+	name := unknownCodec
+	if codec != nil {
+		name = *codec
+	}
+	if slices.Contains(convertibleSubtitleCodecs, name) {
+		return nil
+	}
+	reason := "unsupported subtitle codec: " + name
+	return &reason
 }
 
 // audioTracks lists every indexed audio stream in streams, in ffprobe's order,
@@ -105,14 +147,17 @@ func subtitleTracks(streams []probeStream) []SubtitleTrack {
 		if s.CodecType != "subtitle" || s.Index == nil {
 			continue
 		}
-		tracks = append(tracks, SubtitleTrack{
-			Index:    *s.Index,
-			Codec:    reportedCodec(s),
-			Language: trackLanguage(s),
-			Title:    nonBlank(cleanTagLine(tagText(s, "title"))),
-			Default:  s.Disposition.Default == 1,
-			Forced:   s.Disposition.Forced == 1,
-		})
+		track := SubtitleTrack{
+			Index:           *s.Index,
+			Codec:           reportedCodec(s),
+			Language:        trackLanguage(s),
+			Title:           nonBlank(cleanTagLine(tagText(s, "title"))),
+			Default:         s.Disposition.Default == 1,
+			Forced:          s.Disposition.Forced == 1,
+			HearingImpaired: s.Disposition.HearingImpaired == 1,
+		}
+		track.UnsupportedReason = WebVTTUnsupportedReason(track.Codec)
+		tracks = append(tracks, track)
 	}
 	return tracks
 }
@@ -123,22 +168,15 @@ func tagText(s *probeStream, key string) string {
 	return value
 }
 
-// trackLanguage reads a stream's language tag as a lowercase ISO 639 code, or
-// nil.
-//
-// Only two or three ASCII letters pass, and not undeterminedLanguage, which
-// says no more than an absent tag. A client shows this as a label beside the
-// track, so a tag that is not shaped like a code is dropped rather than
-// cleaned into something a viewer would read as one.
+// trackLanguage reads a stream's language tag as a canonical language code, or
+// nil, by naming.LanguageCode's rule — the same one a sidecar subtitle's
+// filename is held to, so an embedded and a sidecar track in the same language
+// carry the same label. The und ffmpeg's mp4 muxer writes on every track
+// nobody gave a language is refused there.
 func trackLanguage(s *probeStream) *string {
-	code := strings.ToLower(strings.TrimSpace(tagText(s, "language")))
-	if len(code) < 2 || len(code) > 3 || code == undeterminedLanguage {
+	code, ok := naming.LanguageCode(tagText(s, "language"))
+	if !ok {
 		return nil
-	}
-	for i := range len(code) {
-		if code[i] < 'a' || code[i] > 'z' {
-			return nil
-		}
 	}
 	return &code
 }

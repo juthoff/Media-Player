@@ -116,6 +116,16 @@
 //     for each atom, which is what proves the ffprobe key names the canned
 //     documents in probe_test.go assume (episode_sort for tves, media_type for
 //     stik, synopsis for ldes) are the ones a real ffprobe prints
+//  19. a real ffmpeg converts real subtitles to WebVTT (#607) — checks: for a
+//     SubRip, a WebVTT and an ASS sidecar, that ConvertSidecar's output begins
+//     with the WEBVTT signature and carries both cues' text, and that the ASS
+//     override tag is gone from it; and for an MP4 muxed with that SubRip as a
+//     mov_text track, that ConvertTrack of the index a real ffprobe reports for
+//     it produces the same two cues. The fake in webvtt_test.go accepts any
+//     argv, so this is the only place the demuxer names, the whitelist and the
+//     encoder are proven against a build rather than pinned as strings; and
+//     that NewSubtitleConverter's own self-check passes against this machine's
+//     ffmpeg
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -207,6 +217,21 @@ func requireThumbnailer(t *testing.T) *media.Thumbnailer {
 		t.Fatalf("NewThumbnailer() = %v, want a Thumbnailer: ffmpeg was found on PATH a moment ago", err)
 	}
 	return thumbnailer
+}
+
+// requireConverter skips the calling test unless both binaries are present,
+// and returns a SubtitleConverter wired to the real ffmpeg, on
+// requireThumbnailer's terms.
+func requireConverter(t *testing.T) *media.SubtitleConverter {
+	t.Helper()
+
+	requireTools(t)
+
+	converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("NewSubtitleConverter() = %v, want a converter: ffmpeg was found on PATH a moment ago", err)
+	}
+	return converter
 }
 
 // requireEncoder skips the calling test unless this ffmpeg carries the encoder.
@@ -384,6 +409,120 @@ func TestIntegrationTags(t *testing.T) {
 				"ffprobe prints that atom under a different key than the package reads", check.field, check.got, check.want)
 		}
 	}
+}
+
+// The two cues every subtitle fixture below carries, inside the first second
+// so that a one-second video muxed with them keeps both.
+const (
+	// integrationSRT is a SubRip file with two cues.
+	integrationSRT = "1\n00:00:00,100 --> 00:00:00,400\nGuten Tag.\n\n2\n00:00:00,500 --> 00:00:00,900\nAuf Wiedersehen.\n"
+	// integrationVTT is the same two cues as WebVTT.
+	integrationVTT = "WEBVTT\n\n00:00:00.100 --> 00:00:00.400\nGuten Tag.\n\n00:00:00.500 --> 00:00:00.900\nAuf Wiedersehen.\n"
+	// integrationASS is the same two cues as ASS, the first one italic through
+	// an override tag the conversion is expected to drop.
+	integrationASS = "[Script Info]\nScriptType: v4.00+\nPlayResX: 384\nPlayResY: 288\n\n" +
+		"[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, " +
+		"Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, " +
+		"Alignment, MarginL, MarginR, MarginV, Encoding\n" +
+		"Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n\n" +
+		"[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+		"Dialogue: 0,0:00:00.10,0:00:00.40,Default,,0,0,0,,{\\i1}Guten Tag.{\\i0}\n" +
+		"Dialogue: 0,0:00:00.50,0:00:00.90,Default,,0,0,0,,Auf Wiedersehen.\n"
+)
+
+// assertConvertedCues fails the test unless out is WebVTT carrying both of the
+// fixture cues' text and none of the ASS override tag.
+func assertConvertedCues(t *testing.T, what string, out []byte) {
+	t.Helper()
+
+	text := string(out)
+	if !strings.HasPrefix(text, "WEBVTT") {
+		t.Fatalf("%s = %q, want output beginning with the WEBVTT signature", what, text)
+	}
+	for _, cue := range []string{"Guten Tag.", "Auf Wiedersehen."} {
+		if !strings.Contains(text, cue) {
+			t.Errorf("%s = %q, want it to carry the cue %q", what, text, cue)
+		}
+	}
+	if strings.Contains(text, `{\i1}`) {
+		t.Errorf("%s = %q, want the ASS override tag dropped: styling does not survive, the text does", what, text)
+	}
+}
+
+// TestIntegrationConvertSubtitles covers real conversions. See scenario 19 in
+// the file header.
+func TestIntegrationConvertSubtitles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("each kind of sidecar", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name    string
+			rel     string
+			codec   string
+			content string
+		}{
+			{name: "SubRip", rel: "Manitu.en.srt", codec: "subrip", content: integrationSRT},
+			{name: "WebVTT", rel: "Manitu.en.vtt", codec: "webvtt", content: integrationVTT},
+			{name: "ASS", rel: "Manitu.en.ass", codec: "ass", content: integrationASS},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the output's signature, both cues, and
+				// the absence of the override tag.
+				t.Parallel()
+
+				converter := requireConverter(t)
+				root := t.TempDir()
+				rel := writeSidecar(t, root, tc.rel, []byte(tc.content))
+
+				out, err := converter.ConvertSidecar(t.Context(), root, rel, tc.codec)
+				if err != nil {
+					t.Fatalf("ConvertSidecar(%s) = %v, want a conversion", tc.name, err)
+				}
+				assertConvertedCues(t, "ConvertSidecar("+tc.name+")", out)
+			})
+		}
+	})
+
+	t.Run("an embedded mov_text track", func(t *testing.T) {
+		// Attributes checked: the probe's subtitle track index for a file muxed
+		// with the SubRip fixture as mov_text, and ConvertTrack's output for
+		// that index.
+		t.Parallel()
+
+		prober := requireTools(t)
+		converter := requireConverter(t)
+		requireEncoder(t, "libx264")
+
+		srt := filepath.Join(t.TempDir(), "cues.srt")
+		if err := os.WriteFile(srt, []byte(integrationSRT), 0o644); err != nil {
+			t.Fatalf("staging the SubRip input: %v", err)
+		}
+		args := append([]string{}, videoSource...)
+		args = append(args, "-i", srt,
+			"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+			"-c:s", "mov_text")
+		root, rel := encode(t, "Manitu.mp4", args...)
+
+		info, err := prober.Probe(t.Context(), root, rel)
+		if err != nil {
+			t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+		}
+		if len(info.SubtitleTracks) != 1 {
+			t.Fatalf("Info.SubtitleTracks = %d tracks, want the one mov_text track the muxer wrote", len(info.SubtitleTracks))
+		}
+		if reason := media.WebVTTUnsupportedReason(info.SubtitleTracks[0].Codec); reason != nil {
+			t.Fatalf("WebVTTUnsupportedReason(%s) = %q, want nil for the codec a real muxer writes", show(info.SubtitleTracks[0].Codec), *reason)
+		}
+
+		out, err := converter.ConvertTrack(t.Context(), root, rel, info.SubtitleTracks[0].Index)
+		if err != nil {
+			t.Fatalf("ConvertTrack() = %v, want a conversion", err)
+		}
+		assertConvertedCues(t, "ConvertTrack()", out)
+	})
 }
 
 // TestIntegrationHEVC covers the second codec direct play allows. See scenario 1

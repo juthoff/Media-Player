@@ -22,7 +22,10 @@ behind them. So is `auth/`: it runs the pairing flow, keeps each device's token
 as a hash and checks the credential on every request that needs one, with the
 admin token kept separate from a device's. `media/` carries both halves: `ffprobe`
 reads what is in a file, and `ffmpeg` grabs the frame a scan caches as that
-title's thumbnail. Every operation the contract declares is now served:
+title's thumbnail and converts each text subtitle track — embedded or a
+sidecar — to the WebVTT a scan caches beside it
+([0019](decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md),
+#607). Every operation the contract declares is now served:
 `getImage` was the last one, and reads a cached frame back off the server's own
 disk by its image id (issue #196). It carries no bearer token, because an `<img>`
 tag cannot send one: issue #26 settled that in
@@ -38,9 +41,9 @@ empty.
 | `server/internal/auth/` | Device tokens, the pairing flow that issues them, and the admin token. |
 | `server/internal/config/` | Library roots, paths and secrets, as supplied by the add-on options. |
 | `server/internal/library/` | The domain: movies, series, seasons, episodes. No I/O. |
-| `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, including a file's embedded MP4 tags, and thumbnail extraction — and the bounded reader for a title's Kodi-style `.nfo` sidecar, which reads its plot and its `<genre>` elements. |
-| `server/internal/naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, with a file's embedded season, episode and title taking precedence over its path, and the series keyed by an embedded show name for TV-Show files in no series folder. |
-| `server/internal/scanner/` | The incremental walk: reconcile what is on disk against what is in the index, routing each file by its embedded media kind with the root's type as the default (ADR 0022), and taking each field from the file's embedded tag, then its `.nfo` sidecar, then its path (ADR 0021). |
+| `server/internal/media/` | `ffprobe` and `ffmpeg` wrappers — metadata inspection, including a file's embedded MP4 tags, thumbnail extraction, and the bounded conversion of a subtitle track or sidecar to WebVTT — and the bounded reader for a title's Kodi-style `.nfo` sidecar, which reads its plot and its `<genre>` elements, and the root-confined check of a subtitle file beside a video, which opens it without reading it. |
+| `server/internal/naming/` | Path and episode-number parsing, including the per-season absolute-versus-relative detection, with a file's embedded season, episode and title taking precedence over its path, and the series keyed by an embedded show name for TV-Show files in no series folder; and the one rule for a track's language, embedded or a sidecar's filename suffix, which stores every code in its canonical BCP 47 form — de for de, deu and ger alike, pt-BR for pt-br with its script or region kept — so a language preference matches across the codes a file may carry (#623, #625). |
+| `server/internal/scanner/` | The incremental walk: reconcile what is on disk against what is in the index, routing each file by its embedded media kind with the root's type as the default (ADR 0022), and taking each field from the file's embedded tag, then its `.nfo` sidecar, then its path (ADR 0021); recording the `.srt`, `.vtt` and `.ass` files beside each video as its subtitle tracks, with the language and forced or SDH flag their names give, compared in Unicode NFC, re-examining only the ones whose size or modification time changed (#606, #625); and converting every text subtitle track to a cached WebVTT file once, named by its content, reconverting only after a change and sweeping what no row names (#607). |
 | `server/internal/storage/` | SQLite, migrations and repositories. |
 | `server/internal/streaming/` | HTTP range serving and HMAC-signed stream URLs. |
 | `server/internal/webui/` | `go:embed` of the built web assets. |
@@ -237,15 +240,19 @@ derives from the library is written next to the media:
 | Video files | The NAS, over SMB, read-only |
 | SQLite index | The Pi's SSD |
 | Thumbnails | The Pi's SSD |
+| Converted WebVTT subtitles | The Pi's SSD |
 | Generated stream-URL signing key | The Pi's SSD |
 
-The two derived stores are disposable — a rescan rebuilds them from the files.
-The thumbnails are the more disposable of the two: an image is named by an
-identifier derived from the file it came from, so deleting one costs a single
-`ffmpeg` run on the next scan, and deleting the directory costs one per title.
-The directory is also self-limiting rather than only self-healing — a scan that
-reconciled every root without failing collects the frames a changed or removed
-file left behind, so the cache tracks the library instead of growing with it.
+The three derived stores are disposable — a rescan rebuilds them from the files.
+The two caches are the more disposable: an image is named by an identifier
+derived from the file it came from, so deleting one costs a single `ffmpeg` run
+on the next scan, and deleting the directory costs one per title; a converted
+subtitle is named by its own bytes under a key of its own, and the row that
+names it is what tells the next scan it is gone, so deleting one costs one
+`ffmpeg` run per text track. Both directories are self-limiting rather than
+only self-healing — a scan that reconciled every root without failing collects
+the files a changed or removed track left behind, so each cache tracks the
+library instead of growing with it.
 The signing key is not: nothing rebuilds it, and wiping the data directory
 invalidates every stream URL outstanding at that moment, bounded by the one-hour
 lifetime cap. It is the one thing in there nothing can regenerate, but it is not

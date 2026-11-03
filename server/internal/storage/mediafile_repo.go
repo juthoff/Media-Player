@@ -164,7 +164,10 @@ func mediaFileArgs(f library.MediaFile) []any {
 //
 // When file.TracksProbed is set, the row is followed by syncTracks in the same
 // transaction; the lookup's result tells it whether the row already existed,
-// so a brand-new file skips retiring tracks it cannot have.
+// so a brand-new file skips retiring tracks it cannot have, and whether the
+// stored size or modification time differs from the file's, which is what
+// decides whether its subtitle tracks lose their cached WebVTT names and
+// recorded conversion failures (#607).
 //
 // The lookup and the INSERT below are two statements, not one, and nothing
 // makes them atomic against each other except that they always run this way:
@@ -183,11 +186,17 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 	stored := file
 	stored.UpdatedAt = now
 
-	var existingID, existingCreatedAt string
+	// The stored fingerprint comes back with the lookup so syncTracks can tell
+	// a file that changed from one merely re-probed, without a second read.
+	var (
+		existingID, existingCreatedAt string
+		existingSize, existingMtime   int64
+	)
 	err := tx.QueryRowContext(ctx,
-		`SELECT id, created_at FROM media_file WHERE library_id = ? AND relative_path = ?`,
-		file.LibraryID, file.RelativePath).Scan(&existingID, &existingCreatedAt)
+		`SELECT id, created_at, size_bytes, mtime_unix_nano FROM media_file WHERE library_id = ? AND relative_path = ?`,
+		file.LibraryID, file.RelativePath).Scan(&existingID, &existingCreatedAt, &existingSize, &existingMtime)
 
+	var changed bool
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		stored.ID = library.NewID(library.PrefixMediaFile)
@@ -199,6 +208,7 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 		if stored.CreatedAt, err = parseTime(existingCreatedAt); err != nil {
 			return library.MediaFile{}, err
 		}
+		changed = existingSize != file.SizeBytes || existingMtime != file.ModTime.UnixNano()
 	}
 
 	// Three lists in lockstep, two of them by hand: mediaFileColumns, this
@@ -261,7 +271,7 @@ func upsertMediaFileOne(ctx context.Context, tx *sql.Tx, file library.MediaFile,
 	// file has none, and must not retire what the last probe stored.
 	if file.TracksProbed {
 		existed := existingID != ""
-		if err := syncTracks(ctx, tx, stored.ID, existed, file.AudioTracks, file.SubtitleTracks, now); err != nil {
+		if err := syncTracks(ctx, tx, stored.ID, existed, changed, file.AudioTracks, file.SubtitleTracks, now); err != nil {
 			return library.MediaFile{}, err
 		}
 	}

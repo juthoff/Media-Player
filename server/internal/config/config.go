@@ -130,6 +130,13 @@ const signingKeyFileName = "stream-signing.key"
 // names all the same.
 const thumbnailDirName = "thumbnails"
 
+// subtitleDirName is the directory of converted subtitles inside the data
+// directory, one WebVTT file per text subtitle track the scanner converted
+// (#607, ADR 0019). Its own directory beside the thumbnails, never the same
+// one: each cache's sweep deletes only names of the shape it mints, and a
+// subtitle id is a capability as an image id is, keyed under a key of its own.
+const subtitleDirName = "subtitles"
+
 // Format is how log records are rendered.
 type Format string
 
@@ -578,11 +585,11 @@ func (c Config) SigningKeyPath() string {
 
 // ThumbnailDir returns the directory holding the generated thumbnails.
 //
-// The third of the three paths declared here, for the reason the other two
+// The third of the four paths declared here, for the reason the other three
 // give: what the data directory holds is stated in one place rather than
 // discovered by grepping for the packages that write into it.
 //
-// It is the only one that is disposable in full. Deleting it costs a rescan of
+// It is disposable in full, as SubtitleDir is. Deleting it costs a rescan of
 // the frames and nothing else — where deleting the index strands playback
 // progress, and deleting the signing key invalidates every stream URL
 // outstanding. What it costs in the meantime is visible rather than silent:
@@ -590,6 +597,14 @@ func (c Config) SigningKeyPath() string {
 // 404 until a scan puts the frames back under the same names.
 func (c Config) ThumbnailDir() string {
 	return filepath.Join(c.Data.Dir, thumbnailDirName)
+}
+
+// SubtitleDir returns the directory holding the converted subtitles, the
+// fourth path declared here and the second disposable one (#607): deleting it
+// costs one ffmpeg run per text track on the next scan and nothing else, since
+// every row keeps the name its file will be converted back to.
+func (c Config) SubtitleDir() string {
+	return filepath.Join(c.Data.Dir, subtitleDirName)
 }
 
 // Validate reports every problem with the configuration at once, joined into a

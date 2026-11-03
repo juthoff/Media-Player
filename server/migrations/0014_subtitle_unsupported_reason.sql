@@ -1,0 +1,44 @@
+-- 0014_subtitle_unsupported_reason.sql
+--
+-- What this changes: one new nullable column on each subtitle table,
+-- subtitle_track.unsupported_reason and sidecar_subtitle.unsupported_reason.
+--
+-- Why: issue #607, part of #602 and ADR 0019. The WebVTT conversion handles
+-- the text codecs — mov_text, subrip, webvtt, ass, ssa — and nothing else: a
+-- bitmap track such as hdmv_pgs_subtitle cannot become text without OCR, and
+-- the ADR records it as unsupported with a reason rather than as a failed
+-- scan. audio_track already carries such a verdict in playability_reason;
+-- this is the subtitle counterpart, in the same vocabulary ("unsupported
+-- subtitle codec: hdmv_pgs_subtitle"), so a track list can say why a track
+-- is offered without a subtitle file behind it. NULL means the conversion
+-- handles the track, whether or not webvtt_name has been filled yet.
+--
+-- The same column records a conversion ffmpeg refused ("conversion failed:
+-- ffmpeg exited with status 1"), on both tables. Without that a track whose
+-- cues are malformed would be converted again on every scan, at a bounded
+-- but real cost per track — up to a minute of ffmpeg each — which a file
+-- planted on the share could multiply by its stream count. A recorded
+-- failure holds until the file changes: a re-probe of a media file whose
+-- size or modification time moved rewrites it from the codec, and a sidecar
+-- whose fingerprint moved has it cleared with its name.
+--
+-- A bitmap verdict is a probe fact, decided from the codec alone, so
+-- MediaFileRepo's track sync writes it with the rest of the row on every
+-- probe; a failure is the conversion's to record. On an unchanged file the
+-- sync keeps whichever is stored, so a full scan's re-probe does not turn a
+-- recorded failure back into a retry.
+--
+-- Backfill: none. A track probed before this migration reads back with a NULL
+-- reason until its file is probed again — its size or modification time
+-- changes, or a full scan — the stance 0010 and 0012 took. An UPDATE here
+-- would have to repeat the codec list in SQL, and a stale NULL costs nothing
+-- but a reason the next re-probe supplies: the conversion decides from the
+-- codec through internal/media, never from this column alone.
+--
+-- Ordering: after 0012 and 0013, which create the tables. ADD COLUMN is
+-- permitted on a STRICT, WITHOUT ROWID table for a nullable column of a strict
+-- type with no key constraint, which these are; existing rows read NULL.
+
+ALTER TABLE subtitle_track ADD COLUMN unsupported_reason TEXT;
+
+ALTER TABLE sidecar_subtitle ADD COLUMN unsupported_reason TEXT;

@@ -42,6 +42,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0021](0021-embedded-tags-take-precedence.md) | A file's own tags take precedence over its sidecar and its path |
 | [0022](0022-route-titles-by-their-embedded-media-kind.md) | A file's embedded media kind decides whether it is a film or an episode |
 | [0023](0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md) | Genres are a list, read from the file's tag and then its sidecar |
+| [0024](0024-fall-back-to-tvshow-nfo-genres-when-no-episode-carries-any.md) | Fall back to a series' tvshow.nfo genres when no episode carries any |
 
 ## Writing a new one
 

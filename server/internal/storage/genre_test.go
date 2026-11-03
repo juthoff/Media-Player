@@ -1,7 +1,8 @@
-// Tests for title genres (#600): 0011_title_genres.sql, the two join tables it
-// adds, and the repositories that write a film's and an episode's genres and
-// read them back — a series' own genres being rolled up from its episodes at
-// read time rather than stored.
+// Tests for title genres (#600, #619): 0011_title_genres.sql's two join tables,
+// 0015_series_genres.sql's one, and the repositories that write a film's and an
+// episode's genres and a series folder's tvshow.nfo genres and read them back —
+// the genres a series shows being chosen at read time, from its episodes'
+// rollup or failing that its folder's, rather than stored.
 //
 // Every scenario runs against a real, migrated index, for the reason
 // repository_test.go gives: the ordering and the cascades under test live in
@@ -9,9 +10,9 @@
 //
 // Scenarios:
 //  195. the genre tables hang off their titles and go with them — checks: the
-//     table, columns and ON DELETE action of each foreign key movie_genre and
-//     episode_genre declare, and that reaping a film's file and an episode's
-//     file leaves no genre row behind
+//     table, columns and ON DELETE action of each foreign key movie_genre,
+//     episode_genre and series_genre declare, and that reaping a film's file
+//     and an episode's file leaves no genre row behind
 //  196. a film's genres round-trip in order and are replaced whole — checks:
 //     Movie.Genres from Upsert's return, Get, List and ListIncludingTombstoned
 //     after a write that set them, after one that changed them, and nil after
@@ -26,6 +27,18 @@
 //     Series.Genres from Get and List against library.RollupGenres' rule, that
 //     a tombstoned episode's genres are left out, and nil for a series whose
 //     episodes carry none
+//  200. a series' folder genres round-trip in order and are replaced whole
+//     (#619) — checks: Series.FolderGenres from Upsert's return, Get, List and
+//     ListIncludingTombstoned after a write that set them, one that changed
+//     them and one that carried none, and that Upsert stores nothing from
+//     Series.Genres
+//  201. a series falls back to its folder genres only when no live episode
+//     carries any — checks: Series.Genres from Get and List (one root and
+//     every root) for a series with untagged episodes, one with tagged
+//     episodes, and one whose only tagged episode is tombstoned; and that
+//     ListIncludingTombstoned leaves Genres nil while filling FolderGenres
+//     (195 also covers series_genre's foreign key, and that pruning an empty
+//     series takes its rows with it.)
 //
 // Out of scope: the rollup's ordering rule in detail, which is
 // internal/library's genre_test.go; and where the genres come from, which is
@@ -90,6 +103,7 @@ func TestTitleGenres(t *testing.T) {
 		for table, want := range map[string]string{
 			"movie_genre":   "movie(movie_id>id) CASCADE",
 			"episode_genre": "episode(episode_id>id) CASCADE",
+			"series_genre":  "series(series_id>id) CASCADE",
 		} {
 			// foreign_key_list: id|seq|table|from|to|on_update|on_delete|match.
 			var keys []string
@@ -134,6 +148,22 @@ func TestTitleGenres(t *testing.T) {
 			if got := countRows(t, path, table); got != 0 {
 				t.Errorf("%s holds %d rows after its title's file was reaped, want 0", table, got)
 			}
+		}
+
+		// A series goes with its last season, and its folder genres go with it.
+		folder := seedSeries(t, db, shows.ID, "Tatort")
+		folder.FolderGenres = []string{"Krimi"}
+		if _, err := db.Series().Upsert(t.Context(), folder); err != nil {
+			t.Fatalf("Series().Upsert() with folder genres = %v, want nil", err)
+		}
+		if got := countRows(t, path, "series_genre"); got != 1 {
+			t.Fatalf("series_genre holds %d rows after a write, want 1", got)
+		}
+		if _, err := db.Series().DeleteEmptyForLibrary(t.Context(), shows.ID); err != nil {
+			t.Fatalf("Series().DeleteEmptyForLibrary() = %v, want nil", err)
+		}
+		if got := countRows(t, path, "series_genre"); got != 0 {
+			t.Errorf("series_genre holds %d rows after its series was pruned, want 0", got)
 		}
 	})
 
@@ -327,4 +357,165 @@ func TestTitleGenres(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a series' folder genres round-trip in order and are replaced whole", func(t *testing.T) {
+		// Attributes checked: Series.FolderGenres from Upsert, Get, List and
+		// ListIncludingTombstoned across three writes and for an untouched series,
+		// and that Upsert stores nothing from Series.Genres.
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "index.db")
+		db := openIndexAt(t, path)
+		shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+		tatort := seedSeries(t, db, shows.ID, "Tatort")
+		seedEpisode(t, db, shows.ID, tatort.ID, seedSeason(t, db, tatort.ID, 1).ID, 1, 1, "Taxi nach Leipzig")
+		bare := seedSeries(t, db, shows.ID, "Babylon Berlin")
+		seedEpisode(t, db, shows.ID, bare.ID, seedSeason(t, db, bare.ID, 1).ID, 1, 1, "Folge 1")
+
+		assertAll := func(when string, want []string) {
+			t.Helper()
+			got := mustGetSeries(t, db, tatort.ID)
+			assertFolderGenres(t, when+": Get", got.FolderGenres, want)
+			list, err := db.Series().List(t.Context(), shows.ID)
+			if err != nil || len(list) != 2 {
+				t.Fatalf("Series().List() = %d rows, %v; want 2, nil", len(list), err)
+			}
+			snapshot, err := db.Series().ListIncludingTombstoned(t.Context(), shows.ID)
+			if err != nil || len(snapshot) != 2 {
+				t.Fatalf("Series().ListIncludingTombstoned() = %d rows, %v; want 2, nil", len(snapshot), err)
+			}
+			for _, rows := range []struct {
+				name string
+				rows []library.Series
+			}{{"List", list}, {"ListIncludingTombstoned", snapshot}} {
+				for _, row := range rows.rows {
+					switch row.ID {
+					case tatort.ID:
+						assertFolderGenres(t, when+": "+rows.name, row.FolderGenres, want)
+					case bare.ID:
+						assertFolderGenres(t, when+": "+rows.name+" of a series without any", row.FolderGenres, nil)
+					}
+				}
+			}
+		}
+
+		assertAll("before any write", nil)
+
+		tatort.FolderGenres = []string{"Krimi", "Drama"}
+		stored, err := db.Series().Upsert(t.Context(), tatort)
+		if err != nil {
+			t.Fatalf("Series().Upsert() with folder genres = %v, want nil", err)
+		}
+		assertFolderGenres(t, "Upsert", stored.FolderGenres, tatort.FolderGenres)
+		assertAll("after setting them", []string{"Krimi", "Drama"})
+
+		tatort.FolderGenres = []string{"Krimi"}
+		if _, err := db.Series().Upsert(t.Context(), tatort); err != nil {
+			t.Fatalf("Series().Upsert() changing the folder genres = %v, want nil", err)
+		}
+		assertAll("after changing them", []string{"Krimi"})
+
+		tatort.FolderGenres = nil
+		tatort.Genres = []string{"Western"}
+		if _, err := db.Series().Upsert(t.Context(), tatort); err != nil {
+			t.Fatalf("Series().Upsert() clearing the folder genres = %v, want nil", err)
+		}
+		assertAll("after clearing them", nil)
+		if got := countRows(t, path, "series_genre"); got != 0 {
+			t.Errorf("series_genre holds %d rows after a write carrying only Genres, want 0", got)
+		}
+	})
+
+	t.Run("a series falls back to its folder genres only when no live episode carries any", func(t *testing.T) {
+		// Attributes checked: Series.Genres from Get and List for a series whose
+		// episodes carry none, one whose episodes do, and one whose only
+		// genre-carrying episode is tombstoned; and that ListIncludingTombstoned
+		// fills FolderGenres but leaves Genres nil.
+		t.Parallel()
+
+		db := openIndex(t)
+		shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+
+		withFolder := func(folderName string, genres ...string) library.Series {
+			t.Helper()
+			series := seedSeries(t, db, shows.ID, folderName)
+			series.FolderGenres = genres
+			stored, err := db.Series().Upsert(t.Context(), series)
+			if err != nil {
+				t.Fatalf("Series().Upsert(%q) = %v, want nil", folderName, err)
+			}
+			return stored
+		}
+		tagEpisode := func(episode library.Episode, genres ...string) library.Episode {
+			t.Helper()
+			episode.Genres = genres
+			stored, err := db.Episodes().Upsert(t.Context(), episode)
+			if err != nil {
+				t.Fatalf("Episodes().Upsert(%q) = %v, want nil", episode.Title, err)
+			}
+			return stored
+		}
+
+		// Tatort's episodes carry nothing, so its folder speaks for it.
+		tatort := withFolder("Tatort", "Krimi", "Drama")
+		seedEpisode(t, db, shows.ID, tatort.ID, seedSeason(t, db, tatort.ID, 1).ID, 1, 1, "Taxi nach Leipzig")
+
+		// Dark's episodes carry genres, so they win outright: nothing is merged.
+		dark := withFolder("Dark", "Science-Fiction")
+		tagEpisode(seedEpisode(t, db, shows.ID, dark.ID, seedSeason(t, db, dark.ID, 1).ID, 1, 1, "Geheimnisse"), "Mystery")
+
+		// Babylon Berlin's one tagged episode has vanished, so the rollup is empty
+		// and the folder speaks again.
+		babylon := withFolder("Babylon Berlin", "Historie")
+		babylonSeason := seedSeason(t, db, babylon.ID, 1)
+		seedEpisode(t, db, shows.ID, babylon.ID, babylonSeason.ID, 1, 1, "Folge 1")
+		gone := tagEpisode(seedEpisode(t, db, shows.ID, babylon.ID, babylonSeason.ID, 1, 2, "Folge 2"), "Krimi")
+		if err := db.MediaFiles().Tombstone(t.Context(), gone.MediaFileID); err != nil {
+			t.Fatalf("Tombstone() = %v, want nil", err)
+		}
+
+		want := map[string][]string{
+			tatort.ID:  {"Krimi", "Drama"},
+			dark.ID:    {"Mystery"},
+			babylon.ID: {"Historie"},
+		}
+		for id, genres := range want {
+			assertGenres(t, "Get "+id, mustGetSeries(t, db, id).Genres, genres)
+		}
+		all, err := db.Series().List(t.Context(), shows.ID)
+		if err != nil || len(all) != 3 {
+			t.Fatalf("Series().List() = %d rows, %v; want 3, nil", len(all), err)
+		}
+		for _, series := range all {
+			assertGenres(t, "List "+series.Title, series.Genres, want[series.ID])
+		}
+		everywhere, err := db.Series().List(t.Context(), "")
+		if err != nil || len(everywhere) != 3 {
+			t.Fatalf("Series().List(every root) = %d rows, %v; want 3, nil", len(everywhere), err)
+		}
+		for _, series := range everywhere {
+			assertGenres(t, "List every root "+series.Title, series.Genres, want[series.ID])
+		}
+
+		snapshot, err := db.Series().ListIncludingTombstoned(t.Context(), shows.ID)
+		if err != nil || len(snapshot) != 3 {
+			t.Fatalf("Series().ListIncludingTombstoned() = %d rows, %v; want 3, nil", len(snapshot), err)
+		}
+		for _, series := range snapshot {
+			assertGenres(t, "ListIncludingTombstoned "+series.Title, series.Genres, nil)
+		}
+		for _, series := range snapshot {
+			if series.ID == dark.ID {
+				assertFolderGenres(t, "ListIncludingTombstoned Dark", series.FolderGenres, []string{"Science-Fiction"})
+			}
+		}
+	})
+}
+
+// assertFolderGenres is assertGenres for Series.FolderGenres.
+func assertFolderGenres(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) || (want == nil) != (got == nil) {
+		t.Errorf("%s.FolderGenres = %#v, want %#v", what, got, want)
+	}
 }

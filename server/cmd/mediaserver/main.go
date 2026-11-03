@@ -344,17 +344,25 @@ func run(
 	if err != nil {
 		return err
 	}
+	converter, err := newSubtitleConverter(ctx, logger, cfg, thumbnailer)
+	if err != nil {
+		return err
+	}
 
 	// Before the Scanner exists, and therefore before any scan can be admitted:
 	// whatever is left at that shape is the residue of a process that died
-	// between a thumbnail's create and its rename, and nothing this boot has
+	// between a cache entry's create and its rename, and nothing this boot has
 	// written yet.
 	//
-	// Deliberately not conditional on a thumbnailer. Litter from an earlier run
-	// is on the volume whether or not this boot found ffmpeg, and the directory
-	// is handed to the Scanner either way.
+	// Deliberately not conditional on a thumbnailer or a converter. Litter from
+	// an earlier run is on the volume whether or not this boot found ffmpeg, and
+	// both directories are handed to the Scanner either way.
 	if litter := scanner.SweepThumbnailLitter(cfg.ThumbnailDir()); litter > 0 {
 		logger.InfoContext(ctx, "removed half-written thumbnails left by an earlier run",
+			"files", litter)
+	}
+	if litter := scanner.SweepSubtitleLitter(cfg.SubtitleDir()); litter > 0 {
+		logger.InfoContext(ctx, "removed half-written subtitles left by an earlier run",
 			"files", litter)
 	}
 
@@ -378,12 +386,23 @@ func run(
 		// with nothing to say why.
 		return err
 	}
+	// The subtitle cache's own key, from the same text and on the same terms
+	// (#607, ADR 0019). Only a converter mints under it, and a converter is
+	// built only behind the same signing-key gate as the thumbnailer, so
+	// nothing derived from a guessable key names a cached subtitle.
+	subtitleIDKey, err := library.DeriveSubtitleIDKey(signingKey)
+	if err != nil {
+		return err
+	}
 
 	scan, err := scanner.New(scanner.Options{
 		DB:                 db,
 		Prober:             prober,
 		Thumbnailer:        thumbnailer,
 		ThumbnailDir:       cfg.ThumbnailDir(),
+		SubtitleConverter:  converter,
+		SubtitleDir:        cfg.SubtitleDir(),
+		SubtitleIDKey:      subtitleIDKey,
 		Extensions:         cfg.Scan.Extensions,
 		Logger:             logger,
 		NumberingOverrides: numberingOverrides(cfg),
@@ -664,6 +683,40 @@ func newThumbnailer(ctx context.Context, logger *slog.Logger, cfg config.Config,
 	logger.InfoContext(ctx, "thumbnail extraction is ready",
 		"ffmpeg", thumbnailer.Binary(), "cache", cfg.ThumbnailDir())
 	return thumbnailer, nil
+}
+
+// newSubtitleConverter builds the ffmpeg-backed subtitle converter the scanner
+// caches WebVTT with (#607, ADR 0019), or returns nil when there is to be none.
+//
+// It rides on newThumbnailer's answer rather than asking its own questions: a
+// nil thumbnailer means ffmpeg is missing or the signing key is too short, and
+// in either case newThumbnailer or resolveSigningKey has already said so —
+// the converter needs the same binary and mints under a key derived from the
+// same text, so it answers nil, nil without resolving anything or logging a
+// second line. Given a thumbnailer it resolves the same ffmpeg once more and
+// runs the converter's own self-check, a real conversion of a staged SubRip
+// cue: a build that extracts frames but lacks the webvtt encoder or the srt
+// demuxer is a resolved binary every conversion would fail identically, which
+// is refused at boot on newThumbnailer's reasoning for its own argv check
+// rather than discovered one warning per track per scan.
+//
+// thumbnailer must be newThumbnailer's result, which is what makes run call
+// that first.
+func newSubtitleConverter(ctx context.Context, logger *slog.Logger, cfg config.Config, thumbnailer *media.Thumbnailer) (*media.SubtitleConverter, error) {
+	if thumbnailer == nil {
+		return nil, nil
+	}
+
+	converter, err := media.NewSubtitleConverter(media.SubtitleConverterOptions{
+		Binary: thumbnailer.Binary(), Logger: logger, MemoryLimit: media.ExtractMemoryLimit,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	logger.InfoContext(ctx, "subtitle conversion is ready",
+		"ffmpeg", converter.Binary(), "cache", cfg.SubtitleDir())
+	return converter, nil
 }
 
 // versionString renders the build's version for --version.

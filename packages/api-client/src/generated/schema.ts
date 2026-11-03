@@ -1219,9 +1219,13 @@ export interface components {
              *     by the language-neutral Unicode collation ignoring case, with a
              *     genre two episodes write in different case spelled as the earliest
              *     episode spells it. Only the first 16 in that order are sent, and
-             *     only episodes counted in `episodeCount` take part. A series has no genres of its own — a `tvshow.nfo`'s
-             *     `<genre>` elements are not read — so this is omitted when no episode
-             *     carries any.
+             *     only episodes counted in `episodeCount` take part. When none of
+             *     those episodes carries a genre, these are instead the `<genre>`
+             *     elements of the series folder's `tvshow.nfo`, in the order written,
+             *     at most 16; the two sources are never merged, so a single episode
+             *     naming a genre hides the folder's list. A series keyed by its show
+             *     tag has no folder and so no such fallback. Omitted when neither
+             *     names any.
              */
             genres?: components["schemas"]["Genres"];
         };

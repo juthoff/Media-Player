@@ -10,6 +10,9 @@ the file's embedded tag first and its sidecar second, on 0021's terms. Supersede
 field read from a sidecar, and a movie's or an episode's `.nfo` now supplies its `<genre>` elements
 too. Everything else in 0016 stands, including its bounds and its handling of an unreadable
 sidecar.
+Superseded in part by [0024](0024-fall-back-to-tvshow-nfo-genres-when-no-episode-carries-any.md):
+a series whose live episodes carry no genre now falls back to its `tvshow.nfo`'s `<genre>`
+elements, which are stored for it, while the rollup below still wins whenever it names anything.
 
 ## Context
 

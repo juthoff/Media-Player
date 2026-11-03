@@ -2006,7 +2006,7 @@ func TestThumbnails(t *testing.T) {
 		if len(entries) != 1 {
 			t.Fatalf("the cache holds %v, want the one frame that was grabbed", entries)
 		}
-		// Exactly 0640, because writeThumbnail chmods the file explicitly rather
+		// Exactly 0640, because writeAtomically chmods the file explicitly rather
 		// than leaving it to the umask — which would only ever subtract, and would
 		// make this assertion depend on whoever ran the test.
 		//
@@ -2048,7 +2048,7 @@ func TestThumbnails(t *testing.T) {
 		// The stat in the extraction pass treats any file at the cached name as the
 		// finished work, so a truncated JPEG would be cached as though it were an
 		// image and — because the identifier is derived and stable — never
-		// regenerated. writeThumbnail therefore writes to a temporary name in the
+		// regenerated. writeAtomically therefore writes to a temporary name in the
 		// same directory and renames it into place, and removes the temporary file
 		// on every path that does not reach the rename.
 		t.Run("a completed scan leaves one whole frame per file and nothing else", func(t *testing.T) {
@@ -2566,7 +2566,7 @@ func TestThumbnails(t *testing.T) {
 		// pattern.
 		t.Parallel()
 
-		// writeThumbnail removes its own temporary file on every path that does
+		// writeAtomically removes its own temporary file on every path that does
 		// not reach the rename, so this residue only exists when a process died
 		// between the two — a SIGKILL, a power cut on the Pi. No deferred call
 		// runs then, so nothing else would ever collect it and every crashed run
@@ -3772,7 +3772,7 @@ func TestThumbnails(t *testing.T) {
 
 		if cachedFrameExists(t, cacheDir, *before.ImageID) {
 			t.Errorf("a frame exists at %q, want none — the extraction was cancelled before "+
-				"writeThumbnail ever ran", *before.ImageID)
+				"writeAtomically ever ran", *before.ImageID)
 		}
 
 		// The assertion this scenario is for. Without the

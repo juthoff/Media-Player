@@ -55,6 +55,21 @@
 //     short, a long and a raw-secret key (#355)
 //  11. DeriveImageIDKey refuses an empty configured value — checks:
 //     ErrNoImageIDKey and a nil key for nil and empty input
+//  12. a derived subtitle identifier is shaped like an image one — checks: the
+//     identifier against the contract's pattern and against sb_ plus 26
+//     characters of lowercase base32, for ordinary, empty and binary content
+//  13. a subtitle identifier is a function of its key, recipe and content, and
+//     nothing else — checks: the identifier across repeated calls, and against
+//     the unchanged tuple's for a moved recipe, moved content (including the
+//     empty file against a bare WEBVTT header) and a second key, and that two
+//     tuples sharing a concatenation differ, since both inputs are
+//     length-prefixed
+//  14. an unkeyed subtitle id is refused, and DeriveSubtitleIDKey is its own
+//     key — checks: ErrNoSubtitleIDKey and an empty identifier for a nil, a
+//     short and a long key, that ValidateSubtitleIDKey applies the same rule,
+//     that DeriveSubtitleIDKey returns sha256.Size bytes, the same bytes twice,
+//     refuses an empty secret, and differs from DeriveImageIDKey over the same
+//     secret
 //
 // Out of scope:
 //   - The quality of crypto/rand. NewID delegates to rand.Text, and a unit test
@@ -95,6 +110,11 @@ var contractIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // has to fit; this one is the subset an image id has to be.
 var mintedImageIDPattern = regexp.MustCompile(`^im_[a-z2-7]{26}$`)
 
+// mintedSubtitleIDPattern is the shape SubtitleID produces, the subtitle
+// counterpart of mintedImageIDPattern: the name a cached WebVTT file is stored
+// under, and the shape the operation serving one will hold a request to.
+var mintedSubtitleIDPattern = regexp.MustCompile(`^sb_[a-z2-7]{26}$`)
+
 // testImageIDKey is the key every ImageID scenario but TestImageIDKey signs
 // with. Fixed and shared, because those scenarios are about the five data
 // inputs, not about the key — varying it per call would make a collision
@@ -120,6 +140,7 @@ var allPrefixes = []string{
 	library.PrefixDevice,
 	library.PrefixPairing,
 	library.PrefixImage,
+	library.PrefixSubtitle,
 }
 
 // TestNewID checks the shape and the uniqueness of minted identifiers. See the
@@ -602,5 +623,230 @@ func TestImageIDKey(t *testing.T) {
 			t.Error("DeriveImageIDKey() over two different configured values returned the same " +
 				"key, want them to differ")
 		}
+	})
+}
+
+// testSubtitleIDKey is the key the SubtitleID scenarios sign with, fixed for
+// the reason testImageIDKey is, and a different value so that a SubtitleID
+// which quietly reached for the image key's derivation would not pass by
+// coincidence.
+var testSubtitleIDKey = func() []byte {
+	key := sha256.Sum256([]byte("a fixed key the subtitle scenarios sign with"))
+	return key[:]
+}()
+
+// webvttContent is an ordinary conversion result: a WebVTT header and two cues,
+// the shape ffmpeg writes for a short SRT.
+const webvttContent = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nGuten Tag.\n\n00:00:03.000 --> 00:00:04.000\nAuf Wiedersehen.\n"
+
+// subtitleID derives the identifier for content under testSubtitleIDKey and
+// the given recipe, failing t on a refusal — the key is valid, so a refusal is
+// a fault in the test rather than a property any scenario checks.
+func subtitleID(t *testing.T, recipe string, content []byte) string {
+	t.Helper()
+	id, err := library.SubtitleID(testSubtitleIDKey, recipe, content)
+	if err != nil {
+		t.Fatalf("SubtitleID(%q, %d bytes) = %v, want an identifier", recipe, len(content), err)
+	}
+	return id
+}
+
+// TestSubtitleID checks the shape and the sensitivity of a derived subtitle
+// identifier, and that it is keyed under a key of its own. See the file
+// header's scenarios 12 to 14. Unlike an image id it is derived from the
+// converted bytes rather than from the source file's identity, so what has to
+// hold is that the same WebVTT yields the same name under one key and that no
+// one without the key can compute it from a public subtitle file.
+func TestSubtitleID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a derived subtitle identifier is shaped like an image one", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name    string
+			content []byte
+		}{
+			{name: "an ordinary conversion result", content: []byte(webvttContent)},
+			{name: "an empty file, which no caller means but the signature allows", content: nil},
+			{name: "a bare header, which is a track with no cues", content: []byte("WEBVTT\n\n")},
+			{name: "binary content, which a hash must not care about", content: []byte{0, 255, 10, 13, 0}},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the identifier against the contract's Id
+				// pattern and the minted subtitle shape, its prefix, and that it
+				// carries no padding.
+				t.Parallel()
+
+				id := subtitleID(t, "webvtt-v1", tc.content)
+				if !contractIDPattern.MatchString(id) {
+					t.Fatalf("SubtitleID(%d bytes) = %q, which does not match %s — this value is "+
+						"joined onto the cache directory to make a filename", len(tc.content), id, contractIDPattern)
+				}
+				if !mintedSubtitleIDPattern.MatchString(id) {
+					t.Fatalf("SubtitleID(%d bytes) = %q, which does not match %s", len(tc.content), id, mintedSubtitleIDPattern)
+				}
+				if want := library.PrefixSubtitle + "_"; !strings.HasPrefix(id, want) {
+					t.Errorf("SubtitleID() = %q, want it to start with %q", id, want)
+				}
+				if strings.Contains(id, "=") {
+					t.Errorf("SubtitleID() = %q, want the unpadded encoding", id)
+				}
+			})
+		}
+	})
+
+	t.Run("a subtitle identifier is a function of its key, recipe and content, and nothing else", func(t *testing.T) {
+		t.Parallel()
+
+		// A rescan finds a converted sidecar by the name its row holds, and two
+		// identical sidecars beside two films share one cached file: both rest on
+		// the same bytes always minting the same name.
+		base := subtitleID(t, "webvtt-v1", []byte(webvttContent))
+		for range 100 {
+			if again := subtitleID(t, "webvtt-v1", []byte(webvttContent)); again != base {
+				t.Fatalf("SubtitleID() returned %q and then %q for the same content", base, again)
+			}
+		}
+
+		tests := []struct {
+			name    string
+			recipe  string
+			content []byte
+		}{
+			{name: "the recipe, which is a change to what the output looks like", recipe: "webvtt-v2", content: []byte(webvttContent)},
+			{name: "one changed byte of cue text", recipe: "webvtt-v1", content: []byte(strings.Replace(webvttContent, "Tag", "Tat", 1))},
+			{name: "a trailing byte appended", recipe: "webvtt-v1", content: []byte(webvttContent + "\n")},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the identifier against the unchanged
+				// tuple's.
+				t.Parallel()
+
+				if got := subtitleID(t, tc.recipe, tc.content); got == base {
+					t.Errorf("SubtitleID(%q, changed content) = %q, the same as the unchanged tuple's", tc.recipe, got)
+				}
+			})
+		}
+
+		t.Run("the empty file against a bare header", func(t *testing.T) {
+			// Attributes checked: the two identifiers against each other, for
+			// the two smallest contents a conversion can produce.
+			t.Parallel()
+
+			if empty, header := subtitleID(t, "webvtt-v1", nil), subtitleID(t, "webvtt-v1", []byte("WEBVTT")); empty == header {
+				t.Errorf("SubtitleID() = %q for both an empty file and a bare WEBVTT header", empty)
+			}
+		})
+
+		t.Run("the recipe and the content are length-prefixed rather than concatenated", func(t *testing.T) {
+			// Attributes checked: the two identifiers against each other for a
+			// pair sharing one concatenation.
+			t.Parallel()
+
+			if left, right := subtitleID(t, "webvtt-v1W", []byte("EBVTT")), subtitleID(t, "webvtt-v1", []byte("WEBVTT")); left == right {
+				t.Errorf("SubtitleID() = %q for two tuples that share a concatenation — the length prefix has gone missing", left)
+			}
+		})
+
+		t.Run("a second key moves the identifier", func(t *testing.T) {
+			// Attributes checked: the identifier under testSubtitleIDKey against
+			// the same content under another key.
+			t.Parallel()
+
+			otherKey := sha256.Sum256([]byte("a different fixed key"))
+			other, err := library.SubtitleID(otherKey[:], "webvtt-v1", []byte(webvttContent))
+			if err != nil {
+				t.Fatalf("SubtitleID() = %v, want an identifier", err)
+			}
+			if other == base {
+				t.Errorf("SubtitleID() = %q under both keys, want the key to change the identifier — a plain "+
+					"hash would let anyone holding a public subtitle file confirm the household owns the title", base)
+			}
+		})
+	})
+
+	t.Run("an unkeyed subtitle id is refused, and DeriveSubtitleIDKey is its own key", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name string
+			key  []byte
+		}{
+			{name: "a nil key", key: nil},
+			{name: "a key one byte short", key: make([]byte, 31)},
+			{name: "a key one byte long", key: make([]byte, 33)},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the error against ErrNoSubtitleIDKey, that
+				// no identifier comes back, and ValidateSubtitleIDKey's verdict.
+				t.Parallel()
+
+				id, err := library.SubtitleID(tc.key, "webvtt-v1", []byte(webvttContent))
+				if !errors.Is(err, library.ErrNoSubtitleIDKey) {
+					t.Errorf("SubtitleID(%d-byte key) error = %v, want ErrNoSubtitleIDKey", len(tc.key), err)
+				}
+				if id != "" {
+					t.Errorf("SubtitleID(%d-byte key) = %q, want no identifier at all", len(tc.key), id)
+				}
+				if err := library.ValidateSubtitleIDKey(tc.key); !errors.Is(err, library.ErrNoSubtitleIDKey) {
+					t.Errorf("ValidateSubtitleIDKey(%d-byte key) = %v, want ErrNoSubtitleIDKey", len(tc.key), err)
+				}
+			})
+		}
+		if err := library.ValidateSubtitleIDKey(testSubtitleIDKey); err != nil {
+			t.Errorf("ValidateSubtitleIDKey(a %d-byte key) = %v, want nil", len(testSubtitleIDKey), err)
+		}
+
+		t.Run("DeriveSubtitleIDKey refuses an empty configured value", func(t *testing.T) {
+			// Attributes checked: the error against ErrNoSubtitleIDKey and the
+			// key returned alongside it, for nil and empty input.
+			t.Parallel()
+
+			for _, configured := range [][]byte{nil, {}} {
+				key, err := library.DeriveSubtitleIDKey(configured)
+				if !errors.Is(err, library.ErrNoSubtitleIDKey) {
+					t.Errorf("DeriveSubtitleIDKey(%#v) error = %v, want ErrNoSubtitleIDKey", configured, err)
+				}
+				if key != nil {
+					t.Errorf("DeriveSubtitleIDKey(%#v) = %x, want no key", configured, key)
+				}
+			}
+		})
+
+		t.Run("DeriveSubtitleIDKey is deterministic, the right length, and not the image key", func(t *testing.T) {
+			// Attributes checked: the key's length against sha256.Size, two
+			// derivations of one secret against each other, and the subtitle
+			// key against the image key derived from the same secret.
+			t.Parallel()
+
+			secret := []byte("configured signing key text")
+			first, err := library.DeriveSubtitleIDKey(secret)
+			if err != nil {
+				t.Fatalf("DeriveSubtitleIDKey() = %v, want a key", err)
+			}
+			if len(first) != sha256.Size {
+				t.Errorf("DeriveSubtitleIDKey() returned %d bytes, want %d", len(first), sha256.Size)
+			}
+			second, err := library.DeriveSubtitleIDKey(secret)
+			if err != nil {
+				t.Fatalf("DeriveSubtitleIDKey() = %v, want a key", err)
+			}
+			if string(first) != string(second) {
+				t.Errorf("DeriveSubtitleIDKey() over the same secret returned two different keys (%x, %x)", first, second)
+			}
+			// A subtitle id and an image id are two capabilities; one key for
+			// both would make holding the one derivation a shortcut to the other.
+			image, err := library.DeriveImageIDKey(secret)
+			if err != nil {
+				t.Fatalf("DeriveImageIDKey() = %v, want a key", err)
+			}
+			if string(first) == string(image) {
+				t.Error("DeriveSubtitleIDKey() and DeriveImageIDKey() over the same secret returned the same key, want them to differ")
+			}
+		})
 	})
 }

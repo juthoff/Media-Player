@@ -103,15 +103,20 @@ type Series struct {
 	// Description is the plot text the series folder's tvshow.nfo carried on
 	// the last scan. Nil when there was none — see Movie.Description.
 	Description *string
-	// Genres are the genres of the series' episodes rolled up by RollupGenres,
-	// over only the episodes whose file is not tombstoned. Computed when the
-	// series is read through SeriesRepo.Get or List and never stored:
-	// SeriesRepo.Upsert ignores it, and the scanner's own
-	// ListIncludingTombstoned snapshot leaves it nil, having nothing to compare
-	// it against. A series has no file of its own to carry a tag, and
-	// tvshow.nfo's <genre> elements are not read either. Nil when no live
-	// episode carries one.
+	// Genres are the genres a client sees: those of the series' episodes rolled
+	// up by RollupGenres, over only the episodes whose file is not tombstoned,
+	// and FolderGenres instead when none of those episodes carries any — never
+	// the two merged (ADR 0024). Resolved when the series is read through
+	// SeriesRepo.Get or List and never stored as such: SeriesRepo.Upsert ignores
+	// it, and the scanner's own ListIncludingTombstoned snapshot leaves it nil,
+	// comparing FolderGenres instead. Nil when neither names one.
 	Genres []string
+	// FolderGenres are the <genre> elements the series folder's tvshow.nfo
+	// carried on the last scan, split by naming.SplitGenres, in the order
+	// written. Stored, and written by the scanner beside Description; Genres
+	// falls back to them. Nil, never empty, when there were none — and always
+	// nil for a series keyed by its show tag (ADR 0022), which has no folder.
+	FolderGenres []string
 	// AddedAt is when the scanner first indexed this series.
 	AddedAt time.Time
 	// UpdatedAt is when the series or any of its episodes last changed in the
@@ -119,9 +124,9 @@ type Series struct {
 	// timestamp, so a client can tell that a series gained an episode without
 	// fetching it.
 	//
-	// Nothing rolls it up yet: the storage layer stamps it when the series row
-	// itself is written, because nothing writes episodes so far. Propagating an
-	// episode's change to its series is the scanner's job, in issue #7.
+	// The storage layer stamps it when the series row itself is written, and
+	// the scanner moves it through SeriesRepo.Touch when one of the series'
+	// episodes changed without the series row being rewritten.
 	UpdatedAt time.Time
 	// SeasonCount is how many seasons this series has. It is counted at read
 	// time rather than stored: a stored counter has to be corrected on every

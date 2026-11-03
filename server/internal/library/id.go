@@ -39,6 +39,8 @@ const (
 	PrefixPairing = "pa"
 	// PrefixImage prefixes a thumbnail generated from a file.
 	PrefixImage = "im"
+	// PrefixSubtitle prefixes a WebVTT file converted from a subtitle track.
+	PrefixSubtitle = "sb"
 )
 
 // NewID returns a fresh opaque identifier carrying the given prefix, in the
@@ -179,11 +181,54 @@ func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUn
 	number(uint64(sizeBytes))
 	number(uint64(modTimeUnixNano))
 
-	// The leading 128 bits, which is what NewID carries and enough that a
-	// household library cannot collide by accident. Unpadded so the value stays
-	// inside the contract's character set, which has no "=".
-	digest := sum.Sum(nil)[:16]
-	return PrefixImage + "_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest)), nil
+	return PrefixImage + "_" + encodeDigest(sum.Sum(nil)), nil
+}
+
+// SubtitleID returns the name of the cached WebVTT file holding content, in
+// the form "sb_dfx3hg2q…" — ImageID's shape under PrefixSubtitle, for the same
+// reasons: it is joined onto a cache directory to make a filename, and it is
+// the shape the operation serving a subtitle will hold a request to.
+//
+// Unlike an image id it is derived from the converted bytes rather than from
+// the source's identity, which is what ADR 0019 and migration 0013 ask for.
+// A row holds the name its last conversion minted, so a rescan decides whether
+// the work is done by reading the row and stat-ing the file, never by deriving
+// anything; what content addressing buys is that two identical sidecars share
+// one cached file, and that a sidecar which goes away and comes back converts
+// to the name it had.
+//
+// It is keyed, under a key of its own, for the reason ADR 0019 gives: a plain
+// hash of the cue text would let anyone holding a public subtitle file confirm
+// that the household owns the title it belongs to, by computing the name and
+// asking for it. key must be what DeriveSubtitleIDKey returned, and anything
+// else is refused with ErrNoSubtitleIDKey, as ImageID refuses its key.
+//
+// recipe names the conversion the bytes came out of, so that a change to
+// ffmpeg's arguments renames every cached file by construction. Both inputs
+// are length-prefixed, as ImageID's are, so a recipe ending in the first bytes
+// of the content cannot collide with the pair that splits elsewhere.
+func SubtitleID(key []byte, recipe string, content []byte) (string, error) {
+	if err := ValidateSubtitleIDKey(key); err != nil {
+		return "", err
+	}
+	sum := hmac.New(sha256.New, key)
+	var field [8]byte
+	for _, part := range [][]byte{[]byte(recipe), content} {
+		binary.BigEndian.PutUint64(field[:], uint64(len(part)))
+		sum.Write(field[:])
+		sum.Write(part)
+	}
+	return PrefixSubtitle + "_" + encodeDigest(sum.Sum(nil)), nil
+}
+
+// encodeDigest renders the leading 128 bits of a digest as the 26 characters of
+// lowercase unpadded base32 that follow a derived identifier's prefix.
+//
+// 128 bits is what NewID carries and enough that a household library cannot
+// collide by accident. Unpadded so the value stays inside the contract's
+// character set, which has no "=".
+func encodeDigest(digest []byte) string {
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:16]))
 }
 
 // ErrNoImageIDKey is what ImageID returns for a key DeriveImageIDKey could not
@@ -191,6 +236,11 @@ func ImageID(key []byte, recipe, libraryID, relPath string, sizeBytes, modTimeUn
 // value. Either way an id would have been minted that anyone can recompute, so
 // the caller gets this instead of one; match it with errors.Is.
 var ErrNoImageIDKey = errors.New("library: no usable image-id key")
+
+// ErrNoSubtitleIDKey is ErrNoImageIDKey's counterpart for SubtitleID and
+// DeriveSubtitleIDKey: a key the derivation could not have produced, or an
+// empty secret to derive one from.
+var ErrNoSubtitleIDKey = errors.New("library: no usable subtitle-id key")
 
 // ValidateImageIDKey reports whether ImageID would accept key, returning nil if
 // it would and an error wrapping ErrNoImageIDKey if it would not. It is the
@@ -202,8 +252,21 @@ var ErrNoImageIDKey = errors.New("library: no usable image-id key")
 // see ImageID for what that does and does not rule out. Only the length goes
 // into the error, never the bytes, since the key is a secret.
 func ValidateImageIDKey(key []byte) error {
+	return validateKey(key, ErrNoImageIDKey)
+}
+
+// ValidateSubtitleIDKey reports whether SubtitleID would accept key, on
+// ValidateImageIDKey's terms, wrapping ErrNoSubtitleIDKey when it would not.
+func ValidateSubtitleIDKey(key []byte) error {
+	return validateKey(key, ErrNoSubtitleIDKey)
+}
+
+// validateKey is the one rule both derived identifiers hold their key to: it
+// is sha256.Size bytes, which is what the derivations return. refusal is the
+// sentinel the caller's error wraps.
+func validateKey(key []byte, refusal error) error {
 	if len(key) != sha256.Size {
-		return fmt.Errorf("%w: a %d-byte key, want %d", ErrNoImageIDKey, len(key), sha256.Size)
+		return fmt.Errorf("%w: a %d-byte key, want %d", refusal, len(key), sha256.Size)
 	}
 	return nil
 }
@@ -274,14 +337,39 @@ const imageIDKeyInfo = "mediaplayer image-id salt v1"
 // returned rather than ignored so cmd/mediaserver can treat it as the boot
 // fault it would be rather than mint unkeyed image ids with nothing to say why.
 func DeriveImageIDKey(configured []byte) ([]byte, error) {
+	return deriveKey(configured, imageIDKeyInfo, "image-id", ErrNoImageIDKey)
+}
+
+// subtitleIDKeyInfo binds the subtitle-id key to its purpose, as
+// imageIDKeyInfo binds the image key to its own. The two labels differ so that
+// the two derived keys do, which is what keeps holding one capability from
+// being a shortcut to the other: an image id and a subtitle id are each the
+// whole of their operation's authentication. Fixed by what it has produced
+// from the first conversion on, for imageIDKeyInfo's reason.
+const subtitleIDKeyInfo = "mediaplayer subtitle-id v1"
+
+// DeriveSubtitleIDKey derives the key SubtitleID signs with, from the same
+// configured text DeriveImageIDKey derives the image key from, on the same
+// terms — deterministic, sha256.Size bytes, and refused for an empty secret
+// with ErrNoSubtitleIDKey. Everything DeriveImageIDKey says about the floor it
+// does not enforce and about what rotating the secret costs holds here too:
+// a new secret renames every cached subtitle on the next scan.
+func DeriveSubtitleIDKey(configured []byte) ([]byte, error) {
+	return deriveKey(configured, subtitleIDKeyInfo, "subtitle-id", ErrNoSubtitleIDKey)
+}
+
+// deriveKey is the one derivation both keys share: HKDF over configured under
+// the info label, refused for an empty secret with the caller's sentinel.
+// purpose names the key in the wrapping of hkdf.Key's own, unreachable errors.
+func deriveKey(configured []byte, info, purpose string, refusal error) ([]byte, error) {
 	if len(configured) == 0 {
-		return nil, fmt.Errorf("%w: deriving it from an empty secret", ErrNoImageIDKey)
+		return nil, fmt.Errorf("%w: deriving it from an empty secret", refusal)
 	}
 	// nil salt and a sha256.Size output, exactly as streaming's deriveKey does
 	// it: nothing per-deployment to salt with, and the 32 is SHA-256's own.
-	key, err := hkdf.Key(sha256.New, configured, nil, imageIDKeyInfo, sha256.Size)
+	key, err := hkdf.Key(sha256.New, configured, nil, info, sha256.Size)
 	if err != nil {
-		return nil, fmt.Errorf("library: deriving the image-id key: %w", err)
+		return nil, fmt.Errorf("library: deriving the %s key: %w", purpose, err)
 	}
 	return key, nil
 }

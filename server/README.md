@@ -13,10 +13,13 @@ them, never re-encoding anything. And it now authenticates: `auth/` runs the con
 pairing flow, stores each device's token as a hash, and checks the credential on every request that
 needs one, with the admin token kept separate from a device's. `config/`, `library/`, `storage/`,
 `naming/`, `scanner/`, `api/`, `streaming/` and `auth/` are real, and so are both schema migrations.
-`media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, and grabs a
-frame with `ffmpeg` for the thumbnail a scan caches. `scanner/` collects those frames again once a
-scan has covered every root and nothing about the index is left unaccounted for — a root whose
-failure is known to have changed nothing does not by itself stop that. `api/` serves those frames
+`media/` inspects a file with `ffprobe` and rules on whether it can be direct-played, grabs a
+frame with `ffmpeg` for the thumbnail a scan caches, and runs `ffmpeg` once more over each text
+subtitle track — embedded or a `.srt`, `.vtt` or `.ass` sidecar — for the WebVTT a scan caches
+beside it, named by its content so an unchanged track is never converted twice (#607). `scanner/`
+collects those frames and subtitles again once a scan has covered every root and nothing about
+the index is left unaccounted for — a root whose failure is known to have changed nothing does
+not by itself stop that. `api/` serves those frames
 back: `getImage` reads the cached file for an image id and serves it whole, unauthenticated
 because issue #26 settled in
 [ADR 0010](../docs/decisions/0010-image-ids-are-the-capability.md) that the content-addressed id is

@@ -215,6 +215,7 @@ What an MP4 says about itself has the highest priority when it is indexed ([ADR 
 | Description (movies, episodes) | `ldes`, then `desc`, then `©cmt` | the `.nfo` sidecar |
 | Genres (movies, episodes) | `©gen` | the `.nfo` sidecar's `<genre>` elements, else none |
 | Series title | the `tvsh` most of its episodes carry | the folder name |
+| Series genres | every genre its live episodes carry, rolled up | its `tvshow.nfo`'s `<genre>` elements, else none |
 
 - A tag year wins over the filename's even when they disagree. A tag that renders as nothing — only invisible characters — counts as absent.
 - A film whose name yields no title is indexed from its `©nam` rather than reported.
@@ -234,7 +235,7 @@ A title's plot is one of the two pieces of text it carries that are not derived 
 | Season folder `Show/Season 01/` | `Show/Season 01/season.nfo` | `<season>` |
 | Episode `Show/Season 01/03 - Title.mp4` | `03 - Title.nfo` beside it | `<episodedetails>` (the first, if several) |
 
-The description is the text of the first `<plot>`, or of `<outline>` when there is no non-blank plot; it is trimmed, stripped of control characters other than newlines and tabs, and cut at 4000 characters or 8 KiB, whichever comes first. The only other thing read from the file is its `<genre>` elements (see [Genres](#genres)). Titles, years and episode numbers come from the file's tags and its path, and a sidecar never overrides them. The extension is matched without regard to case, a dot-prefixed `.nfo` is ignored like any hidden file, and a sidecar for a media file is keyed by its base name to a file the scan indexed, so a stray `.nfo` with no media beside it puts text on nothing.
+The description is the text of the first `<plot>`, or of `<outline>` when there is no non-blank plot; it is trimmed, stripped of control characters other than newlines and tabs, and cut at 4000 characters or 8 KiB, whichever comes first. The only other thing read from the file is its `<genre>` elements, from every sidecar but `season.nfo` (see [Genres](#genres)). Titles, years and episode numbers come from the file's tags and its path, and a sidecar never overrides them. The extension is matched without regard to case, a dot-prefixed `.nfo` is ignored like any hidden file, and a sidecar for a media file is keyed by its base name to a file the scan indexed, so a stray `.nfo` with no media beside it puts text on nothing.
 
 The sidecar is the source of truth and is re-read on every scan, with each read bounded at 64 KiB and a root's descriptions at 32 MiB in all. A row is rewritten only when the text differs, so a rescan of an untouched library still writes nothing; editing a sidecar changes the description on the next scan, and **removing one clears it** — unlike a thumbnail, which a scan that cannot regenerate keeps. A sidecar that cannot be parsed, or holds no plot, costs its title the description and nothing more: it is never a scan failure and never an entry in the unmatched report, only a debug line. A sidecar that is there but cannot be read — a permission refusal, an I/O error, a symbolic link in its place — says nothing about its content, so the title keeps the text it had, and the scan writes one warning per root counting such files.
 
@@ -246,7 +247,9 @@ A movie or an episode takes its genres from the file's `©gen` tag when that nam
 
 Either source may name several genres in one value, as in `Drama; Thriller`, `Action/Adventure` or `Krimi, Drama`. Each value is split on `;`, `/` and `,`, and each piece is trimmed, with blank pieces dropped. A genre named twice, compared without regard to case, is kept once with its first spelling. A title keeps at most 16 genres, in the order its source wrote them. There is no fixed vocabulary: a genre is whatever text the share holds.
 
-A series has no genres of its own, and its `tvshow.nfo`'s `<genre>` elements are not read; neither are `season.nfo`'s. A series' genres are worked out each time it is read, as every genre its live episodes carry. They are ordered by how many episodes carry each, most first, and then alphabetically, and where two episodes spell one differently the earliest episode's spelling is kept. Like a title, a series carries at most 16 of them. A season carries no genres.
+A series' genres are worked out each time it is read, as every genre its live episodes carry. They are ordered by how many episodes carry each, most first, and then alphabetically, and where two episodes spell one differently the earliest episode's spelling is kept. Like a title, a series carries at most 16 of them.
+
+When none of its live episodes carries a genre, a series falls back to the `<genre>` elements of its folder's `tvshow.nfo`, split and capped by the rules above and kept in the order written ([ADR 0024](docs/decisions/0024-fall-back-to-tvshow-nfo-genres-when-no-episode-carries-any.md)). The two are never merged: one episode with a genre is enough for the episodes' list to win, and the `tvshow.nfo`'s is then not shown at all. A series made of loose files grouped by their show tag has no folder and so no fallback. `season.nfo`'s `<genre>` elements are not read, and a season carries no genres.
 
 Genres are served as an optional `genres` array on every movie, series and episode, in list items as well as on detail pages, because a list is what genres filter. The array is omitted when a title has none. Like a description, editing a tag or a sidecar changes the genres on the next scan, and removing both clears them.
 

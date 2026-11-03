@@ -106,6 +106,11 @@
 //     listening address, a public host, and a public host in an absolute-form
 //     request line, the startup warning that the configured name sits under a
 //     public TLD, and run's return value
+//  22. a boot collects the half-written subtitles an earlier one left —
+//     scenario 10 for the subtitle cache (#607): checks the presence of a
+//     staged "<name>.vtt.<digits>" and of a finished "<name>.vtt" beside it
+//     once the listener was bound, the line recording the collection and the
+//     count it carries, and run's return value
 //
 // Scenarios 5 and 6 lean on a split internal/api makes and this file does not
 // restate lightly: a token that verifies but names a title the index does not
@@ -1183,6 +1188,60 @@ func TestRun(t *testing.T) {
 		if want := `"files":1`; !strings.Contains(logged, want) {
 			t.Errorf("the log is %s, want it to carry %q — the count is what tells an operator "+
 				"how often this deployment is being killed rather than stopped", logged, want)
+		}
+
+		cancel()
+		if err := <-server.done; err != nil {
+			t.Errorf("run() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a boot collects the half-written subtitles an earlier one left", func(t *testing.T) {
+		// Attributes checked: the staged temporary file and the finished subtitle
+		// beside it once the listener was bound, the line on the stderr stream
+		// and its count, and run's return value.
+		t.Parallel()
+
+		// The subtitle cache is the thumbnail cache's sibling on the same volume,
+		// written through the same create-then-rename, so it collects the same
+		// residue for the same reason — and the two directories are swept apart,
+		// each by the pattern of the names it mints.
+		dataDir := filepath.Join(t.TempDir(), "data")
+		cacheDir := filepath.Join(dataDir, "subtitles")
+		if err := os.MkdirAll(cacheDir, 0o750); err != nil {
+			t.Fatalf("staging the subtitle cache: %v", err)
+		}
+		const (
+			litter   = "sb_aaaaaaaaaaaaaaaaaaaaaaaaaa.vtt.123456789"
+			finished = "sb_bbbbbbbbbbbbbbbbbbbbbbbbbb.vtt"
+		)
+		for _, name := range []string{litter, finished} {
+			if err := os.WriteFile(filepath.Join(cacheDir, name), []byte("WEBVTT\n"), 0o640); err != nil {
+				t.Fatalf("staging %s: %v", name, err)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		server := startServer(t, ctx,
+			"--http-addr", "127.0.0.1:0",
+			"--data-dir", dataDir,
+			"--log-format", "json",
+		)
+
+		if _, err := os.Stat(filepath.Join(cacheDir, litter)); err == nil {
+			t.Errorf("%s is still in the cache after a boot; nothing else ever collects a "+
+				"subtitle a dead process left half written", litter)
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, finished)); err != nil {
+			t.Errorf("os.Stat(%s) = %v, want the finished subtitle untouched", finished, err)
+		}
+
+		logged := server.stderr.String()
+		if want := "removed half-written subtitles"; !strings.Contains(logged, want) {
+			t.Errorf("the log is %s, want it to record %q", logged, want)
+		}
+		if want := `"files":1`; !strings.Contains(logged, want) {
+			t.Errorf("the log is %s, want it to carry %q", logged, want)
 		}
 
 		cancel()

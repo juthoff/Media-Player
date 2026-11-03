@@ -338,8 +338,8 @@ func (s *Scanner) thumbnailAll(
 				}
 				return
 			}
-			if err := writeThumbnail(path, image); err != nil {
-				// withoutPath, not the raw error: writeThumbnail's failures are
+			if err := writeAtomically(path, image); err != nil {
+				// withoutPath, not the raw error: writeAtomically's failures are
 				// os.PathError-shaped and render the temp file's name, which
 				// is id-derived — since ADR 0010 the id is getImage's whole
 				// authentication, and the same "no path in the log" rule
@@ -423,14 +423,45 @@ const thumbnailDirTightenMask fs.FileMode = 0o027
 // rather than one that fails outright, and a permissions problem here is no
 // different.
 func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) {
-	// O_DIRECTORY and not O_NOFOLLOW, matching tightenDataDir: a thumbnail
+	tightenCacheDir(ctx, logger, dir, thumbnailWords)
+}
+
+// cacheWords are the nouns tightenCacheDir's warnings name a cache by: the
+// cache itself, one entry in it, and the identifier an entry is named with.
+// Spelled out per cache rather than derived from one word, so a third cache
+// cannot quietly inherit another's wording in a line two tests pin.
+type cacheWords struct {
+	// noun names the cache: "thumbnail" or "subtitle".
+	noun string
+	// entry names one cached file: "frame" or "subtitle".
+	entry string
+	// id names the identifier a file is stored under: "image id" or
+	// "subtitle id".
+	id string
+}
+
+// thumbnailWords and subtitleWords are the two caches' cacheWords.
+var (
+	thumbnailWords = cacheWords{noun: "thumbnail", entry: "frame", id: "image id"}
+	subtitleWords  = cacheWords{noun: "subtitle", entry: "subtitle", id: "subtitle id"}
+)
+
+// tightenCacheDir is the warn-then-chmod tightenThumbnailDir documents, over
+// either cache, with words naming the one it is given. The subtitle cache's
+// exposure is the thumbnail cache's with the nouns changed — a name in it is
+// the capability that fetches the file (ADR 0019 keeps a subtitle id keyed for
+// exactly that reason), and a writer could replace a cached file under its
+// name — so the two are held to the one floor and the one response.
+func tightenCacheDir(ctx context.Context, logger *slog.Logger, dir string, words cacheWords) {
+	noun := words.noun
+	// O_DIRECTORY and not O_NOFOLLOW, matching tightenDataDir: a cache
 	// directory that is itself a symlink to another volume is an ordinary
 	// deployment and the MkdirAll above has already followed it, so refusing
 	// the link here would leave the real directory loose forever to defend a
 	// path this process trusts anyway.
 	file, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
-		logger.WarnContext(ctx, "the thumbnail cache directory could not be opened to check its "+
+		logger.WarnContext(ctx, "the "+noun+" cache directory could not be opened to check its "+
 			"permissions; its mode has been left as it is", "path", dir, "error", err)
 		return
 	}
@@ -449,10 +480,12 @@ func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) {
 	// The prose is pinned by two tests: both select this record on its opening
 	// clause, and thumbnail_test.go asserts the read half still contains "a reader
 	// could have listed every image id" and "no other credential" (ADR 0012, #354).
-	logger.WarnContext(ctx, "the thumbnail cache directory is open to the rest of this machine; "+
+	// A subtitle id fetches its file on the same terms, so the sentence holds
+	// for both caches with its nouns swapped.
+	logger.WarnContext(ctx, "the "+noun+" cache directory is open to the rest of this machine; "+
 		"tightening it now, but treat what is in it as exposed — a writer with access to it could "+
-		"have replaced a cached frame under its derivable name, and a reader could have listed "+
-		"every image id, each of which fetches its thumbnail with no other credential",
+		"have replaced a cached "+words.entry+" under its derivable name, and a reader could have listed "+
+		"every "+words.id+", each of which fetches its "+noun+" with no other credential",
 		"path", dir, "mode", fmt.Sprintf("%#o", perm))
 	// The setuid, setgid and sticky bits are carried across rather than dropped,
 	// matching tightenDataDir: Perm() masks them off, so narrowing the
@@ -460,7 +493,7 @@ func tightenThumbnailDir(ctx context.Context, logger *slog.Logger, dir string) {
 	// set up for group inheritance.
 	keep := found.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	if err := file.Chmod(keep | (perm &^ thumbnailDirTightenMask)); err != nil {
-		logger.WarnContext(ctx, "tightening the thumbnail cache directory failed", "path", dir,
+		logger.WarnContext(ctx, "tightening the "+noun+" cache directory failed", "path", dir,
 			"error", err)
 	}
 }
@@ -593,7 +626,7 @@ func (s *Scanner) thumbnailPath(id string) string {
 // discard every layer above it, where a type assertion only strips one that
 // is already bare.
 //
-// Both shapes writeThumbnail can produce are handled: *fs.PathError, which
+// Both shapes writeAtomically can produce are handled: *fs.PathError, which
 // os.CreateTemp, Write, Chmod, Sync and Close all return and which renders one
 // path, and *os.LinkError, which os.Rename returns and which renders two —
 // the temporary name and path itself, both id-derived. Missing the second
@@ -608,26 +641,29 @@ func withoutPath(err error) error {
 	return err
 }
 
-// writeThumbnail puts an image at path, atomically.
+// writeAtomically puts a cache entry — a frame, or a converted subtitle — at
+// path, atomically.
 //
 // Written to a temporary name in the same directory, flushed, and renamed into
 // place, so that a crash or a full disk leaves either no file or a complete one.
 // The flush is half of that guarantee rather than a refinement of it: a rename
 // is atomic with respect to the name and says nothing about whether the bytes
-// behind it reached the disk. It costs one fsync per newly generated frame and
+// behind it reached the disk. It costs one fsync per newly generated entry and
 // none at all on a rescan, which does not reach this function. It cannot
-// leave a truncated JPEG, which matters more here than it looks: the stat in
-// thumbnailAll treats any file at that name as the finished work, so a partial
-// write would be cached as though it were an image and never regenerated.
+// leave a truncated file, which matters more here than it looks: the stat in
+// thumbnailAll and convertSubtitles treats any file at that name as the
+// finished work, so a partial write would be cached as though it were whole
+// and never regenerated.
 //
 // Same directory rather than the system temporary one, because a rename is only
 // atomic within a filesystem and the data directory is routinely a mount of its
 // own.
-func writeThumbnail(path string, image []byte) error {
+func writeAtomically(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	// The name this produces is the other half of thumbnailTempGlob, which is
-	// what collects it when a process dies before the rename below. Changing the
-	// pattern here without changing that one strands litter nothing sweeps.
+	// The name this produces is the other half of thumbnailTempGlob and
+	// subtitleTempGlob, which is what collects it when a process dies before
+	// the rename below. Changing the pattern here without changing those
+	// strands litter nothing sweeps.
 	temp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -637,7 +673,7 @@ func writeThumbnail(path string, image []byte) error {
 	// succeeded: the name no longer exists.
 	defer os.Remove(temp.Name())
 
-	if _, err := temp.Write(image); err != nil {
+	if _, err := temp.Write(data); err != nil {
 		temp.Close()
 		return err
 	}
@@ -655,7 +691,7 @@ func writeThumbnail(path string, image []byte) error {
 	// stable identifier nothing would ever regenerate it. That is the same
 	// permanent poisoning the rename exists to prevent, one layer down.
 	//
-	// One fsync per newly generated thumbnail, never on a rescan: a library that
+	// One fsync per newly generated entry, never on a rescan: a library that
 	// is already cached does not reach this function at all.
 	if err := temp.Sync(); err != nil {
 		temp.Close()
@@ -663,7 +699,7 @@ func writeThumbnail(path string, image []byte) error {
 	}
 	// Checked, unlike the closes on the paths above, which have the deferred
 	// remove behind them. A write error can surface here rather than at Write,
-	// and renaming after one publishes a short JPEG that the next scan's stat
+	// and renaming after one publishes a short file that the next scan's stat
 	// calls done.
 	if err := temp.Close(); err != nil {
 		return err

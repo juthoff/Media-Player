@@ -1,5 +1,6 @@
 // Tests for newProber and newThumbnailer, the two functions that resolve
-// ffprobe and ffmpeg once at boot, and for what run does with each answer.
+// ffprobe and ffmpeg once at boot, for newSubtitleConverter, which builds on
+// the second, and for what run does with each answer.
 //
 // The two are one subject rather than two. They make the same three-way
 // decision, deliberately worded the same way in both places, and the whole
@@ -24,6 +25,13 @@
 // resolveSigningKey has already said why there are no thumbnails. Scenario 9
 // pins that gate; every other ffmpeg scenario passes a usable key so it reaches
 // the question it is about.
+//
+// newSubtitleConverter (#607) is the third, and asks none of those questions
+// for itself: it rides on newThumbnailer's answer, so a nil thumbnailer is a nil
+// converter with nothing logged, and only a resolved ffmpeg reaches the
+// converter's own self-check — which refuses the boot, on the second bullet's
+// terms, for a build that extracts frames but cannot convert subtitles.
+// Scenarios 10 to 13 pin that.
 //
 // Placement note: this file is `package main`, which is forced rather than
 // chosen — a main package cannot be imported, so an external test package in
@@ -75,6 +83,19 @@
 //     that would pass and one that would fail its self-checks, checks: the
 //     returned *media.Thumbnailer is nil, the returned error is nil, and that
 //     neither the ready line nor the not-found warning was logged
+//  10. no thumbnailer means no converter, said once — checks: that
+//     newSubtitleConverter given a nil thumbnailer returns nil and nil without
+//     resolving ffmpeg or logging anything, for a missing ffmpeg and for a
+//     short key alike, since newThumbnailer has already said why (#607)
+//  11. a resolved ffmpeg is reported ready to convert by path and by cache —
+//     checks: the returned error, SubtitleConverter.Binary(), and the info
+//     line's ffmpeg and cache attributes naming the subtitle directory
+//  12. an ffmpeg that cannot convert subtitles is an error, not a warning —
+//     checks: that the error unwraps to media.ErrConvertArgvRejected and that
+//     no converter came back, for an ffmpeg a thumbnailer was built over
+//  13. run refuses to boot on an ffmpeg that extracts but cannot convert —
+//     checks: run's returned error, that it unwraps to
+//     media.ErrConvertArgvRejected, and that the listener was never bound
 //
 // Out of scope:
 //   - run booting with neither binary installed, which is what every other
@@ -359,9 +380,103 @@ func TestNewThumbnailer(t *testing.T) {
 	})
 }
 
+// TestNewSubtitleConverter covers how the command answers for the subtitle
+// conversion, which rides on the thumbnailer's answer: no thumbnailer, no
+// converter and nothing more said. See scenarios 10 to 12 in the file header.
+func TestNewSubtitleConverter(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Data.Dir = filepath.Join(t.TempDir(), "data")
+
+	t.Run("no thumbnailer means no converter, said once", func(t *testing.T) {
+		// Attributes checked: the returned converter and error, and that the
+		// log gained nothing, for the two ways a boot ends up without a
+		// thumbnailer.
+		for name, scripts := range map[string]map[string]string{
+			"a missing ffmpeg":                   nil,
+			"a usable ffmpeg behind a short key": {"ffmpeg": "exit 0"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				stubBinaries(t, scripts)
+				logger, logged := signingKeyLogger()
+
+				converter, err := newSubtitleConverter(t.Context(), logger, cfg, nil)
+
+				if err != nil || converter != nil {
+					t.Fatalf("newSubtitleConverter(nil thumbnailer) = %v, %v; want nil, nil", converter, err)
+				}
+				if got := logged.String(); got != "" {
+					t.Errorf("the log is %s, want nothing: newThumbnailer has already said why there is no ffmpeg to use", got)
+				}
+			})
+		}
+	})
+
+	t.Run("a resolved ffmpeg is reported ready to convert by path and by cache", func(t *testing.T) {
+		// Attributes checked: the returned error, SubtitleConverter.Binary(),
+		// and the info line's ffmpeg and cache attributes.
+		dir := stubBinaries(t, map[string]string{"ffmpeg": "exit 0"})
+		logger, logged := signingKeyLogger()
+		thumbnailer, err := newThumbnailer(t.Context(), logger, cfg, []byte(storedSigningKey))
+		if err != nil || thumbnailer == nil {
+			t.Fatalf("newThumbnailer() = %v, %v; want a thumbnailer over the stub", thumbnailer, err)
+		}
+
+		converter, err := newSubtitleConverter(t.Context(), logger, cfg, thumbnailer)
+
+		if err != nil {
+			t.Fatalf("newSubtitleConverter() = %v, want a converter", err)
+		}
+		if converter == nil {
+			t.Fatal("newSubtitleConverter() = nil, nil for an ffmpeg that answers every self-check")
+		}
+		want := filepath.Join(dir, "ffmpeg")
+		if got := converter.Binary(); got != want {
+			t.Errorf("SubtitleConverter.Binary() = %q, want %q", got, want)
+		}
+		got := logged.String()
+		if !strings.Contains(got, "subtitle conversion is ready") || !strings.Contains(got, want) {
+			t.Errorf("the log is %s, want it to record the resolved binary %q as ready to convert", got, want)
+		}
+		if !strings.Contains(got, cfg.SubtitleDir()) {
+			t.Errorf("the log is %s, want it to name the subtitle cache directory %s", got, cfg.SubtitleDir())
+		}
+	})
+
+	t.Run("an ffmpeg that cannot convert subtitles is an error, not a warning", func(t *testing.T) {
+		// Attributes checked: that the error unwraps to
+		// media.ErrConvertArgvRejected and that no converter came back.
+		//
+		// The thumbnailer is built with its checks skipped, because an ffmpeg
+		// that fails every run never gets as far as the converter through run;
+		// what is under test is the converter's own answer to such a binary.
+		dir := stubBinaries(t, map[string]string{"ffmpeg": "exit 1"})
+		quiet, _ := signingKeyLogger()
+		thumbnailer, err := media.NewThumbnailer(media.ThumbnailOptions{
+			Binary: filepath.Join(dir, "ffmpeg"), Logger: quiet, SkipArgvSelfCheck: true,
+		})
+		if err != nil {
+			t.Fatalf("media.NewThumbnailer() with checks skipped = %v, want a thumbnailer", err)
+		}
+		logger, logged := signingKeyLogger()
+
+		converter, err := newSubtitleConverter(t.Context(), logger, cfg, thumbnailer)
+
+		if !errors.Is(err, media.ErrConvertArgvRejected) {
+			t.Fatalf("newSubtitleConverter() = %v, want an error unwrapping to media.ErrConvertArgvRejected", err)
+		}
+		if converter != nil {
+			t.Error("newSubtitleConverter() returned both a converter and an error; every conversion " +
+				"would fail identically, one warning per track per scan")
+		}
+		if unwanted := "subtitle conversion is ready"; strings.Contains(logged.String(), unwanted) {
+			t.Errorf("the log is %s, want no %q line for a binary that was refused", logged.String(), unwanted)
+		}
+	})
+}
+
 // TestRunRefusesAnUnusableBinary covers what run does with the error half of
 // each answer above: it stops the boot, before anything has announced that the
-// server is up. See scenarios 7 and 8 in the file header.
+// server is up. See scenarios 7, 8 and 13 in the file header.
 func TestRunRefusesAnUnusableBinary(t *testing.T) {
 	tests := []struct {
 		name string
@@ -386,6 +501,16 @@ func TestRunRefusesAnUnusableBinary(t *testing.T) {
 			// never runs ffmpeg, and this row would boot instead of failing.
 			scripts: map[string]string{"ffprobe": "exit 0", "ffmpeg": "exit 1"},
 			want:    media.ErrExtractArgvRejected,
+		},
+		{
+			name: "an ffmpeg that extracts but cannot convert subtitles",
+			// An ffmpeg that answers every thumbnail self-check and refuses the
+			// one run that names the webvtt encoder — a build without it. The
+			// converter's own check is what has to catch that, after the
+			// thumbnailer has been built over the same binary (#607).
+			scripts: map[string]string{"ffprobe": "exit 0",
+				"ffmpeg": "case \"$*\" in *webvtt*) exit 1;; esac\nexit 0"},
+			want: media.ErrConvertArgvRejected,
 		},
 	}
 

@@ -58,9 +58,10 @@ type SeriesRepo struct {
 // creates a new series and leaves the old one for the scan's removal pass,
 // which is the same thing that happens on disk.
 //
-// series.Genres is ignored: a series' genres are never stored, only rolled up
-// from its episodes' when it is read (seriesGenreRollup), and the returned
-// value carries whatever Genres it was given.
+// series.FolderGenres replaces the series' stored folder genres whole, in the
+// same transaction as its row. series.Genres is ignored: the list a client
+// sees is resolved when the series is read (effectiveSeriesGenres), and the
+// returned value carries whatever Genres it was given.
 func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library.Series, error) {
 	var stored library.Series
 
@@ -101,7 +102,10 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 			stored.ID, stored.LibraryID, stored.FolderName, stored.Title,
 			nullInt(stored.Year), nullString(stored.ImageID), nullString(stored.Description),
 			formatTime(stored.AddedAt), formatTime(stored.UpdatedAt))
-		return err
+		if err != nil {
+			return err
+		}
+		return replaceGenres(ctx, tx, seriesGenres, stored.ID, existingID != "", stored.FolderGenres)
 	})
 	if err != nil {
 		return library.Series{}, fmt.Errorf("writing a series: %w", err)
@@ -121,9 +125,9 @@ func (r *SeriesRepo) Upsert(ctx context.Context, series library.Series) (library
 // Series.UpdatedAt is specified as an aggregate — the last time the series or
 // any of its episodes changed — so that a client can tell a series gained an
 // episode without fetching it. Nothing else in this repository can express
-// that: Upsert rewrites title, year and image, so re-stamping through it would
-// make the scanner write three values it did not intend to write in order to
-// move the one it did, and would report an episode having moved as a change to
+// that: Upsert rewrites title, year, image, description and folder genres, so
+// re-stamping through it would make the scanner write values it did not intend
+// to write in order to move the one it did, and would report an episode having moved as a change to
 // the series' own content.
 //
 // A series that is not there is not an error. The scanner only touches series
@@ -208,14 +212,20 @@ func (r *SeriesRepo) Get(ctx context.Context, id string) (library.Series, error)
 	if err != nil {
 		return library.Series{}, err
 	}
-	series.Genres = genres[series.ID]
+	folder, err := r.loadFolderGenres(ctx, `g.series_id = ?`, id)
+	if err != nil {
+		return library.Series{}, err
+	}
+	series.FolderGenres = folder[series.ID]
+	series.Genres = effectiveSeriesGenres(genres[series.ID], series.FolderGenres)
 	return series, nil
 }
 
 // List returns series ordered by title, excluding one with no live episode.
 // An empty libraryID lists every series in the collection. See
 // liveEpisodeExists. Each carries its genres, rolled up by one query for the
-// whole listing — see seriesGenreRollup.
+// whole listing — see seriesGenreRollup — and its folder genres by one more,
+// the first winning wherever it names anything (effectiveSeriesGenres).
 func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Series, error) {
 	query := `SELECT ` + seriesColumns + ` FROM series s WHERE ` + liveEpisodeExists
 	var args []any
@@ -253,8 +263,14 @@ func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Seri
 	if err != nil {
 		return nil, err
 	}
+	scope, scopeArgs := folderScope(libraryID)
+	folder, err := r.loadFolderGenres(ctx, scope, scopeArgs...)
+	if err != nil {
+		return nil, err
+	}
 	for i := range all {
-		all[i].Genres = genres[all[i].ID]
+		all[i].FolderGenres = folder[all[i].ID]
+		all[i].Genres = effectiveSeriesGenres(genres[all[i].ID], all[i].FolderGenres)
 	}
 	return all, nil
 }
@@ -264,8 +280,9 @@ func (r *SeriesRepo) List(ctx context.Context, libraryID string) ([]library.Seri
 // needs every series row that exists — including one whose episodes are all
 // currently tombstoned — to tell a genuinely new series from one whose files
 // have merely vanished and may yet return. See MovieRepo.ListIncludingTombstoned
-// for the identical reasoning applied to films. Genres are left nil: the
-// scanner never writes or compares a series' genres, so the rollup would be a
+// for the identical reasoning applied to films. FolderGenres are filled, because
+// the scanner compares them to decide whether a series changed; Genres are left
+// nil, because it never compares the rolled-up list, so the rollup would be a
 // query per scan for nothing.
 func (r *SeriesRepo) ListIncludingTombstoned(ctx context.Context, libraryID string) ([]library.Series, error) {
 	query := `SELECT ` + seriesColumns + ` FROM series s`
@@ -293,7 +310,45 @@ func (r *SeriesRepo) ListIncludingTombstoned(ctx context.Context, libraryID stri
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing series: %w", translate(err))
 	}
+
+	scope, scopeArgs := folderScope(libraryID)
+	folder, err := r.loadFolderGenres(ctx, scope, scopeArgs...)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		all[i].FolderGenres = folder[all[i].ID]
+	}
 	return all, nil
+}
+
+// loadFolderGenres reads the stored tvshow.nfo genres of every series a query
+// scopes to, keyed by series. scope is a WHERE condition on the genre alias g
+// and the series alias s, and args are its parameters — the same shape
+// seriesGenreRollup takes, so Get and the listings share one statement. Like
+// MovieRepo.list's genre query it takes no notice of tombstones: a series the
+// listing left out is simply never looked up.
+func (r *SeriesRepo) loadFolderGenres(ctx context.Context, scope string, args ...any) (map[string][]string, error) {
+	folder, err := loadGenres(ctx, r.db.reader, `
+		SELECT g.series_id, g.genre
+		  FROM series_genre g
+		  JOIN series s ON s.id = g.series_id
+		 WHERE `+scope+`
+		 ORDER BY g.series_id, g.position`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading series' folder genres: %w", translate(err))
+	}
+	return folder, nil
+}
+
+// folderScope is loadFolderGenres' scope and arguments for a listing: every
+// series under libraryID, or under every root for an empty one — a tautology
+// rather than a missing WHERE, as List's rollup scope is.
+func folderScope(libraryID string) (string, []any) {
+	if libraryID == "" {
+		return `1 = 1`, nil
+	}
+	return `s.library_id = ?`, []any{libraryID}
 }
 
 // scanSeries reads one series row in seriesColumns order.

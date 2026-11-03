@@ -80,7 +80,7 @@ func TestRunDescriptorSelfCheckCannotStageTheThrowawayFile(t *testing.T) {
 	binary, argvPath := exitingBinary(t, "ffprobe", "", "", 0)
 	unstageableTempDir(t)
 
-	stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary,
+	stdout, stderr, timedOut, err := runDescriptorSelfCheck(t.Context(), binary, descriptorCheckContent,
 		func(string) []string { return []string{"-v", "error"} })
 
 	if !errors.Is(err, errDescriptorCheckNotStaged) {

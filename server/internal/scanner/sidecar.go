@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/media"
 	"github.com/juthoff/Media-Player/server/internal/naming"
@@ -45,6 +47,20 @@ const (
 	seasonSidecarName = "season"
 )
 
+// sidecarRole is which kind of title a sidecar describes, as sidecarKey
+// decides it, so readSidecars can tell what to keep from it without
+// re-deriving that from the shape of the key.
+type sidecarRole int
+
+const (
+	// fileSidecar is a media file's own .nfo: a movie's or an episode's.
+	fileSidecar sidecarRole = iota
+	// seriesSidecar is a series folder's tvshow.nfo.
+	seriesSidecar
+	// seasonSidecar is a season folder's season.nfo.
+	seasonSidecar
+)
+
 // descriptions is what one root's sidecars said — their plots and their genres
 // — as readSidecars gathered it and as the title passes read it through
 // resolve, resolveTagged and resolveGenres. A nil *descriptions is a root with
@@ -56,9 +72,10 @@ type descriptions struct {
 	// series folder, slash, season folder — for season.nfo.
 	text map[string]string
 	// genres holds each sidecar's genres, split by naming.SplitGenres and
-	// keyed as text is. A sidecar that names none has no entry. Only the keys
-	// of a movie's or an episode's own .nfo are ever looked up: a series'
-	// genres are its episodes', and a season has none.
+	// keyed as text is. A sidecar that names none has no entry. A movie's or
+	// an episode's own .nfo and a series' tvshow.nfo keep theirs — the series'
+	// being the fallback for when none of its episodes names any (ADR 0024) —
+	// and a season.nfo's are never held, since a season has no genres.
 	genres map[string][]string
 	// unreadable holds the same keys for every sidecar that could not be
 	// read for a reason that says nothing about its content, so the title
@@ -171,7 +188,8 @@ func (d *descriptions) resolveGenres(key string, tag *string, stored []string) [
 // base names: a film could be called either.
 //
 // A sidecar's genres are kept beside its text, under the same key, and count
-// against the same maxDescriptionBytesPerRoot budget.
+// against the same maxDescriptionBytesPerRoot budget — except a season.nfo's,
+// which nothing looks up.
 //
 // What a read's failure means is media.ReadSidecar's to say and this
 // function's to classify. ErrNoDescription and ErrSidecarTooLarge are facts
@@ -206,7 +224,7 @@ func (s *Scanner) readSidecars(
 		if ctx.Err() != nil {
 			return result
 		}
-		key, ok := sidecarKey(relPath, lib.Type, index)
+		key, role, ok := sidecarKey(relPath, lib.Type, index)
 		if !ok {
 			continue
 		}
@@ -229,11 +247,9 @@ func (s *Scanner) readSidecars(
 				result.text[key] = sidecar.Plot
 				heldBytes += len(sidecar.Plot)
 			}
-			// Only a media file's own sidecar keeps its genres: a folder's
-			// tvshow.nfo or season.nfo keys a folder, which no title pass looks
-			// genres up by, so holding them would spend the budget on nothing.
-			// A file's key is its path in current; a folder's never is.
-			if _, ownsFile := current[key]; !ownsFile {
+			// A season has no genres, so a season.nfo's would spend the budget
+			// on a key no title pass looks up.
+			if role == seasonSidecar {
 				continue
 			}
 			if genres := naming.SplitGenres(sidecar.Genres...); genres != nil {
@@ -266,9 +282,13 @@ func (s *Scanner) readSidecars(
 // sidecarIndex is what sidecarKey needs to know about a root's media files:
 // each path without its extension, and the folders that hold one.
 type sidecarIndex struct {
-	// byBase maps a media file's path without extension to the path itself,
-	// first in path order winning where two share a base.
+	// byBase maps a media file's path without extension, byte for byte as the
+	// walk found it, to the path itself, first in path order winning where two
+	// share a base. Lookups go through fileFor.
 	byBase map[string]string
+	// byNFCBase is byBase keyed in Unicode NFC instead, the fallback fileFor
+	// tries when no base matches byte for byte (#625).
+	byNFCBase map[string]string
 	// dirs holds every directory a media file sits in directly.
 	dirs map[string]struct{}
 	// tops holds every top-level folder with a media file anywhere under it.
@@ -281,14 +301,19 @@ type sidecarIndex struct {
 // rescan rewrite a row on a coin toss.
 func indexForSidecars(current map[string]library.MediaFile) sidecarIndex {
 	index := sidecarIndex{
-		byBase: make(map[string]string, len(current)),
-		dirs:   make(map[string]struct{}),
-		tops:   make(map[string]struct{}),
+		byBase:    make(map[string]string, len(current)),
+		byNFCBase: make(map[string]string, len(current)),
+		dirs:      make(map[string]struct{}),
+		tops:      make(map[string]struct{}),
 	}
 	for _, relPath := range slices.Sorted(maps.Keys(current)) {
 		base := strings.TrimSuffix(relPath, path.Ext(relPath))
 		if _, taken := index.byBase[base]; !taken {
 			index.byBase[base] = relPath
+		}
+		nfc := norm.NFC.String(base)
+		if _, taken := index.byNFCBase[nfc]; !taken {
+			index.byNFCBase[nfc] = relPath
 		}
 		index.dirs[path.Dir(relPath)] = struct{}{}
 		if top, _, nested := strings.Cut(relPath, "/"); nested {
@@ -299,8 +324,8 @@ func indexForSidecars(current map[string]library.MediaFile) sidecarIndex {
 }
 
 // sidecarKey decides which title the sidecar at relPath describes, as the
-// key descriptions stores it under, and reports false for one that describes
-// nothing the index will hold.
+// key descriptions stores it under, and which kind of title that is, and
+// reports false for one that describes nothing the index will hold.
 //
 // In a series root a tvshow.nfo directly under a top-level folder keys that
 // folder when a media file sits anywhere beneath it, and a season.nfo
@@ -309,8 +334,9 @@ func indexForSidecars(current map[string]library.MediaFile) sidecarIndex {
 // or in a folder holding no media — is an orphan, since the series layout
 // is strictly folder, season folder, file. Any other name, in either kind of
 // root, is a media file's sidecar and keys the file sharing its path without
-// extension.
-func sidecarKey(relPath string, kind library.Type, index sidecarIndex) (string, bool) {
+// extension, as fileFor matches it. The folder names are
+// compared as written, since reconcileSeries looks them up as written.
+func sidecarKey(relPath string, kind library.Type, index sidecarIndex) (string, sidecarRole, bool) {
 	base := strings.TrimSuffix(relPath, path.Ext(relPath))
 	if kind == library.TypeSeries {
 		dir := path.Dir(relPath)
@@ -321,13 +347,32 @@ func sidecarKey(relPath string, kind library.Type, index sidecarIndex) (string, 
 			// tops holds top-level segments only, so membership is also the
 			// depth check.
 			_, held := index.tops[dir]
-			return dir, held
+			return dir, seriesSidecar, held
 		case seasonSidecarName:
 			// dirs holds a folder at any depth, so the depth is checked here.
 			_, held := index.dirs[dir]
-			return dir, held && strings.Count(dir, "/") == 1
+			return dir, seasonSidecar, held && strings.Count(dir, "/") == 1
 		}
 	}
-	file, ok := index.byBase[base]
+	file, ok := index.fileFor(base)
+	return file, fileSidecar, ok
+}
+
+// fileFor returns the media file whose path without extension is base,
+// reporting false when there is none.
+//
+// A byte-for-byte match wins; failing one, base is compared in Unicode NFC, so
+// a sidecar finds its video whichever form each name was written in — a Mac
+// writing over SMB leaves Café decomposed beside a video another client named
+// precomposed (#625). Two names differing only in normalisation are one name
+// to a viewer and, on a Mac's own disk, to the filesystem too. The exact match
+// goes first because a Linux share can hold both forms as two videos, and
+// then each keeps the sidecars spelled exactly like it. On a string already in
+// NFC, the ordinary case, norm returns it without allocating.
+func (index sidecarIndex) fileFor(base string) (string, bool) {
+	if file, ok := index.byBase[base]; ok {
+		return file, true
+	}
+	file, ok := index.byNFCBase[norm.NFC.String(base)]
 	return file, ok
 }

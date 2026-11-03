@@ -49,6 +49,8 @@
 //   - NewThumbnailer and Extract, which thumbnail_test.go drives against the
 //     same fake standing in for ffmpeg, and thumbnail_unix_test.go for the
 //     entries that are not regular files.
+//   - NewSubtitleConverter, ConvertTrack and ConvertSidecar, which
+//     webvtt_test.go drives against the same fake standing in for ffmpeg.
 //   - What the descriptor both of them hand their child actually resolves to,
 //     which descriptor_test.go covers against the same fake.
 //   - Real ffprobe, which integration_test.go covers when the binary is there.
@@ -145,9 +147,11 @@ func recordingLogger() (*slog.Logger, func() string) {
 	return slog.New(slog.NewTextHandler(buf, nil)), buf.String
 }
 
-// fakeOptions describes one canned ffprobe run.
+// fakeOptions describes one canned run of the fake binary, whether it stands
+// in for ffprobe (newFake) or for ffmpeg (newFakeExtract, newFakeConvert).
 type fakeOptions struct {
-	// stdout is the document the fake prints, normally an ffprobe JSON body.
+	// stdout is the document the fake prints: an ffprobe JSON body, JPEG bytes
+	// or WebVTT text, depending on which binary it stands in for.
 	stdout string
 	// stderr is what it prints as diagnostics.
 	stderr string
@@ -164,9 +168,10 @@ type fakeOptions struct {
 	// the argument after -i, or the last argument when there is none — instead
 	// of the canned stdout, so that a scenario can ask what that operand
 	// actually resolves to inside the child process rather than only what it
-	// spelled in the argv. See descriptor_test.go, which is the only caller:
-	// with the operand being /dev/fd/3 (#95), the bytes that come back are the
-	// file this package opened, and they come back through no other route.
+	// spelled in the argv. See descriptor_test.go, and webvtt_test.go's
+	// TestConvertReadsTheDescriptor: with the operand being /dev/fd/3 (#95),
+	// the bytes that come back are the file this package opened, and they come
+	// back through no other route.
 	//
 	// Ignored when bulkKiB is set, which prints filler instead of reading
 	// anything at all.
@@ -174,9 +179,11 @@ type fakeOptions struct {
 	// killWithSignal makes the fake kill itself rather than exit, standing in
 	// for the OOM killer taking ffprobe on a Pi.
 	killWithSignal bool
-	// timeout is Options.Timeout. Zero selects the package's own default.
+	// timeout is the Timeout of whichever options type the fake is built
+	// with. Zero selects the package's own default.
 	timeout time.Duration
-	// logger is Options.Logger. Nil selects a logger that records nothing.
+	// logger is that options type's Logger. Nil selects a logger that records
+	// nothing.
 	logger *slog.Logger
 	// recordUlimitV makes the fake also capture "ulimit -v" from inside its
 	// own shell, into a sibling file a scenario can read back through
@@ -712,6 +719,14 @@ func checkSubtitleTracks(t *testing.T, got, want []media.SubtitleTrack) {
 		}
 		if g.Forced != w.Forced {
 			t.Errorf("Info.SubtitleTracks[%d].Forced = %t, want %t", i, g.Forced, w.Forced)
+		}
+		if g.HearingImpaired != w.HearingImpaired {
+			t.Errorf("Info.SubtitleTracks[%d].HearingImpaired = %t, want %t",
+				i, g.HearingImpaired, w.HearingImpaired)
+		}
+		if !equal(g.UnsupportedReason, w.UnsupportedReason) {
+			t.Errorf("Info.SubtitleTracks[%d].UnsupportedReason = %s, want %s",
+				i, show(g.UnsupportedReason), show(w.UnsupportedReason))
 		}
 	}
 }

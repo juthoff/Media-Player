@@ -54,9 +54,10 @@ var (
 	// and carries on.
 	ErrNoDescription = errors.New("media: the sidecar carries no description")
 
-	// ErrSidecarTooLarge reports that the sidecar is larger than
-	// maxSidecarBytes and was not read. Nothing that size is a plot, so it is
-	// a fact about the file's content on the same terms as ErrNoDescription.
+	// ErrSidecarTooLarge reports that the sidecar is larger than its kind's
+	// cap — maxSidecarBytes for a .nfo, MaxSubtitleSidecarBytes for a subtitle
+	// file — and was not read. Nothing that size is a plot or a subtitle, so it
+	// is a fact about the file's content on the same terms as ErrNoDescription.
 	ErrSidecarTooLarge = errors.New("media: the sidecar exceeded the size limit")
 )
 
@@ -121,16 +122,8 @@ var lineBreakElements = map[string]bool{
 // names the file: a scan logs these beside a library name, and the package
 // rule pathFree states applies.
 func ReadSidecar(ctx context.Context, rootPath, relPath string) (Sidecar, error) {
-	if !filepath.IsAbs(rootPath) {
-		return Sidecar{}, errors.New("media: an absolute library root is required")
-	}
-	// Cleaned before the locality check, for the reason Extract's identical
-	// lines give (#327).
-	name := filepath.Clean(filepath.FromSlash(relPath))
-	if !filepath.IsLocal(name) {
-		return Sidecar{}, errors.New("media: a path inside the library root is required")
-	}
-	if err := ctx.Err(); err != nil {
+	name, err := localName(ctx, rootPath, relPath)
+	if err != nil {
 		return Sidecar{}, err
 	}
 
@@ -155,6 +148,29 @@ func ReadSidecar(ctx context.Context, rootPath, relPath string) (Sidecar, error)
 	decoder.CharsetReader = sidecarCharset
 
 	return readRoot(decoder)
+}
+
+// localName is the checks every open of a file by its stored path makes
+// before it touches the share — a sidecar's, and a media file's in the
+// subtitle conversion: rootPath absolute, relPath cleaned and then checked
+// local, and ctx not yet done. It returns the cleaned, OS-separated name
+// openInRoot takes.
+//
+// Cleaned before the locality check, for the reason Extract's identical lines
+// give (#327). The errors name neither path, for the reason ReadSidecar's doc
+// gives.
+func localName(ctx context.Context, rootPath, relPath string) (string, error) {
+	if !filepath.IsAbs(rootPath) {
+		return "", errors.New("media: an absolute library root is required")
+	}
+	name := filepath.Clean(filepath.FromSlash(relPath))
+	if !filepath.IsLocal(name) {
+		return "", errors.New("media: a path inside the library root is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // Sidecar is what one .nfo sidecar says about its title, as ReadSidecar read

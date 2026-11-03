@@ -9,11 +9,12 @@ import (
 	"golang.org/x/text/language"
 )
 
-// MaxGenres is the most genres one title carries: a film's or an episode's, as
-// naming.SplitGenres cuts them, and a series' as RollupGenres cuts its union of
-// theirs. A tagger's ©gen names one to three; the cap bounds the rows a planted
-// tag or sidecar can cost a title and the array a response carries for a
-// series of many differently tagged episodes. It is the contract's maxItems
+// MaxGenres is the most genres one title carries: a film's, an episode's or a
+// series folder's tvshow.nfo list, as naming.SplitGenres cuts them, and a
+// series' as RollupGenres cuts the union of its episodes'. A tagger's ©gen
+// names one to three; the cap bounds the rows a planted tag or sidecar can
+// cost a title and the array a response carries for a series of many
+// differently tagged episodes. It is the contract's maxItems
 // for the Genres array, which internal/scanner's contract test holds it to.
 const MaxGenres = 16
 
@@ -29,9 +30,11 @@ func GenreKey(genre string) string {
 	return cases.Fold().String(genre)
 }
 
-// RollupGenres is the genres of a series: every genre any of its episodes
-// carries, ordered by how many episodes carry it, most first, and then
-// alphabetically, cut to MaxGenres (#600). Alphabetically means by the
+// RollupGenres is the genres of a series as its episodes give them: every genre
+// any of its episodes carries, ordered by how many episodes carry it, most
+// first, and then alphabetically, cut to MaxGenres (#600). It is the whole of
+// Series.Genres whenever it names anything; only its nil result lets the
+// series fall back to its FolderGenres (ADR 0024). Alphabetically means by the
 // language-neutral Unicode collation, ignoring case, so "Ärzte" sorts beside
 // "Abenteuer" rather than after "Zombie" as a byte comparison would put it;
 // two keys the collation calls equal fall back to byte order, so the result

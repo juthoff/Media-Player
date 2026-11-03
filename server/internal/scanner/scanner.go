@@ -51,8 +51,10 @@ type Options struct {
 	// ThumbnailDir is where generated thumbnails are cached, as
 	// config.ThumbnailDir supplies it. Required when Thumbnailer is set.
 	ThumbnailDir string
-	// ThumbnailConcurrency is how many frames may be extracted at once. Zero or
-	// negative selects defaultThumbnailConcurrency.
+	// ThumbnailConcurrency is how many frames may be extracted at once, and
+	// equally how many subtitle tracks may be converted at once — the two passes
+	// run one after the other and share the bound. Zero or negative selects
+	// defaultThumbnailConcurrency.
 	ThumbnailConcurrency int
 	// ImageIDKey is what library.ImageID computes every thumbnail id with, as
 	// library.DeriveImageIDKey supplies it — New refuses any key
@@ -75,6 +77,26 @@ type Options struct {
 	// zeroes it after New returns changes what this Scanner mints, silently and
 	// for every id after the change.
 	ImageIDKey []byte
+	// SubtitleConverter turns a subtitle track into WebVTT with ffmpeg (#607,
+	// ADR 0019). Nil is legal and means this deployment converts no subtitles,
+	// on Thumbnailer's terms: cmd/mediaserver passes nil whenever it passes a
+	// nil Thumbnailer, since both need the same ffmpeg and the same signing
+	// key. A scan without one indexes and reports exactly as it otherwise
+	// would, and every row keeps whatever cached name it already held.
+	SubtitleConverter *media.SubtitleConverter
+	// SubtitleDir is where converted subtitles are cached, as
+	// config.SubtitleDir supplies it — its own directory beside the thumbnail
+	// cache, never the same one. Required when SubtitleConverter is set.
+	SubtitleDir string
+	// SubtitleIDKey is what library.SubtitleID names every cached subtitle
+	// with, as library.DeriveSubtitleIDKey supplies it. Required when
+	// SubtitleConverter is set and refused on library.ValidateSubtitleIDKey's
+	// rule; unlike ImageIDKey it is not required otherwise, because a name is
+	// derived from converted bytes and never recomputed from a row, so a scan
+	// with no converter has nothing to mint and protects the previous scan's
+	// cached files through the rows that name them. Retained, not copied, on
+	// ImageIDKey's terms.
+	SubtitleIDKey []byte
 	// NumberingOverrides forces the numbering mode internal/naming would
 	// otherwise detect, for named series and seasons, as
 	// config.Library.NumberingOverrides supplies it — keyed by library name,
@@ -151,6 +173,14 @@ type Scanner struct {
 	// its bytes but not its length, and the length is all ImageID checks, so a
 	// key New accepted is never refused mid-scan.
 	imageIDKey []byte
+	// subtitleConverter converts subtitle tracks, or is nil when this
+	// deployment converts none; see Options.SubtitleConverter.
+	subtitleConverter *media.SubtitleConverter
+	// subtitleDir is where converted subtitles are cached.
+	subtitleDir string
+	// subtitleIDKey is Options.SubtitleIDKey, unchanged and uncopied, on
+	// imageIDKey's terms.
+	subtitleIDKey []byte
 	// numberingOverrides is Options.NumberingOverrides, unchanged. Reads
 	// against a nil map are safe, so reconcileSeries needs no separate check
 	// for a Scanner with none configured.
@@ -199,12 +229,14 @@ type Scanner struct {
 
 // New builds a Scanner over an open index.
 //
-// It refuses six things, all of them programming faults rather than
+// It refuses eight things, all of them programming faults rather than
 // deployment ones: a nil index, a nil logger, an empty extension list — a
 // scanner that indexes nothing would report a whole library as unmatched —
-// a Thumbnailer with no ThumbnailDir to put its output in, an ImageIDKey
-// library.ImageID would refuse, and a NumberingOverrides entry naming a mode
-// outside the two this package's own numbering logic resolves to. The
+// a Thumbnailer with no ThumbnailDir to put its output in, a
+// SubtitleConverter with no SubtitleDir, an ImageIDKey library.ImageID would
+// refuse, a SubtitleConverter beside a SubtitleIDKey library.SubtitleID would
+// refuse, and a NumberingOverrides entry naming a mode outside the two this
+// package's own numbering logic resolves to. The
 // Thumbnailer/ThumbnailDir pair is a pairing rather than a requirement of
 // either alone: a nil Thumbnailer is legal and means this deployment generates
 // no thumbnails, but one that exists with nowhere to write would fail per
@@ -238,12 +270,21 @@ func New(opts Options) (*Scanner, error) {
 		return nil, errors.New("scanner: at least one file extension is required")
 	case opts.Thumbnailer != nil && opts.ThumbnailDir == "":
 		return nil, errors.New("scanner: a thumbnail cache directory is required alongside a thumbnailer")
+	case opts.SubtitleConverter != nil && opts.SubtitleDir == "":
+		return nil, errors.New("scanner: a subtitle cache directory is required alongside a subtitle converter")
 	}
 	// library's own rule rather than one restated here, so the key New
 	// accepts and the key every scan then mints under cannot be judged by two
 	// rules that drift apart.
 	if err := library.ValidateImageIDKey(opts.ImageIDKey); err != nil {
 		return nil, fmt.Errorf("scanner: a usable image-id key is required: %w", err)
+	}
+	// Paired with the converter rather than unconditional, for the reason
+	// Options.SubtitleIDKey gives.
+	if opts.SubtitleConverter != nil {
+		if err := library.ValidateSubtitleIDKey(opts.SubtitleIDKey); err != nil {
+			return nil, fmt.Errorf("scanner: a usable subtitle-id key is required alongside a subtitle converter: %w", err)
+		}
 	}
 
 	if err := validateNumberingOverrides(opts.NumberingOverrides); err != nil {
@@ -288,6 +329,9 @@ func New(opts Options) (*Scanner, error) {
 		thumbnailDir:         opts.ThumbnailDir,
 		thumbnailConcurrency: thumbnailConcurrency,
 		imageIDKey:           opts.ImageIDKey,
+		subtitleConverter:    opts.SubtitleConverter,
+		subtitleDir:          opts.SubtitleDir,
+		subtitleIDKey:        opts.SubtitleIDKey,
 		numberingOverrides:   opts.NumberingOverrides,
 		bareSeasonFolders:    opts.BareSeasonFolders,
 		roots:                roots,
@@ -654,7 +698,8 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 	// a root's behalf when its failure left it out of blocking, and the ones
 	// protectSurvivors added on behalf of a row a reconciled or truncated root
 	// left unconfirmed. The sweep spares all of them alongside the ones the
-	// rows name.
+	// rows name. Every subtitle this run converted or found cached joins the
+	// same set (convertSubtitles), under names a frame's cannot collide with.
 	produced := make(map[string]struct{})
 
 	for _, root := range roots {
@@ -701,7 +746,12 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 	// have the log describe a run that was never refused for that reason.
 	runErr := s.ctx.Err()
 	if sweepable(mode, blocking, runErr) {
+		// Both caches under the one decision: the argument sweepable makes is
+		// about whether every root reconciled, which is the same question for a
+		// frame and for a subtitle. One produced set serves both, since the two
+		// kinds of name cannot collide.
 		s.sweepThumbnails(s.ctx, produced)
+		s.sweepSubtitles(s.ctx, produced)
 	} else {
 		// Said out loud, because a suppressed sweep is otherwise invisible: the
 		// scan reports success, the cache keeps growing, and nothing connects the
@@ -710,7 +760,7 @@ func (s *Scanner) scanAll(roots []library.Library, mode scanMode) (*Report, stri
 		// cannot untangle from what the referenced set now shows. Naming the
 		// clause that failed is what makes that diagnosable rather than
 		// mysterious.
-		s.logger.InfoContext(s.ctx, "the thumbnail cache was not swept",
+		s.logger.InfoContext(s.ctx, "the thumbnail and subtitle caches were not swept",
 			"reason", sweepBlockedBy(mode, blocking, runErr))
 	}
 

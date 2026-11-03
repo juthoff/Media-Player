@@ -6,10 +6,10 @@ import (
 	"runtime"
 )
 
-// The two names New and NewThumbnailer identify themselves by when they call
-// resolveTrampolineSelf, which reports whichever it was given as the
-// "subsystem" attribute of its degradation log line — the one line an
-// operator gets for a memory ceiling that was withdrawn.
+// The names New, NewThumbnailer and NewSubtitleConverter identify themselves
+// by when they call resolveTrampolineSelf, which reports whichever it was
+// given as the "subsystem" attribute of its degradation log line — the one
+// line an operator gets for a memory ceiling that was withdrawn.
 //
 // Constants rather than a literal at each call site, so the spelling an
 // operator greps the journal for is written once and getting it wrong is a
@@ -19,11 +19,15 @@ const (
 	subsystemProbes = "probes"
 	// subsystemExtractions is NewThumbnailer's: the ffmpeg side.
 	subsystemExtractions = "extractions"
+	// subsystemConversions is NewSubtitleConverter's: the same ffmpeg, run
+	// for WebVTT rather than for a frame.
+	subsystemConversions = "conversions"
 )
 
-// resolveTrampolineSelf resolves the path New and NewThumbnailer hand
-// internal/memlimit's trampoline to re-exec — this process's own executable —
-// and returns it together with the ceiling to apply through it. A zero
+// resolveTrampolineSelf resolves the path New, NewThumbnailer and
+// NewSubtitleConverter hand internal/memlimit's trampoline to re-exec — this
+// process's own executable — and returns it together with the ceiling to
+// apply through it. A zero
 // limitBytes is a caller that asked for no ceiling at all: nothing is
 // resolved and both returns are zero.
 //
@@ -33,8 +37,8 @@ const (
 // trampoline's own path could not be resolved" is no more a reason to refuse
 // a boot than a missing ffprobe or ffmpeg is — which cmd/mediaserver already
 // degrades over rather than exiting on. What comes back instead disables the
-// trampoline for this instance (a zero memoryLimit, exactly as an
-// Options.MemoryLimit or ThumbnailOptions.MemoryLimit of zero does), and the
+// trampoline for this instance (a zero memoryLimit, exactly as a zero
+// Options, ThumbnailOptions or SubtitleConverterOptions MemoryLimit does), and the
 // logger is told why, and which construction it happened under. A binary
 // replaced under a live process is not one of those errors: os.Executable
 // still answers, with a path that no longer resolves, which is the case the

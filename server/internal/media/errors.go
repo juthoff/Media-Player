@@ -261,6 +261,34 @@ var (
 	// Only reachable when ThumbnailOptions.MemoryLimit is set and
 	// ThumbnailOptions.SkipArgvSelfCheck is false.
 	ErrExtractMemoryCeilingUnusable = errors.New("media: ffmpeg could not run under the configured memory ceiling")
+
+	// ErrConvertTooLarge is ErrExtractTooLarge's counterpart for a subtitle
+	// conversion: ffmpeg printed more WebVTT than MaxWebVTTBytes allows. A
+	// feature film's cues are a few hundred kilobytes, so output at the cap is
+	// a file answering with something other than dialogue. It costs the track
+	// its cached subtitle and nothing more.
+	ErrConvertTooLarge = errors.New("media: the converted WebVTT exceeded the size limit")
+
+	// ErrNoWebVTT is ErrNoFrame's counterpart for a conversion: ffmpeg exited
+	// cleanly and what it printed does not begin with the WEBVTT signature. A
+	// track with no cues is not this — the webvtt muxer writes its header
+	// regardless, and such a file is cached — so what it reports is output that
+	// is not a subtitle file at all. Caching it would serve a player something
+	// a <track> element refuses, under a name nothing ever regenerates.
+	ErrNoWebVTT = errors.New("media: ffmpeg produced no WebVTT")
+
+	// ErrConvertArgvRejected is ErrExtractArgvRejected's counterpart for
+	// NewSubtitleConverter: the resolved ffmpeg could not convert a staged
+	// SubRip file through the argv every conversion runs — a build without the
+	// srt demuxer or the webvtt encoder, or one rejecting a flag — found once
+	// at construction rather than once per track per scan for ever.
+	ErrConvertArgvRejected = errors.New("media: ffmpeg could not run the subtitle conversion this package requires")
+
+	// ErrConvertMemoryCeilingUnusable is ErrExtractMemoryCeilingUnusable's
+	// counterpart for NewSubtitleConverter: the configured RLIMIT_AS ceiling is
+	// too tight for ffmpeg to start under the trampoline. Only reachable when
+	// SubtitleConverterOptions.MemoryLimit is set and SkipArgvSelfCheck is not.
+	ErrConvertMemoryCeilingUnusable = errors.New("media: ffmpeg could not convert subtitles under the configured memory ceiling")
 )
 
 // ProbeError reports that ffprobe ran and refused the file — it is not media,
@@ -398,7 +426,9 @@ func descriptorOpenFailed(e *ProbeError) bool {
 }
 
 // ExtractError reports that ffmpeg ran and refused the file — there was no frame
-// in it to grab, or none this build of ffmpeg can decode.
+// in it to grab, or none this build of ffmpeg can decode. SubtitleConverter
+// returns it on the same terms, for a track or sidecar ffmpeg could not turn
+// into WebVTT.
 //
 // It carries only the exit status, where ProbeError also carries a message.
 // ffprobe has -show_error, which states a fault as data on stdout; ffmpeg has
@@ -410,8 +440,10 @@ func descriptorOpenFailed(e *ProbeError) bool {
 // further, so what is left to report out here is the status.
 //
 // That costs nothing this server acts on: unlike a probe failure, which decides
-// whether a file is a title at all, a failed extraction only ever costs a
-// thumbnail. Nothing branches on why.
+// whether a file is a title at all, a failed run only ever costs a thumbnail or
+// one track's cached subtitle. Nothing branches on why; the scanner branches on
+// the type alone, recording a refused conversion's Error text as the track's
+// unsupported reason so it is not retried until the file changes.
 type ExtractError struct {
 	// ExitCode is the status ffmpeg exited with, always positive. A process
 	// killed by a signal never reaches this type — that is ErrExtractInterrupted.
@@ -419,7 +451,7 @@ type ExtractError struct {
 }
 
 // Error renders the fault without disclosing which file it was, so that the
-// string is safe to log beside a title's name.
+// string is safe to log beside a title's name and to store on a subtitle row.
 func (e *ExtractError) Error() string {
 	return fmt.Sprintf("ffmpeg exited with status %d", e.ExitCode)
 }

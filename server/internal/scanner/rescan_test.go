@@ -950,7 +950,7 @@ func TestRescan(t *testing.T) {
 		db := openIndex(t)
 		fake := newFFprobe(t)
 		films := writeTree(t, "Der Schuh des Manitu (2001).mp4")
-		writeUnder(t, films, "Der Schuh des Manitu (2001).srt", []byte("1\n00:00:01,000 --> 00:00:02,000\nHallo\n"))
+		writeUnder(t, films, "Der Schuh des Manitu (2001).jpg", []byte("\xff\xd8\xff\xe0"))
 		series := writeTree(t,
 			"Dark/Staffel 01/01 - Geheimnisse.mp4",
 			"Lose Datei.mp4",
@@ -964,15 +964,15 @@ func TestRescan(t *testing.T) {
 		status := runScan(t, s, scanner.Request{})
 		// The loose file has an extension this server indexes, so the walk counts
 		// it and the probe reads it; what it has not got is a season folder above
-		// it. The subtitle beside the film is neither seen nor indexed, only
+		// it. The cover image beside the film is neither seen nor indexed, only
 		// reported.
 		checkCounts(t, status.Counts, counts{seen: 3, added: 3, unmatched: 2})
 
 		filmReport := unmatchedFor(t, db, roots[0].ID)
 		if len(filmReport) != 1 {
-			t.Fatalf("the movie root reports %v, want the subtitle beside the film", filmReport)
+			t.Fatalf("the movie root reports %v, want the image beside the film", filmReport)
 		}
-		if filmReport[0].Path != "Der Schuh des Manitu (2001).srt" {
+		if filmReport[0].Path != "Der Schuh des Manitu (2001).jpg" {
 			t.Errorf("UnmatchedFile.Path = %q, want the path relative to the root",
 				filmReport[0].Path)
 		}
@@ -994,14 +994,14 @@ func TestRescan(t *testing.T) {
 		}
 
 		// The household reads the report and acts on it.
-		removeUnder(t, films, "Der Schuh des Manitu (2001).srt")
+		removeUnder(t, films, "Der Schuh des Manitu (2001).jpg")
 		renameUnder(t, series, "Lose Datei.mp4", "Dark/Staffel 01/02 - Jetzt richtig.mp4")
 
 		status = runScan(t, s, scanner.Request{})
 		checkCounts(t, status.Counts, counts{seen: 3, added: 1, removed: 1})
 
 		if report := unmatchedFor(t, db, roots[0].ID); len(report) != 0 {
-			t.Errorf("the movie root still reports %v after the subtitle was deleted — a report "+
+			t.Errorf("the movie root still reports %v after the image was deleted — a report "+
 				"that only grows is one nobody can clear", report)
 		}
 		if report := unmatchedFor(t, db, roots[1].ID); len(report) != 0 {
@@ -2813,7 +2813,7 @@ func TestEmptiedRoot(t *testing.T) {
 		t.Parallel()
 
 		movies := writeTree(t, "Kalt ist der Abendhauch (2019).mp4", "Nachtblende.mp4")
-		writeUnder(t, movies, "Beiwerk.srt", []byte("1\n"))
+		writeUnder(t, movies, "Beiwerk.jpg", []byte("\xff\xd8"))
 		series := writeTree(t, "Dark/Staffel 01/01 - Gestern und heute.mp4")
 
 		db := openIndex(t)
@@ -2834,7 +2834,7 @@ func TestEmptiedRoot(t *testing.T) {
 		// down: the directory is there and readable, and holds nothing.
 		removeUnder(t, movies, "Kalt ist der Abendhauch (2019).mp4")
 		removeUnder(t, movies, "Nachtblende.mp4")
-		removeUnder(t, movies, "Beiwerk.srt")
+		removeUnder(t, movies, "Beiwerk.jpg")
 
 		refused := runScan(t, s, scanner.Request{})
 

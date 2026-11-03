@@ -208,6 +208,66 @@ func runSelfCheck(ctx context.Context, binary string, args []string, rejectedErr
 	return nil
 }
 
+// descriptorCheckContent is what the two descriptor self-checks stage behind
+// /dev/fd/3: four zero bytes, not media of any kind. See
+// runDescriptorSelfCheck for why that is the right content for them.
+var descriptorCheckContent = []byte{0, 0, 0, 0}
+
+// convertCheckContent is the SubRip file verifyConvertArgv stages: one cue,
+// enough for the srt demuxer to parse, the subrip decoder to decode and the
+// webvtt encoder and muxer to write — the four pieces a real conversion
+// needs, proven in one run.
+const convertCheckContent = "1\n00:00:00,000 --> 00:00:01,000\nself-check\n"
+
+// verifyConvertArgv is verifyExtractArgv's counterpart for the ffmpeg
+// NewSubtitleConverter resolves. Rather than a synthetic frame it runs the
+// sidecar conversion argv itself, with the srt demuxer, over a staged one-cue
+// SubRip file handed over at /dev/fd/3 — so one run proves the argv is
+// accepted, the demuxer and the webvtt encoder exist in this build, and the
+// descriptor operand opens, which is why the converter has no separate
+// descriptor check. Any failure is a rejection wrapping ErrConvertArgvRejected
+// and carrying ffmpeg's first diagnostic line: unlike the descriptor checks,
+// there is no content refusal to tolerate here, because the content is a
+// valid subtitle a working build converts.
+//
+// The exit status is all that is judged, not the output: a build that exits
+// cleanly is trusted to have written WebVTT, which every real conversion
+// checks for itself (ErrNoWebVTT). That is what lets a stand-in binary that
+// answers any argv with exit 0 construct a converter, as it constructs a
+// Thumbnailer.
+func verifyConvertArgv(ctx context.Context, binary string) error {
+	buildArgs := func(operand string) []string { return webvttArgs(sidecarDemuxers["subrip"], sidecarMapSpec, operand) }
+	// The run is the sidecar conversion itself, so a build that cannot convert
+	// is refused on the exit status alone — see the function comment.
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, []byte(convertCheckContent), buildArgs)
+	switch {
+	case runErr == nil:
+		return nil
+	case timedOut:
+		return fmt.Errorf("%w: %s did not answer a conversion self-test within %s: %w",
+			ErrConvertArgvRejected, binary, selfCheckTimeout, runErr)
+	case errors.Is(runErr, errDescriptorCheckNotStaged):
+		// The deployment was never asked, on the same rule the descriptor
+		// checks apply: a throwaway file this process could not create says
+		// nothing about ffmpeg, and is reported as what it is.
+		return fmt.Errorf("%w: %w", ErrConvertArgvRejected, runErr)
+	}
+	if diagnostic := firstLine(string(stderr)); diagnostic != "" {
+		return fmt.Errorf("%w (%s): %s", ErrConvertArgvRejected, binary, diagnostic)
+	}
+	return fmt.Errorf("%w (%s): %v", ErrConvertArgvRejected, binary, runErr)
+}
+
+// verifyConvertMemoryCeiling is verifyExtractMemoryCeiling's counterpart for
+// NewSubtitleConverter, run when SubtitleConverterOptions.MemoryLimit is
+// nonzero. It runs the same synthetic-frame argv the extraction ceiling check
+// runs, because what it proves is that this ffmpeg starts under the ceiling
+// at all, not which argv it is given. An error wraps
+// ErrConvertMemoryCeilingUnusable.
+func verifyConvertMemoryCeiling(ctx context.Context, self, binary string, memoryLimit uint64) error {
+	return runTrampolineSelfCheck(ctx, self, binary, memoryLimit, extractArgvSelfCheckArgs(), ErrConvertMemoryCeilingUnusable)
+}
+
 // verifyProbeMemoryCeiling proves that the resolved ffprobe can still start
 // under self, binary and memoryLimit — the exact self/binary/memoryLimit
 // triple Prober.run builds into a trampoline exec once memoryLimit is
@@ -313,7 +373,7 @@ func runTrampolineSelfCheck(ctx context.Context, self, binary string, memoryLimi
 // logged first: unlike an ordinary content refusal, this leaves #324's
 // protection silently withdrawn, and logger is what lets an operator notice.
 func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logger) error {
-	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, probeArgs)
+	stdout, _, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, probeArgs)
 	if runErr == nil {
 		return nil
 	}
@@ -380,7 +440,7 @@ func verifyProbeDescriptor(ctx context.Context, binary string, logger *slog.Logg
 // logged first, on the same rule verifyProbeDescriptor documents.
 func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Logger) error {
 	buildArgs := func(operand string) []string { return thumbnailArgs(0, 0, operand) }
-	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, buildArgs)
+	_, stderr, timedOut, runErr := runDescriptorSelfCheck(ctx, binary, descriptorCheckContent, buildArgs)
 	if runErr == nil {
 		return nil
 	}
@@ -426,24 +486,26 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 // extraction, down to building the ExtraFiles slice through attachDescriptor
 // and deriving the argv from its answer rather than from a constant a caller
 // hopes still matches (issue #325) — and returns what the child printed, so
-// verifyProbeDescriptor and verifyExtractDescriptor can each read the one
-// shape of failure they are looking for out of it. probeArgs and the closure
+// verifyProbeDescriptor, verifyExtractDescriptor and verifyConvertArgv can
+// each read the one shape of failure they are looking for out of it. probeArgs and the closure
 // verifyExtractDescriptor builds around thumbnailArgs are both valid
 // buildArgs values, since attachDescriptor's answer is always
 // probeDescriptorPath's own string for the single entry staged here — but
 // nothing here assumes that; a second entry staged ahead of this one would
 // still get the argv it actually needs.
 //
-// The file's content is four zero bytes: not media of any kind, and
-// deliberately so. What this proves is that the descriptor itself opens, not
-// that its content decodes — an ordinary content refusal is success for
+// The file's content is content: for the two descriptor checks
+// descriptorCheckContent, four zero bytes that are not media of any kind, and
+// deliberately so — what those prove is that the descriptor itself opens, not
+// that its content decodes, and an ordinary content refusal is success for
 // either caller's purposes, the same way it would be if the file genuinely
-// held four bytes of noise. It is rewound before the exec, so the child reads
-// those four bytes rather than end-of-file on a platform where /dev/fd hands
-// over this process's own offset (see probeDescriptorPath). Bounded by
-// selfCheckTimeout, the same ceiling runSelfCheck applies, since a binary
-// that never answers here is the same "construction must fail fast" case
-// that timeout already exists for.
+// held four bytes of noise. verifyConvertArgv stages a real SubRip cue
+// instead, because what it proves is the conversion itself. The file is
+// rewound before the exec, so the child reads the content rather than
+// end-of-file on a platform where /dev/fd hands over this process's own
+// offset (see probeDescriptorPath). Bounded by selfCheckTimeout, the same
+// ceiling runSelfCheck applies, since a binary that never answers here is the
+// same "construction must fail fast" case that timeout already exists for.
 //
 // All four returns carry something a caller needs. Whatever the child printed
 // comes back on both streams even when the run failed, because that output is
@@ -455,7 +517,7 @@ func verifyExtractDescriptor(ctx context.Context, binary string, logger *slog.Lo
 // exec'd — and a caller tells the two apart with errors.Is against
 // errDescriptorCheckNotStaged, since only the latter means the deployment
 // itself was never asked anything.
-func runDescriptorSelfCheck(ctx context.Context, binary string, buildArgs func(operand string) []string) (stdout, stderr []byte, timedOut bool, err error) {
+func runDescriptorSelfCheck(ctx context.Context, binary string, content []byte, buildArgs func(operand string) []string) (stdout, stderr []byte, timedOut bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()
 
@@ -468,7 +530,7 @@ func runDescriptorSelfCheck(ctx context.Context, binary string, buildArgs func(o
 	// descriptor at fork, so closing it any earlier leaves nothing at
 	// /dev/fd/3 for binary to open.
 	defer f.Close()
-	if _, err := f.Write([]byte{0, 0, 0, 0}); err != nil {
+	if _, err := f.Write(content); err != nil {
 		return nil, nil, false, fmt.Errorf("writing the throwaway descriptor's content: %w: %w", errDescriptorCheckNotStaged, err)
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {

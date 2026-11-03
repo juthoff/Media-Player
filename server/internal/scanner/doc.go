@@ -56,17 +56,47 @@
 // Each root is walked by hand rather than with filepath.WalkDir: a directory is
 // opened once and read in bounded batches, which answers "is this a directory"
 // without a stat and never holds a whole listing at once. A file is statted only
-// when its extension is one the configuration lists, so a root full of
-// subtitles, artwork and other sidecar files costs a couple of directory reads
-// per directory and nothing more. The one sidecar that is read is a Kodi-style
-// .nfo: the walk collects those by name, and once the removal pass has run a
-// pass of its own (readSidecars) reads each one's plot and genres and hands
-// them to the title passes as the title's description and genres — keyed to
-// the media file sharing its base name, or to the series or season folder for
-// tvshow.nfo and season.nfo (#583, ADR 0016). Only a movie's or an episode's
-// own .nfo supplies genres (#600, ADR 0023). A description or genre the media
-// file embeds outranks its own .nfo; see "Where a title's fields come from"
-// below.
+// when its extension is one the configuration lists or a subtitle file's, so a
+// root full of artwork and other sidecar files costs a couple of directory
+// reads per directory and nothing more. Two kinds of sidecar are collected
+// rather than reported as files this server cannot play.
+//
+// The one sidecar that is read is a Kodi-style .nfo: the walk collects those
+// by name, and once the removal pass has run a pass of its own (readSidecars)
+// reads each one's plot and genres and hands them to the title passes as the
+// title's description and genres — keyed to the media file sharing its base
+// name, or to the series or season folder for tvshow.nfo and season.nfo (#583,
+// ADR 0016). A movie's or an episode's own .nfo supplies that title's genres
+// (#600, ADR 0023), and a series' tvshow.nfo the folder genres its series falls
+// back to when no episode names any (#619, ADR 0024); a season.nfo's genres are
+// dropped. A description or genre the media file embeds outranks its own .nfo;
+// see "Where a title's fields come from" below.
+//
+// The other is a subtitle file — a .srt, .vtt or .ass beside a video, recorded
+// as one of that file's tracks (#606, ADR 0019). Each costs the walk one lstat,
+// for the size and modification time a rescan compares, and a pass after the
+// removal pass (discoverSubtitles) matches it to the media file sharing its
+// base name, either exactly (Casablanca.srt) or once up to two tags are taken
+// off: a language naming.LanguageCode accepts, region and script included
+// (Casablanca.en.srt, Casablanca.pt-BR.srt), and a forced, sdh or cc flag
+// (Casablanca.en.forced.srt, Casablanca.de.sdh.srt), which set the track's
+// Forced and HearingImpaired (#625). A name matches byte for byte first and in
+// Unicode NFC failing that, so a subtitle a Mac wrote decomposed over SMB still
+// finds its precomposed video, and a .nfo too. Anything else is an orphan and
+// is dropped without a report entry; there is no folder-level subtitle the way
+// there is a tvshow.nfo. A matched file is opened — beneath its root, through
+// internal/media, and never read — only when it is new to the index, when its
+// fingerprint disagrees with the stored row or the walk could not take one, or
+// on a full scan; the open is what proves it is a regular file inside the
+// root, and a file over the size cap loses its row.
+// One that cannot be opened keeps whatever row an earlier scan stored, with a
+// debug line per file and one aggregate warning per root, never a finding and
+// never a failed scan: it is not media, and its video plays either way. A
+// title records at most maxSubtitleSidecarsPerFile of them, the first in path
+// order, so the cut is the same every scan. A stored row the walk did not see
+// is deleted only after a complete walk — not truncated, not short of its
+// pruned-byte budget, and not under a skipped subtree — on the same terms
+// removeVanished keeps for media files.
 //
 // An ordinary file or directory whose name starts with "." is never descended
 // into or reported on: a ".DS_Store" or a "._" AppleDouble resource fork is what
@@ -255,6 +285,25 @@
 // same transaction, so an unchanged file keeps the tracks its last probe found
 // and a re-probed one never reads back beside the previous probe's set.
 //
+// A subtitle file beside a video is held to the same pair, against its own row
+// rather than the video's: an unchanged one is not opened again and its row is
+// not written, and a changed one is examined whether or not the video beside it
+// changed. The two kinds of subtitle never reach each other's rows — a re-probe
+// replaces the embedded tracks wholesale and leaves the sidecar ones alone. A
+// full scan opens every one again, and is the one way an unchanged sidecar's
+// row is written: when its stored language or flags are not what the running
+// build reads off its name (#623, #625; see sameLabel).
+//
+// The cached WebVTT of a subtitle track follows the same pair one step on
+// (#607). A converted file is named by its own bytes, so the row holds the
+// name and the pass that converts (convertSubtitles) decides with one stat
+// whether the work is done; the storage layer clears the name, and any
+// recorded conversion failure, in the same transaction that records a moved
+// fingerprint — a changed media file's embedded tracks, a changed sidecar — so
+// a reconversion follows a change and nothing else. A full scan re-probes an
+// unchanged file and converts nothing, but for a sidecar it relabels: that
+// write clears the name too, and the reconversion lands on the name it had.
+//
 // The two are compared as a pair because neither is trustworthy alone across
 // SMB: a NAS-side copy can preserve the modification time, and its granularity
 // is coarse enough to hide two edits within a second. A restore that preserves
@@ -263,23 +312,30 @@
 // "Nearly free" means no probes, and no writes to any file or title row — not a
 // row rewritten, not a timestamp moved, not an identifier re-minted. It does not
 // mean no I/O and it does not mean no writes at all: a no-op rescan still reads
-// every directory and stats every media file over the network, and it still
-// rewrites the root's whole unmatched set, because that set is replaced rather
-// than reconciled.
+// every directory and stats every media and subtitle file over the network,
+// reads every .nfo, reads the root's stored subtitle rows once each for the
+// discovery and the conversion pass, stats every cached subtitle a row names,
+// and still rewrites the root's whole unmatched set, because that set is
+// replaced rather than reconciled. It opens no subtitle file, forks no ffmpeg
+// and writes no subtitle row.
 //
 // # The order the passes run in
 //
 // Per root: walk, load what the index holds, probe what changed, write those
 // rows, remove the files that have gone, cache a thumbnail for each file that
-// has none, write the titles, prune what nothing points at, and record the
-// unmatched set last. None of those commutes.
+// has none, read the .nfo sidecars, write the titles, prune what nothing points
+// at, record the subtitle files, convert the subtitle tracks that have no
+// cached WebVTT yet, and record the unmatched set last. None of those commutes
+// but the subtitle passes, which follow the titles only so that a fault writing
+// them cannot cost the root its titles; the conversion follows the discovery
+// so that the sidecar rows it converts are this scan's.
 //
-// One pass is not per root. Once every root has either been reconciled or
+// Two passes are not per root. Once every root has either been reconciled or
 // failed in a way that is known to have changed nothing about it, and the run
-// has not been cancelled, the thumbnail cache is swept — and it can only run
-// there, because no root can tell whether an identifier belongs to a title
-// under another one. The question it answers has no answer until the last root
-// has finished.
+// has not been cancelled, the thumbnail cache and then the subtitle cache are
+// swept — and they can only run there, because no root can tell whether a
+// name belongs to a title or a track under another one. The question each
+// answers has no answer until the last root has finished.
 //
 // Removal before titles is what makes a renumbered season work. An episode slot
 // is unique within a season, so a file that has gone has to give its slot up
@@ -696,6 +752,59 @@
 // have already written something this run cannot untangle from what the index
 // now shows. A cache directory that does not exist yet is the one silent case,
 // being the ordinary state of a deployment with no ffmpeg.
+//
+// # Subtitles
+//
+// Every text subtitle track a file carries — a mov_text stream the probe
+// listed, or a .srt, .vtt or .ass sidecar the discovery pass recorded — is
+// converted to WebVTT with ffmpeg and cached on the server's own disk, in a
+// directory of its own beside the thumbnails (#607, ADR 0019). How a track is
+// converted is internal/media's business; what this package decides is which
+// tracks are asked about, what a failure costs, and when the work is done.
+//
+// Unlike a frame, a converted subtitle is named by its own bytes under a key of
+// its own, not by the file it came from. The name cannot be recomputed from a
+// row, so the row carries it, and "the work is done" is the row naming a file
+// that is still in the cache — one stat per track per scan. What takes the
+// identifier's place as the change signal is the storage layer: a media file
+// whose size or modification time moved loses its tracks' names in the same
+// transaction that records the new pair, and a sidecar whose pair moved loses
+// its own the same way, so the pass converts exactly what changed and, for an
+// untouched library, nothing. A full scan re-probes every file and converts
+// none but the sidecars it relabels, which matters because pulling one track
+// out of an interleaved MP4 can mean reading across much of it over the
+// network. Content addressing
+// buys two things in return: two identical sidecars share one cached file, and
+// a sidecar that goes away and comes back converts to the name it had.
+//
+// A bitmap track — PGS, DVD, DVB — cannot become text without OCR. The probe
+// records why on the track's row, in the vocabulary a file's own playability
+// reason uses, and the conversion pass skips it on the codec alone rather than
+// on that column, so a row from before the column existed is never forked for
+// either. A track ffmpeg refuses — or whose output is not WebVTT, runs past
+// the cap, or whose sidecar has grown past its own — keeps no name and has
+// "conversion failed: …" recorded in the same column, on both tables, and is
+// not asked again until its file changes and the storage layer clears the
+// reason with the name (conversionFailure). Retrying it every scan would hand
+// a file planted on the share a real cost per track per scan. A failure that
+// says nothing about the track — a deadline, a signal, a share that would not
+// open — records nothing and is asked again next scan, on the same judgement
+// as a frame that could not be grabbed. Either way it is logged without its
+// would-be name, which is the capability that fetches the file.
+//
+// A root's results are written once its conversions are done, in one
+// transaction per table. A scan cancelled part way through still writes what
+// its workers finished, under a context of its own bounded by
+// conversionWriteGrace, because a name lost there is a conversion repeated.
+//
+// The sidecars a root records are bounded twice, per title and in total bytes
+// per root (maxSubtitleSidecarsPerFile, maxSubtitleSidecarBytesPerRoot),
+// since each one recorded is a conversion the scan runs and a file the cache
+// holds; the embedded tracks are bounded by the probe's own stream ceiling.
+// Conversions run under the thumbnail pass's concurrency and memory ceiling,
+// for its reasons. The sweep is the thumbnail sweep's twin over the second
+// directory, with its referenced set read from both subtitle tables and the
+// names a retired track once held deliberately left out of it.
 //
 // # Known and accepted limits
 //
@@ -1247,9 +1356,15 @@
 // and the folder's parsed title when none carries one; the folder name stays
 // the series' key, so a retag renames the row rather than minting a new one.
 // A series' or season's description is its own .nfo's alone, whatever its
-// episodes embed. A series' genres are the reverse: nothing here writes them,
-// and internal/storage rolls them up from its live episodes' genres whenever
-// the series is read, so tvshow.nfo's <genre> elements are never consulted.
+// episodes embed. A series' genres are not written here as a client sees them:
+// internal/storage rolls them up from its live episodes' genres whenever the
+// series is read, and only when that names nothing falls back to the folder
+// genres this package does write — the <genre> elements of the series'
+// tvshow.nfo, kept on the row beside its description and carried forward while
+// that file cannot be read (#619, ADR 0024). The two are never merged, so one
+// genre-tagged episode hides the folder's whole list. A series keyed by its
+// show has no tvshow.nfo and so no fallback, and a season.nfo's genres are
+// never used.
 //
 // A tag is as writable as a filename, so it is held to the same refusals: a
 // title that renders as nothing is no title (naming.EmbeddedTitle), and no tag

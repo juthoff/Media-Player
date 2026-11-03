@@ -42,6 +42,10 @@
 //  9. the contract's cap on a signed URL's life is an hour — checks:
 //     streaming.MaxLifetime against the literal duration the contract states,
 //     which is the bound scenario 7's lifetime rows are written against
+//  10. SubtitleDir places the subtitle cache inside the data directory —
+//     checks: the returned path for the default data directory and for a
+//     configured one, and that it collides with none of the other three
+//     paths, the thumbnail cache above all (#607)
 //
 // Out of scope:
 //   - normalize, which is unexported and observable only through Load; its one
@@ -299,6 +303,36 @@ func TestConfig(t *testing.T) {
 		if cfg.ThumbnailDir() == cfg.IndexPath() || cfg.ThumbnailDir() == cfg.SigningKeyPath() {
 			t.Errorf("ThumbnailDir() = %q, which collides with the index at %q or the signing "+
 				"key at %q", cfg.ThumbnailDir(), cfg.IndexPath(), cfg.SigningKeyPath())
+		}
+	})
+
+	t.Run("SubtitleDir places the subtitle cache inside the data directory", func(t *testing.T) {
+		// Attributes checked: the path returned by SubtitleDir for the default
+		// data directory and for a configured one, and that it differs from the
+		// other three paths.
+		t.Parallel()
+
+		// Its own directory beside the thumbnail cache rather than inside it: ADR
+		// 0019 keeps the two apart so that each sweep deletes only names of the
+		// shape it mints, and so that a subtitle id and an image id never share
+		// a listing.
+		if got, want := config.Defaults().SubtitleDir(),
+			filepath.Join("data", "subtitles"); got != want {
+			t.Errorf("Defaults().SubtitleDir() = %q, want %q", got, want)
+		}
+
+		cfg := config.Defaults()
+		cfg.Data.Dir = filepath.Join("/var", "lib", "mediaplayer")
+		want := filepath.Join("/var", "lib", "mediaplayer", "subtitles")
+		if got := cfg.SubtitleDir(); got != want {
+			t.Errorf("SubtitleDir() = %q, want %q", got, want)
+		}
+		for name, other := range map[string]string{
+			"the index": cfg.IndexPath(), "the signing key": cfg.SigningKeyPath(), "the thumbnail cache": cfg.ThumbnailDir(),
+		} {
+			if cfg.SubtitleDir() == other {
+				t.Errorf("SubtitleDir() = %q, which collides with %s", cfg.SubtitleDir(), name)
+			}
 		}
 	})
 
