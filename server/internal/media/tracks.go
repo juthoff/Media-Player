@@ -70,7 +70,10 @@ type SubtitleTrack struct {
 	Forced bool
 	// HearingImpaired is whether the muxer marked the track as written for deaf
 	// and hard-of-hearing viewers — sounds and speakers described, the SDH of a
-	// disc release — through ffprobe's hearing_impaired disposition.
+	// disc release — through ffprobe's hearing_impaired or captions
+	// disposition. Closed captions count, as a cc sidecar does in the scanner,
+	// and in an MP4 written by ffmpeg the two cannot be told apart anyway:
+	// whichever one its mp4 muxer is given, ffprobe reports both (#632).
 	HearingImpaired bool
 	// UnsupportedReason is WebVTTUnsupportedReason's answer for Codec: nil for
 	// a track the conversion handles, otherwise why it cannot — a bitmap codec
@@ -139,7 +142,8 @@ func audioTracks(streams []probeStream) []AudioTrack {
 }
 
 // subtitleTracks lists every indexed subtitle stream in streams, in ffprobe's
-// order. Nil when there are none.
+// order. Nil when there are none. Either the hearing_impaired or the captions
+// disposition sets HearingImpaired; SubtitleTrack.HearingImpaired says why.
 func subtitleTracks(streams []probeStream) []SubtitleTrack {
 	var tracks []SubtitleTrack
 	for i := range streams {
@@ -154,7 +158,7 @@ func subtitleTracks(streams []probeStream) []SubtitleTrack {
 			Title:           nonBlank(cleanTagLine(tagText(s, "title"))),
 			Default:         s.Disposition.Default == 1,
 			Forced:          s.Disposition.Forced == 1,
-			HearingImpaired: s.Disposition.HearingImpaired == 1,
+			HearingImpaired: s.Disposition.HearingImpaired == 1 || s.Disposition.Captions == 1,
 		}
 		track.UnsupportedReason = WebVTTUnsupportedReason(track.Codec)
 		tracks = append(tracks, track)

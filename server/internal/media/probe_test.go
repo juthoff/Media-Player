@@ -85,7 +85,8 @@
 //     an encrypted one, a default AC-3 track ahead of an AAC one, three subtitle
 //     tracks with their default and forced flags and the bitmap one's
 //     unsupported reason (#607), a hearing-impaired track beside a forced
-//     one (#630), every language tag in its canonical code (eng
+//     one (#630), a captions track and one carrying both flags, each marked
+//     hearing-impaired (#632), every language tag in its canonical code (eng
 //     as en, deu as de, #623), a language key in capitals, a region subtag
 //     kept and upper-cased (pt-br as pt-BR) and a script subtag kept (#625), a
 //     tag with private use, the undetermined language, a language that is no
@@ -949,6 +950,19 @@ const (
 	sdhSubtitleStream = `{"index":7,"codec_type":"subtitle","codec_name":"subrip","codec_tag_string":"[0][0][0][0]",` +
 		`"disposition":{"default":0,"forced":0,"hearing_impaired":1,"attached_pic":0,"still_image":0},` +
 		`"tags":{"language":"eng","title":"SDH"}}`
+	// ccSubtitleStream is a closed-caption track flagged captions alone. No
+	// fixture scenario 20 of integration_test.go muxes reports that shape — an
+	// MP4 track muxed with either flag reports both — so this canned row is the
+	// one place the captions half of the mapping is exercised on its own (#632).
+	ccSubtitleStream = `{"index":8,"codec_type":"subtitle","codec_name":"mov_text","codec_tag_string":"tx3g",` +
+		`"disposition":{"default":0,"forced":0,"hearing_impaired":0,"captions":1,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"eng","title":"CC"}}`
+	// sdhCaptionsSubtitleStream carries both flags at once, the shape scenario
+	// 20 of integration_test.go finds ffprobe reporting for an MP4 track muxed
+	// with either one. It pins that the pair yields one HearingImpaired (#632).
+	sdhCaptionsSubtitleStream = `{"index":9,"codec_type":"subtitle","codec_name":"subrip","codec_tag_string":"[0][0][0][0]",` +
+		`"disposition":{"default":0,"forced":0,"hearing_impaired":1,"captions":1,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"eng"}}`
 	// pgsSubtitleStream is a Blu-ray bitmap subtitle. It is listed like any
 	// other, carrying the UnsupportedReason that says no WebVTT can be made of
 	// it (#607); the file's own verdict is untouched.
@@ -1064,6 +1078,33 @@ func TestProbeTracks(t *testing.T) {
 				SubtitleTracks: []media.SubtitleTrack{
 					{Index: 5, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"), Forced: true},
 					{Index: 7, Codec: ptr("subrip"), Language: ptr("en"), Title: ptr("SDH"), HearingImpaired: true},
+				},
+			},
+		},
+		{
+			// Closed captions count as hearing-impaired, as a cc sidecar does in
+			// the scanner. No file ffmpeg muxes reports captions alone (scenario
+			// 20 of integration_test.go), so this row is the only test of that half.
+			name: "a subtitle track with the captions disposition is marked hearing-impaired",
+			document: probeJSON(mp4Format, h264Stream, aacStream,
+				forcedSubtitleStream, ccSubtitleStream),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+				SubtitleTracks: []media.SubtitleTrack{
+					{Index: 5, Codec: ptr("mov_text"), Language: ptr("de"), Title: ptr("Forced"), Forced: true},
+					{Index: 8, Codec: ptr("mov_text"), Language: ptr("en"), Title: ptr("CC"), HearingImpaired: true},
+				},
+			},
+		},
+		{
+			name:     "a subtitle track with both hearing_impaired and captions is marked hearing-impaired once",
+			document: probeJSON(mp4Format, h264Stream, aacStream, sdhCaptionsSubtitleStream),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+				SubtitleTracks: []media.SubtitleTrack{
+					{Index: 9, Codec: ptr("subrip"), Language: ptr("en"), HearingImpaired: true},
 				},
 			},
 		},

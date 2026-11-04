@@ -327,8 +327,12 @@ type probeDisposition struct {
 	// off audio tracks too, where it is merely recorded.
 	Forced int `json:"forced"`
 	// HearingImpaired marks a subtitle track written for deaf and
-	// hard-of-hearing viewers. Only subtitle tracks read it.
+	// hard-of-hearing viewers. Only subtitle tracks read it, together with
+	// Captions.
 	HearingImpaired int `json:"hearing_impaired"`
+	// Captions marks a closed-caption track. Only subtitle tracks read it, and
+	// they count it as HearingImpaired (#632).
+	Captions int `json:"captions"`
 	// AttachedPic marks a video track that is really cover art.
 	AttachedPic int `json:"attached_pic"`
 	// StillImage marks a track holding a single frame, which some muxers set on

@@ -35,15 +35,16 @@
 //
 // Info also lists every audio and subtitle track with an index, language,
 // title, default and forced flags, for audio a channel count and for subtitles
-// a hearing-impaired flag (tracks.go, #604, #630) — the tracks a player will
-// let a viewer choose between (ADR 0019).
-// Those lists mirror library.AudioTrack and library.SubtitleTrack, which the
-// scanner stores per file (#605). A track's language and title are untrusted
-// text from the share like any tag, so a title is cleaned to one line and a
-// language that is not a two- or three-letter code, optionally with a script
-// and a region, or is und or zxx, is nil. A language that is one comes back in
-// naming.LanguageCode's canonical form, so a file's deu and ger tracks both
-// read de (#623) and a pt-br one pt-BR (#625).
+// a hearing-impaired flag read off either the hearing_impaired or the captions
+// disposition (tracks.go, #604, #630, #632) — the tracks a player will let a
+// viewer choose between (ADR 0019). Those lists mirror library.AudioTrack and
+// library.SubtitleTrack, which the scanner stores per file (#605). A track's
+// language and title are untrusted text from the share like any tag, so a
+// title is cleaned to one line and a language that is not a two- or
+// three-letter code, optionally with a script and a region, or is und or zxx,
+// is nil. A language that is one comes back in naming.LanguageCode's canonical
+// form, so a file's deu and ger tracks both read de (#623) and a pt-br one
+// pt-BR (#625).
 //
 // The same probe also reads what the file says about itself. ffprobe's
 // -show_format already prints the container's metadata as format.tags, so

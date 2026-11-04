@@ -126,6 +126,15 @@
 //     encoder are proven against a build rather than pinned as strings; and
 //     that NewSubtitleConverter's own self-check passes against this machine's
 //     ffmpeg
+//  20. what a real mux and probe round-trip reports for an SDH subtitle track
+//     (#632) — checks: the hearing_impaired and captions dispositions a control
+//     ffprobe run reads off a mov_text MP4 muxed with neither flag, with each
+//     one and with both, and off a SubRip Matroska muxed as hearing_impaired;
+//     and that Info.SubtitleTracks[0].HearingImpaired is set whenever either
+//     flag is. The finding it pins is that in an MP4 either flag comes back as
+//     both, so #630's hearing_impaired read already fires on MP4 and the
+//     captions read is what makes the mapping deliberate. Its canned twin is
+//     scenario 10's captions rows in probe_test.go
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -133,6 +142,9 @@
 //     confirm without a FairPlay file to compare against, and a test built on a
 //     guess is worse than none. probe_test.go covers the reported shape.
 //   - The malformed box layouts in faststart_test.go, which no muxer produces.
+//   - iTunes-style closed captions muxed as a c608 (eia_608) track. Scenario 20
+//     muxes text subtitles only; what ffprobe reports for a c608 track is not
+//     something it could confirm without one to probe.
 package media_test
 
 import (
@@ -523,6 +535,155 @@ func TestIntegrationConvertSubtitles(t *testing.T) {
 		}
 		assertConvertedCues(t, "ConvertTrack()", out)
 	})
+}
+
+// controlSubtitleStream is one stream of a control ffprobe run, read for the
+// two dispositions scenario 20 pins. Its own type for the reason
+// controlStream gives: the control must be able to disagree with the probe.
+type controlSubtitleStream struct {
+	// Index is ffprobe's absolute stream number.
+	Index int `json:"index"`
+	// CodecType is what separates the subtitle tracks from everything else.
+	CodecType string `json:"codec_type"`
+	// Disposition carries the two flags an SDH track could arrive with.
+	Disposition struct {
+		// HearingImpaired is ffprobe's hearing_impaired flag, zero or one. It is
+		// the only one of the two a Matroska track muxed as hearing_impaired
+		// reports.
+		HearingImpaired int `json:"hearing_impaired"`
+		// Captions is ffprobe's captions flag, zero or one, which the probe
+		// counts as SDH. An MP4 track muxed with either flag reports it set.
+		Captions int `json:"captions"`
+	} `json:"disposition"`
+}
+
+// subtitleStreams runs ffprobe directly and returns the subtitle tracks of one
+// file, in the order ffprobe lists them — videoStreams' control run, read for
+// subtitles.
+func subtitleStreams(t *testing.T, ffprobe, path string) []controlSubtitleStream {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, ffprobe,
+		"-v", "error", "-print_format", "json", "-show_streams",
+		"-protocol_whitelist", "file", "--", path).Output()
+	if err != nil {
+		t.Fatalf("control ffprobe run on the fixture: %v", err)
+	}
+	var document struct {
+		Streams []controlSubtitleStream `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &document); err != nil {
+		t.Fatalf("decoding the control run's output: %v", err)
+	}
+
+	var subtitles []controlSubtitleStream
+	for _, stream := range document.Streams {
+		if stream.CodecType == "subtitle" {
+			subtitles = append(subtitles, stream)
+		}
+	}
+	return subtitles
+}
+
+// TestIntegrationSubtitleDisposition pins what a real mux and probe round-trip
+// of an SDH subtitle track reports, and that Probe maps it. See scenario 20 in
+// the file header.
+func TestIntegrationSubtitleDisposition(t *testing.T) {
+	// Attributes checked: the hearing_impaired and captions dispositions a
+	// control ffprobe run reports for each fixture, and
+	// Info.SubtitleTracks[0].HearingImpaired.
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name, saying which muxer and flags it covers.
+		name string
+		// file is the fixture's name; its extension picks the muxer.
+		file string
+		// codec is the subtitle encoder for that muxer.
+		codec string
+		// disposition is what -disposition:s:0 asks the muxer to write.
+		disposition string
+		// wantHearingImpaired and wantCaptions are what the control run reports
+		// back, which is the finding this scenario records.
+		wantHearingImpaired, wantCaptions int
+	}{
+		{
+			// The control for the three below: without it, a demuxer that set
+			// both flags on every mov_text track would pass them all.
+			name: "an mp4 track muxed with no flag", file: "Plain.mp4", codec: "mov_text",
+			disposition: "0", wantHearingImpaired: 0, wantCaptions: 0,
+		},
+		// Whichever of the two flags the mp4 muxer is given, both come back, so
+		// in an MP4 written by ffmpeg the two cannot be told apart.
+		{
+			name: "an mp4 track muxed as hearing_impaired", file: "Sdh.mp4", codec: "mov_text",
+			disposition: "hearing_impaired", wantHearingImpaired: 1, wantCaptions: 1,
+		},
+		{
+			name: "an mp4 track muxed as captions", file: "Captions.mp4", codec: "mov_text",
+			disposition: "captions", wantHearingImpaired: 1, wantCaptions: 1,
+		},
+		{
+			name: "an mp4 track muxed with both flags", file: "Both.mp4", codec: "mov_text",
+			disposition: "hearing_impaired+captions", wantHearingImpaired: 1, wantCaptions: 1,
+		},
+		{
+			// The same ffprobe keeps the two flags apart here, which places the
+			// collapse in the MP4 round trip rather than in ffprobe itself.
+			name: "a matroska track muxed as hearing_impaired", file: "Sdh.mkv", codec: "srt",
+			disposition: "hearing_impaired", wantHearingImpaired: 1, wantCaptions: 0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			prober := requireTools(t)
+			requireEncoder(t, "libx264")
+
+			srt := filepath.Join(t.TempDir(), "cues.srt")
+			if err := os.WriteFile(srt, []byte(integrationSRT), 0o644); err != nil {
+				t.Fatalf("staging the SubRip input: %v", err)
+			}
+			args := append([]string{}, videoSource...)
+			args = append(args, "-i", srt,
+				"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+				"-c:s", tc.codec, "-disposition:s:0", tc.disposition)
+			root, rel := encode(t, tc.file, args...)
+
+			// A lost disposition is not a reason to skip, unlike scenario 12's:
+			// what survives the round trip is exactly what this records.
+			streams := subtitleStreams(t, prober.Binary(), filepath.Join(root, rel))
+			if len(streams) != 1 {
+				t.Fatalf("control run lists %d subtitle streams, want the one the muxer was given", len(streams))
+			}
+			got := streams[0].Disposition
+			if got.HearingImpaired != tc.wantHearingImpaired || got.Captions != tc.wantCaptions {
+				t.Errorf("control run reports hearing_impaired=%d captions=%d, want %d and %d: "+
+					"what this ffmpeg round-trips for a %s SDH track has changed, so revisit #632's mapping",
+					got.HearingImpaired, got.Captions, tc.wantHearingImpaired, tc.wantCaptions,
+					filepath.Ext(tc.file))
+			}
+
+			info, err := prober.Probe(t.Context(), root, rel)
+			if err != nil {
+				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+			}
+			if len(info.SubtitleTracks) != 1 {
+				t.Fatalf("Info.SubtitleTracks = %d tracks, want one", len(info.SubtitleTracks))
+			}
+			// Taken from the control run, not the table, so a changed round trip
+			// fails only the check above and this one still tests the mapping.
+			want := got.HearingImpaired == 1 || got.Captions == 1
+			if info.SubtitleTracks[0].HearingImpaired != want {
+				t.Errorf("Info.SubtitleTracks[0].HearingImpaired = %t, want %t for hearing_impaired=%d captions=%d",
+					info.SubtitleTracks[0].HearingImpaired, want, got.HearingImpaired, got.Captions)
+			}
+		})
+	}
 }
 
 // TestIntegrationHEVC covers the second codec direct play allows. See scenario 1

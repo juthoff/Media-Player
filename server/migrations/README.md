@@ -62,7 +62,8 @@ read off a name such as `Film.en.forced.srt` or `Film.en.sdh.srt` — each `DEFA
 will not add a `NOT NULL` column without one — no backfill: no stored row came from a flagged name,
 which was an orphan until then, and a full scan relabels any row the new rule reads differently
 (#625), and `0017_subtitle_track_hearing_impaired.sql` gives `subtitle_track` the same
-`hearing_impaired` flag, read off ffprobe's disposition of an embedded track — `DEFAULT 0` for the
+`hearing_impaired` flag, read off ffprobe's `hearing_impaired` or `captions` disposition of an
+embedded track (#632) — `DEFAULT 0` for the
 same reason — no backfill: a stored row reads 0 until its file is probed again, which a full scan
 does for every file (#630).
 `0001` reserved the pairing tables by name and said why they were not written
