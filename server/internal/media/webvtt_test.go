@@ -626,6 +626,8 @@ func TestWebVTTUnsupportedReason(t *testing.T) {
 		{codec: ptr("hdmv_pgs_subtitle"), want: ptr("unsupported subtitle codec: hdmv_pgs_subtitle")},
 		{codec: ptr("dvd_subtitle"), want: ptr("unsupported subtitle codec: dvd_subtitle")},
 		{codec: ptr("dvb_subtitle"), want: ptr("unsupported subtitle codec: dvb_subtitle")},
+		// Closed captions are excluded by decision, not by oversight (#633).
+		{codec: ptr("eia_608"), want: ptr("unsupported subtitle codec: eia_608")},
 		{codec: ptr("something_else"), want: ptr("unsupported subtitle codec: something_else")},
 		{codec: nil, want: ptr("unsupported subtitle codec: unknown")},
 	}

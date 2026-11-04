@@ -135,6 +135,17 @@
 //     both, so #630's hearing_impaired read already fires on MP4 and the
 //     captions read is what makes the mapping deliberate. Its canned twin is
 //     scenario 10's captions rows in probe_test.go
+//  21. what a real mux and probe round-trip reports for an iTunes-style c608
+//     closed-caption track (#633) — checks: the codec_type, codec_name,
+//     codec_tag_string and the hearing_impaired and captions dispositions a
+//     control ffprobe run reads off a MOV muxed with a stream-copied SCC
+//     caption, and that Info.SubtitleTracks[0] is HearingImpaired and carries
+//     an UnsupportedReason. The finding it pins is that the track comes back as
+//     a subtitle stream named eia_608 with neither flag, so only its codec can
+//     mark it. ffmpeg encodes no CEA-608 and its mp4 and ipod muxers refuse the
+//     c608 tag, so the MOV is the one fixture this build can make; the .mp4 and
+//     .m4v subtests record that refusal as a skip, and an iTunes .m4v reaches
+//     the same mov demuxer. Its canned twin is scenario 10's eia_608 row
 //
 // Out of scope:
 //   - Encrypted media. `-encryption_scheme` exists on the mp4 muxer, but what
@@ -142,9 +153,6 @@
 //     confirm without a FairPlay file to compare against, and a test built on a
 //     guess is worse than none. probe_test.go covers the reported shape.
 //   - The malformed box layouts in faststart_test.go, which no muxer produces.
-//   - iTunes-style closed captions muxed as a c608 (eia_608) track. Scenario 20
-//     muxes text subtitles only; what ffprobe reports for a c608 track is not
-//     something it could confirm without one to probe.
 package media_test
 
 import (
@@ -180,13 +188,21 @@ var (
 // ffmpegEncoders returns ffmpeg's encoder listing, read once per test binary.
 // libx264 and libx265 are build-time options rather than guarantees, so a
 // scenario that needs one has to ask first.
-var ffmpegEncoders = sync.OnceValue(func() string {
-	out, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+var ffmpegEncoders = sync.OnceValue(func() string { return ffmpegListing("-encoders") })
+
+// ffmpegListing runs ffmpeg with one listing flag and returns what it prints,
+// or "" when it fails. It is bounded because it runs outside any test's
+// context: a hung ffmpeg here would otherwise hang the whole test binary.
+func ffmpegListing(flag string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", flag).Output()
 	if err != nil {
 		return ""
 	}
 	return string(out)
-})
+}
 
 // hasEncoder reports whether this ffmpeg can encode with the named encoder. The
 // listing pads each name with spaces, so matching on a padded name avoids
@@ -256,6 +272,22 @@ func requireEncoder(t *testing.T, name string) {
 	}
 }
 
+// ffmpegDemuxers returns ffmpeg's demuxer listing, read once per test binary,
+// for the same reason ffmpegEncoders exists: the SCC demuxer is a build-time
+// option too.
+var ffmpegDemuxers = sync.OnceValue(func() string { return ffmpegListing("-demuxers") })
+
+// requireDemuxer skips the calling test unless this ffmpeg can read the named
+// input format. The listing pads each name with spaces, as hasEncoder relies on.
+func requireDemuxer(t *testing.T, name string) {
+	t.Helper()
+
+	if !strings.Contains(ffmpegDemuxers(), " "+name+" ") {
+		t.Skipf("skipping: this ffmpeg was built without the %s demuxer; probe_test.go covers the same case "+
+			"against a canned document", name)
+	}
+}
+
 // encode produces one fixture and returns the directory it wrote it in
 // alongside its name, in the two parts Probe takes them.
 //
@@ -263,6 +295,19 @@ func requireEncoder(t *testing.T, name string) {
 // spellings vary between builds, and a fixture this build cannot produce is not
 // evidence that the package is wrong.
 func encode(t *testing.T, name string, args ...string) (root, rel string) {
+	t.Helper()
+
+	root, rel, err := mux(t, name, args...)
+	if err != nil {
+		t.Skipf("skipping: %v", err)
+	}
+	return root, rel
+}
+
+// mux is encode without the skip: it returns why this ffmpeg could not produce
+// the fixture, ffmpeg's own diagnostics included, so that a scenario whose
+// fixture the build is known to support can fail on it instead.
+func mux(t *testing.T, name string, args ...string) (root, rel string, err error) {
 	t.Helper()
 
 	root = t.TempDir()
@@ -274,14 +319,14 @@ func encode(t *testing.T, name string, args ...string) (root, rel string) {
 	var diagnostics bytes.Buffer
 	cmd.Stderr = &diagnostics
 	if err := cmd.Run(); err != nil {
-		t.Skipf("skipping: this ffmpeg could not produce %s (%v): %s", name, err, diagnostics.String())
+		return "", "", fmt.Errorf("this ffmpeg could not produce %s (%v): %s", name, err, diagnostics.String())
 	}
 
 	stat, err := os.Stat(path)
 	if err != nil || stat.Size() == 0 {
-		t.Skipf("skipping: ffmpeg reported success but wrote no %s", name)
+		return "", "", fmt.Errorf("ffmpeg reported success but wrote no %s", name)
 	}
-	return root, name
+	return root, name, nil
 }
 
 // h264AAC returns the arguments for the canonical playable encode, to which a
@@ -538,13 +583,20 @@ func TestIntegrationConvertSubtitles(t *testing.T) {
 }
 
 // controlSubtitleStream is one stream of a control ffprobe run, read for the
-// two dispositions scenario 20 pins. Its own type for the reason
+// two dispositions scenario 20 pins and the codec names scenario 21 pins
+// beside them. Its own type for the reason
 // controlStream gives: the control must be able to disagree with the probe.
 type controlSubtitleStream struct {
 	// Index is ffprobe's absolute stream number.
 	Index int `json:"index"`
 	// CodecType is what separates the subtitle tracks from everything else.
 	CodecType string `json:"codec_type"`
+	// CodecName is ffprobe's name for the track's codec, which scenario 21 pins
+	// as eia_608 for a c608 closed-caption track.
+	CodecName string `json:"codec_name"`
+	// CodecTagString is the sample entry the container names the track by, c608
+	// for scenario 21's closed captions.
+	CodecTagString string `json:"codec_tag_string"`
 	// Disposition carries the two flags an SDH track could arrive with.
 	Disposition struct {
 		// HearingImpaired is ffprobe's hearing_impaired flag, zero or one. It is
@@ -681,6 +733,107 @@ func TestIntegrationSubtitleDisposition(t *testing.T) {
 			if info.SubtitleTracks[0].HearingImpaired != want {
 				t.Errorf("Info.SubtitleTracks[0].HearingImpaired = %t, want %t for hearing_impaired=%d captions=%d",
 					info.SubtitleTracks[0].HearingImpaired, want, got.HearingImpaired, got.Captions)
+			}
+		})
+	}
+}
+
+// integrationSCC is one CEA-608 caption in Scenarist SCC form, starting at the
+// first frame so a one-second video muxed with it keeps it: load, position,
+// a few characters, then display. ffmpeg cannot encode CEA-608, so scenario 21
+// copies these bytes into the container as they are.
+const integrationSCC = "Scenarist_SCC V1.0\n\n" +
+	// CEA-608 channel 1 byte pairs, odd parity, each control code sent twice as the
+	// spec expects: RCL, ENM, a preamble address, the text, EDM, then EOC to display.
+	"00:00:00:00\t9420 9420 94ae 94ae 9452 9452 c8e5 ecec ef80 942c 942c 942f 942f\n"
+
+// TestIntegrationClosedCaptionTrack pins what a real mux and probe round-trip
+// of an iTunes-style c608 closed-caption track reports, and that Probe maps it.
+// See scenario 21 in the file header.
+func TestIntegrationClosedCaptionTrack(t *testing.T) {
+	// Attributes checked: codec_type, codec_name, codec_tag_string and the
+	// hearing_impaired and captions dispositions a control ffprobe run reports,
+	// and Info.SubtitleTracks[0].HearingImpaired and UnsupportedReason.
+	t.Parallel()
+
+	tests := []struct {
+		// name is the subtest's name, saying which muxer it covers.
+		name string
+		// file is the fixture's name; its extension picks the muxer.
+		file string
+		// required makes a refused mux fail the subtest rather than skip it:
+		// the mov muxer's tag table carries c608, so a build with the SCC
+		// demuxer has no excuse there, and a scenario that could only ever skip
+		// would pin nothing.
+		required bool
+	}{
+		{name: "a mov track", file: "Cc.mov", required: true},
+		// iTunes' own .m4v and a plain .mp4 are tried too; what their muxers
+		// make of a c608 track is part of what this records.
+		{name: "an m4v track", file: "Cc.m4v"},
+		{name: "an mp4 track", file: "Cc.mp4"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			prober := requireTools(t)
+			requireEncoder(t, "libx264")
+			requireDemuxer(t, "scc")
+
+			scc := filepath.Join(t.TempDir(), "cues.scc")
+			if err := os.WriteFile(scc, []byte(integrationSCC), 0o644); err != nil {
+				t.Fatalf("staging the SCC input: %v", err)
+			}
+			args := append([]string{}, videoSource...)
+			args = append(args, "-i", scc, "-map", "0:v", "-map", "1",
+				"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+				"-c:s", "copy", "-tag:s", "c608")
+			root, rel, err := mux(t, tc.file, args...)
+			if err != nil {
+				// Only the muxer's own refusal of the codec is a finding to record;
+				// anything else, such as a broken encode, fails like the mov case.
+				if tc.required || !strings.Contains(err.Error(), "Could not find tag for codec eia_608") {
+					t.Fatalf("muxing the c608 fixture: %v", err)
+				}
+				t.Skipf("skipping: the %s muxer refuses a c608 track: %v", filepath.Ext(tc.file), err)
+			}
+
+			streams := subtitleStreams(t, prober.Binary(), filepath.Join(root, rel))
+			if len(streams) != 1 {
+				t.Fatalf("control run lists %d subtitle streams, want the one the muxer was given: "+
+					"a c608 track read back as a data stream needs its own decision, not this mapping",
+					len(streams))
+			}
+			got := streams[0]
+			if got.CodecName != "eia_608" || got.CodecTagString != "c608" {
+				t.Errorf("control run reports codec_name=%q codec_tag_string=%q, want eia_608 and c608",
+					got.CodecName, got.CodecTagString)
+			}
+			if got.Disposition.HearingImpaired != 0 || got.Disposition.Captions != 0 {
+				t.Errorf("control run reports hearing_impaired=%d captions=%d, want 0 and 0: "+
+					"what this ffmpeg round-trips for a c608 track has changed, so revisit #633's mapping",
+					got.Disposition.HearingImpaired, got.Disposition.Captions)
+			}
+
+			info, err := prober.Probe(t.Context(), root, rel)
+			if err != nil {
+				t.Fatalf("Probe() = %v, want a probe that ran to completion", err)
+			}
+			if len(info.SubtitleTracks) != 1 {
+				t.Fatalf("Info.SubtitleTracks = %d tracks, want one", len(info.SubtitleTracks))
+			}
+			// The codec decides, not the control run's dispositions: a c608 track
+			// is hearing-impaired with no flag at all.
+			track := info.SubtitleTracks[0]
+			if !track.HearingImpaired {
+				t.Errorf("Info.SubtitleTracks[0].HearingImpaired = false, want true for a c608 closed-caption track")
+			}
+			const wantReason = "unsupported subtitle codec: eia_608"
+			if track.UnsupportedReason == nil {
+				t.Errorf("Info.SubtitleTracks[0].UnsupportedReason = nil, want %q", wantReason)
+			} else if *track.UnsupportedReason != wantReason {
+				t.Errorf("Info.SubtitleTracks[0].UnsupportedReason = %q, want %q", *track.UnsupportedReason, wantReason)
 			}
 		})
 	}

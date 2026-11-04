@@ -73,7 +73,9 @@ type SubtitleTrack struct {
 	// disc release — through ffprobe's hearing_impaired or captions
 	// disposition. Closed captions count, as a cc sidecar does in the scanner,
 	// and in an MP4 written by ffmpeg the two cannot be told apart anyway:
-	// whichever one its mp4 muxer is given, ffprobe reports both (#632).
+	// whichever one its mp4 muxer is given, ffprobe reports both (#632). A
+	// CEA-608 track (eia_608, an iTunes c608) is marked by its codec alone,
+	// whatever its dispositions, because it arrives with none (#633).
 	HearingImpaired bool
 	// UnsupportedReason is WebVTTUnsupportedReason's answer for Codec: nil for
 	// a track the conversion handles, otherwise why it cannot — a bitmap codec
@@ -88,7 +90,25 @@ type SubtitleTrack struct {
 // cannot become text without OCR, and an unknown name is treated like them
 // rather than tried: a conversion that fails every scan costs a process and a
 // warning per track for ever, which is what the verdict exists to avoid.
+// eia_608 closed captions are left off deliberately (#633): ffmpeg's cc_dec
+// decodes them, but no scenario has yet proven a c608 track turns into cues on
+// the add-on's ffmpeg, so they are held to the unknown-name rule until one does.
 var convertibleSubtitleCodecs = []string{"mov_text", "subrip", "webvtt", "ass", "ssa"}
+
+// closedCaptionCodec is ffprobe's name for CEA-608 closed captions, which an
+// iTunes-style file carries as a c608 track. ffmpeg's decoder for it reads
+// CEA-708 too, but whether a c708 track is reported under this name is not
+// something any scenario pins.
+const closedCaptionCodec = "eia_608"
+
+// isClosedCaptionCodec reports whether codec, as ffprobe names it, is closed
+// captions. Such a track describes sounds and speakers by its nature, and a
+// real c608 track comes back from ffprobe with no disposition flag set
+// (scenario 21 of integration_test.go, #633), so the codec has to be what
+// marks it hearing-impaired.
+func isClosedCaptionCodec(codec string) bool {
+	return codec == closedCaptionCodec
+}
 
 // WebVTTUnsupportedReason reports why a subtitle track with the given codec
 // cannot be converted to WebVTT, or nil when it can.
@@ -143,7 +163,8 @@ func audioTracks(streams []probeStream) []AudioTrack {
 
 // subtitleTracks lists every indexed subtitle stream in streams, in ffprobe's
 // order. Nil when there are none. Either the hearing_impaired or the captions
-// disposition sets HearingImpaired; SubtitleTrack.HearingImpaired says why.
+// disposition sets HearingImpaired, as does a closed-caption codec;
+// SubtitleTrack.HearingImpaired says why.
 func subtitleTracks(streams []probeStream) []SubtitleTrack {
 	var tracks []SubtitleTrack
 	for i := range streams {
@@ -152,13 +173,14 @@ func subtitleTracks(streams []probeStream) []SubtitleTrack {
 			continue
 		}
 		track := SubtitleTrack{
-			Index:           *s.Index,
-			Codec:           reportedCodec(s),
-			Language:        trackLanguage(s),
-			Title:           nonBlank(cleanTagLine(tagText(s, "title"))),
-			Default:         s.Disposition.Default == 1,
-			Forced:          s.Disposition.Forced == 1,
-			HearingImpaired: s.Disposition.HearingImpaired == 1 || s.Disposition.Captions == 1,
+			Index:    *s.Index,
+			Codec:    reportedCodec(s),
+			Language: trackLanguage(s),
+			Title:    nonBlank(cleanTagLine(tagText(s, "title"))),
+			Default:  s.Disposition.Default == 1,
+			Forced:   s.Disposition.Forced == 1,
+			HearingImpaired: s.Disposition.HearingImpaired == 1 || s.Disposition.Captions == 1 ||
+				isClosedCaptionCodec(s.CodecName),
 		}
 		track.UnsupportedReason = WebVTTUnsupportedReason(track.Codec)
 		tracks = append(tracks, track)

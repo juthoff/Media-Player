@@ -36,7 +36,8 @@
 // Info also lists every audio and subtitle track with an index, language,
 // title, default and forced flags, for audio a channel count and for subtitles
 // a hearing-impaired flag read off either the hearing_impaired or the captions
-// disposition (tracks.go, #604, #630, #632) — the tracks a player will let a
+// disposition, or off an eia_608 closed-caption codec, which arrives with
+// neither (tracks.go, #604, #630, #632, #633) — the tracks a player will let a
 // viewer choose between (ADR 0019). Those lists mirror library.AudioTrack and
 // library.SubtitleTrack, which the scanner stores per file (#605). A track's
 // language and title are untrusted text from the share like any tag, so a

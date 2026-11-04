@@ -86,7 +86,9 @@
 //     tracks with their default and forced flags and the bitmap one's
 //     unsupported reason (#607), a hearing-impaired track beside a forced
 //     one (#630), a captions track and one carrying both flags, each marked
-//     hearing-impaired (#632), every language tag in its canonical code (eng
+//     hearing-impaired (#632), an eia_608 closed-caption track with no flag
+//     set, marked hearing-impaired by its codec and unsupported (#633), every
+//     language tag in its canonical code (eng
 //     as en, deu as de, #623), a language key in capitals, a region subtag
 //     kept and upper-cased (pt-br as pt-BR) and a script subtag kept (#625), a
 //     tag with private use, the undetermined language, a language that is no
@@ -963,6 +965,12 @@ const (
 	sdhCaptionsSubtitleStream = `{"index":9,"codec_type":"subtitle","codec_name":"subrip","codec_tag_string":"[0][0][0][0]",` +
 		`"disposition":{"default":0,"forced":0,"hearing_impaired":1,"captions":1,"attached_pic":0,"still_image":0},` +
 		`"tags":{"language":"eng"}}`
+	// eia608SubtitleStream is an iTunes-style closed-caption track: CEA-608 data
+	// in a c608 sample entry, with every disposition flag zero, which is the shape
+	// scenario 21 of integration_test.go finds a real mux reporting (#633).
+	eia608SubtitleStream = `{"index":10,"codec_type":"subtitle","codec_name":"eia_608","codec_tag_string":"c608",` +
+		`"disposition":{"default":0,"forced":0,"hearing_impaired":0,"captions":0,"attached_pic":0,"still_image":0},` +
+		`"tags":{"language":"eng"}}`
 	// pgsSubtitleStream is a Blu-ray bitmap subtitle. It is listed like any
 	// other, carrying the UnsupportedReason that says no WebVTT can be made of
 	// it (#607); the file's own verdict is untouched.
@@ -1105,6 +1113,24 @@ func TestProbeTracks(t *testing.T) {
 				AudioTracks: []media.AudioTrack{aacTrack(1)},
 				SubtitleTracks: []media.SubtitleTrack{
 					{Index: 9, Codec: ptr("subrip"), Language: ptr("en"), HearingImpaired: true},
+				},
+			},
+		},
+		{
+			// CEA-608 captions describe sounds and speakers by nature, and iTunes
+			// muxes them with no disposition, so the codec alone has to say so. No
+			// WebVTT is made of them, so the track is listed as unsupported. The
+			// mov_text track beside it carries neither flag either and is the
+			// control: it stays unmarked, so the codec is the only cause here.
+			name:     "an eia_608 closed-caption track with no disposition is marked hearing-impaired",
+			document: probeJSON(mp4Format, h264Stream, aacStream, engSubtitleStream, eia608SubtitleStream),
+			want: media.Info{
+				AudioCodec: ptr("aac"), Playable: true,
+				AudioTracks: []media.AudioTrack{aacTrack(1)},
+				SubtitleTracks: []media.SubtitleTrack{
+					{Index: 4, Codec: ptr("mov_text"), Language: ptr("en"), Default: true},
+					{Index: 10, Codec: ptr("eia_608"), Language: ptr("en"), HearingImpaired: true,
+						UnsupportedReason: ptr("unsupported subtitle codec: eia_608")},
 				},
 			},
 		},
