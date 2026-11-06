@@ -17,11 +17,11 @@ import (
 // 4xx. It says the server declines to do something rather than that it tried
 // and failed, so nothing is broken and no operator is served by being woken for
 // it — but a client still asked for something it did not get, which is worth
-// seeing when working out why a page is empty. No handler produces one today:
-// the arm dates from the build where every unshipped operation answered 501 and
-// would otherwise have filled the log with errors nothing could be done about,
-// and it stays because the meaning of the status is not a property of which
-// handlers happen to exist.
+// seeing when working out why a page is empty. getSubtitle is the one handler
+// that produces it today, while its contract is ahead of its server half; the
+// arm itself dates from the build where every unshipped operation answered 501
+// and would otherwise have filled the log with errors nothing could be done
+// about.
 func levelFor(status int) slog.Level {
 	switch {
 	case status == http.StatusNotImplemented:

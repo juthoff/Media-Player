@@ -135,6 +135,26 @@
 //     the LibraryIDs, Full and AllowEmptyRoot the scanner was handed; or, for a
 //     stray brace, the refusal and that the scanner was never asked
 //
+// Track lists (#608) — in TestMovieHandlers and TestSeriesHandlers, asserted on
+// the decoded wire object so that presence and absence of each key are what is
+// checked:
+//  33. a film lists its audio tracks in stream order with their verdicts —
+//     checks, per entry of `mediaInfo.audioTracks`: index, codec, language,
+//     title, channels, default, forced, playable and playabilityReason, the
+//     absence of every optional key the index holds nothing for, and the order
+//  34. a film lists its embedded subtitles, then its sidecars — checks, per
+//     entry of `mediaInfo.subtitleTracks`: source, index, codec, language,
+//     title, default, forced, hearingImpaired, id and unsupportedReason for a
+//     converted, an unsupported and a pending embedded track and a forced and
+//     an SDH sidecar; the order; the absence of `index` and `title` on a
+//     sidecar; and that no sidecar's relative path appears anywhere in the body
+//  35. a file probed before tracks were recorded answers empty track lists —
+//     checks: that `audioTracks` and `subtitleTracks` are on the wire as `[]`,
+//     not null and not absent
+//  36. an episode carries its track lists — checks: the one audio track and the
+//     one sidecar subtitle of an episode's file, field by field, and that the
+//     sidecar's relative path is not in the body
+//
 // Out of scope:
 //   - NaN and infinite positions, which upsertProgress guards against. JSON
 //     cannot carry either, so nothing can reach that branch through a request;
@@ -155,6 +175,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -467,6 +488,161 @@ func seedProgress(t *testing.T, db *storage.DB, itemType library.ItemType, itemI
 	return stored
 }
 
+// seedTracks records a probe's audio and embedded subtitle tracks against an
+// already indexed file, and then the WebVTT conversion's result for every
+// subtitle track that carries a WebVTTName.
+//
+// It goes through the same two writers a scan does, in the same order: the
+// probe's write, which carries the track lists and never a WebVTT name, and the
+// conversion's own batch, which names the cached file. A track whose
+// UnsupportedReason is set keeps it from the probe's write, as a bitmap codec's
+// verdict does. The file is read back and written again unchanged apart from
+// its tracks, so its fingerprint does not move and nothing the probe wrote is
+// cleared.
+func seedTracks(t *testing.T, db *storage.DB, mediaFileID string, audio []library.AudioTrack, subtitles []library.SubtitleTrack) {
+	t.Helper()
+
+	file, err := db.MediaFiles().Get(t.Context(), mediaFileID)
+	if err != nil {
+		t.Fatalf("reading back the file %q: %v", mediaFileID, err)
+	}
+	file.AudioTracks, file.SubtitleTracks, file.TracksProbed = audio, subtitles, true
+	if _, err := db.MediaFiles().Upsert(t.Context(), file); err != nil {
+		t.Fatalf("recording the tracks of %q: %v", file.RelativePath, err)
+	}
+
+	var conversions []library.TrackConversion
+	for _, track := range subtitles {
+		if track.WebVTTName != nil {
+			conversions = append(conversions, library.TrackConversion{
+				MediaFileID: mediaFileID, StreamIndex: track.Index, WebVTTName: track.WebVTTName,
+			})
+		}
+	}
+	if err := db.SubtitleTracks().RecordConversions(t.Context(), conversions); err != nil {
+		t.Fatalf("recording the conversions of %q: %v", file.RelativePath, err)
+	}
+
+	// The fixture is checked before any scenario leans on it, so a seeding
+	// mistake fails here rather than as a missing track in a response.
+	stored, err := db.MediaFiles().GetWithTracks(t.Context(), mediaFileID)
+	if err != nil {
+		t.Fatalf("reading back the tracks of %q: %v", file.RelativePath, err)
+	}
+	if len(stored.AudioTracks) != len(audio) || len(stored.SubtitleTracks) != len(subtitles) {
+		t.Fatalf("the index holds %d audio and %d subtitle tracks for %q, want %d and %d",
+			len(stored.AudioTracks), len(stored.SubtitleTracks), file.RelativePath, len(audio), len(subtitles))
+	}
+	named := 0
+	for _, track := range stored.SubtitleTracks {
+		if track.WebVTTName != nil {
+			named++
+		}
+	}
+	if named != len(conversions) {
+		t.Fatalf("the index names %d converted subtitle tracks for %q, want %d",
+			named, file.RelativePath, len(conversions))
+	}
+}
+
+// seedSidecars records subtitle files found beside an indexed file, through
+// the discovery pass's writer, and then the conversion's result for each one
+// that carries a WebVTTName or an UnsupportedReason — the two fields Apply
+// clears rather than writes.
+//
+// The fingerprint every sidecar is given is fixed, because nothing here
+// compares one; the scanner is what reads it. It is written into the caller's
+// slice, so a scenario that reuses one sees the seeded size and time.
+func seedSidecars(t *testing.T, db *storage.DB, sidecars []library.SidecarSubtitle) {
+	t.Helper()
+
+	var converted []library.SidecarSubtitle
+	for i := range sidecars {
+		sidecars[i].SizeBytes = 2048
+		sidecars[i].ModTime = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+		if sidecars[i].WebVTTName != nil || sidecars[i].UnsupportedReason != nil {
+			converted = append(converted, sidecars[i])
+		}
+	}
+	if err := db.SidecarSubtitles().Apply(t.Context(), sidecars, nil); err != nil {
+		t.Fatalf("recording sidecar subtitles: %v", err)
+	}
+	if err := db.SidecarSubtitles().RecordConversions(t.Context(), converted); err != nil {
+		t.Fatalf("recording sidecar subtitle conversions: %v", err)
+	}
+
+	// As in seedTracks, the fixture is checked before a scenario leans on it.
+	for _, sidecar := range sidecars {
+		stored, err := db.SidecarSubtitles().ListByFile(t.Context(), sidecar.MediaFileID)
+		if err != nil {
+			t.Fatalf("reading back the sidecars of %q: %v", sidecar.MediaFileID, err)
+		}
+		found := false
+		for _, row := range stored {
+			if row.RelativePath == sidecar.RelativePath {
+				found = (row.WebVTTName != nil) == (sidecar.WebVTTName != nil)
+			}
+		}
+		if !found {
+			t.Fatalf("the index does not hold the sidecar %q as seeded: %+v", sidecar.RelativePath, stored)
+		}
+	}
+}
+
+// mediaInfoTracks returns the track list stored under key in a detail
+// response's `mediaInfo`, as the decoded wire objects, failing the test when
+// either is missing or the list is anything but an array.
+//
+// Read from the wire rather than from a generated type, so that an optional
+// key the server omitted and one it sent as null stay distinguishable, as the
+// contract distinguishes them.
+func mediaInfoTracks(t *testing.T, rec *httptest.ResponseRecorder, key string) []any {
+	t.Helper()
+
+	media, isObject := decodeObject(t, rec)["mediaInfo"].(map[string]any)
+	if !isObject {
+		t.Fatalf("mediaInfo is not an object in %s", rec.Body)
+	}
+	return arrayAt(t, media, key)
+}
+
+// assertWireTracks compares a decoded track list against the objects it
+// should hold, entry by entry and key by key: a key the server omitted, a key
+// it sent that the entry should not carry, and a value that differs are each
+// reported on their own, with the entry's position.
+//
+// Numbers are float64 in want, which is what encoding/json decodes every JSON
+// number into.
+func assertWireTracks(t *testing.T, list string, got []any, want []map[string]any) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Errorf("%s holds %d entries, want %d: %v", list, len(got), len(want), got)
+	}
+	for i := range min(len(got), len(want)) {
+		entry, isObject := got[i].(map[string]any)
+		if !isObject {
+			t.Errorf("%s[%d] is %#v, want an object", list, i, got[i])
+			continue
+		}
+		for key, value := range want[i] {
+			sent, present := entry[key]
+			switch {
+			case !present:
+				t.Errorf("%s[%d] omits %q, want %#v", list, i, key, value)
+			case !reflect.DeepEqual(sent, value):
+				t.Errorf("%s[%d].%s = %#v, want %#v", list, i, key, sent, value)
+			}
+		}
+		for key, sent := range entry {
+			if _, expected := want[i][key]; !expected {
+				t.Errorf("%s[%d] carries %q = %#v, want it omitted — the index holds nothing for "+
+					"it, and an optional key is left out rather than sent empty", list, i, key, sent)
+			}
+		}
+	}
+}
+
 // TestMovieHandlers checks listMovies and getMovie. See the file header for the
 // scenario list.
 func TestMovieHandlers(t *testing.T) {
@@ -670,6 +846,163 @@ func TestMovieHandlers(t *testing.T) {
 		}
 		if body.Progress.Completed {
 			t.Error("Progress.Completed = true for a position a third of the way in")
+		}
+	})
+
+	t.Run("a film lists its audio tracks in stream order with their verdicts", func(t *testing.T) {
+		// Attributes checked, per entry of mediaInfo.audioTracks: index, codec,
+		// language, title, channels, default, forced, playable and
+		// playabilityReason; the absence of every optional key the index holds
+		// nothing for; and the order.
+		t.Parallel()
+
+		// Two tracks a German household meets on one file: the English original
+		// the muxer marked default and the browser plays, and a German AC-3 dub it
+		// cannot. The verdict is per track, so a client offers only the first —
+		// and the file itself stays playable, which is ADR 0019's rule. Recorded
+		// out of stream order, so the response's order is the index's and not the
+		// order they were written.
+		handler, db := newIndexedHandler(t)
+		films := seedRoot(t, db, "Filme", library.TypeMovie)
+		movie := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
+		seedTracks(t, db, movie.MediaFileID, []library.AudioTrack{
+			{
+				Index: 2, Codec: ptr("ac3"), Language: ptr("de"), Title: ptr("Deutsch"),
+				Channels: ptr(6), Playable: false,
+				PlayabilityReason: ptr("audio codec ac3 is not supported for direct play"),
+			},
+			{
+				Index: 1, Codec: ptr("aac"), Language: ptr("en"), Channels: ptr(2),
+				Default: true, Playable: true,
+			},
+		}, nil)
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/movies/"+movie.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET a film = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+
+		assertWireTracks(t, "audioTracks", mediaInfoTracks(t, rec, "audioTracks"), []map[string]any{
+			{
+				"index": 1.0, "codec": "aac", "language": "en", "channels": 2.0,
+				"default": true, "forced": false, "playable": true,
+			},
+			{
+				"index": 2.0, "codec": "ac3", "language": "de", "title": "Deutsch", "channels": 6.0,
+				"default": false, "forced": false, "playable": false,
+				"playabilityReason": "audio codec ac3 is not supported for direct play",
+			},
+		})
+	})
+
+	t.Run("a film lists its embedded subtitles, then its sidecars", func(t *testing.T) {
+		// Attributes checked, per entry of mediaInfo.subtitleTracks: source,
+		// index, codec, language, title, default, forced, hearingImpaired, id and
+		// unsupportedReason; the order; the absence of index and title on a
+		// sidecar; and the absence of every sidecar's relative path from the body.
+		t.Parallel()
+
+		// One of each state the contract names. A converted mov_text track is
+		// selectable and carries its WebVTT name as its id; a PGS track is a
+		// bitmap the conversion cannot turn into text and says so; a subrip track
+		// not converted yet carries neither, which is the pending state. Two
+		// sidecars follow, a forced one already converted and an SDH one pending,
+		// in path order whatever order they were found in. A sidecar has no stream
+		// index and no title tag, so the keys are absent rather than zero, and its
+		// relative path is a fact about the household's disk a client has no use
+		// for.
+		handler, db := newIndexedHandler(t)
+		films := seedRoot(t, db, "Filme", library.TypeMovie)
+		movie := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
+		seedTracks(t, db, movie.MediaFileID, nil, []library.SubtitleTrack{
+			{Index: 5, Codec: ptr("subrip"), Language: ptr("fr"), HearingImpaired: true},
+			{
+				Index: 4, Codec: ptr("hdmv_pgs_subtitle"), Language: ptr("de"), Forced: true,
+				UnsupportedReason: ptr("subtitle codec hdmv_pgs_subtitle is a bitmap format"),
+			},
+			{
+				Index: 3, Codec: ptr("mov_text"), Language: ptr("en"), Title: ptr("English"),
+				Default: true, WebVTTName: ptr("sb_movtext3k8q"),
+			},
+		})
+		const (
+			sdhPath    = "Casablanca.en.sdh.srt"
+			forcedPath = "Casablanca.en.forced.srt"
+		)
+		seedSidecars(t, db, []library.SidecarSubtitle{
+			{
+				MediaFileID: movie.MediaFileID, RelativePath: sdhPath, Codec: "subrip",
+				Language: ptr("en"), HearingImpaired: true,
+			},
+			{
+				MediaFileID: movie.MediaFileID, RelativePath: forcedPath, Codec: "subrip",
+				Language: ptr("en"), Forced: true, WebVTTName: ptr("sb_forced7w2m"),
+			},
+		})
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/movies/"+movie.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET a film = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+
+		assertWireTracks(t, "subtitleTracks", mediaInfoTracks(t, rec, "subtitleTracks"), []map[string]any{
+			{
+				"source": "embedded", "index": 3.0, "codec": "mov_text", "language": "en",
+				"title": "English", "default": true, "forced": false, "hearingImpaired": false,
+				"id": "sb_movtext3k8q",
+			},
+			{
+				"source": "embedded", "index": 4.0, "codec": "hdmv_pgs_subtitle", "language": "de",
+				"default": false, "forced": true, "hearingImpaired": false,
+				"unsupportedReason": "subtitle codec hdmv_pgs_subtitle is a bitmap format",
+			},
+			{
+				"source": "embedded", "index": 5.0, "codec": "subrip", "language": "fr",
+				"default": false, "forced": false, "hearingImpaired": true,
+			},
+			{
+				"source": "sidecar", "codec": "subrip", "language": "en",
+				"default": false, "forced": true, "hearingImpaired": false, "id": "sb_forced7w2m",
+			},
+			{
+				"source": "sidecar", "codec": "subrip", "language": "en",
+				"default": false, "forced": false, "hearingImpaired": true,
+			},
+		})
+		for _, path := range []string{sdhPath, forcedPath} {
+			if strings.Contains(rec.Body.String(), path) {
+				t.Errorf("the response carries the sidecar's relative path %q: %s", path, rec.Body)
+			}
+		}
+	})
+
+	t.Run("a file probed before tracks were recorded answers empty track lists", func(t *testing.T) {
+		// Attributes checked: that mediaInfo.audioTracks and
+		// mediaInfo.subtitleTracks are on the wire as empty arrays, not null and
+		// not absent.
+		t.Parallel()
+
+		// seedMovie writes the file without a track set, which is the state of
+		// every row indexed before track storage existed until a full scan
+		// re-probes it. Both lists are required, so a nil slice — null on the
+		// wire — would be a type error in three generated clients.
+		handler, db := newIndexedHandler(t)
+		films := seedRoot(t, db, "Filme", library.TypeMovie)
+		movie := seedMovie(t, db, films, library.Movie{Title: "Casablanca"})
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/movies/"+movie.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET a film = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+		for _, want := range []string{`"audioTracks":[]`, `"subtitleTracks":[]`} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("the body is %s, want it to carry %s", rec.Body, want)
+			}
+		}
+		for _, key := range []string{"audioTracks", "subtitleTracks"} {
+			if tracks := mediaInfoTracks(t, rec, key); len(tracks) != 0 {
+				t.Errorf("mediaInfo.%s holds %d entries, want none", key, len(tracks))
+			}
 		}
 	})
 
@@ -975,6 +1308,54 @@ func TestSeriesHandlers(t *testing.T) {
 		}
 		if body.Progress != nil && body.Progress.ItemType != gen.ItemTypeEpisode {
 			t.Errorf("Progress.ItemType = %q, want %q", body.Progress.ItemType, gen.ItemTypeEpisode)
+		}
+	})
+
+	t.Run("an episode carries its track lists", func(t *testing.T) {
+		// Attributes checked: the one entry of mediaInfo.audioTracks and the one
+		// of mediaInfo.subtitleTracks, field by field, and the absence of the
+		// sidecar's relative path from the body.
+		t.Parallel()
+
+		// getEpisode builds its media details through the same conversion as
+		// getMovie but reads its file through its own handler, so a list wired
+		// into one and not the other is the failure this guards against. The
+		// sidecar sits beside the episode file deep in the series tree, which is
+		// the path that must not reach the response.
+		handler, db := newIndexedHandler(t)
+		root := seedRoot(t, db, "Serien", library.TypeSeries)
+		series := seedSeries(t, db, root, "Dark")
+		season := seedSeason(t, db, series, 1, library.NumberingSeasonRelative)
+		episode := seedEpisode(t, db, root, season, library.Episode{EpisodeNumber: 1, Title: "Geheimnisse"})
+
+		file, err := db.MediaFiles().Get(t.Context(), episode.MediaFileID)
+		if err != nil {
+			t.Fatalf("reading back the episode's file: %v", err)
+		}
+		sidecarPath := strings.TrimSuffix(file.RelativePath, ".mp4") + ".de.srt"
+		seedTracks(t, db, episode.MediaFileID, []library.AudioTrack{
+			{Index: 1, Codec: ptr("aac"), Language: ptr("de"), Channels: ptr(2), Default: true, Playable: true},
+		}, nil)
+		seedSidecars(t, db, []library.SidecarSubtitle{{
+			MediaFileID: episode.MediaFileID, RelativePath: sidecarPath, Codec: "subrip",
+			Language: ptr("de"), WebVTTName: ptr("sb_geheim4p9x"),
+		}})
+
+		rec := do(t, handler, http.MethodGet, "/api/v1/episodes/"+episode.ID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET an episode = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body)
+		}
+
+		assertWireTracks(t, "audioTracks", mediaInfoTracks(t, rec, "audioTracks"), []map[string]any{{
+			"index": 1.0, "codec": "aac", "language": "de", "channels": 2.0,
+			"default": true, "forced": false, "playable": true,
+		}})
+		assertWireTracks(t, "subtitleTracks", mediaInfoTracks(t, rec, "subtitleTracks"), []map[string]any{{
+			"source": "sidecar", "codec": "subrip", "language": "de",
+			"default": false, "forced": false, "hearingImpaired": false, "id": "sb_geheim4p9x",
+		}})
+		if strings.Contains(rec.Body.String(), sidecarPath) {
+			t.Errorf("the response carries the sidecar's relative path %q: %s", sidecarPath, rec.Body)
 		}
 	})
 

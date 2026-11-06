@@ -43,6 +43,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0022](0022-route-titles-by-their-embedded-media-kind.md) | A file's embedded media kind decides whether it is a film or an episode |
 | [0023](0023-genres-are-a-list-read-from-the-tag-then-the-sidecar.md) | Genres are a list, read from the file's tag and then its sidecar |
 | [0024](0024-fall-back-to-tvshow-nfo-genres-when-no-episode-carries-any.md) | Fall back to a series' tvshow.nfo genres when no episode carries any |
+| [0025](0025-authorise-subtitle-fetches-with-the-device-token.md) | Authorise subtitle fetches with the device token |
 
 ## Writing a new one
 

@@ -66,12 +66,14 @@ func movieSummary(movie library.Movie) gen.MovieSummary {
 	}
 }
 
-// movieDetail converts a movie, the file it was probed from and any recorded
-// position into a detail response.
+// movieDetail converts a movie, the file it was probed from, the subtitle files
+// found beside that file and any recorded position into a detail response.
 //
-// progress is nil when the household has not started the film, which is what the
-// contract's omitted field means.
-func movieDetail(movie library.Movie, file library.MediaFile, progress *library.Progress) gen.Movie {
+// file and sidecars are taken on mediaInfo's terms: a file read without its
+// tracks answers with empty track lists rather than an error. progress is nil
+// when the household has not started the film, which is what the contract's
+// omitted field means.
+func movieDetail(movie library.Movie, file library.MediaFile, sidecars []library.SidecarSubtitle, progress *library.Progress) gen.Movie {
 	return gen.Movie{
 		Id:              movie.ID,
 		LibraryId:       movie.LibraryID,
@@ -81,7 +83,7 @@ func movieDetail(movie library.Movie, file library.MediaFile, progress *library.
 		ImageId:         movie.ImageID,
 		Genres:          genresBody(movie.Genres),
 		Description:     movie.Description,
-		MediaInfo:       mediaInfo(file),
+		MediaInfo:       mediaInfo(file, sidecars),
 		Progress:        progressBody(progress),
 		AddedAt:         movie.AddedAt,
 		UpdatedAt:       movie.UpdatedAt,
@@ -186,8 +188,10 @@ func episodeSummary(episode library.Episode) gen.EpisodeSummary {
 }
 
 // episodeDetail converts an episode, its series title, the file it was probed
-// from and any recorded position into a detail response.
-func episodeDetail(episode library.Episode, seriesTitle string, file library.MediaFile, progress *library.Progress) gen.Episode {
+// from, the subtitle files found beside that file and any recorded position
+// into a detail response, taking file, sidecars and progress on movieDetail's
+// terms.
+func episodeDetail(episode library.Episode, seriesTitle string, file library.MediaFile, sidecars []library.SidecarSubtitle, progress *library.Progress) gen.Episode {
 	return gen.Episode{
 		Id:              episode.ID,
 		SeriesId:        episode.SeriesID,
@@ -201,7 +205,7 @@ func episodeDetail(episode library.Episode, seriesTitle string, file library.Med
 		Genres:          genresBody(episode.Genres),
 		Description:     episode.Description,
 		SeriesTitle:     seriesTitle,
-		MediaInfo:       mediaInfo(file),
+		MediaInfo:       mediaInfo(file, sidecars),
 		Progress:        progressBody(progress),
 		AddedAt:         episode.AddedAt,
 		UpdatedAt:       episode.UpdatedAt,
@@ -210,14 +214,20 @@ func episodeDetail(episode library.Episode, seriesTitle string, file library.Med
 
 // mediaInfo converts what ffprobe read from a file.
 //
-// Six of the contract's fields are required and all six are nullable columns in
-// the index, because a probe that fails records what it managed to read. The
-// combination cannot arise for a title that is served: the scanner drops the
-// entry for a file ffprobe refused, so a movie or an episode row only exists
-// where the probe succeeded. The dereferences are still guarded — a required
-// field sent as a zero is a wrong number, and a nil dereference is a 500 for a
-// whole detail page.
-func mediaInfo(file library.MediaFile) gen.MediaInfo {
+// Six of the contract's scalar fields are required and all six are nullable
+// columns in the index, because a probe that fails records what it managed to
+// read. The combination cannot arise for a title that is served: the scanner
+// drops the entry for a file ffprobe refused, so a movie or an episode row only
+// exists where the probe succeeded. The dereferences are still guarded — a
+// required field sent as a zero is a wrong number, and a nil dereference is a
+// 500 for a whole detail page.
+//
+// file must have been read with its tracks (MediaFileRepo.GetWithTracks): one
+// read without them converts to empty track lists, which a client cannot tell
+// from a file that has none. sidecars are the subtitle files found beside it,
+// in path order, which follow the embedded tracks in the one subtitle list the
+// contract describes.
+func mediaInfo(file library.MediaFile, sidecars []library.SidecarSubtitle) gen.MediaInfo {
 	size := file.SizeBytes
 	return gen.MediaInfo{
 		Container:         derefOr(file.Container, ""),
@@ -231,7 +241,100 @@ func mediaInfo(file library.MediaFile) gen.MediaInfo {
 		Faststart:         file.Faststart,
 		Playable:          file.Playable,
 		PlayabilityReason: file.PlayabilityReason,
+		AudioTracks:       audioTracks(file.AudioTracks),
+		SubtitleTracks:    subtitleTracks(file.SubtitleTracks, sidecars),
 	}
+}
+
+// audioTracks converts a file's audio streams, keeping stream order.
+//
+// The slice is allocated even when there are none: the contract requires the
+// array, and a nil slice would encode as null.
+func audioTracks(tracks []library.AudioTrack) []gen.AudioTrack {
+	converted := make([]gen.AudioTrack, 0, len(tracks))
+	for _, track := range tracks {
+		converted = append(converted, gen.AudioTrack{
+			Index:             track.Index,
+			Codec:             track.Codec,
+			Language:          track.Language,
+			Title:             track.Title,
+			Default:           track.Default,
+			Forced:            track.Forced,
+			Channels:          track.Channels,
+			Playable:          track.Playable,
+			PlayabilityReason: track.PlayabilityReason,
+		})
+	}
+	return converted
+}
+
+// subtitleTracks merges a file's embedded subtitle streams and the sidecar
+// files beside it into the one list a viewer picks from: embedded first, in
+// stream order, then sidecars in the order given.
+//
+// A track's id is its WebVTT name, so it is omitted until a scan has converted
+// the track and for one whose UnsupportedReason says it never will be — the
+// contract's three subtitle states fall out of the two fields, through
+// subtitleID. Allocated even when empty, for the reason audioTracks gives.
+func subtitleTracks(embedded []library.SubtitleTrack, sidecars []library.SidecarSubtitle) []gen.SubtitleTrack {
+	converted := make([]gen.SubtitleTrack, 0, len(embedded)+len(sidecars))
+	for _, track := range embedded {
+		converted = append(converted, gen.SubtitleTrack{
+			Source:            gen.Embedded,
+			Index:             &track.Index,
+			Codec:             track.Codec,
+			Language:          track.Language,
+			Title:             track.Title,
+			Default:           track.Default,
+			Forced:            track.Forced,
+			HearingImpaired:   track.HearingImpaired,
+			UnsupportedReason: track.UnsupportedReason,
+			Id:                subtitleID(track.WebVTTName, track.UnsupportedReason),
+		})
+	}
+	for _, sidecar := range sidecars {
+		converted = append(converted, sidecarSubtitle(sidecar))
+	}
+	return converted
+}
+
+// sidecarSubtitle converts one subtitle file found beside a video.
+//
+// Its RelativePath is deliberately not carried over: where the library keeps
+// its files is not a client's business, and the id is all a client needs to
+// fetch it. A sidecar has no stream index and no title tag, and no muxer to
+// mark it default, so those are left at their omitted or false values.
+func sidecarSubtitle(sidecar library.SidecarSubtitle) gen.SubtitleTrack {
+	converted := gen.SubtitleTrack{
+		Source:            gen.Sidecar,
+		Language:          sidecar.Language,
+		Forced:            sidecar.Forced,
+		HearingImpaired:   sidecar.HearingImpaired,
+		UnsupportedReason: sidecar.UnsupportedReason,
+		Id:                subtitleID(sidecar.WebVTTName, sidecar.UnsupportedReason),
+	}
+	// The extension always names a codec today, but the column is a plain
+	// string, and an empty one would reach the client as a codec called "".
+	if sidecar.Codec != "" {
+		codec := sidecar.Codec
+		converted.Codec = &codec
+	}
+	return converted
+}
+
+// subtitleID is the id a subtitle is offered under: its WebVTT name, unless
+// the subtitle also carries an unsupported reason.
+//
+// Storage clears one field when it sets the other, so the two should never be
+// held together. The contract promises a client they never appear together,
+// though, and a track that was both selectable and unshowable would send a
+// player to fetch a file the server has disowned, so the promise is kept here
+// rather than left resting on every writer of the index.
+func subtitleID(webVTTName, unsupportedReason *string) *string {
+	if unsupportedReason != nil {
+		return nil
+	}
+	return webVTTName
 }
 
 // progressBody converts a recorded position, passing nil through so that a title

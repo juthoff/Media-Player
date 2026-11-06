@@ -109,6 +109,84 @@ func (e ScanState) Valid() bool {
 	}
 }
 
+// Defines values for SubtitleSource.
+const (
+	Embedded SubtitleSource = "embedded"
+	Sidecar  SubtitleSource = "sidecar"
+)
+
+// Valid indicates whether the value is a known member of the SubtitleSource enum.
+func (e SubtitleSource) Valid() bool {
+	switch e {
+	case Embedded:
+		return true
+	case Sidecar:
+		return true
+	default:
+		return false
+	}
+}
+
+// AudioTrack One audio stream of a file, with the direct-play verdict that stream
+// earns on its own. The file's own `playable` does not depend on its
+// extra tracks (ADR 0019).
+//
+// A client never offers a track whose `playable` is false for selection.
+// It is listed anyway, with its reason, because nothing is dropped
+// silently.
+//
+// `title` and `language` come from the file's own tags. They are
+// untrusted text, to be rendered as text and never as markup.
+type AudioTrack struct {
+	// Channels The channel count. Omitted when the probe reported none.
+	//
+	// Example: 2
+	Channels *int `json:"channels,omitempty"`
+
+	// Codec The track's codec, such as `aac` or `ac3`. Omitted when the file names none.
+	//
+	// Example: aac
+	Codec *string `json:"codec,omitempty"`
+
+	// Default Whether the file marks this the track to play.
+	//
+	// Example: true
+	Default bool `json:"default"`
+
+	// Forced The file's forced flag on the track.
+	//
+	// Example: false
+	Forced bool `json:"forced"`
+
+	// Index ffprobe's stream number for the track within the file.
+	//
+	// Example: 1
+	Index int `json:"index"`
+
+	// Language The track's language as a BCP 47 tag — the primary subtag, with any
+	// script and region kept, such as `de` or `pt-BR`. Omitted when the
+	// file gives none worth showing.
+	//
+	//
+	// Example: en
+	Language *string `json:"language,omitempty"`
+
+	// PlayabilityReason Why `playable` is false. Omitted when the track plays.
+	//
+	// Example: unsupported audio codec: ac3
+	PlayabilityReason *string `json:"playabilityReason,omitempty"`
+
+	// Playable Whether this track can be direct-played.
+	//
+	// Example: true
+	Playable bool `json:"playable"`
+
+	// Title The track's title tag, such as `Commentary`. Omitted when absent.
+	//
+	// Example: Director's commentary
+	Title *string `json:"title,omitempty"`
+}
+
 // BinaryBody Raw bytes, streamed rather than decoded. Generated clients should expose
 // this as a stream or a byte buffer and must not attempt to parse it.
 type BinaryBody = []byte
@@ -526,7 +604,9 @@ type EpisodeSummary struct {
 type Error struct {
 	// Code A short, stable, machine-readable reason — `not_found`,
 	// `unauthorized`, `invalid_request`, `not_playable`,
-	// `scan_in_progress`, and the two every operation can answer with:
+	// `scan_in_progress`, `not_implemented` for an operation whose
+	// server half has not shipped, and the two every operation can
+	// answer with:
 	// `internal_error`, and `misdirected_request` for a request naming a
 	// host this server does not answer to. Safe to branch on, unlike the
 	// message.
@@ -735,6 +815,15 @@ type MediaInfo struct {
 	// Example: aac
 	AudioCodec string `json:"audioCodec"`
 
+	// AudioTracks Every audio stream in the file, in stream order. A player matches an
+	// entry to its own list of audio tracks by position in this list, not
+	// by `index`: `index` is ffprobe's stream number, which counts the
+	// video and subtitle streams too.
+	//
+	// Empty for a file probed before tracks were recorded, until a full
+	// scan probes it again.
+	AudioTracks []AudioTrack `json:"audioTracks"`
+
 	// BitrateBps Overall bitrate in bits per second, when the file reports one.
 	//
 	// Example: 8000000
@@ -787,6 +876,14 @@ type MediaInfo struct {
 	//
 	// Example: 3900000000
 	SizeBytes *int64 `json:"sizeBytes,omitempty"`
+
+	// SubtitleTracks Every subtitle the file has: its embedded tracks in stream order,
+	// then the subtitle files found beside it, in path order. One list,
+	// because a viewer picks from one menu.
+	//
+	// Empty for a file probed before tracks were recorded, until a full
+	// scan probes it again.
+	SubtitleTracks []SubtitleTrack `json:"subtitleTracks"`
 
 	// VideoCodec The video codec, normally `h264` or `hevc`.
 	//
@@ -1827,6 +1924,100 @@ type StreamUrl struct {
 	Url string `json:"url"`
 }
 
+// SubtitleSource Where a subtitle came from: a track embedded in the video file, or a
+// separate file beside it, such as `Casablanca.en.srt`.
+type SubtitleSource string
+
+// SubtitleTrack One subtitle a viewer can be offered, whether embedded in the file or
+// found beside it. A subtitle is in one of three states:
+//
+//   - `id` present: converted to WebVTT and selectable — pass `id` to
+//     `getSubtitle`.
+//   - `unsupportedReason` present: it cannot be shown, such as a bitmap
+//     format, or a conversion that failed. It stays that way until the
+//     source changes.
+//   - neither: not converted yet; a later scan converts it.
+//
+// `title` and `language` come from the file's own tags or a sidecar's
+// name. They are untrusted text, to be rendered as text and never as
+// markup.
+type SubtitleTrack struct {
+	// Codec The subtitle format in ffprobe's codec names, such as `mov_text`,
+	// `subrip` or `hdmv_pgs_subtitle`. Omitted when the file names none.
+	//
+	//
+	// Example: subrip
+	Codec *string `json:"codec,omitempty"`
+
+	// Default Whether the file marks this the subtitle to show. Always false for a
+	// sidecar.
+	//
+	//
+	// Example: false
+	Default bool `json:"default"`
+
+	// Forced Whether the subtitle is forced — only the lines a viewer needs
+	// whatever their language choice, such as a sign or a foreign
+	// passage. A sidecar is forced when its name says so, as in
+	// `Casablanca.en.forced.srt`.
+	//
+	//
+	// Example: false
+	Forced bool `json:"forced"`
+
+	// HearingImpaired Whether the subtitle is written for deaf and hard-of-hearing
+	// viewers, with sounds and speakers described. A sidecar is when its
+	// name carries `sdh` or `cc`.
+	//
+	//
+	// Example: false
+	HearingImpaired bool `json:"hearingImpaired"`
+
+	// Id The identifier to fetch this subtitle with from `getSubtitle`.
+	// Omitted until the subtitle is converted, and for one that cannot be.
+	//
+	// Content-addressed, so two tracks with identical text share one:
+	// it is not unique within this list, and a client must not use it to
+	// tell entries apart.
+	//
+	//
+	// Example: sb_k3m9q2x7v4b8n6c1p5r0t2w4yz
+	Id *string `json:"id,omitempty"`
+
+	// Index ffprobe's stream number for an embedded track. Omitted for a
+	// sidecar, which is a file of its own rather than a stream.
+	//
+	//
+	// Example: 3
+	Index *int `json:"index,omitempty"`
+
+	// Language The subtitle's language, in the same form as `AudioTrack.language`.
+	// A sidecar's comes from its name — the `en` of `Casablanca.en.srt`.
+	// Omitted when there is none.
+	//
+	//
+	// Example: en
+	Language *string `json:"language,omitempty"`
+
+	// Source Where a subtitle came from: a track embedded in the video file, or a
+	// separate file beside it, such as `Casablanca.en.srt`.
+	Source SubtitleSource `json:"source"`
+
+	// Title An embedded track's title tag. Omitted when absent, and always for
+	// a sidecar, whose name carries none.
+	//
+	//
+	// Example: English (SDH)
+	Title *string `json:"title,omitempty"`
+
+	// UnsupportedReason Why the subtitle has no WebVTT and cannot be shown. Omitted for one
+	// that is converted or not yet tried.
+	//
+	//
+	// Example: unsupported subtitle codec: hdmv_pgs_subtitle
+	UnsupportedReason *string `json:"unsupportedReason,omitempty"`
+}
+
 // UnmatchedFile An entry the scan could not place — usually a file the parser could not
 // classify, sometimes a directory the scan skipped or protected instead of
 // walking into, sometimes a whole-root condition with no single path
@@ -2083,6 +2274,21 @@ type SeriesId = Id
 // StreamToken A signed, expiring token; base64url payload and signature.
 type StreamToken = string
 
+// SubtitleId An opaque, stable identifier. Clients should treat it as an unparsed
+// string: a library identifier survives rescans of an unchanged file and a
+// device identifier lasts as long as the pairing does, but nothing about
+// its internal meaning is guaranteed.
+//
+// The character set, however, is a promise the server makes rather than a
+// parsing contract for clients. Identifiers are restricted to unreserved
+// URL characters so that an identifier reaching a filesystem path — the
+// thumbnail cache keys on one — can never contain a separator or a
+// traversal segment. A server must still contain the join; this narrows
+// the input at the one layer all three generated clients share.
+//
+// Example: mv_9f2c1a7b
+type SubtitleId = Id
+
 // BadRequest The body of every failed request. The same shape for all status codes, so
 // a client has one error path rather than one per endpoint.
 //
@@ -2128,6 +2334,15 @@ type MisdirectedRequest = Error
 // passing an internal error through untouched.
 type NotFound = Error
 
+// NotImplemented The body of every failed request. The same shape for all status codes, so
+// a client has one error path rather than one per endpoint.
+//
+// Neither `message` nor `details` may carry an absolute filesystem path, a
+// token, a signed URL, or a database identifier. The mount layout is not a
+// client's business, and an error body is the easiest place to leak it by
+// passing an internal error through untouched.
+type NotImplemented = Error
+
 // TooManyRequests The body of every failed request. The same shape for all status codes, so
 // a client has one error path rather than one per endpoint.
 //
@@ -2148,6 +2363,16 @@ type Unauthorized = Error
 
 // GetImageParams defines parameters for GetImage.
 type GetImageParams struct {
+	// IfNoneMatch An `ETag` from an earlier response. The server answers `304 Not Modified`
+	// when the resource still matches.
+	//
+	// Sent more than once, the header is malformed rather than a validator to
+	// check: the request is answered `400` without any value being matched.
+	IfNoneMatch *IfNoneMatchHeader `json:"If-None-Match,omitempty"`
+}
+
+// GetSubtitleParams defines parameters for GetSubtitle.
+type GetSubtitleParams struct {
 	// IfNoneMatch An `ETag` from an earlier response. The server answers `304 Not Modified`
 	// when the resource still matches.
 	//
@@ -2276,6 +2501,9 @@ type ServerInterface interface {
 	// GetSeries Fetch one series with its seasons and episodes
 	// (GET /api/v1/series/{id})
 	GetSeries(w http.ResponseWriter, r *http.Request, id SeriesId)
+	// GetSubtitle Fetch a subtitle track as WebVTT
+	// (GET /api/v1/subtitles/{id})
+	GetSubtitle(w http.ResponseWriter, r *http.Request, id SubtitleId, params GetSubtitleParams)
 	// GetHealth Report that the server is alive
 	// (GET /healthz)
 	GetHealth(w http.ResponseWriter, r *http.Request)
@@ -2671,6 +2899,56 @@ func (siw *ServerInterfaceWrapper) GetSeries(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// GetSubtitle operation middleware
+func (siw *ServerInterfaceWrapper) GetSubtitle(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id SubtitleId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSubtitleParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch IfNoneMatchHeader
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSubtitle(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetHealth operation middleware
 func (siw *ServerInterfaceWrapper) GetHealth(w http.ResponseWriter, r *http.Request) {
 
@@ -2906,6 +3184,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/items/{type}/{id}/stream-url", wrapper.CreateStreamUrl)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/stream/{token}", wrapper.StreamMedia)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/images/{id}", wrapper.GetImage)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/subtitles/{id}", wrapper.GetSubtitle)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/info", wrapper.GetServerInfo)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/admin/scan", wrapper.StartScan)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/v1/admin/scan/status", wrapper.GetScanStatus)

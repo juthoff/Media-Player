@@ -11,9 +11,9 @@
 // that *is* reachable from outside, from outside.
 //
 // Scenarios:
-//  1. a streaming or image path is redacted and every other path is not —
-//     checks: the string redactPath returns for each path, including the
-//     prefix boundaries of both routes
+//  1. a streaming, image or subtitle path is redacted and every other path is
+//     not — checks: the string redactPath returns for each path, including the
+//     prefix boundaries of all three routes
 //  2. a panicking handler becomes a 500 in the contract's error shape — checks:
 //     the status code, the decoded Error.Code, that neither the panic value nor
 //     a stack trace reaches the body, and the logged record
@@ -41,18 +41,21 @@
 //     — checks, per writer: whether a record was written, what it names, and that
 //     the request still reached the handler
 //  11. a percent-encoded route literal is redacted as its plain spelling is —
-//     checks: the string redactPath returns for encoded literals of both routes,
+//     checks: the string redactPath returns for encoded literals of the stream,
+//     image and subtitle routes,
 //     and — for escaped separators and parent segments that keep a path off
 //     them while its decoded form still names one — that the segments the
 //     router matched are kept and the rest withheld
 //  12. an encoded stream literal is redacted and left unbounded through the
 //     whole chain — checks: the write deadlines set and the logged path, for the
 //     plain and the encoded spelling
-//  13. the stream and image classifiers agree with the mux they sit in front of
-//     — checks, per target and method: that a request routed to either handler
-//     is classified as that route, and that one classified as it routes there or
-//     to the fallback; FuzzPathClassifiers holds the same rule for targets the
-//     corpus does not name
+//  13. the stream, image and subtitle classifiers agree with the mux they sit in
+//     front of — checks, per target and method: that a request routed to any of
+//     the three handlers is classified as that route, and that one classified as
+//     it routes there or to the fallback; FuzzPathClassifiers holds the same
+//     rule for targets the corpus does not name. The subtitle route is
+//     classified by what redactPath renders rather than by a predicate of its
+//     own, so the rule is stated about the log line itself
 //
 // Out of scope:
 //   - The deadline's duration. Thirty seconds is policy; asserting the constant
@@ -237,12 +240,27 @@ func requestFor(requestPath string) *http.Request {
 	return &http.Request{URL: &url.URL{Path: requestPath}}
 }
 
-// checkClassifiersAgree fails t when isStreamPath or isImagePath disagrees
-// with the route mux picks for req.
+// redactedSubtitleLiteral is the contract's spelling of the subtitle route,
+// which is what a getSubtitle request's path must be logged as.
+//
+// Spelled out here rather than taken from the package's own constant, so that
+// the rule is stated against the contract and not agreed with whatever the
+// middleware happens to declare.
+const redactedSubtitleLiteral = "/api/v1/subtitles/{id}"
+
+// isRedactedAsSubtitle reports whether redactPath logs req as the subtitle
+// route. It is the subtitle route's classifier for checkClassifiersAgree: the
+// property that matters is the log line, so it is asked of that directly.
+func isRedactedAsSubtitle(req *http.Request) bool {
+	return redactPath(req) == redactedSubtitleLiteral
+}
+
+// checkClassifiersAgree fails t when isStreamPath, isImagePath or the subtitle
+// redaction disagrees with the route mux picks for req.
 //
 // The rule is an implication in each direction rather than an equality, on
-// purpose. A request the mux sends to the stream or image handler must be
-// classified as that route, or its credential is logged. A request classified
+// purpose. A request the mux sends to the stream, image or subtitle handler
+// must be classified as that route, or its credential or id is logged. A request classified
 // as one must be routed there, to the "/" fallback, or to a redirect — which
 // reports "" for a cleaned path no route claims — because over-redacting a
 // 404 or a redirect costs nothing: neither writes more than a few bytes.
@@ -253,8 +271,9 @@ func checkClassifiersAgree(t testing.TB, mux *http.ServeMux, req *http.Request) 
 	t.Helper()
 
 	const (
-		streamPattern = "GET /stream/{token}"
-		imagePattern  = "GET /api/v1/images/{id}"
+		streamPattern   = "GET /stream/{token}"
+		imagePattern    = "GET /api/v1/images/{id}"
+		subtitlePattern = "GET /api/v1/subtitles/{id}"
 	)
 	fallback := map[string]bool{"/": true, "": true}
 
@@ -265,6 +284,7 @@ func checkClassifiersAgree(t testing.TB, mux *http.ServeMux, req *http.Request) 
 	}{
 		{pattern: streamPattern, classify: isStreamPath},
 		{pattern: imagePattern, classify: isImagePath},
+		{pattern: subtitlePattern, classify: isRedactedAsSubtitle},
 	} {
 		classified := route.classify(req)
 		if pattern == route.pattern && !classified {
@@ -278,8 +298,9 @@ func checkClassifiersAgree(t testing.TB, mux *http.ServeMux, req *http.Request) 
 	}
 }
 
-// FuzzPathClassifiers holds isStreamPath and isImagePath to the server's own
-// routing table for request targets nobody thought to list.
+// FuzzPathClassifiers holds isStreamPath, isImagePath and the subtitle
+// redaction to the server's own routing table for request targets nobody
+// thought to list.
 //
 // #353 was exactly a spelling nobody had listed, so the mux is the oracle and
 // checkClassifiersAgree the property. A target the server would refuse to
@@ -295,6 +316,9 @@ func FuzzPathClassifiers(f *testing.F) {
 		"/api/v1/image%73/im_abc123",
 		"/api%2Fv1/images/im_abc123",
 		"/api/v1/series/%2E%2E%2F%2E%2E%2F%2E%2E%2Fstream%2Fx",
+		"/api/v1/subtitles/sb_abc123",
+		"/api/v1/%73ubtitles/sb_abc123",
+		"/api/v1/subtitles%2Fsb_abc123",
 	} {
 		f.Add(seed)
 	}
@@ -322,7 +346,7 @@ func FuzzPathClassifiers(f *testing.F) {
 func TestMiddleware(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a streaming or image path is redacted and every other path is not", func(t *testing.T) {
+	t.Run("a streaming, image or subtitle path is redacted and every other path is not", func(t *testing.T) {
 		t.Parallel()
 
 		tests := []struct {
@@ -405,6 +429,39 @@ func TestMiddleware(t *testing.T) {
 				name: "a path that merely starts with the same letters as the image route",
 				path: "/api/v1/imagestore/im_abc123",
 				want: "/api/v1/imagestore/im_abc123",
+			},
+			{
+				// A subtitle id is redacted as an image id is (ADR 0019): it names a
+				// file cut from the household's library by its bytes, and a log is
+				// not where a list of those belongs.
+				name: "a subtitle id collapses to the contract's spelling",
+				path: "/api/v1/subtitles/sb_abc123",
+				want: redactedSubtitleLiteral,
+			},
+			{
+				name: "a doubled separator before the subtitle route",
+				path: "//api/v1/subtitles/sb_abc123",
+				want: redactedSubtitleLiteral,
+			},
+			{
+				name: "a current-directory segment before the subtitle route",
+				path: "/./api/v1/subtitles/sb_abc123",
+				want: redactedSubtitleLiteral,
+			},
+			{
+				name: "a parent segment that resolves onto the subtitle route",
+				path: "/media/../api/v1/subtitles/sb_abc123",
+				want: redactedSubtitleLiteral,
+			},
+			{
+				name: "the subtitle route named without its trailing separator",
+				path: "/api/v1/subtitles",
+				want: redactedSubtitleLiteral,
+			},
+			{
+				name: "a path that merely starts with the same letters as the subtitle route",
+				path: "/api/v1/subtitlestore/sb_abc123",
+				want: "/api/v1/subtitlestore/sb_abc123",
 			},
 			{
 				name: "the root",
@@ -500,6 +557,39 @@ func TestMiddleware(t *testing.T) {
 				want:   "/api/v1/" + redactedTail,
 			},
 			{
+				name:   "one encoded letter in the subtitle literal",
+				target: "/api/v1/%73ubtitles/sb_abc123",
+				want:   redactedSubtitleLiteral,
+			},
+			{
+				name:   "an encoded letter in the first segment of the subtitle route",
+				target: "/%61pi/v1/subtitles/sb_abc123",
+				want:   redactedSubtitleLiteral,
+			},
+			{
+				name:   "an encoded literal behind a doubled separator on the subtitle route",
+				target: "//api/v1/%73ubtitles/sb_abc123",
+				want:   redactedSubtitleLiteral,
+			},
+			{
+				name:   "an escaped separator keeps the subtitle route's first two segments one",
+				target: "/api%2Fv1/subtitles/sb_abc123",
+				want:   "/" + redactedTail,
+			},
+			{
+				name:   "an escaped separator after the subtitle literal",
+				target: "/api/v1/subtitles%2Fsb_abc123",
+				want:   "/api/v1/" + redactedTail,
+			},
+			{
+				// As for the stream route: an escaped parent is a segment named
+				// "..", so the router never reaches getSubtitle, while the decoded
+				// path cleans onto it.
+				name:   "an escaped parent segment before the subtitle route is a segment, not a step up",
+				target: "/%2E%2E/api/v1/subtitles/sb_abc123",
+				want:   "/" + redactedTail,
+			},
+			{
 				// The mux does not collapse an escaped parent segment, so this is a
 				// segment named ".." and the route behind it is never reached.
 				name:   "an escaped parent segment is a segment, not a step up",
@@ -565,7 +655,7 @@ func TestMiddleware(t *testing.T) {
 		}
 	})
 
-	t.Run("the stream and image classifiers agree with the mux they sit in front of", func(t *testing.T) {
+	t.Run("the stream, image and subtitle classifiers agree with the mux they sit in front of", func(t *testing.T) {
 		// Attributes checked, per target and method: that a request the mux
 		// routes to the streaming or image handler is classified as such, and
 		// that a request classified as one is routed there, to the fallback, or
@@ -603,6 +693,15 @@ func TestMiddleware(t *testing.T) {
 			"/%61pi/v1/images/im_abc123",
 			"/api%2Fv1/images/im_abc123",
 			"/api/v1/imagestore/im_abc123",
+			"/api/v1/subtitles/sb_abc123",
+			"//api/v1/subtitles/sb_abc123",
+			"/./api/v1/subtitles/sb_abc123",
+			"/media/../api/v1/subtitles/sb_abc123",
+			"/api/v1/%73ubtitles/sb_abc123",
+			"/%61pi/v1/subtitles/sb_abc123",
+			"/api%2Fv1/subtitles/sb_abc123",
+			"/api/v1/subtitles%2Fsb_abc123",
+			"/api/v1/subtitlestore/sb_abc123",
 			"/api/v1/movies/mv_abc123",
 		}
 

@@ -78,7 +78,7 @@
 //     request-body schema under strings.EqualFold, behind a floor that fails if
 //     the walk found no closed bodies
 //  14. the conditional and range headers a media operation accepts are declared —
-//     checks, for streamMedia and getImage: that a parameter of each named
+//     checks, for streamMedia, getImage and getSubtitle: that a parameter of each named
 //     header is declared at all, its `in`, its `required`, and that every
 //     reference among their parameters names a component that exists — over the
 //     operation's own `parameters` merged with the ones hoisted onto its path
@@ -95,6 +95,15 @@
 //     component resolves to the `Error` schema. Scenario 10 and this one share
 //     a table: the server refuses a host name a DNS-rebinding page could carry
 //     before it looks at the route (#372), so every operation can answer it
+//  17. getSubtitle answers a WebVTT file, and its 501 is the shared one —
+//     checks: that the 200 declares a `text/vtt` content entry, that the
+//     `'501'` entry's `$ref` is exactly `#/components/responses/NotImplemented`,
+//     and that the component resolves to the `Error` schema
+//  18. a file's media details list its audio and subtitle tracks — checks: that
+//     MediaInfo's `required` names `audioTracks` and `subtitleTracks`, that
+//     each property is `type: array`, that its `items` refer to the AudioTrack
+//     and SubtitleTrack components respectively, and that both components
+//     exist
 //
 // Out of scope:
 //   - Structural validity of the document (`redocly lint` in CI owns that) and
@@ -745,6 +754,8 @@ func TestContract(t *testing.T) {
 			{"get", "/api/v1/items/{type}/{id}/stream-url"},
 			{"get", "/stream/{token}"},
 			{"get", "/api/v1/images/{id}"},
+			// A converted subtitle track's WebVTT file, issue #608.
+			{"get", "/api/v1/subtitles/{id}"},
 			{"get", "/api/v1/admin/info"},
 			{"post", "/api/v1/admin/scan"},
 			{"get", "/api/v1/admin/scan/status"},
@@ -1637,7 +1648,7 @@ func TestContract(t *testing.T) {
 	t.Run("the conditional and range headers a media operation accepts are declared", func(t *testing.T) {
 		t.Parallel()
 
-		// The two operations that serve bytes rather than JSON, and the request
+		// The operations that serve bytes rather than JSON, and the request
 		// headers each is specified to honour: seeking on streamMedia is the
 		// client varying `Range`, `If-Range` is what makes a resumed transfer safe
 		// against a file that changed underneath it, and `If-None-Match` is what
@@ -1667,6 +1678,9 @@ func TestContract(t *testing.T) {
 		}{
 			{id: "streamMedia", want: []string{"Range", "If-Range", "If-None-Match"}},
 			{id: "getImage", want: []string{"If-None-Match"}},
+			// A cached WebVTT file is named by its bytes, as a thumbnail is, so
+			// revalidating it earns a 304 the same way.
+			{id: "getSubtitle", want: []string{"If-None-Match"}},
 		}
 
 		byId := make(map[string]operation)
@@ -1847,6 +1861,132 @@ func TestContract(t *testing.T) {
 			t.Errorf("%s requires %v, want exactly %v — `version` is omitted by a build with "+
 				"none to report, and the other two are on every response a client branches on",
 				want, required, wantRequired)
+		}
+	})
+
+	t.Run("getSubtitle answers a WebVTT file, and its 501 is the shared one", func(t *testing.T) {
+		// Attributes checked: the `text/vtt` entry under getSubtitle's 200
+		// `content`, the `$ref` on its `'501'`, and that the NotImplemented
+		// component resolves to the Error schema.
+		t.Parallel()
+
+		// The 200 is the shape #609 serves and the one a client is generated
+		// against today: a <track> element is handed WebVTT and nothing else, so
+		// a 200 declared as JSON would give every generated client a body it
+		// cannot use. The 501 is what the server answers until #609 lands, and it
+		// is a shared component rather than an inline response so that the next
+		// operation declared before it is built inherits the same sentence and
+		// the same Error body.
+		const (
+			id         = "getSubtitle"
+			wantRef    = "#/components/responses/NotImplemented"
+			wantSchema = "#/components/schemas/Error"
+		)
+
+		byId := make(map[string]operation)
+		for _, op := range operations(root) {
+			byId[op.id] = op
+		}
+		op, ok := byId[id]
+		if !ok {
+			t.Fatalf("no operation with operationId %q in the contract", id)
+		}
+		responses := field(op.node, "responses")
+
+		ok200 := field(responses, "200")
+		if ok200 == nil {
+			t.Fatalf("%s (%s) declares no 200 response", op.route(), id)
+		}
+		var mediaTypes []string
+		for _, media := range entries(field(ok200, "content")) {
+			mediaTypes = append(mediaTypes, media.key)
+		}
+		if !slices.Contains(mediaTypes, "text/vtt") {
+			t.Errorf("%s (%s) declares its 200 as %v, want a `text/vtt` entry — a <track> "+
+				"element reads WebVTT, and the type is what every generated client decodes by",
+				op.route(), id, mediaTypes)
+		}
+
+		notImplemented := field(responses, "501")
+		if notImplemented == nil {
+			t.Fatalf("%s (%s) declares no 501 response; the server answers one until the "+
+				"operation is built, and a client generated without it has no branch for it",
+				op.route(), id)
+		}
+		if ref := text(field(notImplemented, "$ref")); ref != wantRef {
+			t.Fatalf("%s (%s): the 501 is %q, want a $ref to %s", op.route(), id, ref, wantRef)
+		}
+
+		component := field(field(field(root, "components"), "responses"), "NotImplemented")
+		if component == nil {
+			t.Fatalf("components.responses.NotImplemented is not defined, though %s references it", id)
+		}
+		schemaRef := text(field(field(field(field(component, "content"), "application/json"), "schema"), "$ref"))
+		if schemaRef != wantSchema {
+			t.Errorf("NotImplemented's application/json schema is %q, want %q — the server answers "+
+				"it in the shared error shape", schemaRef, wantSchema)
+		}
+	})
+
+	t.Run("a file's media details list its audio and subtitle tracks", func(t *testing.T) {
+		// Attributes checked: MediaInfo's `required` list, the `type` and the
+		// `items` `$ref` of its `audioTracks` and `subtitleTracks` properties, and
+		// the existence of the AudioTrack and SubtitleTrack components.
+		t.Parallel()
+
+		// Required rather than optional, because a file probed before tracks were
+		// recorded is answered with empty lists rather than with none: a player
+		// reads "no alternative audio" and "not known" the same way, and an
+		// optional list would oblige every generated client to branch on a case
+		// the server never sends. Items are named components so that all three
+		// generators emit one type per track kind rather than an anonymous one.
+		const prefix = "#/components/schemas/"
+		schemas := field(field(root, "components"), "schemas")
+		mediaInfo := field(schemas, "MediaInfo")
+		if mediaInfo == nil {
+			t.Fatal("components.schemas.MediaInfo is not defined")
+		}
+
+		var required []string
+		if list := field(mediaInfo, "required"); list != nil && list.Kind == yaml.SequenceNode {
+			for _, entry := range list.Content {
+				required = append(required, entry.Value)
+			}
+		}
+
+		for _, tc := range []struct {
+			property string
+			item     string
+		}{
+			{property: "audioTracks", item: "AudioTrack"},
+			{property: "subtitleTracks", item: "SubtitleTrack"},
+		} {
+			t.Run(tc.property, func(t *testing.T) {
+				// Attributes checked: membership in `required`, the property's
+				// `type`, its `items` `$ref`, and that the referenced component
+				// exists.
+				t.Parallel()
+
+				if !slices.Contains(required, tc.property) {
+					t.Errorf("MediaInfo requires %v, want %q among them — the list is always sent, "+
+						"empty for a file with no recorded tracks", required, tc.property)
+				}
+				property := field(field(mediaInfo, "properties"), tc.property)
+				if property == nil {
+					t.Fatalf("MediaInfo declares no %q property", tc.property)
+				}
+				if got := text(field(property, "type")); got != "array" {
+					t.Errorf("MediaInfo.%s is `type: %s`, want `array`", tc.property, got)
+				}
+				if ref := text(field(field(property, "items"), "$ref")); ref != prefix+tc.item {
+					t.Errorf("MediaInfo.%s items are %q, want a $ref to %s — an inline item "+
+						"schema is an anonymous type in every generated client", tc.property, ref, prefix+tc.item)
+				}
+				if field(schemas, tc.item) == nil {
+					t.Errorf("components.schemas.%s is not defined, though MediaInfo.%s needs it",
+						tc.item, tc.property)
+				}
+			})
 		}
 	})
 }

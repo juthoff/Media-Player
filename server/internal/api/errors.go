@@ -59,6 +59,10 @@ const (
 	// to. Named by the contract, which declares the response carrying it on
 	// every operation. See checkHost.
 	codeMisdirected = "misdirected_request"
+	// codeNotImplemented is an operation the contract describes whose server
+	// half has not shipped. Named by the contract's NotImplemented response,
+	// which only the operations it applies to declare.
+	codeNotImplemented = "not_implemented"
 )
 
 // maxLoggedHostBytes bounds how much of a refused Host value reaches the log.
@@ -181,6 +185,13 @@ func (s *Server) misdirected(w http.ResponseWriter, r *http.Request) {
 		"this server does not answer to the host the request named", "")
 }
 
+// notImplemented answers an operation whose contract has shipped ahead of its
+// handler. message names what is missing, in words a developer reading the
+// body can act on; it must not name the caller's identifier.
+func (s *Server) notImplemented(w http.ResponseWriter, r *http.Request, message string) {
+	s.writeError(w, r, http.StatusNotImplemented, codeNotImplemented, message, "")
+}
+
 // loggableHost renders the name a request carried for the log: control and
 // bidi characters stripped, invalid UTF-8 dropped and the result capped at
 // maxLoggedHostBytes, since it is text the caller chose.
@@ -222,7 +233,8 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 // value, so it belongs in the log rather than the response — the value came
 // from the caller, and reflecting it back is how an error body becomes a way to
 // probe the server. What reaches the log goes through loggableBindError first,
-// because on two routes the value is itself the credential.
+// because on two routes the value is itself the credential, and on a third it
+// names a file that must not be logged either.
 //
 // The value-echoing case above cannot reach it today: every parameter the
 // contract declares binds to a string, and a string cannot fail to parse. It
@@ -233,9 +245,9 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 //
 // A duplicate header does reach it, though, on any operation that declares a
 // header parameter at all — streamMedia's Range, If-Range and If-None-Match,
-// and getImage's If-None-Match — and that error names only the parameter and
-// a count, never a value. Both operations declare the 400 this answers with
-// in their own responses (#71); the RangeHeader, IfRangeHeader and
+// and getImage's and getSubtitle's If-None-Match — and that error names only
+// the parameter and a count, never a value. All three declare the 400 this
+// answers with in their own responses (#71); the RangeHeader, IfRangeHeader and
 // IfNoneMatchHeader parameter descriptions are where a repeated header is
 // named as its cause.
 //
@@ -249,9 +261,9 @@ func (s *Server) handleBindError(w http.ResponseWriter, r *http.Request, err err
 		"the request could not be understood", "")
 }
 
-// The two routes whose requests carry a credential, as ServeMux reports the
-// pattern a request matched. They are the patterns the generated code
-// registers, which has no base URL here (see Handler).
+// The routes whose requests carry a value that must not reach a log, as
+// ServeMux reports the pattern a request matched. They are the patterns the
+// generated code registers, which has no base URL here (see Handler).
 const (
 	// streamMediaPattern is streamMedia's route: the token in its path is a
 	// signed credential until it expires.
@@ -259,6 +271,11 @@ const (
 	// getImagePattern is getImage's route: the id in its path is the whole
 	// credential and never expires (ADR 0010).
 	getImagePattern = http.MethodGet + " /api/v1/images/{id}"
+	// getSubtitlePattern is getSubtitle's route. Its id is not the credential
+	// — the device token is — but it is kept out of the log all the same, as
+	// ADR 0019 requires: it names a file of the film's dialogue and never
+	// expires.
+	getSubtitlePattern = http.MethodGet + " /api/v1/subtitles/{id}"
 )
 
 // streamLoggableParams are the parameters on streamMedia whose rejected values
@@ -271,7 +288,8 @@ var streamLoggableParams = map[string]bool{
 }
 
 // loggableBindError renders a bind error for the log, with the rejected value
-// withheld on the two routes where a value can be a credential.
+// withheld on the routes where a value can be a credential, or names a file
+// redactPath keeps out of the log.
 //
 // The generated binder quotes the value it refused, and redactPath is no help
 // here — the value sits inside the error, not the path. Today every parameter
@@ -279,12 +297,13 @@ var streamLoggableParams = map[string]bool{
 // contract constrains one, a malformed credential is not written to a log that
 // outlives it.
 //
-// Off those routes the error is logged as it is: six other operations bind a
+// Off those routes the error is logged as it is: other operations bind a
 // path parameter called id that is no credential, and a rejected title id is
 // what someone reading the log needs to see. On them it is an allowlist rather
-// than a list of credentials, because getImage's If-None-Match carries the
-// image id back as its ETag, and because a credential parameter renamed in the
-// contract must fail closed, not open. A parameter that is not listed keeps its
+// than a list of credentials, because getImage's and getSubtitle's
+// If-None-Match carry the id back as their ETag, and because a credential
+// parameter renamed in the contract must fail closed, not open. A parameter
+// that is not listed keeps its
 // name and loses its value; an error this does not recognise loses both.
 //
 // The route is the pattern ServeMux matched rather than a reading of the path,
@@ -295,8 +314,9 @@ func loggableBindError(r *http.Request, err error) string {
 	switch r.Pattern {
 	case streamMediaPattern:
 		loggable = streamLoggableParams
-	case getImagePattern:
-		// Every parameter getImage takes is, or echoes, the image id.
+	case getImagePattern, getSubtitlePattern:
+		// Every parameter either operation takes is, or echoes as its ETag,
+		// the id in the path.
 	default:
 		return err.Error()
 	}

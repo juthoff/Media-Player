@@ -29,6 +29,14 @@ const imagePrefix = "/api/v1/images/"
 // the contract's own spelling of the route.
 const redactedImagePath = "/api/v1/images/{id}"
 
+// subtitlePrefix is the path prefix of the subtitle-serving route. Like
+// imagePrefix it affects only redaction; a subtitle file is a few kilobytes.
+const subtitlePrefix = "/api/v1/subtitles/"
+
+// redactedSubtitlePath is what a subtitle request's path is logged as. It
+// matches the contract's own spelling of the route.
+const redactedSubtitlePath = "/api/v1/subtitles/{id}"
+
 // redactedTail stands in for the rest of a path that the router and a decoded
 // reading disagree about, from the segment where they part. See withheldPath.
 const redactedTail = "{redacted}"
@@ -59,15 +67,15 @@ const jsonWriteTimeout = 30 * time.Second
 // still look ordinary. The realistic cause is not an attacker but a client
 // joining a URL against a base that ends in a slash.
 //
-// A path the router does not send to either route can still spell a
-// credential out once decoded: /stream%2FTOKEN is one segment to the router
+// A path the router does not send to any of the three routes can still spell
+// a credential out once decoded: /stream%2FTOKEN is one segment to the router
 // and a 404, but its decoded path is /stream/TOKEN. withheldPath covers that
 // case without filing the request as playback.
 //
 // Identifiers elsewhere in a path are opaque but not secret, and are logged as
 // they are; without them a log line cannot say which title a request was for.
 //
-// An image id is the one exception, and redacted the same way a stream token
+// An image id is the first exception, and redacted the same way a stream token
 // is despite being the weaker credential. A first pass over this reasoned that
 // weaker meant safer to log — an image id never expires, so the log cannot
 // outlive it the way it outlives a stream token — but that has the direction
@@ -75,12 +83,19 @@ const jsonWriteTimeout = 30 * time.Second
 // is worse, not better, since nothing will ever make that copy stop working.
 // ADR 0010 states plainly that this value is getImage's whole authentication;
 // a log line is not a place to keep repeating it.
+//
+// A subtitle id is the second, redacted although getSubtitle checks the device
+// token and the id alone opens nothing: it names a file of the film's dialogue,
+// never expires, and ADR 0019 asks for it to be kept out of the log as an
+// image id is.
 func redactPath(r *http.Request) string {
 	switch {
 	case isStreamPath(r):
 		return redactedStreamPath
 	case isImagePath(r):
 		return redactedImagePath
+	case isSubtitlePath(r):
+		return redactedSubtitlePath
 	default:
 		if withheld, ok := withheldPath(r); ok {
 			return withheld
@@ -89,9 +104,9 @@ func redactPath(r *http.Request) string {
 	}
 }
 
-// withheldPath renders a path that does not route to the streaming or image
-// route but whose decoded form names one, and reports whether r is such a
-// path.
+// withheldPath renders a path that does not route to the streaming, image or
+// subtitle route but whose decoded form names one, and reports whether r is
+// such a path.
 //
 // The router and a decoded reading part company at the first segment that
 // unescapes to something containing a separator or to a dot segment: before
@@ -107,7 +122,8 @@ func redactPath(r *http.Request) string {
 // escapes puts a request it made under the streaming route in the log.
 func withheldPath(r *http.Request) (string, bool) {
 	decoded := path.Clean(r.URL.Path)
-	if !underPrefix(decoded, streamPrefix) && !underPrefix(decoded, imagePrefix) {
+	if !underPrefix(decoded, streamPrefix) && !underPrefix(decoded, imagePrefix) &&
+		!underPrefix(decoded, subtitlePrefix) {
 		return "", false
 	}
 
@@ -186,11 +202,23 @@ func isImagePath(r *http.Request) bool {
 	return routesUnder(r, imageSegments)
 }
 
+// isSubtitlePath reports whether a request will be routed to the subtitle
+// route, whatever spelling it arrived in. Like isImagePath it has redactPath as
+// its only caller, and classifies by routesUnder for the reason isStreamPath
+// gives.
+func isSubtitlePath(r *http.Request) bool {
+	return routesUnder(r, subtitleSegments)
+}
+
 // streamSegments is streamPrefix as the literal segments routesUnder compares.
 var streamSegments = prefixSegments(streamPrefix)
 
 // imageSegments is imagePrefix as the literal segments routesUnder compares.
 var imageSegments = prefixSegments(imagePrefix)
+
+// subtitleSegments is subtitlePrefix as the literal segments routesUnder
+// compares.
+var subtitleSegments = prefixSegments(subtitlePrefix)
 
 // prefixSegments splits a route prefix into its literal segments, once, at
 // package initialisation rather than on every request.

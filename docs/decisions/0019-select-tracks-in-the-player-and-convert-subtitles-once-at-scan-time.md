@@ -9,7 +9,9 @@ Accepted 2026-10-31, for
 re-encoded, originals are still range-served, and only `.mp4` and `.m4v` are
 indexed. This record settles which tracks a viewer may choose among, how
 subtitles reach a player, and the one use of `ffmpeg` it adds beside the
-thumbnail.
+thumbnail. How a cached subtitle is fetched, left open below, is settled by
+[0025](0025-authorise-subtitle-fetches-with-the-device-token.md): with the
+device token.
 
 ## Context
 

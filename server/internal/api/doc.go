@@ -6,8 +6,12 @@
 //
 // # What is implemented
 //
-// Every operation the contract declares. The movie and series listings, the
-// three detail operations, continue-watching, the progress write, and the two
+// Every operation the contract declares but one: GetSubtitle answers the
+// contract's 501 until the handler that serves cached WebVTT ships (#609),
+// behind the device token like any library read; see subtitle.go. The movie
+// and series listings, the three detail operations — the movie and episode
+// ones with every audio and subtitle track of the file, sidecars included —
+// continue-watching, the progress write, and the two
 // admin scan operations answer from the index; GetHealth and GetServerInfo
 // answer from the process itself — GetHealth is the liveness probe and says
 // only that, GetServerInfo reports the build and the uptime and is behind the
@@ -221,7 +225,11 @@
 // cannot redact for itself.
 //
 // An image id is getImage's whole credential and never expires, so a path under
-// /api/v1/images/ is collapsed to /api/v1/images/{id} the same way. Both routes
+// /api/v1/images/ is collapsed to /api/v1/images/{id} the same way, and a
+// subtitle id under /api/v1/subtitles/ to /api/v1/subtitles/{id}: not a
+// credential, since getSubtitle checks the device token, but a never-expiring
+// name for a file of the film's dialogue, which ADR 0019 keeps out of the log
+// wherever an image id is. All three routes
 // are recognised in every spelling the router sends to them — a doubled
 // separator, a dot segment, a percent-encoded letter such as /%73tream/ — since
 // a spelling the log missed would write the credential out in full (#353). A
@@ -231,7 +239,7 @@
 // does not spell the credential out either.
 //
 // A parameter the generated code could not bind is logged with the binder's
-// own error, which may quote the value — except on those two routes, where only
+// own error, which may quote the value — except on those three routes, where only
 // the stream's range and conditional headers keep their value: any other
 // parameter is logged by name alone, and an error that does not name its
 // parameter is withheld entirely.

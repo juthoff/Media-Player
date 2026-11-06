@@ -47,6 +47,8 @@ var openPatterns = map[string]bool{
 	"GET /api/v1/images/{id}":    true,
 	"POST /api/v1/pairing":       true,
 	"POST /api/v1/pairing/claim": true,
+	// GET /api/v1/subtitles/{id} is absent on purpose, though <track src> cannot send
+	// a header either: clients fetch it with the device token and hand over a Blob (ADR 0025).
 }
 
 // limitedPatterns are the routes the pairing rate limit covers, spelled as the
@@ -266,9 +268,9 @@ func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request) {
 // The recovered route table is closer to a contract version than a
 // capability set: every route the contract declares is registered
 // unconditionally by HandlerWithOptions whether or not the operation is
-// actually implemented (log.go's own doc still remembers a build where every
-// unimplemented one answered 501), so probing today learns little beyond
-// what contracts/openapi.yaml already discloses at rest. What it buys is a
+// actually implemented (getSubtitle is registered and answers 501 until its
+// handler ships), so probing today learns little beyond what
+// contracts/openapi.yaml already discloses at rest. What it buys is a
 // future oracle, once two shipped builds first diverge in the route set.
 //
 // A cheaper close than answering 404 to every credential-less admin request

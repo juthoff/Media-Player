@@ -122,7 +122,7 @@ func operationIDs(t *testing.T) []string {
 	// A floor before the real assertions. Every scenario below iterates this
 	// list, so an empty one would take the whole file green while asserting
 	// nothing at all — which is exactly what a renamed `paths:` key would produce.
-	// The contract declares nineteen operations today.
+	// The contract declares twenty-one operations today.
 	if len(ids) == 0 {
 		t.Fatal("the contract declares no operationIds, so the drift checks below would " +
 			"iterate an empty list and pass without looking at the generated trees")

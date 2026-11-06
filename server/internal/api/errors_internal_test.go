@@ -25,8 +25,9 @@
 //  3. a bind error never logs a credential, and still logs everything else —
 //     checks, per case: the status code and Error.Code, whether the secret
 //     appears anywhere in the log, and the record's error attribute
-//  4. the two credential routes report the patterns that scenario 3 keys on —
-//     checks, per route: that a failed bind reached the handler, and r.Pattern
+//  4. the credential routes — streamMedia, getImage and getSubtitle — report
+//     the patterns that scenario 3 keys on — checks, per route: that a failed
+//     bind reached the handler, and r.Pattern
 //
 // Out of scope:
 //   - The other seven helpers in errors.go. Each is a single call to writeError,
@@ -424,6 +425,45 @@ func TestHandleBindError(t *testing.T) {
 			want: "Expected one value for If-None-Match, got 2",
 		},
 		{
+			// getSubtitle's id is redacted from its path as getImage's is, so a
+			// value the binder quotes from it must not reach the log by the back
+			// door. The pattern is written out rather than named, so a rename
+			// of getSubtitlePattern that drifted from the route still fails here.
+			name:    "a malformed subtitle id is not logged",
+			pattern: http.MethodGet + " /api/v1/subtitles/{id}",
+			target:  "/api/v1/subtitles/SECRETSUBTITLEID",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "id",
+					Err: typedBindError(t, runtime.ParamLocationPath, "id", "SECRETSUBTITLEID")}
+			},
+			secret: "SECRETSUBTITLEID",
+			want:   "invalid value for parameter id (redacted)",
+		},
+		{
+			// The ETag of a cached WebVTT file is its id, as a thumbnail's is, so
+			// a revalidating client sends the id back in If-None-Match.
+			name:    "a malformed If-None-Match on the subtitle route is not logged",
+			pattern: http.MethodGet + " /api/v1/subtitles/{id}",
+			target:  "/api/v1/subtitles/SECRETSUBTITLEID",
+			err: func(t *testing.T) error {
+				return &gen.InvalidParamFormatError{ParamName: "If-None-Match",
+					Err: typedBindError(t, runtime.ParamLocationHeader, "If-None-Match", "SECRETSUBTITLEID")}
+			},
+			secret: "SECRETSUBTITLEID",
+			want:   "invalid value for parameter If-None-Match (redacted)",
+		},
+		{
+			// The one bind error a getSubtitle request can actually produce: a
+			// name and a count, which quote nothing and are kept.
+			name:    "a repeated header on the subtitle route is still logged",
+			pattern: http.MethodGet + " /api/v1/subtitles/{id}",
+			target:  "/api/v1/subtitles/a-subtitle",
+			err: func(*testing.T) error {
+				return &gen.TooManyValuesForParamError{ParamName: "If-None-Match", Count: 2}
+			},
+			want: "Expected one value for If-None-Match, got 2",
+		},
+		{
 			// An error whose shape is not recognised cannot be told apart from one
 			// that quotes the credential, so on a capability route it is redacted
 			// rather than trusted.
@@ -561,6 +601,12 @@ func TestCredentialRoutePatterns(t *testing.T) {
 			target: "/api/v1/images/an-image",
 			header: "If-None-Match",
 			want:   getImagePattern,
+		},
+		{
+			name:   "getSubtitle",
+			target: "/api/v1/subtitles/a-subtitle",
+			header: "If-None-Match",
+			want:   http.MethodGet + " /api/v1/subtitles/{id}",
 		},
 	}
 

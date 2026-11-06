@@ -88,7 +88,8 @@ func (s *Server) GetSeries(w http.ResponseWriter, r *http.Request, id gen.Series
 // episode so that a player opened straight from a continue-watching row can name
 // the series without a second request — and for its root, since an episode
 // carries none of its own: one under a root this boot was not configured with
-// answers the 404 an unknown episode does, before its file or position is read.
+// answers the 404 an unknown episode does, before its file, sidecars or
+// position is read.
 func (s *Server) GetEpisode(w http.ResponseWriter, r *http.Request, id gen.EpisodeId) {
 	ctx := r.Context()
 
@@ -112,7 +113,14 @@ func (s *Server) GetEpisode(w http.ResponseWriter, r *http.Request, id gen.Episo
 		return
 	}
 
-	file, err := s.db.MediaFiles().Get(ctx, episode.MediaFileID)
+	file, err := s.db.MediaFiles().GetWithTracks(ctx, episode.MediaFileID)
+	if err != nil {
+		s.internalError(w, r, err, "getEpisode")
+		return
+	}
+
+	// A separate read from the tracks, for the reason GetMovie gives.
+	sidecars, err := s.db.SidecarSubtitles().ListByFile(ctx, file.ID)
 	if err != nil {
 		s.internalError(w, r, err, "getEpisode")
 		return
@@ -124,5 +132,5 @@ func (s *Server) GetEpisode(w http.ResponseWriter, r *http.Request, id gen.Episo
 		return
 	}
 
-	s.writeJSON(w, r, http.StatusOK, episodeDetail(episode, series.Title, file, progress))
+	s.writeJSON(w, r, http.StatusOK, episodeDetail(episode, series.Title, file, sidecars, progress))
 }

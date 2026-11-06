@@ -483,6 +483,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/subtitles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch a subtitle track as WebVTT
+         * @description Returns one subtitle track of a title, converted to WebVTT once at scan
+         *     time and cached on the server's own SSD. The identifier is a
+         *     `SubtitleTrack.id` from a movie's or an episode's `mediaInfo`; a track
+         *     without one has no WebVTT to fetch.
+         *
+         *     Authenticated with the device token like every other library read,
+         *     unlike `getImage`: a subtitle carries the film's dialogue, which is
+         *     closer to the film itself than a thumbnail is. A `<track src>` cannot
+         *     carry the bearer header, so a web client fetches the file itself with
+         *     its token and hands the `<track>` element a Blob URL made from the
+         *     body. The request is same-origin, so no response carries an
+         *     `Access-Control-Allow-Origin` header. See
+         *     [ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md).
+         *
+         *     A converted file never changes under its identifier, which is derived
+         *     from the converted bytes, so a response may be cached indefinitely —
+         *     privately, since it was fetched with a credential.
+         *
+         *     The server half of this operation ships after the contract: until it
+         *     does, every authenticated request is answered `501`.
+         */
+        get: operations["getSubtitle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/info": {
         parameters: {
             query?: never;
@@ -937,7 +976,9 @@ export interface components {
             /**
              * @description A short, stable, machine-readable reason — `not_found`,
              *     `unauthorized`, `invalid_request`, `not_playable`,
-             *     `scan_in_progress`, and the two every operation can answer with:
+             *     `scan_in_progress`, `not_implemented` for an operation whose
+             *     server half has not shipped, and the two every operation can
+             *     answer with:
              *     `internal_error`, and `misdirected_request` for a request naming a
              *     host this server does not answer to. Safe to branch on, unlike the
              *     message.
@@ -1034,6 +1075,172 @@ export interface components {
              * @example unsupported video codec: mpeg4
              */
             playabilityReason?: string | null;
+            /**
+             * @description Every audio stream in the file, in stream order. A player matches an
+             *     entry to its own list of audio tracks by position in this list, not
+             *     by `index`: `index` is ffprobe's stream number, which counts the
+             *     video and subtitle streams too.
+             *
+             *     Empty for a file probed before tracks were recorded, until a full
+             *     scan probes it again.
+             */
+            audioTracks: components["schemas"]["AudioTrack"][];
+            /**
+             * @description Every subtitle the file has: its embedded tracks in stream order,
+             *     then the subtitle files found beside it, in path order. One list,
+             *     because a viewer picks from one menu.
+             *
+             *     Empty for a file probed before tracks were recorded, until a full
+             *     scan probes it again.
+             */
+            subtitleTracks: components["schemas"]["SubtitleTrack"][];
+        };
+        /**
+         * @description One audio stream of a file, with the direct-play verdict that stream
+         *     earns on its own. The file's own `playable` does not depend on its
+         *     extra tracks (ADR 0019).
+         *
+         *     A client never offers a track whose `playable` is false for selection.
+         *     It is listed anyway, with its reason, because nothing is dropped
+         *     silently.
+         *
+         *     `title` and `language` come from the file's own tags. They are
+         *     untrusted text, to be rendered as text and never as markup.
+         */
+        AudioTrack: {
+            /**
+             * @description ffprobe's stream number for the track within the file.
+             * @example 1
+             */
+            index: number;
+            /**
+             * @description The track's codec, such as `aac` or `ac3`. Omitted when the file names none.
+             * @example aac
+             */
+            codec?: string | null;
+            /**
+             * @description The track's language as a BCP 47 tag — the primary subtag, with any
+             *     script and region kept, such as `de` or `pt-BR`. Omitted when the
+             *     file gives none worth showing.
+             * @example en
+             */
+            language?: string | null;
+            /**
+             * @description The track's title tag, such as `Commentary`. Omitted when absent.
+             * @example Director's commentary
+             */
+            title?: string | null;
+            /**
+             * @description Whether the file marks this the track to play.
+             * @example true
+             */
+            default: boolean;
+            /**
+             * @description The file's forced flag on the track.
+             * @example false
+             */
+            forced: boolean;
+            /**
+             * @description The channel count. Omitted when the probe reported none.
+             * @example 2
+             */
+            channels?: number | null;
+            /**
+             * @description Whether this track can be direct-played.
+             * @example true
+             */
+            playable: boolean;
+            /**
+             * @description Why `playable` is false. Omitted when the track plays.
+             * @example unsupported audio codec: ac3
+             */
+            playabilityReason?: string | null;
+        };
+        /**
+         * @description Where a subtitle came from: a track embedded in the video file, or a
+         *     separate file beside it, such as `Casablanca.en.srt`.
+         * @enum {string}
+         */
+        SubtitleSource: "embedded" | "sidecar";
+        /**
+         * @description One subtitle a viewer can be offered, whether embedded in the file or
+         *     found beside it. A subtitle is in one of three states:
+         *
+         *     - `id` present: converted to WebVTT and selectable — pass `id` to
+         *       `getSubtitle`.
+         *     - `unsupportedReason` present: it cannot be shown, such as a bitmap
+         *       format, or a conversion that failed. It stays that way until the
+         *       source changes.
+         *     - neither: not converted yet; a later scan converts it.
+         *
+         *     `title` and `language` come from the file's own tags or a sidecar's
+         *     name. They are untrusted text, to be rendered as text and never as
+         *     markup.
+         */
+        SubtitleTrack: {
+            source: components["schemas"]["SubtitleSource"];
+            /**
+             * @description ffprobe's stream number for an embedded track. Omitted for a
+             *     sidecar, which is a file of its own rather than a stream.
+             * @example 3
+             */
+            index?: number | null;
+            /**
+             * @description The subtitle format in ffprobe's codec names, such as `mov_text`,
+             *     `subrip` or `hdmv_pgs_subtitle`. Omitted when the file names none.
+             * @example subrip
+             */
+            codec?: string | null;
+            /**
+             * @description The subtitle's language, in the same form as `AudioTrack.language`.
+             *     A sidecar's comes from its name — the `en` of `Casablanca.en.srt`.
+             *     Omitted when there is none.
+             * @example en
+             */
+            language?: string | null;
+            /**
+             * @description An embedded track's title tag. Omitted when absent, and always for
+             *     a sidecar, whose name carries none.
+             * @example English (SDH)
+             */
+            title?: string | null;
+            /**
+             * @description Whether the file marks this the subtitle to show. Always false for a
+             *     sidecar.
+             * @example false
+             */
+            default: boolean;
+            /**
+             * @description Whether the subtitle is forced — only the lines a viewer needs
+             *     whatever their language choice, such as a sign or a foreign
+             *     passage. A sidecar is forced when its name says so, as in
+             *     `Casablanca.en.forced.srt`.
+             * @example false
+             */
+            forced: boolean;
+            /**
+             * @description Whether the subtitle is written for deaf and hard-of-hearing
+             *     viewers, with sounds and speakers described. A sidecar is when its
+             *     name carries `sdh` or `cc`.
+             * @example false
+             */
+            hearingImpaired: boolean;
+            /**
+             * @description Why the subtitle has no WebVTT and cannot be shown. Omitted for one
+             *     that is converted or not yet tried.
+             * @example unsupported subtitle codec: hdmv_pgs_subtitle
+             */
+            unsupportedReason?: string | null;
+            /**
+             * @description The identifier to fetch this subtitle with from `getSubtitle`.
+             *     Omitted until the subtitle is converted, and for one that cannot be.
+             *
+             *     Content-addressed, so two tracks with identical text share one:
+             *     it is not unique within this list, and a client must not use it to
+             *     tell entries apart.
+             * @example sb_k3m9q2x7v4b8n6c1p5r0t2w4yz
+             */
+            id?: string | null;
         };
         /**
          * @description How far through a title the viewer has watched.
@@ -2195,13 +2402,14 @@ export interface components {
          *     the contract allows (`upsertProgress`'s `type`), or a header parameter
          *     sent more than once.
          *
-         *     That last case is the only one `streamMedia` and `getImage` answer:
-         *     neither reads a body, and a repeated `Range`, `If-Range` or
-         *     `If-None-Match` is refused while the request is still being bound,
-         *     before the operation runs. What the path names never produces it on
-         *     those two — a token that does not verify is `403` and an image id
-         *     matching nothing is `404`, so that neither answer tells a caller
-         *     working through guesses whether the value they tried was well-formed.
+         *     That last case is the only one `streamMedia`, `getImage` and
+         *     `getSubtitle` answer: none of them reads a body, and a repeated
+         *     `Range`, `If-Range` or `If-None-Match` is refused while the request is
+         *     still being bound, before the operation runs. What the path names never
+         *     produces it on those three — a token that does not verify is `403`, and
+         *     an image or subtitle id matching nothing is `404` — so that no answer
+         *     tells a caller working through guesses whether the value they tried was
+         *     well-formed.
          */
         BadRequest: {
             headers: {
@@ -2236,8 +2444,8 @@ export interface components {
             };
         };
         /**
-         * @description No such resource — a title the index does not hold, or a device that
-         *     holds no token.
+         * @description No such resource — a title the index does not hold, a subtitle no
+         *     conversion produced, or a device that holds no token.
          */
         NotFound: {
             headers: {
@@ -2340,6 +2548,25 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /**
+         * @description The operation is described here but its server half has not shipped
+         *     yet. `code` is `not_implemented`. Only an operation that declares this
+         *     response can answer it, and the operation's own description says what
+         *     it is waiting on — today that is `getSubtitle`, whose contract went out
+         *     ahead of the handler that serves the file.
+         *
+         *     Not a signal to retry: the same request is answered the same way until
+         *     the server is upgraded. The headers the operation's `200` declares are
+         *     not sent with it.
+         */
+        NotImplemented: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
     };
     parameters: {
         /** @description The movie's identifier, as returned by `listMovies`. */
@@ -2364,6 +2591,17 @@ export interface components {
          *     require one to fetch it.
          */
         ImageId: components["schemas"]["Id"];
+        /**
+         * @description The subtitle identifier carried by a `SubtitleTrack` as its `id`.
+         *     Content-addressed: derived from the converted WebVTT bytes under a
+         *     server-side key, so two tracks with identical text share one, and a
+         *     changed source file gets a new one.
+         *
+         *     Logged nowhere in full — the server redacts it from its request log as
+         *     it does an image id — although this operation checks the device token
+         *     as well.
+         */
+        SubtitleId: components["schemas"]["Id"];
         /** @description The movie or episode identifier, matching the preceding `type`. */
         ItemId: components["schemas"]["Id"];
         /** @description Which kind of title `id` refers to. */
@@ -2474,6 +2712,13 @@ export interface components {
         LastModified: string;
         /** @description Caching policy for the image. Thumbnails are content-addressed, so this permits caching for a long time. */
         CacheControl: string;
+        /**
+         * @description Caching policy for a subtitle: `private, max-age=31536000, immutable`.
+         *     The file never changes under its identifier, so it may be kept for a
+         *     long time — but only by the client that fetched it, since the request
+         *     carried a device token.
+         */
+        SubtitleCacheControl: string;
         /** @description How many seconds to wait before trying again. Sent with every `429`. */
         RetryAfter: number;
     };
@@ -3066,6 +3311,66 @@ export interface operations {
             404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
+        };
+    };
+    getSubtitle: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description An `ETag` from an earlier response. The server answers `304 Not Modified`
+                 *     when the resource still matches.
+                 *
+                 *     Sent more than once, the header is malformed rather than a validator to
+                 *     check: the request is answered `400` without any value being matched.
+                 */
+                "If-None-Match"?: components["parameters"]["IfNoneMatchHeader"];
+            };
+            path: {
+                /**
+                 * @description The subtitle identifier carried by a `SubtitleTrack` as its `id`.
+                 *     Content-addressed: derived from the converted WebVTT bytes under a
+                 *     server-side key, so two tracks with identical text share one, and a
+                 *     changed source file gets a new one.
+                 *
+                 *     Logged nowhere in full — the server redacts it from its request log as
+                 *     it does an image id — although this operation checks the device token
+                 *     as well.
+                 */
+                id: components["parameters"]["SubtitleId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The subtitle track as a WebVTT file. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["SubtitleCacheControl"];
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/vtt": string;
+                };
+            };
+            /**
+             * @description The subtitle is unchanged since the version the client already holds.
+             *     No body is returned.
+             */
+            304: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["NotImplemented"];
         };
     };
     getServerInfo: {

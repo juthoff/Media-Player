@@ -70,7 +70,8 @@
 //     fields — checks: the status code, MediaInfo.Container, VideoCodec,
 //     AudioCodec, DurationSeconds, Width and Height, that all six keys are on the
 //     wire rather than omitted, MediaInfo.SizeBytes, Playable and
-//     PlayabilityReason, and the absence of `bitrateBps` and `faststart`
+//     PlayabilityReason, the absence of `bitrateBps` and `faststart`, and that
+//     `audioTracks` and `subtitleTracks` are on the wire as empty arrays
 //  14. a finished run reports what each root contributed — checks: the number
 //     and order of ScanReport.Libraries, and per entry LibraryId, Name, Type,
 //     FilesSeen, FilesAdded, FilesUpdated, FilesRemoved and AmbiguousSeasons,
@@ -382,7 +383,8 @@ func TestCatalogConversions(t *testing.T) {
 		// Attributes checked: the status code, MediaInfo.Container, VideoCodec,
 		// AudioCodec, DurationSeconds, Width and Height, the presence of all six
 		// keys on the wire, MediaInfo.SizeBytes, Playable and PlayabilityReason,
-		// and the absence of `bitrateBps` and `faststart`.
+		// the absence of `bitrateBps` and `faststart`, and `audioTracks` and
+		// `subtitleTracks` as empty arrays.
 		t.Parallel()
 
 		// Six fields the contract requires are nullable columns in the index,
@@ -450,6 +452,21 @@ func TestCatalogConversions(t *testing.T) {
 			if _, present := media[key]; !present {
 				t.Errorf("mediaInfo omits the required key %q for a file nothing was read from: %v",
 					key, media)
+			}
+		}
+		// The two track lists are required too, and a file nothing was read from
+		// has no tracks recorded: the lists are empty arrays, never null — a nil
+		// slice's encoding — and never omitted.
+		for _, key := range []string{"audioTracks", "subtitleTracks"} {
+			tracks, isArray := media[key].([]any)
+			if !isArray {
+				t.Errorf("mediaInfo[%q] is %#v for a file nothing was read from, want an empty array",
+					key, media[key])
+				continue
+			}
+			if len(tracks) != 0 {
+				t.Errorf("mediaInfo[%q] holds %d tracks for a file nothing was read from, want none",
+					key, len(tracks))
 			}
 		}
 

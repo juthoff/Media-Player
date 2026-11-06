@@ -39,11 +39,17 @@ func (s *Server) ListMovies(w http.ResponseWriter, r *http.Request) {
 // GetMovie serves one film with its probed media details and the household's
 // position in it.
 //
-// Three queries, and only the first can 404 — for a film the index does not
+// Four reads, and only the first can 404 — for a film the index does not
 // hold, or one under a root this boot was not configured with, which answers
 // the same. A film with no recorded position is the ordinary case rather than a
 // failure, so a missing progress row is folded into an omitted field instead of
 // an error.
+//
+// The file with its tracks and the sidecars beside it are two separate reads,
+// not one snapshot. A scan committing between them can pair an older track list
+// with a newer sidecar list; both are states the index really held, and the
+// next request sees them agree, so it is not worth a transaction spanning two
+// repositories.
 func (s *Server) GetMovie(w http.ResponseWriter, r *http.Request, id gen.MovieId) {
 	ctx := r.Context()
 
@@ -61,7 +67,13 @@ func (s *Server) GetMovie(w http.ResponseWriter, r *http.Request, id gen.MovieId
 		return
 	}
 
-	file, err := s.db.MediaFiles().Get(ctx, movie.MediaFileID)
+	file, err := s.db.MediaFiles().GetWithTracks(ctx, movie.MediaFileID)
+	if err != nil {
+		s.internalError(w, r, err, "getMovie")
+		return
+	}
+
+	sidecars, err := s.db.SidecarSubtitles().ListByFile(ctx, file.ID)
 	if err != nil {
 		s.internalError(w, r, err, "getMovie")
 		return
@@ -73,7 +85,7 @@ func (s *Server) GetMovie(w http.ResponseWriter, r *http.Request, id gen.MovieId
 		return
 	}
 
-	s.writeJSON(w, r, http.StatusOK, movieDetail(movie, file, progress))
+	s.writeJSON(w, r, http.StatusOK, movieDetail(movie, file, sidecars, progress))
 }
 
 // progressFor reads the household's position in a title, returning nil rather

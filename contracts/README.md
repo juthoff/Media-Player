@@ -9,7 +9,7 @@ generated; it is written by hand and everything else follows from it.
 
 | Path | |
 |---|---|
-| `openapi.yaml` | OpenAPI 3.0.3. 19 operations across six tags: system, pairing, library, playback, media, admin. |
+| `openapi.yaml` | OpenAPI 3.0.3. 21 operations across six tags: system, pairing, library, playback, media, admin. |
 
 ## How it works
 
@@ -159,9 +159,18 @@ own description — unlike a stream token, an image id does not expire and canno
 the frame changing, and it is observable on the wire the same way a stream URL is, so it is
 unguessable rather than unshareable.
 
+**`getSubtitle` is not unauthenticated, though `<track src>` has the same limitation.** A subtitle
+carries the film's dialogue, which ADR 0019 judged closer to the film than a poster is, so its id is
+not made the capability. The operation inherits `bearerAuth`: a web client fetches the WebVTT with
+its token and hands `<track>` a Blob URL, which is same-origin and needs no CORS. Its id is still a
+keyed HMAC and still redacted from logs. See
+[ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md). It is also
+the one operation that declares the shared `NotImplemented` (`501`) response, because its contract
+shipped ahead of the handler that serves the file.
+
 **Every operation declares a `500`.** Nothing about a database fault, an unreachable mount or a bug
 is specific to the operation that tripped over it, so the one `InternalError` response hangs off all
-19 rather than off whichever ones happen to touch storage —
+21 rather than off whichever ones happen to touch storage —
 [#29](https://github.com/juthoff/Media-Player/issues/29). `getHealth` included, which reads neither
 the index nor the mount: a panic in any handler is recovered and answered that way, so an operation
 that declared no `500` would be describing a guarantee the server cannot make. A new operation gets
