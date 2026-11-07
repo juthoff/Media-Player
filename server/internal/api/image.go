@@ -45,55 +45,61 @@ const thumbnailExtension = ".jpg"
 // rather than a formality: no string matching it can spell "." or "..", so
 // nothing that passes this can name a path outside thumbnailDir by lexical
 // construction alone. That is a property of the string, not of what it
-// resolves to — see openThumbnail's use of os.Root for the rest of the
+// resolves to — see openCachedFile's use of os.Root for the rest of the
 // guarantee.
 var imageIDPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(library.PrefixImage) + `_[a-z2-7]{26}$`)
 
-// errThumbnailMissing is what openThumbnail returns for every condition
-// GetImage answers with the same 404 as an id naming no cached file and leaves
-// out of the log: the cache directory does not exist yet, or the entry is gone
-// or is not a regular file. GetImage does not distinguish further among these,
-// for the reason its own doc comment gives, so nothing past openThumbnail ever
-// needs to. A directory that exists but is the wrong kind, or one that changed
-// out from under the confinement check below, is not one of these — both
-// answer the raw error instead, which GetImage logs and turns into a 500,
-// since either is a misconfiguration or an anomaly rather than an ordinary
-// miss. A multiply-linked frame gets the same 404 but its own sentinel,
-// errThumbnailLinked, since it is the one refusal GetImage also logs.
-var errThumbnailMissing = errors.New("no cached thumbnail")
+// errCachedFileMissing is what openCachedFile returns for every condition
+// GetImage and GetSubtitle answer with the same 404 as an id naming no cached
+// file and leave out of the log: the cache directory does not exist yet, or
+// the entry is gone or is not a regular file. Neither handler distinguishes
+// further among these, for the reason GetImage's doc comment gives, so nothing
+// past openCachedFile ever needs to. A directory that exists but is the wrong
+// kind, or one that changed out from under the confinement check below, is not
+// one of these — both answer the raw error instead, which the handler logs and
+// turns into a 500, since either is a misconfiguration or an anomaly rather
+// than an ordinary miss. A multiply-linked file gets the same 404 but its own
+// sentinel, errCachedFileLinked, since it is the one refusal both handlers also
+// log.
+var errCachedFileMissing = errors.New("no cached file")
 
-// errThumbnailLinked is what openThumbnail answers, wrapped by
-// refuseLinkedThumbnail, for a regular file whose inode has more than one hard
+// errCachedFileLinked is what openCachedFile answers, wrapped by
+// refuseLinkedCachedFile, for a regular file whose inode has more than one hard
 // link (#363).
 //
-// A hard link passes every IsRegular check openThumbnail makes, so it is the
-// one substitution those checks cannot see: anyone able to write to the cache
+// A hard link passes every IsRegular check openCachedFile makes, so it is the
+// one substitution those checks cannot see: anyone able to write to a cache
 // directory could link the stream-signing key, which sits in the same data
-// directory and so on the same device, under a frame's derivable name, and
-// this unauthenticated route would serve it. GetImage answers it with the same
-// 404 as errThumbnailMissing, so a caller learns nothing new, but it is kept
-// distinct so GetImage can warn: unlike a miss, it is never an ordinary state.
+// directory and so on the same device, under a cached file's derivable name,
+// and getImage — which is unauthenticated — would serve it to anyone, and
+// getSubtitle to any paired device. Both answer it with the same 404 as
+// errCachedFileMissing, so a caller learns nothing new, but it is kept distinct
+// so the handler can warn: unlike a miss, it is never an ordinary state.
 //
 // This refuses, where the matching gap in storage's refusePlantedIndex (#127)
 // is meant to close with a warning only. What is at stake differs: there it is
-// a file the server writes, here it is bytes handed to a caller with no
-// credential, and a false positive here costs one thumbnail until the extra
-// link is removed — a rescan will not rewrite a frame already present under
-// its name. Link-based backups such as rsync --link-dest add links in the
-// backup tree rather than in the live cache, so they do not trip it; a
-// same-filesystem cp -al snapshot of the data directory does, and every
-// thumbnail answers 404 with a WARN until that snapshot is removed.
-var errThumbnailLinked = errors.New("the cached thumbnail has more than one hard link")
+// a file the server writes, here it is bytes handed straight to a caller —
+// one with no credential at all on getImage — and a false positive costs one
+// thumbnail or one subtitle track until the extra link is removed, since a
+// rescan will not rewrite a cached file already present under its name.
+// Link-based backups such as rsync --link-dest add links in the backup tree
+// rather than in the live cache, so they do not trip it; a same-filesystem
+// cp -al snapshot of the data directory does, and every cached thumbnail and
+// subtitle answers 404 with a WARN until that snapshot is removed.
+var errCachedFileLinked = errors.New("the cached file has more than one hard link")
 
-// openThumbnail opens the cached frame stored as name within dir, refusing
-// any symlink or other substitution at either the directory or the entry.
+// openCachedFile opens the file stored as name within the cache directory
+// dir, refusing any symlink or other substitution at either the directory or
+// the entry. kind names the cache — "thumbnail", "subtitle" — in the one error
+// whose text would otherwise not say which directory is misconfigured.
 //
-// name must be a single local path component — GetImage's only caller
-// guarantees this via imageIDPattern before it ever builds name, and nothing
-// here checks it again. os.Root itself refuses an absolute name or one that
-// escapes dir, but a name with an internal separator would still resolve to
-// something inside dir rather than to the flat entry this function means to
-// open; a future second caller must not pass this an unvalidated string.
+// name must be a single local path component — both callers guarantee this
+// with their id pattern (imageIDPattern, subtitleIDPattern) before they ever
+// build name, and nothing here checks it again. os.Root itself refuses an
+// absolute name or one that escapes dir, but a name with an internal separator
+// would still resolve to something inside dir rather than to the flat entry
+// this function means to open; a future caller must not pass this an
+// unvalidated string.
 //
 // The caller owns the returned *os.File and must close it; every error
 // return leaves nothing open, including the *os.Root this opens internally.
@@ -102,24 +108,24 @@ var errThumbnailLinked = errors.New("the cached thumbnail has more than one hard
 // makes on a library root (#279): os.OpenRoot resolves a path by name exactly
 // like os.Open would, with no O_NOFOLLOW of its own, so a symlink or a swap
 // standing at dir's name would otherwise be followed or opened rather than
-// refused. This route is unauthenticated, which is why a check the scanner
-// runs once per scan on a path an operator configured is worth repeating on
-// every request here, against a path nothing outside this server ever writes
-// to.
+// refused. getImage is unauthenticated and getSubtitle hands over spoken
+// dialogue, which is why a check the scanner runs once per scan on a path an
+// operator configured is worth repeating on every request here, against a
+// path nothing outside this server ever writes to.
 //
 // The entry gets the same two-sided treatment for the reason
 // internal/streaming.openInRoot gives, which this mirrors after os.Root's own
 // job is done: Lstat before the open is what refuses a symlink, a directory,
-// a device node or a named pipe standing where a cached frame should be —
+// a device node or a named pipe standing where a cached file should be —
 // os.Root will not, since it follows a link landing back inside the directory
 // and refuses only one that escapes it — and the Stat on the descriptor
 // actually opened closes the window between that decision and the open
 // rather than merely narrowing it.
 //
 // A regular file is still refused when its inode has more than one hard link,
-// answered as errThumbnailLinked. Neither stat above can tell a hard link from
-// the frame the scanner wrote; the link count can, and refuseLinkedThumbnail
-// gives the reason it has to be read twice.
+// answered as errCachedFileLinked. Neither stat above can tell a hard link
+// from the file the scanner wrote; the link count can, and
+// refuseLinkedCachedFile gives the reason it has to be read twice.
 //
 // O_NONBLOCK is what keeps a named pipe substituted in that window from
 // parking the request in open(2) forever: neither the write deadline
@@ -130,19 +136,21 @@ var errThumbnailLinked = errors.New("the cached thumbnail has more than one hard
 // the caller's use of the descriptor it opened: closing it does not affect an
 // already-open *os.File, and nothing past this point opens anything else
 // inside dir.
-func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
+func openCachedFile(dir, name, kind string) (*os.File, fs.FileInfo, error) {
 	root, err := rootdir.Open(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		// Not a failure: nothing creates the directory until the first scan's
-		// thumbnailer runs, and a server started before that has cached
-		// nothing to serve, for every id, until then — see
-		// config.Config.ThumbnailDir's doc for the other half of this. Matched
-		// through an *rootdir.OpenError too: dir can be removed in the instant
-		// between rootdir's Lstat and its open, and that race answers the same.
-		return nil, nil, errThumbnailMissing
+		// Not a failure: nothing creates either cache directory until a scan
+		// has something to put in it — the subtitle cache never, on a boot
+		// that built no converter — and a server started before that has
+		// cached nothing to serve, for every id, until then; see the docs on
+		// config.Config.ThumbnailDir and SubtitleDir for the other half of
+		// this. Matched through an *rootdir.OpenError too: dir can be removed
+		// in the instant between rootdir's Lstat and its open, and that race
+		// answers the same.
+		return nil, nil, errCachedFileMissing
 	case errors.Is(err, rootdir.ErrNotDirectory):
-		return nil, nil, errors.New("the thumbnail cache path is not a directory")
+		return nil, nil, fmt.Errorf("the %s cache path is not a directory", kind)
 	case err != nil:
 		return nil, nil, err
 	}
@@ -152,21 +160,21 @@ func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		// Also what a swept id answers: a scan that stopped pointing at this
-		// frame unlinks the file, and the row that named it is updated in the
-		// same pass, so nothing above this handler could still be holding a
-		// live URL for it.
-		return nil, nil, errThumbnailMissing
+		// file unlinks it, and the row that named it is updated in the same
+		// pass, so nothing above this handler could still be holding a live
+		// reference to it.
+		return nil, nil, errCachedFileMissing
 	case err != nil:
 		return nil, nil, err
 	case !info.Mode().IsRegular():
-		return nil, nil, errThumbnailMissing
+		return nil, nil, errCachedFileMissing
 	}
 
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	// Not made unreachable by the Lstat above: a sweep unlinking this frame
+	// Not made unreachable by the Lstat above: a sweep unlinking this file
 	// between the two calls lands here.
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, errThumbnailMissing
+		return nil, nil, errCachedFileMissing
 	}
 	if err != nil {
 		return nil, nil, err
@@ -183,19 +191,19 @@ func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
 	}
 	if !info.Mode().IsRegular() {
 		f.Close()
-		return nil, nil, errThumbnailMissing
+		return nil, nil, errCachedFileMissing
 	}
-	if err := refuseLinkedThumbnail(root, name, info); err != nil {
+	if err := refuseLinkedCachedFile(root, name, info); err != nil {
 		f.Close()
 		return nil, nil, err
 	}
 	return f, info, nil
 }
 
-// refuseLinkedThumbnail returns errThumbnailLinked, wrapped with the inode and
-// its link count, unless opened — the stat of the descriptor openThumbnail
-// holds — is the one and only name for its inode, and name inside root still
-// is that name.
+// refuseLinkedCachedFile returns errCachedFileLinked, wrapped with the inode
+// and its link count, unless opened — the stat of the descriptor
+// openCachedFile holds — is the one and only name for its inode, and name
+// inside root still is that name.
 //
 // The descriptor's stat alone pins which inode is served but not how many
 // names it has: that count is live, and anyone able to write to the cache can
@@ -209,28 +217,28 @@ func openThumbnail(dir, name string) (*os.File, fs.FileInfo, error) {
 //
 // A Sys() that is not a Stat_t fails closed rather than skipping the check, as
 // cmd/mediaserver's signing-key load does, with an error of its own rather
-// than errThumbnailLinked: a platform that reports no link count is a
-// deployment fault GetImage answers with a 500, not a frame to warn about.
-func refuseLinkedThumbnail(root *os.Root, name string, opened fs.FileInfo) error {
+// than errCachedFileLinked: a platform that reports no link count is a
+// deployment fault the handler answers with a 500, not a file to warn about.
+func refuseLinkedCachedFile(root *os.Root, name string, opened fs.FileInfo) error {
 	again, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return errThumbnailMissing
+		return errCachedFileMissing
 	}
 	if err != nil {
 		return err
 	}
 	if !os.SameFile(opened, again) {
-		return errThumbnailMissing
+		return errCachedFileMissing
 	}
 	for _, info := range []fs.FileInfo{opened, again} {
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		if !ok {
-			return errors.New("the platform reports no link count for a cached thumbnail")
+			return errors.New("the platform reports no link count for a cached file")
 		}
 		// Widened because Nlink's width varies by platform: uint16 on darwin,
 		// uint32 on linux/arm64, uint64 on linux/amd64.
 		if uint64(stat.Nlink) > 1 {
-			return fmt.Errorf("%w: inode %d has %d links", errThumbnailLinked, stat.Ino, stat.Nlink)
+			return fmt.Errorf("%w: inode %d has %d links", errCachedFileLinked, stat.Ino, stat.Nlink)
 		}
 	}
 	return nil
@@ -251,8 +259,8 @@ func refuseLinkedThumbnail(root *os.Root, name string, opened fs.FileInfo) error
 // spend a 400 on a code of the wrong length; this handler spends its 400 only
 // on a duplicated header, never on an id, because the id is the one thing
 // here a caller working through guesses must not be told a well-shaped guess
-// from a badly-shaped one about. See errThumbnailMissing and
-// errThumbnailLinked for the shapes this collapses.
+// from a badly-shaped one about. See errCachedFileMissing and
+// errCachedFileLinked for the shapes this collapses.
 //
 // ETag is the id itself rather than anything read off the file. The id
 // already changes whenever the frame it names could have changed — it is
@@ -271,8 +279,8 @@ func refuseLinkedThumbnail(root *os.Root, name string, opened fs.FileInfo) error
 // declares none of on this operation, in a body this handler never gets a
 // chance to shape into the contract's error form. Dropping them is what
 // holds this handler to the statuses it may answer with: 200, 304, 404, and
-// the 500 every operation carries, which openThumbnail failing for any
-// reason other than errThumbnailMissing or errThumbnailLinked still produces.
+// the 500 every operation carries, which openCachedFile failing for any
+// reason other than errCachedFileMissing or errCachedFileLinked still produces.
 // The operation's remaining status, the 400 above, is answered before this
 // handler is reached and is never one of these.
 //
@@ -292,37 +300,99 @@ func refuseLinkedThumbnail(root *os.Root, name string, opened fs.FileInfo) error
 // a browser rather than advisory — this is the one route in the API that
 // hands a browser-rendered body to a request carrying no credential at all.
 func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId, params gen.GetImageParams) {
-	if !imageIDPattern.MatchString(string(id)) {
-		s.missing(w, r, "no thumbnail with that identifier")
+	s.serveCachedFile(w, r, string(id), thumbnailCache(s.thumbnailDir))
+}
+
+// thumbnailCache describes the thumbnail cache rooted at dir to
+// serveCachedFile, with the headers GetImage's doc comment gives the reasons
+// for: public caching, since the route takes no credential, and image/jpeg,
+// which is everything the scanner writes there.
+func thumbnailCache(dir string) cachedFileSpec {
+	return cachedFileSpec{
+		pattern:      imageIDPattern,
+		dir:          dir,
+		extension:    thumbnailExtension,
+		kind:         "thumbnail",
+		operation:    "getImage",
+		cacheControl: "public, " + immutableMaxAge,
+		contentType:  "image/jpeg",
+	}
+}
+
+// immutableMaxAge is the freshness both cache routes answer with, after their
+// public or private directive. 31536000 is a year in seconds, the conventional
+// ceiling for max-age; immutable (RFC 8246) is what stops a reload
+// revalidating it anyway. Neither cache ever changes a file under its id — a
+// changed file gets a new id — so nothing cached under one can become stale.
+const immutableMaxAge = "max-age=31536000, immutable"
+
+// cachedFileSpec is what tells one of the server's flat, id-named caches apart
+// from another for serveCachedFile: everything GetImage and GetSubtitle do not
+// share.
+type cachedFileSpec struct {
+	// pattern is the exact shape the scanner mints ids in for this cache,
+	// checked before the id names any file — see imageIDPattern for why it is
+	// load-bearing rather than a formality.
+	pattern *regexp.Regexp
+	// dir is the cache directory, opened through openCachedFile.
+	dir string
+	// extension is the suffix the scanner writes every file in dir under.
+	extension string
+	// kind names the cache in prose: the 404 message, the hard-link warning and
+	// openCachedFile's not-a-directory error.
+	kind string
+	// operation is the contract's operationId, which the WARN and 500 records
+	// carry so an operator can tell the two caches' records apart.
+	operation string
+	// cacheControl is the response's Cache-Control value.
+	cacheControl string
+	// contentType is the response's Content-Type — set rather than sniffed,
+	// since every file in dir is that type by construction.
+	contentType string
+}
+
+// serveCachedFile answers a request for the cached file id names in the cache
+// spec describes. GetImage's doc comment gives the reasoning behind every step
+// here, which both cache routes share: the id-shape check that collapses a
+// malformed id into the same 404 as a missing one, the confinement
+// openCachedFile applies, the WARN for a multiply-linked file, the quoted id
+// as the ETag, and the four conditional headers stripped so ServeContent
+// answers only 200 or 304.
+func (s *Server) serveCachedFile(w http.ResponseWriter, r *http.Request, id string, spec cachedFileSpec) {
+	notFound := "no " + spec.kind + " with that identifier"
+	if !spec.pattern.MatchString(id) {
+		s.missing(w, r, notFound)
 		return
 	}
 
-	// Restates scanner.thumbnailPath's layout: a flat directory, the id as the
-	// whole basename plus thumbnailExtension. Re-laying that cache out is half
-	// a change without this line — and that layout is a recorded decision
-	// rather than a convention, since the basename is the capability itself:
+	// Restates the scanner's layout (scanner.thumbnailPath,
+	// scanner.subtitlePath): a flat directory, the id as the whole basename
+	// plus the extension. Re-laying either cache out is half a change without
+	// this line — and that layout is a recorded decision rather than a
+	// convention, since for thumbnails the basename is the capability itself:
 	// ADR 0012 keeps the id as the on-disk name rather than storing frames
 	// under a second, undisclosed one this handler would then need a key to
 	// derive.
-	name := string(id) + thumbnailExtension
+	name := id + spec.extension
 
-	f, info, err := openThumbnail(s.thumbnailDir, name)
-	if errors.Is(err, errThumbnailLinked) {
-		// Neither the id nor the path goes into the record: the id is the
-		// credential, and the path is derived from it. The inode number the
+	f, info, err := openCachedFile(spec.dir, name, spec.kind)
+	if errors.Is(err, errCachedFileLinked) {
+		// Neither the id nor the path goes into the record: for getImage the id
+		// is the credential, for getSubtitle it is redacted from every log
+		// (ADR 0019), and the path is derived from it. The inode number the
 		// error carries is neither, and is what an operator finds the file by
 		// (find -inum) — nothing the scanner writes has two links.
-		s.logger.WarnContext(r.Context(), "refused a cached thumbnail with more than one hard link",
-			"operation", "getImage", "error", err.Error())
-		s.missing(w, r, "no thumbnail with that identifier")
+		s.logger.WarnContext(r.Context(), "refused a cached "+spec.kind+" with more than one hard link",
+			"operation", spec.operation, "error", err.Error())
+		s.missing(w, r, notFound)
 		return
 	}
-	if errors.Is(err, errThumbnailMissing) {
-		s.missing(w, r, "no thumbnail with that identifier")
+	if errors.Is(err, errCachedFileMissing) {
+		s.missing(w, r, notFound)
 		return
 	}
 	if err != nil {
-		s.internalError(w, r, withoutPath(err), "getImage")
+		s.internalError(w, r, withoutPath(err), spec.operation)
 		return
 	}
 	defer f.Close()
@@ -330,23 +400,19 @@ func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId
 	// INVARIANT: headers go on only once the descriptor is in hand — writeError
 	// scrubs none of them, so hoisting these would cache a 404 body for a year.
 
-	// 31536000 is a year in seconds, the conventional ceiling for max-age;
-	// immutable (RFC 8246) is what stops a reload revalidating it anyway.
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", spec.cacheControl)
 	// Quoted for streaming.entityTag's reason: net/http compares the header as
 	// it stands, so an unquoted tag matches no If-None-Match and no 304 is sent.
-	w.Header().Set("ETag", `"`+string(id)+`"`)
-	w.Header().Set("Content-Type", "image/jpeg")
-	// This is the one route in the API that answers with a browser-rendered
-	// body to a request carrying no credential at all. nosniff is what stops a
-	// browser overriding the Content-Type above from whatever bytes ffmpeg
-	// actually wrote, on the strength of a guess about the file's contents.
+	w.Header().Set("ETag", `"`+id+`"`)
+	w.Header().Set("Content-Type", spec.contentType)
+	// nosniff is what stops a browser overriding the Content-Type above from
+	// whatever bytes ffmpeg actually wrote, on the strength of a guess about
+	// the file's contents.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	// See the doc comment above: these four headers are answered by
-	// ServeContent itself, with a status and body this operation does not
-	// declare. Deleting them is what keeps this handler's response to 200,
-	// 304 and 404.
+	// See GetImage's doc comment: these four headers are answered by
+	// ServeContent itself, with a status and body neither operation declares.
+	// Deleting them is what keeps the response to 200, 304 and 404.
 	r.Header.Del("Range")
 	r.Header.Del("If-Range")
 	r.Header.Del("If-Match")
@@ -360,19 +426,21 @@ func (s *Server) GetImage(w http.ResponseWriter, r *http.Request, id gen.ImageId
 // A duplicate of storage's helper of the same name and same reasoning rather
 // than an import of it: the two packages open files for unrelated purposes
 // and neither is meant to depend on the other for a two-line function.
-// Every failing syscall openThumbnail makes returns an *fs.PathError, and
+// Every failing syscall openCachedFile makes returns an *fs.PathError, and
 // between them they render both halves of what this package would rather not
-// log: os.OpenRoot names thumbnailDir itself, putting the data directory's
+// log: os.OpenRoot names the cache directory itself, putting the data directory's
 // layout where an operator's log aggregator or crash reporter could carry it
 // further than intended, while the *os.Root methods name the id-derived
-// basename and *os.File.Stat the two joined — and since ADR 0010 that id is
-// the whole of getImage's authentication, so it belongs in a log even less.
+// basename and *os.File.Stat the two joined — and since ADR 0010 an image id
+// is the whole of getImage's authentication, so it belongs in a log even less;
+// a subtitle id is kept out on the same terms, as the request log keeps it out.
 // What rootdir.Open refuses the cache directory with — a misconfigured cache
 // path, a directory that changed after it was checked, or os.OpenRoot's own
 // failure — carries no path either way, since rootdir strips it before
 // returning, so passing it through this function costs nothing. That is the
 // reasoning redactPath already applies to the request's own path, applied to
-// the filesystem error GetImage's internalError call logs beside it.
+// the filesystem error the internalError calls in GetImage and GetSubtitle log
+// beside it.
 //
 // A type assertion and deliberately not errors.As, for storage's own reason:
 // errors.As would find an *fs.PathError at any wrapping depth and discard

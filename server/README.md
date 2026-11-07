@@ -23,8 +23,10 @@ not by itself stop that. `api/` serves those frames
 back: `getImage` reads the cached file for an image id and serves it whole, unauthenticated
 because issue #26 settled in
 [ADR 0010](../docs/decisions/0010-image-ids-are-the-capability.md) that the content-addressed id is
-itself the capability (issue #196). Every operation the contract declares now has a real handler —
-`webui/` is still empty.
+itself the capability (issue #196). `getSubtitle` serves a track's cached WebVTT the same way,
+confined to the subtitle cache, but behind the device token because a subtitle carries dialogue
+([ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md), #609).
+Every operation the contract declares now has a real handler — `webui/` is still empty.
 
 ## What's in here
 

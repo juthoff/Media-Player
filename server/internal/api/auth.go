@@ -268,8 +268,7 @@ func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request) {
 // The recovered route table is closer to a contract version than a
 // capability set: every route the contract declares is registered
 // unconditionally by HandlerWithOptions whether or not the operation is
-// actually implemented (getSubtitle is registered and answers 501 until its
-// handler ships), so probing today learns little beyond what
+// actually implemented, so probing today learns little beyond what
 // contracts/openapi.yaml already discloses at rest. What it buys is a
 // future oracle, once two shipped builds first diverge in the route set.
 //

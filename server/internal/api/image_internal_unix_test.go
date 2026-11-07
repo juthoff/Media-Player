@@ -1,11 +1,11 @@
 //go:build unix
 
-// Tests for image.go's refuseLinkedThumbnail, the link-count check openThumbnail
+// Tests for image.go's refuseLinkedCachedFile, the link-count check openCachedFile
 // runs on the descriptor it opened.
 //
 // Placement note: package api rather than api_test, and not driven through a
 // request, because what three of these rows stage is a race. The check compares
-// the stat openThumbnail took on its descriptor with a second Lstat of the name,
+// the stat openCachedFile took on its descriptor with a second Lstat of the name,
 // and a request can only ever hand it two stats taken a moment apart on an
 // unchanged directory. A fs.FileInfo is a snapshot, so taking one and then
 // changing the directory before the call reproduces exactly what an unlink or
@@ -15,10 +15,10 @@
 //
 // Scenarios:
 //  1. the name is the inode's only link at both stats — checks: a nil error
-//  2. the name was unlinked after the open — checks: errThumbnailMissing
-//  3. the name now holds a different file — checks: errThumbnailMissing
+//  2. the name was unlinked after the open — checks: errCachedFileMissing
+//  3. the name now holds a different file — checks: errCachedFileMissing
 //  4. the descriptor's stat read one link and the name has since been linked
-//     back — checks: errThumbnailLinked by errors.Is, and that the rendered
+//     back — checks: errCachedFileLinked by errors.Is, and that the rendered
 //     error carries the link count
 //
 // Out of scope:
@@ -69,7 +69,7 @@ func TestRefuseLinkedThumbnail(t *testing.T) {
 					t.Fatalf("unlinking the frame: %v", err)
 				}
 			},
-			want: errThumbnailMissing,
+			want: errCachedFileMissing,
 			why: "the descriptor read one link because the planted name was gone at that " +
 				"moment; the inode it holds can still be a foreign file kept alive by another name",
 		},
@@ -84,7 +84,7 @@ func TestRefuseLinkedThumbnail(t *testing.T) {
 					t.Fatalf("writing the replacement: %v", err)
 				}
 			},
-			want: errThumbnailMissing,
+			want: errCachedFileMissing,
 			why: "a single-link file now standing at the name says nothing about the inode the " +
 				"descriptor holds, so the two have to be the same file",
 		},
@@ -95,7 +95,7 @@ func TestRefuseLinkedThumbnail(t *testing.T) {
 					t.Fatalf("linking the frame back: %v", err)
 				}
 			},
-			want:     errThumbnailLinked,
+			want:     errCachedFileLinked,
 			wantText: "has 2 links",
 			why: "the unlink-then-relink race: the descriptor's count read one, and only the " +
 				"re-stat sees the second name the inode has again",
@@ -125,18 +125,18 @@ func TestRefuseLinkedThumbnail(t *testing.T) {
 			}
 			tc.after(t, dir)
 
-			got := refuseLinkedThumbnail(root, name, opened)
+			got := refuseLinkedCachedFile(root, name, opened)
 			if tc.want == nil {
 				if got != nil {
-					t.Fatalf("refuseLinkedThumbnail = %v, want nil: %s", got, tc.why)
+					t.Fatalf("refuseLinkedCachedFile = %v, want nil: %s", got, tc.why)
 				}
 				return
 			}
 			if !errors.Is(got, tc.want) {
-				t.Fatalf("refuseLinkedThumbnail = %v, want %v: %s", got, tc.want, tc.why)
+				t.Fatalf("refuseLinkedCachedFile = %v, want %v: %s", got, tc.want, tc.why)
 			}
 			if tc.wantText != "" && !strings.Contains(got.Error(), tc.wantText) {
-				t.Errorf("refuseLinkedThumbnail renders as %q, want it to carry %q: %s",
+				t.Errorf("refuseLinkedCachedFile renders as %q, want it to carry %q: %s",
 					got.Error(), tc.wantText, tc.why)
 			}
 		})

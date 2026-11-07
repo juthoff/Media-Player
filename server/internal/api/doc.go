@@ -6,9 +6,10 @@
 //
 // # What is implemented
 //
-// Every operation the contract declares but one: GetSubtitle answers the
-// contract's 501 until the handler that serves cached WebVTT ships (#609),
-// behind the device token like any library read; see subtitle.go. The movie
+// Every operation the contract declares. GetSubtitle serves a track's cached
+// WebVTT file behind the device token like any library read (ADR 0025), with
+// the same confinement inside its cache directory GetImage applies to
+// thumbnails; see subtitle.go. The movie
 // and series listings, the three detail operations — the movie and episode
 // ones with every audio and subtitle track of the file, sidecars included —
 // continue-watching, the progress write, and the two

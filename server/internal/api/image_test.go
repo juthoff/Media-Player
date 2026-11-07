@@ -84,15 +84,15 @@
 //     portable.
 //   - The os.SameFile mismatch after os.OpenRoot, which is rootdir.Open's and
 //     staged deterministically by internal/rootdir's TestEnter.
-//   - The branches in openThumbnail that only a race can reach: the
+//   - The branches in openCachedFile that only a race can reach: the
 //     not-exist error from OpenFile, the Stat on the already-open descriptor
 //     and the regular-file check that follows it. Each needs the directory or
 //     the entry to be replaced in the instant between the Lstat that approved
 //     it and the call that resolves it again — which is the window those
 //     checks exist to close, not a state a test can stage without racing the
 //     function it is asserting on. They are the whole of what keeps
-//     openThumbnail short of 100% measured statement coverage; GetImage
-//     itself, which only branches on openThumbnail's return, is fully
+//     openCachedFile short of 100% measured statement coverage; GetImage
+//     itself, which only branches on openCachedFile's return, is fully
 //     covered.
 package api_test
 
@@ -858,7 +858,7 @@ func TestGetImage(t *testing.T) {
 		t.Parallel()
 
 		// Unlike the previous scenario, os.Lstat on this exact path succeeds —
-		// it names a real, readable file — so this reaches openThumbnail's
+		// it names a real, readable file — so this reaches openCachedFile's
 		// !rootInfo.IsDir() branch rather than its err != nil one.
 		root := t.TempDir()
 		notADir := filepath.Join(root, "thumbnails")

@@ -59,10 +59,6 @@ const (
 	// to. Named by the contract, which declares the response carrying it on
 	// every operation. See checkHost.
 	codeMisdirected = "misdirected_request"
-	// codeNotImplemented is an operation the contract describes whose server
-	// half has not shipped. Named by the contract's NotImplemented response,
-	// which only the operations it applies to declare.
-	codeNotImplemented = "not_implemented"
 )
 
 // maxLoggedHostBytes bounds how much of a refused Host value reaches the log.
@@ -183,13 +179,6 @@ func (s *Server) tooManyRequests(w http.ResponseWriter, r *http.Request, retryAf
 func (s *Server) misdirected(w http.ResponseWriter, r *http.Request) {
 	s.writeError(w, r, http.StatusMisdirectedRequest, codeMisdirected,
 		"this server does not answer to the host the request named", "")
-}
-
-// notImplemented answers an operation whose contract has shipped ahead of its
-// handler. message names what is missing, in words a developer reading the
-// body can act on; it must not name the caller's identifier.
-func (s *Server) notImplemented(w http.ResponseWriter, r *http.Request, message string) {
-	s.writeError(w, r, http.StatusNotImplemented, codeNotImplemented, message, "")
 }
 
 // loggableHost renders the name a request carried for the log: control and

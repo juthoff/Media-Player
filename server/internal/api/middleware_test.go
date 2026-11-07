@@ -155,6 +155,7 @@ func testServer(t testing.TB) (*Server, *bytes.Buffer) {
 		Streamer:     stream,
 		Auth:         credentials,
 		ThumbnailDir: t.TempDir(),
+		SubtitleDir:  t.TempDir(),
 		// The Host httptest.NewRequest writes, which public DNS can resolve and
 		// the host check would otherwise refuse before any middleware here ran.
 		AllowedHosts: []string{"example.com"},

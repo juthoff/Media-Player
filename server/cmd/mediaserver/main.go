@@ -495,6 +495,7 @@ func run(
 		Version:      version,
 		StartedAt:    startedAt,
 		ThumbnailDir: cfg.ThumbnailDir(),
+		SubtitleDir:  cfg.SubtitleDir(),
 		LibraryIDs:   libraryIDs(libraries),
 		AllowedHosts: cfg.HTTP.AllowedHosts,
 	})

@@ -355,8 +355,8 @@ func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.De
 // does not care about: a logger that discards, an empty index, a scanner
 // reporting a server on which nothing has run, an authenticator holding
 // testAdminToken with a device already paired into it — its token travels on the
-// returned testHandler — and an empty directory GetImage reads its thumbnails
-// from.
+// returned testHandler — an empty directory GetImage reads its thumbnails from,
+// and another GetSubtitle reads its WebVTT files from.
 //
 // Pairing a device here is what lets every existing scenario keep sending the
 // requests it always sent. The alternative — building a server with
@@ -391,6 +391,9 @@ func newHandler(t *testing.T, opts api.Options) http.Handler {
 	}
 	if opts.ThumbnailDir == "" {
 		opts.ThumbnailDir = t.TempDir()
+	}
+	if opts.SubtitleDir == "" {
+		opts.SubtitleDir = t.TempDir()
 	}
 	if opts.AllowedHosts == nil {
 		opts.AllowedHosts = []string{harnessHost}
@@ -562,7 +565,7 @@ func TestServer(t *testing.T) {
 	t.Run("New refuses to build a server missing a dependency", func(t *testing.T) {
 		t.Parallel()
 
-		// All six are required, including for a server that would only ever be
+		// All seven are required, including for a server that would only ever be
 		// asked for /healthz. One built without an index, a scanner or a streamer
 		// would answer every library operation with a panic while still reporting
 		// itself healthy, and the supervisor would keep it running — which is a
@@ -621,14 +624,32 @@ func TestServer(t *testing.T) {
 				// from, and every request to it would fail the same way regardless
 				// of the id — a misconfiguration indistinguishable from a bug.
 				name: "no thumbnail directory, which getImage reads cached frames from",
+				// SubtitleDir is set so that this row fails on the thumbnail
+				// directory whichever of the two New checks first.
 				opts: api.Options{
-					Logger:   logger,
-					DB:       db,
-					Scanner:  &stubScanner{},
-					Streamer: newStreamer(t, db, testSigningKey, nil, nil),
-					Auth:     newAuth(t, db, logger, auth.Options{AdminToken: testAdminToken}),
+					Logger:      logger,
+					DB:          db,
+					Scanner:     &stubScanner{},
+					Streamer:    newStreamer(t, db, testSigningKey, nil, nil),
+					Auth:        newAuth(t, db, logger, auth.Options{AdminToken: testAdminToken}),
+					SubtitleDir: t.TempDir(),
 				},
 				want: "thumbnail",
+			},
+			{
+				// The thumbnail row's twin: without it GetSubtitle would have
+				// nowhere to open a converted track from, and every request would
+				// fail the same way whatever the id.
+				name: "no subtitle directory, which getSubtitle reads WebVTT files from",
+				opts: api.Options{
+					Logger:       logger,
+					DB:           db,
+					Scanner:      &stubScanner{},
+					Streamer:     newStreamer(t, db, testSigningKey, nil, nil),
+					Auth:         newAuth(t, db, logger, auth.Options{AdminToken: testAdminToken}),
+					ThumbnailDir: t.TempDir(),
+				},
+				want: "subtitle",
 			},
 		}
 

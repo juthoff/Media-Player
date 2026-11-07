@@ -604,9 +604,7 @@ type EpisodeSummary struct {
 type Error struct {
 	// Code A short, stable, machine-readable reason — `not_found`,
 	// `unauthorized`, `invalid_request`, `not_playable`,
-	// `scan_in_progress`, `not_implemented` for an operation whose
-	// server half has not shipped, and the two every operation can
-	// answer with:
+	// `scan_in_progress`, and the two every operation can answer with:
 	// `internal_error`, and `misdirected_request` for a request naming a
 	// host this server does not answer to. Safe to branch on, unlike the
 	// message.
@@ -2333,15 +2331,6 @@ type MisdirectedRequest = Error
 // client's business, and an error body is the easiest place to leak it by
 // passing an internal error through untouched.
 type NotFound = Error
-
-// NotImplemented The body of every failed request. The same shape for all status codes, so
-// a client has one error path rather than one per endpoint.
-//
-// Neither `message` nor `details` may carry an absolute filesystem path, a
-// token, a signed URL, or a database identifier. The mount layout is not a
-// client's business, and an error body is the easiest place to leak it by
-// passing an internal error through untouched.
-type NotImplemented = Error
 
 // TooManyRequests The body of every failed request. The same shape for all status codes, so
 // a client has one error path rather than one per endpoint.

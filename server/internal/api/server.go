@@ -78,6 +78,10 @@ type Server struct {
 	// thumbnailDir is where GetImage reads a cached frame from, one file per
 	// image id, named exactly as the scanner's own thumbnail sweep names them.
 	thumbnailDir string
+	// subtitleDir is where GetSubtitle reads a cached WebVTT file from, one
+	// file per subtitle id, named exactly as the scanner's WebVTT cache names
+	// them.
+	subtitleDir string
 	// libraries is the set of library identifiers the catalog is held to, never
 	// nil. LibraryRepo.Sync never removes a root, so a library taken out of the
 	// configuration keeps its rows in the index, and streaming refuses to play
@@ -116,6 +120,10 @@ type Options struct {
 	// same directory the scanner was given as its own ThumbnailDir, so the two
 	// agree on what a live thumbnail is named.
 	ThumbnailDir string
+	// SubtitleDir is where GetSubtitle reads a cached WebVTT file from.
+	// Required — the same directory the scanner was given as its own
+	// SubtitleDir, so the two agree on what a live subtitle is named.
+	SubtitleDir string
 	// LibraryIDs are the identifiers of the library roots this boot was
 	// configured with — the rows LibraryRepo.Sync returned, which are the same
 	// roots streaming.Options.Roots and the scanner were given. The catalog
@@ -162,10 +170,14 @@ func New(opts Options) (*Server, error) {
 	if opts.Auth == nil {
 		return nil, errors.New("api: an authenticator is required")
 	}
-	// Required to be named, but deliberately not stat'ed: the scanner creates the
-	// directory on its first run, so a server booted before any scan still starts.
+	// Required to be named, but deliberately not stat'ed: the scanner creates
+	// each directory only once a scan has something to cache in it, so a server
+	// booted before then still starts.
 	if opts.ThumbnailDir == "" {
 		return nil, errors.New("api: a thumbnail directory is required")
+	}
+	if opts.SubtitleDir == "" {
+		return nil, errors.New("api: a subtitle directory is required")
 	}
 	startedAt := opts.StartedAt
 	if startedAt.IsZero() {
@@ -198,6 +210,7 @@ func New(opts Options) (*Server, error) {
 		version:      opts.Version,
 		startedAt:    startedAt,
 		thumbnailDir: opts.ThumbnailDir,
+		subtitleDir:  opts.SubtitleDir,
 		libraries:    libraries,
 		allowedHosts: allowedHosts,
 	}, nil

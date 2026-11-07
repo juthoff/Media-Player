@@ -5,7 +5,7 @@
 // for errors_internal_test.go's reason and storage/withoutpath_test.go's. The
 // subject is unexported and nothing outside can name it; more to the point, the
 // one decision inside it — a type assertion rather than errors.As — cannot be
-// reached through a request at all, because every failing syscall openThumbnail
+// reached through a request at all, because every failing syscall openCachedFile
 // makes on the entry hands it an unwrapped *fs.PathError, and what rootdir.Open
 // refuses the cache directory with has had its path stripped already. What a request can see of this
 // helper, which is that the configured path reaches neither the response nor

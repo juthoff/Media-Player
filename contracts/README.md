@@ -164,9 +164,9 @@ carries the film's dialogue, which ADR 0019 judged closer to the film than a pos
 not made the capability. The operation inherits `bearerAuth`: a web client fetches the WebVTT with
 its token and hands `<track>` a Blob URL, which is same-origin and needs no CORS. Its id is still a
 keyed HMAC and still redacted from logs. See
-[ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md). It is also
-the one operation that declares the shared `NotImplemented` (`501`) response, because its contract
-shipped ahead of the handler that serves the file.
+[ADR 0025](../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md). Its
+`Cache-Control` is `private` rather than `getImage`'s `public` for the same reason: the body was
+fetched with a credential, so no shared cache may hand it on.
 
 **Every operation declares a `500`.** Nothing about a database fault, an unreachable mount or a bug
 is specific to the operation that tripped over it, so the one `InternalError` response hangs off all

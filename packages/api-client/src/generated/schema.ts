@@ -510,8 +510,8 @@ export interface paths {
          *     from the converted bytes, so a response may be cached indefinitely —
          *     privately, since it was fetched with a credential.
          *
-         *     The server half of this operation ships after the contract: until it
-         *     does, every authenticated request is answered `501`.
+         *     A malformed identifier is answered exactly as one naming no cached
+         *     file is, with `404`, as `getImage` does.
          */
         get: operations["getSubtitle"];
         put?: never;
@@ -976,9 +976,7 @@ export interface components {
             /**
              * @description A short, stable, machine-readable reason — `not_found`,
              *     `unauthorized`, `invalid_request`, `not_playable`,
-             *     `scan_in_progress`, `not_implemented` for an operation whose
-             *     server half has not shipped, and the two every operation can
-             *     answer with:
+             *     `scan_in_progress`, and the two every operation can answer with:
              *     `internal_error`, and `misdirected_request` for a request naming a
              *     host this server does not answer to. Safe to branch on, unlike the
              *     message.
@@ -2548,25 +2546,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /**
-         * @description The operation is described here but its server half has not shipped
-         *     yet. `code` is `not_implemented`. Only an operation that declares this
-         *     response can answer it, and the operation's own description says what
-         *     it is waiting on — today that is `getSubtitle`, whose contract went out
-         *     ahead of the handler that serves the file.
-         *
-         *     Not a signal to retry: the same request is answered the same way until
-         *     the server is upgraded. The headers the operation's `200` declares are
-         *     not sent with it.
-         */
-        NotImplemented: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["Error"];
-            };
-        };
     };
     parameters: {
         /** @description The movie's identifier, as returned by `listMovies`. */
@@ -3370,7 +3349,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotImplemented"];
         };
     };
     getServerInfo: {

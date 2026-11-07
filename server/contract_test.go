@@ -95,10 +95,11 @@
 //     component resolves to the `Error` schema. Scenario 10 and this one share
 //     a table: the server refuses a host name a DNS-rebinding page could carry
 //     before it looks at the route (#372), so every operation can answer it
-//  17. getSubtitle answers a WebVTT file, and its 501 is the shared one —
-//     checks: that the 200 declares a `text/vtt` content entry, that the
-//     `'501'` entry's `$ref` is exactly `#/components/responses/NotImplemented`,
-//     and that the component resolves to the `Error` schema
+//  17. getSubtitle answers a WebVTT file and is no longer a stub — checks: that
+//     the 200 declares a `text/vtt` content entry, that its `Cache-Control`
+//     header is a `$ref` to `#/components/headers/SubtitleCacheControl`, that
+//     the operation declares no `'501'`, and that `components.responses` holds
+//     no `NotImplemented` component left behind by the stub
 //  18. a file's media details list its audio and subtitle tracks — checks: that
 //     MediaInfo's `required` names `audioTracks` and `subtitleTracks`, that
 //     each property is `type: array`, that its `items` refer to the AudioTrack
@@ -1864,23 +1865,23 @@ func TestContract(t *testing.T) {
 		}
 	})
 
-	t.Run("getSubtitle answers a WebVTT file, and its 501 is the shared one", func(t *testing.T) {
+	t.Run("getSubtitle answers a WebVTT file and is no longer a stub", func(t *testing.T) {
 		// Attributes checked: the `text/vtt` entry under getSubtitle's 200
-		// `content`, the `$ref` on its `'501'`, and that the NotImplemented
-		// component resolves to the Error schema.
+		// `content`, the `$ref` on its 200's Cache-Control header, the absence
+		// of a `'501'` response, and the absence of the NotImplemented component.
 		t.Parallel()
 
-		// The 200 is the shape #609 serves and the one a client is generated
-		// against today: a <track> element is handed WebVTT and nothing else, so
-		// a 200 declared as JSON would give every generated client a body it
-		// cannot use. The 501 is what the server answers until #609 lands, and it
-		// is a shared component rather than an inline response so that the next
-		// operation declared before it is built inherits the same sentence and
-		// the same Error body.
+		// A <track> element is handed WebVTT and nothing else, so a 200 declared
+		// as JSON would give every generated client a body it cannot use. Its
+		// Cache-Control is the subtitle-specific component because the policy is
+		// private where a thumbnail's is public: the request carried a device
+		// token. The 501 was the stub's answer until #609 served the file, and a
+		// client still generated with it would carry a branch the server can no
+		// longer take — so it goes, and so does the shared component nothing
+		// else referenced.
 		const (
-			id         = "getSubtitle"
-			wantRef    = "#/components/responses/NotImplemented"
-			wantSchema = "#/components/schemas/Error"
+			id           = "getSubtitle"
+			wantCacheRef = "#/components/headers/SubtitleCacheControl"
 		)
 
 		byId := make(map[string]operation)
@@ -1907,24 +1908,23 @@ func TestContract(t *testing.T) {
 				op.route(), id, mediaTypes)
 		}
 
-		notImplemented := field(responses, "501")
-		if notImplemented == nil {
-			t.Fatalf("%s (%s) declares no 501 response; the server answers one until the "+
-				"operation is built, and a client generated without it has no branch for it",
-				op.route(), id)
-		}
-		if ref := text(field(notImplemented, "$ref")); ref != wantRef {
-			t.Fatalf("%s (%s): the 501 is %q, want a $ref to %s", op.route(), id, ref, wantRef)
+		cacheRef := text(field(field(field(ok200, "headers"), "Cache-Control"), "$ref"))
+		if cacheRef != wantCacheRef {
+			t.Errorf("%s (%s): the 200's Cache-Control header is %q, want a $ref to %s — the "+
+				"policy is private, since the request carried a device token",
+				op.route(), id, cacheRef, wantCacheRef)
 		}
 
-		component := field(field(field(root, "components"), "responses"), "NotImplemented")
-		if component == nil {
-			t.Fatalf("components.responses.NotImplemented is not defined, though %s references it", id)
+		if field(responses, "501") != nil {
+			t.Errorf("%s (%s) still declares a 501; the operation is served now, and a client "+
+				"generated against it would branch on an answer the server never gives",
+				op.route(), id)
 		}
-		schemaRef := text(field(field(field(field(component, "content"), "application/json"), "schema"), "$ref"))
-		if schemaRef != wantSchema {
-			t.Errorf("NotImplemented's application/json schema is %q, want %q — the server answers "+
-				"it in the shared error shape", schemaRef, wantSchema)
+
+		if field(field(field(root, "components"), "responses"), "NotImplemented") != nil {
+			t.Errorf("components.responses.NotImplemented is still defined; getSubtitle was the " +
+				"only operation it was declared for, and an unreferenced response component is " +
+				"documentation for a state no operation is in")
 		}
 	})
 

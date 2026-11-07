@@ -40,12 +40,12 @@
 //     exists for. It is refused by the same Lstat check the symlink rows below
 //     exercise, one branch earlier than the flag matters, so a row for it would
 //     re-assert scenario 13 while adding a mkfifo to the setup.
-//   - A frame whose platform reports no link count. openThumbnail fails closed
+//   - A frame whose platform reports no link count. openCachedFile fails closed
 //     on it with a 500, but every platform this file builds for reports a
 //     syscall.Stat_t, so that branch cannot be staged here.
 //   - The unlink-and-relink race on the link count, which a request cannot
 //     stage deterministically; image_internal_unix_test.go covers it against
-//     refuseLinkedThumbnail directly.
+//     refuseLinkedCachedFile directly.
 package api_test
 
 import (
