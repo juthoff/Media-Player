@@ -34,7 +34,14 @@
  * playback (jsdom plays no media), and HTTP (`api/client.test.ts`).
  */
 import type { components } from "@media-player/api-client";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ApiClient, ApiError, createApiClient } from "../api/client";
@@ -151,7 +158,9 @@ function resolvingClient(): {
     .mockResolvedValueOnce(stream(SECOND_URL));
   const client: ApiClient = {
     getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
-    getEpisode: vi.fn<ApiClient["getEpisode"]>().mockRejectedValue(new Error("not an episode test")),
+    getEpisode: vi
+      .fn<ApiClient["getEpisode"]>()
+      .mockRejectedValue(new Error("not an episode test")),
     createStreamUrl,
   };
   return { client, createStreamUrl };
@@ -196,7 +205,10 @@ async function apiError(status: number, code: string): Promise<ApiError> {
 function mentionsStreamUrl(arg: unknown): boolean {
   let text: string;
   try {
-    text = typeof arg === "object" && arg !== null ? JSON.stringify(arg) : String(arg);
+    text =
+      typeof arg === "object" && arg !== null
+        ? JSON.stringify(arg)
+        : String(arg);
   } catch {
     text = String(arg);
   }
@@ -233,18 +245,33 @@ describe("PlayerView", () => {
     // Asserts: h2 text; video count and src.
     const { container } = render(
       <PlayerView
-        state={{ status: "ready", title: "The Third Man", streamUrl: FIRST_URL, startAt: 0, resume: false }}
+        state={{
+          status: "ready",
+          title: "The Third Man",
+          streamUrl: FIRST_URL,
+          startAt: 0,
+          resume: false,
+        }}
       />,
     );
 
-    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("The Third Man");
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "The Third Man",
+    );
     expect(onlyVideo(container).getAttribute("src")).toBe(FIRST_URL);
   });
 
   it("keeps the player on the old URL and shows Reconnecting… while renewing", () => {
     // Asserts: video src; status role text.
     const { container } = render(
-      <PlayerView state={{ status: "renewing", title: "The Third Man", streamUrl: FIRST_URL, startAt: 12 }} />,
+      <PlayerView
+        state={{
+          status: "renewing",
+          title: "The Third Man",
+          streamUrl: FIRST_URL,
+          startAt: 12,
+        }}
+      />,
     );
 
     expect(onlyVideo(container).getAttribute("src")).toBe(FIRST_URL);
@@ -255,7 +282,9 @@ describe("PlayerView", () => {
     "shows the fixed %s message as an alert and no video",
     (kind, message) => {
       // Asserts: alert role text; video count.
-      const { container } = render(<PlayerView state={{ status: "error", kind }} />);
+      const { container } = render(
+        <PlayerView state={{ status: "error", kind }} />,
+      );
 
       expect(screen.getByRole("alert").textContent).toBe(message);
       expect(container.querySelectorAll("video").length).toBe(0);
@@ -268,30 +297,57 @@ describe("PlayerView", () => {
     const onMediaLoaded = vi.fn();
     const { container } = render(
       <PlayerView
-        state={{ status: "ready", title: "Film", streamUrl: FIRST_URL, startAt: 0, resume: false }}
+        state={{
+          status: "ready",
+          title: "Film",
+          streamUrl: FIRST_URL,
+          startAt: 0,
+          resume: false,
+        }}
         onMediaError={onMediaError}
         onMediaLoaded={onMediaLoaded}
       />,
     );
     const video = onlyVideo(container);
-    Object.defineProperty(video, "currentTime", { value: 7, writable: true, configurable: true });
+    Object.defineProperty(video, "currentTime", {
+      value: 7,
+      writable: true,
+      configurable: true,
+    });
 
     fireEvent.error(video);
     fireEvent.loadedMetadata(video);
 
     expect(onMediaError).toHaveBeenCalledTimes(1);
-    expect(onMediaError).toHaveBeenCalledWith(7, { code: undefined, playing: false });
+    expect(onMediaError).toHaveBeenCalledWith(7, {
+      code: undefined,
+      playing: false,
+    });
     expect(onMediaLoaded).toHaveBeenCalledTimes(1);
   });
 
   it("hands a resuming ready state's position to the player", () => {
     // Asserts: video.currentTime and play call count after loadedmetadata.
-    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() => Promise.resolve());
     const { container } = render(
-      <PlayerView state={{ status: "ready", title: "Film", streamUrl: SECOND_URL, startAt: 30, resume: true }} />,
+      <PlayerView
+        state={{
+          status: "ready",
+          title: "Film",
+          streamUrl: SECOND_URL,
+          startAt: 30,
+          resume: true,
+        }}
+      />,
     );
     const video = onlyVideo(container);
-    Object.defineProperty(video, "currentTime", { value: 0, writable: true, configurable: true });
+    Object.defineProperty(video, "currentTime", {
+      value: 0,
+      writable: true,
+      configurable: true,
+    });
 
     fireEvent.loadedMetadata(video);
 
@@ -304,7 +360,13 @@ describe("PlayerView", () => {
     const onMediaError = vi.fn();
     const { container, rerender } = render(
       <PlayerView
-        state={{ status: "ready", title: "Film", streamUrl: FIRST_URL, startAt: 0, resume: false }}
+        state={{
+          status: "ready",
+          title: "Film",
+          streamUrl: FIRST_URL,
+          startAt: 0,
+          resume: false,
+        }}
         onMediaError={onMediaError}
       />,
     );
@@ -312,7 +374,12 @@ describe("PlayerView", () => {
 
     rerender(
       <PlayerView
-        state={{ status: "renewing", title: "Film", streamUrl: FIRST_URL, startAt: 12 }}
+        state={{
+          status: "renewing",
+          title: "Film",
+          streamUrl: FIRST_URL,
+          startAt: 12,
+        }}
         onMediaError={onMediaError}
       />,
     );
@@ -325,7 +392,13 @@ describe("PlayerView", () => {
 
     rerender(
       <PlayerView
-        state={{ status: "ready", title: "Film", streamUrl: SECOND_URL, startAt: 12, resume: true }}
+        state={{
+          status: "ready",
+          title: "Film",
+          streamUrl: SECOND_URL,
+          startAt: 12,
+          resume: true,
+        }}
         onMediaError={onMediaError}
       />,
     );
@@ -339,7 +412,9 @@ describe("PlayerView", () => {
 describe("PlayerPage", () => {
   it("loads, plays the stream URL, and swaps in a renewed URL after a media error", async () => {
     // Asserts: status text while loading; video src; createStreamUrl call count; renewed src.
-    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() =>
+      Promise.resolve(),
+    );
     const { client, createStreamUrl } = resolvingClient();
 
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
@@ -360,13 +435,19 @@ describe("PlayerPage", () => {
     const failure = await apiError(409, "not_playable");
     const client: ApiClient = {
       getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(MOVIE),
-      getEpisode: vi.fn<ApiClient["getEpisode"]>().mockRejectedValue(new Error("not an episode test")),
-      createStreamUrl: vi.fn<ApiClient["createStreamUrl"]>().mockRejectedValue(failure),
+      getEpisode: vi
+        .fn<ApiClient["getEpisode"]>()
+        .mockRejectedValue(new Error("not an episode test")),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockRejectedValue(failure),
     };
 
     render(<PlayerPage client={client} item={ITEM} />);
 
-    expect((await screen.findByRole("alert")).textContent).toBe(ERROR_MESSAGES["not-playable"]);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      ERROR_MESSAGES["not-playable"],
+    );
   });
 
   it("never writes a stream URL to web storage or the console", async () => {
@@ -375,7 +456,9 @@ describe("PlayerPage", () => {
     const spies = CONSOLE_METHODS.map((method) =>
       vi.spyOn(console, method).mockImplementation(() => undefined),
     );
-    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() =>
+      Promise.resolve(),
+    );
     const { client } = resolvingClient();
 
     const { container } = render(<PlayerPage client={client} item={ITEM} />);
@@ -387,7 +470,10 @@ describe("PlayerPage", () => {
     fireEvent.loadedMetadata(onlyVideo(container));
 
     expect(storedValues(localStorage)).toContain("device-token-seeded");
-    const leakingValues = [...storedValues(localStorage), ...storedValues(sessionStorage)].filter(
+    const leakingValues = [
+      ...storedValues(localStorage),
+      ...storedValues(sessionStorage),
+    ].filter(
       (value) => value.includes(FIRST_URL) || value.includes(SECOND_URL),
     );
     expect(leakingValues).toEqual([]);

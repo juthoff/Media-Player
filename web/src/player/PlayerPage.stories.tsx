@@ -38,14 +38,25 @@ export const Loading: Story = {};
 /** Both answers arrived: the player on the fixture URL, from the start. */
 export const Playing: Story = {
   args: {
-    state: { status: "ready", title: FIXTURE_TITLE, streamUrl: FIXTURE_STREAM_URL, startAt: 0, resume: false },
+    state: {
+      status: "ready",
+      title: FIXTURE_TITLE,
+      streamUrl: FIXTURE_STREAM_URL,
+      startAt: 0,
+      resume: false,
+    },
   },
 };
 
 /** The URL expired mid-film: the player stays up while a fresh one is fetched. */
 export const Renewing: Story = {
   args: {
-    state: { status: "renewing", title: FIXTURE_TITLE, streamUrl: FIXTURE_STREAM_URL, startAt: 1312 },
+    state: {
+      status: "renewing",
+      title: FIXTURE_TITLE,
+      streamUrl: FIXTURE_STREAM_URL,
+      startAt: 1312,
+    },
   },
 };
 

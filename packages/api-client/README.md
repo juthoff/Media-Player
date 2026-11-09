@@ -90,9 +90,13 @@ point first.
 
 ```sh
 npm run typecheck --workspace=@media-player/api-client
+npm run lint --workspace=@media-player/api-client
 ```
 
-Type-check only — the package never emits. See the comments in `tsconfig.json` for why.
+Type-check only — the package never emits. See the comments in `tsconfig.json` for why. `lint` is
+ESLint plus `prettier --check`, configured at the repository root (see `web/README.md`); both skip
+`src/generated/`, which `make generate` owns. `make test` runs it via `make lint-web`, guarded on
+`node_modules` the same way as `typecheck-web` below.
 
 `make test` runs it too, via `make typecheck-web`. That target is guarded on `node_modules` rather
 than on `npm`, so a contributor who has never run `npm ci` gets a skip and a green `make test` — the

@@ -50,7 +50,7 @@ BINARY     := $(BIN_DIR)/mediaserver
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate build build-server build-web build-linux-arm64 \
-        test test-server test-race test-web test-hooks typecheck-web storybook-web \
+        test test-server test-race test-web test-hooks typecheck-web lint-web storybook-web \
         check-binaries fmt fmt-check vet tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
@@ -122,8 +122,8 @@ build-linux-arm64: build-web
 # Everything a change has to pass before it is committed. fmt-check and vet are
 # part of the gate rather than optional extras: a constraint nobody runs is not
 # a constraint.
-## test: check formatting, vet, type-check and run the Go and web suites, reject tracked binaries
-test: fmt-check vet test-server typecheck-web test-web check-binaries
+## test: check formatting, vet, type-check, lint and run the Go and web suites, reject tracked binaries
+test: fmt-check vet test-server typecheck-web lint-web test-web check-binaries
 
 # Covers the whole module, including the repo-level checks that live at the
 # module root because this is the only Go module in the tree.
@@ -192,6 +192,19 @@ typecheck-web:
 	  $(NPM) run typecheck --workspaces --if-present; \
 	else \
 	  echo "node_modules not installed — skipping web type-check (run 'npm ci')"; \
+	fi
+
+# ESLint and the Prettier check over every workspace that defines a lint script
+# (web/ and packages/api-client; one root eslint.config.mjs and .prettierrc.json
+# serve both). Guarded on node_modules for typecheck-web's reason: the scripts
+# exist, so --if-present would run them and fail on a missing eslint rather
+# than skip. A Prettier failure is fixed with `npm run format`.
+## lint-web: lint and format-check the npm workspaces
+lint-web:
+	@if [ -x node_modules/.bin/eslint ]; then \
+	  $(NPM) run lint --workspaces --if-present; \
+	else \
+	  echo "node_modules not installed — skipping web lint (run 'npm ci')"; \
 	fi
 
 # Runs every workspace that defines a test script; see build-web for why the

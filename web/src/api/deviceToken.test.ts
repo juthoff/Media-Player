@@ -16,7 +16,12 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { clearDeviceToken, DEVICE_TOKEN_KEY, readDeviceToken, writeDeviceToken } from "./deviceToken";
+import {
+  clearDeviceToken,
+  DEVICE_TOKEN_KEY,
+  readDeviceToken,
+  writeDeviceToken,
+} from "./deviceToken";
 
 /** A token value distinctive enough that finding it anywhere means it was written. */
 const TOKEN = "device-token-abc";

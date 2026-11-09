@@ -47,7 +47,11 @@ export interface PlayerViewProps {
  * <PlayerView state={{ status: "error", kind: "not-playable" }} />
  * ```
  */
-export function PlayerView({ state, onMediaError, onMediaLoaded }: PlayerViewProps): ReactElement {
+export function PlayerView({
+  state,
+  onMediaError,
+  onMediaLoaded,
+}: PlayerViewProps): ReactElement {
   switch (state.status) {
     case "loading":
       return <p role="status">Loading…</p>;
@@ -97,5 +101,11 @@ export interface PlayerPageProps {
  */
 export function PlayerPage({ client, item }: PlayerPageProps): ReactElement {
   const { state, onMediaError, onMediaLoaded } = usePlayback(client, item);
-  return <PlayerView state={state} onMediaError={onMediaError} onMediaLoaded={onMediaLoaded} />;
+  return (
+    <PlayerView
+      state={state}
+      onMediaError={onMediaError}
+      onMediaLoaded={onMediaLoaded}
+    />
+  );
 }

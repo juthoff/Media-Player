@@ -21,12 +21,18 @@ import { parsePlayRoute } from "./route";
 describe("parsePlayRoute", () => {
   it("reads a movie id from #/play/movie/{id}", () => {
     // Asserts: returned type and id.
-    expect(parsePlayRoute("#/play/movie/42")).toEqual({ type: "movie", id: "42" });
+    expect(parsePlayRoute("#/play/movie/42")).toEqual({
+      type: "movie",
+      id: "42",
+    });
   });
 
   it("decodes a percent-encoded episode id from #/play/episode/{id}", () => {
     // Asserts: returned type and the decoded id.
-    expect(parsePlayRoute("#/play/episode/a%2Fb")).toEqual({ type: "episode", id: "a/b" });
+    expect(parsePlayRoute("#/play/episode/a%2Fb")).toEqual({
+      type: "episode",
+      id: "a/b",
+    });
   });
 
   it.each([
@@ -44,11 +50,13 @@ describe("parsePlayRoute", () => {
     expect(parsePlayRoute(hash)).toBeNull();
   });
 
-  it.each(["#/play/movie/%2e%2e", "#/play/movie/%2E", "#/play/movie/..", "#/play/episode/."])(
-    "returns null for the dot-segment id in %j",
-    (hash) => {
-      // Asserts: the return is null.
-      expect(parsePlayRoute(hash)).toBeNull();
-    },
-  );
+  it.each([
+    "#/play/movie/%2e%2e",
+    "#/play/movie/%2E",
+    "#/play/movie/..",
+    "#/play/episode/.",
+  ])("returns null for the dot-segment id in %j", (hash) => {
+    // Asserts: the return is null.
+    expect(parsePlayRoute(hash)).toBeNull();
+  });
 });

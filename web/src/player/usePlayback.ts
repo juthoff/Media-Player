@@ -30,7 +30,8 @@ export interface PlaybackItem {
  * - `not-playable` — 409, the browser cannot direct-play the file (ADR 0005);
  * - `failed` — anything else, including a renewed URL that failed again at once.
  */
-export type PlaybackErrorKind = "unpaired" | "not-found" | "not-playable" | "failed";
+export type PlaybackErrorKind =
+  "unpaired" | "not-found" | "not-playable" | "failed";
 
 /**
  * What the player page shows. `streamUrl` is a short-lived credential: it is
@@ -215,10 +216,19 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       type === "movie"
         ? client.getMovie(id, signal).then((movie) => movie.title)
         : client.getEpisode(id, signal).then(episodeTitle);
-    Promise.all([title, client.createStreamUrl(type, id, signal).then(playableUrl)]).then(
+    Promise.all([
+      title,
+      client.createStreamUrl(type, id, signal).then(playableUrl),
+    ]).then(
       ([loadedTitle, streamUrl]) => {
         if (!signal.aborted) {
-          update({ status: "ready", title: loadedTitle, streamUrl, startAt: 0, resume: false });
+          update({
+            status: "ready",
+            title: loadedTitle,
+            streamUrl,
+            startAt: 0,
+            resume: false,
+          });
         }
       },
       (error: unknown) => {
@@ -243,12 +253,22 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       const current = stateRef.current;
       const controller = controllerRef.current;
       // Errors while loading, renewing or already failed carry nothing new.
-      if (current.status !== "ready" || controller === null || failure.code === MEDIA_ERR_ABORTED) {
+      if (
+        current.status !== "ready" ||
+        controller === null ||
+        failure.code === MEDIA_ERR_ABORTED
+      ) {
         return;
       }
       const previous = lastRenewalAt.current;
-      const samePosition = previous !== null && Math.abs(currentTime - previous) < SAME_POSITION_SECONDS;
-      if (renewedSinceLoad.current || failure.code === MEDIA_ERR_DECODE || samePosition) {
+      const samePosition =
+        previous !== null &&
+        Math.abs(currentTime - previous) < SAME_POSITION_SECONDS;
+      if (
+        renewedSinceLoad.current ||
+        failure.code === MEDIA_ERR_DECODE ||
+        samePosition
+      ) {
         update({ status: "error", kind: "failed" });
         return;
       }
@@ -258,18 +278,27 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       const { title, streamUrl } = current;
       const { signal } = controller;
       update({ status: "renewing", title, streamUrl, startAt: currentTime });
-      client.createStreamUrl(type, id, signal).then(playableUrl).then(
-        (renewedUrl) => {
-          if (!signal.aborted) {
-            update({ status: "ready", title, streamUrl: renewedUrl, startAt: currentTime, resume });
-          }
-        },
-        (error: unknown) => {
-          if (!signal.aborted) {
-            update({ status: "error", kind: errorKind(error) });
-          }
-        },
-      );
+      client
+        .createStreamUrl(type, id, signal)
+        .then(playableUrl)
+        .then(
+          (renewedUrl) => {
+            if (!signal.aborted) {
+              update({
+                status: "ready",
+                title,
+                streamUrl: renewedUrl,
+                startAt: currentTime,
+                resume,
+              });
+            }
+          },
+          (error: unknown) => {
+            if (!signal.aborted) {
+              update({ status: "error", kind: errorKind(error) });
+            }
+          },
+        );
     },
     [client, type, id, update],
   );

@@ -263,7 +263,9 @@ async function apiError(status: number, code: string): Promise<ApiError> {
  * @param fake - The fake client to render against.
  * @returns The `renderHook` result, in state `ready`.
  */
-async function renderReady(fake: FakeClient): Promise<ReturnType<typeof renderPlayback>> {
+async function renderReady(
+  fake: FakeClient,
+): Promise<ReturnType<typeof renderPlayback>> {
   const rendered = renderPlayback(fake, MOVIE_ITEM);
   await act(async () => {
     nth(fake.metadata, 0).resolve(MOVIE);
@@ -280,9 +282,13 @@ async function renderReady(fake: FakeClient): Promise<ReturnType<typeof renderPl
  * @returns The `renderHook` result.
  */
 function renderPlayback(fake: FakeClient, item: PlaybackItem) {
-  return renderHook(({ current }: { current: PlaybackItem }) => usePlayback(fake.client, current), {
-    initialProps: { current: item },
-  });
+  return renderHook(
+    ({ current }: { current: PlaybackItem }) =>
+      usePlayback(fake.client, current),
+    {
+      initialProps: { current: item },
+    },
+  );
 }
 
 afterEach(() => {
@@ -300,7 +306,11 @@ describe("usePlayback", () => {
     expect(fake.getMovie).toHaveBeenCalledTimes(1);
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
     expect(fake.getMovie).toHaveBeenCalledWith("42", expect.any(AbortSignal));
-    expect(fake.createStreamUrl).toHaveBeenCalledWith("movie", "42", expect.any(AbortSignal));
+    expect(fake.createStreamUrl).toHaveBeenCalledWith(
+      "movie",
+      "42",
+      expect.any(AbortSignal),
+    );
     expect(fake.getEpisode).not.toHaveBeenCalled();
   });
 
@@ -334,7 +344,11 @@ describe("usePlayback", () => {
 
     expect(fake.getEpisode).toHaveBeenCalledWith("7", expect.any(AbortSignal));
     expect(fake.getMovie).not.toHaveBeenCalled();
-    expect(fake.createStreamUrl).toHaveBeenCalledWith("episode", "7", expect.any(AbortSignal));
+    expect(fake.createStreamUrl).toHaveBeenCalledWith(
+      "episode",
+      "7",
+      expect.any(AbortSignal),
+    );
     const { state } = result.current;
     expect(state.status).toBe("ready");
     if (state.status !== "ready") {
@@ -360,7 +374,11 @@ describe("usePlayback", () => {
       startAt: 12.5,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
-    expect(fake.createStreamUrl).toHaveBeenLastCalledWith("movie", "42", expect.any(AbortSignal));
+    expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
+      "movie",
+      "42",
+      expect.any(AbortSignal),
+    );
 
     await act(async () => {
       nth(fake.streams, 1).resolve(stream(SECOND_URL));
@@ -466,7 +484,10 @@ describe("usePlayback", () => {
       nth(fake.streams, 0).resolve(stream(FIRST_URL));
     });
 
-    expect(result.current.state).toEqual({ status: "error", kind: "not-found" });
+    expect(result.current.state).toEqual({
+      status: "error",
+      kind: "not-found",
+    });
   });
 
   it("maps a rejection that is not an ApiError to the failed error", async () => {
@@ -485,25 +506,30 @@ describe("usePlayback", () => {
   it.each([
     { status: 401, code: "unauthorized", kind: "unpaired" },
     { status: 409, code: "not_playable", kind: "not-playable" },
-  ])("maps an ApiError $status from a renewal to the $kind error", async ({ status, code, kind }) => {
-    // Asserts: state equals error with the mapped kind after the renewal fails.
-    const fake = fakeClient();
-    const failure = await apiError(status, code);
-    const { result } = await renderReady(fake);
-    act(() => {
-      result.current.onMediaError(5);
-    });
+  ])(
+    "maps an ApiError $status from a renewal to the $kind error",
+    async ({ status, code, kind }) => {
+      // Asserts: state equals error with the mapped kind after the renewal fails.
+      const fake = fakeClient();
+      const failure = await apiError(status, code);
+      const { result } = await renderReady(fake);
+      act(() => {
+        result.current.onMediaError(5);
+      });
 
-    await act(async () => {
-      nth(fake.streams, 1).reject(failure);
-    });
+      await act(async () => {
+        nth(fake.streams, 1).reject(failure);
+      });
 
-    expect(result.current.state).toEqual({ status: "error", kind });
-  });
+      expect(result.current.state).toEqual({ status: "error", kind });
+    },
+  );
 
   it("aborts both requests on unmount and stays quiet when they settle late", async () => {
     // Asserts: aborted flag of both signals; console.error call count after late settling.
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     const fake = fakeClient();
     const { unmount } = renderPlayback(fake, MOVIE_ITEM);
     const metadataSignal = fake.getMovie.mock.calls[0]?.[1];
@@ -528,8 +554,15 @@ describe("usePlayback", () => {
     rerender({ current: { type: "movie", id: "43" } });
 
     expect(result.current.state).toEqual({ status: "loading" });
-    expect(fake.getMovie).toHaveBeenLastCalledWith("43", expect.any(AbortSignal));
-    expect(fake.createStreamUrl).toHaveBeenLastCalledWith("movie", "43", expect.any(AbortSignal));
+    expect(fake.getMovie).toHaveBeenLastCalledWith(
+      "43",
+      expect.any(AbortSignal),
+    );
+    expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
+      "movie",
+      "43",
+      expect.any(AbortSignal),
+    );
 
     await act(async () => {
       nth(fake.metadata, 1).resolve(OTHER_MOVIE);
@@ -606,45 +639,57 @@ describe("usePlayback", () => {
   it.each([
     { playing: false, resume: false },
     { playing: true, resume: true },
-  ])("renews with resume $resume when the element was playing: $playing", async ({ playing, resume }) => {
-    // Asserts: the renewed ready state's resume flag.
-    const fake = fakeClient();
-    const { result } = await renderReady(fake);
-    act(() => {
-      result.current.onMediaError(12.5, { playing });
-    });
+  ])(
+    "renews with resume $resume when the element was playing: $playing",
+    async ({ playing, resume }) => {
+      // Asserts: the renewed ready state's resume flag.
+      const fake = fakeClient();
+      const { result } = await renderReady(fake);
+      act(() => {
+        result.current.onMediaError(12.5, { playing });
+      });
 
-    await act(async () => {
-      nth(fake.streams, 1).resolve(stream(SECOND_URL));
-    });
+      await act(async () => {
+        nth(fake.streams, 1).resolve(stream(SECOND_URL));
+      });
 
-    expect(result.current.state).toEqual({
-      status: "ready",
-      title: "The Third Man",
-      streamUrl: SECOND_URL,
-      startAt: 12.5,
-      resume,
-    });
-  });
+      expect(result.current.state).toEqual({
+        status: "ready",
+        title: "The Third Man",
+        streamUrl: SECOND_URL,
+        startAt: 12.5,
+        resume,
+      });
+    },
+  );
 
   it.each([
-    { label: "a missing url", answer: { expiresAt: "2026-08-14T22:15:00Z" } as unknown as StreamUrl },
+    {
+      label: "a missing url",
+      answer: { expiresAt: "2026-08-14T22:15:00Z" } as unknown as StreamUrl,
+    },
     { label: "an empty url", answer: stream("") },
-  ])("fails the first load on a stream answer with $label", async ({ answer }) => {
-    // Asserts: state equals error/failed.
-    const fake = fakeClient();
+  ])(
+    "fails the first load on a stream answer with $label",
+    async ({ answer }) => {
+      // Asserts: state equals error/failed.
+      const fake = fakeClient();
 
-    const { result } = renderPlayback(fake, MOVIE_ITEM);
-    await act(async () => {
-      nth(fake.metadata, 0).resolve(MOVIE);
-      nth(fake.streams, 0).resolve(answer);
-    });
+      const { result } = renderPlayback(fake, MOVIE_ITEM);
+      await act(async () => {
+        nth(fake.metadata, 0).resolve(MOVIE);
+        nth(fake.streams, 0).resolve(answer);
+      });
 
-    expect(result.current.state).toEqual({ status: "error", kind: "failed" });
-  });
+      expect(result.current.state).toEqual({ status: "error", kind: "failed" });
+    },
+  );
 
   it.each([
-    { label: "a missing url", answer: { expiresAt: "2026-08-14T22:15:00Z" } as unknown as StreamUrl },
+    {
+      label: "a missing url",
+      answer: { expiresAt: "2026-08-14T22:15:00Z" } as unknown as StreamUrl,
+    },
     { label: "an empty url", answer: stream("") },
   ])("fails a renewal on a stream answer with $label", async ({ answer }) => {
     // Asserts: state equals error/failed.
@@ -674,7 +719,10 @@ describe("usePlayback", () => {
     });
 
     expect(streamSignal?.aborted).toBe(true);
-    expect(result.current.state).toEqual({ status: "error", kind: "not-found" });
+    expect(result.current.state).toEqual({
+      status: "error",
+      kind: "not-found",
+    });
   });
 
   it("forgets the previous item's renewal position when the item changes", async () => {
@@ -708,6 +756,10 @@ describe("usePlayback", () => {
       startAt: 12.5,
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(4);
-    expect(fake.createStreamUrl).toHaveBeenLastCalledWith("movie", "43", expect.any(AbortSignal));
+    expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
+      "movie",
+      "43",
+      expect.any(AbortSignal),
+    );
   });
 });

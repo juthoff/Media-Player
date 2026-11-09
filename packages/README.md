@@ -19,10 +19,11 @@ Everything runs from the repository root, never from inside a package:
 ```sh
 npm ci                                            # installs all workspaces
 npm run typecheck --workspaces --if-present       # what `make typecheck-web` calls
+npm run lint --workspaces --if-present            # what `make lint-web` calls
 npm run typecheck --workspace=@media-player/api-client   # one of them
 ```
 
-Both npm commands here fan out with `--workspaces --if-present`, which is why a workspace that
+The fan-out commands here go with `--workspaces --if-present`, which is why a workspace that
 defines no `test` script is skipped rather than failing. `.npmrc` sets `engine-strict=true` and
 deliberately does **not** set `workspaces=true` or `include-workspace-root=true`: the root scripts
 already fan out, and including the root would recurse.

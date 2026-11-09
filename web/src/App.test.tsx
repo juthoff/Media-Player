@@ -65,7 +65,10 @@ const MOVIE: Movie = {
 };
 
 /** The stream URL the stubbed server answers for movie `1`. */
-const STREAM: StreamUrl = { url: "/stream/v1.app-test.sig", expiresAt: "2026-08-14T22:15:00Z" };
+const STREAM: StreamUrl = {
+  url: "/stream/v1.app-test.sig",
+  expiresAt: "2026-08-14T22:15:00Z",
+};
 
 /** The hash that asks the app to play movie `2`. */
 const SECOND_PLAY_HASH = "#/play/movie/2";
@@ -74,7 +77,10 @@ const SECOND_PLAY_HASH = "#/play/movie/2";
 const SECOND_MOVIE: Movie = { ...MOVIE, id: "2", title: "Brief Encounter" };
 
 /** The stream URL the stubbed server answers for movie `2`. */
-const SECOND_STREAM: StreamUrl = { url: "/stream/v1.app-test-second.sig", expiresAt: "2026-08-14T22:15:00Z" };
+const SECOND_STREAM: StreamUrl = {
+  url: "/stream/v1.app-test-second.sig",
+  expiresAt: "2026-08-14T22:15:00Z",
+};
 
 afterEach(() => {
   // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
@@ -108,7 +114,11 @@ function jsonResponse(status: number, body: unknown): Response {
  * @returns The URL as a string.
  */
 function urlOf(input: Parameters<typeof fetch>[0]): string {
-  return typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  return typeof input === "string"
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url;
 }
 
 /**
@@ -149,7 +159,9 @@ describe("App", () => {
 
     const { container } = render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Media Player");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+      "Media Player",
+    );
     expect(container.querySelectorAll("video").length).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -163,11 +175,19 @@ describe("App", () => {
 
     const { container } = render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Media Player");
-    await waitFor(() => expect(container.querySelector("video")?.getAttribute("src")).toBe(STREAM.url));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+      "Media Player",
+    );
+    await waitFor(() =>
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        STREAM.url,
+      ),
+    );
     expect(fetchMock).toHaveBeenCalled();
     for (const [input, init] of fetchMock.mock.calls) {
-      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${SEEDED_TOKEN}`);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        `Bearer ${SEEDED_TOKEN}`,
+      );
       expect(urlOf(input)).not.toContain(SEEDED_TOKEN);
     }
   });
@@ -176,7 +196,9 @@ describe("App", () => {
     // Asserts: alert role text; stored value under DEVICE_TOKEN_KEY.
     vi.stubGlobal(
       "fetch",
-      vi.fn<typeof fetch>(async () => jsonResponse(401, { code: "unauthorized", message: "bad token" })),
+      vi.fn<typeof fetch>(async () =>
+        jsonResponse(401, { code: "unauthorized", message: "bad token" }),
+      ),
     );
     localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
     window.location.hash = PLAY_HASH;
@@ -195,7 +217,11 @@ describe("App", () => {
     localStorage.setItem(DEVICE_TOKEN_KEY, SEEDED_TOKEN);
     window.location.hash = PLAY_HASH;
     const { container } = render(<App />);
-    await waitFor(() => expect(container.querySelector("video")?.getAttribute("src")).toBe(STREAM.url));
+    await waitFor(() =>
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        STREAM.url,
+      ),
+    );
 
     act(() => {
       window.location.hash = SECOND_PLAY_HASH;
@@ -205,8 +231,12 @@ describe("App", () => {
     expect(screen.getByRole("status").textContent).toBe("Loading…");
     expect(container.querySelectorAll("video").length).toBe(0);
     await waitFor(() =>
-      expect(container.querySelector("video")?.getAttribute("src")).toBe(SECOND_STREAM.url),
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        SECOND_STREAM.url,
+      ),
     );
-    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Brief Encounter");
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "Brief Encounter",
+    );
   });
 });

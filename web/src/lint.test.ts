@@ -1,0 +1,276 @@
+// @vitest-environment node
+/**
+ * Tests for the repository's lint and format configuration (issue #642): the
+ * root `eslint.config.mjs` and `.prettierrc.json`, driven through the ESLint
+ * and Prettier Node APIs exactly as `npm run lint` would resolve them.
+ *
+ * It lives in web/src rather than beside the configs because web/tsconfig.json
+ * includes `src`, so the test itself is type-checked by `make test`, and
+ * Vitest in this workspace is the runner that picks it up. It runs under the
+ * node environment because ESLint and Prettier read the filesystem; the
+ * workspace default, jsdom, has no reason to be involved.
+ *
+ * Scenarios:
+ *   1. a hook called inside a condition — checks: a message with ruleId
+ *      `react-hooks/rules-of-hooks` at severity 2 (error)
+ *   2. a clean, typed, Prettier-formatted component — checks: zero messages,
+ *      no fatal parse error (the TypeScript parser is wired for .tsx)
+ *   3. the generated API client — checks: `isPathIgnored` is true for
+ *      packages/api-client/src/generated/schema.ts
+ *   4. Prettier's config resolution — checks: the config file found for
+ *      web/src/App.tsx is the root `.prettierrc.json`
+ *   5. a useEffect reading a prop with an empty deps array — checks: a message
+ *      with ruleId `react-hooks/exhaustive-deps` at severity 2 (error)
+ *   6. useMemo given a function reference — checks: no message with ruleId
+ *      `react-hooks/use-memo`, and every `react-hooks/` ruleId reported is one
+ *      of the two classic rules; the resolved config's `react-hooks/` rule
+ *      keys are exactly those two (the React Compiler rules are not enabled)
+ *   7. build output — checks: `isPathIgnored` is true for web/dist/assets/x.js
+ *   8. Prettier with the root `.prettierignore` passed as the lint scripts
+ *      pass it — checks: `getFileInfo(...).ignored` is true for web/README.md
+ *      and generated/schema.ts, false for web/src/App.tsx
+ *
+ * Out of scope: the full rule set of each shared config (owned upstream), and
+ * the `lint` scripts and Makefile wiring (pinned in server/web_lint_test.go).
+ */
+import { ESLint } from "eslint";
+import * as prettier from "prettier";
+import { describe, expect, it } from "vitest";
+
+/**
+ * repoRoot is the repository root as a filesystem path without a trailing
+ * slash: two levels above this file (web/src → web → root). Derived from
+ * `import.meta.url` with the URL API so the test needs no Node type package.
+ */
+const repoRoot = decodeURIComponent(
+  new URL("../../", import.meta.url).pathname,
+).replace(/\/$/, "");
+
+/**
+ * probePath is the path the probe sources are linted as. It does not exist
+ * on disk; ESLint uses it only to pick the config block that applies.
+ */
+const probePath = `${repoRoot}/web/src/LintProbe.tsx`;
+
+/**
+ * newESLint builds an ESLint instance rooted at the repository, so it loads
+ * the root flat config the way `npm run lint` in either workspace would.
+ */
+function newESLint(): ESLint {
+  return new ESLint({ cwd: repoRoot });
+}
+
+/**
+ * lintProbe lints `code` as if it were saved at {@link probePath}, so the web
+ * config block (React hooks rules, browser globals) applies to it.
+ *
+ * @param code - TSX source to lint; nothing is written to disk.
+ * @returns The probe file's messages, fatal parse errors included.
+ * @throws Error if ESLint returns no result for the probe.
+ */
+async function lintProbe(code: string): Promise<ESLint.LintResult["messages"]> {
+  const [result] = await newESLint().lintText(code, { filePath: probePath });
+  if (result === undefined) {
+    throw new Error("lintText returned no result for the probe file");
+  }
+  return result.messages;
+}
+
+describe("eslint.config.mjs", () => {
+  /**
+   * Scenario 1: react-hooks is wired in at error level, so a conditional hook
+   * call fails the lint rather than only warning.
+   */
+  it("reports a conditional hook call as a rules-of-hooks error", async () => {
+    // Attributes checked: message.ruleId, message.severity
+    const code = [
+      'import { useState } from "react";',
+      "",
+      "export function Probe({ on }: { on: boolean }) {",
+      "  if (on) {",
+      "    const [n] = useState(0);",
+      "    return <p>{n}</p>;",
+      "  }",
+      "  return null;",
+      "}",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        ruleId: "react-hooks/rules-of-hooks",
+        severity: 2,
+      }),
+    );
+  });
+
+  /**
+   * Scenario 2: a well-formed typed component lints clean, proving the
+   * TypeScript parser handles .tsx and eslint-config-prettier leaves no
+   * stylistic rule to trip over formatted code.
+   */
+  it("passes a clean, typed, formatted component with no messages", async () => {
+    // Attributes checked: messages.length, absence of a fatal message
+    const code = [
+      "/** Props for {@link Greeting}. */",
+      "export interface GreetingProps {",
+      "  /** Name to greet. */",
+      "  name: string;",
+      "}",
+      "",
+      "/** Greets {@link GreetingProps.name}. */",
+      "export function Greeting({ name }: GreetingProps) {",
+      "  return <p>Hello, {name}</p>;",
+      "}",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code);
+    // Fatal messages first, so a parser misconfiguration fails on its own
+    // rather than buried among rule messages in the assertion below.
+    expect(messages.filter((m) => m.fatal === true)).toEqual([]);
+    expect(messages).toEqual([]);
+  });
+
+  /**
+   * Scenario 3: the openapi-typescript output is never linted — it is
+   * regenerated in full by `make generate` and must not be hand-fixed.
+   */
+  it("ignores the generated API client", async () => {
+    // Attributes checked: isPathIgnored(generated/schema.ts)
+    const ignored = await newESLint().isPathIgnored(
+      `${repoRoot}/packages/api-client/src/generated/schema.ts`,
+    );
+    expect(ignored).toBe(true);
+  });
+
+  /**
+   * Scenario 5: exhaustive-deps is raised from the plugin's warning default to
+   * an error, so a stale effect dependency fails `make test` instead of
+   * scrolling past as a warning.
+   */
+  it("reports a missing effect dependency as an exhaustive-deps error", async () => {
+    // Attributes checked: message.ruleId, message.severity
+    const code = [
+      'import { useEffect } from "react";',
+      "",
+      "export function Probe({ title }: { title: string }) {",
+      "  useEffect(() => {",
+      "    document.title = title;",
+      "  }, []);",
+      "  return null;",
+      "}",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        ruleId: "react-hooks/exhaustive-deps",
+        severity: 2,
+      }),
+    );
+  });
+
+  /**
+   * Scenario 6: only the two classic hooks rules are on. The plugin's v7
+   * `recommended` set, which adds the React Compiler rules such as
+   * `use-memo`, was deliberately not adopted; a non-inline useMemo callback
+   * is what `use-memo` would flag.
+   */
+  it("does not enable the React Compiler rules", async () => {
+    // Attributes checked: ruleId of every react-hooks message, resolved
+    // config rule keys under react-hooks/
+    const code = [
+      'import { useMemo } from "react";',
+      "",
+      "/** Returns a fixed number for the memo probe. */",
+      "function compute(): number {",
+      "  return 1;",
+      "}",
+      "",
+      "export function Probe() {",
+      "  const n = useMemo(compute, []);",
+      "  return <p>{n}</p>;",
+      "}",
+      "",
+    ].join("\n");
+    const messages = await lintProbe(code);
+    const hooksRules = messages
+      .map((m) => m.ruleId)
+      .filter((id) => id?.startsWith("react-hooks/") === true);
+    expect(hooksRules).not.toContain("react-hooks/use-memo");
+    for (const id of hooksRules) {
+      expect([
+        "react-hooks/rules-of-hooks",
+        "react-hooks/exhaustive-deps",
+      ]).toContain(id);
+    }
+
+    // The resolved config for a web source names no other react-hooks rule,
+    // whether or not the probe above would have tripped it.
+    const config = (await newESLint().calculateConfigForFile(probePath)) as {
+      rules?: Record<string, unknown>;
+    };
+    const configured = Object.keys(config.rules ?? {})
+      .filter((id) => id.startsWith("react-hooks/"))
+      .sort();
+    expect(configured).toEqual([
+      "react-hooks/exhaustive-deps",
+      "react-hooks/rules-of-hooks",
+    ]);
+  });
+
+  /**
+   * Scenario 7: build output under any `dist` directory is never linted.
+   */
+  it("ignores build output under dist", async () => {
+    // Attributes checked: isPathIgnored(web/dist/assets/x.js)
+    const ignored = await newESLint().isPathIgnored(
+      `${repoRoot}/web/dist/assets/x.js`,
+    );
+    expect(ignored).toBe(true);
+  });
+});
+
+describe(".prettierignore", () => {
+  /**
+   * prettierIgnored reports whether Prettier skips `relPath` (relative to the
+   * repository root) when given the root `.prettierignore` explicitly, the
+   * way each workspace `lint` script passes it with --ignore-path.
+   *
+   * @param relPath - Slash-separated path from the repository root.
+   * @returns True when `prettier --check` would skip the path.
+   */
+  async function prettierIgnored(relPath: string): Promise<boolean> {
+    const info = await prettier.getFileInfo(`${repoRoot}/${relPath}`, {
+      ignorePath: `${repoRoot}/.prettierignore`,
+    });
+    return info.ignored;
+  }
+
+  /**
+   * Scenario 8: the root ignore file, passed explicitly, keeps Prettier off
+   * Markdown and the generated client while still checking sources.
+   */
+  it("ignores Markdown and the generated client but not sources", async () => {
+    // Attributes checked: getFileInfo(...).ignored for three paths
+    expect(await prettierIgnored("web/README.md")).toBe(true);
+    expect(
+      await prettierIgnored("packages/api-client/src/generated/schema.ts"),
+    ).toBe(true);
+    expect(await prettierIgnored("web/src/App.tsx")).toBe(false);
+  });
+});
+
+describe(".prettierrc.json", () => {
+  /**
+   * Scenario 4: Prettier resolves the single root config for workspace
+   * sources, so editors and the CLI format identically.
+   */
+  it("is the config Prettier resolves for web sources", async () => {
+    // Attributes checked: resolveConfigFile(web/src/App.tsx)
+    const found = await prettier.resolveConfigFile(
+      `${repoRoot}/web/src/App.tsx`,
+    );
+    expect(found).toBe(`${repoRoot}/.prettierrc.json`);
+  });
+});

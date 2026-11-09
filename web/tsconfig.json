@@ -38,5 +38,10 @@
   // Vitest's types too, and the workshop config so it is checked against
   // Storybook's. Those two are named file by file: include expansion skips
   // dot-directories, so a bare ".storybook" entry matches nothing.
-  "include": ["src", "vite.config.ts", ".storybook/main.ts", ".storybook/preview.ts"]
+  "include": [
+    "src",
+    "vite.config.ts",
+    ".storybook/main.ts",
+    ".storybook/preview.ts"
+  ]
 }

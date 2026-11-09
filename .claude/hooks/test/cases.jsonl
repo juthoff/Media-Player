@@ -335,6 +335,7 @@
 {"expect":"pass","hook":"format-on-edit","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/README.md","old_string":"a","new_string":"b"}}
 {"expect":"pass","hook":"format-on-edit","tool_name":"Write","tool_input":{"file_path":"PROJECT_DIR/server/internal/does-not-exist/x.go","content":"package x"}}
 {"expect":"pass","hook":"format-on-edit","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/server/internal/api/gen/types.go","old_string":"a","new_string":"b"}}
+{"expect":"pass","hook":"format-on-edit","tool_name":"Edit","tool_input":{"file_path":"PROJECT_DIR/web/README.md","old_string":"a","new_string":"b"}}
 {"expect":"deny","hook":"deny-quotes","tool_name":"Bash","tool_input":{"command":"echo \"hello\""}}
 {"expect":"deny","hook":"deny-quotes","tool_name":"Bash","tool_input":{"command":"grep -n 'a b' f"}}
 {"expect":"deny","hook":"deny-quotes","tool_name":"Bash","tool_input":{"command":"cat <<< 'x'"}}

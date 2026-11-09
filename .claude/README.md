@@ -74,7 +74,7 @@ fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
 | `PreToolUse(Edit\|Write)` | `allow-tracked-source-edits.sh` | allow | An edit to a recognised source or config type that git already tracks. New files, unknown types and the generated trees fall through to the normal flow. |
 | `PreToolUse(Read)` | `tmp-dir-guard.sh` | allow / deny | Reads under the project tmp dir pass; other temp paths are refused. |
 | `PreToolUse(Read\|Grep)` | `block-scripts-data-reads.sh` | deny | As above. |
-| `PostToolUse(Edit\|Write)` | `format-on-edit.sh` | — | `gofmt -w` on a `.go` file; `prettier --write` on `.ts/.tsx/.css/.json/.md` under `web/` or `packages/` when the workspace has prettier installed. Skips the generated trees; never fails the edit. |
+| `PostToolUse(Edit\|Write)` | `format-on-edit.sh` | — | `gofmt -w` on a `.go` file; `prettier --write` (the root-pinned copy, root `.prettierrc.json`) on `.ts/.tsx/.css/.json` under `web/` or `packages/` once `npm ci` has run; Markdown is left alone, as in `.prettierignore`. Skips the generated trees; never fails the edit. |
 | `PostToolUse(Edit\|Write\|…)` | `record-session-edit.sh` | — | Appends the repo-relative path to `<tmp dir>/session-edits/<session-id>.txt`, so the Stop hook knows which files *this* session changed. |
 | `Stop` | `review-nudge.sh` | block | The review pipeline, below. |
 

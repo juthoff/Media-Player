@@ -1,0 +1,16 @@
+# Paths Prettier never formats or checks. Mirrors the ignores in
+# eslint.config.mjs: build output and the tree `make generate` rewrites in full.
+# Prettier only reads this file from its working directory, so the workspace
+# `lint` scripts pass it explicitly with --ignore-path; its patterns are
+# relative to this file, so they name paths from the repository root.
+dist/
+storybook-static/
+packages/api-client/src/generated/
+# npm owns the lockfile's layout; reformatting it would churn on every install.
+package-lock.json
+
+# Markdown is left to its authors: Prettier pads every table to its widest
+# cell and rewrites emphasis, which turns the directory READMEs' wide tables
+# into noise without making them read better. Kept in step with the extension
+# list in .claude/hooks/format-on-edit.sh, which skips .md for the same reason.
+*.md

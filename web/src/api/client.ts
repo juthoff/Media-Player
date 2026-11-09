@@ -10,13 +10,18 @@ interface JsonGet<Body> {
  * path to this union makes a contract change that drops or reshapes such an
  * operation a compile error at the call site, rather than a silent `never`.
  */
-type JsonGetPath = { [P in keyof paths]: paths[P] extends JsonGet<unknown> ? P : never }[keyof paths];
+type JsonGetPath = {
+  [P in keyof paths]: paths[P] extends JsonGet<unknown> ? P : never;
+}[keyof paths];
 
 /** The 200 body of the `GET` on contract path `P`, as the generated types declare it. */
-type OkBody<P extends JsonGetPath> = paths[P] extends JsonGet<infer Body> ? Body : never;
+type OkBody<P extends JsonGetPath> =
+  paths[P] extends JsonGet<infer Body> ? Body : never;
 
 /** The path parameters of the `GET` on contract path `P`, as the generated types declare them. */
-type PathParams<P extends JsonGetPath> = paths[P] extends { get: { parameters: { path: infer Params } } }
+type PathParams<P extends JsonGetPath> = paths[P] extends {
+  get: { parameters: { path: infer Params } };
+}
   ? Params
   : never;
 
@@ -89,14 +94,20 @@ export interface ApiClient {
    * @param id - The movie's id, unencoded.
    * @param signal - Aborts the request.
    */
-  getMovie(id: string, signal?: AbortSignal): Promise<components["schemas"]["Movie"]>;
+  getMovie(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["Movie"]>;
   /**
    * `getEpisode`: one episode's metadata, including its series' title.
    *
    * @param id - The episode's id, unencoded.
    * @param signal - Aborts the request.
    */
-  getEpisode(id: string, signal?: AbortSignal): Promise<components["schemas"]["Episode"]>;
+  getEpisode(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["Episode"]>;
   /**
    * `createStreamUrl`: a fresh signed URL to play the item. Never log or persist
    * its `url`. A 409 means the file cannot be direct-played.
@@ -146,8 +157,13 @@ function pathSegment(value: string | undefined): string {
  * // "/api/v1/items/movie/42/stream-url"
  * ```
  */
-function fillPath(template: string, params: Readonly<Record<string, string>>): string {
-  return template.replace(PATH_PLACEHOLDER, (_placeholder, name: string) => pathSegment(params[name]));
+function fillPath(
+  template: string,
+  params: Readonly<Record<string, string>>,
+): string {
+  return template.replace(PATH_PLACEHOLDER, (_placeholder, name: string) =>
+    pathSegment(params[name]),
+  );
 }
 
 /**
@@ -160,7 +176,12 @@ function fillPath(template: string, params: Readonly<Record<string, string>>): s
 async function errorCode(response: Response): Promise<string> {
   try {
     const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null && "code" in body && typeof body.code === "string") {
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "code" in body &&
+      typeof body.code === "string"
+    ) {
       return body.code;
     }
   } catch {
@@ -232,6 +253,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     getMovie: (id, signal) => get("/api/v1/movies/{id}", { id }, signal),
     getEpisode: (id, signal) => get("/api/v1/episodes/{id}", { id }, signal),
     // A GET despite its name: the contract defines createStreamUrl as `get`, and JsonGetPath admits only `get`.
-    createStreamUrl: (type, id, signal) => get("/api/v1/items/{type}/{id}/stream-url", { type, id }, signal),
+    createStreamUrl: (type, id, signal) =>
+      get("/api/v1/items/{type}/{id}/stream-url", { type, id }, signal),
   };
 }

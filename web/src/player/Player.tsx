@@ -82,7 +82,10 @@ export function Player({
    */
   function handleError(event: SyntheticEvent<HTMLVideoElement>): void {
     const video = event.currentTarget;
-    onError?.(video.currentTime, { code: video.error?.code, playing: !video.paused });
+    onError?.(video.currentTime, {
+      code: video.error?.code,
+      playing: !video.paused,
+    });
   }
 
   return (

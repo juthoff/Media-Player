@@ -94,13 +94,19 @@ function mentionsStreamUrl(arg: unknown): boolean {
  * @param seconds - The position to start from.
  */
 function stubCurrentTime(video: HTMLVideoElement, seconds: number): void {
-  Object.defineProperty(video, "currentTime", { value: seconds, writable: true, configurable: true });
+  Object.defineProperty(video, "currentTime", {
+    value: seconds,
+    writable: true,
+    configurable: true,
+  });
 }
 
 describe("Player", () => {
   it("gives exactly one video the stream URL with controls, inline playback and metadata preload", () => {
     // Asserts: video count, src, controls, playsinline, preload attributes.
-    const { container } = render(<Player title="Film" streamUrl={STREAM_URL} />);
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} />,
+    );
 
     const video = onlyVideo(container);
     expect(video.getAttribute("src")).toBe(STREAM_URL);
@@ -112,7 +118,9 @@ describe("Player", () => {
   it("renders an untrusted title as literal text rather than markup", () => {
     // Asserts: container textContent contains the raw markup; no <b> element.
     const title = "<b>x</b>";
-    const { container } = render(<Player title={title} streamUrl={STREAM_URL} />);
+    const { container } = render(
+      <Player title={title} streamUrl={STREAM_URL} />,
+    );
 
     expect(container.textContent).toContain(title);
     expect(container.querySelector("b")).toBeNull();
@@ -137,7 +145,9 @@ describe("Player", () => {
   it("reports a media error with the position playback stopped at", () => {
     // Asserts: onError call count and its argument (video.currentTime).
     const onError = vi.fn();
-    const { container } = render(<Player title="Film" streamUrl={STREAM_URL} onError={onError} />);
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} onError={onError} />,
+    );
     const video = onlyVideo(container);
     stubCurrentTime(video, 33.5);
 
@@ -145,7 +155,10 @@ describe("Player", () => {
 
     expect(onError).toHaveBeenCalledTimes(1);
     // jsdom exposes no MediaError and starts paused, hence no code and not playing.
-    expect(onError).toHaveBeenCalledWith(33.5, { code: undefined, playing: false });
+    expect(onError).toHaveBeenCalledWith(33.5, {
+      code: undefined,
+      playing: false,
+    });
   });
 
   it("seeks to startAt and resumes playback once metadata loads, then reports it loaded", () => {
@@ -159,7 +172,13 @@ describe("Player", () => {
       });
     const onLoaded = vi.fn();
     const { container } = render(
-      <Player title="Film" streamUrl={STREAM_URL} startAt={40} resume onLoaded={onLoaded} />,
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        startAt={40}
+        resume
+        onLoaded={onLoaded}
+      />,
     );
     const video = onlyVideo(container);
     stubCurrentTime(video, 0);
@@ -170,16 +189,22 @@ describe("Player", () => {
     expect(play).toHaveBeenCalledTimes(1);
     expect(seenAtPlay).toEqual([40]);
     expect(onLoaded).toHaveBeenCalledTimes(1);
-    const playOrder = play.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY;
-    const loadedOrder = onLoaded.mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY;
+    const playOrder =
+      play.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY;
+    const loadedOrder =
+      onLoaded.mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY;
     expect(playOrder).toBeLessThan(loadedOrder);
   });
 
   it("neither seeks nor plays on a fresh URL but still reports it loaded", () => {
     // Asserts: video.currentTime unchanged; play call count zero; onLoaded call count.
-    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() => Promise.resolve());
     const onLoaded = vi.fn();
-    const { container } = render(<Player title="Film" streamUrl={STREAM_URL} onLoaded={onLoaded} />);
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} onLoaded={onLoaded} />,
+    );
     const video = onlyVideo(container);
     stubCurrentTime(video, 0);
 
@@ -197,10 +222,18 @@ describe("Player", () => {
     );
     const play = vi
       .spyOn(HTMLMediaElement.prototype, "play")
-      .mockImplementation(() => Promise.reject(new DOMException("autoplay refused", "NotAllowedError")));
+      .mockImplementation(() =>
+        Promise.reject(new DOMException("autoplay refused", "NotAllowedError")),
+      );
     const onLoaded = vi.fn();
     const { container } = render(
-      <Player title="Film" streamUrl={STREAM_URL} startAt={10} resume onLoaded={onLoaded} />,
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        startAt={10}
+        resume
+        onLoaded={onLoaded}
+      />,
     );
     const video = onlyVideo(container);
     stubCurrentTime(video, 0);
@@ -219,12 +252,20 @@ describe("Player", () => {
   it("reports the element's error code and that it was playing", () => {
     // Asserts: onError call count and its arguments (currentTime, code, playing).
     const onError = vi.fn();
-    const { container } = render(<Player title="Film" streamUrl={STREAM_URL} onError={onError} />);
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} onError={onError} />,
+    );
     const video = onlyVideo(container);
     stubCurrentTime(video, 21);
     // jsdom has no MediaError and never plays, so both are stubbed as own properties.
-    Object.defineProperty(video, "error", { value: { code: 2 }, configurable: true });
-    Object.defineProperty(video, "paused", { value: false, configurable: true });
+    Object.defineProperty(video, "error", {
+      value: { code: 2 },
+      configurable: true,
+    });
+    Object.defineProperty(video, "paused", {
+      value: false,
+      configurable: true,
+    });
 
     fireEvent.error(video);
 

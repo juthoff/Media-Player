@@ -62,7 +62,13 @@ export function App(): ReactElement {
       <h1>Media Player</h1>
       {/* Keyed by the item, so a new title mounts a fresh page rather than
           showing the previous title's player for one render. */}
-      {item !== null && <PlayerPage key={`${item.type}/${item.id}`} client={client} item={item} />}
+      {item !== null && (
+        <PlayerPage
+          key={`${item.type}/${item.id}`}
+          client={client}
+          item={item}
+        />
+      )}
     </main>
   );
 }

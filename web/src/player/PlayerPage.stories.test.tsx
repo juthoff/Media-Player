@@ -32,7 +32,14 @@ import type { PlaybackState } from "./usePlayback";
 const composed = composeStories(stories);
 
 /** The story names the module is specified to export, sorted. */
-const EXPECTED_STORIES = ["FetchError", "Loading", "NotPlayable", "Playing", "Renewing", "Unpaired"];
+const EXPECTED_STORIES = [
+  "FetchError",
+  "Loading",
+  "NotPlayable",
+  "Playing",
+  "Renewing",
+  "Unpaired",
+];
 
 /** The path prefix of a real signed stream URL, which no story may use. */
 const SIGNED_STREAM_PREFIX = "/stream/";
@@ -96,22 +103,36 @@ describe("PlayerPage stories", () => {
 
     const videos = container.querySelectorAll("video");
     expect(videos.length).toBe(1);
-    expect(videos[0]?.getAttribute("src")).toBe(streamUrlOf(composed.Renewing.args.state));
+    expect(videos[0]?.getAttribute("src")).toBe(
+      streamUrlOf(composed.Renewing.args.state),
+    );
     expect(screen.getByRole("status").textContent).toContain("Reconnecting…");
   });
 
   it.each([
-    { story: "FetchError", message: "Couldn't load this title. Try again later." },
-    { story: "NotPlayable", message: "This title can't be played in this browser." },
-    { story: "Unpaired", message: "This browser is not paired with the server yet." },
-  ] as const)("renders $story as its fixed alert with no video", ({ story, message }) => {
-    // Asserts: alert role text; video count.
-    const Story = composed[story];
-    const { container } = render(<Story />);
+    {
+      story: "FetchError",
+      message: "Couldn't load this title. Try again later.",
+    },
+    {
+      story: "NotPlayable",
+      message: "This title can't be played in this browser.",
+    },
+    {
+      story: "Unpaired",
+      message: "This browser is not paired with the server yet.",
+    },
+  ] as const)(
+    "renders $story as its fixed alert with no video",
+    ({ story, message }) => {
+      // Asserts: alert role text; video count.
+      const Story = composed[story];
+      const { container } = render(<Story />);
 
-    expect(screen.getByRole("alert").textContent).toBe(message);
-    expect(container.querySelectorAll("video").length).toBe(0);
-  });
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(container.querySelectorAll("video").length).toBe(0);
+    },
+  );
 
   it("persists nothing to web storage when any story renders", () => {
     // Asserts: per story, localStorage.length and sessionStorage.length.

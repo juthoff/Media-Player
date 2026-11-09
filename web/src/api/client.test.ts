@@ -141,13 +141,21 @@ interface SeenRequest {
  * @param index - Which call to read, zero-based.
  * @returns The URL, headers and signal of that call.
  */
-function seenRequest(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>, index: number): SeenRequest {
+function seenRequest(
+  fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
+  index: number,
+): SeenRequest {
   const call = fetchMock.mock.calls[index];
   if (call === undefined) {
     throw new Error(`expected fetch call #${index}`);
   }
   const [input, init] = call;
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
   return { url, headers: new Headers(init?.headers), signal: init?.signal };
 }
 
@@ -184,7 +192,9 @@ describe("createApiClient", () => {
 
   it("fetches an episode from the episodes path and resolves its body", async () => {
     // Asserts: fetched URL, resolved body.
-    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, EPISODE));
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, EPISODE),
+    );
     const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
 
     const episode = await client.getEpisode("7");
@@ -195,7 +205,9 @@ describe("createApiClient", () => {
 
   it("asks for a stream URL under the item's type and id and resolves it", async () => {
     // Asserts: fetched URL, Authorization header, resolved body.
-    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, STREAM));
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, STREAM),
+    );
     const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
 
     const stream = await client.createStreamUrl("episode", "7");
@@ -209,7 +221,9 @@ describe("createApiClient", () => {
   it("percent-encodes an identifier holding a slash and a space into the path", async () => {
     // Asserts: fetched URL of getMovie and createStreamUrl for id "a/b c".
     const fetchMock = vi.fn<typeof fetch>(async (input) =>
-      String(input).includes("stream-url") ? jsonResponse(200, STREAM) : jsonResponse(200, MOVIE),
+      String(input).includes("stream-url")
+        ? jsonResponse(200, STREAM)
+        : jsonResponse(200, MOVIE),
     );
     const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
 
@@ -217,12 +231,16 @@ describe("createApiClient", () => {
     await client.createStreamUrl("movie", "a/b c");
 
     expect(seenRequest(fetchMock, 0).url).toBe("/api/v1/movies/a%2Fb%20c");
-    expect(seenRequest(fetchMock, 1).url).toBe("/api/v1/items/movie/a%2Fb%20c/stream-url");
+    expect(seenRequest(fetchMock, 1).url).toBe(
+      "/api/v1/items/movie/a%2Fb%20c/stream-url",
+    );
   });
 
   it("never puts the device token into the URL", async () => {
     // Asserts: the fetched URL does not contain the token.
-    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, STREAM));
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, STREAM),
+    );
     const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
 
     await client.createStreamUrl("movie", "42");
@@ -234,19 +252,28 @@ describe("createApiClient", () => {
     // Asserts: the Authorization header of two requests, after the token changed.
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
     let current = "first-token";
-    const client = createApiClient({ fetch: fetchMock, getToken: () => current });
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => current,
+    });
 
     await client.getMovie("42");
     current = "second-token";
     await client.getMovie("42");
 
-    expect(seenRequest(fetchMock, 0).headers.get("Authorization")).toBe("Bearer first-token");
-    expect(seenRequest(fetchMock, 1).headers.get("Authorization")).toBe("Bearer second-token");
+    expect(seenRequest(fetchMock, 0).headers.get("Authorization")).toBe(
+      "Bearer first-token",
+    );
+    expect(seenRequest(fetchMock, 1).headers.get("Authorization")).toBe(
+      "Bearer second-token",
+    );
   });
 
   it("forwards the caller's abort signal to fetch", async () => {
     // Asserts: the signal of the fetch init is the caller's signal.
-    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, STREAM));
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, STREAM),
+    );
     const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
     const controller = new AbortController();
 
@@ -265,10 +292,15 @@ describe("createApiClient", () => {
       const fetchMock = vi.fn<typeof fetch>(async () =>
         jsonResponse(status, { code, message: SERVER_MESSAGE }),
       );
-      const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
 
       const error = await rejectionOf(
-        call === "getMovie" ? client.getMovie("42") : client.createStreamUrl("movie", "42"),
+        call === "getMovie"
+          ? client.getMovie("42")
+          : client.createStreamUrl("movie", "42"),
       );
 
       expect(error).toBeInstanceOf(ApiError);
@@ -282,21 +314,36 @@ describe("createApiClient", () => {
   );
 
   it.each([
-    { label: "a non-JSON body", body: () => new Response("<html>Bad Gateway</html>", { status: 502 }) },
-    { label: "a JSON body without a code", body: () => jsonResponse(500, { message: SERVER_MESSAGE }) },
-    { label: "a JSON body whose code is not a string", body: () => jsonResponse(500, { code: 17 }) },
-  ])("maps an error response with $label to the code unknown", async ({ body }) => {
-    // Asserts: error class, status equals the HTTP status, code is "unknown".
-    const fetchMock = vi.fn<typeof fetch>(async () => body());
-    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
-    const expectedStatus = body().status;
+    {
+      label: "a non-JSON body",
+      body: () => new Response("<html>Bad Gateway</html>", { status: 502 }),
+    },
+    {
+      label: "a JSON body without a code",
+      body: () => jsonResponse(500, { message: SERVER_MESSAGE }),
+    },
+    {
+      label: "a JSON body whose code is not a string",
+      body: () => jsonResponse(500, { code: 17 }),
+    },
+  ])(
+    "maps an error response with $label to the code unknown",
+    async ({ body }) => {
+      // Asserts: error class, status equals the HTTP status, code is "unknown".
+      const fetchMock = vi.fn<typeof fetch>(async () => body());
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+      const expectedStatus = body().status;
 
-    const error = await rejectionOf(client.getMovie("42"));
+      const error = await rejectionOf(client.getMovie("42"));
 
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).status).toBe(expectedStatus);
-    expect((error as ApiError).code).toBe("unknown");
-  });
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(expectedStatus);
+      expect((error as ApiError).code).toBe("unknown");
+    },
+  );
 
   it("reports a 401 to onUnauthorized once and rejects with an ApiError 401", async () => {
     // Asserts: error status and code, number of onUnauthorized calls.
@@ -304,7 +351,11 @@ describe("createApiClient", () => {
       jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
     );
     const onUnauthorized = vi.fn();
-    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN, onUnauthorized });
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      onUnauthorized,
+    });
 
     const error = await rejectionOf(client.createStreamUrl("movie", "42"));
 
@@ -316,7 +367,9 @@ describe("createApiClient", () => {
 
   it("still rejects a 401 with an ApiError when no onUnauthorized is given", async () => {
     // Asserts: error class and status.
-    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(401, { code: "unauthorized" }));
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(401, { code: "unauthorized" }),
+    );
     const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
 
     const error = await rejectionOf(client.getMovie("42"));
@@ -329,7 +382,11 @@ describe("createApiClient", () => {
     // Asserts: number of fetch calls, error status and code, number of onUnauthorized calls.
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
     const onUnauthorized = vi.fn();
-    const client = createApiClient({ fetch: fetchMock, getToken: () => null, onUnauthorized });
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => null,
+      onUnauthorized,
+    });
 
     const error = await rejectionOf(client.getMovie("42"));
 
@@ -341,21 +398,33 @@ describe("createApiClient", () => {
   });
 
   it.each([
-    { label: "a network TypeError", make: () => new TypeError("Failed to fetch") },
-    { label: "an AbortError", make: () => new DOMException("The operation was aborted.", "AbortError") },
-  ])("lets $label through as the same object, not an ApiError", async ({ make }) => {
-    // Asserts: the rejection is the identical object fetch rejected with; not an ApiError.
-    const failure = make();
-    const fetchMock = vi.fn<typeof fetch>(async () => {
-      throw failure;
-    });
-    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    {
+      label: "a network TypeError",
+      make: () => new TypeError("Failed to fetch"),
+    },
+    {
+      label: "an AbortError",
+      make: () => new DOMException("The operation was aborted.", "AbortError"),
+    },
+  ])(
+    "lets $label through as the same object, not an ApiError",
+    async ({ make }) => {
+      // Asserts: the rejection is the identical object fetch rejected with; not an ApiError.
+      const failure = make();
+      const fetchMock = vi.fn<typeof fetch>(async () => {
+        throw failure;
+      });
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
 
-    const error = await rejectionOf(client.createStreamUrl("movie", "42"));
+      const error = await rejectionOf(client.createStreamUrl("movie", "42"));
 
-    expect(error).toBe(failure);
-    expect(error).not.toBeInstanceOf(ApiError);
-  });
+      expect(error).toBe(failure);
+      expect(error).not.toBeInstanceOf(ApiError);
+    },
+  );
 
   it("writes nothing to the console on success or failure", async () => {
     // Asserts: total calls to console.log/info/warn/error/debug is zero.
@@ -376,7 +445,11 @@ describe("createApiClient", () => {
       }
       return next;
     });
-    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN, onUnauthorized: () => undefined });
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      onUnauthorized: () => undefined,
+    });
 
     await client.getMovie("42");
     await client.createStreamUrl("movie", "42");
@@ -402,10 +475,16 @@ describe("createApiClient", () => {
     "refuses the id $id on $call as invalid_request without reading the token or fetching",
     async ({ id, call }) => {
       // Asserts: error class, status 400, code invalid_request; fetch, getToken and onUnauthorized call counts are zero.
-      const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, MOVIE),
+      );
       const getToken = vi.fn(() => TOKEN);
       const onUnauthorized = vi.fn();
-      const client = createApiClient({ fetch: fetchMock, getToken, onUnauthorized });
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken,
+        onUnauthorized,
+      });
 
       const error = await rejectionOf(
         call === "getMovie"

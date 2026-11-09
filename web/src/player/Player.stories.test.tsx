@@ -82,7 +82,9 @@ describe("Player stories", () => {
 
       const videos = container.querySelectorAll("video");
       expect(videos.length, name).toBe(1);
-      expect(videos[0]?.getAttribute("src"), name).toBe(streamUrlOf(name, Story.args));
+      expect(videos[0]?.getAttribute("src"), name).toBe(
+        streamUrlOf(name, Story.args),
+      );
 
       cleanup();
     }
@@ -92,7 +94,10 @@ describe("Player stories", () => {
     // Asserts: no args.streamUrl or FIXTURE_STREAM_URL starts with /stream/;
     // Default's streamUrl equals FIXTURE_STREAM_URL.
     for (const [name, Story] of Object.entries(composed)) {
-      expect(streamUrlOf(name, Story.args).startsWith(SIGNED_STREAM_PREFIX), name).toBe(false);
+      expect(
+        streamUrlOf(name, Story.args).startsWith(SIGNED_STREAM_PREFIX),
+        name,
+      ).toBe(false);
     }
     expect(FIXTURE_STREAM_URL.startsWith(SIGNED_STREAM_PREFIX)).toBe(false);
     expect(composed.Default.args.streamUrl).toBe(FIXTURE_STREAM_URL);

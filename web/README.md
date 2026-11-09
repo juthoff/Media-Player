@@ -14,7 +14,7 @@ come. The client is M5.
 
 | Path | |
 |---|---|
-| `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `typecheck`, `storybook`, `build-storybook`; every version pinned exactly. |
+| `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `typecheck`, `lint`, `storybook`, `build-storybook`; every version pinned exactly. |
 | `index.html` | Vite's entry document: the `#root` div and the module script that loads `src/main.tsx`. |
 | `vite.config.ts` | One file for both tools: the React plugin for `vite build`, the jsdom environment for Vitest. The root `vitest.config.mts` names `web` as a project, so a Vitest run started at the repository root loads this file too rather than testing without a DOM. |
 | `tsconfig.json` | Type-check only (`noEmit`). The same strictness as `packages/api-client`, plus the DOM lib and JSX. |
@@ -22,10 +22,14 @@ come. The client is M5.
 | `.storybook/` | The component workshop's config. See [`.storybook/README.md`](.storybook/README.md). |
 | `storybook-static/` | Output of `build-storybook`. Untracked, and never embedded in the server. |
 
-There is no `lint` script yet, because no linter has been chosen; the root `npm run lint
---workspaces --if-present` therefore skips this workspace silently rather than passing it.
+`lint` runs ESLint and then `prettier --check` over the workspace. Neither tool has a config here:
+the root `eslint.config.mjs` and `.prettierrc.json` serve every workspace, and the script passes the
+root `.prettierignore` explicitly because Prettier only looks for one in its working directory.
+ESLint applies the JavaScript and typescript-eslint recommended sets plus the two classic React
+hooks rules (`rules-of-hooks`, `exhaustive-deps`), both as errors; style is Prettier's alone.
+Markdown is not formatted. `npm run format` at the root rewrites everything `lint` would reject.
 
-`typescript` is not a dependency here. It is pinned once at the workspace root, so `web/` and
+`typescript`, `eslint` and `prettier` are not dependencies here. It is pinned once at the workspace root, so `web/` and
 `packages/api-client` compile with the one hoisted copy and an editor's "Use Workspace Version" has
 only one version to find. `@media-player/api-client` is declared as `"*"` — npm's form for a
 workspace dependency; it does not understand pnpm's `workspace:*`.
@@ -47,7 +51,9 @@ make storybook-web         # the same, from make
 npm -w web run build-storybook   # static workshop build into web/storybook-static
 make build-web       # npm run build --workspaces --if-present
 make typecheck-web   # tsc across the workspaces
+make lint-web        # npm run lint --workspaces --if-present
 make test-web        # npm run test --workspaces --if-present
+npm run format       # prettier --write web packages, from the root
 ```
 
 To check a visual change, open its component's stories in the workshop first: each state can be seen
@@ -59,10 +65,11 @@ workshop never ships in the binary.
 `.NOTPARALLEL:` in the Makefile is what guarantees `build-web` finishes before `build-server` starts.
 Without it, a `-j` build would race and ship a binary embedding a stale UI.
 
-The three targets guard differently, and the difference matters. `build-web` and `test-web` guard on
-`command -v npm`; `typecheck-web` guards on `[ -x node_modules/.bin/tsc ]` instead, because the
-`typecheck` script *does* exist, so `--if-present` would run it and fail on a missing `tsc` rather
-than skip. All three skip rather than fail so that a contributor who has never run `npm ci` still
+The targets guard differently, and the difference matters. `build-web` and `test-web` guard on
+`command -v npm`; `typecheck-web` guards on `[ -x node_modules/.bin/tsc ]` and `lint-web` on
+`[ -x node_modules/.bin/eslint ]` instead, because the `typecheck` and `lint` scripts *do* exist, so
+`--if-present` would run them and fail on a missing tool rather than skip. All four skip rather than
+fail so that a contributor who has never run `npm ci` still
 gets a green `make test`.
 
 ## Design
