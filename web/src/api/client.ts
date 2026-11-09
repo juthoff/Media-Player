@@ -1,0 +1,237 @@
+import type { components, paths } from "@media-player/api-client";
+
+/** The shape of a `GET` operation whose 200 answer is JSON of type `Body`. */
+interface JsonGet<Body> {
+  get: { responses: { 200: { content: { "application/json": Body } } } };
+}
+
+/**
+ * Every contract path with a `GET` that answers 200 with JSON. Constraining a
+ * path to this union makes a contract change that drops or reshapes such an
+ * operation a compile error at the call site, rather than a silent `never`.
+ */
+type JsonGetPath = { [P in keyof paths]: paths[P] extends JsonGet<unknown> ? P : never }[keyof paths];
+
+/** The 200 body of the `GET` on contract path `P`, as the generated types declare it. */
+type OkBody<P extends JsonGetPath> = paths[P] extends JsonGet<infer Body> ? Body : never;
+
+/** The path parameters of the `GET` on contract path `P`, as the generated types declare them. */
+type PathParams<P extends JsonGetPath> = paths[P] extends { get: { parameters: { path: infer Params } } }
+  ? Params
+  : never;
+
+/** A `{name}` placeholder in a contract path template. */
+const PATH_PLACEHOLDER = /\{(\w+)\}/g;
+
+/** The code an error answer maps to when its body names no usable `code`. */
+const UNKNOWN_CODE = "unknown";
+
+/**
+ * A non-2xx answer from the API, or a request refused locally because this
+ * browser holds no device token.
+ *
+ * `code` is the contract's machine-readable `Error.code` (an open set: treat a
+ * code you do not know as a generic failure), or `"unknown"` when the body
+ * carried none. The server's human-readable `message` is deliberately not
+ * copied into `message`: it is meant for logs, not for viewers.
+ *
+ * @example
+ * ```ts
+ * try {
+ *   await client.createStreamUrl("movie", id);
+ * } catch (error) {
+ *   if (error instanceof ApiError && error.code === "not_playable") showUnplayable();
+ * }
+ * ```
+ */
+export class ApiError extends Error {
+  /** The HTTP status of the answer; 401 for a request refused for lack of a token. */
+  readonly status: number;
+  /** The contract's `Error.code`, or `"unknown"`. */
+  readonly code: string;
+
+  /**
+   * Builds the error. Its `message` names only the status and the code, never
+   * the server's message, so it is safe to show in a log.
+   *
+   * @param status - The HTTP status of the answer.
+   * @param code - The contract's error code, or `"unknown"`.
+   */
+  constructor(status: number, code: string) {
+    super(`API request failed with status ${status} (${code})`);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** What {@link createApiClient} needs from its host. */
+export interface ApiClientOptions {
+  /** The fetch implementation; injected so tests and stories need no network. */
+  fetch: typeof globalThis.fetch;
+  /** Returns the device token, read afresh for every request; null when unpaired. */
+  getToken: () => string | null;
+  /** Called once per request the server (or the missing token) refused with 401. */
+  onUnauthorized?: () => void;
+}
+
+/**
+ * The API operations the player uses, each typed by the generated contract.
+ *
+ * Every method rejects with {@link ApiError} on a non-2xx answer or when no
+ * device token is held, and with `fetch`'s own error on a network failure or
+ * an abort through `signal`. Ids are passed raw; the client percent-encodes them.
+ */
+export interface ApiClient {
+  /**
+   * `getMovie`: one movie's metadata. A 404 means the id is not in the index.
+   *
+   * @param id - The movie's id, unencoded.
+   * @param signal - Aborts the request.
+   */
+  getMovie(id: string, signal?: AbortSignal): Promise<components["schemas"]["Movie"]>;
+  /**
+   * `getEpisode`: one episode's metadata, including its series' title.
+   *
+   * @param id - The episode's id, unencoded.
+   * @param signal - Aborts the request.
+   */
+  getEpisode(id: string, signal?: AbortSignal): Promise<components["schemas"]["Episode"]>;
+  /**
+   * `createStreamUrl`: a fresh signed URL to play the item. Never log or persist
+   * its `url`. A 409 means the file cannot be direct-played.
+   *
+   * @param type - Whether `id` names a movie or an episode.
+   * @param id - The item's id, unencoded.
+   * @param signal - Aborts the request.
+   */
+  createStreamUrl(
+    type: components["schemas"]["ItemType"],
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<components["schemas"]["StreamUrl"]>;
+}
+
+/**
+ * Percent-encodes one path parameter.
+ *
+ * `encodeURIComponent` leaves `.` alone, so an id of `.` or `..` (which a
+ * crafted `#/play/...` link can supply) would become a dot segment the browser
+ * resolves, sending the bearer token to a different route. Those, and the
+ * empty string, are refused before any request is made.
+ *
+ * @param value - The raw parameter value.
+ * @returns The encoded segment.
+ * @throws {ApiError} 400 `invalid_request` for a missing, empty, `.` or `..` value.
+ */
+function pathSegment(value: string | undefined): string {
+  if (value === undefined || value === "" || value === "." || value === "..") {
+    throw new ApiError(400, "invalid_request");
+  }
+  return encodeURIComponent(value);
+}
+
+/**
+ * Fills a contract path template with encoded parameters, so the URL is
+ * derived from the same `paths` key that types the answer.
+ *
+ * @param template - A contract path such as `/api/v1/movies/{id}`.
+ * @param params - The value of every `{name}` in `template`.
+ * @returns The same-origin path, e.g. `/api/v1/movies/a%2Fb`.
+ * @throws {ApiError} 400 `invalid_request` when a parameter is missing or unsafe.
+ *
+ * @example
+ * ```ts
+ * fillPath("/api/v1/items/{type}/{id}/stream-url", { type: "movie", id: "42" });
+ * // "/api/v1/items/movie/42/stream-url"
+ * ```
+ */
+function fillPath(template: string, params: Readonly<Record<string, string>>): string {
+  return template.replace(PATH_PLACEHOLDER, (_placeholder, name: string) => pathSegment(params[name]));
+}
+
+/**
+ * Reads the contract's `Error.code` out of an error answer.
+ *
+ * @param response - A non-2xx response.
+ * @returns The body's string `code`, or `"unknown"` when the body is not JSON
+ *   or carries no string `code`.
+ */
+async function errorCode(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json();
+    if (typeof body === "object" && body !== null && "code" in body && typeof body.code === "string") {
+      return body.code;
+    }
+  } catch {
+    // A body that is not JSON (a proxy's HTML error page, say) has no code.
+  }
+  return UNKNOWN_CODE;
+}
+
+/**
+ * Builds the same-origin client the web app reaches the server through.
+ *
+ * Every request sends the device token as `Authorization: Bearer`, never in
+ * the URL (ADR 0026), and nothing is written to the console, so neither the
+ * token nor a stream URL can leak through a log. Network failures and aborts
+ * reject with the error `fetch` gave; HTTP failures reject with {@link ApiError}.
+ *
+ * @param options - The fetch to use, the token source and the 401 hook.
+ * @returns The client.
+ *
+ * @example
+ * ```ts
+ * const client = createApiClient({
+ *   fetch: (input, init) => fetch(input, init),
+ *   getToken: readDeviceToken,
+ *   onUnauthorized: clearDeviceToken,
+ * });
+ * const { url } = await client.createStreamUrl("movie", "42");
+ * ```
+ */
+export function createApiClient(options: ApiClientOptions): ApiClient {
+  /**
+   * Sends one authorised `GET` and decodes its JSON answer.
+   *
+   * @param template - The contract path; it both builds the URL and types the answer.
+   * @param params - The path parameters, raw; they are encoded here.
+   * @param signal - Aborts the request when the caller loses interest.
+   * @returns The decoded body, typed by the contract.
+   * @throws {ApiError} On a non-2xx answer, when there is no device token, or
+   *   when a path parameter is unsafe.
+   */
+  async function get<P extends JsonGetPath>(
+    template: P,
+    params: PathParams<P>,
+    signal: AbortSignal | undefined,
+  ): Promise<OkBody<P>> {
+    // Every path parameter in the contract is a string (an id or an enum).
+    const path = fillPath(template, params as Readonly<Record<string, string>>);
+    const token = options.getToken();
+    if (token === null) {
+      options.onUnauthorized?.();
+      throw new ApiError(401, "unauthorized");
+    }
+    const response = await options.fetch(path, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      signal,
+    });
+    if (!response.ok) {
+      if (response.status === 401) {
+        options.onUnauthorized?.();
+      }
+      throw new ApiError(response.status, await errorCode(response));
+    }
+    // Not validated at runtime: the contract types are compile-time only, so an
+    // off-contract server surfaces later as a missing field, not here.
+    return (await response.json()) as OkBody<P>;
+  }
+
+  return {
+    getMovie: (id, signal) => get("/api/v1/movies/{id}", { id }, signal),
+    getEpisode: (id, signal) => get("/api/v1/episodes/{id}", { id }, signal),
+    // A GET despite its name: the contract defines createStreamUrl as `get`, and JsonGetPath admits only `get`.
+    createStreamUrl: (type, id, signal) => get("/api/v1/items/{type}/{id}/stream-url", { type, id }, signal),
+  };
+}

@@ -4,9 +4,11 @@ A React + Vite PWA that browses the library and plays it back in the browser. It
 that exists ([ADR 0004](../docs/decisions/0004-react-pwa-instead-of-native-ios.md)), and it ships
 inside the server binary rather than being served separately.
 
-**Status: scaffolded.** React 18, Vite and Vitest are wired up, and `src/player/` renders a
-`<video>` on a signed stream URL. Nothing calls the API yet: fetching that URL, the device token and
-the library pages are still to come. The client is M5.
+**Status: plays a title.** React 18, Vite and Vitest are wired up. `#/play/{movie|episode}/{id}`
+loads that title and a signed stream URL with the device token kept in `localStorage`
+([ADR 0026](../docs/decisions/0026-keep-the-device-token-in-localstorage.md)), plays it, and renews
+the URL once it expires. Pairing, which obtains that token, and the library pages are still to
+come. The client is M5.
 
 ## What's in here
 

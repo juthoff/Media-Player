@@ -14,6 +14,8 @@ enforces against DNS rebinding the boundary this record assumes.
 Corrected 2026-10-30 for
 [#373](https://github.com/juthoff/Media-Player/issues/373): a signed URL's
 lifetime is measured on a clock that can read behind — see **Corrections**.
+Extended 2026-11-09 by [0026](0026-keep-the-device-token-in-localstorage.md), which settles where
+the web client keeps its device token, given that this record rules out secure cookies.
 
 ## Context
 

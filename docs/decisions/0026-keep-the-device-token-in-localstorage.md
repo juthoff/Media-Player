@@ -1,0 +1,65 @@
+# 0026. Keep the web client's device token in localStorage
+
+## Status
+
+Accepted 2026-11-09, for [#641](https://github.com/juthoff/Media-Player/issues/641). Extends
+[0006](0006-lan-only-plain-http.md), whose consequence that authentication cannot lean on secure
+cookies or the Web Crypto API leaves open where a browser keeps the device token it is issued.
+
+## Context
+
+`claimPairing` hands a device its token once. The token never expires — it ends only through
+`revokeDevice` — and every library read sends it as `Authorization: Bearer`. The contract says to
+"store it where the client keeps its configuration; never log it, and never put it in a URL", and
+says nothing more specific for a browser.
+
+0006 rules out the two places a browser offers for guarding a credential: an `HttpOnly; Secure`
+cookie needs a secure context, and so does Web Crypto, which could otherwise wrap the token in a
+non-extractable key. The PWA runs on plain HTTP, so neither is available. What remains is storage
+script can read.
+
+## Decision
+
+**The web client keeps its device token in `localStorage`, under the key
+`media-player.device-token`.**
+
+- **Read on every request.** The client reads the token afresh for each call, so pairing or
+  unpairing takes effect without a reload.
+- **Only ever a header.** The token goes into `Authorization: Bearer` and nowhere else: never into
+  a URL, never into a log.
+- **Forgotten on 401.** A 401 from any operation clears it, so a revoked device falls back to its
+  unpaired state instead of retrying a dead credential.
+- **Unavailable storage reads as unpaired.** A browser that refuses `localStorage` (a privacy mode,
+  a quota) gets the unpaired state rather than a crash.
+- **Stream URLs are not stored with it.** They stay in the `<video>` `src` only, as the contract
+  requires.
+
+`web/src/api/deviceToken.ts` is the only code that touches the key.
+
+## Alternatives considered and rejected
+
+- **IndexedDB.** It persists the same way and is readable by the same scripts, so it offers no more
+  protection. Its asynchronous API would make every request wait on a read for no gain, and the only
+  thing it buys is room for structured configuration nobody needs yet.
+- **`sessionStorage`.** It is lost when the tab closes, so the household would re-pair every
+  session, each time asking for an admin approval. Its exposure to script is the same as
+  `localStorage` while the tab is open.
+- **Memory only.** The same re-pairing on every reload, which on iOS happens whenever Safari evicts
+  the tab.
+- **A plain cookie (not `HttpOnly`, not `Secure`).** Script can read it just the same, and the
+  browser would also send it on every request to the origin, including `/stream/{token}` and
+  `getImage`. That would put the token into requests that do not need it and into any log that
+  records cookies.
+
+## Consequences
+
+- Any script running in the app's origin can read the token. The defence is keeping hostile script
+  out: titles derive from filenames and are rendered as React text, never as HTML, and there is no
+  third-party script. If a token does leak, `revokeDevice` ends it.
+- On a shared computer the browser stays paired until someone clears site data or an admin revokes
+  the device. That is accepted for a household LAN.
+- An on-path observer of the plain-HTTP LAN can read the token from any request header whatever the
+  storage choice. That exposure was accepted in 0006 and is not changed here.
+- A device pairing screen that calls `startPairing` / `claimPairing` writes the token through
+  `writeDeviceToken`. Until it exists, a token can be placed by hand from the browser's developer
+  tools for a manual check.

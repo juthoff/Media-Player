@@ -1,0 +1,426 @@
+/**
+ * Tests for `createApiClient`, the thin same-origin client the player uses to
+ * read a title's metadata and ask for its signed stream URL.
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. `getMovie` asks for the movie with the device token: the fetched URL, the
+ *    `Authorization` and `Accept` request headers, and the resolved body.
+ * 2. `getEpisode` asks for the episode: the fetched URL and the resolved body.
+ * 3. `createStreamUrl` asks for the item's stream URL: the fetched URL and the
+ *    resolved body.
+ * 4. An identifier is percent-encoded into the path: the fetched URL for an id
+ *    holding `/` and a space, for `getMovie` and `createStreamUrl`.
+ * 5. The token travels only in a header: the fetched URL does not contain it.
+ * 6. The token is read on every request: the `Authorization` header of two
+ *    requests made after the token changed in between.
+ * 7. The caller's abort signal is forwarded: the `signal` of the fetch init.
+ * 8. A non-2xx JSON error becomes an `ApiError`: its class, `name`, `status`,
+ *    `code`, and a `message` that does not repeat the server's text — for a
+ *    404 on `getMovie` and a 409 on `createStreamUrl`.
+ * 9. A non-2xx body without a usable `code` maps to `unknown`: `status` and
+ *    `code` for a non-JSON body, a JSON body with no `code`, and a JSON body
+ *    whose `code` is not a string.
+ * 10. A 401 reports the device as unpaired: `status`, `code` and the number of
+ *     calls to `onUnauthorized`; without an `onUnauthorized` it still rejects
+ *     with an `ApiError` 401.
+ * 11. No token means no request: the number of fetch calls, the rejection's
+ *     `status` and `code`, and the number of calls to `onUnauthorized`.
+ * 12. Transport failures pass through untouched: a network `TypeError` and an
+ *     `AbortError` reject as the very same object, not as an `ApiError`.
+ * 13. Nothing reaches the console: the number of calls to `console.log`,
+ *     `info`, `warn`, `error` and `debug` across successful and failing
+ *     requests, so neither the token nor a stream URL is logged.
+ * 14. An id that would become a dot segment or an empty segment is refused
+ *     before anything else happens: for `.`, `..` and `""` on `getMovie`,
+ *     `getEpisode` and `createStreamUrl`, the rejection's class, `status` and
+ *     `code`, and the number of calls to `fetch`, `getToken` and
+ *     `onUnauthorized`.
+ *
+ * Out of scope: the response body's shape (the server is trusted to answer per
+ * the contract; the generated types describe it), and retries, which the
+ * client does not make.
+ */
+import type { components } from "@media-player/api-client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError, createApiClient } from "./client";
+
+/** A movie as `getMovie` answers it. */
+type Movie = components["schemas"]["Movie"];
+
+/** An episode as `getEpisode` answers it. */
+type Episode = components["schemas"]["Episode"];
+
+/** A signed stream URL as `createStreamUrl` answers it. */
+type StreamUrl = components["schemas"]["StreamUrl"];
+
+/** The device token every request in these tests carries unless a test says otherwise. */
+const TOKEN = "device-token-0123";
+
+/** The probed media details both fixture titles share. */
+const MEDIA_INFO: Movie["mediaInfo"] = {
+  container: "mp4",
+  videoCodec: "h264",
+  audioCodec: "aac",
+  durationSeconds: 5460.5,
+  width: 1920,
+  height: 1080,
+  playable: true,
+  audioTracks: [],
+  subtitleTracks: [],
+};
+
+/** The movie the fake server answers `getMovie` with. */
+const MOVIE: Movie = {
+  id: "42",
+  libraryId: "lib-1",
+  title: "The Third Man",
+  mediaInfo: MEDIA_INFO,
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** The episode the fake server answers `getEpisode` with. */
+const EPISODE: Episode = {
+  id: "7",
+  seriesId: "series-1",
+  seasonId: "season-4",
+  seasonNumber: 4,
+  episodeNumber: 1,
+  title: "The Wench Is Dead",
+  seriesTitle: "Inspector Morse",
+  mediaInfo: MEDIA_INFO,
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** The stream URL the fake server answers `createStreamUrl` with. */
+const STREAM: StreamUrl = {
+  url: "/stream/v1.client-test.sig",
+  expiresAt: "2026-08-14T22:15:00Z",
+};
+
+/** A server error message no client-side text should ever repeat. */
+const SERVER_MESSAGE = "no movie with that identifier (server-side detail)";
+
+/** The console methods a stray log of the token or a stream URL could go through. */
+const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/**
+ * Builds a response with a JSON body, the way the server answers.
+ *
+ * @param status - The HTTP status.
+ * @param body - The value to serialise as the body.
+ * @returns The response.
+ */
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** What one fetch call asked for, normalised from its arguments. */
+interface SeenRequest {
+  /** The URL as passed to fetch. */
+  url: string;
+  /** The request headers, whatever form the init gave them in. */
+  headers: Headers;
+  /** The abort signal the init carried, if any. */
+  signal: AbortSignal | null | undefined;
+}
+
+/**
+ * Reads the `index`th call of a fetch mock back as a {@link SeenRequest}.
+ *
+ * @param fetchMock - The mock passed to the client as `fetch`.
+ * @param index - Which call to read, zero-based.
+ * @returns The URL, headers and signal of that call.
+ */
+function seenRequest(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>, index: number): SeenRequest {
+  const call = fetchMock.mock.calls[index];
+  if (call === undefined) {
+    throw new Error(`expected fetch call #${index}`);
+  }
+  const [input, init] = call;
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  return { url, headers: new Headers(init?.headers), signal: init?.signal };
+}
+
+/**
+ * Awaits a promise that must reject and returns what it rejected with.
+ *
+ * @param promise - The promise expected to reject.
+ * @returns The rejection reason.
+ */
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the promise to reject");
+}
+
+describe("createApiClient", () => {
+  it("fetches a movie with the bearer token and JSON accept header and resolves its body", async () => {
+    // Asserts: fetched URL, Authorization and Accept headers, resolved body.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const movie = await client.getMovie("42");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/movies/42");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(request.headers.get("Accept")).toBe("application/json");
+    expect(movie).toEqual(MOVIE);
+  });
+
+  it("fetches an episode from the episodes path and resolves its body", async () => {
+    // Asserts: fetched URL, resolved body.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, EPISODE));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const episode = await client.getEpisode("7");
+
+    expect(seenRequest(fetchMock, 0).url).toBe("/api/v1/episodes/7");
+    expect(episode).toEqual(EPISODE);
+  });
+
+  it("asks for a stream URL under the item's type and id and resolves it", async () => {
+    // Asserts: fetched URL, Authorization header, resolved body.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, STREAM));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const stream = await client.createStreamUrl("episode", "7");
+
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/items/episode/7/stream-url");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(stream).toEqual(STREAM);
+  });
+
+  it("percent-encodes an identifier holding a slash and a space into the path", async () => {
+    // Asserts: fetched URL of getMovie and createStreamUrl for id "a/b c".
+    const fetchMock = vi.fn<typeof fetch>(async (input) =>
+      String(input).includes("stream-url") ? jsonResponse(200, STREAM) : jsonResponse(200, MOVIE),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.getMovie("a/b c");
+    await client.createStreamUrl("movie", "a/b c");
+
+    expect(seenRequest(fetchMock, 0).url).toBe("/api/v1/movies/a%2Fb%20c");
+    expect(seenRequest(fetchMock, 1).url).toBe("/api/v1/items/movie/a%2Fb%20c/stream-url");
+  });
+
+  it("never puts the device token into the URL", async () => {
+    // Asserts: the fetched URL does not contain the token.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, STREAM));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.createStreamUrl("movie", "42");
+
+    expect(seenRequest(fetchMock, 0).url).not.toContain(TOKEN);
+  });
+
+  it("reads the token afresh for every request", async () => {
+    // Asserts: the Authorization header of two requests, after the token changed.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    let current = "first-token";
+    const client = createApiClient({ fetch: fetchMock, getToken: () => current });
+
+    await client.getMovie("42");
+    current = "second-token";
+    await client.getMovie("42");
+
+    expect(seenRequest(fetchMock, 0).headers.get("Authorization")).toBe("Bearer first-token");
+    expect(seenRequest(fetchMock, 1).headers.get("Authorization")).toBe("Bearer second-token");
+  });
+
+  it("forwards the caller's abort signal to fetch", async () => {
+    // Asserts: the signal of the fetch init is the caller's signal.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, STREAM));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    const controller = new AbortController();
+
+    await client.createStreamUrl("movie", "42", controller.signal);
+
+    expect(seenRequest(fetchMock, 0).signal).toBe(controller.signal);
+  });
+
+  it.each([
+    { status: 404, code: "not_found", call: "getMovie" },
+    { status: 409, code: "not_playable", call: "createStreamUrl" },
+  ] as const)(
+    "rejects a $status from $call with an ApiError carrying the status and code but not the server's message",
+    async ({ status, code, call }) => {
+      // Asserts: error class and name, status, code, message not repeating the server text.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        jsonResponse(status, { code, message: SERVER_MESSAGE }),
+      );
+      const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+      const error = await rejectionOf(
+        call === "getMovie" ? client.getMovie("42") : client.createStreamUrl("movie", "42"),
+      );
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toBeInstanceOf(Error);
+      const apiError = error as ApiError;
+      expect(apiError.name).toBe("ApiError");
+      expect(apiError.status).toBe(status);
+      expect(apiError.code).toBe(code);
+      expect(apiError.message).not.toContain(SERVER_MESSAGE);
+    },
+  );
+
+  it.each([
+    { label: "a non-JSON body", body: () => new Response("<html>Bad Gateway</html>", { status: 502 }) },
+    { label: "a JSON body without a code", body: () => jsonResponse(500, { message: SERVER_MESSAGE }) },
+    { label: "a JSON body whose code is not a string", body: () => jsonResponse(500, { code: 17 }) },
+  ])("maps an error response with $label to the code unknown", async ({ body }) => {
+    // Asserts: error class, status equals the HTTP status, code is "unknown".
+    const fetchMock = vi.fn<typeof fetch>(async () => body());
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    const expectedStatus = body().status;
+
+    const error = await rejectionOf(client.getMovie("42"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(expectedStatus);
+    expect((error as ApiError).code).toBe("unknown");
+  });
+
+  it("reports a 401 to onUnauthorized once and rejects with an ApiError 401", async () => {
+    // Asserts: error status and code, number of onUnauthorized calls.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN, onUnauthorized });
+
+    const error = await rejectionOf(client.createStreamUrl("movie", "42"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("still rejects a 401 with an ApiError when no onUnauthorized is given", async () => {
+    // Asserts: error class and status.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(401, { code: "unauthorized" }));
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const error = await rejectionOf(client.getMovie("42"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+  });
+
+  it("rejects as unauthorized without fetching when there is no token", async () => {
+    // Asserts: number of fetch calls, error status and code, number of onUnauthorized calls.
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null, onUnauthorized });
+
+    const error = await rejectionOf(client.getMovie("42"));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "a network TypeError", make: () => new TypeError("Failed to fetch") },
+    { label: "an AbortError", make: () => new DOMException("The operation was aborted.", "AbortError") },
+  ])("lets $label through as the same object, not an ApiError", async ({ make }) => {
+    // Asserts: the rejection is the identical object fetch rejected with; not an ApiError.
+    const failure = make();
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      throw failure;
+    });
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    const error = await rejectionOf(client.createStreamUrl("movie", "42"));
+
+    expect(error).toBe(failure);
+    expect(error).not.toBeInstanceOf(ApiError);
+  });
+
+  it("writes nothing to the console on success or failure", async () => {
+    // Asserts: total calls to console.log/info/warn/error/debug is zero.
+    const spies = CONSOLE_METHODS.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const responses = [
+      jsonResponse(200, MOVIE),
+      jsonResponse(200, STREAM),
+      jsonResponse(404, { code: "not_found", message: SERVER_MESSAGE }),
+      jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+      new Response("not json", { status: 500 }),
+    ];
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      const next = responses.shift();
+      if (next === undefined) {
+        throw new TypeError("Failed to fetch");
+      }
+      return next;
+    });
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN, onUnauthorized: () => undefined });
+
+    await client.getMovie("42");
+    await client.createStreamUrl("movie", "42");
+    await rejectionOf(client.getMovie("42"));
+    await rejectionOf(client.createStreamUrl("movie", "42"));
+    await rejectionOf(client.getEpisode("7"));
+    await rejectionOf(client.getEpisode("7"));
+
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+
+  it.each([
+    { id: ".", call: "getMovie" },
+    { id: "..", call: "getMovie" },
+    { id: "", call: "getMovie" },
+    { id: ".", call: "getEpisode" },
+    { id: "..", call: "getEpisode" },
+    { id: "", call: "getEpisode" },
+    { id: ".", call: "createStreamUrl" },
+    { id: "..", call: "createStreamUrl" },
+    { id: "", call: "createStreamUrl" },
+  ] as const)(
+    "refuses the id $id on $call as invalid_request without reading the token or fetching",
+    async ({ id, call }) => {
+      // Asserts: error class, status 400, code invalid_request; fetch, getToken and onUnauthorized call counts are zero.
+      const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, MOVIE));
+      const getToken = vi.fn(() => TOKEN);
+      const onUnauthorized = vi.fn();
+      const client = createApiClient({ fetch: fetchMock, getToken, onUnauthorized });
+
+      const error = await rejectionOf(
+        call === "getMovie"
+          ? client.getMovie(id)
+          : call === "getEpisode"
+            ? client.getEpisode(id)
+            : client.createStreamUrl("movie", id),
+      );
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(400);
+      expect((error as ApiError).code).toBe("invalid_request");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getToken).not.toHaveBeenCalled();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+});

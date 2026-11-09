@@ -1,0 +1,127 @@
+/**
+ * Tests for `PlayerPage.stories`, the Storybook stories of `PlayerView`, one
+ * per playback state, rendered outside Storybook through `composeStories`.
+ *
+ * Scenarios and the attributes each one checks:
+ * 1. The module declares exactly the expected stories: the sorted names of
+ *    the composed stories.
+ * 2. Stories use fixture URLs only: per story whose `args.state` carries a
+ *    `streamUrl`, whether it starts with `/stream/`; and `Playing`'s
+ *    `streamUrl` against `FIXTURE_STREAM_URL`.
+ * 3. Each story renders its state: `Loading` — the `status` text and no
+ *    video; `Playing` — one video whose `src` is `FIXTURE_STREAM_URL`;
+ *    `Renewing` — one video whose `src` is its own `streamUrl` and a `status`
+ *    containing `Reconnecting…`; `FetchError`, `NotPlayable`, `Unpaired` —
+ *    the `alert` text of the `failed`, `not-playable` and `unpaired` kinds and
+ *    no video.
+ * 4. Rendering any story persists nothing: per story, `localStorage.length`
+ *    and `sessionStorage.length`.
+ *
+ * Out of scope: the Storybook UI and its addons, which run in the Storybook
+ * dev server rather than under Vitest.
+ */
+import { composeStories } from "@storybook/react-vite";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { FIXTURE_STREAM_URL } from "./Player.stories";
+import * as stories from "./PlayerPage.stories";
+import type { PlaybackState } from "./usePlayback";
+
+/** Every story of `PlayerPage.stories`, composed with its meta and the default project annotations. */
+const composed = composeStories(stories);
+
+/** The story names the module is specified to export, sorted. */
+const EXPECTED_STORIES = ["FetchError", "Loading", "NotPlayable", "Playing", "Renewing", "Unpaired"];
+
+/** The path prefix of a real signed stream URL, which no story may use. */
+const SIGNED_STREAM_PREFIX = "/stream/";
+
+afterEach(() => {
+  // Vitest globals are off, so Testing Library cannot register its auto-cleanup;
+  // see web/src/README.md "How it works".
+  cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+/**
+ * Returns the stream URL a playback state carries, or null for a state that
+ * has none.
+ *
+ * @param state - A story's `args.state`.
+ * @returns The state's `streamUrl`, or null.
+ */
+function streamUrlOf(state: PlaybackState | undefined): string | null {
+  return state !== undefined && "streamUrl" in state ? state.streamUrl : null;
+}
+
+describe("PlayerPage stories", () => {
+  it("declares exactly one story per playback state", () => {
+    // Asserts: the sorted names of the composed stories.
+    expect(Object.keys(composed).sort()).toEqual(EXPECTED_STORIES);
+  });
+
+  it("uses fixture URLs only, never a signed /stream/ URL", () => {
+    // Asserts: per story, streamUrl does not start with /stream/; Playing's equals FIXTURE_STREAM_URL.
+    for (const [name, Story] of Object.entries(composed)) {
+      const url = streamUrlOf(Story.args.state);
+      if (url !== null) {
+        expect(url.startsWith(SIGNED_STREAM_PREFIX), name).toBe(false);
+      }
+    }
+    expect(streamUrlOf(composed.Playing.args.state)).toBe(FIXTURE_STREAM_URL);
+  });
+
+  it("renders Loading as a Loading… status with no video", () => {
+    // Asserts: status role text; video count.
+    const { container } = render(<composed.Loading />);
+
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+    expect(container.querySelectorAll("video").length).toBe(0);
+  });
+
+  it("renders Playing as one video on the fixture URL", () => {
+    // Asserts: video count and src.
+    const { container } = render(<composed.Playing />);
+
+    const videos = container.querySelectorAll("video");
+    expect(videos.length).toBe(1);
+    expect(videos[0]?.getAttribute("src")).toBe(FIXTURE_STREAM_URL);
+  });
+
+  it("renders Renewing as its video plus a Reconnecting… status", () => {
+    // Asserts: video count and src against args.state.streamUrl; status role text.
+    const { container } = render(<composed.Renewing />);
+
+    const videos = container.querySelectorAll("video");
+    expect(videos.length).toBe(1);
+    expect(videos[0]?.getAttribute("src")).toBe(streamUrlOf(composed.Renewing.args.state));
+    expect(screen.getByRole("status").textContent).toContain("Reconnecting…");
+  });
+
+  it.each([
+    { story: "FetchError", message: "Couldn't load this title. Try again later." },
+    { story: "NotPlayable", message: "This title can't be played in this browser." },
+    { story: "Unpaired", message: "This browser is not paired with the server yet." },
+  ] as const)("renders $story as its fixed alert with no video", ({ story, message }) => {
+    // Asserts: alert role text; video count.
+    const Story = composed[story];
+    const { container } = render(<Story />);
+
+    expect(screen.getByRole("alert").textContent).toBe(message);
+    expect(container.querySelectorAll("video").length).toBe(0);
+  });
+
+  it("persists nothing to web storage when any story renders", () => {
+    // Asserts: per story, localStorage.length and sessionStorage.length.
+    for (const [name, Story] of Object.entries(composed)) {
+      render(<Story />);
+
+      expect(localStorage.length, name).toBe(0);
+      expect(sessionStorage.length, name).toBe(0);
+
+      cleanup();
+    }
+  });
+});

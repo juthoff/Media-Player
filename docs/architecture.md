@@ -31,8 +31,10 @@ disk by its image id (issue #196). It carries no bearer token, because an `<img>
 tag cannot send one: issue #26 settled that in
 [0010](decisions/0010-image-ids-are-the-capability.md), which makes the
 content-addressed id itself the capability. `webui/` is empty; `web/src/` is
-scaffolded with React, Vite and Vitest and holds a `<video>` player component,
-but nothing in it calls the API yet.
+React, Vite and Vitest, and its player page loads a title and a signed stream
+URL with the device token it keeps in `localStorage`
+([0026](decisions/0026-keep-the-device-token-in-localstorage.md)), plays it, and
+renews the URL once it expires. Pairing and the library pages are not built yet.
 
 | Path | Responsibility |
 |---|---|
