@@ -1,0 +1,40 @@
+// Type-check settings for the web client. See README.md for the layout.
+//
+// This is JSONC — tsc accepts comments here. package.json is strict JSON and
+// must not get them.
+//
+// Vite transpiles; tsc only checks. The build never reads this file's emit
+// settings, so `npm run typecheck` is a gate and nothing more.
+{
+  "compilerOptions": {
+    // The browser is the runtime, so the DOM lib is in. ES2022 matches
+    // packages/api-client so both workspaces agree on the language level.
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+
+    // The new JSX transform: components never import React just for JSX.
+    "jsx": "react-jsx",
+
+    // Resolved by Vite, which also resolves @media-player/api-client to its
+    // TypeScript source through the workspace link.
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+
+    // The same bar as packages/api-client, so code moving between the two is
+    // held to one standard.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+
+    // Vite transpiles file by file with no type information; these make a
+    // type-only import that would survive into emitted JS a compile error.
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+
+  // vite.config.ts is included so its options are checked against Vite's and
+  // Vitest's types too.
+  "include": ["src", "vite.config.ts"]
+}

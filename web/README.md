@@ -4,18 +4,27 @@ A React + Vite PWA that browses the library and plays it back in the browser. It
 that exists ([ADR 0004](../docs/decisions/0004-react-pwa-instead-of-native-ios.md)), and it ships
 inside the server binary rather than being served separately.
 
-**Status: nothing built.** This directory holds a `package.json` and no source. The client is M5.
+**Status: scaffolded.** React 18, Vite and Vitest are wired up, and `src/player/` renders a
+`<video>` on a signed stream URL. Nothing calls the API yet: fetching that URL, the device token and
+the library pages are still to come. The client is M5.
 
 ## What's in here
 
 | Path | |
 |---|---|
-| `package.json` | `@media-player/web`. A workspace stub: no scripts, no dependencies. |
+| `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `typecheck`; every version pinned exactly. |
+| `index.html` | Vite's entry document: the `#root` div and the module script that loads `src/main.tsx`. |
+| `vite.config.ts` | One file for both tools: the React plugin for `vite build`, the jsdom environment for Vitest. The root `vitest.config.mts` names `web` as a project, so a Vitest run started at the repository root loads this file too rather than testing without a DOM. |
+| `tsconfig.json` | Type-check only (`noEmit`). The same strictness as `packages/api-client`, plus the DOM lib and JSX. |
+| `src/` | The components. See [`src/README.md`](src/README.md). |
 
-The stub is not a placeholder that could be deleted. `npm run build --workspaces --if-present`
-tolerates a workspace with no `build` script, but npm aborts with *"No workspaces found"* if the
-globs in the root `package.json` resolve to nothing. This file is what keeps `make build-web` and
-`make test-web` green on a scaffold.
+There is no `lint` script yet, because no linter has been chosen; the root `npm run lint
+--workspaces --if-present` therefore skips this workspace silently rather than passing it.
+
+`typescript` is not a dependency here. It is pinned once at the workspace root, so `web/` and
+`packages/api-client` compile with the one hoisted copy and an editor's "Use Workspace Version" has
+only one version to find. `@media-player/api-client` is declared as `"*"` — npm's form for a
+workspace dependency; it does not understand pnpm's `workspace:*`.
 
 ## How it works
 
@@ -28,6 +37,7 @@ has to be moved next to the directive rather than pointed at across the tree. `m
 both.
 
 ```sh
+npm -w web run dev   # Vite dev server, for checking a visual change by eye
 make build-web       # npm run build --workspaces --if-present
 make typecheck-web   # tsc across the workspaces
 make test-web        # npm run test --workspaces --if-present

@@ -30,8 +30,9 @@ sidecar — to the WebVTT a scan caches beside it
 disk by its image id (issue #196). It carries no bearer token, because an `<img>`
 tag cannot send one: issue #26 settled that in
 [0010](decisions/0010-image-ids-are-the-capability.md), which makes the
-content-addressed id itself the capability. `webui/` and all of `web/src/` are
-empty.
+content-addressed id itself the capability. `webui/` is empty; `web/src/` is
+scaffolded with React, Vite and Vitest and holds a `<video>` player component,
+but nothing in it calls the API yet.
 
 | Path | Responsibility |
 |---|---|

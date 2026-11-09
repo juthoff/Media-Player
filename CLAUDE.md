@@ -161,6 +161,7 @@ not carry what its route requires, with five operations deliberately exempt. A s
 frame per title on the server's own disk, under a name derived from the file, so a rescan of a
 library nothing has touched regenerates none of them and a clean scan of every root sweeps the
 frames nothing points at any more. `getImage` serves those cached frames back, unauthenticated per
-ADR 0010's settled auth question — the content-addressed id itself is the capability — `webui/` and
-all of `web/src` are still empty, and the directory READMEs describe what each path is *for*, which
+ADR 0010's settled auth question — the content-addressed id itself is the capability — `webui/` is
+still empty, `web/src` is scaffolded (React 18, Vite, Vitest) with a `<video>` player component that
+nothing feeds a stream URL yet, and the directory READMEs describe what each path is *for*, which
 is not always what it currently contains.

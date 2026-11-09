@@ -37,7 +37,9 @@ output together with the contract change that produced it.
 
 `npm ci` must have run first: `openapi-typescript` is a devDependency of this workspace rather than
 something the script installs for you, and the pinned version lives in `package.json` so an
-upgrade is a reviewable diff.
+upgrade is a reviewable diff. `typescript` is the exception: the `typecheck` script's `tsc` comes
+from the workspace root's `devDependencies`, pinned once there and hoisted, so this package and
+`web/` cannot drift onto two compiler versions.
 
 The workspace also defines `npm run generate`, which is what `make generate` delegates to. Use it
 only to reproduce the TypeScript half in isolation — on its own it leaves the Go tree behind.
