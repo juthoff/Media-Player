@@ -87,11 +87,12 @@ because quoted text is where inline programs hide. The rules, each enforced by a
 - **No `sed` or `awk`** (`deny-sed-awk.sh`): a line range is the Read tool with an offset, a
   replacement is the Edit tool. jq programs live in files under `.claude/jq/` and run as
   `jq -f <file>`; `--jq` is never used.
-- **No paths outside the repository or the project tmp dir** (`deny-outside-paths.sh`,
-  `tmp-dir-guard.sh`): no `~`, no `..`, no `/tmp/x`, no `mktemp`. The one outside path that
-  passes is the install directory of an installed, enabled plugin, so a plugin skill's own script
-  runs by its absolute path (Claude Code still needs that directory added). Module source is
-  `go -C server doc <pkg>` or `go -C server list -m -json <mod>`.
+- **No paths outside the repository or the project tmp dir** (`tmp-dir-guard.sh`, and the
+  user-level `~/.claude/hooks/deny-outside-paths.sh`): no `~`, no `..`, no `/tmp/x`, no `mktemp`.
+  Module source is `go -C server doc <pkg>` or `go -C server list -m -json <mod>`. Two kinds of
+  outside path pass, written absolute: the install directory of an installed, enabled plugin, so a
+  plugin skill's own script runs by its absolute path, and a directory listed in
+  `permissions.additionalDirectories` of the user or project settings.
 - **No `{` followed by a quote**, heredoc bodies included (`deny-brace-quote.sh`): the analyzer
   does not exempt a `<<'EOF'` body. JSON is written to the session scratchpad with the Write tool
   and redirected in with `<`.

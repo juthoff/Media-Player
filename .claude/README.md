@@ -63,7 +63,6 @@ fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
 | `deny-globs.sh` | deny | `*`, `?` or `[` anywhere outside a heredoc body. |
 | `deny-bare-parens.sh` | deny | A `(` outside command position, substitution or a keyword (`grep -e foo(`), a `)` with nothing open, and `--include`/`--exclude` given a bare extension (`--include=.go`, a glob with its `*` stripped). Escaped or quoted parens pass. Rules in `lib/paren-check.pl`. |
 | `deny-sed-awk.sh` | deny | `sed`, `awk` or `gawk` in command position, behind `xargs`/`env`/`exec` included. |
-| `deny-outside-paths.sh` | deny | A `~` path, a `..` component, or an absolute path outside the project, the `/private/tmp/claude-*` scratch root, `/dev/` and the install directory of an installed, enabled plugin (`installed_plugins.json` × merged `enabledPlugins`, selected by `.claude/jq/enabled-plugin-paths.jq`). |
 | `deny-brace-quote.sh` | deny | `{` immediately followed by a quote anywhere, heredoc bodies included: the analyzer does not exempt a `<<'EOF'` body. JSON goes into a scratchpad file and in through `<`. |
 
 ### Other events
@@ -249,9 +248,9 @@ edit. Changing where a generated tree lives means updating all five.
 
 **Where this deliberately differs from `~/git/sibling`:**
 
-- The six literal deny hooks (`deny-quotes`, `deny-globs`, `deny-escaped-whitespace`,
-  `deny-sed-awk`, `deny-outside-paths`, `deny-brace-quote`) are kept on top of the parser-based
-  guards. They are the stricter regime; the ht `awk:*` and `sed -n:*` allow rules are therefore left
+- The five literal deny hooks (`deny-quotes`, `deny-globs`, `deny-escaped-whitespace`,
+  `deny-sed-awk`, `deny-brace-quote`) are kept on top of the parser-based guards. The sixth,
+  `deny-outside-paths`, is a user-level hook in `~/.claude/hooks/` and applies to every project. They are the stricter regime; the ht `awk:*` and `sed -n:*` allow rules are therefore left
   out of `settings.json`, since they would be inert.
 - `.claude/` is tracked, so the staging guard refuses only the two local-only files, not the whole
   directory.

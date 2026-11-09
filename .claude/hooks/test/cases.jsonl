@@ -370,25 +370,6 @@
 {"expect":"deny","hook":"deny-sed-awk","tool_name":"Bash","tool_input":{"command":"env gawk NF f"}}
 {"expect":"pass","hook":"deny-sed-awk","tool_name":"Bash","tool_input":{"command":"git grep -n sed"}}
 {"expect":"pass","hook":"deny-sed-awk","tool_name":"Bash","tool_input":{"command":"grep -n -e awk -e sed PROJECT_DIR/README.md"}}
-{"expect":"deny","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"cat ~/.zshrc"}}
-{"expect":"deny","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"cat ../other/x"}}
-{"expect":"deny","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"ls /etc"}}
-{"expect":"deny","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"cat /Users/someone/git/sibling/CLAUDE.md"}}
-{"expect":"pass","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"ls PROJECT_DIR/server"}}
-{"expect":"pass","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"cat TMP_PREFIX/s/a.txt"}}
-{"expect":"pass","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"git log HEAD~1 -n 1"}}
-{"expect":"pass","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"make test > /dev/null"}}
-{"expect":"pass","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"/opt/fake-plugins/enabled/1.0.0/skills/x/run.sh --mode milestone"}}
-{"expect":"pass","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"ls /opt/fake-plugins/enabled/1.0.0"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/disabled/1.0.0/run.sh"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/not-installed/1.0.0/run.sh"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/0.9.0/run.sh"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0-evil/run.sh"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0/../../x"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/elsewhere/1.0.0/run.sh"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"ls /opt/fake-plugins/enabled/1.0.0 /etc"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins","CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins/project"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0/run.sh"}}
-{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins/missing"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0/run.sh"}}
 {"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"echo {\"a\":1} | jq ."}}
 {"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"jq -n {'a':1}"}}
 {"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"jq . <<'EOF'\n{\"a\":1}\nEOF"}}
