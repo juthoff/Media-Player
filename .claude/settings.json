@@ -70,6 +70,12 @@
       "Bash(git config --list:*)",
       "Bash(.claude/bin/gh:*)",
       "Bash(./.claude/bin/gh:*)",
+      "Bash(.claude/bin/gh issue view:*)",
+      "Bash(./.claude/bin/gh issue view:*)",
+      "Bash(.claude/bin/gh issue list:*)",
+      "Bash(./.claude/bin/gh issue list:*)",
+      "Bash(.claude/bin/gh api repos/juthoff/Media-Player/issues/*/sub_issues)",
+      "Bash(./.claude/bin/gh api repos/juthoff/Media-Player/issues/*/sub_issues)",
       "Bash(gh auth status:*)"
     ],
     "deny": [

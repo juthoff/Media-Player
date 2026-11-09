@@ -37,7 +37,7 @@ text=$(printf '%s\n' "$cmd" | perl -0pe '
 
 if printf '%s\n' "$text" | grep -q "[\"']"; then
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' \
-    "Do not use quotes in Bash commands. Pass literal unquoted arguments, put text with spaces or newlines in a heredoc (<<EOF), or use the Read/Grep/Glob/Edit/Write tools."
+    "Do not use quotes in Bash commands. Pass literal unquoted arguments, put text with spaces or newlines in a quoted-delimiter heredoc (<<'EOF'), or use the Read/Grep/Glob/Edit/Write tools."
   exit 0
 fi
 

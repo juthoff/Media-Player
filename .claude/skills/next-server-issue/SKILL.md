@@ -1,7 +1,6 @@
 ---
 name: next-server-issue
 description: Resume my assigned `area:server` issue, else pick the highest-ranked unassigned server-only issue (earliest milestone first), solve it via /tdd (red → green → refactor), document it, prepare a commit, and close it
-disable-model-invocation: true
 ---
 
 Work a single **open, actionable** GitHub issue **scoped to the Go server** end to end — **resuming your own already-assigned `area:server` work first, then picking up unassigned work**. Do this autonomously; only stop to ask if a step is genuinely ambiguous or destructive.
@@ -22,6 +21,7 @@ Work a single **open, actionable** GitHub issue **scoped to the Go server** end 
 > section of `CLAUDE.md`.
 
 ## 1. Pick the issue
+
 - **Scope: server-only issues.** An issue is a candidate only if it carries the `area:server` label **and carries neither `area:frontend` nor `area:contract`** — cross-cutting issues belong to a full `/next-issue` run, not this one. `area:contract` disqualifies because an OpenAPI change regenerates the TypeScript client too, so it is never server-only. Other labels (`area:infra`, `documentation`, `priority:*`) do **not** disqualify it.
 - **A `blocked` label means the issue is parked pending a human decision — skip it in both phases below.**
 - **Rank on milestone, not on priority alone.** The `priority:*` labels are defined relative to their own milestone — `priority:medium` reads "Needed for **its** milestone", `priority:low` reads "can wait for **its milestone** to come round" — so a label from a milestone that has not come round is not comparable to the same label from the milestone in flight. Milestone order is the roadmap order in [`README.md`](../../../README.md#roadmap), read off the `M<n>` prefix of the milestone title (`M1 - Foundation` → 1). It is a build-up chain, **not a gate**.
@@ -44,12 +44,15 @@ Work a single **open, actionable** GitHub issue **scoped to the Go server** end 
 - Announce which issue you chose, why (**its milestone and its priority**), and **whether you are resuming assigned work or picking up new work**, before proceeding.
 
 ## 2. Assign it to me (only when picking up new, unassigned work)
+
 Skip this step if you selected an issue in phase 1 that is already assigned to you.
+
 ```bash
 .claude/bin/gh issue edit <number> --add-assignee @me
 ```
 
 ## 3. Understand & plan
+
 - Read the issue body fully: `.claude/bin/gh issue view <number> --comments`.
 - **Create a working branch off `main` — ask permission first.** Always branch from the latest `main`, never from the currently checked-out branch:
   - Propose a branch name of the form `<type>/issue-<number>-<short-slug>`, where `<type>` is one of `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore` (match the issue's nature), and `<short-slug>` is 2–5 kebab-case words describing the change (not the implementation). Example: `fix/issue-42-range-header-parsing`.
@@ -65,12 +68,13 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - **If the investigation shows the issue needs a contract change, it is not server-only** — the TypeScript client regenerates too, so it is a `/next-issue` run. Say so and stop rather than proceeding.
 
 ## 4. Test-driven implementation — hand off to `/tdd`
+
 - **No production code before a failing test.** Do not run the red → green → refactor cycle inline: invoke the **`tdd` skill** (Skill tool), which owns it. Pass as its args the **test-first scenarios** from the plan (each with its test file and the behaviour it pins down), the target source files, the issue number, and the word **`go`**. This skill runs the cycle as a pre-approved pipeline, so `go` stops `tdd` from pausing to confirm the scenarios.
 - Tell it in those args what `tdd` does not cover on its own:
   - For a bug, the first scenario reproduces the bug as the issue reports it.
   - The rules in `.claude/rules/server.md`: `gofmt`-clean and `go -C server vet ./...` clean; **no cgo** — the add-on binary must cross-compile with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`, which is why SQLite goes through `modernc.org/sqlite`, and a cgo-requiring dependency is a deployment break, not a style choice; **contract-first** — any change to the HTTP surface starts in `contracts/openapi.yaml`, then `make generate`, and `server/internal/api/gen/` is never hand-edited; **paths are confined to their library root** — `filepath.Join` cleans `..` but does not confine, so anything derived from a request, a DB row, or a filename needs a containment check (the highest-value bug class in this codebase); **a signed stream URL is a credential until it expires** — never log one, and never log a full request URI on the stream route; the target is a 1 GB Raspberry Pi, so never read a media file into memory to serve it; the NAS mount is read-only, so caches live on the Pi's SSD; no transcoding, direct play only.
   - The tests default to table-driven Go tests with named subtests, which is what this repo's parser and scanner work needs; **add `-race` if the change touches concurrency** — the scanner, any worker pool, and anything sharing state between the scan and serve paths — a green non-race run proves nothing there.
-  - **Do not leave any hint in the code that it was AI-generated.** No comments, tags, banners, or attribution like `// AI-generated`, `// Generated by Claude`, `@generated`, or similar. Comments must read like a human author's — explain the *why*, match the surrounding code's comment density and style, and add nothing that references the assistant or the generation process.
+  - **Do not leave any hint in the code that it was AI-generated.** No comments, tags, banners, or attribution like `// AI-generated`, `// Generated by Claude`, `@generated`, or similar. Comments must read like a human author's — explain the _why_, match the surrounding code's comment density and style, and add nothing that references the assistant or the generation process.
 - **Exemptions:** docs-only, CI/config-only, and pure refactors with no behaviour change are handled by `tdd` too (it skips Red, and for a refactor it runs the touched files' tests green before and after). Name the exemption in the plan and in the final report.
 - **Gate:** do not continue until `tdd`'s report shows genuine red evidence (every new test failed for the right reason), the green scoped run (`go -C server test ./internal/<pkg>/ -run <TestName> -count=1`), a green full `make test` and `make build`, `make test-race` when concurrency changed, and the deployment-target build:
   ```bash
@@ -80,13 +84,15 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - `tdd` leaves its changes uncommitted, which is what the steps below expect. Keep its report for the final summary.
 
 ## 5. Document it
-- **Use the `doc-author` agent** — alone — to document the code the change touches; instruct it to implement directly (skip its plan-approval pause). **This repo expects all code to be documented** — in Go that means a doc comment on every `func`, `type`, `const`, `var` and struct field, exported *and* unexported, each starting with the identifier's own name, plus a package comment.
+
+- **Use the `doc-author` agent** — alone — to document the code the change touches; instruct it to implement directly (skip its plan-approval pause). **This repo expects all code to be documented** — in Go that means a doc comment on every `func`, `type`, `const`, `var` and struct field, exported _and_ unexported, each starting with the identifier's own name, plus a package comment.
 - If the change touched `contracts/openapi.yaml`, make sure every new operation, schema, property and response carries a description — that prose is the API reference every generated client inherits.
 - If the change added a migration, its header comment says what it changes and why.
 - Update any `README.md`, `docs/architecture.md`, or ADR under `docs/decisions/` the change affects. Go packages carry a package comment instead of a README; any other new directory gets its `README.md` in the same change.
 - Documentation-type issues (label `documentation`) are themselves the deliverable — make sure the doc output is correct.
 
 ## 6. Review the change
+
 - **Batch A — the two read-only reviewers run together, in one message**, each as its own Agent call, because neither writes:
   - **`go-best-practices`** — audit error wrapping, resource lifetime, context plumbing, concurrency, HTTP/streaming correctness, path handling, SQL, and the no-cgo/arm64 constraint.
   - **`security-review`** — the server owns every security-bearing surface in this project: path confinement, stream-token signing, device-token auth, `ffprobe`/`ffmpeg` argument construction, SQL, and range/resource abuse. Run it on every server change, not only on ones that look security-shaped.
@@ -99,11 +105,13 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - **Every agent in this flow runs at most once per issue.** The `Stop` hook (`review-nudge.sh`) recognises agents already dispatched in this session and will not ask for them again, so do not re-run one on the same change.
 
 ## 7. Prepare a commit
+
 - **Use the `commit-planner` agent** to inspect the final working tree and propose the commit split and message(s). Run it **last**, after every file-writing step above has settled — it only plans, it does not `git add` or `git commit`. Hand it the issue number; its Follow-ups section (sub-issue of #<number> / standalone) feeds step 11.
 - Stage only the files relevant to this issue, by literal path. **Never stage a compiled binary** — a built `mediaserver` was committed by accident once already; if `.gitignore` doesn't cover it, fix that as part of the change.
 - Write a conventional-commit message scoped to the change, e.g. `fix(streaming): ...` / `feat(scanner): ...` / `refactor(storage): ...`, with a **prose body** referencing the issue as `Closes #<number>` — or `Part of #<number>` when an open or proposed sub-issue still covers remaining scope.
 - **Match the message convention in `git log`, including the trailer.** There is no conventions section in `README.md`, so the existing history is the specification — don't invent a policy in either direction. Keep AI narration out of the subject and body regardless.
 - Commit with the message from a quoted heredoc:
+
   ```bash
   git commit -F - <<'EOF'
   <type>(<scope>): <subject>
@@ -115,6 +123,7 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
   ```
 
 ## 8. Push the branch (ask first)
+
 - Ask the user for permission before pushing. Only push if they agree.
 - If they decline, skip this step and the PR step, and note it in the final report.
 - When approved, push the working branch and set upstream:
@@ -123,8 +132,10 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
   ```
 
 ## 9. Open a pull request (ask first)
+
 - Only relevant if the branch was pushed. Ask the user for permission before creating the PR; skip if they decline.
 - When approved, open a PR targeting `main`. The title and body come from the commit (`--fill` for a single commit, `--fill-first` for several), so no quoted string is needed; refine the body afterwards through a quoted heredoc if the commit body is not the summary a reviewer wants:
+
   ```bash
   .claude/bin/gh pr create --base main --head <branch> --fill
   .claude/bin/gh pr edit <pr-number> --body-file - <<'EOF'
@@ -133,10 +144,12 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
   Closes #<number>
   EOF
   ```
+
 - Keep AI narration out of the PR body — describe the change, not how it was produced.
 - Report the PR URL in the final summary.
 
 ## 10. Close the issue
+
 - After the commit is made and tests pass, comment and close it:
   ```bash
   .claude/bin/gh issue comment <number> --body-file - <<'EOF'
@@ -147,9 +160,10 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
   (The `Closes #<number>` in the commit will also auto-close it once merged; closing now reflects that the work is done.)
 
 ## 11. File follow-ups as new issues
-- **Fix it now if it's small — don't file it.** A stale line in `README.md` or `docs/architecture.md`, a comment that no longer matches the code, a trivial rename, a missing doc comment on something this change touches, or any other low-risk, low-effort tidy-up belongs in *this* change, not in a new issue. Fix it directly, fold it into the commit, and note it in the final summary. Reserve the `followup-tracker` agent below for follow-ups that are genuinely separate: a different subsystem or file this issue didn't touch, a meaningfully larger effort, or something you deliberately decided is out of scope for this issue.
+
+- **Fix it now if it's small — don't file it.** A stale line in `README.md` or `docs/architecture.md`, a comment that no longer matches the code, a trivial rename, a missing doc comment on something this change touches, or any other low-risk, low-effort tidy-up belongs in _this_ change, not in a new issue. Fix it directly, fold it into the commit, and note it in the final summary. Reserve the `followup-tracker` agent below for follow-ups that are genuinely separate: a different subsystem or file this issue didn't touch, a meaningfully larger effort, or something you deliberately decided is out of scope for this issue.
 - **Use the `followup-tracker` agent** — alone — to record each genuinely-new follow-up as a GitHub issue (it owns the `gh` issue creation). **Pass the worked issue number** explicitly, so follow-ups that are remaining or derived scope of it are filed as its **sub-issues**; unrelated ones stay standalone. Reuse the commit-planner's Follow-ups tagging when it produced one. Still apply the dedupe rules below before handing it anything.
-- Any *remaining* follow-up, deferred work, or new problem you discover — the kind that didn't qualify for the fix-it-now rule above — still needs to be tracked, not silently dropped. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
+- Any _remaining_ follow-up, deferred work, or new problem you discover — the kind that didn't qualify for the fix-it-now rule above — still needs to be tracked, not silently dropped. **But first deduplicate against the issues that already exist** so you never file the same thing twice.
 - **Compare before creating.** Pull the current open issues and check each candidate follow-up against them:
   ```bash
   .claude/bin/gh issue list --state open --json number,title,labels,body --limit 200
@@ -169,7 +183,9 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - In your final summary, list the new follow-up issues you created (and which are sub-issues of #<number>) **and** the candidates you skipped as already-identified (with the existing issue number each matched).
 
 ### Same rule for commit/PR messages
+
 - When the commit message or PR body references follow-ups or known-remaining work, only mention follow-ups that are **new** (not already tracked by an open issue). For anything already covered by an existing open issue, reference that issue number (e.g. `See #<n>`) instead of describing it as a fresh follow-up — do not re-list already-identified work as if it were newly discovered.
 
 ## Final report
+
 Summarize: issue worked (and whether it was resumed or newly assigned), what changed, the red evidence (which tests failed before the fix, and why) and the green test results (or the TDD exemption that applied) — both taken from the `tdd` report, commit SHA + branch, whether the branch was pushed and a PR opened (with its URL), and any follow-up issues created (with their numbers and parents).

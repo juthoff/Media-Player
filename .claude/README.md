@@ -17,7 +17,7 @@ Two things under here are per-machine and must never be committed — see **Loca
 
 | Path | |
 |---|---|
-| `settings.json` | Permissions and hook registration. Tracked. |
+| `settings.json` | Permissions and hook registration. Tracked. Besides the broad `.claude/bin/gh:*` rule it names the read-only issue reads (`issue view`, `issue list`, and `api repos/juthoff/Media-Player/issues/*/sub_issues`) explicitly, because Claude Code does not credit the prefix rule for `gh api` and prompted on a plain sub-issue listing. The `sub_issues` rule has no trailing wildcard, so the `-X POST … --input` attach still goes through the normal flow. |
 | `agents/` | Nine subagent definitions. Markdown with YAML frontmatter (`name`, `description`, `tools`, `model`). |
 | `skills/` | Seven skills, one `SKILL.md` per directory: the six issue workflows and `/tdd`. |
 | `rules/` | Path-scoped conventions (`server.md`, `web.md`, `contract.md`) loaded when a matching file is in play. |
@@ -51,7 +51,7 @@ fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
 | `block-cd.sh` | deny | `cd`, `pushd` or `popd` in command position, including after `{` and inside `$(…)`. Heredoc bodies and quoted strings are stripped first, so a commit message that says "cd" passes. |
 | `no-shell-variables.sh` | deny | `$NAME` and `${…}` outside single quotes, assignments in command position, `export`/`read`/`let`/`mapfile`/`set -a`, loops (also after `then`/`else`), env prefixes whose value is a path, and the same checks again on the payload of `bash -c`. |
 | `block-inline-code.sh` | deny | Inline programs no other hook can see into: interpreter eval flags (`node -e`, `python -c`, `perl -e`, `bash -c`, …), an interpreter reading its program from stdin, `eval`, `source`, awk's `system`/`getline`/pipes/`print >`, sed's `e`/`w` commands. Rules in `lib/inline-code-check.pl`. |
-| `block-prompt-shapes.sh` | deny | Shapes that make `blockReadsOutsideWorkingDirectories` prompt: a redirect or `tee` anywhere but `/dev/*` or under `/private/tmp/claude-<uid>/`, `sed` other than a print-only `sed -n`, `awk`, `nvm`, `find -exec`/`-delete`. Rules in `lib/prompt-shape-check.pl`. |
+| `block-prompt-shapes.sh` | deny | Shapes that make `blockReadsOutsideWorkingDirectories` prompt: a redirect or `tee` anywhere but `/dev/*` or under `/private/tmp/claude-<uid>/`, `sed` other than a print-only `sed -n`, `awk`, `nvm`, `find -exec`/`-delete`, a heredoc with an unquoted delimiter (`<<EOF`; `<<'EOF'` passes), `$?` outside a heredoc body, `git grep` behind any global options, an `rg`/`grep` word anchored with `^` or `$`, a script under `hooks/` run by hand (directly or as `bash <hook>`; `test/run-cases.sh` passes), a `/dev/fd/N` path and a numbered input redirect (`3< file`). Rules in `lib/prompt-shape-check.pl`; `lib/strip-shell-text.pl --mark-unquoted-heredoc` keeps the unquoted delimiters visible to it. |
 | `tmp-dir-guard.sh` | allow / ask / deny | Temp paths. Under the project tmp dir: reads are allowed; writes are allowed in a listed subdirectory or the session's own scratchpad and otherwise ask. Any other `/tmp`, `/private/tmp` or `/var/folders` path is denied, as is `mktemp`. Also runs for Read and Edit/Write. |
 | `allow-scratch-ts.sh` | allow | A single `tsc`/`tsx` run (`npx`, `npm exec`, `node_modules/.bin`) whose paths are all listed in `tmp-subdirs.allow`. |
 | `guard-local-only-staging.sh` (`git *` only) | deny | Staging `settings.local.json` or `scheduled_tasks.lock`, credential-shaped paths, and broad adds (`git add .`, `-A`, `--all`). |
@@ -63,8 +63,8 @@ fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
 | `deny-globs.sh` | deny | `*`, `?` or `[` anywhere outside a heredoc body. |
 | `deny-bare-parens.sh` | deny | A `(` outside command position, substitution or a keyword (`grep -e foo(`), a `)` with nothing open, and `--include`/`--exclude` given a bare extension (`--include=.go`, a glob with its `*` stripped). Escaped or quoted parens pass. Rules in `lib/paren-check.pl`. |
 | `deny-sed-awk.sh` | deny | `sed`, `awk` or `gawk` in command position, behind `xargs`/`env`/`exec` included. |
-| `deny-outside-paths.sh` | deny | A `~` path, a `..` component, or an absolute path outside the project, the `/private/tmp/claude-*` scratch root and `/dev/`. |
-| `deny-brace-quote.sh` | deny | `{` immediately followed by a quote outside a quoted-delimiter heredoc body. |
+| `deny-outside-paths.sh` | deny | A `~` path, a `..` component, or an absolute path outside the project, the `/private/tmp/claude-*` scratch root, `/dev/` and the install directory of an installed, enabled plugin (`installed_plugins.json` × merged `enabledPlugins`, selected by `.claude/jq/enabled-plugin-paths.jq`). |
+| `deny-brace-quote.sh` | deny | `{` immediately followed by a quote anywhere, heredoc bodies included: the analyzer does not exempt a `<<'EOF'` body. JSON goes into a scratchpad file and in through `<`. |
 
 ### Other events
 
@@ -116,7 +116,10 @@ Absolute entries elsewhere under the scratch root pre-approve `tsc`/`tsx` runs o
 input plus an `expect` (`deny`, `ask`, `allow`, `block` or `pass`), fed to the named hook with
 `CLAUDE_PROJECT_DIR` derived from the script's own location. The tokens `PROJECT_DIR`, `TMP_ROOT`,
 `TMP_ROOT_ALIAS`, `TMP_PREFIX` and `TMP_ALIAS` in a case are substituted per machine, so the suite is
-clone-portable. A hook change adds a case first and watches it fail.
+clone-portable. A hook change adds a case first and watches it fail. The runner ends with one lint
+case of its own: no quoted string on a non-comment line of a hook source may contain `<<EOF` or
+`<<-EOF`, so a deny message can never again recommend the unquoted heredoc the analyzer refuses. A
+hook's own heredoc-fed loop (`done <<EOF`) is code, not a message, and passes.
 
 ## `bin/gh`
 

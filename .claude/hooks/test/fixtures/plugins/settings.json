@@ -1,0 +1,8 @@
+{
+  "enabledPlugins": {
+    "enabled@market": true,
+    "disabled@market": false,
+    "elsewhere@market": true,
+    "not-installed@market": true
+  }
+}

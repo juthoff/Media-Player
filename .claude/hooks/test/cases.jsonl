@@ -52,6 +52,12 @@
 {"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/../../other/x"}}
 {"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","session_id":"../x","tool_input":{"file_path":"TMP_PREFIX/../x/scratchpad/y"}}
 {"expect":"ask","hook":"tmp-dir-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/no-session.md"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"go -C PROJECT_DIR/server test ./internal/naming/ -count=1 -v > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/after.txt 2>&1; tail -5 TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/after.txt"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"npx tsc --noEmit 2>&1 | tee TMP_ALIAS/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/tsc.log"}}
+{"expect":"pass","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"mkdir -p TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/probe"}}
+{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"make test > TMP_PREFIX/5ca043ca-74ca-420f-99f0-645c875a57a9/scratchpad/log.txt 2>&1"}}
+{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"command":"make test > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/../../other/log.txt"}}
+{"expect":"ask","hook":"tmp-dir-guard","tool_name":"Bash","tool_input":{"command":"make test > TMP_PREFIX/10bb2366-d4c1-4d52-ae1b-029ebc8d598b/scratchpad/log.txt 2>&1"}}
 {"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/s/a.py","content":"import json\nfor x in data:\n    print(x)\n"}}
 {"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/s/a.py","content":"ids = [r['id'] for r in rows]\n"}}
 {"expect":"deny","hook":"scratch-script-guard","tool_name":"Write","tool_input":{"file_path":"TMP_PREFIX/s/a.py","content":"out = '/private/tmp/claude-501/x'\n"}}
@@ -171,6 +177,40 @@
 {"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"find . -name '*.ts' -not -path '*/node_modules/*'"}}
 {"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git commit -m \"docs: never use sed -i or awk; echo > f is denied\""}}
 {"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"rg -n 'a|b' web/src --replace '$1'"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"ffmpeg -hide_banner -v error -f webvtt -i pipe:0 -map 0:0 -f webvtt - <<EOF\nWEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBonjour\nEOF"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"jq . <<-EOF\n\t{}\n\tEOF"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"jq . << EOF\n{}\nEOF"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: x\nEOF\ngit tag -F - <<EOF\nnote\nEOF"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"jq . <<\"EOF\"\n{}\nEOF"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\ndocs: say <<EOF is refused, use <<'X'\nEOF"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"grep -c -e PASS TMP_PREFIX/s/after.txt <<< done"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"ffmpeg -v error -f srt -i /dev/fd/3 -f webvtt - 3< TMP_PREFIX/s/sample.srt; echo EXIT=$?"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"make test; echo \"exit:$?\""}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"make test || echo failed=$?"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"make test; echo done"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: report $? no more\nEOF"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git grep -n -e ^func -e return$ origin/main -- server/internal/scanner/walk.go"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git -C PROJECT_DIR --no-pager grep -n ReasonPathNotRelative"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git status && git grep -l scanner"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git -C PROJECT_DIR show origin/main:server/internal/scanner/walk.go > TMP_PREFIX/s/walk.go"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\ndocs: git grep is refused\nEOF"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"rg -n -e ^func server/internal/scanner"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"rg -l -e ^package.scanner$ PROJECT_DIR/server/internal/scanner"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"grep -n -e return$ PROJECT_DIR/server/internal/scanner/walk.go"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"git log -n 3 | grep ^commit"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"rg -n -e package.scanner -e func. server/internal/scanner"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"grep -c -e ---.PASS TMP_PREFIX/s/after.txt"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"PROJECT_DIR/.claude/hooks/block-inline-code.sh < TMP_PREFIX/s/input.json"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"bash .claude/hooks/tmp-dir-guard.sh < TMP_PREFIX/s/input.json"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"cat TMP_PREFIX/s/input.json | PROJECT_DIR/.claude/hooks/lib/prompt-shape-check.pl"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"bash PROJECT_DIR/.claude/hooks/test/run-cases.sh"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"make test-hooks"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"cat PROJECT_DIR/.claude/hooks/block-cd.sh"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"shellcheck PROJECT_DIR/.claude/hooks/block-cd.sh"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"ffmpeg -v error -f srt -i /dev/fd/3 -f webvtt - 3< TMP_PREFIX/s/sample.srt"}}
+{"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"ffmpeg -v error -f srt -i /dev/fd/0 -f webvtt - < TMP_PREFIX/s/sample.srt"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"ffmpeg -v error -f srt -i pipe:0 -f webvtt - < TMP_PREFIX/s/sample.srt"}}
+{"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"make build 2>&1 | tail -3"}}
 {"expect":"pass","hook":"review-nudge","hook_event_name":"Stop","session_id":"case-no-edits","stop_hook_active":false,"tool_input":{}}
 {"expect":"pass","hook":"review-nudge","hook_event_name":"Stop","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","stop_hook_active":true,"tool_input":{}}
 {"expect":"pass","hook":"review-nudge","hook_event_name":"Stop","env":{"SESSION_EDITS_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures"},"session_id":"case-empty-log","stop_hook_active":false,"tool_input":{}}
@@ -338,7 +378,22 @@
 {"expect":"pass","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"cat TMP_PREFIX/s/a.txt"}}
 {"expect":"pass","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"git log HEAD~1 -n 1"}}
 {"expect":"pass","hook":"deny-outside-paths","tool_name":"Bash","tool_input":{"command":"make test > /dev/null"}}
+{"expect":"pass","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"/opt/fake-plugins/enabled/1.0.0/skills/x/run.sh --mode milestone"}}
+{"expect":"pass","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"ls /opt/fake-plugins/enabled/1.0.0"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/disabled/1.0.0/run.sh"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/not-installed/1.0.0/run.sh"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/0.9.0/run.sh"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0-evil/run.sh"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0/../../x"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/elsewhere/1.0.0/run.sh"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins"},"tool_name":"Bash","tool_input":{"command":"ls /opt/fake-plugins/enabled/1.0.0 /etc"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins","CLAUDE_PROJECT_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins/project"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0/run.sh"}}
+{"expect":"deny","hook":"deny-outside-paths","env":{"CLAUDE_CONFIG_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures/plugins/missing"},"tool_name":"Bash","tool_input":{"command":"cat /opt/fake-plugins/enabled/1.0.0/run.sh"}}
 {"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"echo {\"a\":1} | jq ."}}
 {"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"jq -n {'a':1}"}}
-{"expect":"pass","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"jq . <<'EOF'\n{\"a\":1}\nEOF"}}
+{"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"jq . <<'EOF'\n{\"a\":1}\nEOF"}}
+{"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"PROJECT_DIR/.claude/hooks/block-inline-code.sh <<'EOF'\n{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}\nEOF"}}
+{"expect":"deny","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: emit {\"a\":1}\nEOF"}}
+{"expect":"pass","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"jq . < TMP_PREFIX/s/in.json"}}
+{"expect":"pass","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"git commit -F - <<'EOF'\nfix: brace { and quote \" apart\nEOF"}}
 {"expect":"pass","hook":"deny-brace-quote","tool_name":"Bash","tool_input":{"command":"git log --format=%H -n 1"}}

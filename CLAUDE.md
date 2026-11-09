@@ -56,7 +56,25 @@ because quoted text is where inline programs hide. The rules, each enforced by a
   `eval`, `source`, no interpreter reading its program from stdin, no `curl … | sh`. Code goes into
   a file under the project tmp dir with the Write tool and runs by its literal path.
 - **No shapes that prompt** (`block-prompt-shapes.sh`): redirects and `tee` only to `/dev/null`
-  or under the project tmp dir, no `find -exec`/`-delete`, no `nvm`.
+  or under the project tmp dir, no `find -exec`/`-delete`, no `nvm`, and the three below.
+- **Heredoc delimiters are always quoted** (`block-prompt-shapes.sh`): `<<'EOF'`, never `<<EOF`
+  or `<<-EOF`. The checker reports an unquoted body as undergoing expansion and prompts.
+- **No `$?`** (`block-prompt-shapes.sh`): never `; echo exit=$?`. The checker reads it as a
+  variable it cannot check; a non-zero exit status is already in the tool result.
+- **No `git grep`** (`block-prompt-shapes.sh`): the checker cannot parse it. Search the tree with
+  the Grep tool or `rg`; another ref is `git show origin/main:<path>` redirected into the session
+  scratchpad, then the Grep tool on that file.
+- **No anchored `rg`/`grep` patterns** (`block-prompt-shapes.sh`): a word starting with `^` or
+  ending with `$` prompts (zsh reads `^` as a glob operator, the analyzer reads `$` as a
+  variable). The Grep tool takes anchors.
+- **A hook is exercised through its cases, never by hand** (`block-prompt-shapes.sh`): to see what
+  a hook says about a command, add a line to `.claude/hooks/test/cases.jsonl` and run
+  `make test-hooks`. Running a script under `.claude/hooks/` directly or as `bash <hook>` is
+  refused; only `test/run-cases.sh` is a program to call.
+- **No `/dev/fd/N` and no numbered input redirect** such as `3< file` (`block-prompt-shapes.sh`):
+  the file goes on stdin with `< path` and is read as `pipe:0` or `-`.
+- **`ffmpeg` is not on the allow list**, only `ffprobe`. A conversion probe is a Go test in
+  `server/internal/media/` that shells out, run with `go -C server test`.
 - **No quotes** (`deny-quotes.sh`): no `'` or `"` anywhere outside a heredoc body. A commit
   message is `git commit -F - <<'EOF'`, an issue body `--body-file - <<'EOF'`.
 - **No globs** (`deny-globs.sh`): no `*`, `?` or `[`. Files are named literally; `grep -r`
@@ -70,10 +88,13 @@ because quoted text is where inline programs hide. The rules, each enforced by a
   replacement is the Edit tool. jq programs live in files under `.claude/jq/` and run as
   `jq -f <file>`; `--jq` is never used.
 - **No paths outside the repository or the project tmp dir** (`deny-outside-paths.sh`,
-  `tmp-dir-guard.sh`): no `~`, no `..`, no `/tmp/x`, no `mktemp`. Module source is
+  `tmp-dir-guard.sh`): no `~`, no `..`, no `/tmp/x`, no `mktemp`. The one outside path that
+  passes is the install directory of an installed, enabled plugin, so a plugin skill's own script
+  runs by its absolute path (Claude Code still needs that directory added). Module source is
   `go -C server doc <pkg>` or `go -C server list -m -json <mod>`.
-- **No `{` followed by a quote** outside a quoted-delimiter heredoc (`deny-brace-quote.sh`): JSON
-  goes in `<<'EOF'` or in a file redirected with `<`.
+- **No `{` followed by a quote**, heredoc bodies included (`deny-brace-quote.sh`): the analyzer
+  does not exempt a `<<'EOF'` body. JSON is written to the session scratchpad with the Write tool
+  and redirected in with `<`.
 - **Only `.claude/bin/gh`** (`require-gh-shim.sh`): a bare `gh` runs as the active account, which
   may not see this private repo and answers its 404 with exit 0. The shim pins the owner of
   `origin`. `gh auth …` is the one call that stays bare.
@@ -86,13 +107,18 @@ because quoted text is where inline programs hide. The rules, each enforced by a
 **Temporary files** live only in this repo's project tmp dir,
 `/private/tmp/claude-<uid>/<project dir with / as ->` (alias under `/tmp/`), and inside it only in
 the session's own `<session-id>/scratchpad` or in a subdirectory listed in
-`.claude/tmp-subdirs.allow`. A new subdirectory is named in the plan first and then added to that
-file; the edit is the approval. Scratch scripts written there may not contain loops or path
+`.claude/tmp-subdirs.allow`. The session's own scratchpad needs no listing: a redirect or `tee`
+into it passes `tmp-dir-guard.sh` silently. A new subdirectory is named in the plan first and then
+added to that file; the edit is the approval. Scratch scripts written there may not contain loops or path
 variables (`scratch-script-guard.sh`); a `tsc`/`tsx` run on listed paths is pre-approved
 (`allow-scratch-ts.sh`).
 
-`make test-hooks` runs every case in `.claude/hooks/test/cases.jsonl` through its hook; a hook
-change adds a case first.
+`make test-hooks` runs every case in `.claude/hooks/test/cases.jsonl` through its hook, then lints
+the hook sources so no deny message recommends an unquoted heredoc; a hook change adds a case
+first. A prompt that contradicts a hook's own header or `.claude/README.md` is a hook bug, not a
+request for approval: add the failing case, fix the hook, rerun. Where the repo hooks accept a
+shape and Claude Code's analyzer still prompts on it, the analyzer wins and the hook is tightened
+to deny the shape with its replacement as the reason.
 
 ## Skills, agents and hooks
 

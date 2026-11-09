@@ -8,7 +8,7 @@
 # "Contains backslash-escaped whitespace" and turns the call into a prompt.
 # Matching the space with `.` (`func.beatsClaim`), passing one `-e` per term,
 # or feeding patterns that need real spaces through a heredoc
-# (`grep -f - <file> <<EOF`) does the same job in a form the check can read.
+# (`grep -f - <file> <<'EOF'`) does the same job in a form the check can read.
 #
 # Before matching, every heredoc's delimiter quoting and its body are removed,
 # the same way deny-quotes.sh does it, so whitespace in a commit message passes.
@@ -40,7 +40,7 @@ if printf '%s\n' "$text" | perl -0ne '
   exit((/(?<!\\)(?:\\\\)*\\[ \t]/ || /(?<![\s\\])\\\n/) ? 0 : 1);
 '; then
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}' \
-    "Do not escape whitespace in Bash: the read block cannot analyze it. Match a space with . (func.beatsClaim), pass one -e per term, or put patterns that need spaces in a heredoc with grep -f - <file> <<EOF."
+    "Do not escape whitespace in Bash: the read block cannot analyze it. Match a space with . (func.beatsClaim), pass one -e per term, or put patterns that need spaces in a quoted-delimiter heredoc with grep -f - <file> <<'EOF'."
   exit 0
 fi
 

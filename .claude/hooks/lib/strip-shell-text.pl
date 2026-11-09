@@ -20,6 +20,11 @@ my $keep_double = grep { $_ eq '--keep-double' } @ARGV;
 # --heredoc-only: drop heredoc bodies but leave every quoted string intact (block-inline-code.sh
 # tokenises the result itself, because it has to read awk and sed programs inside the quotes)
 my $heredoc_only = grep { $_ eq '--heredoc-only' } @ARGV;
+# --mark-unquoted-heredoc: a quoted delimiter (`<<'EOF'`, `<<"EOF"`) still collapses to `<<`, but
+# an unquoted one keeps its name (`<<EOF`, `<<-EOF`), so block-prompt-shapes.sh can tell the two
+# apart after the bodies are gone: an unquoted body undergoes expansion, and the permission
+# checker prompts on it
+my $mark_unquoted = grep { $_ eq '--mark-unquoted-heredoc' } @ARGV;
 
 my @out;
 my @pending;    # heredoc terminators opened on the current line, in order
@@ -33,10 +38,11 @@ while (my $line = <STDIN>) {
     }
     next;
   }
-  while ($line =~ /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g) {
+  # `(?<!<)` keeps a here-string (`<<< word`) from reading as a heredoc that never terminates
+  while ($line =~ /(?<!<)<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g) {
     push @pending, $2;
   }
-  $line =~ s/<<-?\s*(['"]?)[A-Za-z_][A-Za-z0-9_]*\1/<</g;
+  $line =~ s/(?<!<)<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/ $mark_unquoted && $2 eq '' ? "<<$1$3" : '<<' /ge;
   push @out, $line;
   $in_body = shift @pending if @pending;
 }

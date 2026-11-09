@@ -18,7 +18,8 @@
 #   Bash            never allows. A path token under /tmp, /private/tmp or /var/folders outside the
 #                   prefix → deny; `mktemp` → deny (its random name only works through a
 #                   variable); a write-shaped command (mkdir/tee/cp/mv/touch/rm/ln/redirect) on a
-#                   prefix path outside the listed subdirs → ask
+#                   prefix path outside the listed subdirs and the session's own scratchpad → ask;
+#                   into a listed subdir or that scratchpad → silent, so the allow rule decides
 #
 # Lexical guard only: a path assembled at runtime is not caught.
 #
@@ -130,7 +131,7 @@ for tok in $tokens; do
   esac
   rel=$(relative_to_prefix "$tok")
   if [ -n "$rel" ]; then
-    if [ "$writes" = 1 ] && ! is_listed_project "$tok"; then
+    if [ "$writes" = 1 ] && ! is_writable "$tok"; then
       decide ask "$(ask_reason "$tok")"
     fi
     continue

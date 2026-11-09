@@ -11,6 +11,7 @@
 #   PROJECT_DIR     the repository root
 #   TMP_ROOT        /private/tmp/claude-<uid>            TMP_ROOT_ALIAS   /tmp/claude-<uid>
 #   TMP_PREFIX      the project tmp dir under TMP_ROOT   TMP_ALIAS        the same under /tmp
+# The name CLAUDE_PROJECT_DIR is left intact, so a case's "env" can override it.
 # The absolute entries in .claude/tmp-subdirs.allow that the allow-scratch-ts cases rely on are
 # written for uid 501; on another machine, edit them to that machine's uid.
 #
@@ -34,11 +35,15 @@ total=0
 while IFS= read -r line; do
   [ -z "$line" ] && continue
   total=$((total + 1))
+  # CLAUDE_PROJECT_DIR contains the PROJECT_DIR token; park it so a case's "env" can still
+  # override the variable by name.
+  line="${line//CLAUDE_PROJECT_DIR/CLAUDE_@PROJECT@_DIR}"
   line="${line//TMP_ROOT_ALIAS/$tmp_root_alias_v}"
   line="${line//TMP_PREFIX/$tmp_prefix_v}"
   line="${line//TMP_ALIAS/$tmp_alias_v}"
   line="${line//TMP_ROOT/$tmp_root_v}"
   line="${line//PROJECT_DIR/$project_dir}"
+  line="${line//CLAUDE_@PROJECT@_DIR/CLAUDE_PROJECT_DIR}"
   hook=$(printf '%s' "$line" | jq -r '.hook')
   expect=$(printf '%s' "$line" | jq -r '.expect')
   # One KEY=VALUE word per entry; values in cases contain no spaces, so word splitting is intended.
@@ -53,6 +58,18 @@ while IFS= read -r line; do
       "$(printf '%s' "$line" | jq -c '.tool_input')" "$out"
   fi
 done < "$here/cases.jsonl"
+
+# One more case: no hook may recommend what a hook refuses. An unquoted heredoc (`<<EOF`) in a
+# deny message sent two sessions into a prompt, so a `<<EOF`/`<<-EOF` inside a quoted string on a
+# non-comment line of a hook source fails the suite. Comments may describe the shape, and a hook's
+# own `done <<EOF` loop input is code, not advice; this runner is excluded because its own pattern
+# would match itself.
+total=$((total + 1))
+bad=$(grep -rnE '^[^#]*["'"'"'][^"'"'"']*<<-?EOF' "$here/.." --include='*.sh' --include='*.pl' | grep -v '/test/run-cases.sh:')
+if [ -n "$bad" ]; then
+  fail=$((fail + 1))
+  printf 'FAIL [lint] a hook recommends an unquoted heredoc:\n%s\n' "$bad"
+fi
 
 printf '%d/%d passed\n' "$((total - fail))" "$total"
 [ "$fail" -eq 0 ]
