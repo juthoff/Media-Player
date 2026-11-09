@@ -10,6 +10,8 @@ The React components Vite bundles into `web/dist`. `index.html` loads `main.tsx`
 | `main.tsx` | Entry point. Mounts `App` into `#root` inside `StrictMode`. |
 | `App.tsx` | The application shell. Today a heading only; the library and player pages mount here. |
 | `App.test.tsx` | Vitest + Testing Library: the shell renders its heading. |
+| `App.stories.tsx` | The shell's workshop story. |
+| `App.stories.test.tsx` | Renders every App story and checks the heading. |
 | `player/` | The `<video>` playback component the subtitle and audio menus (#610) build on. |
 
 ## How it works
@@ -22,6 +24,11 @@ Tests sit beside the code they cover as `*.test.tsx` and run under jsdom with `n
 test`. Vitest globals are off, so each test file imports `describe`/`it`/`expect` and calls
 `cleanup()` itself. jsdom does not play media, so player tests assert on the markup a `<video>` is
 given, never on playback.
+
+Stories sit beside their component as `*.stories.tsx` and show it in each of its states in the
+Storybook workshop ([`../.storybook/README.md`](../.storybook/README.md)). Each stories file has a
+`*.stories.test.tsx` that renders every story through `composeStories`, so a story that stops
+rendering fails `make test` instead of only looking wrong by eye.
 
 ## Design
 

@@ -23,7 +23,9 @@ paths:
 - **A stream URL is a short-lived signed credential.** It belongs in the `<video>` `src` and nowhere
   else: never log or persist one.
 - **Playback is a `<video>` element in Safari**, React 18 + Vite PWA; tests run under Vitest with
-  `npm -w web run test`, the build with `npm -w web run build`, and a visual change is checked in a
-  dev serve (`npm -w web run dev`) rather than by tests alone.
+  `npm -w web run test`, the build with `npm -w web run build`, and a visual change is checked by
+  eye rather than by tests alone: a component in each of its states in the Storybook workshop
+  (`npm -w web run storybook`), the assembled app in a dev serve (`npm -w web run dev`). Stories
+  use fixture data, never a real signed stream URL.
 - **Every declaration is documented**, exported and unexported alike (`.claude/agents/doc-author.md`),
   and every directory carries a `README.md` written in the same commit that creates it.

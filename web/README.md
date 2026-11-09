@@ -12,11 +12,13 @@ the library pages are still to come. The client is M5.
 
 | Path | |
 |---|---|
-| `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `typecheck`; every version pinned exactly. |
+| `package.json` | `@media-player/web`. Scripts `dev`, `build`, `test`, `typecheck`, `storybook`, `build-storybook`; every version pinned exactly. |
 | `index.html` | Vite's entry document: the `#root` div and the module script that loads `src/main.tsx`. |
 | `vite.config.ts` | One file for both tools: the React plugin for `vite build`, the jsdom environment for Vitest. The root `vitest.config.mts` names `web` as a project, so a Vitest run started at the repository root loads this file too rather than testing without a DOM. |
 | `tsconfig.json` | Type-check only (`noEmit`). The same strictness as `packages/api-client`, plus the DOM lib and JSX. |
 | `src/` | The components. See [`src/README.md`](src/README.md). |
+| `.storybook/` | The component workshop's config. See [`.storybook/README.md`](.storybook/README.md). |
+| `storybook-static/` | Output of `build-storybook`. Untracked, and never embedded in the server. |
 
 There is no `lint` script yet, because no linter has been chosen; the root `npm run lint
 --workspaces --if-present` therefore skips this workspace silently rather than passing it.
@@ -37,11 +39,20 @@ has to be moved next to the directive rather than pointed at across the tree. `m
 both.
 
 ```sh
-npm -w web run dev   # Vite dev server, for checking a visual change by eye
+npm -w web run dev         # Vite dev server: the assembled app, checked by eye
+npm -w web run storybook   # the workshop on 127.0.0.1:6006: one component per state
+make storybook-web         # the same, from make
+npm -w web run build-storybook   # static workshop build into web/storybook-static
 make build-web       # npm run build --workspaces --if-present
 make typecheck-web   # tsc across the workspaces
 make test-web        # npm run test --workspaces --if-present
 ```
+
+To check a visual change, open its component's stories in the workshop first: each state can be seen
+there before anything is wired to the API, which the dev server cannot show yet. Then check the
+assembled page with `dev`. `build-storybook` is not part of `build-web` (that fans out to `build`
+scripts only), and nothing copies `storybook-static/` next to the `go:embed` directive, so the
+workshop never ships in the binary.
 
 `.NOTPARALLEL:` in the Makefile is what guarantees `build-web` finishes before `build-server` starts.
 Without it, a `-j` build would race and ship a binary embedding a stale UI.

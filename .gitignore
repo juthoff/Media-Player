@@ -13,6 +13,9 @@
 /bin/
 /web/dist/
 /server/internal/webui/dist/
+# The static Storybook build. A workshop for checking components by eye, never
+# part of the shipped UI: nothing copies it into server/internal/webui/dist.
+/web/storybook-static/
 # What a bare `go build` leaves behind, which /bin/ above does not cover:
 # `make build` passes -o and writes into bin/, but `go build ./cmd/mediaserver`
 # from server/ drops a ~16 MB binary beside go.mod instead. One line rather than

@@ -9,6 +9,8 @@ subtitle and audio-language menus of #610.
 |---|---|
 | `Player.tsx` | `Player({ title, streamUrl })`: the title as text and a `<video>` on the signed URL. |
 | `Player.test.tsx` | The `<video>` attributes, the title rendered as text, and the URL never logged or stored. |
+| `Player.stories.tsx` | The workshop stories `Default`, `LongTitle` and `UntrustedTitle`, all on the fixture `FIXTURE_STREAM_URL`. |
+| `Player.stories.test.tsx` | Renders every story: one `<video>` on the story's URL, fixture URLs only, markup shown as text, nothing stored. |
 
 ## How it works
 
@@ -25,7 +27,8 @@ once it expires, and the track menus are not built yet.
 - **Direct play only** ([ADR 0005](../../../docs/decisions/0005-direct-play-only.md)). No
   transcoding, no codec fallback, no media-source plumbing: the URL goes straight into `src`.
 - **The stream URL is a short-lived credential.** It appears in the `src` attribute and nowhere
-  else: never logged, never persisted. A test pins this.
+  else: never logged, never persisted. A test pins this. The stories therefore play a fixture path
+  that is not `/stream/`-shaped and serves nothing; they check layout and text, not playback.
 - **`playsInline`** keeps iOS Safari from forcing fullscreen on play, and **`preload="metadata"`**
   fetches duration and dimensions rather than starting to buffer the film.
 - **The title is untrusted** — it comes from a filename — so it is rendered as React text, never as

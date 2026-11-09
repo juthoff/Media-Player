@@ -50,7 +50,7 @@ BINARY     := $(BIN_DIR)/mediaserver
 
 # No target here writes a file of its own name; build and test only aggregate.
 .PHONY: help generate build build-server build-web build-linux-arm64 \
-        test test-server test-race test-web test-hooks typecheck-web \
+        test test-server test-race test-web test-hooks typecheck-web storybook-web \
         check-binaries fmt fmt-check vet tidy run clean
 
 # Prints one line per target, read from the `## name: summary` comments below.
@@ -204,6 +204,17 @@ test-web:
 	  echo "npm not found — skipping web tests"; \
 	fi
 
+# The component workshop: Storybook's dev server on 127.0.0.1:6006, for checking
+# a component by eye in each of its states. Runs until interrupted, so it is in
+# neither `build` nor `test`. Needs `npm ci` to have run, since storybook is a
+# web devDependency. Fails rather than skips without npm or node_modules, since
+# there is nothing useful to do instead. Its static build (`npm -w web run
+# build-storybook`) lands in web/storybook-static, which build-web never copies
+# into the embedded bundle.
+## storybook-web: serve the component workshop on 127.0.0.1:6006
+storybook-web:
+	$(NPM) -w web run storybook
+
 # The Claude Code hooks under .claude/hooks are guards on what the agent may run;
 # a guard that silently stopped guarding is worse than none, so they have a
 # table-driven suite of their own (.claude/hooks/test/cases.jsonl, one JSON case
@@ -256,7 +267,8 @@ run:
 
 # Removes build output only. Generated clients are committed and survive.
 # web/dist is Vite's output and internal/webui/dist the copy go:embed reads;
-# neither exists until the PWA lands, which rm -rf tolerates.
+# web/storybook-static is the workshop build, which nothing ever embeds. Any of
+# them may be missing, which rm -rf tolerates.
 ## clean: remove build output
 clean:
-	rm -rf $(BIN_DIR) web/dist $(SERVER_DIR)/internal/webui/dist
+	rm -rf $(BIN_DIR) web/dist web/storybook-static $(SERVER_DIR)/internal/webui/dist
