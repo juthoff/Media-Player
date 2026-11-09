@@ -113,8 +113,9 @@
 //   - How an address is grouped — that an IPv6 /64 is one group and an IPv4
 //     address its own. Scenario 9 pins the wiring, that Start hands its addr
 //     through unaltered and a sibling in the same block counts against the same
-//     share; the grouping rule itself is storage.addrGroup's, and the full
-//     matrix of address shapes is in storage's pairing_test.go, scenario 15.
+//     share; the grouping rule itself is internal/addrgroup's, tested there,
+//     and storage's pairing_test.go, scenario 15, runs the address shapes
+//     end to end through Open.
 //   - Storage failing mid-flow, which needs a broken index rather than a
 //     fixture and is therefore staged rather than driven: service_failures_test.go
 //     covers it, scenarios 18 to 23, along with the two states — every generated

@@ -76,7 +76,8 @@
 //  15. an address group is the block a caller can multiply itself over —
 //     checks, per pair of addresses: whether the second Open under a
 //     PerAddressGroup of one is refused with ErrTooManyAttempts, and the rows
-//     left behind — over two spellings of one IPv4 address, two unrelated ones,
+//     left behind — over one IPv4 address twice, that address and its
+//     IPv4-mapped spelling, two unrelated ones,
 //     two addresses out of one IPv6 /64 and its two extremes, two /64s, two
 //     IPv4-mapped addresses that share the ::/64 prefix, and the unparseable
 //     fallback clientAddr leaves for a port-less RemoteAddr
@@ -125,11 +126,9 @@
 // Out of scope:
 //   - The hashing itself, which happens in internal/auth. This layer is handed
 //     a string and stores it.
-//   - addrGroup's second error return, where netip.Addr.Prefix(64) fails. It is reached only for an address the guard
-//     above it has already established is a real IPv6 address that is not
-//     IPv4-mapped, so its BitLen is 128 and a 64-bit prefix of it cannot be out
-//     of range. No input can reach the line; it is a guard against a future
-//     widening of the branch above, not a branch of its own.
+//   - The grouping rule itself, which internal/addrgroup owns and tests. This
+//     layer's share is asserted through Open, against the pairs that would
+//     break it in either direction.
 //   - The order two writers are served in. The writer pool is one connection by
 //     construction, so scenario 4 asserts the outcome rather than the schedule.
 //   - Ambiguous user codes. pairing_attempt_user_code_unique makes two open
@@ -855,6 +854,15 @@ func TestDevicePairing(t *testing.T) {
 				grouped: true,
 			},
 			{
+				// A dual-stack socket reports an IPv4 caller in the mapped
+				// spelling, so one host can open from both; counted as two
+				// groups, it would hold twice the share it is allowed.
+				name:    "an IPv4 address and its IPv4-mapped spelling",
+				first:   "192.0.2.10",
+				second:  "::ffff:192.0.2.10",
+				grouped: true,
+			},
+			{
 				name:    "two unrelated IPv4 addresses",
 				first:   "192.0.2.10",
 				second:  "198.51.100.7",
@@ -887,7 +895,7 @@ func TestDevicePairing(t *testing.T) {
 				// Both would share the ::/64 prefix if they were grouped as IPv6
 				// addresses, which would put every IPv4 caller on earth into one
 				// share and hand any one of them the whole household's pairing.
-				// The Is4In6 exclusion is what keeps them apart.
+				// Unmapping before grouping is what keeps them apart.
 				name:    "two IPv4-mapped IPv6 addresses, which share the ::/64 prefix",
 				first:   "::ffff:192.0.2.10",
 				second:  "::ffff:198.51.100.7",

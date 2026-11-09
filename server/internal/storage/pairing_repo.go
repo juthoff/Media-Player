@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/juthoff/Media-Player/server/internal/addrgroup"
 	"github.com/juthoff/Media-Player/server/internal/library"
 )
 
@@ -659,36 +660,27 @@ type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// addrGroup returns the key OpenLimits.PerAddressGroup counts an address by.
+// addrGroup returns the key OpenLimits.PerAddressGroup counts an address by:
+// addrgroup.Key for anything that parses as an IP — its /64 for IPv6, the
+// address itself for IPv4, with an IPv4-mapped address unmapped so it shares
+// a group with its dotted spelling.
 //
-// An IPv6 address's own /64 rather than the address itself, because that
-// block is what a single host on the LAN can already hand itself an
-// effectively unlimited number of addresses from via SLAAC — no spoofing
-// needed, every one of them a real address a TCP handshake completes on.
-// Bounding by the literal address would bound nothing: a flood simply moves
-// to its next address once one is capped. An IPv4-mapped IPv6 address
-// (Is4In6) is deliberately excluded from that grouping and treated as its
-// literal instead, the same as a plain IPv4 address — mapping is a
-// representation of one address, not a block a host can multiply.
+// The rule is internal/addrgroup's, shared with the listener's connection cap
+// in internal/api; this wrapper only decides what a string that is not an IP
+// becomes. Anything that fails to parse — the raw RemoteAddr a Unix socket or
+// a malformed request leaves clientAddr with — is returned as given. There is
+// no block to group a string by, and grouping it with itself is the same as
+// not grouping it, which is the correct answer for a value this function
+// cannot interpret as an address.
 //
-// Anything that fails to parse as an IP at all — the raw RemoteAddr a Unix
-// socket or a malformed request leaves clientAddr with — is returned as
-// given. There is no block to group a string by, and grouping it with itself
-// is the same as not grouping it, which is the correct answer for a value
-// this function cannot interpret as an address.
-//
-// internal/api's addrGroup applies the same rule to the listener's
-// connection cap; a change to one should be made to both.
+// The key is never stored: checkOpenLimits recomputes it from each row's
+// open_addr on every check, so changing the rule needs no migration.
 func addrGroup(addr string) string {
 	ip, err := netip.ParseAddr(addr)
-	if err != nil || !ip.Is6() || ip.Is4In6() {
-		return addr
-	}
-	prefix, err := ip.Prefix(64)
 	if err != nil {
 		return addr
 	}
-	return prefix.String()
+	return addrgroup.Key(ip)
 }
 
 // checkOpenLimits reports ErrTooManyAttempts once as many attempts already

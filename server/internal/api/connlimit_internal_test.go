@@ -259,7 +259,7 @@ func TestAddrGroup(t *testing.T) {
 		{
 			name: "a 16-byte IPv4 address is still its own group, not a /64",
 			why: "net.IPv4 builds the 16-byte mapped form, which is what a dual-stack listener " +
-				"hands back; read as IPv6 it would mask to ::ffff:0:0/64 and put every IPv4 " +
+				"hands back; read as IPv6 it would mask to ::/64 and put every IPv4 " +
 				"client in the house into one group",
 			addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5), Port: 51325},
 			want: "10.0.0.5",

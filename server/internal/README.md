@@ -11,6 +11,7 @@ contains.
 
 | Package | Responsibility | Status |
 |---|---|---|
+| `addrgroup/` | The key an address is counted by under a per-address-group cap: an IPv6 /64, or a single IPv4 address. | real |
 | `api/` | HTTP handlers, implementing the interfaces generated from the contract. | real |
 | `api/gen/` | Request/response types, `ServerInterface`, and a `net/http` mux. **Generated** by oapi-codegen. | generated |
 | `auth/` | Device tokens and the pairing flow that issues them, plus the admin token. | real |
@@ -45,6 +46,7 @@ contains.
 
       library/  ─── types only; imported by the packages above, imports none of them
       rootdir/  ─── opens a confined directory for api/, scanner/, media/ and streaming/; imports nothing internal
+      addrgroup/ ── the address-group key for api/'s connection cap and storage/'s pairing cap; imports nothing internal
 ```
 
 One arrow in that diagram is not built yet: `api/ ──► webui/` has nothing to embed until the PWA

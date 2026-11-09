@@ -43,7 +43,7 @@ const (
 
 	// DefaultMaxOpenAttemptsPerAddressGroup bounds how many of those may share
 	// one caller's address group — storage.OpenLimits.PerAddressGroup, keyed by
-	// storage.addrGroup.
+	// addrgroup.Key.
 	//
 	// Four rather than one, because a household legitimately pairs several
 	// devices from the same LAN segment close together — a TV, a phone, a

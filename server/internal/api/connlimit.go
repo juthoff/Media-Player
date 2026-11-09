@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/juthoff/Media-Player/server/internal/addrgroup"
 )
 
 // refusalLogInterval bounds how often Accept logs a per-address or per-group
@@ -472,44 +474,27 @@ func addrHost(a net.Addr) string {
 	return a.String()
 }
 
-// addrGroup returns the key the per-address-group cap counts a by: the /64
-// an IPv6 address sits in, and addrHost's answer for everything else.
+// addrGroup returns the key the per-address-group cap counts a by:
+// addrgroup.Key for a TCP peer's IP — its /64 for IPv6, the address itself
+// for IPv4, mapped or not — and addrHost's answer for anything that carries
+// no IP to group.
 //
-// /64 because that is the unit a host is handed: SLAAC and privacy
-// extensions let one device take any number of addresses inside its /64, but
-// not outside it. IPv4 is left ungrouped — a home LAN's addresses are one
-// per device, and grouping by any shorter prefix would just merge the
-// household. Unmap comes first because net.IP carries IPv4 in 16-byte mapped
-// form as often as not, which would otherwise read as IPv6 and fold every
-// IPv4 host into ::ffff:0:0/64. Link-local fe80:: addresses are grouped like
-// any other, zone dropped by Prefix, since a host can mint those just as
-// freely and exempting them would reopen the hole this cap closes.
-//
-// This is storage.addrGroup's rule for the pairing limiter, copied rather
-// than imported: the listener has no business depending on the database
-// package, and that helper parses a string where this already holds a
-// net.IP. A change to one rule should be made to both.
+// The rule is internal/addrgroup's, shared with the pairing limiter in
+// storage; this wrapper only decides what a net.Addr that is not an IP falls
+// back to, which is addrHost's "used as it stands" policy so the group key
+// and the per-address key agree whenever there is nothing to group.
 func addrGroup(a net.Addr) string {
 	tcpAddr, ok := a.(*net.TCPAddr)
 	if !ok {
 		return addrHost(a)
 	}
+	// An IPv4 peer's net.IP is often the 16-byte form, which comes back mapped
+	// here; addrgroup.Key unmaps it, so both spellings share one group.
 	ip, ok := netip.AddrFromSlice(tcpAddr.IP)
 	if !ok {
 		return addrHost(a)
 	}
-	ip = ip.Unmap()
-	if !ip.Is6() {
-		return addrHost(a)
-	}
-	prefix, err := ip.Prefix(64)
-	if err != nil {
-		// Unreachable for an IPv6 address, which always has 64 bits to keep;
-		// falling back to the bare address keeps the cap working rather than
-		// sharing one empty key across every caller.
-		return addrHost(a)
-	}
-	return prefix.String()
+	return addrgroup.Key(ip)
 }
 
 // countedConn is the net.Conn Accept returns: an ordinary connection whose
