@@ -1,5 +1,18 @@
-import type { ReactElement, SyntheticEvent } from "react";
+import {
+  type ReactElement,
+  type SyntheticEvent,
+  useEffect,
+  useState,
+} from "react";
 
+import {
+  type AudioTrack,
+  type BrowserAudioTrackList,
+  browserAudioTracks,
+  enableAudioTrack,
+  enabledAudioTrack,
+} from "./audioChoice";
+import { AudioMenu } from "./AudioMenu";
 import {
   isNonEmpty,
   type SubtitleTrack,
@@ -23,6 +36,44 @@ export interface PlayerSubtitles {
   src: string | null;
   /** Whether loading the chosen track failed. */
   failed: boolean;
+}
+
+/** The audio menu's state, as `useAudio` and the title's `mediaInfo` together provide it. */
+export interface PlayerAudio {
+  /** The title's `mediaInfo.audioTracks`. */
+  tracks: readonly AudioTrack[];
+  /** The chosen track's position in `tracks`, or null when none plays. */
+  selected: number | null;
+  /** Receives the viewer's choice from the menu. */
+  onSelect: (position: number) => void;
+}
+
+/**
+ * Switches the browser's list to the chosen audio track, if it can be done
+ * safely.
+ *
+ * Tracks are matched by position, so a browser list whose length differs from
+ * the server's cannot be trusted to line up and is left alone, as is a browser
+ * without `audioTracks` (`list` undefined).
+ *
+ * @param list - The element's `audioTracks`, read after its metadata loaded.
+ * @param tracks - The title's `mediaInfo.audioTracks`.
+ * @param selected - The chosen track's position, or null to leave the browser's own.
+ * @returns Whether the browser's list lines up with `tracks`, so the menu may
+ *   be shown.
+ */
+function applyAudio(
+  list: BrowserAudioTrackList | undefined,
+  tracks: readonly AudioTrack[],
+  selected: number | null,
+): list is BrowserAudioTrackList {
+  if (list === undefined || list.length !== tracks.length) {
+    return false;
+  }
+  if (selected !== null) {
+    enableAudioTrack(list, selected);
+  }
+  return true;
 }
 
 /**
@@ -59,7 +110,10 @@ export interface PlayerProps {
    * URL's 403 surfaces only this way; the caller decides whether to renew.
    */
   onError?: (currentTime: number, failure: MediaFailure) => void;
-  /** Called once the element has loaded `streamUrl`'s metadata, after any seek and resume. */
+  /**
+   * Called once the element has loaded `streamUrl`'s metadata, after the audio
+   * choice is applied and any seek and resume.
+   */
   onLoaded?: () => void;
   /** Seconds to seek to once metadata loads; 0 (the default) plays from the start. */
   startAt?: number;
@@ -67,6 +121,12 @@ export interface PlayerProps {
   resume?: boolean;
   /** The subtitle menu and the loaded track; without it, neither is shown. */
   subtitles?: PlayerSubtitles;
+  /**
+   * The audio menu's state; without it, the menu is never shown. Even with
+   * it, the menu appears only once loaded metadata shows the browser can
+   * switch tracks.
+   */
+  audio?: PlayerAudio;
 }
 
 /**
@@ -79,7 +139,10 @@ export interface PlayerProps {
  * `onError` and, when given a `startAt` and `resume`, picks up where a failed
  * URL left off. Given `subtitles`, it renders the {@link SubtitleMenu} below
  * the video and mounts the chosen track's already-fetched Blob URL as a
- * `<track>`. Choosing and fetching are the caller's (`useSubtitle`). Track
+ * `<track>`. Choosing and fetching are the caller's (`useSubtitle`). Given
+ * `audio`, it switches the browser's `audioTracks` to the chosen position on
+ * every metadata load and on every new choice, and shows the {@link AudioMenu}
+ * only where that list exists and lines up with the server's. Track
  * menus belong here rather than in a caller because the stream URL is the same
  * for every track (ADR 0019).
  *
@@ -101,7 +164,51 @@ export function Player({
   startAt = 0,
   resume = false,
   subtitles,
+  audio,
 }: PlayerProps): ReactElement {
+  // The browser's audio list once metadata showed it lines up with the
+  // server's; null before that, or where it is missing or does not line up.
+  // Non-null is what shows the menu.
+  const [audioList, setAudioList] = useState<BrowserAudioTrackList | null>(
+    null,
+  );
+
+  // Unpacked so the effects key on the tracks and choice, not on the `audio`
+  // object PlayerPage rebuilds every render.
+  const audioTracks = audio?.tracks;
+  const audioSelected = audio?.selected ?? null;
+  const onAudioSelect = audio?.onSelect;
+
+  // A choice made in the menu is applied at once; one made before metadata
+  // loaded waits for handleLoadedMetadata. A list that stopped lining up hides
+  // the menu rather than leaving it to switch nothing.
+  useEffect(() => {
+    if (
+      audioList !== null &&
+      !applyAudio(audioList, audioTracks ?? [], audioSelected)
+    ) {
+      setAudioList(null);
+    }
+  }, [audioList, audioTracks, audioSelected]);
+
+  // Safari's native controls carry their own audio picker. A switch made
+  // there is reported back as the viewer's choice, so the menu and the
+  // remembered language follow it and the next load does not undo it.
+  useEffect(() => {
+    if (audioList === null || onAudioSelect === undefined) {
+      return undefined;
+    }
+    /** Reports a track switched outside the menu. */
+    const handleChange = (): void => {
+      const playing = enabledAudioTrack(audioList);
+      if (playing !== null && playing !== audioSelected) {
+        onAudioSelect(playing);
+      }
+    };
+    audioList.addEventListener?.("change", handleChange);
+    return () => audioList.removeEventListener?.("change", handleChange);
+  }, [audioList, audioSelected, onAudioSelect]);
+
   // The chosen track's metadata, for the <track>'s srclang and label.
   const chosen =
     subtitles?.selected == null
@@ -109,12 +216,22 @@ export function Player({
       : subtitles.tracks[subtitles.selected];
 
   /**
-   * Seeks and resumes as asked, then reports the URL as loaded.
+   * Readies a freshly loaded source, a renewed URL included: re-applies the
+   * audio choice and decides from the browser's now-populated `audioTracks`
+   * whether the audio menu may show (never, without `audio`), seeks and
+   * resumes as asked, then reports the URL as loaded. Runs on every load
+   * because a new `src` resets the browser's track list to the file's default.
    *
    * @param event - The element's `loadedmetadata` event.
    */
   function handleLoadedMetadata(event: SyntheticEvent<HTMLVideoElement>): void {
     const video = event.currentTarget;
+    const list = browserAudioTracks(video);
+    setAudioList(
+      audioTracks !== undefined && applyAudio(list, audioTracks, audioSelected)
+        ? list
+        : null,
+    );
     if (startAt > 0) {
       video.currentTime = startAt;
     }
@@ -168,6 +285,14 @@ export function Player({
           />
         )}
       </video>
+      {audio !== undefined && (
+        <AudioMenu
+          tracks={audio.tracks}
+          selected={audio.selected}
+          onSelect={audio.onSelect}
+          supported={audioList !== null}
+        />
+      )}
       {subtitles !== undefined && (
         <SubtitleMenu
           tracks={subtitles.tracks}

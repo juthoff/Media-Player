@@ -1,30 +1,16 @@
 import type { components } from "@media-player/api-client";
 
+import { isNonEmpty, languageName, languageRank } from "./languageMatch";
+
+// Re-exported so the subtitle modules keep one import site; it lives in
+// languageMatch.ts because the audio menu shares it.
+export { isNonEmpty };
+
 /** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
 export type SubtitleTrack = components["schemas"]["SubtitleTrack"];
 
 /** The preference value that means the viewer turned subtitles off. */
 export const SUBTITLES_OFF = "off";
-
-/** Names language tags in English for the menu; built once, since construction is not free. */
-const LANGUAGE_NAMES = new Intl.DisplayNames(["en"], { type: "language" });
-
-/**
- * Whether an optional track field holds text. The contract marks `id`,
- * `language`, `title` and `unsupportedReason` nullable and optional, and an
- * empty string carries no more than an absent one.
- *
- * @param value - The field's value.
- * @returns True for a non-empty string.
- *
- * @example
- * ```ts
- * isNonEmpty(track.language) ? track.language : "und";
- * ```
- */
-export function isNonEmpty(value: string | null | undefined): value is string {
-  return typeof value === "string" && value !== "";
-}
 
 /**
  * Whether a track can be shown: only one converted to WebVTT carries an `id`
@@ -48,8 +34,9 @@ export function isSelectable(
  * Picks the track a title starts with.
  *
  * - `"off"` → none.
- * - A remembered language → the first selectable track in it that is neither
- *   forced nor SDH, else the first selectable one in it, else none. A
+ * - A remembered language → a selectable track in exactly that tag, else one
+ *   sharing its primary subtag (`pt-BR` and `pt`, see {@link languageRank});
+ *   within each, the first that is neither forced nor SDH, else the first. A
  *   language the title lacks means off, not the file's default: the viewer
  *   asked for that language, not for whatever the file prefers.
  * - No preference → the first selectable track the file marks `default`.
@@ -95,32 +82,26 @@ export function initialSubtitle(
   if (preference === null) {
     return positionOf((track) => track.default);
   }
-  return (
-    positionOf(
-      // INVARIANT: plain equality holds because the server canonicalises every tag
-      // (naming.LanguageCode, #623); script and region are kept, so pt-BR never matches pt.
-      (track) =>
-        track.language === preference &&
-        !track.forced &&
-        !track.hearingImpaired,
-    ) ?? positionOf((track) => track.language === preference)
-  );
-}
-
-/**
- * Names a language tag in English, falling back to the tag itself when
- * `Intl.DisplayNames` refuses it.
- *
- * @param tag - A BCP 47 tag from the file, so untrusted.
- * @returns E.g. `French` for `fr`.
- */
-function languageName(tag: string): string {
-  try {
-    return LANGUAGE_NAMES.of(tag) ?? tag;
-  } catch {
-    // A malformed tag throws a RangeError; showing it raw beats hiding the track.
-    return tag;
+  // Exact tag before primary subtag, and within each a plain track before a
+  // forced or SDH one: the rank outweighs the flags.
+  for (const rank of [2, 1] as const) {
+    /**
+     * Whether a track's language ranks exactly `rank` against the preference.
+     *
+     * @param track - The track.
+     * @returns True on that rank.
+     */
+    const inRank = (track: SubtitleTrack): boolean =>
+      languageRank(track.language, preference) === rank;
+    const position =
+      positionOf(
+        (track) => inRank(track) && !track.forced && !track.hearingImpaired,
+      ) ?? positionOf(inRank);
+    if (position !== null) {
+      return position;
+    }
   }
+  return null;
 }
 
 /**

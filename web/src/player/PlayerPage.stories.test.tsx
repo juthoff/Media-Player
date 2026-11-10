@@ -18,12 +18,15 @@
  *    and `sessionStorage.length`.
  * 5. `PlayingWithSubtitles` shows the subtitle menu beside the player: one
  *    video on `FIXTURE_STREAM_URL` and the combobox named `Subtitles`.
+ * 6. `PlayingWithAudio` shows the audio menu once the video's metadata loads
+ *    in a browser that lists one audio track per fixture track: one video on
+ *    `FIXTURE_STREAM_URL`, and the combobox named `Audio`.
  *
  * Out of scope: the Storybook UI and its addons, which run in the Storybook
  * dev server rather than under Vitest.
  */
 import { composeStories } from "@storybook/react-vite";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { FIXTURE_STREAM_URL } from "./Player.stories";
@@ -39,6 +42,7 @@ const EXPECTED_STORIES = [
   "Loading",
   "NotPlayable",
   "Playing",
+  "PlayingWithAudio",
   "PlayingWithSubtitles",
   "Renewing",
   "Unpaired",
@@ -145,6 +149,31 @@ describe("PlayerPage stories", () => {
     expect(videos.length).toBe(1);
     expect(videos[0]?.getAttribute("src")).toBe(FIXTURE_STREAM_URL);
     expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
+  });
+
+  it("renders PlayingWithAudio as the video plus the Audio menu once metadata loads", () => {
+    // Asserts: video count and src; the combobox named Audio.
+    const Story = composed.PlayingWithAudio;
+    const { container } = render(<Story />);
+    const videos = container.querySelectorAll("video");
+    expect(videos.length).toBe(1);
+    const video = videos[0];
+    if (video === undefined) {
+      throw new Error("expected a <video> element");
+    }
+    expect(video.getAttribute("src")).toBe(FIXTURE_STREAM_URL);
+    // Safari's AudioTrackList, one entry per fixture track; jsdom has none.
+    const count = Story.args.audio?.tracks.length ?? 0;
+    Object.defineProperty(video, "audioTracks", {
+      value: Array.from({ length: count }, (_, position) => ({
+        enabled: position === 0,
+      })),
+      configurable: true,
+    });
+
+    fireEvent.loadedMetadata(video);
+
+    expect(screen.getByRole("combobox", { name: "Audio" })).toBeDefined();
   });
 
   it("persists nothing to web storage when any story renders", () => {

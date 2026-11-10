@@ -2,12 +2,15 @@ import type { components } from "@media-player/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type ApiClient, ApiError } from "../api/client";
+import type { AudioTrack } from "./audioChoice";
 import type { SubtitleTrack } from "./subtitleChoice";
 
 /** What the player needs from a loaded movie or episode. */
 interface LoadedTitle {
   /** The display title; untrusted text. */
   title: string;
+  /** The answer's `mediaInfo.audioTracks`, passed on by reference like `subtitleTracks`. */
+  audioTracks: AudioTrack[];
   /**
    * The answer's `mediaInfo.subtitleTracks`, passed on by reference and never
    * copied, so `useSubtitle` sees one array identity for the title's life.
@@ -78,6 +81,8 @@ export type PlaybackState =
       resume: boolean;
       /** The title's `mediaInfo.subtitleTracks`; the same array for the title's whole life. */
       subtitleTracks: SubtitleTrack[];
+      /** The title's `mediaInfo.audioTracks`; the same array for the title's whole life. */
+      audioTracks: AudioTrack[];
     }
   | {
       status: "renewing";
@@ -85,6 +90,8 @@ export type PlaybackState =
       title: string;
       /** The title's subtitle tracks, carried unchanged through the renewal. */
       subtitleTracks: SubtitleTrack[];
+      /** The title's audio tracks, carried unchanged through the renewal. */
+      audioTracks: AudioTrack[];
       /** The URL that just failed, kept so the player stays mounted. */
       streamUrl: string;
       /** Where playback stopped, carried to the renewed URL. */
@@ -233,16 +240,18 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
         ? client.getMovie(id, signal).then((movie) => ({
             title: movie.title,
             subtitleTracks: movie.mediaInfo.subtitleTracks,
+            audioTracks: movie.mediaInfo.audioTracks,
           }))
         : client.getEpisode(id, signal).then((episode) => ({
             title: episodeTitle(episode),
             subtitleTracks: episode.mediaInfo.subtitleTracks,
+            audioTracks: episode.mediaInfo.audioTracks,
           }));
     Promise.all([
       loaded,
       client.createStreamUrl(type, id, signal).then(playableUrl),
     ]).then(
-      ([{ title, subtitleTracks }, streamUrl]) => {
+      ([{ title, subtitleTracks, audioTracks }, streamUrl]) => {
         if (!signal.aborted) {
           update({
             status: "ready",
@@ -251,6 +260,7 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
             startAt: 0,
             resume: false,
             subtitleTracks,
+            audioTracks,
           });
         }
       },
@@ -298,7 +308,7 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
       renewedSinceLoad.current = true;
       lastRenewalAt.current = currentTime;
       const resume = failure.playing ?? true;
-      const { title, streamUrl, subtitleTracks } = current;
+      const { title, streamUrl, subtitleTracks, audioTracks } = current;
       const { signal } = controller;
       update({
         status: "renewing",
@@ -306,6 +316,7 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
         streamUrl,
         startAt: currentTime,
         subtitleTracks,
+        audioTracks,
       });
       client
         .createStreamUrl(type, id, signal)
@@ -320,6 +331,7 @@ export function usePlayback(client: ApiClient, item: PlaybackItem): Playback {
                 startAt: currentTime,
                 resume,
                 subtitleTracks,
+                audioTracks,
               });
             }
           },

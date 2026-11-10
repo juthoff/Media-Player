@@ -1,19 +1,32 @@
 # The player
 
-Plays one library item in the browser's own `<video>` element, with a subtitle menu that remembers
-the viewer's choice for the next title. The audio-language menu of #610 is still to come.
+Plays one library item in the browser's own `<video>` element, with a subtitle menu and, where the
+browser can switch audio tracks, an audio-language menu, each remembering the viewer's choice for
+the next title.
 
 ## What's in here
 
 | Path | |
 |---|---|
-| `Player.tsx` | `Player({ title, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles? })`: the title as text and a `<video>` on the signed URL, reporting media errors and resuming at `startAt`; with `subtitles`, the subtitle menu and one `<track>` on the loaded Blob URL. |
-| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, and the subtitle menu and `<track>`. |
+| `Player.tsx` | `Player({ title, streamUrl, onError?, onLoaded?, startAt?, resume?, subtitles?, audio? })`: the title as text and a `<video>` on the signed URL, reporting media errors and resuming at `startAt`; with `subtitles`, the subtitle menu and one `<track>` on the loaded Blob URL; with `audio`, the chosen `audioTracks` entry enabled and the audio menu once metadata shows the browser can switch. |
+| `Player.test.tsx` | The `<video>` attributes, the title rendered as text, the URL never logged or stored, the error, seek and resume hooks, the subtitle menu and `<track>`, and the audio menu against a stubbed `audioTracks`. |
+| `AudioMenu.tsx` | `AudioMenu({ tracks, selected, onSelect, supported })`: a labelled `<select>` of every audio track, unplayable ones disabled with their reason; nothing when unsupported or with fewer than two tracks. |
+| `AudioMenu.test.tsx` | Hidden states, options and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
+| `AudioMenu.stories.tsx` | `SingleTrack`, `SeveralTracks`, `UnplayableTracks`, `RememberedPreference`, `Unsupported`, and the shared `FIXTURE_AUDIO_TRACKS`. |
+| `AudioMenu.stories.test.tsx` | Renders every story: the story names, each state's options, nothing stored. |
+| `audioChoice.ts` | Pure rules `isPlayable`, `initialAudio(tracks, preference)` and `audioLabel(track)`, and the browser seam `browserAudioTracks(video)`, `enableAudioTrack(list, position)` and `enabledAudioTrack(list)`. |
+| `audioChoice.test.ts` | Each selection rule, each label part, and the seam against fake lists. |
+| `audioPreference.ts` | `readAudioPreference` and `writeAudioPreference` on `localStorage` key `media-player.audio-language`: a language tag. |
+| `audioPreference.test.ts` | Round trip, the empty and missing cases, and storage that throws. |
+| `useAudio.ts` | `useAudio(tracks)`: the first choice per title and remembering a new one. |
+| `useAudio.test.ts` | Choice, preference, a new title re-choosing, and a stable `select`. |
+| `languageMatch.ts` | `languageRank(trackTag, preference)` (exact, primary subtag, none), `languageName(tag)` and `isNonEmpty(value)`, shared by both menus. |
+| `languageMatch.test.ts` | Each rank, case, missing tags, and a tag `Intl.DisplayNames` refuses. |
 | `SubtitleMenu.tsx` | `SubtitleMenu({ tracks, selected, onSelect })`: a labelled `<select>` of Off and every track, unavailable ones disabled with their reason; nothing for a title without subtitles. |
 | `SubtitleMenu.test.tsx` | Options, order and labels, disabled tracks, the selected value, `onSelect`, and an untrusted title shown as text. |
 | `SubtitleMenu.stories.tsx` | `NoTracks`, `SeveralTracks`, `UnavailableTracks`, `RememberedPreference`, and the shared `FIXTURE_SUBTITLE_TRACKS`. |
 | `SubtitleMenu.stories.test.tsx` | Renders every story: the story names, each state's options, nothing stored. |
-| `subtitleChoice.ts` | Pure rules: `isNonEmpty`, `isSelectable`, `initialSubtitle(tracks, preference)` and `subtitleLabel(track)`. |
+| `subtitleChoice.ts` | Pure rules: `isSelectable` (and `isNonEmpty`, re-exported from `languageMatch.ts`), `initialSubtitle(tracks, preference)` and `subtitleLabel(track)`. |
 | `subtitleChoice.test.ts` | Each selection rule and each label part, including a language `Intl.DisplayNames` refuses. |
 | `subtitlePreference.ts` | `readSubtitlePreference` and `writeSubtitlePreference` on `localStorage` key `media-player.subtitle-language`: `off` or a language tag. |
 | `subtitlePreference.test.ts` | Round trip, `off`, the empty and missing cases, and storage that throws. |
@@ -23,9 +36,9 @@ the viewer's choice for the next title. The audio-language menu of #610 is still
 | `Player.stories.test.tsx` | Renders every story: one `<video>` on the story's URL, fixture URLs only, markup shown as text, nothing stored. |
 | `usePlayback.ts` | `usePlayback(client, item)`: loads the title and a stream URL in parallel, renews the URL after a media error, and maps failures to `unpaired`, `not-found`, `not-playable` or `failed`. |
 | `usePlayback.test.ts` | The state machine against a fake client: parallel load, renewal, the one-renewal cap, error mapping, abort on unmount and on an item change. |
-| `PlayerPage.tsx` | `PlayerView({ state, subtitles? })`, the stateless rendering of each state, and `PlayerPage({ client, item })`, which feeds it from `usePlayback` and `useSubtitle`. |
-| `PlayerPage.test.tsx` | Each state's markup, the media callbacks, and the page end to end: load, play, renew, a default subtitle shown and turned off, and no URL in storage or the console. |
-| `PlayerPage.stories.tsx` | One story per state: `Loading`, `Playing`, `PlayingWithSubtitles`, `Renewing`, `FetchError`, `NotPlayable`, `Unpaired`, from fixture states. |
+| `PlayerPage.tsx` | `PlayerView({ state, subtitles?, audio? })`, the stateless rendering of each state, and `PlayerPage({ client, item })`, which feeds it from `usePlayback`, `useSubtitle` and `useAudio`. |
+| `PlayerPage.test.tsx` | Each state's markup, the media callbacks, and the page end to end: load, play, renew, a default subtitle shown and turned off, a remembered audio language enabled, and no URL in storage or the console. |
+| `PlayerPage.stories.tsx` | One story per state: `Loading`, `Playing`, `PlayingWithSubtitles`, `PlayingWithAudio`, `Renewing`, `FetchError`, `NotPlayable`, `Unpaired`, from fixture states. |
 | `PlayerPage.stories.test.tsx` | Renders every story: the story names, fixture URLs only, each state's markup, nothing stored. |
 
 ## How it works
@@ -56,6 +69,17 @@ track. It fetches the chosen file, makes a Blob URL, and revokes it (aborting a 
 way) when the choice moves on or the page goes. A choice in the menu is remembered for the next
 title as the track's language, or `off`.
 
+```
+ready.audioTracks ──► useAudio ──initialAudio(tracks, readAudioPreference())──► selected
+<video> loadedmetadata ──► audioTracks.length === tracks.length? ──yes──► enable [selected], show AudioMenu
+AudioMenu ──onSelect──► select(position) ──► writeAudioPreference(language) ──► enable [position]
+```
+
+`useAudio` chooses once per title, the same way: the remembered language, else the file's default
+track. `Player` does the switching. Each time the `<video>` loads metadata, a renewed URL included,
+it checks the browser's `audioTracks`, enables the chosen entry and turns the others off. It does
+this again on every new choice.
+
 ## Design
 
 - **Direct play only** ([ADR 0005](../../../docs/decisions/0005-direct-play-only.md)). No
@@ -80,8 +104,24 @@ title as the track's language, or `off`.
   ([ADR 0019](../../../docs/decisions/0019-select-tracks-in-the-player-and-convert-subtitles-once-at-scan-time.md)):
   the stream URL is the same for every audio and subtitle
   track. Subtitles arrive through `getSubtitle` with the device token and are attached as Blob URL
-  `<track>`s ([ADR 0025](../../../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md)); audio switching will use `video.audioTracks`
+  `<track>`s ([ADR 0025](../../../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md)); audio switching uses `video.audioTracks`
   where the browser has it, which today means Safari.
+- **The audio menu shows only where switching works.** `lib.dom` does not declare `audioTracks`, so
+  `audioChoice.ts` declares the little the player uses. The menu appears only after metadata loads,
+  and only if the browser's list has exactly as many entries as `mediaInfo.audioTracks`. Tracks are
+  matched by position, so a list of another length cannot be trusted to line up and is left alone.
+  Any other browser plays the file's default track with no menu and no error. A title with one
+  track has nothing to choose, so it shows no menu either. Check a change here by eye in Safari.
+- **The audio choice is reapplied on every load.** A new `src`, which includes a renewed URL,
+  rebuilds Safari's track list on the file's default, so `loadedmetadata` enables the chosen track
+  again.
+- **Safari's own audio picker counts as a choice.** Its native controls can switch audio behind
+  the menu, so `Player` listens for the list's `change` event and reports any other track it
+  finds enabled through `onSelect`. The menu and the remembered language then follow, and the next
+  load does not undo the switch. A position outside the list is ignored rather than turning every
+  track off.
+- **Within one language rank, the file's `default` track wins**, so a remembered `en` starts on the
+  main English track, not on a commentary listed before it.
 - **Tracks are identified by position, not id.** A subtitle id is content-addressed, so two tracks
   with the same text share one (the contract). Only the chosen track is fetched, and one `<track>`
   is mounted, keyed on its Blob URL, because browsers do not reliably reload a `<track>` whose
@@ -91,11 +131,17 @@ title as the track's language, or `off`.
   `Player` sets the mounted track's `mode` to `showing`. Safari's own caption button in the native
   controls can still switch tracks behind the menu's back; the menu then shows the last choice made
   in it, not what is on screen. Check a change here by eye in Safari.
-- **A remembered language the title lacks means off**, not the file's default: the viewer chose a
-  language, not whatever the file prefers. A plain track in that language wins over forced or SDH
-  ones. A track without a language leaves the remembered choice alone.
+- **A remembered language matches its primary subtag too** (#654). The exact tag wins. Failing
+  that, a track with the same primary subtag is chosen, in either direction: `pt-BR` finds `pt`, and
+  `pt` finds `pt-BR`. A viewer who chose a regional variant still wants the language over nothing.
+  Both menus share this rule through `languageMatch.ts`.
+- **A remembered subtitle language the title lacks means off**, not the file's default: the viewer
+  chose a language, not whatever the file prefers. A plain track in that language wins over forced
+  or SDH ones. A track without a language leaves the remembered choice alone. **Audio cannot be
+  off**, so a remembered audio language the title lacks falls back to the file's default track.
 - **Nothing is dropped silently.** A subtitle the server could not convert, or has not converted
-  yet, is a disabled option that says why.
+  yet, is a disabled option that says why. So is an audio track whose `playable` is false; the
+  contract forbids offering one.
 
 ## Not covered here
 

@@ -58,6 +58,14 @@
  *     `mediaInfo.subtitleTracks`.
  * 19. A renewal keeps the same subtitle tracks: `state.subtitleTracks` while
  *     renewing and once renewed is the identical array.
+ * 20. The ready state carries the title's audio tracks: `state.audioTracks`
+ *     is the very array of the movie's and of the episode's
+ *     `mediaInfo.audioTracks`.
+ * 21. A renewal keeps the same audio tracks: `state.audioTracks` while
+ *     renewing and once renewed is the identical array.
+ *
+ * Every full-state `toEqual` above also expects `audioTracks: []`, the
+ * fixtures' empty list.
  *
  * Out of scope: rendering (see `PlayerPage.test.tsx`), and the HTTP mapping of
  * errors, which `api/client.test.ts` covers; the `ApiError`s here are produced
@@ -152,6 +160,30 @@ const SUBTITLED_MOVIE: Movie = {
   updatedAt: "2026-08-01T09:00:00Z",
 };
 
+/** The audio tracks of {@link DUBBED_MOVIE} and {@link DUBBED_EPISODE}. */
+const AUDIO_TRACKS: Movie["mediaInfo"]["audioTracks"] = [
+  {
+    index: 1,
+    language: "en",
+    default: true,
+    forced: false,
+    playable: true,
+  },
+  {
+    index: 2,
+    language: "de",
+    default: false,
+    forced: false,
+    playable: true,
+  },
+];
+
+/** {@link MOVIE} with two audio tracks, so the state can be seen carrying them. */
+const DUBBED_MOVIE: Movie = {
+  ...MOVIE,
+  mediaInfo: { ...MEDIA_INFO, audioTracks: AUDIO_TRACKS },
+};
+
 /** A second movie, the item a rerender switches to. */
 const OTHER_MOVIE: Movie = { ...MOVIE, id: "43", title: "Brief Encounter" };
 
@@ -173,6 +205,12 @@ const EPISODE: Episode = {
 const SUBTITLED_EPISODE: Episode = {
   ...EPISODE,
   mediaInfo: { ...MEDIA_INFO, subtitleTracks: SUBTITLE_TRACKS },
+};
+
+/** {@link EPISODE} with two audio tracks, so the state can be seen carrying them. */
+const DUBBED_EPISODE: Episode = {
+  ...EPISODE,
+  mediaInfo: { ...MEDIA_INFO, audioTracks: AUDIO_TRACKS },
 };
 
 /**
@@ -364,6 +402,7 @@ describe("usePlayback", () => {
       startAt: 0,
       resume: false,
       subtitleTracks: [],
+      audioTracks: [],
     });
   });
 
@@ -411,6 +450,7 @@ describe("usePlayback", () => {
       streamUrl: FIRST_URL,
       startAt: 12.5,
       subtitleTracks: [],
+      audioTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
     expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
@@ -430,6 +470,7 @@ describe("usePlayback", () => {
       startAt: 12.5,
       resume: true,
       subtitleTracks: [],
+      audioTracks: [],
     });
   });
 
@@ -476,6 +517,7 @@ describe("usePlayback", () => {
       streamUrl: SECOND_URL,
       startAt: 600,
       subtitleTracks: [],
+      audioTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(3);
 
@@ -490,6 +532,7 @@ describe("usePlayback", () => {
       startAt: 600,
       resume: true,
       subtitleTracks: [],
+      audioTracks: [],
     });
   });
 
@@ -622,6 +665,7 @@ describe("usePlayback", () => {
       startAt: 0,
       resume: false,
       subtitleTracks: [],
+      audioTracks: [],
     });
   });
 
@@ -654,6 +698,7 @@ describe("usePlayback", () => {
       startAt: 0,
       resume: false,
       subtitleTracks: [],
+      audioTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
   });
@@ -704,6 +749,7 @@ describe("usePlayback", () => {
         startAt: 12.5,
         resume,
         subtitleTracks: [],
+        audioTracks: [],
       });
     },
   );
@@ -800,6 +846,7 @@ describe("usePlayback", () => {
       streamUrl: THIRD_URL,
       startAt: 12.5,
       subtitleTracks: [],
+      audioTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(4);
     expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
@@ -863,5 +910,60 @@ describe("usePlayback", () => {
     expect(
       renewed.status === "ready" ? renewed.subtitleTracks : undefined,
     ).toBe(SUBTITLE_TRACKS);
+  });
+
+  it.each([
+    { label: "movie", item: MOVIE_ITEM, answer: DUBBED_MOVIE },
+    {
+      label: "episode",
+      item: { type: "episode", id: "7" } as PlaybackItem,
+      answer: DUBBED_EPISODE,
+    },
+  ])(
+    "carries the $label's own audio tracks in the ready state",
+    async ({ item, answer }) => {
+      // Asserts: state.status; state.audioTracks is the answer's mediaInfo.audioTracks array.
+      const fake = fakeClient();
+
+      const { result } = renderPlayback(fake, item);
+      await act(async () => {
+        nth(fake.metadata, 0).resolve(answer);
+        nth(fake.streams, 0).resolve(stream(FIRST_URL));
+      });
+
+      const { state } = result.current;
+      expect(state.status).toBe("ready");
+      expect(state.status === "ready" ? state.audioTracks : undefined).toBe(
+        AUDIO_TRACKS,
+      );
+    },
+  );
+
+  it("keeps the same audio tracks while renewing and once renewed", async () => {
+    // Asserts: state.audioTracks identity while renewing and after renewal.
+    const fake = fakeClient();
+    const { result } = renderPlayback(fake, MOVIE_ITEM);
+    await act(async () => {
+      nth(fake.metadata, 0).resolve(DUBBED_MOVIE);
+      nth(fake.streams, 0).resolve(stream(FIRST_URL));
+    });
+
+    act(() => {
+      result.current.onMediaError(12.5);
+    });
+    const renewing = result.current.state;
+    expect(renewing.status).toBe("renewing");
+    expect(
+      renewing.status === "renewing" ? renewing.audioTracks : undefined,
+    ).toBe(AUDIO_TRACKS);
+
+    await act(async () => {
+      nth(fake.streams, 1).resolve(stream(SECOND_URL));
+    });
+    const renewed = result.current.state;
+    expect(renewed.status).toBe("ready");
+    expect(renewed.status === "ready" ? renewed.audioTracks : undefined).toBe(
+      AUDIO_TRACKS,
+    );
   });
 });

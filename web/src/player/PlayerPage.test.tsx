@@ -38,6 +38,11 @@
  * 13. A renewal keeps the subtitle: the `<track>`'s `src` and the combobox
  *     named `Subtitles` while renewing and once renewed, the number of
  *     `getSubtitle` calls (one) and of `revokeObjectURL` calls (none).
+ * 14. The page plays the remembered audio language and remembers a new one:
+ *     with `de` stored and English the file's default, after `loadedmetadata`
+ *     each browser track's `enabled` and the combobox named `Audio`'s
+ *     `value`; after choosing English, the stored audio preference and each
+ *     browser track's `enabled`.
  *
  * Out of scope: the state machine itself (`usePlayback.test.ts`), real
  * playback (jsdom plays no media), and HTTP (`api/client.test.ts`).
@@ -264,6 +269,7 @@ describe("PlayerView", () => {
           startAt: 0,
           resume: false,
           subtitleTracks: [],
+          audioTracks: [],
         }}
       />,
     );
@@ -284,6 +290,7 @@ describe("PlayerView", () => {
           streamUrl: FIRST_URL,
           startAt: 12,
           subtitleTracks: [],
+          audioTracks: [],
         }}
       />,
     );
@@ -318,6 +325,7 @@ describe("PlayerView", () => {
           startAt: 0,
           resume: false,
           subtitleTracks: [],
+          audioTracks: [],
         }}
         onMediaError={onMediaError}
         onMediaLoaded={onMediaLoaded}
@@ -355,6 +363,7 @@ describe("PlayerView", () => {
           startAt: 30,
           resume: true,
           subtitleTracks: [],
+          audioTracks: [],
         }}
       />,
     );
@@ -383,6 +392,7 @@ describe("PlayerView", () => {
           startAt: 0,
           resume: false,
           subtitleTracks: [],
+          audioTracks: [],
         }}
         onMediaError={onMediaError}
       />,
@@ -397,6 +407,7 @@ describe("PlayerView", () => {
           streamUrl: FIRST_URL,
           startAt: 12,
           subtitleTracks: [],
+          audioTracks: [],
         }}
         onMediaError={onMediaError}
       />,
@@ -417,6 +428,7 @@ describe("PlayerView", () => {
           startAt: 12,
           resume: true,
           subtitleTracks: [],
+          audioTracks: [],
         }}
         onMediaError={onMediaError}
       />,
@@ -546,6 +558,7 @@ describe("PlayerView subtitles", () => {
           startAt: 0,
           resume: false,
           subtitleTracks: SUBTITLE_TRACKS,
+          audioTracks: [],
         }}
         subtitles={{
           tracks: SUBTITLE_TRACKS,
@@ -668,5 +681,70 @@ describe("PlayerPage subtitles", () => {
     expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
     expect(getSubtitle).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).not.toHaveBeenCalled();
+  });
+});
+
+/** The audio tracks of {@link DUBBED_MOVIE}: English (the file's default) and German. */
+const AUDIO_TRACKS: Movie["mediaInfo"]["audioTracks"] = [
+  { index: 1, language: "en", default: true, forced: false, playable: true },
+  { index: 2, language: "de", default: false, forced: false, playable: true },
+];
+
+/** {@link MOVIE} with two audio tracks for the page to choose between. */
+const DUBBED_MOVIE: Movie = {
+  ...MOVIE,
+  mediaInfo: { ...MOVIE.mediaInfo, audioTracks: AUDIO_TRACKS },
+};
+
+/**
+ * The `localStorage` key the audio preference lives under, spelled out rather
+ * than imported from `audioPreference` so this file still loads, and its other
+ * tests still run, before that module exists.
+ */
+const AUDIO_PREFERENCE_KEY = "media-player.audio-language";
+
+describe("PlayerPage audio", () => {
+  it("plays the remembered audio language once metadata loads and remembers a new choice", async () => {
+    // Asserts: each browser track's enabled flag and the Audio combobox's value; the stored preference after choosing English.
+    localStorage.setItem(AUDIO_PREFERENCE_KEY, "de");
+    const client: ApiClient = {
+      getMovie: vi.fn<ApiClient["getMovie"]>().mockResolvedValue(DUBBED_MOVIE),
+      getEpisode: vi
+        .fn<ApiClient["getEpisode"]>()
+        .mockRejectedValue(new Error("not an episode test")),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockResolvedValue(stream(FIRST_URL)),
+      getSubtitle: vi
+        .fn<ApiClient["getSubtitle"]>()
+        .mockRejectedValue(new Error("DUBBED_MOVIE has no subtitle tracks")),
+    };
+    const { container } = render(<PlayerPage client={client} item={ITEM} />);
+    await waitFor(() => expect(videoSrc(container)).toBe(FIRST_URL));
+    const video = onlyVideo(container);
+    // Safari's AudioTrackList, starting on the file's default track.
+    const browserTracks = [{ enabled: true }, { enabled: false }];
+    Object.defineProperty(video, "audioTracks", {
+      value: browserTracks,
+      configurable: true,
+    });
+
+    fireEvent.loadedMetadata(video);
+
+    expect(browserTracks.map((entry) => entry.enabled)).toEqual([false, true]);
+    const select = screen.getByRole("combobox", {
+      name: "Audio",
+    }) as HTMLSelectElement;
+    expect(select.value).toBe("1");
+
+    fireEvent.change(select, { target: { value: "0" } });
+
+    expect(localStorage.getItem(AUDIO_PREFERENCE_KEY)).toBe("en");
+    await waitFor(() =>
+      expect(browserTracks.map((entry) => entry.enabled)).toEqual([
+        true,
+        false,
+      ]),
+    );
   });
 });

@@ -27,6 +27,17 @@
  *     language, a null language, and a tag `Intl.DisplayNames` refuses.
  * 12. Only a non-empty string counts as text: the return of `isNonEmpty` for
  *     a string, an empty string, null and undefined.
+ * 13. A remembered regional tag finds the plain language and the reverse:
+ *     the position returned for `pt-BR` over a `pt` track and for `pt` over a
+ *     `pt-BR` track.
+ * 14. A remembered tag matches whatever its case: the position returned for
+ *     `PT-br` over a `pt-BR` track.
+ * 15. An exact match beats one on the primary subtag even when listed later:
+ *     the position returned for `pt-BR` over `[pt, pt-BR]`.
+ * 16. Within a rank a plain track beats forced and SDH ones: the position
+ *     returned for `pt` when only `pt-BR` tracks exist, forced and SDH first.
+ * 17. The ranking order is exact plain, exact any, primary plain, primary
+ *     any: the position returned as each better candidate is added.
  *
  * Out of scope: rendering (`SubtitleMenu.test.tsx`), storage
  * (`subtitlePreference.test.ts`); both functions are pure, so there are no
@@ -153,6 +164,72 @@ describe("initialSubtitle", () => {
       expect(initialSubtitle([], preference)).toBeNull();
     },
   );
+
+  it("picks a plain pt track for a remembered pt-BR", () => {
+    // Asserts: the returned position is the pt track's.
+    const tracks = [
+      track({ id: "sb_en", language: "en", default: true }),
+      track({ id: "sb_pt", language: "pt" }),
+    ];
+
+    expect(initialSubtitle(tracks, "pt-BR")).toBe(1);
+  });
+
+  it("picks a pt-BR track for a remembered pt", () => {
+    // Asserts: the returned position is the pt-BR track's.
+    const tracks = [
+      track({ id: "sb_en", language: "en", default: true }),
+      track({ id: "sb_pt_br", language: "pt-BR" }),
+    ];
+
+    expect(initialSubtitle(tracks, "pt")).toBe(1);
+  });
+
+  it("matches a remembered tag whatever its case", () => {
+    // Asserts: the returned position is the pt-BR track's.
+    const tracks = [
+      track({ id: "sb_en", language: "en", default: true }),
+      track({ id: "sb_pt_br", language: "pt-BR" }),
+    ];
+
+    expect(initialSubtitle(tracks, "PT-br")).toBe(1);
+  });
+
+  it("prefers the exact tag over a primary-subtag match listed before it", () => {
+    // Asserts: the returned position is the later, exact pt-BR track's.
+    const tracks = [
+      track({ id: "sb_pt", language: "pt" }),
+      track({ id: "sb_pt_br", language: "pt-BR" }),
+    ];
+
+    expect(initialSubtitle(tracks, "pt-BR")).toBe(1);
+  });
+
+  it("prefers a plain track among primary-subtag matches over forced and SDH ones", () => {
+    // Asserts: the returned position is the plain pt-BR track's.
+    const tracks = [
+      track({ id: "sb_pt_br_forced", language: "pt-BR", forced: true }),
+      track({ id: "sb_pt_br_sdh", language: "pt-BR", hearingImpaired: true }),
+      track({ id: "sb_pt_br", language: "pt-BR" }),
+    ];
+
+    expect(initialSubtitle(tracks, "pt")).toBe(2);
+  });
+
+  it("ranks exact plain over exact any over primary plain over primary any", () => {
+    // Asserts: the returned position as each better candidate joins the list.
+    const primaryAny = track({ id: "sb_pa", language: "pt-BR", forced: true });
+    const primaryPlain = track({ id: "sb_pp", language: "pt-PT" });
+    const exactAny = track({ id: "sb_ea", language: "pt", forced: true });
+    const exactPlain = track({ id: "sb_ep", language: "pt" });
+
+    expect(initialSubtitle([primaryAny], "pt")).toBe(0);
+    expect(initialSubtitle([primaryAny, primaryPlain], "pt")).toBe(1);
+    expect(initialSubtitle([primaryAny, primaryPlain, exactAny], "pt")).toBe(2);
+    expect(
+      initialSubtitle([primaryAny, primaryPlain, exactAny, exactPlain], "pt"),
+    ).toBe(3);
+  });
 });
 
 describe("subtitleLabel", () => {

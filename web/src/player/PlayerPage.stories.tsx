@@ -1,9 +1,9 @@
 /**
  * Storybook stories for {@link PlayerView}, one per playback state the player
  * page renders: loading, playing, renewing an expired URL, and each failure
- * the viewer is told about. One more, `PlayingWithSubtitles`, shows the
- * subtitle menu in place on the page. The menu's own states are in
- * `SubtitleMenu.stories.tsx`.
+ * the viewer is told about. Two more, `PlayingWithSubtitles` and
+ * `PlayingWithAudio`, show the track menus in place on the page. The menus'
+ * own states are in `SubtitleMenu.stories.tsx` and `AudioMenu.stories.tsx`.
  *
  * The stories drive the stateless view with fixture states, so no story makes
  * a request or holds a signed stream URL (`.claude/rules/web.md`).
@@ -18,6 +18,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 
 import { fn } from "storybook/test";
 
+import { FIXTURE_AUDIO_TRACKS } from "./AudioMenu.stories";
 import { FIXTURE_STREAM_URL } from "./Player.stories";
 import { PlayerView } from "./PlayerPage";
 import { FIXTURE_SUBTITLE_TRACKS } from "./SubtitleMenu.stories";
@@ -50,6 +51,34 @@ export const Playing: Story = {
       startAt: 0,
       resume: false,
       subtitleTracks: [],
+      audioTracks: [],
+    },
+  },
+};
+
+/**
+ * Playing a title with several audio tracks, the default English one chosen.
+ * The menu appears only once the video's metadata shows the browser can switch
+ * tracks, and the fixture URL loads no metadata in any browser, so the menu
+ * never shows here: this story checks the page around it. The menu's own
+ * states are in `AudioMenu.stories.tsx`; the menu in place is checked by eye
+ * in Safari against a real title.
+ */
+export const PlayingWithAudio: Story = {
+  args: {
+    state: {
+      status: "ready",
+      title: FIXTURE_TITLE,
+      streamUrl: FIXTURE_STREAM_URL,
+      startAt: 0,
+      resume: false,
+      subtitleTracks: [],
+      audioTracks: FIXTURE_AUDIO_TRACKS,
+    },
+    audio: {
+      tracks: FIXTURE_AUDIO_TRACKS,
+      selected: 0,
+      onSelect: fn(),
     },
   },
 };
@@ -68,6 +97,7 @@ export const PlayingWithSubtitles: Story = {
       startAt: 0,
       resume: false,
       subtitleTracks: FIXTURE_SUBTITLE_TRACKS,
+      audioTracks: [],
     },
     subtitles: {
       tracks: FIXTURE_SUBTITLE_TRACKS,
@@ -88,6 +118,7 @@ export const Renewing: Story = {
       streamUrl: FIXTURE_STREAM_URL,
       startAt: 1312,
       subtitleTracks: [],
+      audioTracks: [],
     },
   },
 };

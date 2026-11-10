@@ -45,6 +45,37 @@
  *     renders: the number of `<track>` elements and its `src`, with no throw.
  * 18. A track whose language is an empty string omits `srclang`: the presence
  *     of `srclang` and the `label` attribute.
+ * 19. Without `audio` there is no Audio menu, even once metadata loads with a
+ *     browser track list: the combobox named `Audio` is absent.
+ * 20. With `audio`, no Audio menu before `loadedmetadata`: the combobox named
+ *     `Audio` is absent and no `enabled` flag has moved.
+ * 21. After `loadedmetadata` with a browser list as long as `tracks`, the menu
+ *     shows the choice and the browser plays it: the combobox named `Audio`,
+ *     its `value`, and each list entry's `enabled`.
+ * 22. A browser without `audioTracks` gets no menu and no throw: the combobox
+ *     named `Audio` is absent after `loadedmetadata`.
+ * 23. A browser list whose length differs from `tracks` is left alone: the
+ *     combobox named `Audio` is absent and each entry's `enabled` unchanged.
+ * 24. A new `selected` moves the browser's enabled track: each entry's
+ *     `enabled` and the Audio combobox's `value` after a rerender.
+ * 25. A new stream URL's rebuilt list gets the choice once its metadata
+ *     loads: each entry of the fresh list's `enabled`.
+ * 26. The menu reports a choice: `onSelect`'s call count and argument.
+ * 27. A track switched in Safari's native picker is reported as the choice:
+ *     `onSelect`'s call count and argument after the list's `change` event;
+ *     a `change` that leaves the chosen track playing reports nothing, and
+ *     none is reported after unmount.
+ * 28. A browser list that stops lining up after load hides the menu: the
+ *     combobox named `Audio` after a rerender whose `tracks` has another
+ *     length.
+ * 29. Removing `audio` after load hides the menu, and giving it back does not
+ *     show it again before the next `loadedmetadata`: the combobox named
+ *     `Audio` after each rerender, and after a fresh `loadedmetadata`.
+ * 30. `selected` null after load (every track unplayable) still shows the
+ *     menu and switches nothing: the combobox named `Audio`, its `value` (""),
+ *     and each entry's `enabled`.
+ * 31. A native `change` that leaves no track enabled reports nothing:
+ *     `onSelect`'s call count.
  */
 import type { components } from "@media-player/api-client";
 import {
@@ -599,5 +630,441 @@ describe("Player subtitle track mode", () => {
     expect(tracks.length).toBe(1);
     expect(tracks[0]?.getAttribute("src")).toBe(SUBTITLE_SRC);
     expect(() => unmount()).not.toThrow();
+  });
+});
+
+/** One audio track as `mediaInfo.audioTracks` lists it. */
+type AudioTrack = components["schemas"]["AudioTrack"];
+
+/** A playable default English stereo track and a playable German 5.1 one. */
+const AUDIO_TRACKS: AudioTrack[] = [
+  {
+    index: 1,
+    language: "en",
+    channels: 2,
+    default: true,
+    forced: false,
+    playable: true,
+  },
+  {
+    index: 2,
+    language: "de",
+    channels: 6,
+    default: false,
+    forced: false,
+    playable: true,
+  },
+];
+
+/** One entry of a stubbed `video.audioTracks`: only `enabled` matters to the player. */
+interface FakeBrowserTrack {
+  /** Whether the browser plays this track. */
+  enabled: boolean;
+}
+
+/**
+ * Gives `video` an own `audioTracks`, standing in for Safari's
+ * `AudioTrackList` (jsdom's is an empty array). Configurable, so a later call
+ * can replace it as Safari rebuilds the list for a new `src`.
+ *
+ * @param video - The rendered element.
+ * @param list - The fake list, or undefined for a browser without one.
+ */
+function stubAudioTracks(
+  video: HTMLVideoElement,
+  list: FakeBrowserTrack[] | undefined,
+): void {
+  Object.defineProperty(video, "audioTracks", {
+    value: list,
+    configurable: true,
+  });
+}
+
+/**
+ * A fresh fake browser list with the first entry enabled, as a browser
+ * starts out on the file's default track.
+ *
+ * @param length - How many entries the list holds.
+ * @returns The list.
+ */
+function browserList(length: number): FakeBrowserTrack[] {
+  return Array.from({ length }, (_, position) => ({
+    enabled: position === 0,
+  }));
+}
+
+/**
+ * Reads every entry's `enabled` flag, so one `toEqual` checks them all.
+ *
+ * @param list - The fake list.
+ * @returns The flags, in order.
+ */
+function enabledFlags(list: FakeBrowserTrack[]): boolean[] {
+  return list.map((entry) => entry.enabled);
+}
+
+/**
+ * Returns the Audio combobox, or null when it is not rendered.
+ *
+ * @returns The select labelled `Audio`, or null.
+ */
+function audioMenu(): HTMLSelectElement | null {
+  return screen.queryByRole("combobox", {
+    name: "Audio",
+  }) as HTMLSelectElement | null;
+}
+
+describe("Player audio", () => {
+  it("shows no Audio menu without the audio prop, even once metadata loads", () => {
+    // Asserts: the combobox named Audio is absent.
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, browserList(2));
+
+    fireEvent.loadedMetadata(video);
+
+    expect(audioMenu()).toBeNull();
+  });
+
+  it("shows no Audio menu and switches nothing before metadata loads", () => {
+    // Asserts: the combobox named Audio is absent; enabled flags unchanged.
+    const list = browserList(2);
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect: vi.fn() }}
+      />,
+    );
+    stubAudioTracks(onlyVideo(container), list);
+
+    expect(audioMenu()).toBeNull();
+    expect(enabledFlags(list)).toEqual([true, false]);
+  });
+
+  it("shows the Audio menu on the choice and enables only that browser track once metadata loads", () => {
+    // Asserts: the combobox named Audio and its value; each list entry's enabled flag.
+    const list = browserList(2);
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect: vi.fn() }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+
+    fireEvent.loadedMetadata(video);
+
+    expect(audioMenu()?.value).toBe("1");
+    expect(enabledFlags(list)).toEqual([false, true]);
+  });
+
+  it("shows no Audio menu and does not throw for a browser without audioTracks", () => {
+    // Asserts: no throw on loadedmetadata; the combobox named Audio is absent.
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect: vi.fn() }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, undefined);
+
+    expect(() => fireEvent.loadedMetadata(video)).not.toThrow();
+    expect(audioMenu()).toBeNull();
+  });
+
+  it("leaves a browser list that does not match the tracks alone and shows no menu", () => {
+    // Asserts: the combobox named Audio is absent; each entry's enabled flag unchanged.
+    const list = [{ enabled: true }, { enabled: false }, { enabled: true }];
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect: vi.fn() }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+
+    fireEvent.loadedMetadata(video);
+
+    expect(audioMenu()).toBeNull();
+    expect(enabledFlags(list)).toEqual([true, false, true]);
+  });
+
+  it("moves the enabled browser track when the selection changes", () => {
+    // Asserts: each list entry's enabled flag after a rerender with selected 0.
+    const list = browserList(2);
+    const { container, rerender } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect: vi.fn() }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+    fireEvent.loadedMetadata(video);
+    expect(enabledFlags(list)).toEqual([false, true]);
+
+    rerender(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 0, onSelect: vi.fn() }}
+      />,
+    );
+
+    expect(enabledFlags(list)).toEqual([true, false]);
+    expect(audioMenu()?.value).toBe("0");
+  });
+
+  it("applies the choice to the list a new stream URL rebuilds once its metadata loads", () => {
+    // Asserts: each entry of the fresh list's enabled flag.
+    const audio = { tracks: AUDIO_TRACKS, selected: 1, onSelect: vi.fn() };
+    const { container, rerender } = render(
+      <Player title="Film" streamUrl={STREAM_URL} audio={audio} />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, browserList(2));
+    fireEvent.loadedMetadata(video);
+
+    rerender(
+      <Player title="Film" streamUrl="/stream/renewed.sig" audio={audio} />,
+    );
+    const fresh = browserList(2);
+    stubAudioTracks(video, fresh);
+    fireEvent.loadedMetadata(video);
+
+    expect(enabledFlags(fresh)).toEqual([false, true]);
+  });
+
+  it("reports the viewer's choice from the Audio menu", () => {
+    // Asserts: onSelect call count and argument.
+    const onSelect = vi.fn();
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, browserList(2));
+    fireEvent.loadedMetadata(video);
+
+    const menu = audioMenu();
+    if (menu === null) {
+      throw new Error("expected the Audio menu after loadedmetadata");
+    }
+    fireEvent.change(menu, { target: { value: "0" } });
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(0);
+  });
+});
+
+describe("Player audio after metadata has loaded", () => {
+  it("hides the Audio menu once the tracks no longer line up with the browser's list", () => {
+    // Asserts: the combobox named Audio before and after a rerender with three tracks.
+    const { container, rerender } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 0, onSelect: vi.fn() }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, browserList(2));
+    fireEvent.loadedMetadata(video);
+    expect(audioMenu()).not.toBeNull();
+
+    const third: AudioTrack = {
+      index: 3,
+      language: "fr",
+      default: false,
+      forced: false,
+      playable: true,
+    };
+    rerender(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{
+          tracks: [...AUDIO_TRACKS, third],
+          selected: 0,
+          onSelect: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(audioMenu()).toBeNull();
+  });
+
+  it("hides the Audio menu when audio is removed, and waits for the next load once it returns", () => {
+    // Asserts: the combobox named Audio after removal, after re-adding, and after a new loadedmetadata.
+    const audio = { tracks: AUDIO_TRACKS, selected: 0, onSelect: vi.fn() };
+    const { container, rerender } = render(
+      <Player title="Film" streamUrl={STREAM_URL} audio={audio} />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, browserList(2));
+    fireEvent.loadedMetadata(video);
+    expect(audioMenu()).not.toBeNull();
+
+    rerender(<Player title="Film" streamUrl={STREAM_URL} />);
+    expect(audioMenu()).toBeNull();
+
+    rerender(<Player title="Film" streamUrl={STREAM_URL} audio={audio} />);
+    expect(audioMenu()).toBeNull();
+
+    fireEvent.loadedMetadata(video);
+    expect(audioMenu()).not.toBeNull();
+  });
+
+  it("shows the Audio menu with no value and moves no track when no track is playable", () => {
+    // Asserts: the combobox named Audio and its value; each entry's enabled flag.
+    // Every track unplayable, as the only case in which useAudio chooses null.
+    const unplayable = AUDIO_TRACKS.map((entry) => ({
+      ...entry,
+      playable: false,
+    }));
+    const list = browserList(2);
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: unplayable, selected: null, onSelect: vi.fn() }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+
+    fireEvent.loadedMetadata(video);
+
+    expect(audioMenu()?.value).toBe("");
+    expect(enabledFlags(list)).toEqual([true, false]);
+  });
+});
+
+/**
+ * A fake browser list that, like Safari's `AudioTrackList`, can be listened
+ * to for `change`, with a way to fire that event as the native picker would.
+ *
+ * @param length - How many entries the list holds; the first starts enabled.
+ * @returns The list and a function that dispatches its `change` event.
+ */
+function eventedBrowserList(length: number): {
+  list: FakeBrowserTrack[];
+  fireChange: () => void;
+} {
+  const target = new EventTarget();
+  const list = Object.assign(browserList(length), {
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
+  });
+  return {
+    list,
+    fireChange: () => {
+      act(() => {
+        target.dispatchEvent(new Event("change"));
+      });
+    },
+  };
+}
+
+describe("Player audio switched in the native controls", () => {
+  it("reports a track Safari's own picker switched to as the viewer's choice", () => {
+    // Asserts: onSelect call count and argument after the list's change event.
+    const onSelect = vi.fn();
+    const { list, fireChange } = eventedBrowserList(2);
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+    fireEvent.loadedMetadata(video);
+
+    list[0] = { enabled: true };
+    list[1] = { enabled: false };
+    fireChange();
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(0);
+  });
+
+  it("reports nothing when the change leaves the chosen track playing", () => {
+    // Asserts: onSelect is not called for the player's own switch.
+    const onSelect = vi.fn();
+    const { list, fireChange } = eventedBrowserList(2);
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+    fireEvent.loadedMetadata(video);
+
+    fireChange();
+
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("reports nothing when the change leaves no track enabled", () => {
+    // Asserts: onSelect is not called when the list has no enabled entry.
+    const onSelect = vi.fn();
+    const { list, fireChange } = eventedBrowserList(2);
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+    fireEvent.loadedMetadata(video);
+
+    list[0] = { enabled: false };
+    list[1] = { enabled: false };
+    fireChange();
+
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("stops listening once the player unmounts", () => {
+    // Asserts: onSelect is not called for a change after unmount.
+    const onSelect = vi.fn();
+    const { list, fireChange } = eventedBrowserList(2);
+    const { container, unmount } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        audio={{ tracks: AUDIO_TRACKS, selected: 1, onSelect }}
+      />,
+    );
+    const video = onlyVideo(container);
+    stubAudioTracks(video, list);
+    fireEvent.loadedMetadata(video);
+    unmount();
+
+    list[0] = { enabled: true };
+    list[1] = { enabled: false };
+    fireChange();
+
+    expect(onSelect).not.toHaveBeenCalled();
   });
 });
