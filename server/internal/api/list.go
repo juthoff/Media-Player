@@ -24,8 +24,8 @@ const listBufferSize = 32 << 10
 // each row is converted and marshalled, so the only full-length value this
 // request holds is rows itself, which storage handed over. Building a slice of
 // the generated type and handing that to writeJSON — the obvious shape — holds
-// two more: that slice, and the buffer json.Encoder marshals the whole value into
-// before writing it. On a Pi with a gigabyte of memory and a library of a few
+// two more: that slice, and the buffer json.Marshal builds of the whole value
+// before writeJSON writes it. On a Pi with a gigabyte of memory and a library of a few
 // thousand titles, those copies are the difference #66 is about; the contract has
 // no paging to bound them instead.
 //
@@ -79,8 +79,8 @@ func writeList[D, G any](s *Server, w http.ResponseWriter, r *http.Request,
 		}
 		total++
 	}
-	// The trailing newline matches json.Encoder.Encode, which ends every
-	// writeJSON body with one.
+	// The trailing newline matches writeJSON, which ends every body with one
+	// as json.Encoder.Encode did.
 	_, _ = out.WriteString(`],"total":` + strconv.Itoa(total) + "}\n")
 	if err := out.Flush(); err != nil {
 		fail(err)

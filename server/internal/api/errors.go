@@ -67,22 +67,48 @@ const (
 // as net/http's header limit allows.
 const maxLoggedHostBytes = 255
 
+// internalErrorMessage is the fixed sentence every 500 carries, whatever failed.
+const internalErrorMessage = "the request could not be completed"
+
+// encodeFailureBody is the 500 body writeJSON falls back to when the value it
+// was handed cannot be encoded, marshalled once here so the fallback can
+// neither fail in turn nor recurse into writeJSON.
+var encodeFailureBody = func() []byte {
+	body, err := json.Marshal(gen.Error{Code: codeInternal, Message: internalErrorMessage})
+	if err != nil {
+		panic("api: marshalling the fixed internal error body: " + err.Error())
+	}
+	return append(body, '\n')
+}()
+
 // writeJSON writes v as a JSON response with the given status.
 //
-// An encoding failure cannot be reported to the client: the status line and
-// headers have already gone out by the time the encoder runs, so there is no
-// way to turn the result into an error response. It is logged instead, which is
-// the only remaining honest option. What the client sees is a status and a
-// content type with an empty body rather than a truncated one — Encode marshals
-// the whole value into a buffer and writes it in a single call, so a value it
-// cannot marshal never reaches the wire — and the one value that could produce
-// it, a non-finite float, is refused where it enters: by ffprobe's parser on the
-// way into the index, and by upsertProgress on the way in from a request.
+// The value is marshalled before anything is written, so the status line only
+// goes out once there is a body to back it. A value that cannot be encoded — a
+// non-finite float is the only kind, and both routes into the index refuse
+// those where they enter — is logged and answered with the contract's 500
+// instead of the caller's status over an empty body (#67).
+//
+// A failure writing the body, once the status has gone, cannot be reported to
+// the client; it is a connection that has gone away. It is logged, which is the
+// only remaining honest option. The body is written in a single call, so a
+// write that fails takes all of it or none of it.
+//
+// The body ends with a newline, as json.Encoder.Encode's always did.
 func (s *Server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		s.logger.ErrorContext(r.Context(), "encoding a response body failed",
+			"path", redactPath(r), "error", err)
+		status, body = http.StatusInternalServerError, encodeFailureBody
+	} else {
+		body = append(body, '\n')
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 
-	if err := json.NewEncoder(w).Encode(v); err != nil {
+	if _, err := w.Write(body); err != nil {
 		s.logger.ErrorContext(r.Context(), "writing a response body failed",
 			"path", redactPath(r), "error", err)
 	}
@@ -211,7 +237,7 @@ func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error
 		"operation", operation, "path", redactPath(r), "error", err)
 
 	s.writeError(w, r, http.StatusInternalServerError, codeInternal,
-		"the request could not be completed", "")
+		internalErrorMessage, "")
 }
 
 // handleBindError answers a request whose path parameters or headers the

@@ -1,12 +1,14 @@
 // Tests for the branches of internal/api's error writing that no request can
-// reach: the encoder failing after the status line has already gone out, a
-// retry window too short to state in whole seconds, and a bind error that
-// quotes a credential.
+// reach: a value the encoder refuses, a body write failing after the status
+// line has already gone out, a retry window too short to state in whole
+// seconds, and a bind error that quotes a credential.
 //
 // Placement note: this file is `package api` rather than `package api_test`.
 // Every subject is an unexported method on Server, and none of these branches
-// is observable from outside. writeJSON's log line is written only when the
-// connection fails mid-response, which httptest's recorder cannot do;
+// is observable from outside. No handler can hand writeJSON a value the encoder
+// refuses, since both routes into the index reject non-finite floats, and
+// writeJSON's write-failure log line is written only when the connection fails
+// mid-response, which httptest's recorder cannot do;
 // tooManyRequests is only ever called with a window the pairing limiter
 // computed, which is positive by construction; and every parameter the contract
 // declares binds to a string, so the generated code never hands handleBindError
@@ -19,21 +21,28 @@
 //     checks: the status code and Content-Type the client was already sent,
 //     that no body followed them, and the log record's level, message, error
 //     and path attributes
-//  2. a wait shorter than a whole second is still reported as one — checks, per
+//  2. a value that cannot be encoded is answered as an internal error — checks,
+//     per caller status: the status code, the Content-Type, the decoded
+//     Error.Code, Error.Message and Error.Details, and the log record's level,
+//     error and path attributes, and that the stream token is absent from the log
+//  3. a value that encodes is sent as it always was — checks, per caller
+//     status: the status code, the Content-Type, and the body byte for byte
+//     against json.Marshal plus a trailing newline
+//  4. a wait shorter than a whole second is still reported as one — checks, per
 //     window: the Retry-After header, the status code, and the decoded
 //     Error.Code, Error.Message and Error.Details
-//  3. a bind error never logs a credential, and still logs everything else —
+//  5. a bind error never logs a credential, and still logs everything else —
 //     checks, per case: the status code and Error.Code, whether the secret
 //     appears anywhere in the log, and the record's error attribute
-//  4. the credential routes — streamMedia, getImage and getSubtitle — report
-//     the patterns that scenario 3 keys on — checks, per route: that a failed
+//  6. the credential routes — streamMedia, getImage and getSubtitle — report
+//     the patterns that scenario 5 keys on — checks, per route: that a failed
 //     bind reached the handler, and r.Pattern
 //
 // Out of scope:
 //   - The other seven helpers in errors.go. Each is a single call to writeError,
 //     and each is asserted through the response it produces in the test file of
 //     the handler that emits it.
-//   - A half-written body. json.Encoder marshals the whole value into a buffer
+//   - A half-written body. writeJSON marshals the whole value before writing
 //     and writes it in one call, so a failing writer takes all of it or none of
 //     it; there is no third case to assert.
 //   - Which callers reach tooManyRequests and with what window. That is
@@ -62,10 +71,9 @@ import (
 // then refuses every body write, standing in for a client that hung up in
 // between.
 //
-// httptest's recorder cannot fail a write, and no handler in this package can
-// produce a value the encoder itself would refuse — a non-finite float is the
-// only one, and both routes into the index reject those on the way in. So a
-// writer that fails is the only way to reach the branch at all.
+// httptest's recorder cannot fail a write, and a value the encoder refuses is
+// caught before anything is written, so a writer that fails is the only way to
+// reach the write-failure branch at all.
 type failingWriter struct {
 	// ResponseWriter is the recorder the status and headers still reach, so a
 	// scenario can assert what the client was sent before the body failed.
@@ -110,7 +118,7 @@ func TestErrorResponses(t *testing.T) {
 		// msg, error and path attributes.
 		t.Parallel()
 
-		// The status line and the headers are out before the encoder runs, so a
+		// The status line and the headers are out before the body is written, so a
 		// failure here cannot be turned into an error response — there is no
 		// status left to send. Logging it is the only remaining honest option, and
 		// the guarantee this earns is that a response the client never received
@@ -125,13 +133,13 @@ func TestErrorResponses(t *testing.T) {
 		server.writeJSON(w, r, http.StatusOK, gen.HealthStatus{Status: gen.Ok})
 
 		if under.Code != http.StatusOK {
-			t.Errorf("the client was sent %d, want %d — the status goes out before the encoder "+
-				"runs and nothing that happens afterwards may change it", under.Code, http.StatusOK)
+			t.Errorf("the client was sent %d, want %d — the status goes out before the body "+
+				"and nothing that happens afterwards may change it", under.Code, http.StatusOK)
 		}
 		if got, want := under.Header().Get("Content-Type"), "application/json"; got != want {
 			t.Errorf("Content-Type = %q, want %q", got, want)
 		}
-		// Encode marshals into a buffer and writes once, so a write that failed
+		// writeJSON marshals the whole value and writes once, so a write that failed
 		// left the client with an empty body rather than a truncated one.
 		if under.Body.Len() != 0 {
 			t.Errorf("the client was sent %q, want nothing — a body the writer refused must not "+
@@ -157,6 +165,131 @@ func TestErrorResponses(t *testing.T) {
 		}
 		if strings.Contains(logged.String(), "a-signed-token") {
 			t.Errorf("the log carries the stream token: %s", logged)
+		}
+	})
+
+	t.Run("a value that cannot be encoded is answered as an internal error", func(t *testing.T) {
+		t.Parallel()
+
+		// A value the encoder refuses is known before anything has gone out, so
+		// the client can still be told the truth: the request failed on the
+		// server. The guarantee this earns is that no caller is ever handed the
+		// status it asked for over an empty body it cannot parse.
+		tests := []struct {
+			// name is the subtest name.
+			name string
+			// status is the status the caller asked writeJSON to send.
+			status int
+		}{
+			{name: "a caller asking for 200", status: http.StatusOK},
+			{name: "a caller asking for 201", status: http.StatusCreated},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, the Content-Type, the decoded
+				// Error.Code, Error.Message and Error.Details, the log record's
+				// level, error and path attributes, and the token's absence from
+				// the log.
+				t.Parallel()
+
+				// unencodable is a value json.Marshal refuses: a non-finite float
+				// has no JSON spelling.
+				type unencodable struct {
+					// Value is the field the encoder refuses.
+					Value float64
+				}
+
+				server, logged := testServer(t)
+				rec := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodGet, "/stream/a-signed-token", nil)
+
+				server.writeJSON(rec, r, tc.status, unencodable{Value: math.Inf(1)})
+
+				if rec.Code != http.StatusInternalServerError {
+					t.Errorf("the status = %d, want %d — the caller's %d would claim a success the "+
+						"body cannot back up", rec.Code, http.StatusInternalServerError, tc.status)
+				}
+				if got, want := rec.Header().Get("Content-Type"), "application/json"; got != want {
+					t.Errorf("Content-Type = %q, want %q", got, want)
+				}
+
+				var body gen.Error
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatalf("decoding %q as the contract's error shape: %v", rec.Body, err)
+				}
+				if got, want := body.Code, codeInternal; got != want {
+					t.Errorf("Error.Code = %q, want %q — a client branches on the code", got, want)
+				}
+				if got, want := body.Message, "the request could not be completed"; got != want {
+					t.Errorf("Error.Message = %q, want %q", got, want)
+				}
+				if body.Details != nil {
+					t.Errorf("Error.Details = %q, want nothing — the cause stays in the log", *body.Details)
+				}
+
+				record := lastRecord(t, logged)
+				if got, want := record["level"], "ERROR"; got != want {
+					t.Errorf("the record's level = %v, want %v — a value the server cannot encode is "+
+						"the server's failure", got, want)
+				}
+				if got, ok := record["error"].(string); !ok || !strings.Contains(got, "json: unsupported value") {
+					t.Errorf("the record's error = %v, want it to carry the encoder's refusal", record["error"])
+				}
+				if got, want := record["path"], redactedStreamPath; got != want {
+					t.Errorf("the record's path = %v, want %v", got, want)
+				}
+				if strings.Contains(logged.String(), "a-signed-token") {
+					t.Errorf("the log carries the stream token: %s", logged)
+				}
+			})
+		}
+	})
+
+	t.Run("a value that encodes is sent as it always was", func(t *testing.T) {
+		t.Parallel()
+
+		// Encoding before writing must not change what a successful response
+		// looks like on the wire: the caller's status, and json.Encoder's exact
+		// output, trailing newline included.
+		tests := []struct {
+			// name is the subtest name.
+			name string
+			// status is the status the caller asked writeJSON to send.
+			status int
+		}{
+			{name: "a caller asking for 200", status: http.StatusOK},
+			{name: "a caller asking for 201", status: http.StatusCreated},
+			{name: "a caller asking for 202", status: http.StatusAccepted},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// Attributes checked: the status code, the Content-Type, and the body
+				// byte for byte.
+				t.Parallel()
+
+				server, _ := testServer(t)
+				rec := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+				v := gen.HealthStatus{Status: gen.Ok}
+
+				server.writeJSON(rec, r, tc.status, v)
+
+				if rec.Code != tc.status {
+					t.Errorf("the status = %d, want the caller's %d", rec.Code, tc.status)
+				}
+				if got, want := rec.Header().Get("Content-Type"), "application/json"; got != want {
+					t.Errorf("Content-Type = %q, want %q", got, want)
+				}
+				marshalled, err := json.Marshal(v)
+				if err != nil {
+					t.Fatalf("marshalling the expected body: %v", err)
+				}
+				if got, want := rec.Body.String(), string(marshalled)+"\n"; got != want {
+					t.Errorf("the body = %q, want %q", got, want)
+				}
+			})
 		}
 	})
 
