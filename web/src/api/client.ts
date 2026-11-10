@@ -2,6 +2,7 @@ import type { components, paths } from "@media-player/api-client";
 
 /** The shape of a `GET` operation whose 200 answer is JSON of type `Body`. */
 interface JsonGet<Body> {
+  /** The operation; only its 200 JSON body is constrained, so any parameters match. */
   get: { responses: { 200: { content: { "application/json": Body } } } };
 }
 
@@ -121,7 +122,19 @@ export interface ApiClient {
     id: string,
     signal?: AbortSignal,
   ): Promise<components["schemas"]["StreamUrl"]>;
+  /**
+   * `getSubtitle`: one subtitle track as WebVTT text. Fetched here with the
+   * device token because a `<track src>` cannot carry it (ADR 0025); the caller
+   * turns the text into a Blob URL. A 404 means no cached file has that id.
+   *
+   * @param id - The track's `SubtitleTrack.id`, unencoded.
+   * @param signal - Aborts the request.
+   */
+  getSubtitle(id: string, signal?: AbortSignal): Promise<string>;
 }
+
+/** The `getSubtitle` route; checked against the contract's `paths` so a rename fails `tsc`. */
+const SUBTITLE_PATH = "/api/v1/subtitles/{id}" satisfies keyof paths;
 
 /**
  * Percent-encodes one path parameter.
@@ -213,6 +226,38 @@ async function errorCode(response: Response): Promise<string> {
  */
 export function createApiClient(options: ApiClientOptions): ApiClient {
   /**
+   * Sends one authorised `GET` and returns its 2xx response, body unread.
+   *
+   * @param path - The filled, encoded same-origin path.
+   * @param accept - The `Accept` header, the media type the caller will decode.
+   * @param signal - Aborts the request when the caller loses interest.
+   * @returns The successful response.
+   * @throws {ApiError} On a non-2xx answer, or when there is no device token.
+   */
+  async function send(
+    path: string,
+    accept: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Response> {
+    const token = options.getToken();
+    if (token === null) {
+      options.onUnauthorized?.();
+      throw new ApiError(401, "unauthorized");
+    }
+    const response = await options.fetch(path, {
+      headers: { Authorization: `Bearer ${token}`, Accept: accept },
+      signal,
+    });
+    if (!response.ok) {
+      if (response.status === 401) {
+        options.onUnauthorized?.();
+      }
+      throw new ApiError(response.status, await errorCode(response));
+    }
+    return response;
+  }
+
+  /**
    * Sends one authorised `GET` and decodes its JSON answer.
    *
    * @param template - The contract path; it both builds the URL and types the answer.
@@ -229,21 +274,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   ): Promise<OkBody<P>> {
     // Every path parameter in the contract is a string (an id or an enum).
     const path = fillPath(template, params as Readonly<Record<string, string>>);
-    const token = options.getToken();
-    if (token === null) {
-      options.onUnauthorized?.();
-      throw new ApiError(401, "unauthorized");
-    }
-    const response = await options.fetch(path, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-      signal,
-    });
-    if (!response.ok) {
-      if (response.status === 401) {
-        options.onUnauthorized?.();
-      }
-      throw new ApiError(response.status, await errorCode(response));
-    }
+    const response = await send(path, "application/json", signal);
     // Not validated at runtime: the contract types are compile-time only, so an
     // off-contract server surfaces later as a missing field, not here.
     return (await response.json()) as OkBody<P>;
@@ -255,5 +286,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     // A GET despite its name: the contract defines createStreamUrl as `get`, and JsonGetPath admits only `get`.
     createStreamUrl: (type, id, signal) =>
       get("/api/v1/items/{type}/{id}/stream-url", { type, id }, signal),
+    // text/vtt, not JSON, so it bypasses `get`; the path is still filled and checked.
+    getSubtitle: async (id, signal) => {
+      const response = await send(
+        fillPath(SUBTITLE_PATH, { id }),
+        "text/vtt",
+        signal,
+      );
+      return response.text();
+    },
   };
 }

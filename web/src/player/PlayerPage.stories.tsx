@@ -1,7 +1,9 @@
 /**
  * Storybook stories for {@link PlayerView}, one per playback state the player
  * page renders: loading, playing, renewing an expired URL, and each failure
- * the viewer is told about.
+ * the viewer is told about. One more, `PlayingWithSubtitles`, shows the
+ * subtitle menu in place on the page. The menu's own states are in
+ * `SubtitleMenu.stories.tsx`.
  *
  * The stories drive the stateless view with fixture states, so no story makes
  * a request or holds a signed stream URL (`.claude/rules/web.md`).
@@ -14,8 +16,11 @@
  */
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
+import { fn } from "storybook/test";
+
 import { FIXTURE_STREAM_URL } from "./Player.stories";
 import { PlayerView } from "./PlayerPage";
+import { FIXTURE_SUBTITLE_TRACKS } from "./SubtitleMenu.stories";
 
 /** The title the playing and renewing stories show. */
 const FIXTURE_TITLE = "Night of the Living Dead";
@@ -44,6 +49,32 @@ export const Playing: Story = {
       streamUrl: FIXTURE_STREAM_URL,
       startAt: 0,
       resume: false,
+      subtitleTracks: [],
+    },
+  },
+};
+
+/**
+ * Playing a title with subtitles: the menu below the player, the file's
+ * default English track chosen. No `src`, so no `<track>` loads: a story makes
+ * no request, and a fixture Blob URL would resolve to nothing.
+ */
+export const PlayingWithSubtitles: Story = {
+  args: {
+    state: {
+      status: "ready",
+      title: FIXTURE_TITLE,
+      streamUrl: FIXTURE_STREAM_URL,
+      startAt: 0,
+      resume: false,
+      subtitleTracks: FIXTURE_SUBTITLE_TRACKS,
+    },
+    subtitles: {
+      tracks: FIXTURE_SUBTITLE_TRACKS,
+      selected: 0,
+      onSelect: fn(),
+      src: null,
+      failed: false,
     },
   },
 };
@@ -56,6 +87,7 @@ export const Renewing: Story = {
       title: FIXTURE_TITLE,
       streamUrl: FIXTURE_STREAM_URL,
       startAt: 1312,
+      subtitleTracks: [],
     },
   },
 };

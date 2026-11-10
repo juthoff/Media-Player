@@ -53,6 +53,11 @@
  * 17. A new item forgets the previous item's renewal position: `state` and the
  *     number of `createStreamUrl` calls after an error at that same position on
  *     the new item.
+ * 18. The ready state carries the title's subtitle tracks: `state.subtitleTracks`
+ *     is the very array of the movie's and of the episode's
+ *     `mediaInfo.subtitleTracks`.
+ * 19. A renewal keeps the same subtitle tracks: `state.subtitleTracks` while
+ *     renewing and once renewed is the identical array.
  *
  * Out of scope: rendering (see `PlayerPage.test.tsx`), and the HTTP mapping of
  * errors, which `api/client.test.ts` covers; the `ApiError`s here are produced
@@ -125,6 +130,28 @@ const MOVIE: Movie = {
   updatedAt: "2026-08-01T09:00:00Z",
 };
 
+/** The subtitle tracks of {@link SUBTITLED_MOVIE} and {@link SUBTITLED_EPISODE}. */
+const SUBTITLE_TRACKS: Movie["mediaInfo"]["subtitleTracks"] = [
+  {
+    source: "embedded",
+    id: "sb_en",
+    language: "en",
+    default: true,
+    forced: false,
+    hearingImpaired: false,
+  },
+];
+
+/** {@link MOVIE} with one subtitle track, so the state can be seen carrying it. */
+const SUBTITLED_MOVIE: Movie = {
+  id: "42",
+  libraryId: "lib-1",
+  title: "The Third Man",
+  mediaInfo: { ...MEDIA_INFO, subtitleTracks: SUBTITLE_TRACKS },
+  addedAt: "2026-08-01T09:00:00Z",
+  updatedAt: "2026-08-01T09:00:00Z",
+};
+
 /** A second movie, the item a rerender switches to. */
 const OTHER_MOVIE: Movie = { ...MOVIE, id: "43", title: "Brief Encounter" };
 
@@ -140,6 +167,12 @@ const EPISODE: Episode = {
   mediaInfo: MEDIA_INFO,
   addedAt: "2026-08-01T09:00:00Z",
   updatedAt: "2026-08-01T09:00:00Z",
+};
+
+/** {@link EPISODE} with one subtitle track, so the state can be seen carrying it. */
+const SUBTITLED_EPISODE: Episode = {
+  ...EPISODE,
+  mediaInfo: { ...MEDIA_INFO, subtitleTracks: SUBTITLE_TRACKS },
 };
 
 /**
@@ -201,8 +234,12 @@ function fakeClient(): FakeClient {
     streams.push(next);
     return next.promise;
   });
+  // usePlayback never fetches a subtitle; useSubtitle does.
+  const getSubtitle = vi.fn<ApiClient["getSubtitle"]>(() =>
+    Promise.reject(new Error("usePlayback must not call getSubtitle")),
+  );
   return {
-    client: { getMovie, getEpisode, createStreamUrl },
+    client: { getMovie, getEpisode, createStreamUrl, getSubtitle },
     getMovie,
     getEpisode,
     createStreamUrl,
@@ -326,6 +363,7 @@ describe("usePlayback", () => {
       streamUrl: FIRST_URL,
       startAt: 0,
       resume: false,
+      subtitleTracks: [],
     });
   });
 
@@ -372,6 +410,7 @@ describe("usePlayback", () => {
       title: "The Third Man",
       streamUrl: FIRST_URL,
       startAt: 12.5,
+      subtitleTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(2);
     expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
@@ -390,6 +429,7 @@ describe("usePlayback", () => {
       streamUrl: SECOND_URL,
       startAt: 12.5,
       resume: true,
+      subtitleTracks: [],
     });
   });
 
@@ -435,6 +475,7 @@ describe("usePlayback", () => {
       title: "The Third Man",
       streamUrl: SECOND_URL,
       startAt: 600,
+      subtitleTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(3);
 
@@ -448,6 +489,7 @@ describe("usePlayback", () => {
       streamUrl: THIRD_URL,
       startAt: 600,
       resume: true,
+      subtitleTracks: [],
     });
   });
 
@@ -579,6 +621,7 @@ describe("usePlayback", () => {
       streamUrl: SECOND_URL,
       startAt: 0,
       resume: false,
+      subtitleTracks: [],
     });
   });
 
@@ -610,6 +653,7 @@ describe("usePlayback", () => {
       streamUrl: FIRST_URL,
       startAt: 0,
       resume: false,
+      subtitleTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(1);
   });
@@ -659,6 +703,7 @@ describe("usePlayback", () => {
         streamUrl: SECOND_URL,
         startAt: 12.5,
         resume,
+        subtitleTracks: [],
       });
     },
   );
@@ -754,6 +799,7 @@ describe("usePlayback", () => {
       title: "Brief Encounter",
       streamUrl: THIRD_URL,
       startAt: 12.5,
+      subtitleTracks: [],
     });
     expect(fake.createStreamUrl).toHaveBeenCalledTimes(4);
     expect(fake.createStreamUrl).toHaveBeenLastCalledWith(
@@ -761,5 +807,61 @@ describe("usePlayback", () => {
       "43",
       expect.any(AbortSignal),
     );
+  });
+
+  it.each([
+    { label: "movie", item: MOVIE_ITEM, answer: SUBTITLED_MOVIE },
+    {
+      label: "episode",
+      item: { type: "episode", id: "7" } as PlaybackItem,
+      answer: SUBTITLED_EPISODE,
+    },
+  ])(
+    "carries the $label's own subtitle tracks in the ready state",
+    async ({ item, answer }) => {
+      // Asserts: state.status; state.subtitleTracks is the answer's mediaInfo.subtitleTracks array.
+      const fake = fakeClient();
+
+      const { result } = renderPlayback(fake, item);
+      await act(async () => {
+        nth(fake.metadata, 0).resolve(answer);
+        nth(fake.streams, 0).resolve(stream(FIRST_URL));
+      });
+
+      const { state } = result.current;
+      expect(state.status).toBe("ready");
+      if (state.status !== "ready") {
+        throw new Error("unreachable");
+      }
+      expect(state.subtitleTracks).toBe(SUBTITLE_TRACKS);
+    },
+  );
+
+  it("keeps the same subtitle tracks while renewing and once renewed", async () => {
+    // Asserts: state.subtitleTracks identity while renewing and after renewal.
+    const fake = fakeClient();
+    const { result } = renderPlayback(fake, MOVIE_ITEM);
+    await act(async () => {
+      nth(fake.metadata, 0).resolve(SUBTITLED_MOVIE);
+      nth(fake.streams, 0).resolve(stream(FIRST_URL));
+    });
+
+    act(() => {
+      result.current.onMediaError(12.5);
+    });
+    const renewing = result.current.state;
+    expect(renewing.status).toBe("renewing");
+    expect(
+      renewing.status === "renewing" ? renewing.subtitleTracks : undefined,
+    ).toBe(SUBTITLE_TRACKS);
+
+    await act(async () => {
+      nth(fake.streams, 1).resolve(stream(SECOND_URL));
+    });
+    const renewed = result.current.state;
+    expect(renewed.status).toBe("ready");
+    expect(
+      renewed.status === "ready" ? renewed.subtitleTracks : undefined,
+    ).toBe(SUBTITLE_TRACKS);
   });
 });

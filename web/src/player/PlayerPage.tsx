@@ -1,7 +1,9 @@
 import type { ReactElement } from "react";
 
 import type { ApiClient } from "../api/client";
-import { Player } from "./Player";
+import { Player, type PlayerSubtitles } from "./Player";
+import type { SubtitleTrack } from "./subtitleChoice";
+import { useSubtitle } from "./useSubtitle";
 import {
   type MediaFailure,
   type PlaybackErrorKind,
@@ -21,6 +23,12 @@ const ERROR_MESSAGES: Record<PlaybackErrorKind, string> = {
   failed: "Couldn't load this title. Try again later.",
 };
 
+/**
+ * The track list while no title is loaded. One shared array, so `useSubtitle`
+ * sees the same identity on every loading render and does not choose again.
+ */
+const NO_TRACKS: readonly SubtitleTrack[] = [];
+
 /** Props for {@link PlayerView}. */
 export interface PlayerViewProps {
   /** The playback state to render. */
@@ -33,6 +41,8 @@ export interface PlayerViewProps {
   onMediaError?: (currentTime: number, failure: MediaFailure) => void;
   /** Receives the `<video>` `loadedmetadata` event; wired only in the `ready` state. */
   onMediaLoaded?: () => void;
+  /** The subtitle menu and loaded track, passed to the player while it is shown. */
+  subtitles?: PlayerSubtitles;
 }
 
 /**
@@ -51,6 +61,7 @@ export function PlayerView({
   state,
   onMediaError,
   onMediaLoaded,
+  subtitles,
 }: PlayerViewProps): ReactElement {
   switch (state.status) {
     case "loading":
@@ -71,6 +82,7 @@ export function PlayerView({
             resume={ready ? state.resume : undefined}
             onError={ready ? onMediaError : undefined}
             onLoaded={ready ? onMediaLoaded : undefined}
+            subtitles={subtitles}
           />
           {!ready && <p role="status">Reconnecting…</p>}
         </>
@@ -90,9 +102,12 @@ export interface PlayerPageProps {
 /**
  * Plays one title end to end: loads its metadata and a signed stream URL
  * through `client`, plays it, and renews the URL when playback hits an
- * expired one (see `usePlayback`). Needs no provider. A new `item` aborts the
- * old title's requests and starts over from `loading`. Rendering and
- * accessibility are {@link PlayerView}'s.
+ * expired one (see `usePlayback`). It also chooses and loads the title's
+ * subtitle (see `useSubtitle`). The first choice follows the viewer's
+ * remembered preference in `localStorage`, and a choice in the menu updates
+ * that preference for the next title. Needs no provider. A new `item` aborts
+ * the old title's requests (subtitle fetch included) and starts over from
+ * `loading`. Rendering and accessibility are {@link PlayerView}'s.
  *
  * @example
  * ```tsx
@@ -101,11 +116,19 @@ export interface PlayerPageProps {
  */
 export function PlayerPage({ client, item }: PlayerPageProps): ReactElement {
   const { state, onMediaError, onMediaLoaded } = usePlayback(client, item);
+  // Renewing must keep the title's tracks: falling back to NO_TRACKS there would
+  // reset the choice and revoke the loaded subtitle mid-film.
+  const tracks =
+    state.status === "ready" || state.status === "renewing"
+      ? state.subtitleTracks
+      : NO_TRACKS;
+  const { selected, select, src, failed } = useSubtitle(client, tracks);
   return (
     <PlayerView
       state={state}
       onMediaError={onMediaError}
       onMediaLoaded={onMediaLoaded}
+      subtitles={{ tracks, selected, onSelect: select, src, failed }}
     />
   );
 }

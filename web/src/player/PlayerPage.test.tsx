@@ -29,6 +29,15 @@
  *     the video node's identity across ready, renewing and ready again, its
  *     `src` at each step, and the number of `onMediaError` calls for an
  *     `error` event fired while renewing.
+ * 11. `PlayerView` hands its `subtitles` prop to the player: the combobox
+ *     named `Subtitles` and the `src` of the video's one `<track>`.
+ * 12. The page plays a title's default subtitle and turns it off: the
+ *     combobox named `Subtitles`, `getSubtitle`'s id, the `<track>`'s `src`
+ *     (the stubbed Blob URL), then after choosing Off the number of `<track>`
+ *     elements and the stored subtitle preference.
+ * 13. A renewal keeps the subtitle: the `<track>`'s `src` and the combobox
+ *     named `Subtitles` while renewing and once renewed, the number of
+ *     `getSubtitle` calls (one) and of `revokeObjectURL` calls (none).
  *
  * Out of scope: the state machine itself (`usePlayback.test.ts`), real
  * playback (jsdom plays no media), and HTTP (`api/client.test.ts`).
@@ -162,6 +171,9 @@ function resolvingClient(): {
       .fn<ApiClient["getEpisode"]>()
       .mockRejectedValue(new Error("not an episode test")),
     createStreamUrl,
+    getSubtitle: vi
+      .fn<ApiClient["getSubtitle"]>()
+      .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
   };
   return { client, createStreamUrl };
 }
@@ -251,6 +263,7 @@ describe("PlayerView", () => {
           streamUrl: FIRST_URL,
           startAt: 0,
           resume: false,
+          subtitleTracks: [],
         }}
       />,
     );
@@ -270,6 +283,7 @@ describe("PlayerView", () => {
           title: "The Third Man",
           streamUrl: FIRST_URL,
           startAt: 12,
+          subtitleTracks: [],
         }}
       />,
     );
@@ -303,6 +317,7 @@ describe("PlayerView", () => {
           streamUrl: FIRST_URL,
           startAt: 0,
           resume: false,
+          subtitleTracks: [],
         }}
         onMediaError={onMediaError}
         onMediaLoaded={onMediaLoaded}
@@ -339,6 +354,7 @@ describe("PlayerView", () => {
           streamUrl: SECOND_URL,
           startAt: 30,
           resume: true,
+          subtitleTracks: [],
         }}
       />,
     );
@@ -366,6 +382,7 @@ describe("PlayerView", () => {
           streamUrl: FIRST_URL,
           startAt: 0,
           resume: false,
+          subtitleTracks: [],
         }}
         onMediaError={onMediaError}
       />,
@@ -379,6 +396,7 @@ describe("PlayerView", () => {
           title: "Film",
           streamUrl: FIRST_URL,
           startAt: 12,
+          subtitleTracks: [],
         }}
         onMediaError={onMediaError}
       />,
@@ -398,6 +416,7 @@ describe("PlayerView", () => {
           streamUrl: SECOND_URL,
           startAt: 12,
           resume: true,
+          subtitleTracks: [],
         }}
         onMediaError={onMediaError}
       />,
@@ -441,6 +460,9 @@ describe("PlayerPage", () => {
       createStreamUrl: vi
         .fn<ApiClient["createStreamUrl"]>()
         .mockRejectedValue(failure),
+      getSubtitle: vi
+        .fn<ApiClient["getSubtitle"]>()
+        .mockRejectedValue(new Error("MOVIE has no subtitle tracks")),
     };
 
     render(<PlayerPage client={client} item={ITEM} />);
@@ -481,5 +503,170 @@ describe("PlayerPage", () => {
       .flatMap((spy) => spy.mock.calls)
       .filter((args) => args.some((arg) => mentionsStreamUrl(arg)));
     expect(leakingCalls).toEqual([]);
+  });
+});
+
+/** The subtitle tracks of {@link SUBTITLED_MOVIE}: one selectable default English track. */
+const SUBTITLE_TRACKS: Movie["mediaInfo"]["subtitleTracks"] = [
+  {
+    source: "embedded",
+    id: "sb_en",
+    language: "en",
+    default: true,
+    forced: false,
+    hearingImpaired: false,
+  },
+];
+
+/** {@link MOVIE} with a default subtitle the page should show on its own. */
+const SUBTITLED_MOVIE: Movie = {
+  ...MOVIE,
+  mediaInfo: { ...MOVIE.mediaInfo, subtitleTracks: SUBTITLE_TRACKS },
+};
+
+/**
+ * The `localStorage` key the subtitle preference lives under, spelled out
+ * rather than imported from `subtitlePreference` so this file still loads,
+ * and its other tests still run, before that module exists.
+ */
+const SUBTITLE_PREFERENCE_KEY = "media-player.subtitle-language";
+
+/** The Blob URL the stubbed `URL.createObjectURL` hands out. */
+const BLOB_URL = "blob:fixture/page-subtitle";
+
+describe("PlayerView subtitles", () => {
+  it("hands its subtitles prop to the player", () => {
+    // Asserts: the combobox named Subtitles; the src of the video's one track.
+    const { container } = render(
+      <PlayerView
+        state={{
+          status: "ready",
+          title: "Film",
+          streamUrl: FIRST_URL,
+          startAt: 0,
+          resume: false,
+          subtitleTracks: SUBTITLE_TRACKS,
+        }}
+        subtitles={{
+          tracks: SUBTITLE_TRACKS,
+          selected: 0,
+          onSelect: vi.fn(),
+          src: BLOB_URL,
+          failed: false,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
+    const tracks = onlyVideo(container).querySelectorAll("track");
+    expect(tracks.length).toBe(1);
+    expect(tracks[0]?.getAttribute("src")).toBe(BLOB_URL);
+  });
+});
+
+describe("PlayerPage subtitles", () => {
+  /** jsdom lacks both; kept so they can be put back. */
+  const original = {
+    create: URL.createObjectURL,
+    revoke: URL.revokeObjectURL,
+  };
+
+  afterEach(() => {
+    URL.createObjectURL = original.create;
+    URL.revokeObjectURL = original.revoke;
+  });
+
+  it("shows the default subtitle as a track and removes it when Off is chosen, remembering off", async () => {
+    // Asserts: the Subtitles combobox; getSubtitle's id; track src; track count and stored preference after Off.
+    URL.createObjectURL = vi.fn<typeof URL.createObjectURL>(() => BLOB_URL);
+    URL.revokeObjectURL = vi.fn<typeof URL.revokeObjectURL>();
+    const getSubtitle = vi
+      .fn<ApiClient["getSubtitle"]>()
+      .mockResolvedValue("WEBVTT\n");
+    const client: ApiClient = {
+      getMovie: vi
+        .fn<ApiClient["getMovie"]>()
+        .mockResolvedValue(SUBTITLED_MOVIE),
+      getEpisode: vi
+        .fn<ApiClient["getEpisode"]>()
+        .mockRejectedValue(new Error("not an episode test")),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockResolvedValue(stream(FIRST_URL)),
+      getSubtitle,
+    };
+
+    const { container } = render(<PlayerPage client={client} item={ITEM} />);
+
+    await waitFor(() =>
+      expect(container.querySelector("video track")?.getAttribute("src")).toBe(
+        BLOB_URL,
+      ),
+    );
+    expect(getSubtitle).toHaveBeenCalledWith("sb_en", expect.any(AbortSignal));
+    const select = screen.getByRole("combobox", { name: "Subtitles" });
+
+    fireEvent.change(select, { target: { value: "" } });
+
+    await waitFor(() =>
+      expect(container.querySelectorAll("track").length).toBe(0),
+    );
+    expect(localStorage.getItem(SUBTITLE_PREFERENCE_KEY)).toBe("off");
+  });
+
+  it("keeps the loaded subtitle through a stream URL renewal without fetching it again", async () => {
+    // Asserts: track src and the Subtitles combobox while renewing and once renewed; getSubtitle and revokeObjectURL call counts.
+    URL.createObjectURL = vi.fn<typeof URL.createObjectURL>(() => BLOB_URL);
+    const revokeObjectURL = vi.fn<typeof URL.revokeObjectURL>();
+    URL.revokeObjectURL = revokeObjectURL;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() =>
+      Promise.resolve(),
+    );
+    const getSubtitle = vi
+      .fn<ApiClient["getSubtitle"]>()
+      .mockResolvedValue("WEBVTT\n");
+    /** Settles the renewal's stream request when the test says so. */
+    let renew: (value: StreamUrl) => void = () => undefined;
+    const client: ApiClient = {
+      getMovie: vi
+        .fn<ApiClient["getMovie"]>()
+        .mockResolvedValue(SUBTITLED_MOVIE),
+      getEpisode: vi
+        .fn<ApiClient["getEpisode"]>()
+        .mockRejectedValue(new Error("not an episode test")),
+      createStreamUrl: vi
+        .fn<ApiClient["createStreamUrl"]>()
+        .mockResolvedValueOnce(stream(FIRST_URL))
+        .mockImplementationOnce(
+          () =>
+            new Promise<StreamUrl>((resolve) => {
+              renew = resolve;
+            }),
+        ),
+      getSubtitle,
+    };
+    /** The `src` of the one `<track>`, or null when there is none. */
+    const trackSrc = (root: HTMLElement): string | null =>
+      root.querySelector("video track")?.getAttribute("src") ?? null;
+
+    const { container } = render(<PlayerPage client={client} item={ITEM} />);
+    await waitFor(() => expect(trackSrc(container)).toBe(BLOB_URL));
+
+    act(() => {
+      fireEvent.error(onlyVideo(container));
+    });
+    expect(screen.getByRole("status").textContent).toBe("Reconnecting…");
+    expect(trackSrc(container)).toBe(BLOB_URL);
+    expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
+
+    await act(async () => {
+      renew(stream(SECOND_URL));
+    });
+
+    expect(videoSrc(container)).toBe(SECOND_URL);
+    expect(trackSrc(container)).toBe(BLOB_URL);
+    expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
+    expect(getSubtitle).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
   });
 });

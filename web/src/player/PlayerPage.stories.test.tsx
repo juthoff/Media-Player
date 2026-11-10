@@ -16,6 +16,8 @@
  *    no video.
  * 4. Rendering any story persists nothing: per story, `localStorage.length`
  *    and `sessionStorage.length`.
+ * 5. `PlayingWithSubtitles` shows the subtitle menu beside the player: one
+ *    video on `FIXTURE_STREAM_URL` and the combobox named `Subtitles`.
  *
  * Out of scope: the Storybook UI and its addons, which run in the Storybook
  * dev server rather than under Vitest.
@@ -37,6 +39,7 @@ const EXPECTED_STORIES = [
   "Loading",
   "NotPlayable",
   "Playing",
+  "PlayingWithSubtitles",
   "Renewing",
   "Unpaired",
 ];
@@ -133,6 +136,16 @@ describe("PlayerPage stories", () => {
       expect(container.querySelectorAll("video").length).toBe(0);
     },
   );
+
+  it("renders PlayingWithSubtitles as the video plus the Subtitles menu", () => {
+    // Asserts: video count and src; the combobox named Subtitles.
+    const { container } = render(<composed.PlayingWithSubtitles />);
+
+    const videos = container.querySelectorAll("video");
+    expect(videos.length).toBe(1);
+    expect(videos[0]?.getAttribute("src")).toBe(FIXTURE_STREAM_URL);
+    expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
+  });
 
   it("persists nothing to web storage when any story renders", () => {
     // Asserts: per story, localStorage.length and sessionStorage.length.

@@ -24,11 +24,64 @@
  * 8. A media error reports the element's error code and that it was playing:
  *    the number of calls to `onError` and its arguments, for an element whose
  *    `error.code` is 2 and which is not paused.
+ * 9. Without `subtitles` there is no menu and no track: the number of
+ *    `<select>` and `<track>` elements.
+ * 10. With `subtitles` the menu follows the video: the combobox named
+ *     `Subtitles`, its `value`, and that it comes after the `<video>` in
+ *     document order.
+ * 11. A loaded subtitle is the video's one `<track>`: the number of `<track>`
+ *     elements inside the `<video>`, and its `kind`, `src`, `default`,
+ *     `srclang` and `label` attributes.
+ * 12. A track without a language omits `srclang`: the presence of `srclang`
+ *     and the `label` attribute.
+ * 13. A selection whose file has not arrived yet has a menu but no `<track>`:
+ *     the combobox named `Subtitles` and the number of `<track>` elements
+ *     while `src` is null.
+ * 14. A failed subtitle says so: the `status` role's text.
+ * 15. The menu reports a choice: `onSelect`'s call count and argument.
+ * 16. A mounted `<track>` is switched on: its `TextTrack`'s `mode` is
+ *     `showing` after mount, and again after a new `src` remounts it.
+ * 17. A `<track>` with no `TextTrack` (`null` or absent, as in jsdom) still
+ *     renders: the number of `<track>` elements and its `src`, with no throw.
+ * 18. A track whose language is an empty string omits `srclang`: the presence
+ *     of `srclang` and the `label` attribute.
  */
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import type { components } from "@media-player/api-client";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Player } from "./Player";
+
+/** One subtitle track as `mediaInfo.subtitleTracks` lists it. */
+type SubtitleTrack = components["schemas"]["SubtitleTrack"];
+
+/** A selectable default French track and a selectable forced sidecar with no language. */
+const SUBTITLE_TRACKS: SubtitleTrack[] = [
+  {
+    source: "embedded",
+    id: "sb_fr",
+    language: "fr",
+    default: true,
+    forced: false,
+    hearingImpaired: false,
+  },
+  {
+    source: "sidecar",
+    id: "sb_none",
+    default: false,
+    forced: true,
+    hearingImpaired: false,
+  },
+];
+
+/** The Blob URL a test pretends `useSubtitle` made from the chosen file. */
+const SUBTITLE_SRC = "blob:fixture/subtitle-1";
 
 /**
  * A relative `/stream/{token}` URL standing in for what `createStreamUrl`
@@ -271,5 +324,280 @@ describe("Player", () => {
 
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(21, { code: 2, playing: true });
+  });
+});
+
+describe("Player subtitles", () => {
+  it("shows no subtitle menu and no track without the subtitles prop", () => {
+    // Asserts: select count; track count.
+    const { container } = render(
+      <Player title="Film" streamUrl={STREAM_URL} />,
+    );
+
+    expect(container.querySelectorAll("select").length).toBe(0);
+    expect(container.querySelectorAll("track").length).toBe(0);
+  });
+
+  it("puts the Subtitles menu after the video, showing the selection", () => {
+    // Asserts: the combobox named Subtitles; its value; document order after the video.
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={{
+          tracks: SUBTITLE_TRACKS,
+          selected: 0,
+          onSelect: vi.fn(),
+          src: null,
+          failed: false,
+        }}
+      />,
+    );
+
+    const select = screen.getByRole("combobox", {
+      name: "Subtitles",
+    }) as HTMLSelectElement;
+    expect(select.value).toBe("0");
+    const video = onlyVideo(container);
+    expect(
+      video.compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("gives the video one default subtitles track on the loaded Blob URL", () => {
+    // Asserts: track count inside the video; kind, src, default, srclang, label attributes.
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={{
+          tracks: SUBTITLE_TRACKS,
+          selected: 0,
+          onSelect: vi.fn(),
+          src: SUBTITLE_SRC,
+          failed: false,
+        }}
+      />,
+    );
+
+    const tracks = onlyVideo(container).querySelectorAll("track");
+    expect(tracks.length).toBe(1);
+    expect(container.querySelectorAll("track").length).toBe(1);
+    const element = tracks[0];
+    expect(element?.getAttribute("kind")).toBe("subtitles");
+    expect(element?.getAttribute("src")).toBe(SUBTITLE_SRC);
+    expect(element?.hasAttribute("default")).toBe(true);
+    expect(element?.getAttribute("srclang")).toBe("fr");
+    expect(element?.getAttribute("label")).toBe("French");
+  });
+
+  it("omits srclang for a selected track without a language", () => {
+    // Asserts: srclang presence; label attribute.
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={{
+          tracks: SUBTITLE_TRACKS,
+          selected: 1,
+          onSelect: vi.fn(),
+          src: SUBTITLE_SRC,
+          failed: false,
+        }}
+      />,
+    );
+
+    const tracks = onlyVideo(container).querySelectorAll("track");
+    expect(tracks.length).toBe(1);
+    const element = tracks[0];
+    expect(element?.hasAttribute("srclang")).toBe(false);
+    expect(element?.getAttribute("label")).toBe("Unknown language (forced)");
+  });
+
+  it("offers the menu but no track while the selected subtitle has not loaded", () => {
+    // Asserts: the combobox named Subtitles; track count.
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={{
+          tracks: SUBTITLE_TRACKS,
+          selected: 0,
+          onSelect: vi.fn(),
+          src: null,
+          failed: false,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("combobox", { name: "Subtitles" })).toBeDefined();
+    expect(container.querySelectorAll("track").length).toBe(0);
+  });
+
+  it("says when the subtitle could not be loaded", () => {
+    // Asserts: status role text.
+    render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={{
+          tracks: SUBTITLE_TRACKS,
+          selected: 0,
+          onSelect: vi.fn(),
+          src: null,
+          failed: true,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("status").textContent).toBe(
+      "Subtitles couldn't be loaded.",
+    );
+  });
+
+  it("reports the viewer's choice from the menu", () => {
+    // Asserts: onSelect call count and argument.
+    const onSelect = vi.fn();
+    render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={{
+          tracks: SUBTITLE_TRACKS,
+          selected: 0,
+          onSelect,
+          src: null,
+          failed: false,
+        }}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Subtitles" }), {
+      target: { value: "" },
+    });
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(null);
+  });
+
+  it("omits srclang for a selected track whose language is an empty string", () => {
+    // Asserts: srclang presence; label attribute.
+    const { container } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={{
+          tracks: [
+            {
+              source: "embedded",
+              id: "sb_blank",
+              language: "",
+              default: true,
+              forced: false,
+              hearingImpaired: false,
+            },
+          ],
+          selected: 0,
+          onSelect: vi.fn(),
+          src: SUBTITLE_SRC,
+          failed: false,
+        }}
+      />,
+    );
+
+    const element = onlyVideo(container).querySelector("track");
+    expect(element?.hasAttribute("srclang")).toBe(false);
+    expect(element?.getAttribute("label")).toBe("Unknown language");
+  });
+});
+
+describe("Player subtitle track mode", () => {
+  /** What `HTMLTrackElement.prototype` held for `track` before a test replaced it. */
+  const originalTrack = Object.getOwnPropertyDescriptor(
+    HTMLTrackElement.prototype,
+    "track",
+  );
+
+  afterEach(() => {
+    if (originalTrack === undefined) {
+      Reflect.deleteProperty(HTMLTrackElement.prototype, "track");
+    } else {
+      Object.defineProperty(HTMLTrackElement.prototype, "track", originalTrack);
+    }
+  });
+
+  /**
+   * Makes every `<track>` element expose `textTrack` as its `track`, standing
+   * in for the `TextTrack` jsdom does not implement.
+   *
+   * @param textTrack - What `element.track` returns; undefined as in jsdom.
+   */
+  function stubTextTrack(textTrack: { mode: string } | null | undefined): void {
+    Object.defineProperty(HTMLTrackElement.prototype, "track", {
+      configurable: true,
+      get: () => textTrack,
+    });
+  }
+
+  /**
+   * The subtitles prop for a loaded French track at `src`.
+   *
+   * @param src - The Blob URL of the loaded file.
+   * @returns The prop.
+   */
+  function loaded(src: string) {
+    return {
+      tracks: SUBTITLE_TRACKS,
+      selected: 0,
+      onSelect: vi.fn(),
+      src,
+      failed: false,
+    };
+  }
+
+  it("switches the mounted track's TextTrack to showing, and again after a new src remounts it", () => {
+    // Asserts: TextTrack.mode after mount and after a rerender with another src.
+    const textTrack = { mode: "disabled" };
+    stubTextTrack(textTrack);
+
+    const { rerender } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={loaded(SUBTITLE_SRC)}
+      />,
+    );
+    expect(textTrack.mode).toBe("showing");
+
+    textTrack.mode = "disabled";
+    rerender(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={loaded("blob:fixture/subtitle-2")}
+      />,
+    );
+    expect(textTrack.mode).toBe("showing");
+  });
+
+  it.each([
+    { label: "a null TextTrack", textTrack: null },
+    { label: "no TextTrack at all", textTrack: undefined },
+  ])("still renders the track with $label", ({ textTrack }) => {
+    // Asserts: no throw on mount and unmount; track count and src.
+    stubTextTrack(textTrack);
+
+    const { container, unmount } = render(
+      <Player
+        title="Film"
+        streamUrl={STREAM_URL}
+        subtitles={loaded(SUBTITLE_SRC)}
+      />,
+    );
+
+    const tracks = onlyVideo(container).querySelectorAll("track");
+    expect(tracks.length).toBe(1);
+    expect(tracks[0]?.getAttribute("src")).toBe(SUBTITLE_SRC);
+    expect(() => unmount()).not.toThrow();
   });
 });

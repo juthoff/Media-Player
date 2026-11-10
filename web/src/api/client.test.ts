@@ -35,6 +35,16 @@
  *     `getEpisode` and `createStreamUrl`, the rejection's class, `status` and
  *     `code`, and the number of calls to `fetch`, `getToken` and
  *     `onUnauthorized`.
+ * 15. `getSubtitle` fetches one WebVTT track with the device token: the
+ *     fetched URL (with the id percent-encoded), the `Authorization` and
+ *     `Accept` request headers, the forwarded `signal`, and the resolved
+ *     string, which is the body verbatim.
+ * 16. `getSubtitle` fails like every other operation: a 404 rejects with an
+ *     `ApiError` carrying `status` and `code`; a 401 does too and calls
+ *     `onUnauthorized` once; with no token it rejects with `ApiError` 401
+ *     without calling `fetch`.
+ * 17. `getSubtitle` refuses an id of `.`, `..` and `""`: the rejection's class,
+ *     `status` and `code`, and the number of calls to `fetch`.
  *
  * Out of scope: the response body's shape (the server is trusted to answer per
  * the contract; the generated types describe it), and retries, which the
@@ -500,6 +510,132 @@ describe("createApiClient", () => {
       expect(fetchMock).not.toHaveBeenCalled();
       expect(getToken).not.toHaveBeenCalled();
       expect(onUnauthorized).not.toHaveBeenCalled();
+    },
+  );
+});
+
+/** A WebVTT body as `getSubtitle` answers it, with a cue so it is not just the header. */
+const SUBTITLE_BODY = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n";
+
+/**
+ * Builds a 200 response carrying a WebVTT body, the way the server answers
+ * `getSubtitle`.
+ *
+ * @param body - The WebVTT text.
+ * @returns The response.
+ */
+function vttResponse(body: string): Response {
+  return new Response(body, {
+    status: 200,
+    headers: { "Content-Type": "text/vtt" },
+  });
+}
+
+describe("createApiClient getSubtitle", () => {
+  it("fetches a subtitle with the bearer token and a WebVTT accept header and resolves its text", async () => {
+    // Asserts: fetched URL, Authorization and Accept headers, forwarded signal, resolved string.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      vttResponse(SUBTITLE_BODY),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+    const controller = new AbortController();
+
+    const text = await client.getSubtitle("sb_en-1", controller.signal);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const request = seenRequest(fetchMock, 0);
+    expect(request.url).toBe("/api/v1/subtitles/sb_en-1");
+    expect(request.headers.get("Authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(request.headers.get("Accept")).toBe("text/vtt");
+    expect(request.signal).toBe(controller.signal);
+    expect(text).toBe(SUBTITLE_BODY);
+  });
+
+  it("percent-encodes the subtitle id into the path", async () => {
+    // Asserts: fetched URL for id "a/b c".
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      vttResponse(SUBTITLE_BODY),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => TOKEN });
+
+    await client.getSubtitle("a/b c");
+
+    expect(seenRequest(fetchMock, 0).url).toBe("/api/v1/subtitles/a%2Fb%20c");
+  });
+
+  it("rejects a 404 with an ApiError carrying the status and code", async () => {
+    // Asserts: error class, status, code, number of onUnauthorized calls.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(404, { code: "not_found", message: SERVER_MESSAGE }),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(client.getSubtitle("sb_en-1"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(404);
+    expect((error as ApiError).code).toBe("not_found");
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("reports a 401 to onUnauthorized once and rejects with an ApiError 401", async () => {
+    // Asserts: error status and code, number of onUnauthorized calls.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(401, { code: "unauthorized", message: SERVER_MESSAGE }),
+    );
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      fetch: fetchMock,
+      getToken: () => TOKEN,
+      onUnauthorized,
+    });
+
+    const error = await rejectionOf(client.getSubtitle("sb_en-1"));
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects as unauthorized without fetching when there is no token", async () => {
+    // Asserts: number of fetch calls, error status and code.
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      vttResponse(SUBTITLE_BODY),
+    );
+    const client = createApiClient({ fetch: fetchMock, getToken: () => null });
+
+    const error = await rejectionOf(client.getSubtitle("sb_en-1"));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("unauthorized");
+  });
+
+  it.each([{ id: "." }, { id: ".." }, { id: "" }])(
+    "refuses the subtitle id $id as invalid_request without fetching",
+    async ({ id }) => {
+      // Asserts: error class, status 400, code invalid_request; fetch call count is zero.
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        vttResponse(SUBTITLE_BODY),
+      );
+      const client = createApiClient({
+        fetch: fetchMock,
+        getToken: () => TOKEN,
+      });
+
+      const error = await rejectionOf(client.getSubtitle(id));
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(400);
+      expect((error as ApiError).code).toBe("invalid_request");
+      expect(fetchMock).not.toHaveBeenCalled();
     },
   );
 });

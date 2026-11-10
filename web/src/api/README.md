@@ -7,8 +7,8 @@ device token that authorises it. Everything in `web/` that reaches `/api/v1` goe
 
 | Path | |
 |---|---|
-| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized })`: `getMovie`, `getEpisode`, `createStreamUrl`, typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code }`. |
-| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), error mapping, 401 handling, and nothing written to the console. |
+| `client.ts` | `createApiClient({ fetch, getToken, onUnauthorized })`: `getMovie`, `getEpisode`, `createStreamUrl` and `getSubtitle` (WebVTT as text), typed from `@media-player/api-client`. A non-2xx answer becomes `ApiError { status, code }`. |
+| `client.test.ts` | Paths and id encoding, the Bearer header (never the URL), the `Accept` type, error mapping, 401 handling, and nothing written to the console. |
 | `deviceToken.ts` | `readDeviceToken`, `writeDeviceToken`, `clearDeviceToken` on `localStorage` key `media-player.device-token`. |
 | `deviceToken.test.ts` | Round trip, clear, the empty-string case, and storage that throws. |
 
@@ -40,6 +40,11 @@ followed by `tsc` finds every caller a contract change breaks.
   that also types the answer, so a path typo or a contract change fails `tsc`. A parameter of `.`,
   `..` or the empty string is refused with `ApiError` 400 before any request, because
   `encodeURIComponent` leaves dots alone and a dot segment would send the token to another route.
+- **`getSubtitle` returns text, not JSON.** A `<track src>` cannot send the token, so the player
+  fetches the WebVTT here and makes a Blob URL of it
+  ([ADR 0025](../../../docs/decisions/0025-authorise-subtitle-fetches-with-the-device-token.md)).
+  It shares `get`'s token, header and error handling through `send`, and checks its path against
+  the contract's `paths` with `satisfies`, since `get` admits only JSON answers.
 - **Network failures and aborts are not wrapped.** They reject with what `fetch` gave, so a caller
   can tell an abort from a refusal.
 

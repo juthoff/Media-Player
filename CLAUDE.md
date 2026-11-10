@@ -165,5 +165,6 @@ frames nothing points at any more. `getImage` serves those cached frames back, u
 ADR 0010's settled auth question — the content-addressed id itself is the capability — `webui/` is
 still empty, `web/src` (React 18, Vite, Vitest) plays the title a `#/play/{type}/{id}` hash names,
 fetching its stream URL with the device token it keeps in `localStorage` (ADR 0026) and renewing the
-URL once it expires, with pairing and the library pages still to come, and the directory READMEs describe what each path is *for*, which
+URL once it expires, and offers its subtitles in a menu that remembers the viewer's language, with
+pairing, the audio-language menu and the library pages still to come, and the directory READMEs describe what each path is *for*, which
 is not always what it currently contains.
