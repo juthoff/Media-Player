@@ -55,9 +55,11 @@
 //  8. the pairing codes never travel in a path or a query — checks: the
 //     `parameters` list of startPairing, claimPairing and approvePairing, the
 //     `parameters` hoisted onto their path items, and their path templates
-//  9. the two unauthenticated pairing operations declare a rate limit — checks:
-//     the `'429'` entry under the responses of startPairing and claimPairing,
-//     and that the response component it references exists
+//  9. the rate-limited operations, and only they, declare a 429 — checks, in
+//     both directions: the `'429'` entry under the responses of startPairing,
+//     claimPairing and approvePairing, and that the response component it
+//     references exists; and that no other operation's responses carry a
+//     `'429'`, behind a floor that fails if the walk found no operations
 //  10. every operation declares a 500 referencing InternalError — checks: the
 //     `'500'` entry under every operation's responses, that its `$ref` is
 //     exactly `#/components/responses/InternalError` rather than an inline
@@ -1272,19 +1274,43 @@ func TestContract(t *testing.T) {
 		}
 	})
 
-	t.Run("the two unauthenticated pairing operations declare a rate limit", func(t *testing.T) {
+	t.Run("the rate-limited operations, and only they, declare a 429", func(t *testing.T) {
 		t.Parallel()
 
-		// These two are the only route from no credential at all to a device token,
-		// which makes them the only place in the API where guessing costs an
-		// attacker nothing but time: userCode is short enough to be read across a
-		// room, and claimPairing answers one undifferentiated 404 for every refusal
-		// precisely so that guessing yields no signal. A bound on the attempt rate
-		// is the only thing left that makes those two choices safe, so a `429`
-		// dropped from either operation removes it silently — the document still
-		// lints, every generator still emits a client, and no other scenario in this
-		// file notices.
-		rateLimited := []string{"startPairing", "claimPairing"}
+		// startPairing and claimPairing are the only route from no credential at
+		// all to a device token, which makes them the only unauthenticated place
+		// in the API where guessing costs an attacker nothing but time: userCode
+		// is short enough to be read across a room, and claimPairing answers one
+		// undifferentiated 404 for every refusal precisely so that guessing
+		// yields no signal. approvePairing is the third: it sits behind the admin
+		// token, so its repeated failures are guesses at that token. A bound on
+		// the attempt rate is what makes those choices safe, so a `429` dropped
+		// from any of them removes it silently — the document still lints, every
+		// generator still emits a client, and no other scenario in this file
+		// notices. The list mirrors the scope TooManyRequests' own description
+		// states, and the reverse walk below holds the contract to it.
+		rateLimited := []struct {
+			// id is the operationId that must declare a 429.
+			id string
+			// reason is why that operation is throttled, for the failure message.
+			reason string
+		}{
+			{
+				id: "startPairing",
+				reason: "it is reachable with no token and mints a pairing, so the rate limit is " +
+					"the only bound on an unauthenticated caller churning codes",
+			},
+			{
+				id: "claimPairing",
+				reason: "it is reachable with no token, so the rate limit is the only bound on " +
+					"guessing a pairing code",
+			},
+			{
+				id: "approvePairing",
+				reason: "it is admin-authenticated, so its repeated failures are guesses at the " +
+					"admin token and the rate limit is what bounds them",
+			},
+		}
 
 		byId := make(map[string]operation)
 		for _, op := range operations(root) {
@@ -1292,7 +1318,8 @@ func TestContract(t *testing.T) {
 		}
 		defined := field(field(root, "components"), "responses")
 
-		for _, id := range rateLimited {
+		for _, limit := range rateLimited {
+			id := limit.id
 			t.Run(id, func(t *testing.T) {
 				// Attributes checked: the `'429'` entry under `responses`, and the
 				// existence of the response component it references.
@@ -1309,10 +1336,9 @@ func TestContract(t *testing.T) {
 					for _, response := range entries(field(op.node, "responses")) {
 						declared = append(declared, response.key)
 					}
-					t.Fatalf("%s (%s) declares no 429 response (it has %s); it is reachable with no "+
-						"token, so the rate limit is the only bound on guessing a pairing code and "+
-						"a client generated from this document would have no branch for being throttled",
-						op.route(), id, strings.Join(declared, ", "))
+					t.Fatalf("%s (%s) declares no 429 response (it has %s); %s, and a client "+
+						"generated from this document would have no branch for being throttled",
+						op.route(), id, strings.Join(declared, ", "), limit.reason)
 				}
 
 				// A dangling reference here is a 429 that exists in the document and
@@ -1332,13 +1358,48 @@ func TestContract(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("no other operation declares a 429", func(t *testing.T) {
+			// Attributes checked: the absence of a `'429'` entry under the
+			// `responses` of every operation outside the rate-limited list.
+			t.Parallel()
+
+			// The same floor the universally-quantified scenarios take: a `paths:`
+			// key renamed out from under `operations` would otherwise make this
+			// walk run zero times and report nothing wrong.
+			ops := operations(root)
+			if len(ops) == 0 {
+				t.Fatal("the document declares no operations, so this scenario would pass vacuously")
+			}
+
+			limitedIds := make(map[string]bool, len(rateLimited))
+			for _, limit := range rateLimited {
+				limitedIds[limit.id] = true
+			}
+
+			for _, op := range ops {
+				if limitedIds[op.id] {
+					continue
+				}
+				// A 429 on any other operation tells all three generated clients
+				// to expect throttling the server never applies there, and widens
+				// TooManyRequests past the scope its description states.
+				if field(field(op.node, "responses"), "429") != nil {
+					t.Errorf("%s (%s) declares a 429 response; only %d operations are rate-limited, "+
+						"the scope components.responses.TooManyRequests documents — widen that "+
+						"description and this scenario's list together, or drop the 429",
+						op.route(), op.id, len(rateLimited))
+				}
+			}
+		})
 	})
 
 	// Scenarios 10 and 16: the responses every operation can give, whatever it
-	// does. Universally quantified over every operation rather than over a named
-	// list, unlike the 429 scenario above, because neither depends on the
-	// handler: a panic recovered from any handler at all renders as the 500, and
-	// the host check that answers 421 runs before any handler is chosen.
+	// does. Required of every operation, unlike the 429 scenario above, which
+	// requires its response of a named list and forbids it everywhere else,
+	// because neither depends on the handler: a panic recovered from any handler
+	// at all renders as the 500, and the host check that answers 421 runs before
+	// any handler is chosen.
 	universalResponses := []struct {
 		// status is the response key every operation must declare.
 		status string
