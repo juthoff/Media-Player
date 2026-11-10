@@ -16,9 +16,13 @@
 //     prefix boundaries of all three routes
 //  2. a panicking handler becomes a 500 in the contract's error shape — checks:
 //     the status code, the decoded Error.Code, that neither the panic value nor
-//     a stack trace reaches the body, and the logged record
-//  3. a deliberate abort is left alone — checks: that http.ErrAbortHandler
-//     propagates rather than being converted into a response
+//     a stack trace reaches the body, and the logged record, which names the
+//     panic value's type and withholds its text
+//  3. a deliberate abort is left alone — checks, for the bare sentinel and for
+//     one wrapped with fmt.Errorf: that the value propagating out is identical
+//     to http.ErrAbortHandler rather than converted into a response or re-raised
+//     as the wrapper, and that the log records neither a panic nor the
+//     wrapper's text
 //  4. the recorder reports what was written — checks: the status it captured,
 //     the byte count, the default status for a handler that writes no header,
 //     and that the wrapped writer still received everything
@@ -33,7 +37,8 @@
 //     registered at today
 //  8. a panic after the response has begun drops the connection rather than
 //     appending a second one — checks: the value that propagates out, the status
-//     and body the client had already been sent, and the logged record
+//     and body the client had already been sent, and the logged record, which
+//     withholds the panic value's text
 //  9. a panic before the response has begun is still answered through the whole
 //     chain — checks: that nothing propagated, the status code, the decoded
 //     Error.Code, and both of the records the request leaves
@@ -56,6 +61,13 @@
 //     rule for targets the corpus does not name. The subtitle route is
 //     classified by what redactPath renders rather than by a predicate of its
 //     own, so the rule is stated about the log line itself
+//  14. a recovered panic is logged by its type unless it is a runtime error —
+//     checks, per panic value (a string and an *fs.PathError naming a mount
+//     path, and a real out-of-range index): the text the record carries and the
+//     path and token substrings it must not
+//
+// TestLoggablePanic pins the exact string recoverPanic logs for each kind of
+// panic value; its scenarios are listed on the test itself.
 //
 // Out of scope:
 //   - The deadline's duration. Thirty seconds is policy; asserting the constant
@@ -70,12 +82,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -754,10 +769,15 @@ func TestMiddleware(t *testing.T) {
 			t.Errorf("the response body carries the panic value: %s", rec.Body)
 		}
 
-		// It has to be recorded, or the request is lost entirely.
+		// It has to be recorded, or the request is lost entirely — but as the
+		// panic value's type, not its text, which may quote a path or a token.
 		record := logged.String()
-		if !strings.Contains(record, panicValue) {
-			t.Errorf("the log is %s, want it to carry the panic value", record)
+		if !strings.Contains(record, "value of type string withheld") {
+			t.Errorf("the log is %s, want it to record the panic as %q", record,
+				"value of type string withheld")
+		}
+		if strings.Contains(record, panicValue) {
+			t.Errorf("the log carries the raw panic value %q: %s", panicValue, record)
 		}
 		if !strings.Contains(record, "/api/v1/movies") {
 			t.Errorf("the log is %s, want it to name the request that panicked", record)
@@ -765,7 +785,9 @@ func TestMiddleware(t *testing.T) {
 	})
 
 	t.Run("a deliberate abort is left alone", func(t *testing.T) {
-		// Attributes checked: the value that propagates out of the middleware.
+		// Attributes checked, per panic value: the value that propagates out of
+		// the middleware, compared by identity with http.ErrAbortHandler, and the
+		// logged record, which must say nothing about the abort.
 		t.Parallel()
 
 		// http.ErrAbortHandler is net/http's documented way for a handler to give
@@ -773,21 +795,55 @@ func TestMiddleware(t *testing.T) {
 		// stream, say. Recovering it would turn an intentional abort into an error
 		// response on a connection the handler has already decided to drop, and
 		// net/http would no longer suppress the log line it exists to suppress.
-		server, _ := testServer(t)
-		handler := server.recoverPanic(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-			panic(http.ErrAbortHandler)
-		}))
+		tests := []struct {
+			// name describes the panic value the handler raises.
+			name string
+			// panicValue is what the handler panics with.
+			panicValue error
+		}{
+			{name: "the bare sentinel", panicValue: http.ErrAbortHandler},
+			{
+				name:       "a wrapped sentinel",
+				panicValue: fmt.Errorf("client went away: %w", http.ErrAbortHandler),
+			},
+		}
 
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			handler.ServeHTTP(httptest.NewRecorder(),
-				httptest.NewRequest(http.MethodGet, "/stream/token", nil))
-		}()
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 
-		err, isError := recovered.(error)
-		if !isError || !errors.Is(err, http.ErrAbortHandler) {
-			t.Errorf("recover() = %v, want http.ErrAbortHandler to have propagated", recovered)
+				server, logged := testServer(t)
+				handler := server.recoverPanic(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					panic(tc.panicValue)
+				}))
+
+				var recovered any
+				func() {
+					defer func() { recovered = recover() }()
+					handler.ServeHTTP(httptest.NewRecorder(),
+						httptest.NewRequest(http.MethodGet, "/stream/token", nil))
+				}()
+
+				// Identity, not errors.Is: net/http suppresses its own panic log
+				// line only for a value equal to http.ErrAbortHandler and prints
+				// anything else — a wrapper included — with %v to its ErrorLog.
+				// errors.Is would accept a re-raised wrapper and miss exactly that.
+				if recovered != any(http.ErrAbortHandler) {
+					t.Errorf("recover() = %#v, want the bare http.ErrAbortHandler to have propagated "+
+						"so net/http drops the connection without logging it", recovered)
+				}
+
+				// A deliberate abort is not a failure, so recoverPanic records
+				// nothing for it — least of all a wrapper's text, which is free
+				// text from whoever panicked.
+				record := logged.String()
+				if strings.Contains(record, "handler panicked") {
+					t.Errorf("the log records the abort as a panic: %s", record)
+				}
+				if strings.Contains(record, "client went away") {
+					t.Errorf("the log carries the wrapper's text: %s", record)
+				}
+			})
 		}
 	})
 
@@ -833,9 +889,13 @@ func TestMiddleware(t *testing.T) {
 			handler.ServeHTTP(under, httptest.NewRequest(http.MethodGet, "/stream/a-signed-token", nil))
 		}()
 
-		if recovered != panicValue {
-			t.Fatalf("recover() = %v, want the panic value %q to have propagated so net/http "+
-				"drops the connection", recovered, panicValue)
+		// The sentinel rather than the original value: net/http drops the
+		// connection for either, but prints any value other than
+		// http.ErrAbortHandler to its ErrorLog with %v — the add-on log — which
+		// would put back the text loggablePanic just withheld.
+		if err, isError := recovered.(error); !isError || err != http.ErrAbortHandler {
+			t.Fatalf("recover() = %v, want http.ErrAbortHandler to have propagated so net/http "+
+				"drops the connection without printing the panic value", recovered)
 		}
 		if under.Code != http.StatusPartialContent {
 			t.Errorf("the client was sent %d, want %d — the status line had already gone out and "+
@@ -857,8 +917,12 @@ func TestMiddleware(t *testing.T) {
 		if !strings.Contains(record, "handler panicked") {
 			t.Errorf("the log is %s, want it to record the panic", record)
 		}
-		if !strings.Contains(record, panicValue) {
-			t.Errorf("the log is %s, want it to carry the panic value", record)
+		if !strings.Contains(record, "value of type string withheld") {
+			t.Errorf("the log is %s, want it to record the panic as %q", record,
+				"value of type string withheld")
+		}
+		if strings.Contains(record, panicValue) {
+			t.Errorf("the log carries the raw panic value %q: %s", panicValue, record)
 		}
 		// The path is a streaming one, so what reaches the log is the contract's
 		// spelling rather than the signed token the request carried.
@@ -924,6 +988,77 @@ func TestMiddleware(t *testing.T) {
 		if !strings.Contains(record, `"status":500`) {
 			t.Errorf("the log is %s, want the deferred request line to report the 500 the caller "+
 				"was actually sent", record)
+		}
+	})
+
+	t.Run("a recovered panic is logged by its type unless it is a runtime error", func(t *testing.T) {
+		// Attributes checked, per panic value: that the log records the panic,
+		// the text it must carry in place of the value, and the sensitive
+		// substrings it must not carry.
+		t.Parallel()
+
+		// A panic value is whatever the handler had in hand, and a handler's
+		// hands hold mount paths and tokens. Only a runtime.Error is known to be
+		// built by the runtime from fixed text plus numbers, so only its message
+		// is worth the risk of logging; anything else is named by type alone.
+		tests := []struct {
+			// name is the subtest's name.
+			name string
+			// panicWith is the handler's body, which panics.
+			panicWith func()
+			// want is a substring the panic record must contain.
+			want string
+			// forbidden are substrings the whole log must not contain.
+			forbidden []string
+		}{
+			{
+				name:      "a string naming a mount path and a token",
+				panicWith: func() { panic("open /media/films/Secret.mkv: token abc.def") },
+				want:      "value of type string withheld",
+				forbidden: []string{"/media/films/Secret.mkv", "abc.def"},
+			},
+			{
+				name: "an *fs.PathError naming a mount path",
+				panicWith: func() {
+					panic(&fs.PathError{Op: "open", Path: "/media/films/Secret.mkv", Err: fs.ErrNotExist})
+				},
+				want:      "value of type *fs.PathError withheld",
+				forbidden: []string{"/media/films/Secret.mkv"},
+			},
+			{
+				name: "a genuine runtime panic keeps the runtime's message",
+				panicWith: func() {
+					values := []int{1}
+					index := len(values) + 2
+					_ = values[index]
+				},
+				want: "index out of range",
+			},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				t.Parallel()
+
+				server, logged := testServer(t)
+				handler := server.recoverPanic(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					test.panicWith()
+				}))
+				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/movies", nil))
+
+				record := logged.String()
+				if !strings.Contains(record, "handler panicked") {
+					t.Errorf("the log is %s, want it to record the panic", record)
+				}
+				if !strings.Contains(record, test.want) {
+					t.Errorf("the log is %s, want it to carry %q", record, test.want)
+				}
+				for _, secret := range test.forbidden {
+					if strings.Contains(record, secret) {
+						t.Errorf("the log carries %q from the panic value: %s", secret, record)
+					}
+				}
+			})
 		}
 	})
 
@@ -1350,4 +1485,104 @@ func TestMiddleware(t *testing.T) {
 			})
 		}
 	})
+}
+
+// secretStringer is a panic value whose String method would quote a mount
+// path, standing in for any type that renders itself with what it holds.
+type secretStringer struct{}
+
+// String returns a mount path, which loggablePanic must never ask for.
+func (secretStringer) String() string { return "/media/films/Secret.mkv" }
+
+// captureRuntimeError provokes a real out-of-range index and returns the
+// runtime.Error the runtime panicked with, so the case under test is the
+// runtime's own value rather than a hand-built imitation of one.
+func captureRuntimeError(t *testing.T) runtime.Error {
+	t.Helper()
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		values := []int{1}
+		index := len(values) + 2
+		_ = values[index]
+	}()
+
+	err, ok := recovered.(runtime.Error)
+	if !ok {
+		t.Fatalf("indexing out of range panicked with %T (%v), want a runtime.Error", recovered, recovered)
+	}
+	return err
+}
+
+// TestLoggablePanic pins what recoverPanic may write to the log for each kind of
+// panic value.
+//
+// Scenarios:
+//  1. a value of any type but runtime.Error is withheld and named by its type —
+//     checks: the exact string returned for a string, a plain error, an
+//     *fs.PathError, a fmt.Stringer and an int
+//  2. a runtime.Error keeps its message — checks: the exact string returned
+//  3. a runtime.Error wrapped by fmt.Errorf is withheld — checks: the exact
+//     string returned, which names the wrapper's type, so the match is a type
+//     assertion that fails closed rather than errors.As
+func TestLoggablePanic(t *testing.T) {
+	t.Parallel()
+
+	runtimeErr := captureRuntimeError(t)
+
+	tests := []struct {
+		// name is the subtest's name.
+		name string
+		// recovered is the value a handler panicked with.
+		recovered any
+		// want is the exact string loggablePanic must return for it.
+		want string
+	}{
+		{
+			name:      "a string is withheld",
+			recovered: "open /media/films/Secret.mkv: token abc.def",
+			want:      "value of type string withheld",
+		},
+		{
+			name:      "a plain error is withheld",
+			recovered: errors.New("open /media/films/Secret.mkv: permission denied"),
+			want:      "value of type *errors.errorString withheld",
+		},
+		{
+			name:      "an *fs.PathError is withheld",
+			recovered: &fs.PathError{Op: "open", Path: "/media/films/Secret.mkv", Err: fs.ErrNotExist},
+			want:      "value of type *fs.PathError withheld",
+		},
+		{
+			name:      "a runtime error keeps its message",
+			recovered: runtimeErr,
+			want:      "runtime error: index out of range [3] with length 1",
+		},
+		{
+			name:      "a wrapped runtime error is withheld, failing closed",
+			recovered: fmt.Errorf("serving /media/films/Secret.mkv: %w", runtimeErr),
+			want:      "value of type *fmt.wrapError withheld",
+		},
+		{
+			name:      "a fmt.Stringer is withheld without being asked to render itself",
+			recovered: secretStringer{},
+			want:      "value of type api.secretStringer withheld",
+		},
+		{
+			name:      "an int is withheld",
+			recovered: 42,
+			want:      "value of type int withheld",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := loggablePanic(tc.recovered); got != tc.want {
+				t.Errorf("loggablePanic(%T) = %q, want %q", tc.recovered, got, tc.want)
+			}
+		})
+	}
 }

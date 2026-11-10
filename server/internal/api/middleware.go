@@ -2,10 +2,12 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -349,19 +351,25 @@ func (s *Server) recoverPanic(next http.Handler) http.Handler {
 			// to give up on a connection deliberately. Recovering from it would
 			// convert an intentional abort into an error response on a
 			// connection the handler has already decided to drop. Matched with
-			// errors.Is so a wrapped one is still honoured.
+			// errors.Is so a wrapped one is still honoured, and re-raised as the
+			// bare sentinel: net/http suppresses its own panic log only for a value
+			// equal to http.ErrAbortHandler, and would otherwise print a wrapper's
+			// text, which loggablePanic exists to keep out of the log.
 			if err, ok := recovered.(error); ok && errors.Is(err, http.ErrAbortHandler) {
-				panic(recovered)
+				panic(http.ErrAbortHandler)
 			}
 
 			s.logger.ErrorContext(r.Context(), "handler panicked",
-				"method", r.Method, "path", redactPath(r), "panic", recovered)
+				"method", r.Method, "path", redactPath(r), "panic", loggablePanic(recovered))
 
 			// Nothing useful can be sent once bytes have gone out: the status
 			// line is already on the wire. Dropping the connection is the
-			// honest outcome, and net/http treats a re-panic as exactly that.
+			// honest outcome, and net/http treats a re-panic as exactly that. The
+			// re-panic is the sentinel, not the recovered value: net/http prints
+			// any other value with %v to its ErrorLog, which is the add-on log,
+			// and that would undo loggablePanic one line after the record above.
 			if rec, ok := w.(*recorder); ok && rec.wrote {
-				panic(recovered)
+				panic(http.ErrAbortHandler)
 			}
 
 			s.writeError(w, r, http.StatusInternalServerError, codeInternal,
@@ -370,6 +378,31 @@ func (s *Server) recoverPanic(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// loggablePanic renders a recovered panic value for the log, with its text
+// withheld unless the Go runtime produced it.
+//
+// redactPath keeps a credential out of the path a panic record names, but the
+// panic value is free text from whoever panicked: an *fs.PathError names a
+// file under the library mount, and a panic(fmt.Sprintf(...)) added later could
+// quote a stream token. So this is an allowlist rather than a screen. A
+// runtime.Error (a nil dereference, an index out of range, a write to a nil
+// map) is built by the runtime from no request data and is the diagnostic
+// worth keeping, so its message is logged. Every other value is logged only
+// by its type, and a new panic site is withheld by default rather than
+// leaking until someone notices. The cost is that a deliberate panic("...")
+// loses its message, which the type and the redacted route have to make up
+// for.
+//
+// The runtime.Error is asserted directly rather than found with errors.As. A
+// wrapper brings its own text, which cannot be shown not to quote a value,
+// the same reasoning loggableBindError applies.
+func loggablePanic(recovered any) string {
+	if err, ok := recovered.(runtime.Error); ok {
+		return err.Error()
+	}
+	return fmt.Sprintf("value of type %T withheld", recovered)
 }
 
 // logRequest records one line per request.
