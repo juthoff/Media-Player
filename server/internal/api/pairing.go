@@ -361,11 +361,9 @@ func (s *Server) ListDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]gen.Device, 0, len(devices))
-	for _, device := range devices {
-		items = append(items, deviceResponse(device))
-	}
-	s.writeJSON(w, r, http.StatusOK, gen.DeviceList{Items: items, Total: len(items)})
+	// Streamed like every other list, though a household's devices are few; one
+	// list writer is simpler than two.
+	writeList(s, w, r, devices, nil, deviceResponse)
 }
 
 // RevokeDevice ends one device's token.

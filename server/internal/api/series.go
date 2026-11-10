@@ -15,7 +15,7 @@ import (
 // The season and episode counts come back from the same query as the rows,
 // which is why a list of a hundred series is still one query. A series under a
 // root this boot was not configured with is left out, as ListMovies leaves out
-// a film.
+// a film, and the list is streamed as ListMovies streams its own.
 func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 	all, err := s.db.Series().List(r.Context(), "")
 	if err != nil {
@@ -23,14 +23,9 @@ func (s *Server) ListSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]gen.SeriesSummary, 0, len(all))
-	for _, series := range all {
-		if !s.configured(series.LibraryID) {
-			continue
-		}
-		items = append(items, seriesSummary(series))
-	}
-	s.writeJSON(w, r, http.StatusOK, gen.SeriesList{Items: items, Total: len(items)})
+	writeList(s, w, r, all,
+		func(series library.Series) bool { return s.configured(series.LibraryID) },
+		seriesSummary)
 }
 
 // GetSeries serves one series with its seasons and every episode inside them.

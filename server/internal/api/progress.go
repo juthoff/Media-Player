@@ -65,14 +65,10 @@ func (s *Server) ListContinueWatching(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]gen.ContinueWatchingItem, 0, len(watching))
-	for _, item := range watching {
-		if !s.configured(item.LibraryID) {
-			continue
-		}
-		items = append(items, continueWatchingItem(item))
-	}
-	s.writeJSON(w, r, http.StatusOK, gen.ContinueWatchingList{Items: items, Total: len(items)})
+	// Streamed rather than built, for the reason writeList gives.
+	writeList(s, w, r, watching,
+		func(item library.ContinueWatchingItem) bool { return s.configured(item.LibraryID) },
+		continueWatchingItem)
 }
 
 // UpsertProgress records where playback stopped in a movie or an episode.

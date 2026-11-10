@@ -18,7 +18,8 @@ import (
 // household browsing its films does not think about which mount they came from.
 // That includes roots this boot was not configured with, which are left out
 // here rather than in the query (see configured); with no paging, total still
-// counts exactly what is listed.
+// counts exactly what is listed. The list is streamed rather than built, for the
+// reason writeList gives.
 func (s *Server) ListMovies(w http.ResponseWriter, r *http.Request) {
 	movies, err := s.db.Movies().List(r.Context(), "")
 	if err != nil {
@@ -26,14 +27,9 @@ func (s *Server) ListMovies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]gen.MovieSummary, 0, len(movies))
-	for _, movie := range movies {
-		if !s.configured(movie.LibraryID) {
-			continue
-		}
-		items = append(items, movieSummary(movie))
-	}
-	s.writeJSON(w, r, http.StatusOK, gen.MovieList{Items: items, Total: len(items)})
+	writeList(s, w, r, movies,
+		func(movie library.Movie) bool { return s.configured(movie.LibraryID) },
+		movieSummary)
 }
 
 // GetMovie serves one film with its probed media details and the household's
