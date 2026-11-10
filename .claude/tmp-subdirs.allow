@@ -22,9 +22,6 @@
 /private/tmp/claude-501/bash-edit-diff
 /private/tmp/claude-501
 
-# Per-session list of files edited via Edit/Write (record-session-edit.sh), read by the Stop hook
-session-edits
-
 # Coverage profiles written by test-author (go test -coverprofile, vitest --coverage)
 coverage
 

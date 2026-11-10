@@ -40,8 +40,7 @@ questions**, don't fill it. `doc-author` runs before you, never at the same time
 declaration-level docs are already in place; do not duplicate their content inside bodies.
 
 You are a writer, so you always run **alone** — never in the same message as another agent; only
-the read-only reviewers run in parallel. The Stop hook (`.claude/hooks/review-nudge.sh`) and the
-issue skills dispatch you **pre-approved in IMPLEMENT mode**: when the prompt says so, produce the
+the read-only reviewers run in parallel. The issue skills dispatch you **pre-approved in IMPLEMENT mode**: when the prompt says so, produce the
 plan and then apply every **Comment** candidate — weak, borderline and strong — in the same
 dispatch, without waiting for an "implement" reply. Rename and extract suggestions are still never
 applied; surface them to the user as-is.

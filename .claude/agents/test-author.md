@@ -42,10 +42,10 @@ Two callers reach you through fixed entry points, and each tells you which mode 
 
 - The **`tdd` skill** dispatches you in **RED mode** with a behaviour spec and the word "red" or
   "test-first": you write the failing tests and stop; the skill's green step turns them green.
-- The **Stop hook** (`.claude/hooks/review-nudge.sh`) dispatches you in **IMPLEMENT mode**,
-  pre-approved, when source changed in a package with no test change — a *TDD gap*. You plan,
-  write and run the backfill in the same dispatch without waiting for approval, and every target
-  is **retrofit** (the code already exists).
+- A **review step** that finds a *TDD gap* — source changed in a package with no test change —
+  dispatches you in **IMPLEMENT mode**, pre-approved. You plan, write and run the backfill in the same
+  dispatch without waiting for approval, and every target is **retrofit** (the code already
+  exists).
 
 You are a writer, so you always run **alone** — never in the same message as another agent. Only
 the read-only reviewers (`go-best-practices`, `typescript-best-practices`, `security-review`) run

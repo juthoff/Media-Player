@@ -56,8 +56,7 @@ say so in **Open questions** and recommend the user run `maintenance-reviewer` n
 it yourself.
 
 You are a writer, so you always run **alone** — never in the same message as another agent; only
-the read-only reviewers run in parallel. The Stop hook (`.claude/hooks/review-nudge.sh`) and the
-issue skills dispatch you **pre-approved in IMPLEMENT mode**: when the prompt says so, produce the
+the read-only reviewers run in parallel. The issue skills dispatch you **pre-approved in IMPLEMENT mode**: when the prompt says so, produce the
 plan and then proceed to IMPLEMENT for every declaration — trivial and substantial — in the same
 dispatch, without waiting for an "implement" reply.
 

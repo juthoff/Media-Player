@@ -211,11 +211,6 @@
 {"expect":"deny","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"ffmpeg -v error -f srt -i /dev/fd/0 -f webvtt - < TMP_PREFIX/s/sample.srt"}}
 {"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"ffmpeg -v error -f srt -i pipe:0 -f webvtt - < TMP_PREFIX/s/sample.srt"}}
 {"expect":"pass","hook":"block-prompt-shapes","tool_name":"Bash","tool_input":{"command":"make build 2>&1 | tail -3"}}
-{"expect":"pass","hook":"review-nudge","hook_event_name":"Stop","session_id":"case-no-edits","stop_hook_active":false,"tool_input":{}}
-{"expect":"pass","hook":"review-nudge","hook_event_name":"Stop","session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","stop_hook_active":true,"tool_input":{}}
-{"expect":"pass","hook":"review-nudge","hook_event_name":"Stop","env":{"SESSION_EDITS_DIR":"PROJECT_DIR/.claude/hooks/test/fixtures"},"session_id":"case-empty-log","stop_hook_active":false,"tool_input":{}}
-{"expect":"pass","hook":"record-session-edit","tool_name":"Write","env":{"SESSION_EDITS_DIR":"/dev/null/session-edits"},"session_id":"10bb2366-d4c1-4d52-ae1b-029ebc8d598b","tool_input":{"file_path":"PROJECT_DIR/server/x.go","content":"x"}}
-{"expect":"pass","hook":"record-session-edit","tool_name":"Write","env":{"SESSION_EDITS_DIR":"/dev/null/session-edits"},"tool_input":{"file_path":"PROJECT_DIR/server/x.go","content":"x"}}
 {"expect":"deny","hook":"guard-pr-merge","tool_name":"Bash","env":{"GUARD_PR_MERGE_CHECKS_CMD":"false"},"tool_input":{"command":"gh pr merge 12 --merge --delete-branch"}}
 {"expect":"ask","hook":"guard-pr-merge","tool_name":"Bash","env":{"GUARD_PR_MERGE_CHECKS_CMD":"true"},"tool_input":{"command":"gh pr merge 12 --merge --delete-branch"}}
 {"expect":"ask","hook":"guard-pr-merge","tool_name":"Bash","env":{"GUARD_PR_MERGE_CHECKS_CMD":"true"},"tool_input":{"command":"gh pr merge --merge"}}

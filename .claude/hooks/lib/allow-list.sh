@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 #
-# Sourced by tmp-dir-guard.sh, scratch-script-guard.sh, record-session-edit.sh, review-nudge.sh
-# and (through scratch-ts.sh) allow-scratch-ts.sh — the project temp directory and the
+# Sourced by tmp-dir-guard.sh, scratch-script-guard.sh and (through scratch-ts.sh)
+# allow-scratch-ts.sh — the project temp directory and the
 # .claude/tmp-subdirs.allow allow-list.
 #
 #   tmp_prefix                    this repo's project temp dir, derived rather than hard-coded so

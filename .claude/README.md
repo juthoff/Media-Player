@@ -75,31 +75,10 @@ fail closed, with an `ERR` trap that denies when `jq` or `perl` fails; the
 | `PreToolUse(Read)` | `tmp-dir-guard.sh` | allow / deny | Reads under the project tmp dir pass; other temp paths are refused. |
 | `PreToolUse(Read\|Grep)` | `block-scripts-data-reads.sh` | deny | As above. |
 | `PostToolUse(Edit\|Write)` | `format-on-edit.sh` | — | `gofmt -w` on a `.go` file; `prettier --write` (the root-pinned copy, root `.prettierrc.json`) on `.ts/.tsx/.css/.json` under `web/` or `packages/` once `npm ci` has run; Markdown is left alone, as in `.prettierignore`. Skips the generated trees; never fails the edit. |
-| `PostToolUse(Edit\|Write\|…)` | `record-session-edit.sh` | — | Appends the repo-relative path to `<tmp dir>/session-edits/<session-id>.txt`, so the Stop hook knows which files *this* session changed. |
-| `Stop` | `review-nudge.sh` | block | The review pipeline, below. |
 
-### The Stop pipeline
-
-`review-nudge.sh` fires when the main agent finishes a turn. It intersects the dirty working tree with
-this session's edit log (another session's or the user's uncommitted work is left alone), drops
-generated trees, `node_modules`, build output, `.claude/*` and test files, and works out which
-languages were touched. A package whose source changed with no test change in the same package
-(`server`, `web`, or one `packages/<name>`) is a **TDD gap**. It then blocks the stop once with a
-reminder that runs **with blanket pre-approval**:
-
-1. **Batch A, in parallel, one message:** `go-best-practices` (if `.go` changed),
-   `typescript-best-practices` (if `.ts`/`.tsx` changed), `security-review` (always). Read-only, so
-   they cannot conflict. Each gets the same fixed brief — changed files, diff base, the original
-   requirement verbatim — and nothing about how the change came about.
-2. **Writers, one at a time, each after the previous has returned:** `test-author` (only for the
-   non-exempt TDD-gap files, IMPLEMENT mode), `doc-author` (IMPLEMENT, every symbol),
-   `maintenance-reviewer` (IMPLEMENT, every comment candidate).
-3. **Triage:** the main agent fixes every Batch A finding itself, after the last writer has returned
-   so its edits cannot race theirs.
-
-Nothing the pipeline finds is filed as a GitHub issue; `followup-tracker` is not part of it. The
-hook stays silent once the pipeline has run in a session (it reads the transcript for the
-`maintenance-reviewer` dispatch), and silent when the session edited nothing.
+There is no `Stop` hook. Review after a change is the job of the skill that made it (the issue
+skills and `/tdd` here, or a plugin workflow such as code-crew's `resolve-task`). A Stop hook that
+asked for its own reviewers raced those skills' agent sequences, so it was removed.
 
 ### `tmp-subdirs.allow`
 

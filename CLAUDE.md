@@ -137,11 +137,8 @@ returned. Follow-ups are GitHub issues, filed by `followup-tracker` as sub-issue
 worked, each with a milestone. Merges to `main` go through `guard-pr-merge.sh`: red or pending checks
 are refused, `--auto` and `--admin` are refused, a green merge still asks every time.
 
-The Stop hook `review-nudge.sh` reviews what this session edited (recorded by
-`record-session-edit.sh`) once per session, with blanket pre-approval: the read-only reviewers in
-parallel, then `test-author` for any source that changed without a test, `doc-author` and
-`maintenance-reviewer` one at a time in IMPLEMENT mode, then every finding fixed in place. Nothing
-it finds is filed as an issue. The whole configuration is described in
+There is no Stop hook: reviewing a change is the job of the skill that made it, so no hook's
+reviewers race a skill's agent sequence. The whole configuration is described in
 [`.claude/README.md`](.claude/README.md).
 
 ## Status

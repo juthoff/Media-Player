@@ -109,7 +109,7 @@ Skip this step if you selected an issue in phase 1 that is already assigned to y
 - Then apply the confirmed findings of the Batch A reports yourself.
 - **Treat unresolved high-severity `security-review` findings as a hard blocker.** Fix them before continuing; if one cannot be resolved within this flow, stop and report it rather than proceeding to commit/merge.
 - If you change code here, re-run the affected tests/build before continuing.
-- **Every agent in this flow runs at most once per issue.** The `Stop` hook (`review-nudge.sh`) recognises agents already dispatched in this session and will not ask for them again, so do not re-run one on the same change.
+- **Every agent in this flow runs at most once per issue.** Do not re-run one on the same change.
 
 ## 7. Prepare a commit
 
