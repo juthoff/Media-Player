@@ -51,7 +51,9 @@
 //     checks, per key length: that NewSigner returns ErrKeyTooShort and not
 //     ErrUnsigned and no signer below the floor, that the message carries both
 //     the key's length and the minimum, and that a key of exactly
-//     MinSigningKeyBytes mints a token that verifies
+//     MinSigningKeyBytes mints a token that verifies — including one whose
+//     byte length and rune count diverge, which pins the floor as measured in
+//     bytes rather than runes
 //  10. the HMAC key is derived from the configured text — checks: that a token
 //     signed with the configured text used directly as the key is
 //     ErrTokenSignature, and that the same payload signed with the
@@ -111,6 +113,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/juthoff/Media-Player/server/internal/library"
 	"github.com/juthoff/Media-Player/server/internal/streaming"
@@ -853,6 +856,12 @@ func TestSigner(t *testing.T) {
 			// want is the sentinel NewSigner has to return, or nil when the key
 			// is long enough to sign with.
 			want error
+			// diverges marks a row whose key must have fewer runes than bytes,
+			// so that the row keeps telling a byte-counted floor from a
+			// rune-counted one. The subtest fails outright if such a key ever
+			// stops diverging, rather than letting the row quietly turn into a
+			// copy of the plain-ASCII one.
+			diverges bool
 		}{
 			{
 				name: "a single byte, which is the shortest key that is not absent",
@@ -869,6 +878,19 @@ func TestSigner(t *testing.T) {
 				key:  []byte(strings.Repeat("k", streaming.MinSigningKeyBytes)),
 				want: nil,
 			},
+			{
+				// A key's rune count is never more than its byte count, so the
+				// only key the two measures disagree on is one whose bytes clear
+				// the floor and whose runes do not. A rune-counted check would
+				// refuse this key; the floor is an entropy bound on the HMAC
+				// input, which is bytes, so it has to be accepted. "é" is two
+				// bytes in UTF-8: half the minimum of them is the minimum in
+				// bytes and half of it in runes.
+				name:     "exactly the minimum in bytes but half of it in runes, which is measured in bytes",
+				key:      []byte(strings.Repeat("é", streaming.MinSigningKeyBytes/2)),
+				want:     nil,
+				diverges: true,
+			},
 		}
 
 		for _, tc := range tests {
@@ -877,6 +899,12 @@ func TestSigner(t *testing.T) {
 				// refusal is not ErrUnsigned, that its message carries both
 				// lengths, and that an accepted key round-trips a token.
 				t.Parallel()
+
+				if tc.diverges && len(tc.key) == utf8.RuneCount(tc.key) {
+					t.Fatalf("key of %d bytes has %d runes, want fewer runes than bytes: the row "+
+						"no longer tells a byte-counted floor from a rune-counted one",
+						len(tc.key), utf8.RuneCount(tc.key))
+				}
 
 				signer, err := streaming.NewSigner(tc.key, func() time.Time {
 					return testExpiry.Add(-time.Hour)
