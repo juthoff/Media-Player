@@ -150,8 +150,10 @@
 // routes, because a device with no token cannot present one to ask for one;
 // those two are the only route this API has from no credential to a
 // credential, which is why they are also the only ones under a rate limit.
-// server's contract_test.go asserts the same five against the specification,
-// so the list in auth.go and the contract cannot drift apart quietly.
+// contract_auth_test.go sends every generated route through the server with no
+// credential and compares the ones it lets through with the operations the
+// specification marks `security: []`, so the list in auth.go and the contract
+// cannot drift apart quietly.
 //
 // A device token and the admin token are indistinguishable on the wire — the
 // contract declares both as bearer — so the split lives in the route table

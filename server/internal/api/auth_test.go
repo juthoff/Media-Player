@@ -58,9 +58,9 @@
 //
 // Out of scope:
 //   - Which credential the contract declares per operation. That is
-//     server/contract_test.go's subject, and it asserts the same five open
-//     operations against the document so the two statements cannot drift apart
-//     quietly.
+//     server/contract_test.go's subject. contract_auth_test.go compares the
+//     routes this server leaves open with the operations the document marks
+//     open, so the two statements cannot drift apart quietly.
 //   - What a valid credential then reaches. The nine index operations are
 //     handlers_test.go's subject and the five pairing ones are
 //     pairing_test.go's; this file stops at the point a request is let through.

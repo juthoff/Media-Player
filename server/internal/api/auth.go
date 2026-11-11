@@ -36,11 +36,13 @@ const adminPrefix = "/api/v1/admin"
 // which is why they are also the only routes under a rate limit.
 //
 // A sixth entry appearing here is a change to what an unauthenticated caller
-// can reach. Two independent lists guard that: server/contract_test.go holds
-// the five operations the specification marks `security: []`, and
-// auth_test.go holds the five routes this server actually leaves open and
-// drives each one. Neither can see this map, which is the point — an edit here
-// has to survive both.
+// can reach. Three checks guard that, and none of them can see this map, which
+// is the point — an edit here has to survive all three. server/contract_test.go
+// holds the five operations the specification marks `security: []`;
+// auth_test.go holds the five routes this server leaves open and drives each
+// one; and contract_auth_test.go keeps no list at all, comparing the routes the
+// running server lets through with no credential against the specification's
+// open operations.
 var openPatterns = map[string]bool{
 	"GET /healthz":               true,
 	"GET /stream/{token}":        true,
