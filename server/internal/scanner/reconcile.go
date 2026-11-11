@@ -1755,7 +1755,20 @@ func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 // composed about the file (see finding's own doc) — left as it is, either
 // could reorder how a row renders in the scan report a household reads
 // through getScanStatus. The reason is scrubbed with
-// naming.StripControlAndBidi.
+// naming.StripControlAndBidi and then collapsed with strings.Fields, the step
+// that function's own doc assumes its caller takes (#371): the scrub keeps a
+// tab, a newline, U+2028 and U+2029 because each is also whitespace, and left
+// standing in a reason ffprobe composed, any of them would misrepresent how the
+// row lays out. That is the same pair of calls internal/api's
+// pairingDeviceName makes on a device name.
+//
+// The path takes neither the scrub nor the collapse. It is the on-disk path an
+// operator needs to find the file, and the row's key, so a tab or line
+// separator in it is never collapsed or trimmed: the ordinary escape,
+// naming.EscapeControlAndBidi, leaves whitespace as written, and the lookalike
+// escape spells a non-space whitespace rune out rather than folding it.
+// Collapsing it would show a path that matches no file and could share its
+// key with one that does.
 //
 // The path is escaped, not scrubbed, because it is also the row's key. A
 // lookalike finding — escapesPath's reasons, and the truncation row of a
@@ -1835,7 +1848,7 @@ func dedupeFindings(findings []finding, withheld map[string]struct{}) []finding 
 		} else {
 			item.path = naming.EscapeControlAndBidi(item.path)
 		}
-		item.reason = naming.StripControlAndBidi(item.reason)
+		item.reason = strings.Join(strings.Fields(naming.StripControlAndBidi(item.reason)), " ")
 	}
 
 	slices.SortFunc(unique, func(a, b finding) int { return cmp.Compare(a.path, b.path) })
@@ -1892,8 +1905,9 @@ func escapesPath(reason string) bool {
 // were found under and the time the scan saw them.
 //
 // item.path and item.reason are stored verbatim — the path already escaped and
-// the reason already scrubbed of control and bidi-formatting characters by
-// dedupeFindings, which every finding passes through on its way here. See
+// the reason already scrubbed of control and bidi-formatting characters, its
+// whitespace collapsed to single spaces, by dedupeFindings, which every
+// finding passes through on its way here. See
 // dedupeFindings' own doc for why that has to happen there rather than in
 // this function.
 func attribute(libraryID string, seenAt time.Time, findings []finding) []library.UnmatchedFile {

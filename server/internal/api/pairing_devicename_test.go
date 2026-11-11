@@ -382,8 +382,8 @@ func TestStartPairingStripsDeviceName(t *testing.T) {
 			// and either one left standing could still misrepresent how the name
 			// lays out on the one screen that matters (#79). internal/scanner also
 			// calls StripControlAndBidi from outside internal/naming (#310), on
-			// display text of its own, and has the identical residual gap left
-			// open there (#371); this file is only this handler's subject.
+			// display text of its own, and takes the same collapse there (#371);
+			// this file is only this handler's subject.
 			sent:       "Kitchen\ttablet",
 			wantStored: "Kitchen tablet",
 		},

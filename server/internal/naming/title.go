@@ -461,16 +461,19 @@ func dropsFromTitle(r rune) bool {
 // claim one key (#488). internal/api's
 // pairingDeviceName, behind StartPairing and IssuePairing, applies it to a
 // pairing device's deviceName, which is not filename content at all: it is
-// untrusted display text an approver decides from (#79), and unlike
-// reconcile.go's use it is on its own for the strings.Fields collapse the
-// U+2028/tab paragraphs above assume a caller takes — nothing here does that
-// step for it. It then asks VisiblyEmpty of what the collapse left, the
+// untrusted display text an approver decides from (#79), and, like
+// reconcile.go's use, it takes the strings.Fields collapse the U+2028/tab
+// paragraphs above assume a caller takes itself — nothing here does that step
+// for it. It then asks VisiblyEmpty of what the collapse left, the
 // exported face of the visiblyEmpty backstop the title builders here use, so
 // that a name of nothing but the kept runes that draw nothing is refused as
 // missing the way a title of nothing but them is refused as none (#369).
 // reconcile.go's own Reason is display text too, read off a scan-status
-// screen rather than an approval one, and takes neither step; #371 tracks that
-// residual.
+// screen rather than an approval one, and takes the same strings.Fields
+// collapse (#371) but not the VisiblyEmpty step, since a report row is never
+// refused for an empty reason. Its Path takes neither: EscapeControlAndBidi
+// leaves whitespace as it is and EscapeLookalikePath spells it out, so the
+// path is never collapsed and still names the file on disk.
 func StripControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
 		if dropsFromTitle(r) {

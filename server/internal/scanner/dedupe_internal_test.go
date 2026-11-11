@@ -112,6 +112,19 @@
 //     such letter out (#533) — the invariant a movie root's walk charges its
 //     file paths by, the ordinary width (#547) — checks: the returned slice's
 //     length, each path, each reason and their order.
+//  22. a reason holding a tab, a newline, U+2028 LINE SEPARATOR and U+2029
+//     PARAGRAPH SEPARATOR between its words, plus leading, trailing and
+//     doubled spaces, is written single-spaced and trimmed, since
+//     naming.StripControlAndBidi keeps whitespace controls for its caller to
+//     collapse (#371) — checks: the returned finding's reason.
+//  23. a path holding a tab and a U+2028 keeps both exactly as written, which
+//     the ordinary escape leaves raw, while the same row's whitespace reason
+//     is collapsed: the collapse is the reason's alone, never the path's,
+//     which is the row's key (#371) — checks: the returned finding's path and
+//     reason.
+//  24. a bidi override directly beside a tab in a reason is stripped and the
+//     tab collapsed to one space, not left as a raw tab (#371) — checks: the
+//     returned finding's reason.
 package scanner
 
 import (
@@ -169,6 +182,15 @@ const combiningGraphemeJoiner = string(rune(0x034F))
 // hangulFiller is U+3164 HANGUL FILLER, which most fonts draw as a blank: a
 // stem ending in one draws like the stem without it once the edge is trimmed.
 const hangulFiller = string(rune(0x3164))
+
+// lineSeparator is U+2028 LINE SEPARATOR, category Zl: whitespace that is
+// neither a control nor a format character, so naming.StripControlAndBidi
+// keeps it and the ordinary path escape leaves it raw (#371).
+const lineSeparator = string(rune(0x2028))
+
+// paragraphSeparator is U+2029 PARAGRAPH SEPARATOR, category Zp, kept by
+// naming.StripControlAndBidi for the same reason as lineSeparator (#371).
+const paragraphSeparator = string(rune(0x2029))
 
 // lugenClaimant is the lookalike claimant every #494 case sets a raw
 // ordinary row beside: a precomposed "ü", nothing to escape.
@@ -316,7 +338,7 @@ func TestEscapesPath(t *testing.T) {
 
 // TestDedupeFindings pins the collapse, the reason scrub, both path escapes
 // and the lookalike precedence table-wise. See scenarios 1 to 9, 11 to 13 and
-// 15 to 21 in the file header.
+// 15 to 24 in the file header.
 func TestDedupeFindings(t *testing.T) {
 	// Attributes checked: the returned slice's length, order and which
 	// reason survived a collapse.
@@ -848,6 +870,53 @@ func TestDedupeFindings(t *testing.T) {
 			want: []finding{
 				{path: "Ταινιες/Ο θιασος.mp4", reason: ReasonNotRegularFile},
 				{path: "Кино/Дом у дороги.mp4", reason: naming.ReasonNoTitle},
+			},
+		},
+		{
+			// Scenario 22: naming.StripControlAndBidi keeps a tab, a newline
+			// and the two Unicode separators as whitespace for its caller to
+			// collapse. Left raw, they break a report row over several lines
+			// or space its words apart; collapsed, the reason reads as one
+			// line of single-spaced words with nothing at either end (#371).
+			name: "a reason's interior whitespace controls and separators collapse to single spaces",
+			in: []finding{
+				{
+					path: "Filme/Beispiel.mp4",
+					reason: "  ffprobe:\tcould not" + "\n" + "open" + lineSeparator + "the" +
+						paragraphSeparator + "file  Beispiel.mp4  ",
+				},
+			},
+			want: []finding{
+				{path: "Filme/Beispiel.mp4", reason: "ffprobe: could not open the file Beispiel.mp4"},
+			},
+		},
+		{
+			// Scenario 23: the path is the row's key and decodes back to the raw
+			// name, so its whitespace is never collapsed or trimmed. A tab is a
+			// control that is also whitespace and U+2028 is neither a control
+			// nor category Cf, so the ordinary escape writes both as they are;
+			// the reason on the same row is collapsed all the same (#371).
+			name: "a path's tab and line separator stay as written while the same row's reason collapses",
+			in: []finding{
+				{
+					path:   "Filme/ Bei\tspiel" + lineSeparator + ".mp4",
+					reason: "could not\topen" + lineSeparator + "file",
+				},
+			},
+			want: []finding{
+				{path: "Filme/ Bei\tspiel" + lineSeparator + ".mp4", reason: "could not open file"},
+			},
+		},
+		{
+			// Scenario 24: the override is stripped, which leaves the tab
+			// directly between the two words; the collapse that follows the
+			// strip writes it as one space (#371).
+			name: "a bidi override beside a tab in a reason leaves one space",
+			in: []finding{
+				{path: "Filme/Beispiel.mp4", reason: "a" + bidiOverride + "\tb"},
+			},
+			want: []finding{
+				{path: "Filme/Beispiel.mp4", reason: "a b"},
 			},
 		},
 	}

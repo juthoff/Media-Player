@@ -46,10 +46,9 @@
 // place of a test for "", because the strip keeps a few runes that draw
 // nothing and a name of nothing but those is as blank on the approval screen
 // as an empty one (#369). internal/scanner calls StripControlAndBidi from
-// outside internal/naming too, on a scan report row's reason (#310), without
-// taking the collapse step, a residual #371 tracks. pairingDeviceName is the
-// first place the step is actually taken outside internal/naming, and the
-// only caller of VisiblyEmpty outside it.
+// outside internal/naming too, on a scan report row's reason (#310), and takes
+// the same collapse step there (#371). pairingDeviceName is the only caller of
+// VisiblyEmpty outside internal/naming.
 //
 // What the handlers do own is what storage deliberately does not check.
 // upsertProgress reads the title before it writes a position, because storage is
