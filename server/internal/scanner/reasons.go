@@ -24,7 +24,8 @@ import "unicode/utf8"
 // one the walk skipped, or found dot-renamed, rather than any file inside it,
 // since nothing inside was ever enumerated to have a path of its own this run.
 // Whichever it carries, a path is written as it is, with control and bidi
-// characters spelled out through naming.EscapeControlAndBidi (#488), except
+// characters and whitespace other than U+0020 spelled out through
+// naming.EscapeControlAndBidi (#488, #664), except
 // under the three lookalike reasons and their *Indexed variants below, where
 // it is escaped through naming.EscapeLookalikePath so the claimants of a
 // withheld slot read apart (#424; see dedupeFindings). A

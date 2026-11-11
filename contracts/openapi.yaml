@@ -159,16 +159,16 @@ paths:
         - system
       security: []
       responses:
-        '200':
+        "200":
           description: The server is running.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HealthStatus'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/HealthStatus"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/pairing:
     post:
@@ -239,22 +239,22 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PairingRequest'
+              $ref: "#/components/schemas/PairingRequest"
       responses:
-        '201':
+        "201":
           description: Pairing has begun and is waiting for approval.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PairingSession'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/PairingSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/pairing/claim:
     post:
@@ -345,27 +345,27 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PairingClaim'
+              $ref: "#/components/schemas/PairingClaim"
       responses:
-        '200':
+        "200":
           description: |
             Pairing was approved. The body carries the device token, and this is
             the only response that will ever contain it.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DeviceToken'
-        '202':
+                $ref: "#/components/schemas/DeviceToken"
+        "202":
           description: |
             The attempt is still waiting for someone to approve it. Nothing has
             been issued; poll again after `pollIntervalSeconds`.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PairingPending'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '404':
+                $ref: "#/components/schemas/PairingPending"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
           description: |
             The `deviceCode` is unknown, expired, already claimed, or names an
             approved attempt claimed from an address other than the one that
@@ -376,13 +376,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Error"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/movies:
     get:
@@ -395,18 +395,18 @@ paths:
       tags:
         - library
       responses:
-        '200':
+        "200":
           description: The movies currently in the index.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MovieList'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/MovieList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/movies/{id}:
     get:
@@ -418,22 +418,22 @@ paths:
       tags:
         - library
       parameters:
-        - $ref: '#/components/parameters/MovieId'
+        - $ref: "#/components/parameters/MovieId"
       responses:
-        '200':
+        "200":
           description: The requested movie.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Movie'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Movie"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/series:
     get:
@@ -446,18 +446,18 @@ paths:
       tags:
         - library
       responses:
-        '200':
+        "200":
           description: The series currently in the index.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SeriesList'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/SeriesList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/series/{id}:
     get:
@@ -472,22 +472,22 @@ paths:
       tags:
         - library
       parameters:
-        - $ref: '#/components/parameters/SeriesId'
+        - $ref: "#/components/parameters/SeriesId"
       responses:
-        '200':
+        "200":
           description: The requested series, with its seasons and episodes.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Series'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Series"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/episodes/{id}:
     get:
@@ -500,22 +500,22 @@ paths:
       tags:
         - library
       parameters:
-        - $ref: '#/components/parameters/EpisodeId'
+        - $ref: "#/components/parameters/EpisodeId"
       responses:
-        '200':
+        "200":
           description: The requested episode.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Episode'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Episode"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/continue-watching:
     get:
@@ -528,18 +528,18 @@ paths:
       tags:
         - playback
       responses:
-        '200':
+        "200":
           description: The titles in progress, most recently played first.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ContinueWatchingList'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/ContinueWatchingList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/progress/{type}/{id}:
     put:
@@ -562,32 +562,32 @@ paths:
       tags:
         - playback
       parameters:
-        - $ref: '#/components/parameters/ItemTypePath'
-        - $ref: '#/components/parameters/ItemId'
+        - $ref: "#/components/parameters/ItemTypePath"
+        - $ref: "#/components/parameters/ItemId"
       requestBody:
         required: true
         description: The position to record.
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProgressUpdate'
+              $ref: "#/components/schemas/ProgressUpdate"
       responses:
-        '200':
+        "200":
           description: The stored progress after the update.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Progress'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Progress"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/items/{type}/{id}/stream-url:
     get:
@@ -608,20 +608,20 @@ paths:
       tags:
         - playback
       parameters:
-        - $ref: '#/components/parameters/ItemTypePath'
-        - $ref: '#/components/parameters/ItemId'
+        - $ref: "#/components/parameters/ItemTypePath"
+        - $ref: "#/components/parameters/ItemId"
       responses:
-        '200':
+        "200":
           description: A signed URL that plays the title until it expires.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StreamUrl'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
+                $ref: "#/components/schemas/StreamUrl"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
           description: |
             The title is indexed but not playable — an unsupported container or
             codec, or a file that has gone missing from the mount since the last
@@ -629,11 +629,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Error"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /stream/{token}:
     get:
@@ -654,63 +654,63 @@ paths:
         - media
       security: []
       parameters:
-        - $ref: '#/components/parameters/StreamToken'
-        - $ref: '#/components/parameters/RangeHeader'
-        - $ref: '#/components/parameters/IfRangeHeader'
-        - $ref: '#/components/parameters/IfNoneMatchHeader'
+        - $ref: "#/components/parameters/StreamToken"
+        - $ref: "#/components/parameters/RangeHeader"
+        - $ref: "#/components/parameters/IfRangeHeader"
+        - $ref: "#/components/parameters/IfNoneMatchHeader"
       responses:
-        '200':
+        "200":
           description: |
             The complete file: the request carried no `Range` header, or it
             carried one whose `If-Range` validator no longer matches.
           headers:
             Accept-Ranges:
-              $ref: '#/components/headers/AcceptRanges'
+              $ref: "#/components/headers/AcceptRanges"
             Content-Length:
-              $ref: '#/components/headers/ContentLength'
+              $ref: "#/components/headers/ContentLength"
             ETag:
-              $ref: '#/components/headers/ETag'
+              $ref: "#/components/headers/ETag"
             Last-Modified:
-              $ref: '#/components/headers/LastModified'
+              $ref: "#/components/headers/LastModified"
           content:
             video/mp4:
               schema:
-                $ref: '#/components/schemas/BinaryBody'
+                $ref: "#/components/schemas/BinaryBody"
             video/x-m4v:
               schema:
-                $ref: '#/components/schemas/BinaryBody'
-        '206':
+                $ref: "#/components/schemas/BinaryBody"
+        "206":
           description: |
             The requested byte range. This is the normal response during
             playback — clients seek by asking for the ranges they need.
           headers:
             Accept-Ranges:
-              $ref: '#/components/headers/AcceptRanges'
+              $ref: "#/components/headers/AcceptRanges"
             Content-Length:
-              $ref: '#/components/headers/ContentLength'
+              $ref: "#/components/headers/ContentLength"
             Content-Range:
-              $ref: '#/components/headers/ContentRange'
+              $ref: "#/components/headers/ContentRange"
             ETag:
-              $ref: '#/components/headers/ETag'
+              $ref: "#/components/headers/ETag"
             Last-Modified:
-              $ref: '#/components/headers/LastModified'
+              $ref: "#/components/headers/LastModified"
           content:
             video/mp4:
               schema:
-                $ref: '#/components/schemas/BinaryBody'
+                $ref: "#/components/schemas/BinaryBody"
             video/x-m4v:
               schema:
-                $ref: '#/components/schemas/BinaryBody'
-        '304':
+                $ref: "#/components/schemas/BinaryBody"
+        "304":
           description: |
             The file is unchanged since the version the client already holds. No
             body is returned.
           headers:
             ETag:
-              $ref: '#/components/headers/ETag'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
+              $ref: "#/components/headers/ETag"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
           description: |
             The token's signature is invalid, its expiry has passed, or this
             server has no usable signing key at all and refuses every token
@@ -720,30 +720,30 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '404':
+                $ref: "#/components/schemas/Error"
+        "404":
           description: |
             The token is well-formed and correctly signed, but the file it names
             is no longer on the mount.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '416':
+                $ref: "#/components/schemas/Error"
+        "416":
           description: |
             The requested range lies outside the file. The `Content-Range` header
             reports the actual length so the client can correct itself.
           headers:
             Content-Range:
-              $ref: '#/components/headers/ContentRangeUnsatisfied'
+              $ref: "#/components/headers/ContentRangeUnsatisfied"
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Error"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/images/{id}:
     get:
@@ -774,35 +774,35 @@ paths:
         - media
       security: []
       parameters:
-        - $ref: '#/components/parameters/ImageId'
-        - $ref: '#/components/parameters/IfNoneMatchHeader'
+        - $ref: "#/components/parameters/ImageId"
+        - $ref: "#/components/parameters/IfNoneMatchHeader"
       responses:
-        '200':
+        "200":
           description: The thumbnail image.
           headers:
             Cache-Control:
-              $ref: '#/components/headers/CacheControl'
+              $ref: "#/components/headers/CacheControl"
             ETag:
-              $ref: '#/components/headers/ETag'
+              $ref: "#/components/headers/ETag"
           content:
             image/jpeg:
               schema:
-                $ref: '#/components/schemas/BinaryBody'
-        '304':
+                $ref: "#/components/schemas/BinaryBody"
+        "304":
           description: |
             The image is unchanged since the version the client already holds. No
             body is returned.
           headers:
             ETag:
-              $ref: '#/components/headers/ETag'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+              $ref: "#/components/headers/ETag"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/subtitles/{id}:
     get:
@@ -832,38 +832,38 @@ paths:
       tags:
         - media
       parameters:
-        - $ref: '#/components/parameters/SubtitleId'
-        - $ref: '#/components/parameters/IfNoneMatchHeader'
+        - $ref: "#/components/parameters/SubtitleId"
+        - $ref: "#/components/parameters/IfNoneMatchHeader"
       responses:
-        '200':
+        "200":
           description: The subtitle track as a WebVTT file.
           headers:
             Cache-Control:
-              $ref: '#/components/headers/SubtitleCacheControl'
+              $ref: "#/components/headers/SubtitleCacheControl"
             ETag:
-              $ref: '#/components/headers/ETag'
+              $ref: "#/components/headers/ETag"
           content:
             text/vtt:
               schema:
                 type: string
                 description: A WebVTT document, UTF-8 encoded.
-        '304':
+        "304":
           description: |
             The subtitle is unchanged since the version the client already holds.
             No body is returned.
           headers:
             ETag:
-              $ref: '#/components/headers/ETag'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+              $ref: "#/components/headers/ETag"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/admin/info:
     get:
@@ -901,20 +901,20 @@ paths:
       security:
         - adminAuth: []
       responses:
-        '200':
+        "200":
           description: The build, uptime and streaming capability of the process answering.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ServerInfo'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/ServerInfo"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/admin/scan:
     post:
@@ -959,21 +959,21 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ScanRequest'
+              $ref: "#/components/schemas/ScanRequest"
       responses:
-        '202':
+        "202":
           description: The scan was accepted and is now running.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ScanStatus'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
+                $ref: "#/components/schemas/ScanStatus"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
           description: |
             `libraryIds` named a library the index does not hold. The request is
             refused whole rather than scanned for the roots that do exist, since
@@ -982,8 +982,8 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
+                $ref: "#/components/schemas/Error"
+        "409":
           description: |
             A scan is already running. Only one runs at a time — poll
             `GET /api/v1/admin/scan/status` for the state of the run in flight;
@@ -991,11 +991,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Error"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/admin/scan/status:
     get:
@@ -1017,20 +1017,20 @@ paths:
       security:
         - adminAuth: []
       responses:
-        '200':
+        "200":
           description: The current or most recent scan state.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ScanStatus'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/ScanStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/admin/pairing:
     post:
@@ -1078,26 +1078,26 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PairingRequest'
+              $ref: "#/components/schemas/PairingRequest"
       responses:
-        '201':
+        "201":
           description: |
             An approved attempt is open. The body carries its `deviceCode`, and
             this is the only response that will ever contain it.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/IssuedPairing'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/IssuedPairing"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/admin/pairing/approve:
     post:
@@ -1135,27 +1135,27 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PairingApproval'
+              $ref: "#/components/schemas/PairingApproval"
       responses:
-        '200':
+        "200":
           description: The attempt was approved; the body names the device the token will be issued to.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Device'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
+                $ref: "#/components/schemas/Device"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
           description: No pairing attempt is waiting under that user code, or it expired.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '409':
+                $ref: "#/components/schemas/Error"
+        "409":
           description: |
             That attempt has already been approved or already claimed, or the
             code matched more than one open attempt. Approving twice is refused
@@ -1166,13 +1166,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/Error"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/admin/devices:
     get:
@@ -1201,20 +1201,20 @@ paths:
       security:
         - adminAuth: []
       responses:
-        '200':
+        "200":
           description: The devices currently holding a token.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DeviceList'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+                $ref: "#/components/schemas/DeviceList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/admin/devices/{id}:
     delete:
@@ -1252,20 +1252,20 @@ paths:
       security:
         - adminAuth: []
       parameters:
-        - $ref: '#/components/parameters/DeviceId'
+        - $ref: "#/components/parameters/DeviceId"
       responses:
-        '204':
+        "204":
           description: The device was revoked. No body.
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '421':
-          $ref: '#/components/responses/MisdirectedRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "421":
+          $ref: "#/components/responses/MisdirectedRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
 components:
   securitySchemes:
@@ -1348,7 +1348,7 @@ components:
       required: true
       description: The movie's identifier, as returned by `listMovies`.
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: "#/components/schemas/Id"
 
     SeriesId:
       name: id
@@ -1356,7 +1356,7 @@ components:
       required: true
       description: The series' identifier, as returned by `listSeries`.
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: "#/components/schemas/Id"
 
     EpisodeId:
       name: id
@@ -1364,7 +1364,7 @@ components:
       required: true
       description: The episode's identifier, as returned inside a series detail response.
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: "#/components/schemas/Id"
 
     DeviceId:
       name: id
@@ -1374,7 +1374,7 @@ components:
         The device's identifier, as returned by `listDevices`, `approvePairing`
         or `issuePairing`.
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: "#/components/schemas/Id"
 
     ImageId:
       name: id
@@ -1390,7 +1390,7 @@ components:
         the same care as a bearer token even though the contract does not
         require one to fetch it.
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: "#/components/schemas/Id"
 
     SubtitleId:
       name: id
@@ -1406,7 +1406,7 @@ components:
         it does an image id — although this operation checks the device token
         as well.
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: "#/components/schemas/Id"
 
     ItemId:
       name: id
@@ -1414,7 +1414,7 @@ components:
       required: true
       description: The movie or episode identifier, matching the preceding `type`.
       schema:
-        $ref: '#/components/schemas/Id'
+        $ref: "#/components/schemas/Id"
 
     ItemTypePath:
       name: type
@@ -1422,7 +1422,7 @@ components:
       required: true
       description: Which kind of title `id` refers to.
       schema:
-        $ref: '#/components/schemas/ItemType'
+        $ref: "#/components/schemas/ItemType"
 
     StreamToken:
       name: token
@@ -1623,7 +1623,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
     Unauthorized:
       description: |
@@ -1632,7 +1632,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
     Forbidden:
       description: |
@@ -1641,7 +1641,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
     NotFound:
       description: |
@@ -1650,7 +1650,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
     TooManyRequests:
       description: |
@@ -1665,11 +1665,11 @@ components:
         pairing code.
       headers:
         Retry-After:
-          $ref: '#/components/headers/RetryAfter'
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
     InternalError:
       description: |
@@ -1699,7 +1699,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
     MisdirectedRequest:
       description: |
@@ -1736,7 +1736,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: "#/components/schemas/Error"
 
   schemas:
     Id:
@@ -1753,7 +1753,7 @@ components:
         thumbnail cache keys on one — can never contain a separator or a
         traversal segment. A server must still contain the join; this narrows
         the input at the one layer all three generated clients share.
-      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      pattern: "^[A-Za-z0-9_-]{1,64}$"
       minLength: 1
       maxLength: 64
       example: mv_9f2c1a7b
@@ -1953,7 +1953,7 @@ components:
             Extra context when there is any — the recorded reason a file is not
             playable, or which field of a request body was rejected.
           nullable: true
-          example: 'unsupported audio codec: ac3'
+          example: "unsupported audio codec: ac3"
 
     MediaInfo:
       type: object
@@ -2033,7 +2033,7 @@ components:
             Why `playable` is false. Null when the file plays. Nothing is dropped
             silently, so an unplayable file always carries a reason.
           nullable: true
-          example: 'unsupported video codec: mpeg4'
+          example: "unsupported video codec: mpeg4"
         audioTracks:
           type: array
           description: |
@@ -2045,7 +2045,7 @@ components:
             Empty for a file probed before tracks were recorded, until a full
             scan probes it again.
           items:
-            $ref: '#/components/schemas/AudioTrack'
+            $ref: "#/components/schemas/AudioTrack"
         subtitleTracks:
           type: array
           description: |
@@ -2056,7 +2056,7 @@ components:
             Empty for a file probed before tracks were recorded, until a full
             scan probes it again.
           items:
-            $ref: '#/components/schemas/SubtitleTrack'
+            $ref: "#/components/schemas/SubtitleTrack"
 
     AudioTrack:
       type: object
@@ -2121,7 +2121,7 @@ components:
           type: string
           description: Why `playable` is false. Omitted when the track plays.
           nullable: true
-          example: 'unsupported audio codec: ac3'
+          example: "unsupported audio codec: ac3"
 
     SubtitleSource:
       type: string
@@ -2155,7 +2155,7 @@ components:
         - hearingImpaired
       properties:
         source:
-          $ref: '#/components/schemas/SubtitleSource'
+          $ref: "#/components/schemas/SubtitleSource"
         index:
           type: integer
           minimum: 0
@@ -2213,7 +2213,7 @@ components:
             Why the subtitle has no WebVTT and cannot be shown. Omitted for one
             that is converted or not yet tried.
           nullable: true
-          example: 'unsupported subtitle codec: hdmv_pgs_subtitle'
+          example: "unsupported subtitle codec: hdmv_pgs_subtitle"
         id:
           type: string
           description: |
@@ -2223,7 +2223,7 @@ components:
             Content-addressed, so two tracks with identical text share one:
             it is not unique within this list, and a client must not use it to
             tell entries apart.
-          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          pattern: "^[A-Za-z0-9_-]{1,64}$"
           minLength: 1
           maxLength: 64
           nullable: true
@@ -2251,9 +2251,9 @@ components:
         - updatedAt
       properties:
         itemType:
-          $ref: '#/components/schemas/ItemType'
+          $ref: "#/components/schemas/ItemType"
         itemId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         positionSeconds:
           type: number
           format: double
@@ -2274,7 +2274,7 @@ components:
           type: string
           format: date-time
           description: When this position was last written.
-          example: '2026-08-14T20:15:00Z'
+          example: "2026-08-14T20:15:00Z"
 
     ProgressUpdate:
       type: object
@@ -2343,9 +2343,9 @@ components:
         - title
       properties:
         id:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         libraryId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         title:
           type: string
           description: The movie's title — the title tag embedded in the file when it carries one, and otherwise parsed from its filename. There is no online metadata scraping.
@@ -2366,11 +2366,11 @@ components:
           example: 5460.5
         imageId:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
         genres:
           allOf:
-            - $ref: '#/components/schemas/Genres'
+            - $ref: "#/components/schemas/Genres"
           description: |
             The movie's genres, from the genre tag embedded in its file or failing
             that its `.nfo` sidecar, as `Genres` describes. Omitted when neither
@@ -2379,7 +2379,7 @@ components:
 
     Movie:
       allOf:
-        - $ref: '#/components/schemas/MovieSummary'
+        - $ref: "#/components/schemas/MovieSummary"
         - type: object
           description: The fields a detail page needs on top of the list summary.
           required:
@@ -2400,21 +2400,21 @@ components:
               nullable: true
               example: A pulp novelist arrives in post-war Vienna to find the friend who invited him has just died.
             mediaInfo:
-              $ref: '#/components/schemas/MediaInfo'
+              $ref: "#/components/schemas/MediaInfo"
             progress:
               allOf:
-                - $ref: '#/components/schemas/Progress'
+                - $ref: "#/components/schemas/Progress"
               description: The viewer's position in this movie. Omitted if they have not started it.
             addedAt:
               type: string
               format: date-time
               description: When the scanner first indexed this file.
-              example: '2026-08-01T09:00:00Z'
+              example: "2026-08-01T09:00:00Z"
             updatedAt:
               type: string
               format: date-time
               description: When the index entry last changed, because the file was replaced or re-probed.
-              example: '2026-08-01T09:00:00Z'
+              example: "2026-08-01T09:00:00Z"
       description: One movie, with everything a detail page and a play button need.
 
     SeriesSummary:
@@ -2430,9 +2430,9 @@ components:
         - episodeCount
       properties:
         id:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         libraryId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         title:
           type: string
           description: The show's title — the show name most of its episodes embed, when any embed one, and otherwise taken from its folder name under the library root.
@@ -2452,11 +2452,11 @@ components:
           example: 33
         imageId:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
         genres:
           allOf:
-            - $ref: '#/components/schemas/Genres'
+            - $ref: "#/components/schemas/Genres"
           description: |
             The series' genres: every genre any of its episodes carries, ordered
             by how many episodes carry it, most first, and then alphabetically
@@ -2473,7 +2473,7 @@ components:
 
     Series:
       allOf:
-        - $ref: '#/components/schemas/SeriesSummary'
+        - $ref: "#/components/schemas/SeriesSummary"
         - type: object
           description: The seasons and timestamps a detail page needs on top of the list summary.
           required:
@@ -2493,17 +2493,17 @@ components:
               type: array
               description: Every indexed season, ordered by season number.
               items:
-                $ref: '#/components/schemas/Season'
+                $ref: "#/components/schemas/Season"
             addedAt:
               type: string
               format: date-time
               description: When the scanner first indexed this series.
-              example: '2026-08-01T09:00:00Z'
+              example: "2026-08-01T09:00:00Z"
             updatedAt:
               type: string
               format: date-time
               description: When the series or any of its episodes last changed in the index.
-              example: '2026-08-01T09:00:00Z'
+              example: "2026-08-01T09:00:00Z"
       description: One series, with its seasons and their episodes.
 
     Season:
@@ -2524,9 +2524,9 @@ components:
         - episodes
       properties:
         id:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         seriesId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         number:
           type: integer
           description: The season number, read from the containing folder or from its files' embedded season tags.
@@ -2545,7 +2545,7 @@ components:
           nullable: true
           example: Morse's last cases, ending with his collapse in the quad.
         numberingMode:
-          $ref: '#/components/schemas/NumberingMode'
+          $ref: "#/components/schemas/NumberingMode"
         episodeCount:
           type: integer
           description: How many episodes were indexed in this season. Gaps are expected and do not imply a missing file.
@@ -2554,7 +2554,7 @@ components:
           type: array
           description: The season's episodes, ordered by resolved episode number rather than by filename.
           items:
-            $ref: '#/components/schemas/EpisodeSummary'
+            $ref: "#/components/schemas/EpisodeSummary"
 
     EpisodeSummary:
       type: object
@@ -2571,11 +2571,11 @@ components:
         - title
       properties:
         id:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         seriesId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         seasonId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         seasonNumber:
           type: integer
           description: The season this episode belongs to — the file's embedded season tag when it carries one, and otherwise its containing folder.
@@ -2628,11 +2628,11 @@ components:
           example: 5460.5
         imageId:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
         genres:
           allOf:
-            - $ref: '#/components/schemas/Genres'
+            - $ref: "#/components/schemas/Genres"
           description: |
             The episode's genres, from the genre tag embedded in its file or
             failing that its `.nfo` sidecar, as `Genres` describes. Omitted when
@@ -2640,7 +2640,7 @@ components:
 
     Episode:
       allOf:
-        - $ref: '#/components/schemas/EpisodeSummary'
+        - $ref: "#/components/schemas/EpisodeSummary"
         - type: object
           description: The fields a detail page needs on top of the season listing summary.
           required:
@@ -2657,21 +2657,21 @@ components:
                 belongs to a series.
               example: Inspector Morse
             mediaInfo:
-              $ref: '#/components/schemas/MediaInfo'
+              $ref: "#/components/schemas/MediaInfo"
             progress:
               allOf:
-                - $ref: '#/components/schemas/Progress'
+                - $ref: "#/components/schemas/Progress"
               description: The viewer's position in this episode. Omitted if they have not started it.
             addedAt:
               type: string
               format: date-time
               description: When the scanner first indexed this file.
-              example: '2026-08-01T09:00:00Z'
+              example: "2026-08-01T09:00:00Z"
             updatedAt:
               type: string
               format: date-time
               description: When the index entry last changed, because the file was replaced or re-probed.
-              example: '2026-08-01T09:00:00Z'
+              example: "2026-08-01T09:00:00Z"
       description: One episode, with everything a detail page and a play button need.
 
     ContinueWatchingItem:
@@ -2688,9 +2688,9 @@ components:
         - updatedAt
       properties:
         itemType:
-          $ref: '#/components/schemas/ItemType'
+          $ref: "#/components/schemas/ItemType"
         itemId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         title:
           type: string
           description: The movie title, or the episode title for an episode.
@@ -2712,7 +2712,7 @@ components:
           example: 1
         imageId:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: The thumbnail to fetch from `getImage`. Omitted until a scan has generated one.
         positionSeconds:
           type: number
@@ -2728,7 +2728,7 @@ components:
           type: string
           format: date-time
           description: When this title was last played. The list is ordered by this, most recent first.
-          example: '2026-08-14T20:15:00Z'
+          example: "2026-08-14T20:15:00Z"
 
     StreamUrl:
       type: object
@@ -2756,16 +2756,16 @@ components:
             extend it beyond an hour. A player re-requests on every seek anyway,
             so a long expiry buys nothing and widens the window in which a URL
             observed on the wire still works.
-          example: '2026-08-14T22:15:00Z'
+          example: "2026-08-14T22:15:00Z"
         itemType:
           allOf:
-            - $ref: '#/components/schemas/ItemType'
+            - $ref: "#/components/schemas/ItemType"
           description: |
             The kind of title this URL plays, echoed back so a client holding
             several in flight can tell them apart without parsing the token.
         itemId:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: The title this URL plays, echoed back for the same reason.
 
     ScanRequest:
@@ -2795,7 +2795,7 @@ components:
           maxItems: 64
           uniqueItems: true
           items:
-            $ref: '#/components/schemas/Id'
+            $ref: "#/components/schemas/Id"
         full:
           type: boolean
           description: |
@@ -2880,13 +2880,13 @@ components:
         - filesRemoved
       properties:
         libraryId:
-          $ref: '#/components/schemas/Id'
+          $ref: "#/components/schemas/Id"
         name:
           type: string
           description: The library's configured name.
           example: Series (1)
         type:
-          $ref: '#/components/schemas/LibraryType'
+          $ref: "#/components/schemas/LibraryType"
         filesSeen:
           type: integer
           description: How many matching files the walk found, including those skipped as unchanged.
@@ -3006,7 +3006,9 @@ components:
             No other path is byte-for-byte either: a control or format
             character that draws nothing, a bidirectional override say,
             appears as `\u{HEX}` and a byte that is not valid UTF-8 as
-            `\x{HEX}`. Whitespace, the zero-width joiners, variation
+            `\x{HEX}`, and so does whitespace other than a plain space — a
+            tab, a line break, U+2028, a no-break space — so one row can never
+            read as two. Plain spaces, the zero-width joiners, variation
             selectors and decomposed text are left as they are, unless the
             path would draw exactly like the path of a row written out
             that way and found under the same library root — or differ from
@@ -3049,7 +3051,7 @@ components:
           example: Inspector Morse/Extras/behind-the-scenes.mp4
         libraryId:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: |
             The library root the file was found under. Omitted when the walk
             failed before it could attribute the file to a root.
@@ -3083,7 +3085,7 @@ components:
           type: string
           format: date-time
           description: When the scan encountered it.
-          example: '2026-08-14T19:00:00Z'
+          example: "2026-08-14T19:00:00Z"
 
     ScanReport:
       type: object
@@ -3102,7 +3104,7 @@ components:
             library name — the order `unmatched` below breaks its priority ties
             on.
           items:
-            $ref: '#/components/schemas/LibraryScanSummary'
+            $ref: "#/components/schemas/LibraryScanSummary"
         unmatched:
           type: array
           description: |
@@ -3140,7 +3142,7 @@ components:
           # list. A server capping at a different number would drift silently.
           maxItems: 500
           items:
-            $ref: '#/components/schemas/UnmatchedFile'
+            $ref: "#/components/schemas/UnmatchedFile"
         truncated:
           type: boolean
           description: |
@@ -3163,22 +3165,22 @@ components:
         - state
       properties:
         state:
-          $ref: '#/components/schemas/ScanState'
+          $ref: "#/components/schemas/ScanState"
         startedAt:
           type: string
           format: date-time
           description: When this run began. Null if no scan has ever run.
           nullable: true
-          example: '2026-08-14T19:00:00Z'
+          example: "2026-08-14T19:00:00Z"
         finishedAt:
           type: string
           format: date-time
           description: When this run ended. Null while it is still running.
           nullable: true
-          example: '2026-08-14T19:04:30Z'
+          example: "2026-08-14T19:04:30Z"
         currentLibraryId:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: The library being walked right now. Omitted unless a scan is running.
         filesSeen:
           type: integer
@@ -3222,7 +3224,7 @@ components:
           example: 2
         report:
           allOf:
-            - $ref: '#/components/schemas/ScanReport'
+            - $ref: "#/components/schemas/ScanReport"
           description: The finished run's detail. Omitted while a scan is still in flight.
         error:
           type: string
@@ -3233,7 +3235,7 @@ components:
             carries an absolute filesystem path, a token, a signed URL or a
             database identifier.
           nullable: true
-          example: 'library root unreachable: Series (2)'
+          example: "library root unreachable: Series (2)"
 
     PairingRequest:
       type: object
@@ -3335,7 +3337,7 @@ components:
             When both codes stop being accepted. Short — minutes, not hours,
             since a person is standing at the device while this runs, and an
             attempt left open is an unauthenticated route to a token.
-          example: '2026-08-16T20:20:00Z'
+          example: "2026-08-16T20:20:00Z"
         pollIntervalSeconds:
           type: integer
           description: |
@@ -3358,7 +3360,7 @@ components:
           type: string
           format: date-time
           description: When the attempt stops being claimable, unchanged from `startPairing`.
-          example: '2026-08-16T20:20:00Z'
+          example: "2026-08-16T20:20:00Z"
         pollIntervalSeconds:
           type: integer
           description: How long to wait before polling again.
@@ -3386,7 +3388,7 @@ components:
             here so a value that could not be one is refused at the edge rather
             than reaching a lookup; the length that matters is the entropy
             floor in `PairingSession`, which a document cannot express.
-          pattern: '^[A-Za-z0-9_-]{22,256}$'
+          pattern: "^[A-Za-z0-9_-]{22,256}$"
           minLength: 22
           maxLength: 256
           example: 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
@@ -3413,7 +3415,7 @@ components:
             the comparison that follows is still constant-time. A wider rule
             would shrink the space the code is drawn from, which is the one
             thing `PairingSession` bounds it against.
-          pattern: '^[A-Za-z0-9 -]{8,32}$'
+          pattern: "^[A-Za-z0-9 -]{8,32}$"
           minLength: 8
           maxLength: 32
           example: KRPD-9F4T
@@ -3440,7 +3442,7 @@ components:
             The long secret to hand to the new device for it to send to
             `claimPairing`. Whoever presents it first, from any address,
             receives the token, so it is never put in a URL and never logged.
-          pattern: '^[A-Za-z0-9_-]{22,256}$'
+          pattern: "^[A-Za-z0-9_-]{22,256}$"
           minLength: 22
           maxLength: 256
           example: 8Qm2vTn6xYc0LpJhR3sWbA7dKfZg1EuN
@@ -3450,10 +3452,10 @@ components:
           description: |
             When `deviceCode` stops being accepted. The same short lifetime a
             `startPairing` attempt has.
-          example: '2026-08-16T20:20:00Z'
+          example: "2026-08-16T20:20:00Z"
         device:
           allOf:
-            - $ref: '#/components/schemas/Device'
+            - $ref: "#/components/schemas/Device"
           description: |
             The device the token will be issued to, so the operator can revoke
             it — and with it the unclaimed `deviceCode` — without waiting for it
@@ -3485,7 +3487,7 @@ components:
           example: mpt_7Fq2LxV9nR4sYb1KdW8jHcZ0aTgE
         device:
           allOf:
-            - $ref: '#/components/schemas/Device'
+            - $ref: "#/components/schemas/Device"
           description: |
             The device record this token belongs to, so a client can show which
             device it paired as without a second request.
@@ -3503,7 +3505,7 @@ components:
       properties:
         id:
           allOf:
-            - $ref: '#/components/schemas/Id'
+            - $ref: "#/components/schemas/Id"
           description: |
             The identifier `revokeDevice` takes. Minted when an attempt is
             approved or issued, before the token is collected, and never reused once the device is revoked, so an identifier seen in
@@ -3525,7 +3527,7 @@ components:
             be revoked before it ever polls, and dating it before it exists would make it
             indistinguishable from one that had really paired.
           nullable: true
-          example: '2026-08-16T20:18:31Z'
+          example: "2026-08-16T20:18:31Z"
         lastSeenAt:
           type: string
           format: date-time
@@ -3534,7 +3536,7 @@ components:
             request since pairing — which, for a device that paired and then went
             quiet, is the signal that it is the one to revoke.
           nullable: true
-          example: '2026-08-16T21:04:52Z'
+          example: "2026-08-16T21:04:52Z"
 
     MovieList:
       type: object
@@ -3551,7 +3553,7 @@ components:
           type: array
           description: The movies, ordered by title.
           items:
-            $ref: '#/components/schemas/MovieSummary'
+            $ref: "#/components/schemas/MovieSummary"
         total:
           type: integer
           description: How many movies are in the index.
@@ -3570,7 +3572,7 @@ components:
           type: array
           description: The series, ordered by title.
           items:
-            $ref: '#/components/schemas/SeriesSummary'
+            $ref: "#/components/schemas/SeriesSummary"
         total:
           type: integer
           description: How many series are in the index.
@@ -3590,7 +3592,7 @@ components:
           type: array
           description: The partially watched titles, most recently played first.
           items:
-            $ref: '#/components/schemas/ContinueWatchingItem'
+            $ref: "#/components/schemas/ContinueWatchingItem"
         total:
           type: integer
           description: How many titles are in progress.
@@ -3610,7 +3612,7 @@ components:
           type: array
           description: The paired devices, most recently paired first.
           items:
-            $ref: '#/components/schemas/Device'
+            $ref: "#/components/schemas/Device"
         total:
           type: integer
           description: How many devices hold a token.

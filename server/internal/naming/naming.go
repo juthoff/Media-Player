@@ -1787,8 +1787,12 @@ func lookalikeTokens(p string) []escapeToken {
 // bidirectional override, a format character that draws nothing — is written
 // as \u{HEX} instead of removed, a byte that is not valid UTF-8 as
 // \x{HEX} instead of U+FFFD, and a backslash as \u{5C}, as is a combining mark
-// directly after any of them. Everything else is left as it is: the joiners,
-// tabs and line breaks StripControlAndBidi keeps, and decomposed text.
+// directly after any of them. Whitespace other than U+0020 SPACE — the tabs and
+// line breaks StripControlAndBidi keeps, U+2028 and U+2029, the no-break and
+// other wide spaces — is written as \u{HEX} too, so a name cannot break one
+// report row into what reads as two wherever line breaks are kept (#664).
+// Everything else is left as it is: U+0020 wherever it stands, the joiners,
+// and decomposed text.
 //
 // Its escapes are spelled exactly as EscapeLookalikePath's are, every
 // backslash included, so one decoding inverts both. Two different paths
@@ -1797,12 +1801,12 @@ func lookalikeTokens(p string) []escapeToken {
 // exactly what made two names one.
 //
 // The runes it escapes are a subset of EscapeLookalikePath's, token for token
-// — every rune escapesInOrdinaryPath names, markDroppedRunes marks too, and
-// the two share markMarksAfterEscapes' rule for a mark after an escape — and
-// an escape is never narrower than what it replaces: a one-byte rune or an
-// invalid byte becomes five or six bytes, a two-byte rune six or seven, a
-// three-byte rune seven or eight, a four-byte rune nine or ten. So for every
-// path p,
+// — every rune escapesInOrdinaryPath names, markDroppedRunes marks too, its
+// whitespace rule included, and the two share markMarksAfterEscapes' rule for
+// a mark after an escape — and an escape is never narrower than what it
+// replaces: a one-byte rune or an invalid byte becomes five or six bytes, a
+// two-byte rune six or seven, a three-byte rune seven or eight, a four-byte
+// rune nine or ten. So for every path p,
 //
 //	len(p) <= len(EscapeControlAndBidi(p)) <= len(EscapeLookalikePath(p)) <= 6*len(p)
 //
@@ -1858,11 +1862,16 @@ func ordinaryTokens(p string) []escapeToken {
 }
 
 // escapesInOrdinaryPath reports whether EscapeControlAndBidi writes r as an
-// escape: a backslash, or a rune StripControlAndBidi would drop. It is the
-// one test both ordinaryTokens' quick check and its marking loop use, so the
-// two cannot drift apart.
+// escape: a backslash, a rune StripControlAndBidi would drop, or whitespace
+// other than U+0020 SPACE, so a tab, a line break or U+2028 cannot split one
+// report row into what reads as two (#664). It is the one test both
+// ordinaryTokens' quick check and its marking loop use, so the two cannot
+// drift apart, and markDroppedRunes starts from it, so every rune it names the
+// lookalike form escapes too.
 func escapesInOrdinaryPath(r rune) bool {
-	return r == '\\' || dropsFromTitle(r)
+	// INVARIANT: markDroppedRunes builds on this; narrowing it narrows the
+	// lookalike form too, which TestEscapeCoversRenderedName catches.
+	return r == '\\' || dropsFromTitle(r) || (unicode.IsSpace(r) && r != ' ')
 }
 
 // markMarksAfterEscapes marks for escape every combining mark directly after
@@ -1962,9 +1971,10 @@ func markDroppedRunes(tokens []escapeToken) {
 		r := tokens[k].r
 		// INVARIANT: covers renderedName's rune map (its Hangul fillers fall
 		// under ignorableBeyondFormat, its blank glyphs are named here);
-		// TestEscapeCoversRenderedName fails on drift.
-		if r == '\\' || dropsFromTitle(r) || isKeptJoiner(r) || ignorableBeyondFormat(r) ||
-			isBlankGlyph(r) || (unicode.IsSpace(r) && r != ' ') {
+		// TestEscapeCoversRenderedName fails on drift. Starting from
+		// escapesInOrdinaryPath makes every rune the ordinary form escapes one
+		// this form marks too, by construction.
+		if escapesInOrdinaryPath(r) || isKeptJoiner(r) || ignorableBeyondFormat(r) || isBlankGlyph(r) {
 			tokens[k].escape = true
 		}
 	}

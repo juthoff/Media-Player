@@ -27,8 +27,9 @@ type UnmatchedFile struct {
 	// sense every title in this index is. Render it as text.
 	//
 	// It is not always the bytes on disk. The scanner writes control and bidi
-	// characters, invalid UTF-8 and a backslash out as escapes through
-	// naming.EscapeControlAndBidi (#488), and under the lookalike reasons —
+	// characters, whitespace other than U+0020, invalid UTF-8 and a backslash
+	// out as escapes through naming.EscapeControlAndBidi (#488, #664), and
+	// under the lookalike reasons —
 	// and for the truncation row of a lookalike series folder too large to
 	// number, and for any other row whose path would draw exactly like one of
 	// those rows' paths under the same library root — writes it through

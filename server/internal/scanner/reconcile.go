@@ -1787,9 +1787,9 @@ func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 //
 // The path takes neither the scrub nor the collapse. It is the on-disk path an
 // operator needs to find the file, and the row's key, so a tab or line
-// separator in it is never collapsed or trimmed: the ordinary escape,
-// naming.EscapeControlAndBidi, leaves whitespace as written, and the lookalike
-// escape spells a non-space whitespace rune out rather than folding it.
+// separator in it is never collapsed or trimmed: both the ordinary escape,
+// naming.EscapeControlAndBidi, and the lookalike escape spell a non-space
+// whitespace rune out rather than folding it (#664).
 // Collapsing it would show a path that matches no file and could share its
 // key with one that does.
 //
@@ -1805,13 +1805,14 @@ func subtitleTracksFrom(probed []media.SubtitleTrack) []library.SubtitleTrack {
 // beside the claimant's row drawn identically. Two ordinary rows that draw
 // like each other, with no lookalike row between them, are left as they are.
 // Every other path goes through naming.EscapeControlAndBidi, which writes
-// out what a scrub would remove, a backslash and a byte that is not valid
-// UTF-8, and leaves everything else as it is. withheld is the root's
-// naming.ClaimSeriesFolders set, as seriesPlan.withheldFolders hands it over;
-// it is nil for a root with no plan and for one with no lookalike folders,
-// and then only the reason decides the form. Both forms reorder nothing and are
-// injective, and they spell their escapes the same way, so two distinct
-// on-disk paths never share a stored path, within one form or across the two:
+// out what a scrub would remove, whitespace other than U+0020, a backslash and
+// a byte that is not valid UTF-8, and leaves everything else as it is.
+// withheld is the root's naming.ClaimSeriesFolders set, as
+// seriesPlan.withheldFolders hands it over; it is nil for a root with no plan
+// and for one with no lookalike folders, and then only the reason decides the
+// form. Both forms reorder nothing and are injective, and they spell their
+// escapes the same way, so two distinct on-disk paths never share a stored
+// path, within one form or across the two:
 // no ordinary row — a symlink named like a claimant plus a U+200E, or a file
 // literally named "Lügen\u{200B}.mp4" — can take a lookalike row's place, and
 // no two ordinary rows can collide on (library_id, path) inside

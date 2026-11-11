@@ -117,11 +117,12 @@
 //     doubled spaces, is written single-spaced and trimmed, since
 //     naming.StripControlAndBidi keeps whitespace controls for its caller to
 //     collapse (#371) — checks: the returned finding's reason.
-//  23. a path holding a tab and a U+2028 keeps both exactly as written, which
-//     the ordinary escape leaves raw, while the same row's whitespace reason
-//     is collapsed: the collapse is the reason's alone, never the path's,
-//     which is the row's key (#371) — checks: the returned finding's path and
-//     reason.
+//  23. a path holding a leading space, a tab and a U+2028 is written with the
+//     tab and the separator escaped as \u{9} and \u{2028} and the space raw,
+//     since the ordinary escape writes out every whitespace rune but U+0020
+//     (#664), while the same row's whitespace reason is collapsed: the
+//     collapse is the reason's alone, never the path's, which is the row's
+//     key (#371) — checks: the returned finding's path and reason.
 //  24. a bidi override directly beside a tab in a reason is stripped and the
 //     tab collapsed to one space, not left as a raw tab (#371) — checks: the
 //     returned finding's reason.
@@ -185,7 +186,8 @@ const hangulFiller = string(rune(0x3164))
 
 // lineSeparator is U+2028 LINE SEPARATOR, category Zl: whitespace that is
 // neither a control nor a format character, so naming.StripControlAndBidi
-// keeps it and the ordinary path escape leaves it raw (#371).
+// keeps it (#371), while the ordinary path escape writes it out as whitespace
+// other than U+0020 (#664).
 const lineSeparator = string(rune(0x2028))
 
 // paragraphSeparator is U+2029 PARAGRAPH SEPARATOR, category Zp, kept by
@@ -892,11 +894,12 @@ func TestDedupeFindings(t *testing.T) {
 		},
 		{
 			// Scenario 23: the path is the row's key and decodes back to the raw
-			// name, so its whitespace is never collapsed or trimmed. A tab is a
-			// control that is also whitespace and U+2028 is neither a control
-			// nor category Cf, so the ordinary escape writes both as they are;
-			// the reason on the same row is collapsed all the same (#371).
-			name: "a path's tab and line separator stay as written while the same row's reason collapses",
+			// name, so its whitespace is never collapsed or trimmed (#371). Left
+			// raw, a tab and a U+2028 would break or stretch the row, so the
+			// ordinary escape writes every whitespace rune but U+0020 out (#664);
+			// the leading space stays as it is, and the reason on the same row is
+			// collapsed all the same.
+			name: "a path's tab and line separator are escaped and its space kept while the same row's reason collapses",
 			in: []finding{
 				{
 					path:   "Filme/ Bei\tspiel" + lineSeparator + ".mp4",
@@ -904,7 +907,7 @@ func TestDedupeFindings(t *testing.T) {
 				},
 			},
 			want: []finding{
-				{path: "Filme/ Bei\tspiel" + lineSeparator + ".mp4", reason: "could not open file"},
+				{path: `Filme/ Bei\u{9}spiel\u{2028}.mp4`, reason: "could not open file"},
 			},
 		},
 		{

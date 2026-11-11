@@ -71,12 +71,13 @@
 //     true), len(walkResult.skipped), and the sum of the escaped widths of
 //     walkResult.skipped against maxPrunedBytes; and for the second, the
 //     pruned-budget record's limit and prunedBytes
-//  47. a flood of tab-padded skipped subtrees spends the pruned budget at the
-//     lookalike width (#494) — the same flood as scenario 46, every segment
-//     padded with tabs instead: a tab is left raw by the ordinary escape and
-//     written as the five-byte \u{9} by the lookalike one, so only a walk
-//     charging naming.EscapedLookalikeWidth reaches the sub-budget — checks:
-//     the same attributes as scenario 46
+//  47. a flood of space-padded skipped subtrees spends the pruned budget at
+//     the lookalike width (#494) — the same flood as scenario 46, every
+//     segment padded with plain spaces instead: a U+0020 is left raw by the
+//     ordinary escape wherever it stands (#664) and, in a trailing run, written
+//     as the six-byte \u{20} by the lookalike one, so only a walk charging
+//     naming.EscapedLookalikeWidth reaches the sub-budget — checks: the same
+//     attributes as scenario 46
 //  48. a movie root named wholly in Cyrillic is charged at the lookalike
 //     width (#601) — a tree of overflowAt files padded with "д", overflowAt
 //     sized from the lookalike width, which spells every letter of such a
@@ -408,14 +409,16 @@ func TestWalkChargesEscapedPrunedPaths(t *testing.T) {
 // naming.EscapeLookalikePath's width rather than the ordinary form's. See
 // scenario 47 in the file header.
 //
-// A tab is the pad because the two forms part on it: the ordinary form leaves
-// it raw, so a walk charging that width charges these paths at their raw
-// length and never comes near the sub-budget, while a pruned row drawing like
-// a lookalike row is written with every tab spelled \u{9} (#494).
+// A plain space is the pad because the two forms part on it: the ordinary form
+// leaves U+0020 raw wherever it stands, so a walk charging that width charges
+// these paths at their raw length and never comes near the sub-budget, while a
+// pruned row drawing like a lookalike row is written with every space of a
+// doubled or trailing run spelled \u{20} (#494). A tab no longer parts them:
+// the ordinary form escapes it too (#664).
 //
 // Not parallel, for TestWalkChargesEscapedPrunedPaths' reason.
 func TestWalkChargesLookalikeWidthOnPrunedPaths(t *testing.T) {
-	checkPrunedFloodAtEscapedWidth(t, "\t")
+	checkPrunedFloodAtEscapedWidth(t, " ")
 }
 
 // checkPrunedFloodAtEscapedWidth is scenarios 46 and 47: a skip flood padded
@@ -483,7 +486,7 @@ func checkPrunedFloodAtEscapedWidth(t *testing.T, pad string) {
 		// The claim #493 exists for, on this budget: raw, these paths spend
 		// under half of it, and a walk charging raw widths would protect every
 		// one while dedupeFindings wrote escaped copies far past it. Under a
-		// tab pad the ordinary escape's width is the raw width, so this is
+		// space pad the ordinary escape's width is the raw width, so this is
 		// also #494's claim: the charge is the lookalike form's.
 		if !result.prunedIncomplete {
 			t.Errorf("walkResult.prunedIncomplete = false over %d skipped paths charging %d escaped "+

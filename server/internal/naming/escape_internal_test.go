@@ -1,8 +1,9 @@
 // Tests for EscapeLookalikePath, which rewrites the path of a lookalike report
 // row so that every difference renderedName folds away is written out where a
 // household can read it (#424), and for EscapeControlAndBidi, which writes out
-// what StripControlAndBidi would drop from every other report row's path, in
-// the same spelling, so that no two paths share a row in either form (#488).
+// what StripControlAndBidi would drop from every other report row's path, and
+// every whitespace rune but U+0020 (#664), in the same spelling, so that no two
+// paths share a row in either form (#488).
 //
 // EscapeControlAndBidi's scenarios assert it against dropsFromTitle,
 // StripControlAndBidi's unexported predicate, for the same in-step reason the
@@ -110,20 +111,25 @@
 //     — checks: the appended bytes for zero, a single letter digit, 0xFF,
 //     U+200B and U+10FFFF, that what the buffer already held is kept, and
 //     that appending U+10FFFF into an [8]byte allocates nothing
-//  7. EscapeControlAndBidi writes out exactly what StripControlAndBidi drops
-//     and leaves the rest (#488) — checks: the returned string, for a plain
-//     path and an NFC "Anfänge" left alone; a U+202E override, a BEL, a DEL,
-//     a left-to-right mark, a zero-width space and an interlinear annotation
-//     anchor escaped; an invalid byte as \x{FF} beside a genuine U+FFFD left
-//     raw; a backslash and a literal "\u{200B}" in a name; a zero-width
-//     non-joiner, a zero-width joiner, a tab, a newline, a next-line control,
-//     a no-break space, a decomposed "a" plus U+0308 and an Arabic number sign
-//     left raw; a combining mark, and a run of two, after an escape, after an
-//     invalid byte and after a backslash; and the empty path
+//  7. EscapeControlAndBidi writes out what StripControlAndBidi drops and every
+//     whitespace rune but U+0020, and leaves the rest (#488, #664) — checks:
+//     the returned string, for a plain path and an NFC "Anfänge" left alone;
+//     a U+202E override, a BEL, a DEL, a left-to-right mark, a zero-width
+//     space and an interlinear annotation anchor escaped; an invalid byte as
+//     \x{FF} beside a genuine U+FFFD left raw; a backslash and a literal
+//     "\u{200B}" in a name; a tab, a newline, a carriage return, a next-line
+//     control, a no-break space and a U+2028 line separator escaped; plain
+//     spaces leading, trailing and doubled left raw; a zero-width non-joiner,
+//     a zero-width joiner, a decomposed "a" plus U+0308 and an Arabic number
+//     sign left raw; a combining mark, and a run of two, after an escape,
+//     after an invalid byte, after a backslash and after an escaped tab; and
+//     the empty path
 //  8. EscapeControlAndBidi escapes a rune exactly when StripControlAndBidi
-//     drops it or it is a backslash, across the whole code space — checks:
-//     for every rune r, that EscapeControlAndBidi of "a"+r+"b" is "a\u{HEX}b"
-//     when dropsFromTitle(r) or r is a backslash, and "a"+r+"b" otherwise
+//     drops it, it is a backslash, or it is whitespace other than U+0020,
+//     across the whole code space — checks: for every rune r, that
+//     EscapeControlAndBidi of "a"+r+"b" is "a\u{HEX}b" when
+//     dropsFromTitle(r), r is a backslash, or unicode.IsSpace(r) and r is not
+//     U+0020, and "a"+r+"b" otherwise
 //  9. EscapeControlAndBidi returns a path with nothing to escape without
 //     allocating — checks: testing.AllocsPerRun of a plain path and of an
 //     NFC "Anfänge", and that the result is the same string
@@ -131,16 +137,19 @@
 //     never meets EscapeLookalikePath's (#488) — fuzzed from seeds for a
 //     left-to-right mark beside the plain name, an invalid byte beside a
 //     genuine U+FFFD, a literal "\u{200B}" beside a zero-width space, a
-//     combining mark after a left-to-right mark, and the empty path —
+//     combining mark after a left-to-right mark, the empty path, and a tab,
+//     a U+2028 line separator and a CR+LF pair in a path (#664) —
 //     checks: the result is valid UTF-8 and a fixed point of
-//     StripControlAndBidi, decodeLookalikeEscapes gives back the input byte
+//     StripControlAndBidi, holds no raw whitespace but U+0020 (#664),
+//     decodeLookalikeEscapes gives back the input byte
 //     for byte, EscapeControlAndBidi(p) equal to EscapeLookalikePath(q)
 //     or to EscapeControlAndBidi(q) only when p equals q, and the same width
 //     bounds as scenario 4 (#493)
 //  11. each form is written at exactly the width an escape costs (#493) —
 //     checks: len(EscapeControlAndBidi(p)) and len(EscapeLookalikePath(p))
 //     for the empty path, a U+001F (six bytes), a U+0001 (five), an invalid
-//     byte 0xFF (six), a backslash (six), a U+001F followed by a U+0316
+//     byte 0xFF (six), a backslash (six), a tab (five) and a U+2028 line
+//     separator (eight) in both forms (#664), a U+001F followed by a U+0316
 //     combining mark (thirteen), a plain path left at its own length in both
 //     forms, a decomposed "u" plus U+0308 left alone by the ordinary form
 //     and written wider by the lookalike one, and the Cyrillic "Сар" in a
@@ -1215,7 +1224,9 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		// del is U+007F DELETE, a control outside both the C0 and C1 blocks.
 		del = string(rune(0x007F))
 		// nextLine is U+0085 NEXT LINE, a C1 control that is also whitespace,
-		// which StripControlAndBidi keeps for the same reason it keeps a tab.
+		// which StripControlAndBidi keeps for the same reason it keeps a tab
+		// and the ordinary form escapes for the same reason it escapes one
+		// (#664).
 		nextLine = string(rune(0x0085))
 		// arabicNumberSign is U+0600, a Prepended_Concatenation_Mark: category
 		// Cf, yet it draws, so StripControlAndBidi keeps it (#421).
@@ -1263,10 +1274,22 @@ func TestEscapeControlAndBidi(t *testing.T) {
 
 		{name: "a zero-width non-joiner stays raw", in: "Der W" + zeroWidthNonJoiner + "ald", want: "Der W" + zeroWidthNonJoiner + "ald"},
 		{name: "a zero-width joiner stays raw", in: "Der W" + zeroWidthJoiner + "ald", want: "Der W" + zeroWidthJoiner + "ald"},
-		{name: "a tab stays raw", in: "Der\tWald", want: "Der\tWald"},
-		{name: "a newline stays raw", in: "Der\nWald", want: "Der\nWald"},
-		{name: "a next-line control stays raw", in: "Der" + nextLine + "Wald", want: "Der" + nextLine + "Wald"},
-		{name: "a no-break space stays raw", in: "Season" + noBreakSpace + "01", want: "Season" + noBreakSpace + "01"},
+		// Whitespace other than U+0020 is escaped (#664): raw, a tab stretches
+		// a report row, a line break splits it, and a no-break space draws
+		// like the space it is not.
+		{name: "a tab is escaped", in: "Der\tWald", want: `Der\u{9}Wald`},
+		{name: "a newline is escaped", in: "Der\nWald", want: `Der\u{A}Wald`},
+		{name: "a carriage return is escaped", in: "Season" + controlCarriageReturn + "01/01 - Pilot.mp4", want: `Season\u{D}01/01 - Pilot.mp4`},
+		{name: "a next-line control is escaped", in: "Der" + nextLine + "Wald", want: `Der\u{85}Wald`},
+		{name: "a no-break space is escaped", in: "Season" + noBreakSpace + "01", want: `Season\u{A0}01`},
+		{name: "a line separator is escaped", in: "Bei" + lineSeparator + "spiel.mp4", want: `Bei\u{2028}spiel.mp4`},
+		{
+			// Unlike EscapeLookalikePath, the ordinary form never escapes the
+			// plain space, wherever it stands or however many there are.
+			name: "a plain space stays raw leading, trailing and doubled",
+			in:   " Dark /Season  01/01 - Pilot.mp4 ",
+			want: " Dark /Season  01/01 - Pilot.mp4 ",
+		},
 		{
 			// Unlike EscapeLookalikePath, no NFC test: a decomposed name is an
 			// ordinary name on any row but a lookalike's.
@@ -1280,6 +1303,7 @@ func TestEscapeControlAndBidi(t *testing.T) {
 		{name: "a run of marks after an escape", in: "x" + leftToRightMark + combiningAcuteAccent + combiningDiaeresis + "y", want: `x\u{200E}\u{301}\u{308}y`},
 		{name: "a combining mark after an invalid byte", in: "x\xFF" + combiningAcuteAccent, want: `x\x{FF}\u{301}`},
 		{name: "a combining mark after a backslash", in: `AC\` + combiningAcuteAccent + "DC", want: `AC\u{5C}\u{301}DC`},
+		{name: "a combining mark after an escaped tab", in: "x\t" + combiningAcuteAccent, want: `x\u{9}\u{301}`},
 		{
 			// Only a mark draws on the brace before it; a letter does not.
 			name: "a letter after an escape stays raw",
@@ -1295,28 +1319,31 @@ func TestEscapeControlAndBidi(t *testing.T) {
 
 			if got := EscapeControlAndBidi(tc.in); got != tc.want {
 				t.Errorf("EscapeControlAndBidi(%q) = %q, want %q — a rune a scrub drops left raw "+
-					"can make two report rows one, and one escaped for nothing makes an ordinary "+
+					"can make two report rows one, whitespace other than U+0020 left raw breaks "+
+					"or stretches the row (#664), and one escaped for nothing makes an ordinary "+
 					"name harder to read", tc.in, got, tc.want)
 			}
 		})
 	}
 }
 
-// TestEscapeControlAndBidiCoversStrip sweeps the code space and asserts
-// EscapeControlAndBidi escapes exactly the runes StripControlAndBidi drops,
-// plus the backslash. See scenario 8 in the file header.
+// TestEscapeControlAndBidiCoversStripAndWhitespace sweeps the code space and
+// asserts EscapeControlAndBidi escapes exactly the runes StripControlAndBidi
+// drops, the backslash, and every whitespace rune but U+0020. See scenario 8
+// in the file header.
 //
 // Swept for the reason TestEscapeCoversRenderedName gives. Exact both ways:
-// a rune escaped beyond what the scrub drops would make an ordinary row
-// needlessly unreadable, and one dropped but left raw would let two paths
-// share a row. Surrogates are skipped because string(rune) turns them into
-// U+FFFD.
-func TestEscapeControlAndBidiCoversStrip(t *testing.T) {
+// a rune escaped beyond that set would make an ordinary row needlessly
+// unreadable, one dropped but left raw would let two paths share a row, and
+// whitespace other than a plain space left raw would break, stretch or
+// disguise the row it stands in (#664). Surrogates are skipped because
+// string(rune) turns them into U+FFFD.
+func TestEscapeControlAndBidiCoversStripAndWhitespace(t *testing.T) {
 	t.Parallel()
 
 	// Attributes checked: for every rune r, EscapeControlAndBidi("a"+r+"b") is
-	// "a\u{HEX}b" when dropsFromTitle(r) or r is a backslash, and "a"+r+"b"
-	// otherwise.
+	// "a\u{HEX}b" when dropsFromTitle(r), r is a backslash, or
+	// unicode.IsSpace(r) and r is not U+0020, and "a"+r+"b" otherwise.
 	failures := 0
 	for r := rune(0); r <= utf8.MaxRune; r++ {
 		if r >= 0xD800 && r <= 0xDFFF {
@@ -1325,12 +1352,13 @@ func TestEscapeControlAndBidiCoversStrip(t *testing.T) {
 
 		in := "a" + string(r) + "b"
 		want := in
-		if dropsFromTitle(r) || r == '\\' {
+		if dropsFromTitle(r) || r == '\\' || (unicode.IsSpace(r) && r != ' ') {
 			want = fmt.Sprintf(`a\u{%X}b`, r)
 		}
 		if got := EscapeControlAndBidi(in); got != want {
 			t.Errorf("EscapeControlAndBidi(%q) = %q, want %q — %U is escaped exactly when "+
-				"StripControlAndBidi drops it or it is a backslash", in, got, want, r)
+				"StripControlAndBidi drops it, it is a backslash, or it is whitespace other "+
+				"than U+0020", in, got, want, r)
 			// One broken escape fails every rune it covers; a handful says enough.
 			if failures++; failures == 20 {
 				t.Fatal("stopping after 20 mismatches")
@@ -1582,13 +1610,19 @@ func FuzzEscapeControlAndBidi(f *testing.F) {
 		{`Dark/Season 01/02 - Lügen\u{200B}.mp4`, "Dark/Season 01/02 - Lügen" + formatZeroWidthSpace + ".mp4"},
 		{"Dark/Season 01/02 - Lu" + leftToRightMark + combiningDiaeresis + "gen.mp4", "Dark/Season 01/02 - Lu" + combiningDiaeresis + "gen.mp4"},
 		{"", ""},
+		// Whitespace the ordinary form escapes (#664), each beside the plain
+		// space it draws like or the path with none.
+		{"Filme/Das\tBoot.mkv", "Filme/Das Boot.mkv"},
+		{"Filme/Das" + lineSeparator + "Boot.mkv", "Filme/Das Boot.mkv"},
+		{"Filme/Das Boot\r\n.mkv", "Filme/Das Boot.mkv"},
 	} {
 		f.Add(seed[0], seed[1])
 	}
 
 	f.Fuzz(func(t *testing.T, p, q string) {
 		// Attributes checked: that EscapeControlAndBidi's result is valid UTF-8
-		// and a fixed point of StripControlAndBidi; that decoding it gives back
+		// and a fixed point of StripControlAndBidi; that it holds no raw
+		// whitespace but U+0020 (#664); that decoding it gives back
 		// p byte for byte; that it equals EscapeLookalikePath(q) or
 		// EscapeControlAndBidi(q) only when p equals q; the width bounds
 		// len(p) <= len(escaped) <= len(EscapeLookalikePath(p)) <= 6*len(p);
@@ -1603,6 +1637,11 @@ func FuzzEscapeControlAndBidi(f *testing.F) {
 		if got := StripControlAndBidi(escaped); got != escaped {
 			t.Errorf("EscapeControlAndBidi(%q) = %q, which StripControlAndBidi still changes to %q — "+
 				"something a scrub drops was left raw", p, escaped, got)
+		}
+		if i := strings.IndexFunc(escaped, func(r rune) bool { return unicode.IsSpace(r) && r != ' ' }); i >= 0 {
+			r, _ := utf8.DecodeRuneInString(escaped[i:])
+			t.Errorf("EscapeControlAndBidi(%q) = %q, which holds %U raw — whitespace other than "+
+				"U+0020 breaks, stretches or disguises the report row it stands in (#664)", p, escaped, r)
 		}
 
 		decoded, err := decodeLookalikeEscapes(escaped)
@@ -1795,6 +1834,9 @@ func TestEscapeWidths(t *testing.T) {
 		{name: "a one-digit control", p: controlStartOfHeading, wantOrdinary: 5, wantLookalike: 5},
 		{name: "an invalid byte", p: "\xFF", wantOrdinary: 6, wantLookalike: 6},
 		{name: "a backslash", p: `\`, wantOrdinary: 6, wantLookalike: 6},
+		// Whitespace other than U+0020 is escaped in both forms (#664).
+		{name: "a tab", p: controlTab, wantOrdinary: 5, wantLookalike: 5},
+		{name: "a line separator", p: lineSeparator, wantOrdinary: 8, wantLookalike: 8},
 		{
 			// 1 + 2 bytes raw; both forms write \u{1F} and then, by the
 			// mark-after-an-escape rule, \u{316}: six bytes plus seven.

@@ -68,6 +68,10 @@ const (
 	thinSpace = string(rune(0x2009))
 	// ideographicSpace is U+3000 IDEOGRAPHIC SPACE, full-width whitespace.
 	ideographicSpace = string(rune(0x3000))
+	// lineSeparator is U+2028 LINE SEPARATOR, category Zl: whitespace that is
+	// neither a control nor a format character, so StripControlAndBidi keeps
+	// it, while a report row breaks wherever it stands raw (#664).
+	lineSeparator = string(rune(0x2028))
 
 	// formatZeroWidthSpace is U+200B ZERO WIDTH SPACE, category Cf, which draws
 	// nothing.

@@ -2092,7 +2092,9 @@ type UnmatchedFile struct {
 	// No other path is byte-for-byte either: a control or format
 	// character that draws nothing, a bidirectional override say,
 	// appears as `\u{HEX}` and a byte that is not valid UTF-8 as
-	// `\x{HEX}`. Whitespace, the zero-width joiners, variation
+	// `\x{HEX}`, and so does whitespace other than a plain space — a
+	// tab, a line break, U+2028, a no-break space — so one row can never
+	// read as two. Plain spaces, the zero-width joiners, variation
 	// selectors and decomposed text are left as they are, unless the
 	// path would draw exactly like the path of a row written out
 	// that way and found under the same library root — or differ from

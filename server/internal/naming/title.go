@@ -471,9 +471,9 @@ func dropsFromTitle(r rune) bool {
 // reconcile.go's own Reason is display text too, read off a scan-status
 // screen rather than an approval one, and takes the same strings.Fields
 // collapse (#371) but not the VisiblyEmpty step, since a report row is never
-// refused for an empty reason. Its Path takes neither: EscapeControlAndBidi
-// leaves whitespace as it is and EscapeLookalikePath spells it out, so the
-// path is never collapsed and still names the file on disk.
+// refused for an empty reason. Its Path takes neither: EscapeControlAndBidi and
+// EscapeLookalikePath both spell out whitespace other than U+0020 (#664), so
+// the path is never collapsed and still decodes to the file on disk.
 func StripControlAndBidi(s string) string {
 	return strings.Map(func(r rune) rune {
 		if dropsFromTitle(r) {
