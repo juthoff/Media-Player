@@ -30,8 +30,12 @@
 //     streaming.NewSigner accepts the returned key, and that nothing was
 //     created at the key path
 //  12. a key file that is a symbolic link is refused rather than followed —
-//     checks: the warning text and its path attribute, that the link's target
-//     kept both its permission bits and its contents, that the key path is still
+//     checks: the warning text and its path attribute, that the warning names
+//     MEDIAPLAYER_STREAMING_SIGNING_KEY and the thumbnail cost of a key held only
+//     in memory (the words "thumbnail" and "ffmpeg"), that replacing the link with
+//     its key is offered only for a target the operator can account for, that the
+//     link's target kept both its permission bits and its contents, that the key
+//     path is still
 //     a link and nothing was persisted over it, that streaming.NewSigner accepts
 //     the returned key, and that the returned key is not what the target holds
 //  13. a named pipe at the key path costs a warning rather than the boot —
@@ -45,7 +49,10 @@
 //     streaming.NewSigner accepts the returned key, and that nothing was created
 //     at the key path
 //  15. a key file belonging to another user is refused rather than trusted —
-//     checks: the warning text and its path attribute, that the file kept its
+//     checks: the warning text and its path attribute, that the warning names
+//     MEDIAPLAYER_STREAMING_SIGNING_KEY and the thumbnail cost (the words
+//     "thumbnail" and "ffmpeg"), that it offers a chown only for a file the
+//     operator can account for and never unconditionally, that the file kept its
 //     permission bits, size and modification time, that nothing was persisted
 //     over it, that streaming.NewSigner accepts the returned key, and that the
 //     returned key is not what the file holds
@@ -189,8 +196,9 @@ func TestResolveSigningKeyUnwritableDataDir(t *testing.T) {
 // TestResolveSigningKeySymlink covers a symbolic link planted where the key file
 // should be. See scenario 12 in the file header.
 func TestResolveSigningKeySymlink(t *testing.T) {
-	// Attributes checked: the warning text and its path attribute, the target's
-	// permission bits and contents afterwards, that the key path is still a
+	// Attributes checked: the warning text and its path attribute, that the
+	// warning names the environment variable, "thumbnail" and "ffmpeg", the
+	// target's permission bits and contents afterwards, that the key path is still a
 	// symbolic link and that no key was persisted, that streaming.NewSigner
 	// accepts the returned key, and that the returned key is not the target's
 	// contents.
@@ -236,6 +244,36 @@ func TestResolveSigningKeySymlink(t *testing.T) {
 	}
 	if !strings.Contains(logged.String(), cfg.SigningKeyPath()) {
 		t.Errorf("the log is %s, want it to name %s", logged.String(), cfg.SigningKeyPath())
+	}
+
+	// What the line tells an operator to do about it, beyond replacing the link.
+	// A key held only in memory costs more than the URLs outstanding at a
+	// restart: thumbnail ids are derived from the signing key, so every boot on a
+	// fresh one re-mints all of them and the next scan re-extracts the whole
+	// library with ffmpeg — on a Raspberry Pi, hours. The environment variable is
+	// the way out that does not depend on the file at all.
+	for _, tc := range []struct {
+		name, want, why string
+	}{
+		{"names the environment variable", "MEDIAPLAYER_STREAMING_SIGNING_KEY",
+			"a key supplied through the environment is the fix that survives a data directory nobody trusts"},
+		{"names the thumbnail cost", "thumbnail",
+			"an in-memory key re-mints every thumbnail id at each boot"},
+		{"names the re-extraction", "ffmpeg",
+			"the cost of a re-minted thumbnail id is the next scan re-extracting the library"},
+		{"makes the replacement conditional", "only if you can account for",
+			"copying a planted link's target into place adopts a key somebody else chose"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(logged.String(), tc.want) {
+				t.Errorf("the log is %s, want it to say %q: %s", logged.String(), tc.want, tc.why)
+			}
+		})
+	}
+	// The old advice offered the replacement unconditionally, which is the same
+	// adoption the foreign-owner line now refuses to recommend.
+	if unwanted := "replace it with the key itself, or delete it"; strings.Contains(logged.String(), unwanted) {
+		t.Errorf("the log is %s, want no unconditional %q", logged.String(), unwanted)
 	}
 
 	// The fchmod tightenSigningKey would otherwise have reached is the second
@@ -481,8 +519,11 @@ func foreignRegularFile(t *testing.T) (string, fs.FileMode) {
 // TestLoadOrCreateSigningKeyForeignOwner covers a key file belonging to somebody
 // other than the user this server runs as. See scenario 15 in the file header.
 func TestLoadOrCreateSigningKeyForeignOwner(t *testing.T) {
-	// Attributes checked: the warning text and its path attribute, the file's
-	// permission bits, size and modification time afterwards, that nothing was
+	// Attributes checked: the warning text and its path attribute, that the
+	// warning names the environment variable, "thumbnail" and "ffmpeg", that it
+	// says "only if you can account for it" and not the unconditional "Either
+	// give the file to the user this server runs as", the file's permission
+	// bits, size and modification time afterwards, that nothing was
 	// persisted, that streaming.NewSigner accepts the returned key, and that the
 	// returned key is not the file's contents.
 	t.Parallel()
@@ -513,13 +554,43 @@ func TestLoadOrCreateSigningKeyForeignOwner(t *testing.T) {
 	key := loadOrCreateSigningKey(t.Context(), logger, path)
 
 	// Its own line rather than the unreadable-key one, because the instruction
-	// differs: this is a well-formed key that the wrong person chose, and a
-	// chown is what fixes it.
+	// differs: this is a well-formed key that the wrong person may have chosen.
+	// A chown fixes it only when the operator can account for the file — one
+	// they restored themselves under the wrong ownership; handing over a file
+	// somebody else planted would make their key this server's.
 	if want := "belongs to another user and has not been trusted"; !strings.Contains(logged.String(), want) {
 		t.Errorf("the log is %s, want it to say %q", logged.String(), want)
 	}
 	if !strings.Contains(logged.String(), path) {
 		t.Errorf("the log is %s, want it to name %s", logged.String(), path)
+	}
+
+	// What the line tells an operator to do about it. The same environment
+	// variable and thumbnail cost the symbolic-link line names, for the same
+	// reason, and a chown offered only on condition: an unconditional "give the
+	// file to the user this server runs as" is an instruction to adopt a key
+	// whoever owns it chose.
+	for _, tc := range []struct {
+		name, want, why string
+	}{
+		{"names the environment variable", "MEDIAPLAYER_STREAMING_SIGNING_KEY",
+			"a key supplied through the environment is the fix that does not depend on this file"},
+		{"names the thumbnail cost", "thumbnail",
+			"an in-memory key re-mints every thumbnail id at each boot"},
+		{"names the re-extraction", "ffmpeg",
+			"the cost of a re-minted thumbnail id is the next scan re-extracting the library"},
+		{"makes the chown conditional", "only if you can account for it",
+			"a chown is only safe on a file the operator knows they put there"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(logged.String(), tc.want) {
+				t.Errorf("the log is %s, want it to say %q: %s", logged.String(), tc.want, tc.why)
+			}
+		})
+	}
+	if unwanted := "Either give the file to the user this server runs as"; strings.Contains(logged.String(), unwanted) {
+		t.Errorf("the log is %s, want no %q: an unconditional chown hands this server a key "+
+			"whoever owns the file chose", logged.String(), unwanted)
 	}
 	if strings.Contains(logged.String(), generatedKeyRecord) {
 		t.Errorf("the log is %s, want no key persisted over a file this server does not own",
@@ -528,7 +599,7 @@ func TestLoadOrCreateSigningKeyForeignOwner(t *testing.T) {
 
 	// Left exactly as it is, like every other file this function refuses: it may
 	// be a key an operator restored under the wrong ownership, which a chown
-	// fixes and a delete would destroy.
+	// fixes once they have accounted for it, and which a delete would destroy.
 	after, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("os.Stat(%s) = %v, want the borrowed file still there", path, err)

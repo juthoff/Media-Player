@@ -78,6 +78,23 @@ const (
 	// ends in .key and is refused by the same three lists the real one is; see
 	// config's signingKeyFileName.
 	signingKeyTempPattern = "stream-signing-*.key"
+
+	// inMemoryKeyThumbnailCost is the clause the two refusal warnings in
+	// loadOrCreateSigningKey share to name what a key held only in memory costs
+	// beyond stream URLs: library.DeriveImageIDKey derives image ids from the
+	// signing key (ADR 0010), so each boot re-mints them all and the next scan
+	// finds none of the cached frames. It is the expensive consequence, and the
+	// log line is all an operator sees. Kept in step with README.md's text on the
+	// refusal.
+	inMemoryKeyThumbnailCost = "every restart also re-mints every thumbnail id, so the next scan " +
+		"re-extracts the whole library with ffmpeg"
+
+	// signingKeyEnvRoute is the closing advice both refusal warnings share: the
+	// configured variable is the supported way to keep the key outside the data
+	// directory, which is what an operator who symlinked the file was after, and
+	// a configured key means the file is never read at all.
+	signingKeyEnvRoute = "set MEDIAPLAYER_STREAMING_SIGNING_KEY to keep the key outside the " +
+		"data directory"
 )
 
 // resolveSigningKey returns the text internal/streaming derives the HMAC key
@@ -124,9 +141,11 @@ const (
 // return value, so a process-local key on every boot also mints a new image
 // id for every title on every boot — no thumbnail from a previous boot is
 // findable under its old id, and the next scan re-extracts the entire cache
-// with ffmpeg to replace it. The warnings below name the filesystem problem;
-// they do not separately name this consequence, because it follows from the
-// same "key held only in memory" state they already report.
+// with ffmpeg to replace it. The two refusals in loadOrCreateSigningKey — a
+// symbolic link and a file owned by another user — name this consequence
+// through inMemoryKeyThumbnailCost, because they persist across every restart
+// until a person acts and so pay it on every boot. The other in-memory
+// warnings name only the filesystem problem.
 //
 // A configured key below the floor is the exception, and its warning does name
 // the thumbnails. That key is not replaced by a strong one in memory: it is
@@ -248,24 +267,32 @@ func loadOrCreateSigningKey(ctx context.Context, logger *slog.Logger, path strin
 		// and the instruction is different. Both errnos, because O_NOFOLLOW
 		// answers ELOOP on Linux and Darwin and EMLINK on the BSDs; what the
 		// refusal rests on is the open failing, not on which errno said so, and an
-		// errno this does not recognise still lands in the branch below.
+		// errno this does not recognise still lands in the branch below. Copying
+		// the target into place adopts its key, so that advice carries the same
+		// provenance condition the chown in the next branch does.
 		logger.WarnContext(ctx,
 			"the stored stream-URL signing key is a symbolic link and has not been followed; this "+
 				"server is signing with a key held only in memory, so playback URLs issued now stop "+
-				"working when it restarts. Nothing here creates a link at that path — replace it with "+
-				"the key itself, or delete it to have one generated",
+				"working when it restarts, and "+inMemoryKeyThumbnailCost+". Nothing here creates a "+
+				"link at that path — replace it with the key itself only if you can account for what it "+
+				"points at; otherwise delete it to have one generated, or "+signingKeyEnvRoute,
 			"path", path)
 		return generateSigningKey()
 
 	case errors.Is(err, errForeignSigningKey):
 		// Left exactly as it is, like every other file this function refuses. It
 		// may be a key an operator restored under the wrong ownership, which a
-		// chown fixes and a delete would destroy.
+		// chown fixes and a delete would destroy — but it may equally be the planted
+		// key this refusal exists for, and a chown would adopt that one. Only the
+		// operator can tell which, so the chown is offered on that condition and
+		// the delete is the default.
 		logger.WarnContext(ctx,
 			"the stored stream-URL signing key belongs to another user and has not been trusted; "+
 				"this server is signing with a key held only in memory, so playback URLs issued now "+
-				"stop working when it restarts. Either give the file to the user this server runs as, "+
-				"or delete it to have one generated",
+				"stop working when it restarts, and "+inMemoryKeyThumbnailCost+". Give the file to "+
+				"the user this server runs as only if you can account for it, such as a backup you "+
+				"restored or an image upgrade; otherwise delete it to have one generated, or "+
+				signingKeyEnvRoute,
 			"path", path)
 		return generateSigningKey()
 
