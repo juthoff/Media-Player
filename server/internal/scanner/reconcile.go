@@ -510,9 +510,10 @@ func (s *Scanner) scanRoot(
 		}
 	}
 
-	// True when at least one row this library already had is not accounted
-	// for by anything this walk saw — not sitting under a subtree the walk
-	// chose not to enumerate rather than one it looked at and found gone. The
+	// emptyRootRisk is true when at least one row this library already had is
+	// not accounted for by anything this walk saw — not sitting under a
+	// subtree the walk chose not to enumerate rather than one it looked at and
+	// found gone. The
 	// loop only checks that, not presence, and is only ever consulted below
 	// under summary.FilesSeen == 0 — which is what makes that safe rather
 	// than a shortcut that happens to work today: FilesSeen == 0 means
@@ -529,20 +530,24 @@ func (s *Scanner) scanRoot(
 	// catch, and reading it as risk would re-trip this refusal on every
 	// ordinary scan of a root an operator already confirmed empty once with
 	// AllowEmptyRoot, for as long as those rows sit out their reap window.
-	emptyRootRisk := false
+	//
+	// atRisk counts those rows rather than stopping at the first, because the
+	// warning below reports it: they are the rows removeVanished would
+	// tombstone, less any a scope withheld for a lookalike name keeps (#443),
+	// so it is an upper bound on what goes. len(index.files), which still
+	// holds tombstones from earlier scans, overstated it outright (#564).
+	// emptyRootRisk is the same answer as a yes or no.
+	atRisk := 0
 	for _, stored := range index.files {
-		if stored.DeletedAt != nil {
-			continue
-		}
-		if !underSkippedSubtree(stored.RelativePath, skippedSet) {
-			emptyRootRisk = true
-			break
+		if stored.DeletedAt == nil && !underSkippedSubtree(stored.RelativePath, skippedSet) {
+			atRisk++
 		}
 	}
+	emptyRootRisk := atRisk > 0
 
 	// FilesSeen counts indexed extensions only, so a root that walked cleanly but
 	// holds nothing this server plays is refused here too, not just an empty one.
-	if summary.FilesSeen == 0 && len(index.files) > 0 && !walked.truncated && emptyRootRisk {
+	if summary.FilesSeen == 0 && !walked.truncated && emptyRootRisk {
 		if !mode.allowEmptyRoot {
 			// The walk succeeded and found nothing where the index says there
 			// was something. On this deployment that is far likelier to be a
@@ -598,10 +603,10 @@ func (s *Scanner) scanRoot(
 		// in the report to find out.
 		if walked.prunedIncomplete {
 			s.logger.WarnContext(ctx, "a library root that walked to nothing also spent its pruned-byte budget; the request's allowance to empty it will not take effect until a scan reconciles cleanly",
-				"library", lib.Name, "files", len(index.files))
+				"library", lib.Name, "files", atRisk)
 		} else {
 			s.logger.WarnContext(ctx, "emptying a library root that walked to nothing, as the request allowed",
-				"library", lib.Name, "files", len(index.files))
+				"library", lib.Name, "files", atRisk)
 		}
 	}
 

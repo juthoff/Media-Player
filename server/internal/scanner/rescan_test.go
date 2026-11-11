@@ -182,6 +182,17 @@
 //     MediaFiles().Get for the old MediaFile.ID, the new path's live row and
 //     its ID against the old, and each episode's EpisodeNumber, Title and
 //     MediaFileID
+//  27. the warning an allowEmptyRoot run writes counts only the live rows it is
+//     about to remove, not those an earlier scan already tombstoned and the
+//     index still holds for their retention window (#564); it sits beside
+//     scenario 14 — checks: the counters of the run that tombstones one film,
+//     that no warning precedes the allowEmptyRoot run, Status.State of that
+//     run, and its one warning's message, library and file count
+//  28. the same warning leaves out the rows under a subtree the walk skipped,
+//     which removeVanished keeps (#564); it sits beside scenario 27 — checks:
+//     Status.State and Counts of the allowEmptyRoot run, the shielded row's
+//     liveness and RelativePath, and the one emptying warning's library and
+//     file count
 //
 // Out of scope:
 //   - The first scan itself and the incremental skip, which scan_test.go
@@ -2796,10 +2807,11 @@ func TestRescan(t *testing.T) {
 	})
 }
 
-// TestEmptiedRoot covers scenarios 13 to 15 in the file header: a root the walk
-// finds nothing in, which on this deployment is far likelier to be a mount that
-// has not come back than a library somebody emptied, and the flag that says
-// otherwise — what it takes to arm, what it does not reach, and what it costs.
+// TestEmptiedRoot covers scenarios 14 to 16, 27 and 28 in the file header: a
+// root the walk finds nothing in, which on this deployment is far likelier to
+// be a mount that has not come back than a library somebody emptied, and the
+// flag that says otherwise — what it takes to arm, what it does not reach, and
+// what it costs.
 func TestEmptiedRoot(t *testing.T) {
 	t.Parallel()
 
@@ -2964,6 +2976,143 @@ func TestEmptiedRoot(t *testing.T) {
 		if strings.Contains(warning.Raw, movies) {
 			t.Errorf("the warning is %s, want it to disclose no mount point: no message this "+
 				"package produces carries an absolute filesystem path", warning.Raw)
+		}
+	})
+
+	t.Run("the emptying warning counts only the live rows it is about to remove, not those already tombstoned (#564)", func(t *testing.T) {
+		// Attributes checked: Counts of the run that tombstones one film, that
+		// no warning is logged before the allowEmptyRoot run, and the message,
+		// library and file count of the one warning that run logs.
+		t.Parallel()
+
+		// A tombstoned row stays in media_file for mediaFileReapAfter, so a root
+		// an operator empties within that window still carries rows that an
+		// earlier scan already removed. The warning's count is read as "this
+		// many titles are about to go", and those rows are not about to go:
+		// they went last time.
+		names := []string{
+			"Kalt ist der Abendhauch (2019).mp4",
+			"Nachtblende.mp4",
+			"Wer früher stirbt ist länger tot (2006).mp4",
+		}
+		movies := writeTree(t, names...)
+
+		db := openIndex(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: movies})
+		s, recorder := recordingScanner(t, db, newFFprobe(t))
+
+		runScan(t, s, scanner.Request{})
+
+		removeUnder(t, movies, names[0])
+		tombstoned := runScan(t, s, scanner.Request{})
+		checkCounts(t, tombstoned.Counts, counts{seen: 2, removed: 1})
+		if warnings := recorder.warnings(t); len(warnings) != 0 {
+			t.Fatalf("the scans before the allowEmptyRoot run logged %+v, want no warning — a "+
+				"warning already here would be miscounted below as the emptying one", warnings)
+		}
+
+		removeUnder(t, movies, names[1])
+		removeUnder(t, movies, names[2])
+		emptied := runScan(t, s, scanner.Request{
+			AllowEmptyRoot: true,
+			LibraryIDs:     []string{roots[0].ID},
+		})
+		if emptied.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q for the allowEmptyRoot scan, want %q — the warning below "+
+				"is only written on the way to a removal that goes through",
+				emptied.State, scanner.StateCompleted)
+		}
+
+		warnings := recorder.warnings(t)
+		if len(warnings) != 1 {
+			t.Fatalf("the allowEmptyRoot scan logged the warnings %+v, want exactly one", warnings)
+		}
+		warning := warnings[0]
+		if !strings.Contains(warning.Message, "emptying") {
+			t.Errorf("the warning says %q, want it to say that a root is being emptied",
+				warning.Message)
+		}
+		if warning.Library != "Filme" {
+			t.Errorf("the warning names the library %q, want %q", warning.Library, "Filme")
+		}
+		if warning.Files != 2 {
+			t.Errorf("the warning counts %d files, want the 2 live rows this run is about to "+
+				"tombstone — the row an earlier scan already removed is still in the index for "+
+				"its retention window, but counting it tells an operator a title vanished now "+
+				"that vanished a scan ago", warning.Files)
+		}
+	})
+
+	t.Run("the emptying warning leaves out the rows a skipped subtree protects (#564)", func(t *testing.T) {
+		// Attributes checked: Status.State and Counts of the allowEmptyRoot
+		// run, that the row under the skipped subtree is still live and its
+		// RelativePath, the number of warnings that say a root is being
+		// emptied, and that one warning's library and file count.
+		t.Parallel()
+
+		if os.Geteuid() == 0 {
+			t.Skip("skipping: running as root, which can read a directory with no read bit")
+		}
+
+		// The other half of what the count leaves out. A row under a subtree
+		// the walk could not read is not about to go: removeVanished leaves it
+		// standing, so counting it would tell an operator a title is being
+		// removed that this run keeps.
+		names := []string{
+			"Kalt ist der Abendhauch (2019).mp4",
+			"Nachtblende.mp4",
+			"Archiv/Das Boot (1981).mp4",
+		}
+		movies := writeTree(t, names...)
+
+		db := openIndex(t)
+		roots := seedRoots(t, db,
+			library.Library{Name: "Filme", Type: library.TypeMovie, Path: movies})
+		s, recorder := recordingScanner(t, db, newFFprobe(t))
+
+		runScan(t, s, scanner.Request{})
+		shielded := mediaFileAt(t, db, roots[0].ID, names[2])
+
+		makeUnreadableDir(t, filepath.Join(movies, "Archiv"))
+		removeUnder(t, movies, names[0])
+		removeUnder(t, movies, names[1])
+		emptied := runScan(t, s, scanner.Request{
+			AllowEmptyRoot: true,
+			LibraryIDs:     []string{roots[0].ID},
+		})
+		if emptied.State != scanner.StateCompleted {
+			t.Fatalf("Status.State = %q (%s) for the allowEmptyRoot scan, want %q — the warning "+
+				"below is only written on the way to a removal that goes through",
+				emptied.State, emptied.Error, scanner.StateCompleted)
+		}
+		checkCounts(t, emptied.Counts, counts{seen: 0, removed: 2, unmatched: 1})
+		// The premise of the count: the shielded row really is kept by this run.
+		if got := liveFileID(t, db, shielded.ID); got.RelativePath != shielded.RelativePath {
+			t.Errorf("the shielded row's RelativePath = %q, want %q", got.RelativePath,
+				shielded.RelativePath)
+		}
+
+		// The walk also warns about the skipped subtree, so the emptying
+		// warning is picked out by its message rather than by position.
+		var emptying []logRecord
+		for _, record := range recorder.warnings(t) {
+			if strings.Contains(record.Message, "emptying") {
+				emptying = append(emptying, record)
+			}
+		}
+		if len(emptying) != 1 {
+			t.Fatalf("the allowEmptyRoot scan logged the emptying warnings %+v, want exactly one",
+				emptying)
+		}
+		if emptying[0].Library != "Filme" {
+			t.Errorf("the warning names the library %q, want %q", emptying[0].Library, "Filme")
+		}
+		if emptying[0].Files != 2 {
+			t.Errorf("the warning counts %d files, want the 2 live rows this run is about to "+
+				"tombstone — the row under the unreadable subtree is kept by removeVanished, so "+
+				"counting it tells an operator a title is going that this run leaves standing",
+				emptying[0].Files)
 		}
 	})
 
