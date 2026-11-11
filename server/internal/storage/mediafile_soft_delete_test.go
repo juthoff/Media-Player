@@ -15,7 +15,7 @@
 //     is a separate query somebody has to have remembered to write.
 //   - The scanner's own reads must stay unfiltered, because they are what
 //     decides whether to resurrect a row at all. MediaFileRepo.Get,
-//     GetByLocation, ListByLibrary, CountByLibrary and PathBytesByLibrary, MovieRepo's
+//     GetByLocation, ListByLibrary and MeasureByLibrary, MovieRepo's
 //     ListIncludingTombstoned and EpisodeRepo's ListByLibraryIncludingTombstoned
 //     are pinned here for that reason — a filter added to any of them would be
 //     invisible to every other test in this package and would silently turn a
@@ -40,14 +40,14 @@
 //  156. a file that comes back is resurrected in place rather than indexed
 //     again — checks: the returned MediaFile.ID and CreatedAt against the
 //     original, DeletedAt, that UpdatedAt moved, that the refreshed SizeBytes
-//     and Container were stored, and that CountByLibrary still reports one row
+//     and Container were stored, and that MeasureByLibrary still counts one row
 //  157. ClearTombstones resurrects a row without re-probing it — checks:
 //     DeletedAt after the call, ID, CreatedAt, UpdatedAt and SizeBytes
 //     unchanged across it, the error for an empty batch and for an identifier
 //     the index never held, and that a live row is left alone
 //  158. every read the scanner reconciles from stays unfiltered — checks:
-//     MediaFileRepo.Get, GetByLocation, ListByLibrary, CountByLibrary and
-//     PathBytesByLibrary against a tombstoned row, MovieRepo.ListIncludingTombstoned and
+//     MediaFileRepo.Get, GetByLocation, ListByLibrary and MeasureByLibrary
+//     against a tombstoned row, MovieRepo.ListIncludingTombstoned and
 //     EpisodeRepo.ListByLibraryIncludingTombstoned against theirs
 //  159. a film whose file is tombstoned leaves every listing a household can
 //     reach — checks: ErrNotFound from MovieRepo.Get, the identifiers
@@ -80,9 +80,9 @@
 //  164. reaping a batch that spans reapChunkSize's own boundary still removes
 //     every eligible row and stops — checks: the count ReapTombstoned returns
 //     for a batch of exactly one chunk, one chunk plus a remainder, and two
-//     chunks plus a remainder, that CountByLibrary reads zero back for each,
-//     and that a file left out of the batch survives every one of the three
-//     runs
+//     chunks plus a remainder, that MeasureByLibrary counts the root back down
+//     to the one spared file for each, and that a file left out of the batch
+//     survives every one of the three runs
 //  167. ReapTombstonedIDs removes exactly the named rows that are tombstoned
 //     under the named root, however recently, and fires their cascade (#375) —
 //     checks: the count it returns, ErrNotFound from MediaFiles().Get for the
@@ -90,47 +90,49 @@
 //     returns afterwards, and the DeletedAt of a named live row, a named
 //     tombstoned row under another root, and an unnamed tombstoned row; the
 //     count and error for a nil, an empty and an unknown-only batch; and the
-//     count, CountByLibrary and first and last ids for a batch one past
-//     tombstoneManyChunkSize
+//     count it returns, MeasureByLibrary's count afterwards and the first and
+//     last ids for a batch one past tombstoneManyChunkSize
 //  168. ReapOldestTombstonedToFit on a root exactly at both ceilings reaps
 //     nothing (#376) — checks: the count and error it returns, the DeletedAt
-//     of every tombstone and every live row, and CountByLibrary afterwards
+//     of every tombstone and every live row, and MeasureByLibrary's count
+//     afterwards
 //  169. a root over the row ceiling loses exactly its oldest tombstones —
 //     checks: the count returned, ErrNotFound from MediaFiles().Get for the
 //     two oldest, DeletedAt on the two newer, DeletedAt nil on every live row,
-//     and CountByLibrary afterwards; the fixture's oldest-first order agrees
-//     with neither insertion order nor id order
+//     and MeasureByLibrary's count afterwards; the fixture's oldest-first
+//     order agrees with neither insertion order nor id order
 //  170. a root over the byte ceiling loses the oldest-first prefix rather than
 //     the fewest rows, measured in bytes rather than characters — checks: the
 //     count returned, ErrNotFound for the two short oldest rows, DeletedAt on
 //     the two long newer ones, the live row's DeletedAt, and
-//     PathBytesByLibrary afterwards; the fixture's "ü" paths are guarded so a
-//     character count would see the root as within the ceiling
+//     MeasureByLibrary's path bytes afterwards; the fixture's "ü" paths are
+//     guarded so a character count would see the root as within the ceiling
 //  171. a root over both ceilings reaps as many as the stricter one needs —
 //     checks: the count returned, ErrNotFound for the three oldest, and
 //     DeletedAt on the newest
 //  172. a root whose live rows alone exceed a ceiling reaps nothing, for the
 //     row and for the byte ceiling — checks: the count and error returned,
-//     DeletedAt on every tombstone, and CountByLibrary afterwards
+//     DeletedAt on every tombstone, and MeasureByLibrary's count afterwards
 //  173. another root's older tombstones are never taken — checks: the count
-//     returned, CountByLibrary and every tombstone's DeletedAt for the other
-//     root, and ErrNotFound for the asked-about root's two oldest
+//     returned, MeasureByLibrary's count and every tombstone's DeletedAt for
+//     the other root, and ErrNotFound for the asked-about root's two oldest
 //  174. a reaped row fires the cascade a kept tombstone does not — checks:
 //     ErrNotFound from Movies().Get for a reaped file's film, and the film
 //     identifiers Movies().ListIncludingTombstoned returns afterwards
 //  175. a prefix longer than tombstoneManyChunkSize is reaped in full and in order —
-//     checks: the count returned, CountByLibrary afterwards, ErrNotFound for
-//     the first, the 1000th and the 1001st id in id order, DeletedAt on the
+//     checks: the count returned, MeasureByLibrary's count afterwards,
+//     ErrNotFound for the first, the 1000th and the 1001st id in id order, DeletedAt on the
 //     1002nd and the last, and the live row's DeletedAt
 //  176. a tie on deleted_at reaps the smaller identifier first — checks: the
 //     count returned, ErrNotFound for the smaller id, and DeletedAt on the
 //     larger one that was inserted first
 //  177. a tombstone the caller spares is passed over for the next oldest —
 //     checks: the count returned, ErrNotFound for the two oldest unspared,
-//     DeletedAt on the spared one and the newest, and CountByLibrary afterwards
+//     DeletedAt on the spared one and the newest, and MeasureByLibrary's count
+//     afterwards
 //  178. a root that would only fit by reaping spared tombstones loses none —
 //     checks: the count and error returned, DeletedAt on every tombstone, and
-//     CountByLibrary afterwards
+//     MeasureByLibrary's count afterwards
 //
 // Out of scope:
 //   - How long mediaFileReapAfter is. It is an unexported constant in
@@ -453,7 +455,7 @@ func TestMediaFileSoftDelete(t *testing.T) {
 		// Attributes checked: the returned MediaFile.ID and CreatedAt against
 		// the original, DeletedAt, UpdatedAt against the original, the refreshed
 		// SizeBytes and Container read back through GetByLocation, and
-		// CountByLibrary for the root.
+		// MeasureByLibrary's count for the root.
 		t.Parallel()
 
 		// This is issue #98's own "done when", stated as directly as this
@@ -529,8 +531,8 @@ func TestMediaFileSoftDelete(t *testing.T) {
 			t.Errorf("MediaFile.Container = %v, want m4v", showPtr(stored.Container))
 		}
 
-		if count, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || count != 1 {
-			t.Errorf("CountByLibrary() = %d, %v, want 1, nil — a resurrection that inserted a "+
+		if count, _, err := db.MediaFiles().MeasureByLibrary(t.Context(), root.ID); err != nil || count != 1 {
+			t.Errorf("MeasureByLibrary() count = %d, %v, want 1, nil — a resurrection that inserted a "+
 				"second row beside the first is exactly the double-indexed path "+
 				"media_file_location_unique exists to prevent", count, err)
 		}
@@ -593,8 +595,8 @@ func TestMediaFileSoftDelete(t *testing.T) {
 	})
 
 	t.Run("every read the scanner reconciles from stays unfiltered", func(t *testing.T) {
-		// Attributes checked: MediaFileRepo.Get, GetByLocation, ListByLibrary,
-		// CountByLibrary and PathBytesByLibrary against a tombstoned row, MovieRepo.
+		// Attributes checked: MediaFileRepo.Get, GetByLocation, ListByLibrary and
+		// MeasureByLibrary against a tombstoned row, MovieRepo.
 		// ListIncludingTombstoned and EpisodeRepo.
 		// ListByLibraryIncludingTombstoned against theirs.
 		t.Parallel()
@@ -634,22 +636,12 @@ func TestMediaFileSoftDelete(t *testing.T) {
 				"removal pass diffs the walk against this list, and a row missing from it is a "+
 				"row nothing can ever bring back", listed, err)
 		}
-		if count, err := db.MediaFiles().CountByLibrary(t.Context(), films.ID); err != nil || count != 1 {
-			t.Errorf("MediaFiles().CountByLibrary() = %d, %v; want 1, nil — it bounds the listing "+
-				"above, so the two have to agree on what a root holds", count, err)
-		}
-		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), films.ID); err != nil ||
-			bytes != int64(len("Manitu.mp4")) {
-			t.Errorf("MediaFiles().PathBytesByLibrary() = %d, %v; want %d, nil — it bounds the "+
-				"listing above by path bytes the way CountByLibrary does by rows, so a tombstoned "+
-				"row's path, which ListByLibrary still decodes, has to be charged too (#524)",
-				bytes, err, len("Manitu.mp4"))
-		}
 		if count, bytes, err := db.MediaFiles().MeasureByLibrary(t.Context(), films.ID); err != nil ||
 			count != 1 || bytes != int64(len("Manitu.mp4")) {
 			t.Errorf("MediaFiles().MeasureByLibrary() = %d, %d, %v; want 1, %d, nil — it is the one "+
-				"reading loadRoot bounds the listing above by, so it must charge the tombstoned row "+
-				"exactly as CountByLibrary and PathBytesByLibrary do", count, bytes, err, len("Manitu.mp4"))
+				"reading loadRoot bounds the listing above by, in rows and in path bytes, so it has "+
+				"to agree with ListByLibrary on what a root holds and charge the tombstoned row, "+
+				"whose path ListByLibrary still decodes, too (#524)", count, bytes, err, len("Manitu.mp4"))
 		}
 
 		films2, err := db.Movies().ListIncludingTombstoned(t.Context(), films.ID)
@@ -1064,8 +1056,8 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 	t.Run("reaping a batch that spans reapChunkSize's own boundary still removes every eligible row",
 		func(t *testing.T) {
 			// Attributes checked: the count ReapTombstoned returns for each batch
-			// size, CountByLibrary afterwards, and that a file left out of every
-			// batch survives all three runs.
+			// size, MeasureByLibrary's count afterwards, and that a file left out
+			// of every batch survives all three runs.
 			for _, tc := range []struct {
 				name string
 				size int
@@ -1099,12 +1091,12 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 							"forever instead", reaped, tc.size)
 					}
 
-					remaining, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID)
+					remaining, _, err := db.MediaFiles().MeasureByLibrary(t.Context(), root.ID)
 					if err != nil {
-						t.Fatalf("CountByLibrary() after the reap = %v, want nil", err)
+						t.Fatalf("MeasureByLibrary() after the reap = %v, want nil", err)
 					}
 					if remaining != 1 {
-						t.Errorf("CountByLibrary() = %d after reaping the whole batch, want 1 — "+
+						t.Errorf("MeasureByLibrary() count = %d after reaping the whole batch, want 1 — "+
 							"only the file left out of it", remaining)
 					}
 					if _, err := db.MediaFiles().Get(t.Context(), ids[0]); !errors.Is(err, storage.ErrNotFound) {
@@ -1225,8 +1217,8 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 
 	t.Run("ReapTombstonedIDs reaps a batch one past tombstoneManyChunkSize in full", func(t *testing.T) {
 		// Attributes checked: the count ReapTombstonedIDs returns,
-		// CountByLibrary afterwards, ErrNotFound for the first and last ids of
-		// the batch, and the DeletedAt of the live row left out of it.
+		// MeasureByLibrary's count afterwards, ErrNotFound for the first and
+		// last ids of the batch, and the DeletedAt of the live row left out of it.
 		t.Parallel()
 
 		// tombstoneManyChunkSize is 500 and unexported; a batch of 501 makes a
@@ -1246,8 +1238,8 @@ func TestTombstonedTitlesAreHidden(t *testing.T) {
 		if count != size {
 			t.Errorf("ReapTombstonedIDs() reaped %d rows of %d, want all of them", count, size)
 		}
-		if remaining, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || remaining != 1 {
-			t.Errorf("CountByLibrary() = %d, %v after the reap; want 1, nil — only the live file "+
+		if remaining, _, err := db.MediaFiles().MeasureByLibrary(t.Context(), root.ID); err != nil || remaining != 1 {
+			t.Errorf("MeasureByLibrary() count = %d, %v after the reap; want 1, nil — only the live file "+
 				"left out of the batch", remaining, err)
 		}
 		if _, err := db.MediaFiles().Get(t.Context(), ids[0]); !errors.Is(err, storage.ErrNotFound) {
@@ -1333,7 +1325,7 @@ func seedLive(t *testing.T, db *storage.DB, libraryID string, count int) []libra
 }
 
 // pathBytes is the UTF-8 byte length of every row's relative path, summed —
-// the quantity PathBytesByLibrary reports and maxBytes bounds.
+// the quantity MeasureByLibrary reports as path bytes and maxBytes bounds.
 func pathBytes(files ...library.MediaFile) int64 {
 	var total int64
 	for _, file := range files {
@@ -1395,12 +1387,13 @@ func expectLive(t *testing.T, db *storage.DB, ids ...string) {
 	}
 }
 
-// expectCount reports a root whose CountByLibrary is not want.
+// expectCount reports a root whose row count, as MeasureByLibrary reads it,
+// is not want.
 func expectCount(t *testing.T, db *storage.DB, libraryID string, want int) {
 	t.Helper()
 
-	if got, err := db.MediaFiles().CountByLibrary(t.Context(), libraryID); err != nil || got != want {
-		t.Errorf("CountByLibrary(%s) = %d, %v; want %d, nil", libraryID, got, err, want)
+	if got, _, err := db.MediaFiles().MeasureByLibrary(t.Context(), libraryID); err != nil || got != want {
+		t.Errorf("MeasureByLibrary(%s) count = %d, %v; want %d, nil", libraryID, got, err, want)
 	}
 }
 
@@ -1412,7 +1405,7 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 
 	t.Run("a root exactly at both ceilings reaps nothing", func(t *testing.T) {
 		// Attributes checked: the count and error returned, every row's
-		// DeletedAt, and CountByLibrary afterwards.
+		// DeletedAt, and MeasureByLibrary's count afterwards.
 		t.Parallel()
 
 		db, path := openPairingIndex(t)
@@ -1436,7 +1429,7 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 	t.Run("a root over the row ceiling loses exactly its oldest tombstones", func(t *testing.T) {
 		// Attributes checked: the count returned, ErrNotFound for the two
 		// oldest, DeletedAt on the two newer, DeletedAt nil on every live row,
-		// and CountByLibrary afterwards.
+		// and MeasureByLibrary's count afterwards.
 		t.Parallel()
 
 		db, path := openPairingIndex(t)
@@ -1464,7 +1457,7 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 	t.Run("a root over the byte ceiling loses the oldest-first prefix, counted in bytes", func(t *testing.T) {
 		// Attributes checked: the count returned, ErrNotFound for the two short
 		// oldest rows, DeletedAt on the two long newer ones, the live row's
-		// DeletedAt, and PathBytesByLibrary afterwards.
+		// DeletedAt, and MeasureByLibrary's path bytes afterwards.
 		t.Parallel()
 
 		db, path := openPairingIndex(t)
@@ -1508,8 +1501,8 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 		expectReaped(t, db, oldest.ID, second.ID)
 		expectTombstoned(t, db, "mf_reap_a", "mf_reap_d")
 		expectLive(t, db, live.ID)
-		if got, err := db.MediaFiles().PathBytesByLibrary(t.Context(), root.ID); err != nil || got != maxBytes {
-			t.Errorf("PathBytesByLibrary() after the reap = %d, %v; want %d, nil", got, err, maxBytes)
+		if _, got, err := db.MediaFiles().MeasureByLibrary(t.Context(), root.ID); err != nil || got != maxBytes {
+			t.Errorf("MeasureByLibrary() path bytes after the reap = %d, %v; want %d, nil", got, err, maxBytes)
 		}
 	})
 
@@ -1542,7 +1535,7 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 
 	t.Run("a root whose live rows alone exceed a ceiling reaps nothing", func(t *testing.T) {
 		// Attributes checked: the count and error returned for each ceiling,
-		// DeletedAt on every tombstone, and CountByLibrary afterwards.
+		// DeletedAt on every tombstone, and MeasureByLibrary's count afterwards.
 		t.Parallel()
 
 		for _, tc := range []struct {
@@ -1563,7 +1556,7 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				// Attributes checked: the count and error returned, every
-				// tombstone's DeletedAt, and CountByLibrary.
+				// tombstone's DeletedAt, and MeasureByLibrary's count.
 				t.Parallel()
 
 				db, path := openPairingIndex(t)
@@ -1589,7 +1582,7 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 	t.Run("a spared tombstone is passed over for the next oldest", func(t *testing.T) {
 		// Attributes checked: the count returned, ErrNotFound for the two
 		// oldest unspared tombstones, DeletedAt still set on the spared one and
-		// the newest, and CountByLibrary afterwards.
+		// the newest, and MeasureByLibrary's count afterwards.
 		t.Parallel()
 
 		db, path := openPairingIndex(t)
@@ -1612,7 +1605,7 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 
 	t.Run("a root that only fits by reaping spared tombstones loses none", func(t *testing.T) {
 		// Attributes checked: the count and error returned, DeletedAt on every
-		// tombstone, and CountByLibrary afterwards.
+		// tombstone, and MeasureByLibrary's count afterwards.
 		t.Parallel()
 
 		db, path := openPairingIndex(t)
@@ -1634,8 +1627,8 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 	})
 
 	t.Run("another root's older tombstones are never taken", func(t *testing.T) {
-		// Attributes checked: the count returned, the other root's
-		// CountByLibrary and its tombstones' DeletedAt, and ErrNotFound for the
+		// Attributes checked: the count returned, MeasureByLibrary's count for
+		// the other root and its tombstones' DeletedAt, and ErrNotFound for the
 		// asked-about root's two oldest.
 		t.Parallel()
 
@@ -1702,8 +1695,8 @@ func TestReapOldestTombstonedToFit(t *testing.T) {
 	})
 
 	t.Run("a prefix longer than tombstoneManyChunkSize is reaped in full and in order", func(t *testing.T) {
-		// Attributes checked: the count returned, CountByLibrary afterwards,
-		// ErrNotFound for the first, the 1000th and the 1001st id in id order,
+		// Attributes checked: the count returned, MeasureByLibrary's count
+		// afterwards, ErrNotFound for the first, the 1000th and the 1001st id in id order,
 		// DeletedAt on the 1002nd and the last, and the live row's DeletedAt.
 		t.Parallel()
 

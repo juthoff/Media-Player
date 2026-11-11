@@ -303,19 +303,19 @@ func (s *Scanner) scanRoot(
 	// nothing about whether *this* walk was truncated bears on whether a row
 	// tombstoned a month ago is still owed a resurrection window — so
 	// deferring it to the completeness-gated switch below, as a first cut of
-	// this change did, meant CountByLibrary (unfiltered on deleted_at, since
-	// loadRoot has to see what it is about to read) could hold a root above
-	// maxIndexedFiles on tombstones alone, loadRoot would refuse the read
-	// every scan needs to reach that switch, and the reap that would relieve
-	// it would never run: the one thing meant to bound the count could not be
-	// reached because the count was already too high. Run first, the ceiling
-	// is measured against what a scan can still resurrect rather than
-	// against everything this root has ever tombstoned. The same holds for
-	// maxIndexedBytes: PathBytesByLibrary is just as unfiltered, so tombstoned
-	// paths alone could hold a root over the byte bound too (#524). This age
-	// reap only relieves tombstones past mediaFileReapAfter; younger ones that
-	// still hold a root over either bound are loadRoot's own early reap to
-	// take (#376, ADR 0014).
+	// this change did, meant MeasureByLibrary's count (unfiltered on
+	// deleted_at, since loadRoot has to see what it is about to read) could
+	// hold a root above maxIndexedFiles on tombstones alone, loadRoot would
+	// refuse the read every scan needs to reach that switch, and the reap that
+	// would relieve it would never run: the one thing meant to bound the
+	// count could not be reached because the count was already too high. Run
+	// first, the ceiling is measured against what a scan can still resurrect
+	// rather than against everything this root has ever tombstoned. The same
+	// holds for maxIndexedBytes: its path-byte sum is just as unfiltered, so
+	// tombstoned paths alone could hold a root over the byte bound too (#524).
+	// This age reap only relieves tombstones past mediaFileReapAfter; younger
+	// ones that still hold a root over either bound are loadRoot's own early
+	// reap to take (#376, ADR 0014).
 	//
 	// Running first also means a file this very walk is about to find present
 	// can still lose to the reap if its tombstone happens to be old enough: the

@@ -181,3 +181,17 @@ days rather than incurred the instant a scan first notices the file is gone.
   [#376](https://github.com/juthoff/Media-Player/issues/376) — the fix needs its own design
   (a live-only count for the ceiling check specifically, or an emergency reap that ignores
   `mediaFileReapAfter` when the ceiling is the reason), not a corollary of this decision.
+
+## Corrections
+
+Corrected 2026-11-11 for
+[#562](https://github.com/juthoff/Media-Player/issues/562). The decision above
+stands: vanished files are tombstoned and reaped after the retention window. One
+statement of fact in it does not.
+
+- **"`CountByLibrary` has to size `loadRoot`'s unfiltered read".** That method is
+  gone. `loadRoot` sizes its read through `MediaFileRepo.MeasureByLibrary`
+  ([`mediafile_repo.go`](../../server/internal/storage/mediafile_repo.go)),
+  which returns the row count and the path bytes together and is just as
+  unfiltered on `deleted_at`. The ceiling problem this bullet left open is
+  resolved by [ADR 0014](0014-reap-the-oldest-tombstones-when-a-root-is-over-its-index-ceiling.md).

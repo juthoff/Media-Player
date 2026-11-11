@@ -231,7 +231,7 @@ func TestScanRootAbandonsARootWhoseProbesCannotBeParsed(t *testing.T) {
 		t.Errorf("scanRoot() returned %d unmatched entries alongside its error, want none", len(unmatched))
 	}
 
-	count, err := db.MediaFiles().CountByLibrary(t.Context(), lib.ID)
+	count, _, err := db.MediaFiles().MeasureByLibrary(t.Context(), lib.ID)
 	if err != nil {
 		t.Fatalf("counting the root's rows: %v", err)
 	}

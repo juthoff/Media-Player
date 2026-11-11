@@ -393,68 +393,31 @@ func (r *MediaFileRepo) ListByLibrary(ctx context.Context, libraryID string) ([]
 	return files, nil
 }
 
-// CountByLibrary returns how many files the index holds under a root,
-// tombstoned rows included, without reading a single one of them.
+// MeasureByLibrary returns how many files the index holds under a root and how
+// many bytes of relative path they carry, tombstoned rows included, in one
+// query and so from one snapshot, without materializing a row in Go.
 //
-// scanner.loadRoot calls this before ListByLibrary, to bound its own read: the
-// query touches media_file_location_unique's leading column rather than
-// decoding a row per file, so checking the count first costs a small fraction
-// of what listing every row already indexed would, however large that table
-// has grown. See that package's maxIndexedFiles for what the count is checked
-// against and why. Unfiltered on deleted_at for the same reason ListByLibrary
-// is: it has to bound what that call is about to read, tombstoned rows and
-// all. A count alone does not bound the bytes of that read; PathBytesByLibrary
-// is the byte half, and loadRoot reads the two together through
-// MeasureByLibrary, ahead of an optional early reap
-// (ReapOldestTombstonedToFit) and a recount after it.
-func (r *MediaFileRepo) CountByLibrary(ctx context.Context, libraryID string) (int, error) {
-	var count int
-	err := r.db.reader.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM media_file WHERE library_id = ?`, libraryID).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("counting indexed files: %w", translate(err))
-	}
-	return count, nil
-}
-
-// PathBytesByLibrary returns how many bytes of relative path the index holds
-// under a root, tombstoned rows included, without materializing a row in Go.
+// scanner.loadRoot reads these two figures before ListByLibrary, to bound its
+// own read against that package's maxIndexedFiles and maxIndexedBytes: a count
+// alone does not bound what that call decodes, since every path it returns is
+// a fresh copy and a row's path can run to many kilobytes. It measures again
+// after an optional early reap, and ReapOldestTombstonedToFit works out its
+// excess from the same figures; keeping all of them on this one statement is
+// what keeps the reap's arithmetic and the caller's recount agreeing.
 //
-// scanner.loadRoot checks this figure, through MeasureByLibrary, alongside
-// CountByLibrary's, before ListByLibrary, because a count alone does not bound
-// what that call decodes: every path it
-// returns is a fresh copy, and a row's path can run to many kilobytes. See that
-// package's maxIndexedBytes. octet_length rather than length, because length()
-// counts characters for TEXT. Both columns it reads live in
-// media_file_location_unique, so it is answered from that index alone — though
-// still by a scan over every path stored under the root, which is cheap next
-// to decoding and allocating each row, not free. Unfiltered on deleted_at for
-// the same reason CountByLibrary is.
-func (r *MediaFileRepo) PathBytesByLibrary(ctx context.Context, libraryID string) (int64, error) {
-	var total int64
-	// SUM over no rows is NULL, not 0; without the COALESCE every root's first
-	// scan would fail scanning NULL into an int64.
-	err := r.db.reader.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(OCTET_LENGTH(relative_path)), 0) FROM media_file WHERE library_id = ?`,
-		libraryID).Scan(&total)
-	if err != nil {
-		return 0, fmt.Errorf("summing indexed path bytes: %w", translate(err))
-	}
-	return total, nil
-}
-
-// MeasureByLibrary returns CountByLibrary's row count and PathBytesByLibrary's
-// path bytes for a root in one query, tombstoned rows included, so the two
-// figures come from one snapshot. It is what scanner.loadRoot bounds its read
-// by, before and after an early reap, and what ReapOldestTombstonedToFit works
-// out its excess from; keeping all of them on this one statement is what keeps
-// the reap's arithmetic and the caller's recount agreeing.
+// Both columns it reads live in media_file_location_unique, so it is answered
+// from that index alone — though still by a scan over every path stored under
+// the root, which is cheap next to decoding and allocating each row, not free.
+// octet_length rather than length, because length() counts characters for
+// TEXT. Unfiltered on deleted_at for the same reason ListByLibrary is: it has
+// to bound what that call is about to read, tombstoned rows and all.
 func (r *MediaFileRepo) MeasureByLibrary(ctx context.Context, libraryID string) (int, int64, error) {
 	var (
 		count int
 		total int64
 	)
-	// COALESCE for the same empty-root reason as PathBytesByLibrary's.
+	// SUM over no rows is NULL, not 0; without the COALESCE every root's first
+	// scan would fail scanning NULL into an int64.
 	err := r.db.reader.QueryRowContext(ctx,
 		`SELECT COUNT(*), COALESCE(SUM(OCTET_LENGTH(relative_path)), 0) FROM media_file WHERE library_id = ?`,
 		libraryID).Scan(&count, &total)
@@ -796,8 +759,8 @@ func (r *MediaFileRepo) ReapTombstonedIDs(ctx context.Context, libraryID string,
 // of relative path — firing the same ON DELETE CASCADE ReapTombstoned does.
 // It returns how many media_file rows were reaped, cascaded rows excluded.
 //
-// It exists for scanner.loadRoot's ceiling (#376): CountByLibrary and
-// PathBytesByLibrary count tombstoned rows because ListByLibrary reads them,
+// It exists for scanner.loadRoot's ceiling (#376): MeasureByLibrary counts
+// tombstoned rows and their path bytes because ListByLibrary reads them,
 // so tombstones still inside the retention window could otherwise hold a root
 // over that ceiling and have every scan refused until ReapTombstoned's age
 // cutoff caught up. Oldest first, because those are the rows that have gone
@@ -886,7 +849,7 @@ func (r *MediaFileRepo) ReapOldestTombstonedToFit(
 // bring within its bounds.
 //
 // Paths are measured with len, the UTF-8 byte count, which is what
-// OCTET_LENGTH reports for the TEXT column PathBytesByLibrary sums.
+// OCTET_LENGTH reports for the TEXT column MeasureByLibrary sums.
 func (r *MediaFileRepo) oldestTombstonesCovering(
 	ctx context.Context,
 	libraryID string,

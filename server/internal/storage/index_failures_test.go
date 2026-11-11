@@ -59,12 +59,9 @@
 //  134. a read that fails partway through the file listing is not a short list —
 //     checks: the query plan the branch depends on, the error naming the listing
 //     step, and that the file read before the failure did not come back alone
-//  135. counting a root's files against a closed index reports the pool, not a
-//     root holding nothing — checks: the error naming the counting step and the
-//     closed pool, and the count returned with it
-//  166. summing a root's path bytes against a closed index reports the pool, not
-//     a root holding nothing — checks: the error naming the summing step and the
-//     closed pool, and the sum returned with it (#524)
+//  135. measuring a root against a closed index reports the pool, not a root
+//     holding nothing — checks: the error naming the measuring step and the
+//     closed pool, and the count and path bytes returned with it (#524, #562)
 //  136. tombstoning a file against a closed index is reported — checks: the error
 //     naming the tombstoning step and the closed pool
 //  137. a batch of tombstones the index refuses leaves every row live — checks:
@@ -515,55 +512,6 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 			}
 		})
 
-	t.Run("counting a root's files against a closed index reports the pool", func(t *testing.T) {
-		// Attributes checked: the error naming the counting step and the closed pool,
-		// and the count returned alongside it.
-		t.Parallel()
-
-		count, err := closedIndex(t).MediaFiles().CountByLibrary(t.Context(), "lb_absent")
-
-		if err == nil {
-			t.Fatalf("CountByLibrary() against a closed index = nil, want an error: the scanner "+
-				"bounds its own read on this count, and a zero it believed would let it skip "+
-				"the listing entirely; it returned %d", count)
-		}
-		if want := "counting indexed files"; !strings.Contains(err.Error(), want) {
-			t.Errorf("CountByLibrary() = %v, want the message to carry %q", err, want)
-		}
-		if want := "closed"; !strings.Contains(err.Error(), want) {
-			t.Errorf("CountByLibrary() = %v, want the message to say the pool was %q", err, want)
-		}
-		if count != 0 {
-			t.Errorf("CountByLibrary() returned %d alongside %v, want 0", count, err)
-		}
-	})
-
-	t.Run("summing a root's path bytes against a closed index reports the pool", func(t *testing.T) {
-		// Attributes checked: the error naming the summing step and the closed pool,
-		// and the sum returned alongside it.
-		t.Parallel()
-
-		bytes, err := closedIndex(t).MediaFiles().PathBytesByLibrary(t.Context(), "lb_absent")
-
-		if err == nil {
-			t.Fatalf("PathBytesByLibrary() against a closed index = nil, want an error: the scanner "+
-				"bounds its own read on this sum, and a zero it believed would let it list a root "+
-				"of any size; it returned %d", bytes)
-		}
-		// The operation's own wording is a string match, not a sentinel: the
-		// wrap adds context around translate's error and exports nothing of its
-		// own, the same as every other step this file names.
-		if want := "summing indexed path bytes"; !strings.Contains(err.Error(), want) {
-			t.Errorf("PathBytesByLibrary() = %v, want the message to carry %q", err, want)
-		}
-		if want := "closed"; !strings.Contains(err.Error(), want) {
-			t.Errorf("PathBytesByLibrary() = %v, want the message to say the pool was %q", err, want)
-		}
-		if bytes != 0 {
-			t.Errorf("PathBytesByLibrary() returned %d alongside %v, want 0", bytes, err)
-		}
-	})
-
 	t.Run("measuring a root against a closed index reports the pool", func(t *testing.T) {
 		// Attributes checked: the error naming the measuring step and the closed
 		// pool, and both figures returned alongside it.
@@ -576,6 +524,9 @@ func TestMediaFileRepositoryFailures(t *testing.T) {
 				"bounds its read on these figures, and zeros it believed would let it list a root "+
 				"of any size; it returned %d, %d", count, bytes)
 		}
+		// The operation's own wording is a string match, not a sentinel: the
+		// wrap adds context around translate's error and exports nothing of its
+		// own, the same as every other step this file names.
 		if want := "measuring indexed files"; !strings.Contains(err.Error(), want) {
 			t.Errorf("MeasureByLibrary() = %v, want the message to carry %q", err, want)
 		}

@@ -32,7 +32,8 @@
 //     read back through GetByLocation, including the nil ones and the two
 //     decode-cost columns 0003_decode_byte_budget.sql added — and that both of
 //     those read back nil for a file only the walk has seen — and, in passing,
-//     that CountByLibrary agrees with ListByLibrary's own length for the root
+//     that MeasureByLibrary's count agrees with ListByLibrary's own length for
+//     the root
 //  4. a file under a root that does not exist is refused — checks: that the
 //     write returns ErrConflict, which is the foreign key being enforced
 //  5. tombstoning a file hides the title that played from it — checks:
@@ -52,13 +53,11 @@
 //     — checks: that a batch past tombstoneManyChunkSize succeeds and sets
 //     DeletedAt on every named file, and that a file left out of the batch
 //     keeps a nil DeletedAt
-//  52. a root's size is counted without listing its rows — checks:
-//     CountByLibrary against an unscanned root, a populated one, a second
-//     root's own count, and an identifier no root ever had
-//  165. a root's path bytes are summed without listing its rows — checks:
-//     PathBytesByLibrary against an unscanned root, a populated one whose
-//     multibyte path is charged its UTF-8 bytes rather than its runes, a
-//     second root's own sum, and an identifier no root ever had (#524)
+//  52. a root's size and path bytes are measured without listing its rows —
+//     checks: MeasureByLibrary's count and path bytes against an unscanned
+//     root, a populated one whose multibyte path is charged its UTF-8 bytes
+//     rather than its runes, a second root's own figures, and an identifier
+//     no root ever had (#524, #562)
 //  6. a movie is keyed on the file it plays from — checks: the returned ID and
 //     AddedAt across two writes, the updated Title, the nullable fields, and
 //     the order and filtering of List
@@ -760,10 +759,11 @@ func TestRepositories(t *testing.T) {
 			t.Errorf("ListByLibrary() returned %d files, out of path order", len(files))
 		}
 
-		// CountByLibrary is what scanner.loadRoot checks before it ever calls
-		// ListByLibrary, so the two have to agree on how many rows a root holds.
-		if count, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || count != len(files) {
-			t.Errorf("CountByLibrary() = %d, %v, want %d, nil — a count that disagreed with "+
+		// MeasureByLibrary's count is what scanner.loadRoot checks before it ever
+		// calls ListByLibrary, so the two have to agree on how many rows a root
+		// holds.
+		if count, _, err := db.MediaFiles().MeasureByLibrary(t.Context(), root.ID); err != nil || count != len(files) {
+			t.Errorf("MeasureByLibrary() count = %d, %v, want %d, nil — a count that disagreed with "+
 				"ListByLibrary would let loadRoot's own bound check pass or fail on the wrong "+
 				"root size", count, err, len(files))
 		}
@@ -1125,57 +1125,22 @@ func TestRepositories(t *testing.T) {
 		}
 	})
 
-	t.Run("a root's size is counted without listing its rows", func(t *testing.T) {
-		// Attributes checked: CountByLibrary against a root holding no files, one
-		// holding several, and a second root's own count staying unaffected by
-		// the first's.
+	t.Run("a root's size and path bytes are measured without listing its rows", func(t *testing.T) {
+		// Attributes checked: MeasureByLibrary's count and path bytes against a
+		// root holding no files, one holding ASCII and multibyte paths, a second
+		// root's own figures staying unaffected by the first's, and an identifier
+		// no root ever had.
 		t.Parallel()
 
 		db := openIndex(t)
 		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
 		other := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
 
-		if count, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || count != 0 {
-			t.Errorf("CountByLibrary() for a root nothing has scanned yet = %d, %v, want 0, nil — "+
-				"this is every root's first scan, and scanner.loadRoot's own bound check has to "+
-				"read that as under the cap rather than as a failure", count, err)
-		}
-
-		const seeded = 3
-		for i := range seeded {
-			seedFile(t, db, root.ID, "Film-"+strconv.Itoa(i)+".mp4")
-		}
-		seedFile(t, db, other.ID, "Serien-Datei.mp4")
-
-		if count, err := db.MediaFiles().CountByLibrary(t.Context(), root.ID); err != nil || count != seeded {
-			t.Errorf("CountByLibrary() = %d, %v, want %d, nil — a count that included the other "+
-				"root's file would trip scanner.loadRoot's bound on the strength of a library it "+
-				"was never scanning", count, err, seeded)
-		}
-		if count, err := db.MediaFiles().CountByLibrary(t.Context(), other.ID); err != nil || count != 1 {
-			t.Errorf("CountByLibrary() for the second root = %d, %v, want 1, nil", count, err)
-		}
-		if count, err := db.MediaFiles().CountByLibrary(t.Context(), "lb_never_configured"); err != nil || count != 0 {
-			t.Errorf("CountByLibrary() for an identifier no root ever had = %d, %v, want 0, nil — "+
-				"the same no-rows-no-error answer ListByLibrary gives, not an error the scan "+
-				"would abandon the root over", count, err)
-		}
-	})
-
-	t.Run("a root's path bytes are summed without listing its rows", func(t *testing.T) {
-		// Attributes checked: PathBytesByLibrary against a root holding no files,
-		// one holding ASCII and multibyte paths, a second root's own sum staying
-		// unaffected by the first's, and an identifier no root ever had.
-		t.Parallel()
-
-		db := openIndex(t)
-		root := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
-		other := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
-
-		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), root.ID); err != nil || bytes != 0 {
-			t.Errorf("PathBytesByLibrary() for a root nothing has scanned yet = %d, %v, want 0, nil — "+
-				"this is every root's first scan, and scanner.loadRoot's byte bound has to read "+
-				"that as under the cap rather than as a failure", bytes, err)
+		if count, bytes, err := db.MediaFiles().MeasureByLibrary(t.Context(), root.ID); err != nil ||
+			count != 0 || bytes != 0 {
+			t.Errorf("MeasureByLibrary() for a root nothing has scanned yet = %d, %d, %v, want 0, 0, nil — "+
+				"this is every root's first scan, and scanner.loadRoot's row and byte bounds have to "+
+				"read that as under the cap rather than as a failure", count, bytes, err)
 		}
 
 		// The multibyte path is what tells a byte sum from a rune count:
@@ -1195,21 +1160,24 @@ func TestRepositories(t *testing.T) {
 		}
 		seedFile(t, db, other.ID, "Serien-Datei.mp4")
 
-		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), root.ID); err != nil || bytes != want {
-			t.Errorf("PathBytesByLibrary() = %d, %v, want %d, nil — a sum that counted runes rather "+
-				"than bytes would undercharge every non-ASCII title, and one that included the "+
-				"other root's file would trip scanner.loadRoot's bound on the strength of a library "+
-				"it was never scanning (#524)", bytes, err, want)
+		if count, bytes, err := db.MediaFiles().MeasureByLibrary(t.Context(), root.ID); err != nil ||
+			count != len(paths) || bytes != want {
+			t.Errorf("MeasureByLibrary() = %d, %d, %v, want %d, %d, nil — a sum that counted runes "+
+				"rather than bytes would undercharge every non-ASCII title, and a count or sum that "+
+				"included the other root's file would trip scanner.loadRoot's bounds on the strength "+
+				"of a library it was never scanning (#524)", count, bytes, err, len(paths), want)
 		}
-		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), other.ID); err != nil ||
-			bytes != int64(len("Serien-Datei.mp4")) {
-			t.Errorf("PathBytesByLibrary() for the second root = %d, %v, want %d, nil",
-				bytes, err, len("Serien-Datei.mp4"))
+		if count, bytes, err := db.MediaFiles().MeasureByLibrary(t.Context(), other.ID); err != nil ||
+			count != 1 || bytes != int64(len("Serien-Datei.mp4")) {
+			t.Errorf("MeasureByLibrary() for the second root = %d, %d, %v, want 1, %d, nil",
+				count, bytes, err, len("Serien-Datei.mp4"))
 		}
-		if bytes, err := db.MediaFiles().PathBytesByLibrary(t.Context(), "lb_never_configured"); err != nil || bytes != 0 {
-			t.Errorf("PathBytesByLibrary() for an identifier no root ever had = %d, %v, want 0, nil — "+
-				"SUM over no rows is NULL, and that has to read back as zero, not as an error the "+
-				"scan would abandon the root over", bytes, err)
+		if count, bytes, err := db.MediaFiles().MeasureByLibrary(t.Context(), "lb_never_configured"); err != nil ||
+			count != 0 || bytes != 0 {
+			t.Errorf("MeasureByLibrary() for an identifier no root ever had = %d, %d, %v, want 0, 0, nil — "+
+				"the same no-rows-no-error answer ListByLibrary gives, and SUM over no rows is NULL, "+
+				"which has to read back as zero, not as an error the scan would abandon the root over",
+				count, bytes, err)
 		}
 	})
 
