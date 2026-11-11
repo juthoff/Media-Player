@@ -143,10 +143,9 @@
 //     itself would pin a shape nothing depends on. Worth revisiting the moment
 //     either gains a caller.
 //   - A tombstoned row's cached thumbnail. Tombstoning does not touch
-//     movie/episode.image_id, so the frame stays spoken for until the row is
-//     reaped; that is the consequence docs/decisions/0011 records and #374
-//     tracks, and internal/scanner's thumbnail tests are where the sweep is
-//     driven.
+//     movie/episode.image_id; ImageRepo.ReferencedIDs instead stops counting
+//     a tombstoned title's identifier (#374), which image_test.go pins, and
+//     internal/scanner's thumbnail tests are where the sweep is driven.
 //   - Failure paths of the four new methods — a closed pool, a refused
 //     statement. index_failures_test.go's scenarios 136 and 137 already cover
 //     Tombstone and TombstoneMany that way, and ClearTombstones and

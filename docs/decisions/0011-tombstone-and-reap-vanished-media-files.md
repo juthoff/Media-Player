@@ -149,7 +149,11 @@ days rather than incurred the instant a scan first notices the file is gone.
   eligible for the sweep that reclaims a thumbnail nothing points at any more. That last point is
   a genuine, if minor, behaviour change this decision does not fully close — tracked as
   [#374](https://github.com/juthoff/Media-Player/issues/374) rather than solved here, since it
-  costs disk space rather than correctness.
+  costs disk space rather than correctness. *Since closed:* #374 made `ImageRepo.ReferencedIDs`
+  count only titles whose file is live and kept the scanner from re-sparing a tombstoned file's
+  frame, so the frame — and the `getImage` id naming it — goes with the first sweep after the
+  tombstone; a file that comes back costs one extraction, and its title shows no picture until
+  that extraction succeeds (a deployment without ffmpeg never gets it back).
 - **`removeVanished`'s own accounting changed.** A file already tombstoned and still absent is no
   longer counted into `removed` on a later scan — doing so would re-stamp its series as changed
   and re-inflate `summary.FilesRemoved` on every scan of a mount that is simply still offline. It

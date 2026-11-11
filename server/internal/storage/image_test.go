@@ -29,6 +29,18 @@
 //     the empty string is not a member of it
 //  3. an index holding no titles at all answers with an empty set — checks: the
 //     returned error, that the map is non-nil, and its size
+//  4. a title whose file is tombstoned no longer speaks for its frame (#374),
+//     one table — checks, per row: the exact membership of the returned set,
+//     that every identifier only a hidden title names is absent from it, and
+//     that every identifier a visible title names is present. The rows: a
+//     tombstoned film beside a live one; a tombstoned episode beside a live
+//     sibling; a series every episode of which is tombstoned; the same series
+//     with a live film elsewhere naming its identifier; and a series with one
+//     live episode still carrying the frame of a tombstoned one. The last two
+//     are guards on the fix rather than reproductions of the bug: they pass
+//     against the pre-#374 query too, and fail against a fix that drops an
+//     identifier by the row it came from rather than by whether any visible
+//     title still names it
 //
 // Out of scope:
 //   - Whether the three arms are joined with UNION or with UNION ALL. The
@@ -38,6 +50,10 @@
 //     duplicate rows) rather than the query text.
 //   - What the scanner does with the answer, which is internal/scanner's sweep
 //     and is covered in thumbnail_test.go there.
+//   - A row reaped rather than tombstoned. The reap is a real DELETE whose
+//     cascade takes the title row with it, so its identifier leaves the set
+//     through scenario 1's plain membership; mediafile_soft_delete_test.go
+//     pins that cascade.
 //   - The shape of an identifier. internal/library.ImageID mints it and
 //     id_test.go pins it; this repository stores and returns whatever string a
 //     title row carries.
@@ -238,4 +254,161 @@ func TestImages(t *testing.T) {
 				slices.Sorted(maps.Keys(referenced)))
 		}
 	})
+}
+
+// tombstone marks the given files as no longer found, through the same
+// MediaFileRepo.TombstoneMany a scan's removal pass calls, so the row is in
+// exactly the state a file that left the mount leaves it in.
+func tombstone(t *testing.T, db *storage.DB, mediaFileIDs ...string) {
+	t.Helper()
+
+	if err := db.MediaFiles().TombstoneMany(t.Context(), mediaFileIDs); err != nil {
+		t.Fatalf("tombstoning %v: %v", mediaFileIDs, err)
+	}
+}
+
+// TestImagesOfTombstonedTitles checks that a title hidden behind its file's
+// tombstone no longer keeps its cached frame spoken for (#374). See the file
+// header's scenario 4.
+//
+// Before #374 a tombstoned file's title kept its image_id, and the sweep
+// spared the frame for the whole thirty-day retention window — a frame for a
+// title no household can see. The other direction is the one that costs a
+// picture, so every row below also names what must stay: the live neighbour
+// that shares a root, and the series still visible through one live episode.
+func TestImagesOfTombstonedTitles(t *testing.T) {
+	t.Parallel()
+
+	// One identifier per role, each spelled at the width library.ImageID
+	// produces.
+	const (
+		// liveFilmImage is the picture of a film whose file is still there.
+		liveFilmImage = "im_cccccccccccccccccccccccccc"
+		// goneFilmImage is the picture of a film whose file is tombstoned.
+		goneFilmImage = "im_dddddddddddddddddddddddddd"
+		// firstEpisodeImage is the earliest episode's picture, which the
+		// series borrows.
+		firstEpisodeImage = "im_eeeeeeeeeeeeeeeeeeeeeeeeee"
+		// secondEpisodeImage is the later episode's own picture.
+		secondEpisodeImage = "im_ffffffffffffffffffffffffff"
+	)
+
+	cases := []struct {
+		// name is the household-visible claim the row makes.
+		name string
+		// seed stages the index for the row, under a fresh film root and a
+		// fresh series root.
+		seed func(t *testing.T, db *storage.DB, films, shows library.Library)
+		// want is the exact set ReferencedIDs must return, sorted.
+		want []string
+		// gone are the identifiers only a hidden title names, which must be
+		// absent; stated apart from want so a failure says which one leaked.
+		gone []string
+	}{
+		{
+			name: "a film whose file is tombstoned lets go of its frame and a live film keeps its own",
+			seed: func(t *testing.T, db *storage.DB, films, _ library.Library) {
+				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(liveFilmImage))
+				gone := seedMovieImaged(t, db, films.ID, "Casablanca", ptr(goneFilmImage))
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: []string{liveFilmImage},
+			gone: []string{goneFilmImage},
+		},
+		{
+			name: "an episode whose file is tombstoned lets go of its frame and a live sibling keeps its own",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				season := seedSeason(t, db, dark.ID, 1)
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", ptr(secondEpisodeImage))
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: []string{firstEpisodeImage},
+			gone: []string{secondEpisodeImage},
+		},
+		{
+			// The series is hidden once no episode is live (SeriesRepo.Get
+			// answers ErrNotFound), so the picture it borrowed is named by
+			// nothing a household can reach. The live film is there so the
+			// expected set is not empty, which an implementation returning
+			// nothing at all would otherwise satisfy.
+			name: "a series every episode of which is tombstoned lets go of its frame",
+			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
+				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(liveFilmImage))
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				season := seedSeason(t, db, dark.ID, 1)
+				first := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
+				second := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", ptr(secondEpisodeImage))
+				tombstone(t, db, first.MediaFileID, second.MediaFileID)
+			},
+			want: []string{liveFilmImage},
+			gone: []string{firstEpisodeImage, secondEpisodeImage},
+		},
+		{
+			// A guard: the set is over identifiers, not over rows, so a hidden
+			// series naming a frame a visible title also names must not take
+			// that frame with it.
+			name: "a hidden series' frame stays when a live title elsewhere names the same identifier",
+			seed: func(t *testing.T, db *storage.DB, films, shows library.Library) {
+				seedMovieImaged(t, db, films.ID, "Metropolis", ptr(firstEpisodeImage))
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				season := seedSeason(t, db, dark.ID, 1)
+				only := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
+				tombstone(t, db, only.MediaFileID)
+			},
+			want: []string{firstEpisodeImage},
+			gone: nil,
+		},
+		{
+			// A guard, and the over-reach this fix is most likely to commit: the
+			// series still lists, still shows its borrowed picture, and that
+			// picture happens to be the frame of the episode that went. Deciding
+			// by "is this the frame of a tombstoned file" rather than "does a
+			// visible title name it" deletes the cover of a series the household
+			// is in the middle of.
+			name: "a series with a live episode keeps its frame even when it is a tombstoned episode's",
+			seed: func(t *testing.T, db *storage.DB, _, shows library.Library) {
+				dark := seedSeriesImaged(t, db, shows.ID, "Dark", ptr(firstEpisodeImage))
+				season := seedSeason(t, db, dark.ID, 1)
+				gone := seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 1, "Geheimnisse", ptr(firstEpisodeImage))
+				seedEpisodeImaged(t, db, shows.ID, dark.ID, season.ID, 1, 2, "Lügen", ptr(secondEpisodeImage))
+				tombstone(t, db, gone.MediaFileID)
+			},
+			want: []string{firstEpisodeImage, secondEpisodeImage},
+			gone: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attributes checked: the exact membership of the set ReferencedIDs
+			// returns, that every identifier in gone is absent from it, and that
+			// every identifier in want is present.
+			t.Parallel()
+
+			db := openIndex(t)
+			films := seedRoot(t, db, "Filme", "/media/filme", library.TypeMovie)
+			shows := seedRoot(t, db, "Serien", "/media/serien", library.TypeSeries)
+			tc.seed(t, db, films, shows)
+
+			got := referencedIDs(t, db)
+			for _, id := range tc.gone {
+				if slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v still holds %q, which only a title hidden behind its "+
+						"file's tombstone names — the sweep spares it for the whole retention window "+
+						"though no household can see that title (#374)", got, id)
+				}
+			}
+			for _, id := range tc.want {
+				if !slices.Contains(got, id) {
+					t.Errorf("ReferencedIDs() = %v lacks %q, which a title the household can still see "+
+						"names — the next sweep deletes that picture", got, id)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("ReferencedIDs() = %v, want exactly %v", got, tc.want)
+			}
+		})
+	}
 }

@@ -99,8 +99,8 @@
 //     tombstone stages one with backdateTombstone and, where it needs the reap
 //     to have already happened, drives ReapTombstoned directly.
 //   - What a tombstone does to a cached thumbnail, which thumbnail_test.go
-//     drives — the frame outlives the tombstone and is only released by the
-//     reap's cascade.
+//     drives — since #374 the frame is released by the first sweep after the
+//     tombstone, not held until the reap's cascade.
 //   - The storage layer's own tombstone contract (Tombstone, TombstoneMany,
 //     ClearTombstones, ReapTombstoned in isolation), which
 //     internal/storage/mediafile_soft_delete_test.go drives.

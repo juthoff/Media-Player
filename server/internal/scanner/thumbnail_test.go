@@ -100,9 +100,11 @@
 //  22. only a run that reconciled every root sweeps — checks, for a request
 //     naming one of two roots and for one naming both: Status.State and whether
 //     the superseded frame survived
-//  23. an episode that left releases its frame, and one two rows name does not
-//     — checks: the presence of each episode's cached frame, Series.ImageID and
-//     the episode count
+//  23. an episode that left releases its frame as soon as its file is
+//     tombstoned, and one two rows name does not — checks: the presence of each
+//     episode's cached frame after the tombstoning scan and after the reap,
+//     Series.ImageID and the episode count (#374 moved the release from the
+//     reap to the tombstone)
 //  24. a half-written frame left by an earlier process is collected — checks:
 //     that the staged temporary name is gone, and every remaining entry against
 //     the identifier pattern
@@ -212,6 +214,18 @@
 //     to truncate the walk. It sits beside scenario 37, being that
 //     scenario's truncated-walk half of protectSurvivors's three real
 //     causes, and is numbered last for the same reason scenario 37 is (#287)
+//  44. a film whose file is tombstoned loses its cached frame to the next
+//     clean scan, and a live film keeps its own — checks: Status.State of each
+//     of the three scans, MediaFile.DeletedAt on the vanished film's row, and
+//     whether each film's cached frame is present after the scan that
+//     tombstones the file has been followed by a further clean scan of every
+//     root (#374)
+//  45. a tombstoned film that comes back at the same path gets a frame again —
+//     checks: Status.State, the base names ffmpeg was run for on the scan that
+//     brings it back, Movie.ImageID against the identifier derived from the
+//     resurrected row, and the bytes cached under it (#374, a guard: the
+//     resurrection must not be left without a picture by a sweep that took
+//     the old one)
 //
 // Out of scope:
 //   - What the frame looks like, and the argv ffmpeg is given, both of which are
@@ -243,14 +257,14 @@
 //   - Whether a file resurrected through walkResult.retained (#98's
 //     retained/present asymmetry, see reconcile.go's toResurrect pass and
 //     internal/scanner's own TestScanRootResurrectsATombstonedRowWhoseWalkedPathIsOnlyRetained)
-//     keeps its cached frame through the sweep. It does, but not for a reason
-//     this package's own resurrection fix has anything to do with: a retained
-//     path never gets a current entry at all (applyProbes only ever populates
-//     current from walked.files), so protectSurvivors already protects its
-//     frame as an ordinary survivor never confirmed present in current — the
-//     same protection an unresurrected, still-tombstoned retained row would
-//     get. A scenario asserting the frame survives would pass whether or not
-//     the resurrection itself ever ran, which is not a scenario worth having.
+//     keeps its cached frame through the sweep. It does: a retained path never
+//     gets a current entry (applyProbes only ever populates current from
+//     walked.files), and protectSurvivors, which since #374 skips a tombstoned
+//     survivor, still protects one whose path is in present — the stale
+//     DeletedAt the snapshot carries notwithstanding. Producing a retained
+//     path needs a walk race this suite does not stage, so that branch is
+//     pinned at unit level instead, by reconcile_internal_test.go's
+//     TestProtectSkipsTombstonedFiles.
 package scanner_test
 
 import (
@@ -737,6 +751,84 @@ func cachedFrameExists(t *testing.T, cacheDir, imageID string) bool {
 	}
 	t.Fatalf("stat on the cached frame %q: %v", imageID, err)
 	return false
+}
+
+// tombstonedFilm is the staged tree scenarios 44 and 45 start from: a film root
+// scanned with thumbnails, one of its two films then removed from disk, and
+// two more clean scans of every root run — the first tombstoning the file, the
+// second the "later clean scan" #374 is about.
+type tombstonedFilm struct {
+	// db is the index the scans wrote.
+	db *storage.DB
+	// scanner is the Scanner that ran all three scans, ready for a fourth.
+	scanner *scanner.Scanner
+	// ffmpeg is the fake the Scanner extracts with.
+	ffmpeg *fakeFFmpeg
+	// cacheDir is where its frames are.
+	cacheDir string
+	// root is the film root's directory on disk.
+	root string
+	// libraryID is the film root's identifier.
+	libraryID string
+	// goneFile is the media_file row of the film removed from disk, as the
+	// first scan wrote it.
+	goneFile library.MediaFile
+	// goneImage is the identifier of the frame the first scan cached for the
+	// removed film.
+	goneImage string
+	// liveImage is the identifier of the frame the first scan cached for the
+	// film that stayed.
+	liveImage string
+}
+
+// departingFilmFile and stayingFilmFile are the two files under the root
+// stageTombstonedFilm builds: the one that leaves the mount, and the one that
+// stays.
+const (
+	// departingFilmFile is removed from disk after the first scan.
+	departingFilmFile = "Casablanca.mp4"
+	// stayingFilmFile stays, so the root never walks to nothing and the
+	// empty-root guard never refuses it.
+	stayingFilmFile = "Metropolis.mp4"
+)
+
+// stageTombstonedFilm builds that tree, failing t unless every scan completes
+// and the removed film's row ends up tombstoned rather than deleted.
+//
+// Every scan names no root, so each one covers every root and is allowed to
+// sweep: the frame's fate is decided by the referenced and produced sets alone.
+func stageTombstonedFilm(t *testing.T) tombstonedFilm {
+	t.Helper()
+
+	db := openIndex(t)
+	probe := newFFprobe(t)
+	ffmpeg := newFFmpeg(t)
+	cacheDir := newCacheDir(t)
+	root := writeTree(t, departingFilmFile, stayingFilmFile)
+	roots := seedRoots(t, db, library.Library{Name: "Filme", Type: library.TypeMovie, Path: root})
+	s := thumbnailingScanner(t, db, probe, ffmpeg, cacheDir)
+
+	staged := tombstonedFilm{db: db, scanner: s, ffmpeg: ffmpeg, cacheDir: cacheDir, root: root, libraryID: roots[0].ID}
+
+	runScan(t, s, scanner.Request{})
+	staged.goneFile = liveFile(t, db, staged.libraryID, departingFilmFile)
+	staged.goneImage = derivedImageID(t, db, staged.libraryID, departingFilmFile)
+	staged.liveImage = derivedImageID(t, db, staged.libraryID, stayingFilmFile)
+	for _, id := range []string{staged.goneImage, staged.liveImage} {
+		if !cachedFrameExists(t, cacheDir, id) {
+			t.Fatalf("the first scan cached no frame at %q, so there is nothing for the sweep to "+
+				"take or keep", id)
+		}
+	}
+
+	removeUnder(t, root, departingFilmFile)
+	for _, label := range []string{"the scan that tombstones the film", "the later clean scan"} {
+		if status := runScan(t, s, scanner.Request{}); status.State != scanner.StateCompleted {
+			t.Fatalf("%s ended %q (%s), want %q", label, status.State, status.Error, scanner.StateCompleted)
+		}
+	}
+	tombstonedFile(t, db, staged.goneFile.ID)
+	return staged
 }
 
 // scopedSweep is the staged tree scenario 22's two halves are each judged
@@ -2465,10 +2557,10 @@ func TestThumbnails(t *testing.T) {
 		})
 	})
 
-	t.Run("an episode that left releases its frame once its row is reaped, and one two rows name does not", func(t *testing.T) {
+	t.Run("an episode that left releases its frame as soon as it is tombstoned, and one two rows name does not", func(t *testing.T) {
 		// Attributes checked: whether each episode's cached frame is still there
-		// while its file is only tombstoned and again after the row is reaped,
-		// Series.ImageID, and the episode count.
+		// after the scan that tombstones its file and again after the row is
+		// reaped, Series.ImageID, and the episode count.
 		t.Parallel()
 
 		// The series case, and the one that catches a sweep built on the movie
@@ -2480,16 +2572,15 @@ func TestThumbnails(t *testing.T) {
 		// episode's frame is asserted to be gone as well: the two together say
 		// the union is over the rows that actually carry an identifier.
 		//
-		// Since issue #98 that release is deferred rather than immediate, and
-		// this scenario pins both halves of the deferral. Tombstoning a file
-		// leaves the episode row standing, image_id and all, so the sweep still
-		// finds the frame spoken for — the documented cost in
-		// docs/decisions/0011, tracked as #374. Only once
-		// MediaFileRepo.ReapTombstoned fires the cascade does the episode row go
-		// and the frame stop being named. The reap is driven directly here, with
-		// a cutoff in the future, because mediaFileReapAfter is thirty days and
-		// unexported: a scan-driven reap would need a fake clock this package
-		// does not have.
+		// Issue #98 made that release wait for the reap: tombstoning a file
+		// left the episode row standing, image_id and all, and the sweep read
+		// that as the frame still spoken for — the cost docs/decisions/0011
+		// recorded. #374 removed the wait: a title hidden behind its file's
+		// tombstone speaks for nothing, so the scan that tombstones the file
+		// already sweeps the frame. The reap is still driven afterwards, with a
+		// cutoff in the future because mediaFileReapAfter is thirty days and
+		// unexported, to pin that the cascade it fires leaves the series'
+		// own picture alone.
 		db := openIndex(t)
 		probe := newFFprobe(t)
 		ffmpeg := newFFmpeg(t)
@@ -2520,12 +2611,13 @@ func TestThumbnails(t *testing.T) {
 		if episodes := episodesOf(t, db, dark.ID); len(episodes) != 1 {
 			t.Fatalf("Dark holds %d episodes after one was removed, want 1", len(episodes))
 		}
-		// Still cached, on purpose: the episode row survived the tombstone and
-		// still names this frame, so the sweep has no grounds to take it yet.
-		if !cachedFrameExists(t, cacheDir, second) {
-			t.Errorf("the frame at %q was swept while the episode row that names it is still "+
-				"there — a tombstoned file's title keeps its image_id, and a sweep that ignored "+
-				"that would delete a picture a live row points at", second)
+		// Gone already: the episode row survived the tombstone, but it is hidden
+		// from every listing, so the image_id it still carries keeps nothing a
+		// household can see on screen (#374).
+		if cachedFrameExists(t, cacheDir, second) {
+			t.Errorf("the frame at %q is still cached after the scan that tombstoned its episode's "+
+				"file — that title is hidden from every listing, so the frame is kept for nobody "+
+				"for the whole retention window (#374)", second)
 		}
 
 		// The retention window elapses. A cutoff in the future reaps every
@@ -2539,8 +2631,8 @@ func TestThumbnails(t *testing.T) {
 				"of this scenario turns on the cascade it fires", reaped)
 		}
 
-		// The scan that follows the reap is the one whose sweep can finally
-		// collect the frame: nothing names it any more.
+		// The scan that follows the reap has nothing left to collect for the
+		// departed episode, and must not bring its frame back.
 		status = runScan(t, s, scanner.Request{})
 		if status.State != scanner.StateCompleted {
 			t.Fatalf("the post-reap scan ended %q (%s), want %q",
@@ -2557,6 +2649,74 @@ func TestThumbnails(t *testing.T) {
 		if !cachedFrameExists(t, cacheDir, first) {
 			t.Errorf("the sweep took %q, which both Series{Dark}.ImageID and the surviving "+
 				"episode still name", first)
+		}
+	})
+
+	t.Run("a film whose file is tombstoned loses its cached frame to the next clean scan, and a live film keeps its own", func(t *testing.T) {
+		// Attributes checked: Status.State of each scan and MediaFile.DeletedAt
+		// on the vanished film's row (both inside stageTombstonedFilm), and
+		// whether each film's cached frame is present after the later clean
+		// scan.
+		t.Parallel()
+
+		// THE DONE-WHEN of issue #374. A tombstoned file's title is hidden from
+		// every listing, yet before #374 the movie row's image_id kept the frame
+		// in ReferencedIDs and protectSurvivors re-added it to produced on every
+		// scan the file stayed absent — so the picture of a film nobody can
+		// open sat on the Pi's disk for the whole thirty-day retention window.
+		staged := stageTombstonedFilm(t)
+
+		if cachedFrameExists(t, staged.cacheDir, staged.goneImage) {
+			t.Errorf("the frame at %q is still cached after a clean scan of every root — its film's "+
+				"file is tombstoned, so no listing shows that title and the frame is kept for "+
+				"nobody until the reap (#374)", staged.goneImage)
+		}
+		if !cachedFrameExists(t, staged.cacheDir, staged.liveImage) {
+			t.Errorf("the sweep took %q, the frame of a film whose file never left — releasing a "+
+				"tombstoned title's picture must not reach a live one", staged.liveImage)
+		}
+	})
+
+	t.Run("a tombstoned film that comes back at the same path gets a frame again", func(t *testing.T) {
+		// Attributes checked: Status.State, the base names ffmpeg was run for on
+		// the scan that brings the film back, Movie.ImageID against the
+		// identifier derived from the resurrected row, and the bytes cached
+		// under it.
+		t.Parallel()
+
+		// A guard on #374 rather than a reproduction of it. Releasing a
+		// tombstoned title's frame early is only safe because a resurrection
+		// is extracted for afresh; a fix that also left thumbnailAll believing
+		// the row's old frame was still on disk would hand the returning film
+		// a tile with no picture.
+		staged := stageTombstonedFilm(t)
+
+		writeMedia(t, staged.root, departingFilmFile, defaultFiller)
+		before := staged.ffmpeg.extractions(t)
+		status := runScan(t, staged.scanner, scanner.Request{})
+		if status.State != scanner.StateCompleted {
+			t.Fatalf("the scan that brought the film back ended %q (%s), want %q",
+				status.State, status.Error, scanner.StateCompleted)
+		}
+
+		back := liveFile(t, staged.db, staged.libraryID, departingFilmFile)
+		if back.ID != staged.goneFile.ID {
+			t.Fatalf("MediaFile.ID = %q after the film came back, want %q — the scenario is about a "+
+				"resurrected row, not a freshly indexed one", back.ID, staged.goneFile.ID)
+		}
+		if got := extractionsAfter(t, staged.ffmpeg, before); !slices.Equal(got, []string{departingFilmFile}) {
+			t.Errorf("the scan that brought the film back ran ffmpeg for %v, want exactly [%s]",
+				got, departingFilmFile)
+		}
+		current := derivedImageID(t, staged.db, staged.libraryID, departingFilmFile)
+		checkImageID(t, "Movie{Casablanca}", movieNamed(t, staged.db, staged.libraryID, "Casablanca").ImageID, current)
+		if !cachedFrameExists(t, staged.cacheDir, current) {
+			t.Fatalf("no frame is cached at %q, the identifier the resurrected film's row names — "+
+				"the household gets its film back with no picture", current)
+		}
+		if got := cachedFrame(t, staged.cacheDir, current); !slices.Equal(got, cannedJPEG) {
+			t.Errorf("the resurrected film's frame is %d bytes, want the %d ffmpeg printed",
+				len(got), len(cannedJPEG))
 		}
 	})
 

@@ -45,6 +45,22 @@ type ImageRepo struct {
 // come from the rows rather than from whatever a scan just extracted: a title
 // whose file was untouched, or whose extraction failed, keeps the identifier it
 // already had without any frame being produced for it this time round.
+//
+// Only a title the API still shows speaks for a frame (#374). A movie or
+// episode whose media_file is tombstoned keeps its row, and its image_id, until
+// MediaFileRepo.ReapTombstoned removes it up to 30 days later (ADR 0011); the
+// read paths already hide such a title, and this set hides it on the same
+// terms, so its frame is swept by the next scan that covers every root rather
+// than lingering for that whole window. That matters beyond disk space:
+// getImage serves whatever the cache holds under an id, unauthenticated, so a
+// frame left on disk is an id still redeemable by anyone who recorded it.
+//
+// A series counts while SeriesRepo would still list it (liveEpisodeExists),
+// even when the frame it borrowed is a tombstoned episode's own, since the
+// series itself is still on screen. A file that comes back at the same path
+// costs one extraction: thumbnailAll finds its frame missing from the cache
+// and grabs it again — and until that succeeds, carryImage leaves the row
+// naming a frame that is no longer there.
 func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, error) {
 	// INVARIANT: every table carrying an image_id needs an arm here. An
 	// identifier missing from this set is not a short list — it is a file the
@@ -52,12 +68,20 @@ func (r *ImageRepo) ReferencedIDs(ctx context.Context) (map[string]struct{}, err
 	// fourth title table added without a fourth arm deletes live frames
 	// silently. 0001_initial_schema.sql's note on image_id having no foreign key
 	// is where a new one would arrive from.
+	//
+	// The series arm reuses liveEpisodeExists rather than restating it, so this
+	// set and SeriesRepo's listing cannot disagree about which series is shown.
 	rows, err := r.db.reader.QueryContext(ctx, `
-		SELECT image_id FROM movie   WHERE image_id IS NOT NULL
+		SELECT m.image_id FROM movie m
+		  JOIN media_file mf ON mf.id = m.media_file_id AND mf.deleted_at IS NULL
+		 WHERE m.image_id IS NOT NULL
 		UNION
-		SELECT image_id FROM series  WHERE image_id IS NOT NULL
+		SELECT s.image_id FROM series s
+		 WHERE s.image_id IS NOT NULL AND `+liveEpisodeExists+`
 		UNION
-		SELECT image_id FROM episode WHERE image_id IS NOT NULL`)
+		SELECT e.image_id FROM episode e
+		  JOIN media_file mf ON mf.id = e.media_file_id AND mf.deleted_at IS NULL
+		 WHERE e.image_id IS NOT NULL`)
 	if err != nil {
 		return nil, fmt.Errorf("reading the thumbnails still in use: %w", translate(err))
 	}

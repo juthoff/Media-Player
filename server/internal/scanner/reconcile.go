@@ -736,7 +736,7 @@ func (s *Scanner) scanRoot(
 	//
 	// A key fault comes back bare, like every failure past applyProbes' first
 	// write, which keeps the sweep off.
-	if err := protectSurvivors(s.imageIDKey, produced, survivors, current); err != nil {
+	if err := protectSurvivors(s.imageIDKey, produced, survivors, current, present); err != nil {
 		return summary, nil, nil, err
 	}
 
@@ -912,11 +912,19 @@ func untouched(key []byte, produced map[string]struct{}, files []library.MediaFi
 // nothing here stats the cache directory — harmless, because produced only
 // ever spares an id, never requires one to exist.
 //
+// A tombstoned file is skipped (#374): an earlier scan already confirmed it
+// gone, and ImageRepo.ReferencedIDs no longer speaks for its title's frame
+// either, so protecting it here would keep that frame — and the getImage id
+// naming it — alive until ReapTombstoned, which is the very window #374 closes.
+//
 // It returns thumbnailID's error, at the first file, and the caller must then
 // keep the sweep from running: a key fault fails every file alike, so nothing
 // past that point would have been protected either.
 func protectIndexed(key []byte, produced map[string]struct{}, files []library.MediaFile) error {
 	for _, file := range files {
+		if file.DeletedAt != nil {
+			continue
+		}
 		id, err := thumbnailID(key, file)
 		if err != nil {
 			return err
@@ -970,6 +978,17 @@ func protectIndexed(key []byte, produced map[string]struct{}, files []library.Me
 // this far, and a successful root still has files thumbnailAll never sees
 // this run.
 //
+// A survivor tombstoned by an earlier scan and still not in present is
+// skipped (#374), for protectIndexed's reason: its absence was confirmed
+// already, and nothing about this pass revisits that. present is asked rather
+// than DeletedAt alone because a walked.retained path that this pass
+// resurrected through ClearTombstones still carries index.files' stale
+// DeletedAt here and is never in current (see applyProbes), yet it is very
+// much present — a frame for such a file with no title would otherwise be
+// swept and re-extracted. On a truncated walk a file that came back past the
+// cut is not in present either, so its tombstone is skipped too; that costs
+// one extraction once a walk reaches it, never a frame a live row names.
+//
 // It returns thumbnailID's error, at the first file, for the reason
 // protectIndexed does: a survivor whose frame went unprotected is one the
 // sweep would delete, so the caller fails the root rather than carry on.
@@ -978,9 +997,13 @@ func protectSurvivors(
 	produced map[string]struct{},
 	survivors []library.MediaFile,
 	current map[string]library.MediaFile,
+	present presentPaths,
 ) error {
 	for _, file := range survivors {
 		if _, kept := current[file.RelativePath]; kept {
+			continue
+		}
+		if _, back := present[file.RelativePath]; file.DeletedAt != nil && !back {
 			continue
 		}
 		id, err := thumbnailID(key, file)

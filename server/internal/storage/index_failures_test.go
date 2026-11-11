@@ -701,13 +701,16 @@ func TestImageRepositoryFailures(t *testing.T) {
 
 			// A movie table of this test's own, holding the NULL the repository's own
 			// WHERE clause is written to keep away from the scan. See forgeSchema for
-			// why the declaration is added after the row rather than before it.
+			// why the declaration is added after the row rather than before it. The
+			// row plays from a live file, since a movie whose file is tombstoned or
+			// missing never reaches the scan at all (#374).
+			file := seedFile(t, db, root.ID, "Damaged.mp4")
 			runDirect(t, path,
 				`ALTER TABLE movie RENAME TO movie_source`,
-				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, image_id TEXT)`,
-				`INSERT INTO movie (id, image_id) VALUES ('mv_damaged', NULL)`)
+				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, media_file_id TEXT NOT NULL, image_id TEXT)`,
+				`INSERT INTO movie (id, media_file_id, image_id) VALUES ('mv_damaged', '`+file.ID+`', NULL)`)
 			forgeSchema(t, path, "movie",
-				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, image_id TEXT NOT NULL)`)
+				`CREATE TABLE movie (id TEXT NOT NULL PRIMARY KEY, media_file_id TEXT NOT NULL, image_id TEXT NOT NULL)`)
 
 			referenced, err := db.Images().ReferencedIDs(t.Context())
 
@@ -762,7 +765,7 @@ func TestImageRepositoryFailures(t *testing.T) {
 				`ALTER TABLE movie_source ADD COLUMN overflow INTEGER`,
 				`UPDATE movie_source SET overflow = `+overflowLiteral+
 					` WHERE image_id = '`+poisoned+`'`,
-				`CREATE VIEW movie (id, image_id) AS SELECT id,
+				`CREATE VIEW movie (id, media_file_id, image_id) AS SELECT id, media_file_id,
 				   CASE WHEN overflow < 0 THEN abs(overflow) ELSE image_id END
 				 FROM movie_source`)
 

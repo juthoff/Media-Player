@@ -73,6 +73,17 @@
 //     library.ErrNoImageIDKey and the root's own failure, and is not a
 //     rootUntouchedError (#355)
 //
+// Scenarios — protectSurvivors and protectIndexed against a tombstone (#374):
+//  6. one table, run through both functions: a tombstoned file alone, a live
+//     file alone, and the two together — checks: the error each returns, and
+//     produced's exact contents afterwards against the thumbnail identifier of
+//     every live file and of no tombstoned one. A tombstoned file's title is
+//     hidden from every listing, so neither function may spare its frame from
+//     the sweep on that file's behalf; the live rows are what keep a fix that
+//     protected nothing at all from passing. Plus, for protectSurvivors alone,
+//     a tombstoned survivor whose path is in present — a retained file this
+//     pass resurrected — checks: its frame is still protected
+//
 // Out of scope:
 //   - Which paths ever reach underSkippedSubtree, and what the caller does
 //     with the answer. That is removeVanished's, and status_test.go's
@@ -393,7 +404,7 @@ func TestProtectSurvivors(t *testing.T) {
 			t.Parallel()
 
 			produced := make(map[string]struct{})
-			if err := protectSurvivors(testImageIDKey, produced, tc.survivors, tc.current); err != nil {
+			if err := protectSurvivors(testImageIDKey, produced, tc.survivors, tc.current, nil); err != nil {
 				t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
 			}
 
@@ -417,7 +428,7 @@ func TestProtectSurvivors(t *testing.T) {
 		t.Parallel()
 
 		produced := map[string]struct{}{"already-there": {}}
-		err := protectSurvivors(testImageIDKey, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
+		err := protectSurvivors(testImageIDKey, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{}, nil)
 		if err != nil {
 			t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
 		}
@@ -441,7 +452,7 @@ func TestProtectSurvivors(t *testing.T) {
 		// alternative — a survivor's frame silently left out of produced — is
 		// one the very next sweep deletes.
 		produced := make(map[string]struct{})
-		err := protectSurvivors(nil, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{})
+		err := protectSurvivors(nil, produced, []library.MediaFile{survivor}, map[string]library.MediaFile{}, nil)
 		if !errors.Is(err, library.ErrNoImageIDKey) {
 			t.Errorf("protectSurvivors(nil key) = %v, want ErrNoImageIDKey", err)
 		}
@@ -479,6 +490,142 @@ func TestUntouchedKeyFault(t *testing.T) {
 		t.Errorf("untouched(nil key) = %v, a rootUntouchedError — the sweep would run with "+
 			"this root's frames unprotected", err)
 	}
+}
+
+// TestProtectSkipsTombstonedFiles checks that neither protectSurvivors nor
+// protectIndexed spares the frame of a file whose row is tombstoned (#374). See
+// the file header's scenario 6.
+//
+// A tombstoned row reaches both functions in an ordinary scan. removeVanished
+// files an already-tombstoned, still-absent row under survivors — so it is not
+// counted removed again — and current never names it, because the walk did not
+// find it; and loadRoot's read, which untouched's protectIndexed is handed,
+// includes tombstones by design. Before #374 both then pinned the frame of a
+// title nobody can see for the whole retention window.
+func TestProtectSkipsTombstonedFiles(t *testing.T) {
+	t.Parallel()
+
+	deletedAt := time.Date(2024, 3, 2, 8, 0, 0, 0, time.UTC)
+	// gone is a file an earlier scan tombstoned.
+	gone := library.MediaFile{
+		LibraryID:    "lib-1",
+		RelativePath: "Casablanca (1942).mp4",
+		SizeBytes:    1024,
+		ModTime:      time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC),
+		DeletedAt:    &deletedAt,
+	}
+	// live is a file whose row is not tombstoned.
+	live := library.MediaFile{
+		LibraryID:    "lib-1",
+		RelativePath: "Metropolis (1927).mp4",
+		SizeBytes:    2048,
+		ModTime:      time.Date(2024, 3, 1, 12, 5, 0, 0, time.UTC),
+	}
+
+	// protectors are the two functions under test, each adapted to take only
+	// the files. protectSurvivors is handed an empty current, the shape every
+	// tombstoned survivor has: the walk did not find it, so nothing confirmed it.
+	protectors := []struct {
+		// name is the function's own name, for the subtest title.
+		name string
+		// protect runs the function over files into produced.
+		protect func(produced map[string]struct{}, files []library.MediaFile) error
+	}{
+		{
+			name: "protectSurvivors",
+			protect: func(produced map[string]struct{}, files []library.MediaFile) error {
+				return protectSurvivors(testImageIDKey, produced, files, map[string]library.MediaFile{}, nil)
+			},
+		},
+		{
+			name: "protectIndexed",
+			protect: func(produced map[string]struct{}, files []library.MediaFile) error {
+				return protectIndexed(testImageIDKey, produced, files)
+			},
+		},
+	}
+
+	cases := []struct {
+		// name is the claim the row makes about the frame.
+		name string
+		// files are the rows handed to the function.
+		files []library.MediaFile
+		// want are the rows whose frame must be protected; any other row's
+		// must not be.
+		want []library.MediaFile
+	}{
+		{
+			name:  "a tombstoned file's frame is not protected",
+			files: []library.MediaFile{gone},
+			want:  nil,
+		},
+		{
+			name:  "a live file's frame is protected",
+			files: []library.MediaFile{live},
+			want:  []library.MediaFile{live},
+		},
+		{
+			name:  "beside a tombstoned file, only the live file's frame is protected",
+			files: []library.MediaFile{gone, live},
+			want:  []library.MediaFile{live},
+		},
+	}
+
+	for _, protector := range protectors {
+		for _, tc := range cases {
+			t.Run(protector.name+": "+tc.name, func(t *testing.T) {
+				// Attributes checked: the error the function returns, and
+				// produced's exact contents afterwards.
+				t.Parallel()
+
+				produced := make(map[string]struct{})
+				if err := protector.protect(produced, tc.files); err != nil {
+					t.Fatalf("%s() = %v, want nil under a valid key", protector.name, err)
+				}
+
+				want := make(map[string]struct{}, len(tc.want))
+				for _, file := range tc.want {
+					want[mustThumbnailID(t, file)] = struct{}{}
+				}
+				handedGone := slices.ContainsFunc(tc.files, func(file library.MediaFile) bool {
+					return file.DeletedAt != nil
+				})
+				if id := mustThumbnailID(t, gone); handedGone && hasKey(produced, id) {
+					t.Errorf("%s left produced holding %q, the frame of the tombstoned %q — its title "+
+						"is hidden from every listing, so sparing the frame keeps a picture nobody "+
+						"can see for the whole retention window (#374)",
+						protector.name, id, gone.RelativePath)
+				}
+				if !maps.Equal(produced, want) {
+					t.Errorf("%s left produced holding %v, want %v", protector.name,
+						slices.Sorted(maps.Keys(produced)), slices.Sorted(maps.Keys(want)))
+				}
+			})
+		}
+	}
+
+	t.Run("protectSurvivors: a tombstoned file this pass found again keeps its frame", func(t *testing.T) {
+		// Attributes checked: that produced holds the frame of a survivor whose
+		// DeletedAt is stale but whose path is in present.
+		//
+		// applyProbes resurrects a walked.retained path through ClearTombstones
+		// without ever putting it in current, so the survivor protectSurvivors
+		// sees still carries index.files' old DeletedAt. Its file is present all
+		// the same; skipping it on DeletedAt alone would sweep a frame for a file
+		// that is right there, and pay ffmpeg to grab it again next scan.
+		t.Parallel()
+
+		produced := make(map[string]struct{})
+		present := presentPaths{gone.RelativePath: {}}
+		err := protectSurvivors(testImageIDKey, produced, []library.MediaFile{gone}, map[string]library.MediaFile{}, present)
+		if err != nil {
+			t.Fatalf("protectSurvivors() = %v, want nil under a valid key", err)
+		}
+		if id := mustThumbnailID(t, gone); !hasKey(produced, id) {
+			t.Errorf("produced = %v, want it to hold %q: the walk found %q again this pass, so its "+
+				"stale tombstone must not cost it its frame", slices.Sorted(maps.Keys(produced)), id, gone.RelativePath)
+		}
+	})
 }
 
 // mustThumbnailID is thumbnailID under testImageIDKey, failing t on an
