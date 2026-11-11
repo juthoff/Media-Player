@@ -262,7 +262,7 @@ func TestServiceIndexFailures(t *testing.T) {
 			{
 				name: "Claim, which would otherwise report an approved attempt as spent",
 				call: func(t *testing.T, ctx context.Context, s *auth.Service) error {
-					token, device, err := s.Claim(ctx, "any-device-code", testDeviceAddr)
+					token, device, err := s.Claim(ctx, auth.ClaimRequest{DeviceCode: "any-device-code", Addr: testDeviceAddr})
 					if token != "" {
 						t.Errorf("Claim() returned the token %q alongside the error, want none", token)
 					}
@@ -473,7 +473,7 @@ func TestServiceIndexFailures(t *testing.T) {
 			t.Fatalf("Approve() of a session minted under collisions = %v, want the device it "+
 				"approved", err)
 		}
-		_, claimed, err := service.Claim(ctx, succeeded.DeviceCode, testDeviceAddr)
+		_, claimed, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: succeeded.DeviceCode, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Claim() of a session minted under collisions = %v, want a token", err)
 		}

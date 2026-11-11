@@ -381,15 +381,33 @@ func (s *Service) Pending(ctx context.Context, deviceCode string) (Pending, erro
 	return Pending{ExpiresAt: attempt.ExpiresAt, PollInterval: s.pollInterval}, nil
 }
 
+// ClaimRequest is what a device presents to collect its token — the argument
+// to Claim.
+//
+// A parameter object rather than two positional strings, because one is a live
+// secret and the other an address, and nothing about a string tells them apart:
+// a transposed call would still compile and would surface only as every claim
+// refused, in exactly the path #83 hardened (#581). It mirrors
+// storage.ClaimAttempt, which closed the same risk one layer down (#358).
+type ClaimRequest struct {
+	// DeviceCode is the code the device kept from Start or Issue, as presented.
+	// It is hashed before it is looked up and never logged.
+	DeviceCode string
+	// Addr is the address the claiming request came from, api.clientAddr's
+	// answer — the same derivation Start recorded, or a bound attempt is
+	// refused.
+	Addr string
+}
+
 // Claim collects the device token for an approved attempt, exactly once, for
-// the caller at addr.
+// the caller at req.Addr.
 //
 // The attempt is consumed by the write that succeeds, so the token is issued to
 // the first caller presenting the code and to no other. It returns the token and
 // the device it belongs to; the server keeps only a hash, so this return value
 // is the only copy that will ever exist.
 //
-// addr must match what Start recorded for this attempt, once it is approved,
+// req.Addr must match what Start recorded for this attempt, once it is approved,
 // or the claim is refused exactly like an unknown code — see issue #83 and
 // storage.PairingRepo.Claim for why binding it this way closes a captured
 // code's replay window without adding a distinguishable answer. That closes
@@ -404,14 +422,14 @@ func (s *Service) Pending(ctx context.Context, deviceCode string) (Pending, erro
 // ErrPendingApproval means keep polling. ErrUnknownAttempt covers a code that
 // was never issued, one that expired, an approved one claimed from the wrong
 // address, and one already claimed — indistinguishably from each other.
-func (s *Service) Claim(ctx context.Context, deviceCode, addr string) (string, library.Device, error) {
+func (s *Service) Claim(ctx context.Context, req ClaimRequest) (string, library.Device, error) {
 	now := s.now()
 	token := newSecret()
 
 	device, err := s.db.PairingAttempts().Claim(ctx, storage.ClaimAttempt{
-		DeviceCodeHash: hash(deviceCode),
+		DeviceCodeHash: hash(req.DeviceCode),
 		TokenHash:      hash(token),
-		Addr:           addr,
+		Addr:           req.Addr,
 	}, now)
 	switch {
 	case errors.Is(err, storage.ErrPendingApproval):

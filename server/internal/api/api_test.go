@@ -342,7 +342,7 @@ func pairTestDevice(t *testing.T, credentials *auth.Service) (string, library.De
 	if _, err := credentials.Approve(ctx, session.UserCode); err != nil {
 		t.Fatalf("approving a pairing: %v", err)
 	}
-	token, device, err := credentials.Claim(ctx, session.DeviceCode, testClientAddr)
+	token, device, err := credentials.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testClientAddr})
 	if err != nil {
 		t.Fatalf("claiming a pairing: %v", err)
 	}

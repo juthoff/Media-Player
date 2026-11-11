@@ -323,7 +323,7 @@ func pair(t *testing.T, service *auth.Service, name string) (string, string) {
 	if _, err := service.Approve(t.Context(), session.UserCode); err != nil {
 		t.Fatalf("Approve() = %v, want the device it approved", err)
 	}
-	token, device, err := service.Claim(t.Context(), session.DeviceCode, testDeviceAddr)
+	token, device, err := service.Claim(t.Context(), auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr})
 	if err != nil {
 		t.Fatalf("Claim() = %v, want a token", err)
 	}
@@ -495,7 +495,7 @@ func TestService(t *testing.T) {
 				approved.PairedAt)
 		}
 
-		token, claimed, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
+		token, claimed, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Claim() = %v, want a token", err)
 		}
@@ -540,14 +540,14 @@ func TestService(t *testing.T) {
 
 		// Not a refusal. Answering this as one would end the device's polling loop
 		// before the person at the other end could ever approve it.
-		if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrPendingApproval) {
+		if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr}); !errors.Is(err, auth.ErrPendingApproval) {
 			t.Fatalf("Claim() before approval = %v, want ErrPendingApproval", err)
 		}
 
 		// Not address-bound either, before approval: the binding takes effect
 		// where the token is handed over, so a claim from otherDeviceAddr gets
 		// the identical pending answer rather than ErrUnknownAttempt.
-		if _, _, err := service.Claim(ctx, session.DeviceCode, otherDeviceAddr); !errors.Is(err, auth.ErrPendingApproval) {
+		if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: otherDeviceAddr}); !errors.Is(err, auth.ErrPendingApproval) {
 			t.Fatalf("Claim() before approval from a different address = %v, want ErrPendingApproval", err)
 		}
 
@@ -588,7 +588,7 @@ func TestService(t *testing.T) {
 		if _, err := service.Approve(ctx, session.UserCode); err != nil {
 			t.Fatalf("Approve() = %v, want the device it approved", err)
 		}
-		token, device, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
+		token, device, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("the first Claim() = %v, want a token", err)
 		}
@@ -596,7 +596,7 @@ func TestService(t *testing.T) {
 		// The attempt is consumed by the write that succeeded. A second claim of a
 		// code somebody else copied has to find nothing, and must not be told that
 		// it was close.
-		if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
+		if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr}); !errors.Is(err, auth.ErrUnknownAttempt) {
 			t.Errorf("the second Claim() = %v, want ErrUnknownAttempt — the code is spent, and "+
 				"a second token minted from it would be one nobody approved", err)
 		}
@@ -635,7 +635,7 @@ func TestService(t *testing.T) {
 			// One second short of the deadline the device was given. Still good, or
 			// the deadline in the response was a lie.
 			clock.advance(lifetime - time.Second)
-			if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); err != nil {
+			if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr}); err != nil {
 				t.Fatalf("Claim() one second before the expiry = %v, want a token", err)
 			}
 		})
@@ -656,7 +656,7 @@ func TestService(t *testing.T) {
 			}
 
 			clock.advance(lifetime)
-			if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
+			if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr}); !errors.Is(err, auth.ErrUnknownAttempt) {
 				t.Errorf("Claim() at the expiry second = %v, want ErrUnknownAttempt — expired, "+
 					"unknown and already claimed are one answer so that a wrong guess yields nothing", err)
 			}
@@ -680,7 +680,7 @@ func TestService(t *testing.T) {
 				t.Errorf("Approve() past the expiry = %v, want ErrUnknownAttempt — an attempt "+
 					"nobody approved in time is an unauthenticated route to a token if it survives", err)
 			}
-			if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
+			if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr}); !errors.Is(err, auth.ErrUnknownAttempt) {
 				t.Errorf("Claim() after the refused approval = %v, want ErrUnknownAttempt", err)
 			}
 		})
@@ -711,7 +711,7 @@ func TestService(t *testing.T) {
 				"authenticated and is being told about their own action rather than probing", err)
 		}
 
-		_, claimed, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
+		_, claimed, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Claim() after the refused second approval = %v, want a token", err)
 		}
@@ -736,7 +736,7 @@ func TestService(t *testing.T) {
 			t.Errorf("Approve(\"\") = %v, want ErrUnknownAttempt — an empty code must not match "+
 				"an attempt, whatever hashing an empty string produces", err)
 		}
-		if _, _, err := service.Claim(ctx, "not-a-device-code", testDeviceAddr); !errors.Is(
+		if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: "not-a-device-code", Addr: testDeviceAddr}); !errors.Is(
 			err, auth.ErrUnknownAttempt) {
 			t.Errorf("Claim() with an unissued code = %v, want ErrUnknownAttempt", err)
 		}
@@ -822,7 +822,7 @@ func TestService(t *testing.T) {
 				t.Fatalf("Approve() for %s = %v, want the device it approved — the refused third "+
 					"attempt must not have evicted it", session.name, err)
 			}
-			_, device, err := service.Claim(ctx, session.session.DeviceCode, testDeviceAddr)
+			_, device, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.session.DeviceCode, Addr: testDeviceAddr})
 			if err != nil {
 				t.Fatalf("Claim() for %s = %v, want a token", session.name, err)
 			}
@@ -906,7 +906,7 @@ func TestService(t *testing.T) {
 				t.Fatalf("Approve() for %s = %v, want the device it approved — the refused Starts "+
 					"must not have evicted it", opened.name, err)
 			}
-			if _, _, err := service.Claim(ctx, opened.session.DeviceCode, flooder); err != nil {
+			if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: opened.session.DeviceCode, Addr: flooder}); err != nil {
 				t.Fatalf("Claim() for %s = %v, want a token", opened.name, err)
 			}
 		}
@@ -1078,7 +1078,7 @@ func TestService(t *testing.T) {
 		if err := service.Revoke(ctx, approved.ID); err != nil {
 			t.Fatalf("Revoke() on an approved, unclaimed device = %v, want nil", err)
 		}
-		if _, _, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr); !errors.Is(err, auth.ErrUnknownAttempt) {
+		if _, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr}); !errors.Is(err, auth.ErrUnknownAttempt) {
 			t.Errorf("Claim() after the approval was revoked = %v, want ErrUnknownAttempt — the "+
 				"attempt has to go with the device, or the undo left a token still collectable", err)
 		}
@@ -1287,7 +1287,7 @@ func TestService(t *testing.T) {
 			t.Fatalf("Approve() = %v, want the device it approved", err)
 		}
 
-		token, device, err := service.Claim(ctx, session.DeviceCode, otherDeviceAddr)
+		token, device, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: otherDeviceAddr})
 
 		if !errors.Is(err, auth.ErrUnknownAttempt) {
 			t.Fatalf("Claim() from %q of an attempt started at %q = %v, want ErrUnknownAttempt — "+
@@ -1319,7 +1319,7 @@ func TestService(t *testing.T) {
 		// The refusal consumed nothing, so the device that actually started the
 		// pairing still completes it. Without this the scenario would pass equally
 		// against a Claim that had simply stopped working.
-		realToken, claimed, err := service.Claim(ctx, session.DeviceCode, testDeviceAddr)
+		realToken, claimed, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: session.DeviceCode, Addr: testDeviceAddr})
 		if err != nil {
 			t.Fatalf("Claim() from the address the pairing was started at = %v, want a token — "+
 				"a refusal that spent the attempt would leave the household re-pairing anyway, "+
@@ -1462,7 +1462,7 @@ func TestServiceIssue(t *testing.T) {
 			t.Fatalf("Issue() = %v, want a pairing", err)
 		}
 
-		token, device, err := service.Claim(ctx, issued.DeviceCode, otherDeviceAddr)
+		token, device, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: issued.DeviceCode, Addr: otherDeviceAddr})
 		if err != nil {
 			t.Fatalf("Claim() of an issued code from %s = %v, want a token", otherDeviceAddr, err)
 		}
@@ -1504,12 +1504,12 @@ func TestServiceIssue(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Issue() = %v, want a pairing", err)
 		}
-		token, _, err := service.Claim(ctx, issued.DeviceCode, otherDeviceAddr)
+		token, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: issued.DeviceCode, Addr: otherDeviceAddr})
 		if err != nil {
 			t.Fatalf("the first Claim() = %v, want a token", err)
 		}
 
-		second, _, err := service.Claim(ctx, issued.DeviceCode, testDeviceAddr)
+		second, _, err := service.Claim(ctx, auth.ClaimRequest{DeviceCode: issued.DeviceCode, Addr: testDeviceAddr})
 		if !errors.Is(err, auth.ErrUnknownAttempt) {
 			t.Errorf("the second Claim() of an issued code = %v, want ErrUnknownAttempt", err)
 		}
@@ -1556,7 +1556,7 @@ func TestServiceIssue(t *testing.T) {
 				}
 
 				clock.advance(tc.elapsed)
-				_, _, err = service.Claim(ctx, issued.DeviceCode, otherDeviceAddr)
+				_, _, err = service.Claim(ctx, auth.ClaimRequest{DeviceCode: issued.DeviceCode, Addr: otherDeviceAddr})
 				switch {
 				case tc.wantErr == nil && err != nil:
 					t.Errorf("Claim() %s = %v, want a token — the deadline the operator was "+

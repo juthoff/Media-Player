@@ -254,7 +254,10 @@ func (s *Server) ClaimPairing(w http.ResponseWriter, r *http.Request) {
 	// StartPairing attempt 404s (#83) — an issued one is not address-bound.
 	// clientAddr is shared with the pairing rate limit, so a change to it for
 	// the limiter's sake breaks pairing too.
-	token, device, err := s.auth.Claim(r.Context(), claim.DeviceCode, clientAddr(r))
+	token, device, err := s.auth.Claim(r.Context(), auth.ClaimRequest{
+		DeviceCode: claim.DeviceCode,
+		Addr:       clientAddr(r),
+	})
 	switch {
 	case err == nil:
 		// The one response in this API that carries a device token. The server
