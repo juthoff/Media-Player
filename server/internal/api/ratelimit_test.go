@@ -54,7 +54,11 @@
 //  6. the limit counts a host rather than a connection — checks, per RemoteAddr:
 //     the string clientAddr returns, for an IPv4 host and port, an IPv6 one, a
 //     bare host, a socket path and an empty value
-//  7. concurrent callers cannot exceed the burst between them — checks: the
+//  7. an IPv4 peer on a dual-stack listener is a dotted quad — checks: the
+//     string clientAddr returns in a handler served from a [::] listener for a
+//     request dialled to 127.0.0.1, which must be "127.0.0.1" and not
+//     "::ffff:127.0.0.1" (ADR 0027); skipped on a host with no dual-stack socket
+//  8. concurrent callers cannot exceed the burst between them — checks: the
 //     number of admissions across parallel goroutines, and the bucket count left
 //     behind
 //
@@ -74,7 +78,10 @@
 package api
 
 import (
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
@@ -597,6 +604,59 @@ func TestLimiter(t *testing.T) {
 					t.Errorf("clientAddr(%q) = %q, want %q", tc.remoteAddr, got, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("an IPv4 peer on a dual-stack listener is a dotted quad", func(t *testing.T) {
+		// Attributes checked: the string clientAddr returns inside a handler served
+		// from a [::] listener, for a request dialled to 127.0.0.1.
+		t.Parallel()
+
+		// ADR 0027 keeps binding a pairing claim to the literal address clientAddr
+		// derives, and declines to unmap IPv4-mapped IPv6 addresses in it, on the
+		// strength of this fact: net/http already reports an IPv4 peer on a
+		// dual-stack listener as 127.0.0.1, never ::ffff:127.0.0.1. Were that to
+		// change, a device that started pairing over one family and claimed over
+		// the other would stop matching, and the ADR's reasoning would need
+		// revisiting.
+		listener, err := net.Listen("tcp", "[::]:0")
+		if err != nil {
+			t.Skipf("no IPv6 listener on this host, so no dual-stack socket to test: %v", err)
+		}
+
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, clientAddr(r))
+		}))
+		_ = srv.Listener.Close()
+		srv.Listener = listener
+		srv.Start()
+		t.Cleanup(srv.Close)
+
+		port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+		target := net.JoinHostPort("127.0.0.1", port)
+
+		// A host whose [::] socket is IPv6-only refuses this dial; that host has no
+		// dual-stack listener to characterise, which is a skip and not a failure.
+		probe, err := net.Dial("tcp4", target)
+		if err != nil {
+			t.Skipf("the [::] listener does not accept IPv4 on this host: %v", err)
+		}
+		_ = probe.Close()
+
+		resp, err := srv.Client().Get("http://" + target + "/")
+		if err != nil {
+			t.Fatalf("GET over IPv4 to the dual-stack listener: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("reading the handler's answer: %v", err)
+		}
+		if got, want := string(body), "127.0.0.1"; got != want {
+			t.Errorf("clientAddr for an IPv4 peer on a [::] listener = %q, want %q — an "+
+				"IPv4-mapped form here would split one device into two pairing addresses "+
+				"(ADR 0027)", got, want)
 		}
 	})
 

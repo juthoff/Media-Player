@@ -204,6 +204,13 @@ const tooManyPairings = "too many pairing attempts; wait before trying again"
 // other: narrowing it for the limiter's sake would also narrow who may claim
 // an attempt.
 //
+// The literal host, with no folding of address families, IPv6 prefixes or
+// IPv4-mapped forms, is deliberate: a device whose dual-stack connections
+// switch family or IPv6 source address between startPairing and claimPairing
+// starts pairing over. Widening the key to its /64 would absorb only the IPv6
+// half of that, and would admit every host on the LAN's shared /64. See
+// docs/decisions/0027.
+//
 // The host alone, without the ephemeral port, since a caller gets a new port per
 // connection and counting those would be counting nothing. There is no
 // X-Forwarded-For here on purpose: the server is reached directly on the LAN, so

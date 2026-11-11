@@ -16,6 +16,8 @@ Corrected 2026-10-30 for
 lifetime is measured on a clock that can read behind — see **Corrections**.
 Extended 2026-11-09 by [0026](0026-keep-the-device-token-in-localstorage.md), which settles where
 the web client keeps its device token, given that this record rules out secure cookies.
+Extended 2026-11-10 by [0027](0027-bind-a-pairing-claim-to-the-literal-source-address.md), which
+keeps a pairing claim bound to the literal source address on a dual-stack LAN.
 
 ## Context
 

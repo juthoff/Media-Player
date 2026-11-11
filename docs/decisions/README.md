@@ -45,6 +45,7 @@ kind: it gathers a decision first recorded in a code comment and the contract.
 | [0024](0024-fall-back-to-tvshow-nfo-genres-when-no-episode-carries-any.md) | Fall back to a series' tvshow.nfo genres when no episode carries any |
 | [0025](0025-authorise-subtitle-fetches-with-the-device-token.md) | Authorise subtitle fetches with the device token |
 | [0026](0026-keep-the-device-token-in-localstorage.md) | Keep the web client's device token in localStorage |
+| [0027](0027-bind-a-pairing-claim-to-the-literal-source-address.md) | Bind a pairing claim to the literal source address, dual-stack included |
 
 ## Writing a new one
 
